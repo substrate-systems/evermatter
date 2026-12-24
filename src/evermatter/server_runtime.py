@@ -362,6 +362,7 @@ class LocalRuntimeActivation:
         self._start_component("write intake", self._start_write_intake)
         self._start_component("dead-claim sweep", self._start_claim_sweep)
         self._start_component("latency judge", self._start_latency_judge)
+        self._start_component("read engine", self._start_read_engine_tries)
         self._start_component("derived drain", self._start_derived_drain)
         if self._shutdown.is_set():
             self._stop_background_workers()
@@ -868,6 +869,18 @@ class LocalRuntimeActivation:
         )
         judge.start()
         self.latency_judge = judge
+
+    def _start_read_engine_tries(self, vault_root: Path) -> None:
+        """Fetch the read engine that the service manager waits for, in the serving HTTP runtime only."""
+        from . import read_engine_client
+
+        if not self.serves_upload_sessions or not read_engine_client.awaited():
+            return
+        from . import read_engine_install
+
+        threading.Thread(
+            target=read_engine_install.try_later, args=(self._shutdown,), name="read-engine-tries", daemon=True
+        ).start()
 
     def _start_claim_sweep(self, vault_root: Path) -> None:
         """Keep the input of a keyed save whose process died mid-call.

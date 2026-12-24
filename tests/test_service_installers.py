@@ -219,6 +219,10 @@ def _fake_python(path: Path) -> None:
             log("render systemd")
             raise SystemExit(0)
 
+        if sys.argv[1:4] == ["-I", "-m", "evermatter.read_engine_install"]:
+            log("fetch read engine")
+            raise SystemExit(int(os.environ.get("FAKE_READ_ENGINE_EXIT", "0")))
+
         if sys.argv[1:4] == ["-I", "-m", "exomem.canary_systemd"]:
             log("canary " + " ".join(sys.argv[4:]))
             raise SystemExit(int(os.environ.get("FAKE_CANARY_EXIT", "0")))
@@ -1915,17 +1919,16 @@ def test_a_fresh_install_asks_uv_for_the_python_with_a_fixed_sqlite(tmp_path: Pa
     assert ("uv self update" in result.stderr) == lacks_python
 
 
-@pytest.mark.parametrize("lacks", ["nothing", "service_python"])
-def test_an_installed_operator_that_predates_a_staging_step_does_not_stage(tmp_path: Path, lacks: str) -> None:
-    """An older installed operator builds every release on the launcher's Python, so the old SQLite would stay."""
+@pytest.mark.parametrize("predates", [False, True])
+def test_an_installed_operator_that_predates_a_staging_step_does_not_stage(tmp_path: Path, predates: bool) -> None:
+    """An older installed operator would leave the release without its engine, or on a Python with the old SQLite."""
     require_posix_executable_scripts()
     env, _unit = _managed_install(tmp_path, "exit 0")
     launcher = tmp_path / "service root" / ".venv" / "bin" / "python"
     _write_executable(launcher, launcher.read_text(encoding="utf-8").replace(
         'if [ "$1" = -I ] &&',
         'case "$*" in\n'
-        '    *service_python.py) exit 3 ;;\n'
-        f'    *"import exomem.service_python"*) exit {int(lacks == "service_python")} ;;\n'
+        f'    *"import exomem.read_engine_install"*) exit {int(predates)} ;;\n'
         '    *runpy*) echo "checkout operator" >> "$TRACE_FILE"; exit 1 ;;\n'
         'esac\n'
         'if [ "$1" = -I ] &&',
@@ -1939,16 +1942,21 @@ def test_an_installed_operator_that_predates_a_staging_step_does_not_stage(tmp_p
 
     trace = Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
     staged_by_installed = any("managed operator" in line and "--profile" in line for line in trace.splitlines())
-    assert (staged_by_installed, "checkout operator" in trace) == (lacks == "nothing", lacks != "nothing"), trace
+    assert (staged_by_installed, "checkout operator" in trace) == (not predates, predates), trace
 
 
+@pytest.mark.parametrize("exit_code", ["0", "1"])
 @pytest.mark.parametrize("path", ["install", "seamless", "upgrade"])
-def test_no_release_path_asks_for_the_read_engine_yet(tmp_path: Path, path: str) -> None:
-    """The engine goes beside a release by hand until the installers fetch it (docs/release.md)."""
+def test_every_release_path_fetches_the_read_engine_and_ends_well_without_it(
+    tmp_path: Path, path: str, exit_code: str
+) -> None:
+    """The fetch comes after the start on every path, because it can take minutes, and until the start the service is
+    stopped."""
     require_posix_executable_scripts()
     env, service_root, env_file = _fixture(tmp_path)
     if path != "install":
         assert _invoke(env, service_root, env_file, "--profile", "lean").returncode == 0
+    env["FAKE_READ_ENGINE_EXIT"] = exit_code
     trace = Path(env["TRACE_FILE"])
     trace.write_text("", encoding="utf-8")
     command = {
@@ -1963,8 +1971,34 @@ def test_no_release_path_asks_for_the_read_engine_yet(tmp_path: Path, path: str)
 
     assert result.returncode == 0, result.stderr
     steps = trace.read_text(encoding="utf-8").splitlines()
-    assert any(line.startswith("uv pip install") for line in steps), steps
-    assert not any("evermatter-core" in line for line in steps), steps
+    fetch = steps.index("fetch read engine")
+    installed = max(i for i, line in enumerate(steps) if line.startswith("uv pip install"))
+    started = max(i for i, line in enumerate(steps) if line.startswith("systemctl --user start"))
+    assert installed < started < fetch, steps
+    assert ("The read engine was not added" in result.stderr) == (exit_code == "1")
+
+
+@pytest.mark.parametrize("has_timeout", [True, False])
+def test_an_installer_limits_the_read_engine_step_as_the_operator_does(tmp_path: Path, has_timeout: bool) -> None:
+    """Catches an install that waits without end for an index that sends its answer drop by drop."""
+    require_posix_executable_scripts()
+    from evermatter.service_upgrade import READ_ENGINE_SECONDS
+
+    python, tools = tmp_path / "release python", tmp_path / "tools"
+    tools.mkdir()
+    _write_executable(python, f'#!/bin/sh\necho "step $*" >> "{tmp_path}/trace"\nexit 1\n')
+    if has_timeout:
+        _write_executable(tools / "timeout", f'#!/bin/sh\necho "limit $1" >> "{tmp_path}/trace"\nshift\nexec "$@"\n')
+
+    result = subprocess.run(
+        [shutil.which("bash"), "-c", 'set -euo pipefail; source "$1"; PATH="$2"; evermatter_add_read_engine "$3"', "-",
+         str(COMMON_SH), str(tools), str(python)],
+        text=True, capture_output=True, check=False,
+    )
+
+    assert result.returncode == 0 and "The read engine was not added" in result.stderr, result.stderr
+    assert (tmp_path / "trace").read_text(encoding="utf-8").splitlines() == [
+        *[f"limit {READ_ENGINE_SECONDS}"] * has_timeout, "step -I -m evermatter.read_engine_install"]
 
 
 def test_an_unmanaged_upgrade_of_a_second_unit_tells_doctor_the_canary_observes_another_service(

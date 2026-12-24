@@ -13,8 +13,11 @@ from contextlib import closing
 
 import pytest
 from fastmcp import Client
+from test_cited_by_parity import index
 from test_frontmatter_link_targets import _derive_as_before
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_page_citations import publish
+from test_query_records_parity import LINKED, LINKS, LOG, LOGGED, PILOTS, collection, published
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
     INSIGHTS,
@@ -165,15 +168,62 @@ def test_a_page_with_links_reads_as_python_shows_it(vault_root, engine, monkeypa
     asyncio.run(scenario())
 
 
-def test_a_store_of_the_build_before_gives_the_same_replies_as_a_renewed_one(vault_root, engine, monkeypatch):  # noqa: F811
-    """Catches a page read that changes with the version of the graph's rows. Version 16 of the owners' rows ends the
-    edge of a short frontmatter link at the page that it names, and a release starts on the rows of the build before."""
+def test_a_link_to_a_collection_shows_the_title_of_the_collection(vault_root, engine):  # noqa: F811
+    """Catches a link shown as the title of a collection that the title does not lead back to, and an engine that
+    refuses each page that links a collection. The store holds no page of a manifest: Python reads its file."""
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
     pages = {
-        "Harbour/spit": page("Plain.", title="Spit of land", exomem_id="00000000-0000-4000-8000-0000000000c2"),
-        "short": page("See [[spit]].", title="Short links", sources="['[[spit]]']"),
+        "tide-table": page("Plain.", title="Tide table"),
+        "register": page(f"""# Register
+
+[[{PILOTS}]] [[Records/Pilots/_collection|the pilots]] [[Pilots/_collection#Rows]] [[Pilots]] [[pilots]] [[_collection]]
+
+The collection has the title of a page: [[{LOG.removesuffix(".md")}]] [[Tide table]] [[tide-table]]"""),
+        "one": page(f"[[{PILOTS}]]"),
+    }
+    twin = LINKS.replace(LINKED, LOGGED).replace("title: Pilots", "title: Tide table")
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            await collection(client, PILOTS, LINKS, [])
+            await collection(client, LOG, twin, [])
+            await published(vault_root)
+            for name, text in pages.items():
+                await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/{name}.md", text)
+                await derived(vault_root, f"{INSIGHTS}/{name}.md")
+            # Python says that it could not check the linked files for pictures until the watcher has indexed them.
+            early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": f"{INSIGHTS}/one.md"})
+            assert (early.status, early.reason) == ("not_served", "derivation_behind")
+            await asyncio.to_thread(index, vault_root, PILOTS, LOG)
+            async with asyncio.timeout(60):
+                while any([await asyncio.to_thread(underived, vault_root, manifest) for manifest in (PILOTS, LOG)]):
+                    await asyncio.sleep(0.05)
+            for name in pages:
+                args = {"page": f"{INSIGHTS}/{name}.md"}
+                expected = await python_read(client, args, current=vault_root)
+                same_reply(expected, await asyncio.to_thread(engine_read, engine_client, vault_root, args), name)
+                if name == "register":
+                    assert "[[Pilots]] [[Pilots|the pilots]]" in expected["body"], expected["body"]
+                    assert f"[[{LOG.removesuffix('.md')}]] [[Tide table]] [[tide-table]]" in expected["body"]
+
+    asyncio.run(scenario())
+
+
+def test_a_store_of_the_build_before_gives_the_same_replies_as_a_renewed_one(  # noqa: F811
+        vault_root, engine, monkeypatch, corpus_cache_on):  # noqa: F811
+    """Catches a page read that changes with the version of the graph's rows. Version 16 of the owners' rows ends the
+    edge of a short frontmatter link at the page that it names, and a release starts on the rows of the build before.
+    A record cites both pages: a renewal of the graph neither loses nor doubles a citation."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    spit, short = (f"00000000-0000-4000-8000-0000000000c{digit}" for digit in "23")
+    pages = {
+        "Harbour/spit": page("Plain.", title="Spit of land", exomem_id=spit),
+        "short": page("See [[spit]].", title="Short links", exomem_id=short,
+                      sources="['[[spit]]']"),
     }
 
     def of_the_store(sql: str, *values: str) -> list:
@@ -197,7 +247,10 @@ def test_a_store_of_the_build_before_gives_the_same_replies_as_a_renewed_one(vau
                 replies = []
                 for name in pages:
                     args = {"page": f"{INSIGHTS}/{name}.md"}
-                    replies.append(await python_read(client, args, current=vault_root))
+                    async with asyncio.timeout(60):
+                        while (reply := await python_read(client, args, current=vault_root))["cited_by"]["state"] != "ready":
+                            await asyncio.to_thread(publish, vault_root)
+                    replies.append(reply)
                     same_reply(replies[-1], await asyncio.to_thread(engine_read, engine_client, vault_root, args), name)
                 return replies
 
@@ -208,11 +261,14 @@ def test_a_store_of_the_build_before_gives_the_same_replies_as_a_renewed_one(vau
                     for name, text in pages.items():
                         await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/{name}.md", text)
                         await derived(vault_root, f"{INSIGHTS}/{name}.md")
+                await collection(client, PILOTS, LINKS, [
+                    {"pilot": "Wren", "home": f"evermatter://memory/{spit}", "relay": f"evermatter://memory/{short}"}])
                 run = projector.store_thread_runner(vault_root, operation="test_older_store")
                 await asyncio.to_thread(run, of_the_build_before)
                 assert ends() == ["file:spit.md"]
                 older = await both()
                 assert "[[Spit of land]]" in older[1]["body"]
+                assert [reply["cited_by"]["count"] for reply in older] == [1, 1]
             async with asyncio.timeout(120):
                 while of_the_store("SELECT value FROM store_meta WHERE key = ?", rederive.OWNER_SCHEMA) != [
                         str(rederive.OWNER_SCHEMA_VERSION)]:
