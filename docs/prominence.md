@@ -17,7 +17,8 @@ out of the way.
 For generated files, balanced and maximal apply a bounded adoption rule:
 handing a file to the user is the trigger. The agent keeps the exact bytes of
 every generated file it hands over, at hand-over, under `proactive_capture`, and
-chooses Source or Evidence by semantic role rather than MIME. Drafts it never
+chooses Source or Evidence by semantic role rather than MIME. A helper agent's report
+file is kept in the same way when the work rests on it. Other drafts it never
 hands over stay unwritten, and so do files it writes in your own workspace or
 repository. Without a usable handle, it returns a non-committing handoff status
 instead of claiming a save. Delivery is later and receipt-gated through an
