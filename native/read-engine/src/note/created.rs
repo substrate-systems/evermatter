@@ -141,7 +141,7 @@ impl Saved<'_> {
                 (REVIEWED_NONE, TYPED)
             }
         };
-        let findings = if signal == CONNECTIVITY { J::Arr(vec![self.note.untyped()]) } else { none() };
+        let findings = J::Arr(self.note.findings((signal == CONNECTIVITY).then_some(&self.note.rules.untyped)));
         let disposition = object(vec![
             ("kind", J::str(kind)),
             ("satisfied", J::Bool(true)),
