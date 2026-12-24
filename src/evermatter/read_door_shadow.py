@@ -12,6 +12,8 @@ and names every reason that still forbids a switch.
 
 For a command that is ``on``, the door keeps some of the replies that it served, and the worker answers the same request
 after the caller has the reply (``DoorUpstream.compare_served``). These pairs are judged, kept and counted here as well.
+Once a second read confirms that such a reply was wrong, the store also keeps that the worker answers the command for the
+rest of this release (``Shadow.withdrawn``), so that a door that starts again still knows it.
 
 A change of the store between the two reads explains a difference as well as a fault does, and so does a save that failed
 between them, which each process tells the caller of. Both then read once more, and the result of that takes the first
@@ -112,6 +114,10 @@ _SCHEMA = (
   release TEXT NOT NULL, command TEXT NOT NULL, canary INTEGER NOT NULL, reason TEXT NOT NULL, verdict TEXT NOT NULL,
   class TEXT NOT NULL, since REAL NOT NULL, count INTEGER NOT NULL,
   PRIMARY KEY (release, command, canary, reason, verdict, class))""",
+    # The commands that the door of a release gave back to the worker for good. Only the owner takes a row out.
+    """CREATE TABLE IF NOT EXISTS withdrawn (
+  release TEXT NOT NULL, command TEXT NOT NULL, since TEXT NOT NULL, classes TEXT NOT NULL,
+  PRIMARY KEY (release, command))""",
 )
 
 
@@ -488,6 +494,31 @@ class Shadow:
                             for cls in ("", *json.loads(classes or "[]"))]
             self._connection.executemany("DELETE FROM reads WHERE id = ?", [row[:1] for row in old])
         return counted
+
+    def withdrawn(self) -> dict[str, dict[str, Any]]:
+        """The commands that a door of this release gave back to the worker: where a served reply was wrong, and since
+        when. Whoever cannot read this knows of no command that the engine may answer."""
+        with self._lock:
+            return {command: {"classes": json.loads(classes), "since": since} for command, since, classes in
+                    self._connection.execute(
+                        "SELECT command, since, classes FROM withdrawn WHERE release = ? ORDER BY command", (__version__,))}
+
+    def withdraw(self, command: str, since: str, classes: list[str]) -> None:
+        self._decide("INSERT OR REPLACE INTO withdrawn (release, command, since, classes) VALUES (?, ?, ?, ?)",
+                     (__version__, command, since, json.dumps(classes)))
+
+    def serve_again(self, command: str) -> None:
+        self._decide("DELETE FROM withdrawn WHERE release = ? AND command = ?", (__version__, command))
+
+    def _decide(self, statement: str, values: tuple[str, ...]) -> None:
+        """Write what the next door has to know. A power cut must not take this one, so it waits for the disk."""
+        with self._lock:
+            self._connection.execute("PRAGMA synchronous=FULL")
+            try:
+                with self._connection:
+                    self._connection.execute(statement, values)
+            finally:
+                self._connection.execute("PRAGMA synchronous=NORMAL")
 
     def summary(self) -> dict[str, Any]:
         """For each command: how many of the owner's reads the engine would have answered, why it handed back the

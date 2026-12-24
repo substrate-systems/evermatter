@@ -568,7 +568,8 @@ def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
 
 def test_a_sample_of_what_the_door_served_is_compared_with_the_workers_reply(service, query):
     """Catches an engine that turns wrong once a command is on and serves on, a comparison that counts as one more read
-    of the owner's or that leaves a receipt, and a command that its owner cannot bring back."""
+    of the owner's or that leaves a receipt, a command that a restart of the door brings back by itself, and one that
+    its owner cannot bring back."""
     service.running(**ON)
     page = service.page["path"]
     expected, way = in_time(service, lambda: page_of(service, page))
@@ -604,6 +605,12 @@ def test_a_sample_of_what_the_door_served_is_compared_with_the_workers_reply(ser
     assert "the worker answers read_memory since" in status["summary"]
     assert in_time(service, lambda: page_of(service, page)) == (expected, "withdrawn")
     assert in_time(service, query(columns=["slug"]))[1] == "served", "the other command goes on"
+
+    restarts = status["restarts"]
+    os.kill(service.pid("door"), signal.SIGKILL)
+    service.until(lambda: service.door()["restarts"] > restarts and service.pid("door"), READY_SECONDS)
+    service.until(lambda: service.through(query(columns=["slug"]))[1] == "served", 60)
+    assert in_time(service, lambda: page_of(service, page)) == (expected, "withdrawn"), "a new door knows it too"
     with httpx.Client(transport=httpx.HTTPTransport(uds=str(service.runtime_dir / SOCKET_NAME))) as owner:
         assert owner.post(f"http://door{STATUS_PATH}", content="read_memory").json()["withdrawn"] == {}
     service.until(lambda: read(service, page) == (expected, "served"), 60)

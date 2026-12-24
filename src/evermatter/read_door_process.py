@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -42,6 +43,8 @@ WAIT_SECONDS = 0.25
 _SAMPLES = 256
 #: The pass of a read whose command this door leaves to the worker.
 WITHDRAWN = "withdrawn"
+#: What a door waits for that cannot read which commands those are. It serves none of them meanwhile.
+UNREADABLE = "withdrawals_unreadable"
 #: How long the reads that run may go on once the door is told to end: the ingress waits no longer for any of them.
 FINISH_SECONDS = (read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000
 #: How long the whole end may take, which is less than the manager waits before it kills the door.
@@ -73,9 +76,12 @@ class Door:
         self._held: tuple[str, Served] | None = None
         #: The copy of the last served reply that was wrong, until both sides have read once more.
         self.doubted: str | None = None
-        #: The commands that this door leaves to the worker: where a served reply was wrong, and since when. Only this
-        #: process knows them, so the next door begins without.
+        #: The commands that this release's door leaves to the worker: where a served reply was wrong, and since when.
+        #: The shadow's store keeps them for the next door, once it is there and takes them.
         self.withdrawn: dict[str, dict[str, Any]] = {}
+        self._unkept: set[str] = set()
+        #: Held while one of them is written or taken out, so that both places say the same.
+        self._deciding = threading.Lock()
         self.waiting: str | None = "starting"
         #: The vault whose reads this process serves, once it may serve any.
         self.vault: Path | None = None
@@ -102,7 +108,16 @@ class Door:
 
                 routes = read_door_serve.routes()
                 shadowed = read_door_serve.shadowed() if read_door.commands_in("shadow") else None
-                shadow = read_door_shadow.Shadow(vault.resolve_vault())
+                shadow = None
+                try:
+                    shadow = read_door_shadow.Shadow(vault.resolve_vault())
+                    withdrawn = shadow.withdrawn()
+                except Exception as error:
+                    if shadow is not None:  # each try opens it anew
+                        shadow.close()
+                    if self.waiting != UNREADABLE:
+                        log.warning("the read door cannot read what it gave back to the worker: %s", error)
+                    raise read_door_serve.Pass(UNREADABLE) from error
                 unproven = _unproven(shadow)
                 break
             except read_door_serve.Pass as reason:
@@ -117,7 +132,10 @@ class Door:
             if self._ending:
                 return
             self.routes, self.shadowed, self.shadow, self.waiting = routes, shadowed, shadow, None
+            self.withdrawn = withdrawn
             self._ready_after = time.monotonic() - self._started
+        if withdrawn:
+            log.warning("event=read_door_still_withdrawn commands=%s", json.dumps(withdrawn))
         if unproven:
             log.warning("event=read_door_on_unproven commands=%s", json.dumps(unproven))
         log.info("event=read_door_ready seconds=%.2f", self._ready_after)
@@ -135,22 +153,48 @@ class Door:
         return taken
 
     def withdraw(self, command: str, classes: list[str]) -> None:
-        """Leave every read of the command to the worker, until ``serve_again`` or the end of this process. No read tries
-        whether the engine is right again: what it says about one page says nothing about the others."""
+        """Leave every read of the command to the worker for the rest of this release, or until ``serve_again``. A door
+        starts again without anybody's doing, so its end changes nothing here. No read tries whether the engine is right
+        again: what it says about one page says nothing about the others."""
         with self._lock:
             if command in self.withdrawn:
                 return
             since = datetime.now(UTC).isoformat(timespec="seconds")
             self.withdrawn[command] = {"classes": classes, "since": since}
+            self._unkept.add(command)
         log.warning("event=read_door_withdrew command=%s classes=%s since=%s", command, json.dumps(classes), since)
+        try:
+            self._keep_withdrawn()
+        except Exception:  # noqa: BLE001 - this door knows it all the same, and each status tries to keep it again
+            log.warning("the read door could not keep that it gave %s back", command, exc_info=True)
 
-    def serve_again(self, command: str) -> bool:
-        """Serve a withdrawn command again. False when it is none."""
-        with self._lock:
-            found = self.withdrawn.pop(command, None)
-        if found is not None:
-            log.warning("event=read_door_serves_again command=%s", command)
-        return found is not None
+    def _keep_withdrawn(self) -> None:
+        """Write what the store does not have yet, for the next door."""
+        with self._deciding:
+            with self._lock:
+                unkept = {command: self.withdrawn[command] for command in self._unkept}
+            for command, gone in unkept.items():
+                self.shadow.withdraw(command, gone["since"], gone["classes"])
+                self._unkept.discard(command)
+
+    def serve_again(self, command: str) -> int:
+        """Serve a withdrawn command again, as only its owner asks. The HTTP status for that: 404 when it is not
+        withdrawn, and 503 when nothing changed, because the store is not open yet or does not take it."""
+        if self.shadow is None:
+            return 503
+        with self._deciding:
+            if command not in self.withdrawn:
+                return 404
+            try:
+                self.shadow.serve_again(command)
+            except Exception:  # noqa: BLE001 - the next door would leave it to the worker, so this one does too
+                log.warning("the read door could not take back that it gave %s back", command, exc_info=True)
+                return 503
+            with self._lock:
+                self._unkept.discard(command)
+                del self.withdrawn[command]
+        log.warning("event=read_door_serves_again command=%s", command)
+        return 200
 
     def close(self) -> None:
         """Take no request from now on."""
@@ -199,6 +243,9 @@ class Door:
                 self._passes[attempt.reason] += 1
 
     def status(self) -> dict[str, Any]:
+        if self._unkept:
+            with contextlib.suppress(Exception):  # the log has the first failure
+                self._keep_withdrawn()
         counted = {} if self.shadow is None else self.shadow.summary()
         handed_back = [] if self.shadow is None else self.shadow.handed_back()
         unproven = {} if self.shadow is None else _unproven(self.shadow)
@@ -211,7 +258,8 @@ class Door:
                 "shadow": counted,
                 "handed_back": handed_back,
                 "on_unproven": unproven,
-                "withdrawn": dict(self.withdrawn),
+                # None while the store has not said it yet: no command is served then either.
+                "withdrawn": None if self.shadow is None else dict(self.withdrawn),
                 "ready_after_seconds": None if self._ready_after is None else round(self._ready_after, 2),
                 "served": self._served,
                 "passes": dict(sorted(self._passes.items())),
@@ -271,9 +319,9 @@ class Gate:
         if scope["path"] == read_door.STATUS_PATH:
             # The service's owner posts the name of a withdrawn command to have it served again.
             named = (await _body(receive) or b"").decode("ascii", "replace").strip() if scope["method"] == "POST" else None
-            known = named is None or DOOR.serve_again(named)
+            done = 200 if named is None else await asyncio.to_thread(DOOR.serve_again, named)
             found = await asyncio.to_thread(DOOR.status)
-            await _reply(send, 200 if known else 404, [(b"content-type", b"application/json")], json.dumps(found).encode())
+            await _reply(send, done, [(b"content-type", b"application/json")], json.dumps(found).encode())
             return
         copy = read_door.header(scope, read_door.SHADOW_HEADER)
         if copy is not None:
@@ -359,9 +407,10 @@ class Gate:
         a served read is repeated, so never a write.
 
         A served reply that was wrong is asked about once more, too. If the two differ again while nothing moved, this
-        door serves the command no longer. If not, the first result stands: the caller got that reply.
+        release's door serves the command no longer. If not, the first result stands: the caller got that reply. A
+        commit excuses no difference in what a caller may see, so two of those need no store that stood still.
         """
-        from . import media_brakes, read_door_serve, read_door_shadow, vault
+        from . import media_brakes, read_door_serve, read_door_shadow, reply_judge, vault
 
         sampled = read_door_shadow.SAMPLED in more
         first = next((word for word in more if word != read_door_shadow.SAMPLED), None)
@@ -405,7 +454,10 @@ class Gate:
             wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
                 compared.verdict, compared.classes)
             doubted = first is not None and first == DOOR.doubted
-            confirmed = first is not None and attempt.served and not moved and bool(wrong)
+            confirmed = first is not None and attempt.served and bool(wrong) and (
+                not moved or doubted and reply_judge.GOVERNANCE in wrong)
+            if confirmed:  # before anything that can fail here
+                DOOR.withdraw(command, wrong)
             # When the first copy's row stands, it says that the read was not compared, or that the served reply was wrong.
             stands = first is not None and (
                 compared is None or compared.verdict not in read_door_shadow.JUDGED or doubted and not confirmed)
@@ -428,8 +480,6 @@ class Gate:
             if wrong and not doubted:
                 # The caller has this reply already. The class names where it differs, and never what it says.
                 log.warning("event=read_door_served_another_reply command=%s classes=%s", command, json.dumps(wrong))
-            if confirmed:
-                DOOR.withdraw(command, wrong)
             if first is not None:
                 return False
             if sampled:

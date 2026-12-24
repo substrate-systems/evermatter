@@ -141,8 +141,8 @@ def status(manager: Any) -> dict[str, Any]:
         for command, gone in (door.get("withdrawn") or {}).items():
             found["summary"] += (
                 f"; the worker answers {command} since {gone['since']}, because a served reply was wrong and a second read"
-                f" confirmed it ({'; '.join(gone['classes'])}): the door serves it again after its next start, or once"
-                " the owner clears it")
+                f" confirmed it ({'; '.join(gone['classes'])}): the door serves it again in another release, or once the"
+                " owner clears it")
         ingress = manager.ingress.door.status()
         for command, rest in (ingress.get("resting") or {}).items():
             found["summary"] += (

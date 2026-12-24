@@ -83,7 +83,9 @@ While a read command is `on`, the service SHALL compare a sample of the replies 
 
 ### Requirement: A command goes back to Python once a served reply is proven wrong
 
-When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. If they differ in such a class again at an unmoved store, Python SHALL answer that command until the core's door starts again or the service's owner clears it. No other result SHALL do so.
+When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. If they differ in such a class again at an unmoved store, Python SHALL answer that command for the rest of the release, or until the service's owner clears it. When both pairs differ in what a caller may see, Python SHALL do so also if the store moved. No other result SHALL do so.
+
+A restart of the core's door SHALL NOT bring the command back. When the door cannot read which commands Python has to answer, Python SHALL answer every command.
 
 #### Scenario: A second read confirms the difference
 
@@ -94,13 +96,28 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 
 #### Scenario: A second read does not confirm the difference
 
-- **WHEN** the second replies are equal, the store moves again, or Python does not answer in time
+- **WHEN** the second replies are equal, Python does not answer in time, or the store moves again and the replies do not differ in what a caller may see
 - **THEN** the core goes on to serve the command, and a difference that was found once still counts
+
+#### Scenario: The core shows twice what a caller may not see
+
+- **WHEN** the served reply and the core's second reply both hold a page that Python's hide from the caller, and the store moves during both reads
+- **THEN** Python answers every later read of that command
 
 #### Scenario: The door starts again
 
-- **WHEN** Python answers a command because of a confirmed difference, and the core's door starts again or the owner clears it
+- **WHEN** Python answers a command because of a confirmed difference, and the core's door ends and starts again in the same release
+- **THEN** Python still answers that command, and the status still names the class and the time
+
+#### Scenario: Another release or the owner brings the command back
+
+- **WHEN** Python answers a command because of a confirmed difference, and another release starts or the service's owner clears it
 - **THEN** the core serves the command again, and its replies are compared as before
+
+#### Scenario: Nobody can tell what was proven wrong
+
+- **WHEN** the core's door starts and cannot read the store that keeps the confirmed differences
+- **THEN** Python answers every command, and the status gives that reason
 
 ### Requirement: The status names every reason that forbids a switch
 
