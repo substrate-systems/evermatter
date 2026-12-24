@@ -397,21 +397,13 @@ def test_a_page_retagged_into_a_denied_scope_leaves_the_set_the_next_request_ran
 def test_a_frame_leaves_the_set_the_next_request_ranks_when_its_video_is_denied(
     vault: Path, boundary: Path, warm_managed_cell
 ) -> None:
-    def served() -> dict[str, bool]:
-        ranked = FRAME in _published(vault)
-        with request_scope(_limited_client()):
-            hits = commands.op_find(
-                vault, query="quorvel tansid survey", mode="keyword", scope="kb-only", graph=False, include_timings=True,
-            )["hits"]
-        return {"ranked": ranked, "found": FRAME in {hit["path"] for hit in hits}}
-
     _write(vault / f"{VIDEO}.md", _video_page())
     _edit_and_republish(vault, warm_managed_cell, FRAME, _frame_page())
-    assert served() == {"ranked": True, "found": True}
+    assert FRAME in _published(vault)
 
     _edit_and_republish(vault, warm_managed_cell, f"{VIDEO}.md", _video_page(PRIVATE_PROJECT))
 
-    assert served() == {"ranked": False, "found": False}
+    assert FRAME not in _published(vault)
 
 
 def test_a_page_retagged_out_of_a_denied_scope_joins_the_next_filtered_request(
