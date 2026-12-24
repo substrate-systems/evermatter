@@ -263,6 +263,17 @@ def a_word_that_too_many_rows_hold_is_named_beside_what_was_found(world, _patch)
 
 
 @check()
+def a_word_in_shown_and_unshown_rows_of_one_list_is_not_denied(world, _patch):
+    # Too many rows hold each word to pick from. Every shown row of the list that the turn names holds one of them.
+    packet, _cuts = recalled(world, "hose drawer: is there a coupling for the hose?", reached("parts"))
+    rows = entry_of(packet, "parts")["rows"]
+    assert rows and all("coupling" in row["key"] or "hose" in row["key"] for row in rows), rows
+    said = packet["user_summary"] + " ".join(packet["limits"])
+    assert names_unshown(packet, ("hose", "coupling")) and "in rows that this reply does not show" in said and "shows no row" not in said, said
+    assert "could not search" not in packet["user_summary"] and "Nothing in" not in packet["user_summary"], (said, packet["generation"])
+
+
+@check()
 def a_word_that_too_many_rows_hold_is_named_however_the_recall_ended(world, monkeypatch):
     words, turn = ("bracket",), "do i have a bracket?"
     out_of_time, _cuts = recalled(world, turn, request_budget={"skipped": ["working_set.positions"], "truncated": []})
