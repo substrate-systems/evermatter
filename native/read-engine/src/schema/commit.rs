@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 
-use super::delta::{added, Overlay};
+use super::delta::{added, find, Entry, Overlay};
 use super::{content_hash, digest, filled, Held, Registry};
 use crate::derive::inputs::Inputs;
 use crate::derive::temporal::DateTime;
@@ -108,7 +108,7 @@ impl Saving<'_> {
             page,
             base: held.base.clone(),
             body: overlay(text),
-            is_derived_from: !only_new_labels(registry, &held.overlay, after)?,
+            is_derived_from: !only_new_labels(registry, &held.overlay, after),
         };
         let leaf = leaf(Saved { route: filled(&registry.route, &version), added, saved })?;
         let answer = committed(&request.given, ("paths", J::Arr(Vec::new())), 0, leaf, &[]);
@@ -162,11 +162,11 @@ fn logged(store: &Connection, registry: &Registry, second: &str, told: &str) -> 
 
 /// `rederive._registers_labels_only`: whether the save only adds keys to a registry of labels, so that no page derives
 /// again.
-fn only_new_labels(registry: &Registry, before: &Overlay, after: &Overlay) -> Result<bool, Refusal> {
-    if !registry.holds_labels {
-        return Ok(false);
-    }
-    require(before.own().chain(after.own()).all(|entry| entry.attributes.is_empty()), ArgsUnported)?;
-    let is_kept = |entry: &super::Entry| super::delta::find(&after.entries, &entry.key).is_some_and(|new| new.equals(entry));
-    Ok(before.entries.iter().all(is_kept) && after.entries.len() > before.entries.len())
+fn only_new_labels(registry: &Registry, before: &Overlay, after: &Overlay) -> bool {
+    // Each registry that the overlay holds must keep what it had, and one of them must gain an entry.
+    let pairs = || before.sharing.iter().zip(&after.sharing).map(|((_, before), (_, after))| (before, after));
+    let keeps = |(before, after): (&Vec<Entry>, &Vec<Entry>)| {
+        before.iter().all(|entry| find(after, &entry.key).is_some_and(|new| new.equals(entry)))
+    };
+    registry.holds_labels && pairs().all(keeps) && pairs().any(|(before, after)| after.len() > before.len())
 }

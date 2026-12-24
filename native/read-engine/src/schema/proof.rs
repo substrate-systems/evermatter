@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 use super::delta::apply;
 use super::{opened, schema_memory, Call};
 use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
-use crate::edge::text::registry::rendered;
 use crate::json::J;
 use crate::save::{Decision, Refusal, Request};
 use crate::sha256::hex_digest;
@@ -32,7 +31,7 @@ fn answered(call: &Value) -> Result<J, Refusal> {
     let Decision::Answer(answer) = schema_memory(&request, &store)? else { panic!("a proposal is no commit") };
     let asked = serde_json::from_value::<Call>(request.args.clone()).expect("the arguments").arguments;
     let (registry, held) = opened(&request, &store, &request.inputs()?, &asked)?;
-    let text = rendered(&apply(&registry, &held.overlay, &asked.proposal)?.after.document())?;
+    let text = apply(&registry, &held.overlay, &asked.proposal)?.after.render()?;
     Ok(J::obj([("answer", answer), ("text", J::Str(text))]))
 }
 

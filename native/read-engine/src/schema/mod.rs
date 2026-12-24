@@ -1,4 +1,4 @@
-//! `schema_memory` of a registry whose shipped entries are fixed, so that an overlay only adds:
+//! `schema_memory` of a registry whose shipped entries are fixed, so that an overlay only adds (`FixedPackAdapter`):
 //! what a proposal would register, a save of it, and the way back to a kept version.
 //!
 //! Python's own code is the reference (`vocabulary.registry`, `vocabulary.contract`, `registry_history`). It words every
@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use self::delta::{Entry, Overlay};
-use self::grammar::{calls, Grammar};
+use self::grammar::Grammar;
 use crate::derive::inputs::Inputs;
 use crate::derive::unicode::require_assigned;
 use crate::derive::value::V;
@@ -43,29 +43,17 @@ pub fn schema_memory(request: &Request, store: &Connection) -> Result<Decision, 
         "schema.preview" => {
             let (registry, held) = opened(request, store, &inputs, &asked)?;
             require(asked.is_question(), ArgsUnported)?;
-            let answer = match held.overlay.grammar() {
-                Grammar::Fixed {} => propose::propose(&registry, &held, &asked.proposal),
-                _ => calls::propose(&registry, &held, &asked.proposal),
-            };
-            answer.map(Decision::Answer)
+            propose::propose(&registry, &held, &asked.proposal).map(Decision::Answer)
         }
         "schema.save" => {
             let (registry, held) = opened(request, store, &inputs, &asked)?;
             require(asked.version.is_none(), ArgsUnported)?;
-            let plan = match held.overlay.grammar() {
-                Grammar::Fixed {} => save::save(request, store, inputs, &registry, &held, &asked),
-                _ => calls::save(request, store, inputs, &registry, &held, &asked),
-            };
-            plan.map(|plan| Decision::Commit(Box::new(plan)))
+            save::save(request, store, inputs, &registry, &held, &asked).map(|plan| Decision::Commit(Box::new(plan)))
         }
         "schema.restore" => {
             let (registry, held) = opened(request, store, &inputs, &asked)?;
             require(asked.proposal.is_null(), ArgsUnported)?;
-            let plan = match held.overlay.grammar() {
-                Grammar::Fixed {} => restore::restore(request, store, inputs, &registry, &held, &asked),
-                _ => calls::restore(request, store, inputs, &registry, &held, &asked),
-            };
-            plan.map(|plan| Decision::Commit(Box::new(plan)))
+            restore::restore(request, store, inputs, &registry, &held, &asked).map(|plan| Decision::Commit(Box::new(plan)))
         }
         _ => Err(back(ArgsUnported)),
     }
@@ -139,8 +127,8 @@ struct Registry {
     /// Whether the entries are labels, which no derived row reads by their key.
     holds_labels: bool,
     check: Check,
-    /// How the overlay is written (`grammar::Grammar`), and the closed values of that grammar.
-    grammar: String,
+    /// How the overlay is written, and the closed values of that grammar.
+    grammar: grammar::Word,
     grammar_state: Value,
     shipped: Vec<Value>,
     /// `contract.save_contract` as JSON without spaces, which keeps the order of its fields.
@@ -157,6 +145,12 @@ struct Registry {
     is_clean: bool,
     /// The attributes of the one new row, in the order of the call.
     attribute_order: Vec<String>,
+}
+
+impl Registry {
+    fn shipped(&self) -> Result<Vec<Entry>, Refusal> {
+        self.shipped.iter().map(|row| Entry::shipped(&value(row)?)).collect()
+    }
 }
 
 /// The adapter's own check of an entry.
@@ -208,10 +202,11 @@ fn opened(request: &Request, store: &Connection, inputs: &Inputs, asked: &Asked)
         require(text.len() <= registry.max_bytes, PageUnported)?;
         require_assigned(inputs.versions.unicode, text)?;
     }
-    let shipped = registry.shipped.iter().map(|row| Entry::shipped(&value(row)?)).collect::<Result<Vec<_>, _>>()?;
-    let overlay = Overlay::read(&registry, &shipped, text.as_deref())?;
+    let grammar = Grammar::stated(registry.grammar, &registry.grammar_state)?;
+    let overlay = Overlay::read(&registry, grammar, text.as_deref())?;
     // Python read the same text with another reader of YAML.
     require(digest(&registry.name, &overlay.entries)? == registry.digest, PageUnported)?;
+    overlay.is_as_stated()?;
     let hash = text.as_deref().map_or_else(|| NO_OVERLAY.to_owned(), content_hash);
     Ok((registry, Held { text, base, overlay, hash }))
 }

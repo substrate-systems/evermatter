@@ -1,5 +1,4 @@
-"""What a door states of the vault with a save of a registry that only adds to its shipped entries, as
-`src/schema/mod.rs` reads it.
+"""What a door states of the vault with a save of a vocabulary registry, as `src/schema/mod.rs` reads it.
 
 It holds what Python has in memory: the closed values of the registry's spec, the shipped entries, and the texts of the
 calls that a reply names. So the engine names no registry, no key and no attribute. The overlay's own text is a page of
@@ -20,10 +19,12 @@ from . import (
     document_forms,
     entity_recurrence,
     entity_types,
+    envelope,
     kbdir,
     measurement_units,
     page_fields,
     registry_history,
+    source_taxonomy,
     sync_providers,
     vocabulary_topics,
 )
@@ -46,13 +47,17 @@ _CHECKS: dict[Callable[..., None], dict[str, Any]] = {
 }
 
 
+#: What an adapter without a check of its own asks of an entry.
+_NO_CHECK: dict[str, Any] = {"values": {}}
+
+
 class _Grammar(NamedTuple):
     """How the engine reads and writes the overlay of an adapter's registries (`src/schema/grammar/`)."""
 
     #: The engine's word for it.
     name: str
     #: Whether the engine has every rule of this registry that hangs on the adapter.
-    serves: Callable[[registry.RegistrySpec], bool]
+    serves: Callable[[Path, registry.RegistrySpec], bool]
     #: The closed values of the grammar, for one call.
     state: Callable[[Path, registry.RegistrySpec, Mapping[str, Any]], dict[str, Any]]
     #: The adapter's own check of an entry, as `_CHECKS` says it.
@@ -66,14 +71,32 @@ def _claims(spec: registry.RegistrySpec) -> list[str]:
     return [field.removeprefix("attributes.") for field in fields if field != "key"]
 
 
-def _serves_fixed(spec: registry.RegistrySpec) -> bool:
+def _sharing(root: Path, spec: registry.RegistrySpec) -> list[registry.RegistrySpec]:
+    """Each registry that the overlay of ``spec`` holds, in the order in which a restore names them."""
+    overlay = spec.overlay(root)
+    return [other for other in registry_specs().values() if other.overlay(root) == overlay]
+
+
+def _is_alone(root: Path, spec: registry.RegistrySpec) -> bool:
+    """Whether the overlay holds this registry only, and nothing of it has rules of another adapter's registry."""
+    return not (spec.removal_usage or spec.owner_attributes) and [other.name for other in _sharing(root, spec)] == [spec.name]
+
+
+def _serves_fixed(root: Path, spec: registry.RegistrySpec) -> bool:
     is_plain = not any((spec.usage, "parent" in spec.fields, _claims(spec)))
-    return is_plain and spec.adapter._check in _CHECKS  # noqa: SLF001
+    return is_plain and spec.adapter._check in _CHECKS and _is_alone(root, spec)  # noqa: SLF001
+
+
+def _counts(root: Path, spec: registry.RegistrySpec, call: Mapping[str, Any]) -> dict[str, int] | None:
+    """How many pages use each key. Only the answer to a proposal shows it."""
+    if call.get("operation") != "schema.preview":
+        return None
+    usage = contract._usage(root, spec, registry.load(spec, root))  # noqa: SLF001
+    return dict(usage.counts) if usage.available else None
 
 
 def _entity_types(root: Path, spec: registry.RegistrySpec, call: Mapping[str, Any]) -> dict[str, Any]:
-    """The closed values that `entity_types` reads an overlay by, and for a proposal what Python counts of the entries."""
-    usage = contract._usage(root, spec, registry.load(spec, root)) if call.get("operation") == "schema.preview" else None  # noqa: SLF001
+    """The closed values that `entity_types` reads an overlay by."""
     return {
         "optional_fields": sorted(entity_types.SUPPORTED_OPTIONAL_FRONTMATTER),
         "unsafe_characters": "".join(sorted(entity_types._RESERVED_PATH_CHARS)),  # noqa: SLF001
@@ -85,8 +108,48 @@ def _entity_types(root: Path, spec: registry.RegistrySpec, call: Mapping[str, An
             "cardinalities": list(entity_types.FACET_CARDINALITIES),
             "kinds": list(entity_types.FACET_VALUE_KINDS),
         },
-        "named_by": _claims(spec),
-        "counts": dict(usage.counts) if usage is not None and usage.available else None,
+        "claims": _claims(spec),
+        "counts": _counts(root, spec, call),
+    }
+
+
+#: What only one axis of the source taxonomy reads in a row, beside its owner's value
+#: (`source_taxonomy._definition_from_entry`).
+_READS = {"source_kind": ["sensitivity"], "domain": ["parent"]}
+
+
+def _serves_taxonomy(root: Path, spec: registry.RegistrySpec) -> bool:
+    # The engine reads every section of the overlay, so it has to know each registry that has one there.
+    return all(
+        type(other.adapter) is source_taxonomy._Adapter  # noqa: SLF001
+        and len(other.owner_attributes) <= 1 and other.owner_attributes <= set(envelope.RANGES)
+        for other in _sharing(root, spec)
+    )
+
+
+def _taxonomy(root: Path, spec: registry.RegistrySpec, call: Mapping[str, Any]) -> dict[str, Any]:
+    """The closed values that `source_taxonomy` reads an overlay by, for every registry with a section there."""
+    def section(shared: registry.RegistrySpec) -> dict[str, Any]:
+        owned = sorted(shared.owner_attributes)
+        return {
+            "name": shared.name,
+            "section": shared.adapter.section,
+            "reads": _READS[shared.adapter.axis],
+            "owner_value": {"field": owned[0], "values": list(envelope.RANGES[owned[0]])} if owned else None,
+            "shipped": _shipped(shared),
+            "digest": registry.load(shared, root).effective_digest,
+        }
+
+    header = source_taxonomy._BOOTSTRAP_HEADER.splitlines(keepends=True)  # noqa: SLF001
+    return {
+        "own": spec.name,
+        "header": "".join(line for line in header if line.startswith("#")),
+        "schema_version": source_taxonomy.SCHEMA_VERSION,
+        "sections": [section(shared) for shared in _sharing(root, spec)],
+        "max_key": source_taxonomy.MAX_KEY_LENGTH,
+        "reserved_names": sorted(source_taxonomy._RESERVED_DEVICE_NAMES),  # noqa: SLF001
+        "claims": _claims(spec),
+        "counts": _counts(root, spec, call),
     }
 
 
@@ -98,7 +161,9 @@ _GRAMMARS: dict[type, _Grammar] = {
         "fixed", _serves_fixed, lambda _root, _spec, _call: {}, lambda spec: _CHECKS[spec.adapter._check]),  # noqa: SLF001
     # Its reader finds every fault of an entry, and the engine reads as it does.
     entity_types._Adapter: _Grammar(  # noqa: SLF001
-        "entity_types", lambda _spec: True, _entity_types, lambda _spec: {"values": {}, "paths": []}),
+        "entity_types", _is_alone, _entity_types, lambda _spec: _NO_CHECK),
+    source_taxonomy._Adapter: _Grammar(  # noqa: SLF001
+        "source_taxonomy", _serves_taxonomy, _taxonomy, lambda _spec: _NO_CHECK),
 }
 
 
@@ -121,21 +186,21 @@ def state(vault_root: Path, call: Mapping[str, Any]) -> dict[str, Any]:
 def _is_served(root: Path, spec: registry.RegistrySpec) -> bool:
     """Whether the engine has every rule of this registry, for the vault's one public instance."""
     grammar = _GRAMMARS.get(type(spec.adapter))
-    if grammar is None or not grammar.serves(spec):
-        return False
-    if instances.configuration(root) is not None:
+    if grammar is None or instances.configuration(root) is not None:
         return False
     # A rule that only another registry has today. One that gains it goes back to Python.
     needs_python = (
-        spec.removal_usage, spec.root_revert, spec.revert_replacement, spec.commit_guard, spec.replacement_required,
-        spec.owner_attributes, spec.cross_registry,
+        spec.root_revert, spec.revert_replacement, spec.commit_guard, spec.replacement_required, spec.cross_registry,
     )
-    overlay = spec.overlay(root)
     return (
         not any(needs_python)
-        and [other.name for other in registry_specs().values() if other.overlay(root) == overlay] == [spec.name]
-        and rederive.is_overlay_source(root, overlay.relative_to(root).as_posix())
+        and grammar.serves(root, spec)
+        and rederive.is_overlay_source(root, spec.overlay(root).relative_to(root).as_posix())
     )
+
+
+def _shipped(spec: registry.RegistrySpec) -> list[dict[str, Any]]:
+    return [entry.as_dict() for entry in registry.effective_entries(spec, None).values()]
 
 
 def _is_open(root: Path, spec: registry.RegistrySpec) -> bool:
@@ -166,7 +231,8 @@ def _registry(root: Path, spec: registry.RegistrySpec, call: Mapping[str, Any]) 
         "title": kbdir.managed_relative(overlay),
         "entities": entity_recurrence.entities_prefix(),
         "fields": sorted(spec.fields),
-        "attributes": sorted(spec.attributes),
+        # One that only the owner may set is no attribute of a proposal, and its save goes back.
+        "attributes": sorted(spec.attributes - spec.owner_attributes),
         "immutable": sorted(spec.immutable),
         "cap": spec.cap,
         "max_bytes": registry.MAX_OVERLAY_BYTES,
@@ -174,7 +240,7 @@ def _registry(root: Path, spec: registry.RegistrySpec, call: Mapping[str, Any]) 
         "check": {"values": None, "paths": [], "reads": [], **grammar.check(spec)},
         "grammar": grammar.name,
         "grammar_state": grammar.state(root, spec, call),
-        "shipped": [entry.as_dict() for entry in registry.effective_entries(spec, None).values()],
+        "shipped": _shipped(spec),
         "contract": json.dumps(contract.save_contract(spec), ensure_ascii=False, separators=(",", ":")),
         "principal": registry_history._principal_fields(),  # noqa: SLF001
         "route": contract._restore_route(spec, _VERSION).split(_VERSION),  # noqa: SLF001

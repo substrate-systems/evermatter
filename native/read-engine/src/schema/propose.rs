@@ -1,20 +1,25 @@
 //! What a save of a delta would register, and which entries it resembles (`contract.propose`).
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use super::delta::{apply, find, token, Entry};
+use super::grammar::Grammar;
 use super::{Held, Registry};
 use crate::json::J;
-use crate::note::back;
-use crate::protocol::Reason::RegistrySkew;
+use crate::note::{back, require};
+use crate::protocol::Reason::{ArgsUnported, RegistrySkew};
 use crate::save::Refusal;
 
 /// `contract.NEAR_DUPLICATE_DISTANCE`.
-pub const NEAR: usize = 2;
+const NEAR: usize = 2;
 
 pub fn propose(registry: &Registry, held: &Held, delta: &Value) -> Result<J, Refusal> {
     let change = apply(registry, &held.overlay, delta)?;
     let before = &held.overlay.entries;
+    let grammar = &held.overlay.grammar;
+    let (claims, counts) = (grammar.claims(), grammar.counts());
     let (mut rows, mut collisions, mut near) = (Vec::new(), Vec::new(), Vec::new());
     for key in &change.touched {
         let entry = change.entry(key)?;
@@ -30,18 +35,17 @@ pub fn propose(registry: &Registry, held: &Held, delta: &Value) -> Result<J, Ref
             rows.push(J::obj(row(key, true)?.into_iter().chain([("action", J::str("deprecated"))])));
             continue;
         }
-        let same = colliding(before, entry);
-        near.extend(resembling(before, entry, &same));
+        let same = colliding(before, entry, claims);
+        near.extend(resembling(before, entry, &same, claims, counts));
         collisions.extend(same.into_iter().map(|(owner, field, value, held)| {
             J::obj([
                 ("key", J::str(owner)),
-                ("field", J::str(field)),
+                ("field", J::Str(field)),
                 ("value", J::str(value)),
-                ("existing_field", J::str(held)),
+                ("existing_field", J::Str(held)),
             ])
         }));
-        // An entry takes attributes from its parent alone, and no registry of this kind has parents.
-        let inherited = ("inherited", J::Obj(Vec::new()));
+        let inherited = ("inherited", inherited(registry, grammar, before, entry)?);
         rows.push(J::obj(row(key, find(before, key).is_some())?.into_iter().chain([inherited])));
     }
     let contract = J::parse(&registry.contract, false).ok_or_else(|| back(RegistrySkew))?;
@@ -52,7 +56,7 @@ pub fn propose(registry: &Registry, held: &Held, delta: &Value) -> Result<J, Ref
         ("entries", J::Arr(rows)),
         ("collisions", J::Arr(collisions)),
         ("near_duplicates", J::Arr(near)),
-        ("counts", J::str("unavailable")),
+        ("counts", J::str(if counts.is_some() { "available" } else { "unavailable" })),
         ("findings", J::Arr(Vec::new())),
         ("save", contract),
     ];
@@ -62,11 +66,31 @@ pub fn propose(registry: &Registry, held: &Held, delta: &Value) -> Result<J, Ref
     Ok(J::obj(reply))
 }
 
+/// `contract._inherited`: what the entry takes from its parent because it does not say it.
+fn inherited(registry: &Registry, grammar: &Grammar, before: &[Entry], entry: &Entry) -> Result<J, Refusal> {
+    let parent = entry.parent.as_ref().and_then(|parent| find(before, parent));
+    let mut taken = Vec::new();
+    for (name, value) in parent.iter().flat_map(|parent| &parent.attributes) {
+        if entry.attribute(name).is_some() {
+            continue;
+        }
+        if registry.attributes.contains(name) {
+            taken.push((name.clone(), value.json()?));
+        } else {
+            // Python names the owner's value too. Any other one is the product's, which no entry inherits.
+            require(!grammar.is_owners(name), ArgsUnported)?;
+        }
+    }
+    Ok(J::Obj(taken))
+}
+
 /// `contract._tokens`: each word that the entry claims, with the field that claims it.
-pub fn tokens(entry: &Entry) -> Vec<(String, &'static str)> {
-    let label = (!entry.label.is_empty()).then_some((&entry.label, "label"));
-    let named = [(&entry.key, "key")].into_iter().chain(label).chain(entry.aliases.iter().map(|alias| (alias, "aliases")));
-    let mut tokens: Vec<(String, &'static str)> = Vec::new();
+fn tokens(entry: &Entry, claims: &[String]) -> Vec<(String, String)> {
+    let label = (!entry.label.is_empty()).then(|| (entry.label.as_str(), "label".to_owned()));
+    let aliases = entry.aliases.iter().map(|alias| (alias.as_str(), "aliases".to_owned()));
+    let claimed = claims.iter().filter_map(|name| Some((entry.attribute(name)?.as_str()?, format!("attributes.{name}"))));
+    let named = [(entry.key.as_str(), "key".to_owned())].into_iter().chain(label).chain(aliases).chain(claimed);
+    let mut tokens: Vec<(String, String)> = Vec::new();
     for (text, field) in named {
         let token = token(text);
         if !token.is_empty() && tokens.iter().all(|(held, _)| *held != token) {
@@ -78,13 +102,13 @@ pub fn tokens(entry: &Entry) -> Vec<(String, &'static str)> {
 
 /// `contract._collisions`: the owner of a word, the field and the word, and the field of the owner. The first entry that
 /// claims a word owns it.
-fn colliding<'a>(before: &'a [Entry], entry: &Entry) -> Vec<(&'a str, &'static str, String, &'static str)> {
-    let others: Vec<_> = before.iter().filter(|other| other.key != entry.key).map(|other| (other, tokens(other))).collect();
+fn colliding<'a>(before: &'a [Entry], entry: &Entry, claims: &[String]) -> Vec<(&'a str, String, String, String)> {
+    let others: Vec<_> = before.iter().filter(|other| other.key != entry.key).map(|other| (other, tokens(other, claims))).collect();
     let owner = |word: &str| {
         let held = others.iter().map(|(other, words)| (other, words.iter().find(|(held, _)| held == word)));
-        held.filter_map(|(other, word)| Some((other.key.as_str(), word?.1))).next()
+        held.filter_map(|(other, word)| Some((other.key.as_str(), word?.1.clone()))).next()
     };
-    let found = tokens(entry).into_iter().filter_map(|(word, field)| {
+    let found = tokens(entry, claims).into_iter().filter_map(|(word, field)| {
         let (key, held) = owner(&word)?;
         Some((key, field, word, held))
     });
@@ -92,14 +116,17 @@ fn colliding<'a>(before: &'a [Entry], entry: &Entry) -> Vec<(&'a str, &'static s
 }
 
 /// `contract._near_duplicates`.
-fn resembling(before: &[Entry], entry: &Entry, same: &[(&str, &str, String, &str)]) -> Vec<J> {
-    let mine = tokens(entry);
+fn resembling(
+    before: &[Entry], entry: &Entry, same: &[(&str, String, String, String)], claims: &[String],
+    counts: Option<&BTreeMap<String, i64>>,
+) -> Vec<J> {
+    let mine = tokens(entry, claims);
     let mut near: Vec<(usize, &Entry)> = Vec::new();
     for other in before {
         if other.key == entry.key || same.iter().any(|(owner, ..)| *owner == other.key) {
             continue;
         }
-        let theirs = tokens(other);
+        let theirs = tokens(other, claims);
         let pairs = mine.iter().flat_map(|(one, _)| theirs.iter().map(move |(two, _)| distance(one, two)));
         if let Some(distance) = pairs.min().filter(|distance| *distance <= NEAR) {
             near.push((distance, other));
@@ -107,17 +134,19 @@ fn resembling(before: &[Entry], entry: &Entry, same: &[(&str, &str, String, &str
     }
     near.sort_by(|(one, first), (two, second)| (one, &first.key).cmp(&(two, &second.key)));
     let row = |(distance, other): (usize, &Entry)| {
-        J::obj([
+        let count = counts.map(|counts| ("count", J::Int(counts.get(&other.key).copied().unwrap_or(0))));
+        let row = [
             ("key", J::str(&other.key)),
             ("distance", J::Int(distance as i64)),
             ("status", J::str(&other.status)),
-        ])
+        ];
+        J::obj(row.into_iter().chain(count))
     };
     near.into_iter().map(row).collect()
 }
 
 /// `project_keys._levenshtein` of two tokens, which are ASCII. Past `NEAR` any larger number.
-pub fn distance(one: &str, two: &str) -> usize {
+fn distance(one: &str, two: &str) -> usize {
     if one.len().abs_diff(two.len()) > NEAR {
         return NEAR + 1;
     }

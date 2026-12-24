@@ -6,7 +6,6 @@ use super::commit::{Saved, Saving};
 use super::delta::{apply, find, Change};
 use super::{filled, Asked, Held, Registry};
 use crate::derive::inputs::Inputs;
-use crate::edge::text::registry::rendered;
 use crate::json::J;
 use crate::note::back;
 use crate::protocol::Reason::ArgsUnported;
@@ -19,12 +18,12 @@ pub fn save(
     let why = asked.reason()?;
     held.is_expected(asked)?;
     let change = apply(registry, &held.overlay, &asked.proposal)?;
-    let text = rendered(&change.after.document())?;
+    let text = change.after.render()?;
     let saving = Saving { request, registry, held, operation: "save", why, text, after: &change.after };
     saving.plan(store, inputs, |saved| answer(registry, held, &change, why, saved))
 }
 
-pub fn answer(registry: &Registry, held: &Held, change: &Change, why: &str, saved: Saved) -> Result<J, Refusal> {
+fn answer(registry: &Registry, held: &Held, change: &Change, why: &str, saved: Saved) -> Result<J, Refusal> {
     let mut answer = vec![
         ("subject", J::str(&registry.name)),
         ("valid", J::Bool(true)),

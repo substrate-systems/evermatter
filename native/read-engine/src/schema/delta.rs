@@ -1,8 +1,8 @@
-//! What a delta makes of an overlay (`registry.apply_delta`, `FixedPackAdapter`).
+//! What a delta makes of an overlay (`registry.apply_delta`).
 
 use serde_json::Value;
 
-use super::grammar::Grammar;
+use super::grammar::{Document, Grammar};
 use super::{value, Check, Registry};
 use crate::derive::unicode::{casefold, strip};
 use crate::derive::value::V;
@@ -149,57 +149,34 @@ impl Entry {
     }
 }
 
-/// The overlay of a registry and every entry that is then in effect: the shipped ones first, then those of the overlay
-/// in its own order.
+/// The overlay of a registry and every entry that is then in effect.
 #[derive(Clone)]
 pub struct Overlay {
-    grammar: Grammar,
-    document: V,
+    pub grammar: Grammar,
+    pub document: Document,
     pub entries: Vec<Entry>,
+    /// The entries of each registry that this overlay holds (`Said::sharing`).
+    pub sharing: Vec<(String, Vec<Entry>)>,
 }
 
 impl Overlay {
-    /// The adapter's `document` and `parse_document`.
-    pub fn read(registry: &Registry, shipped: &[Entry], text: Option<&str>) -> Result<Overlay, Refusal> {
-        let grammar = Grammar::stated(registry)?;
+    pub fn read(registry: &Registry, grammar: Grammar, text: Option<&str>) -> Result<Overlay, Refusal> {
         let document = grammar.document(text)?;
-        Overlay::parsed(registry, shipped, grammar, document)
+        Overlay::parsed(registry, grammar, document)
     }
 
-    /// `parse_document`.
-    fn parsed(registry: &Registry, shipped: &[Entry], grammar: Grammar, document: V) -> Result<Overlay, Refusal> {
-        let entries = grammar.entries(registry, shipped, &document)?;
-        validate_replacements(&entries)?;
-        Ok(Overlay { grammar, document, entries })
+    fn parsed(registry: &Registry, grammar: Grammar, document: Document) -> Result<Overlay, Refusal> {
+        let said = grammar.read(registry, &document)?;
+        validate_replacements(&said.entries)?;
+        Ok(Overlay { grammar, document, entries: said.entries, sharing: said.sharing })
     }
 
-    pub fn grammar(&self) -> &Grammar {
-        &self.grammar
-    }
-
-    pub fn document(&self) -> V {
-        self.document.clone()
-    }
-
-    /// The text that a save of the overlay writes.
-    pub fn text(&self) -> Result<String, Refusal> {
-        self.grammar.write(&self.document)
-    }
-
-    fn put(&mut self, entry: &Entry) -> Result<(), Refusal> {
-        self.grammar.put(&mut self.document, entry)?;
+    fn put(&mut self, entry: Entry) -> Result<(), Refusal> {
+        self.grammar.put(&mut self.document, &entry, find(&self.entries, &entry.key))?;
         match self.entries.iter_mut().find(|held| held.key == entry.key) {
-            Some(held) => *held = entry.clone(),
-            None => self.entries.push(entry.clone()),
+            Some(held) => *held = entry,
+            None => self.entries.push(entry),
         }
-        Ok(())
-    }
-
-    /// Takes an entry out that nothing uses.
-    #[allow(dead_code)] // only Python counts the uses of a key
-    fn remove(&mut self, key: &str) -> Result<(), Refusal> {
-        self.grammar.remove(&mut self.document, key)?;
-        self.entries.retain(|held| held.key != key);
         Ok(())
     }
 
@@ -248,11 +225,10 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
     let mut after = before.clone();
     let mut touched: Vec<String> = Vec::new();
     let mut touch = |after: &mut Overlay, entry: Entry| {
-        after.put(&entry)?;
         if !touched.contains(&entry.key) {
-            touched.push(entry.key);
+            touched.push(entry.key.clone());
         }
-        Ok::<_, Refusal>(())
+        after.put(entry)
     };
     if let Some((key, row)) = upsert {
         let base = find(&after.entries, key);
@@ -264,7 +240,7 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
         touch(&mut after, entry)?;
     }
     if let Some((key, given)) = alias {
-        let base = own(&after, key)?;
+        let base = known(&after, key)?;
         // Python takes the row of an alias as one with that field, which a registry without aliases then refuses.
         let row = V::Map(vec![(V::str("aliases"), value(given)?)]);
         let entry = patched(registry, key, &row, Some(base))?;
@@ -282,12 +258,15 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
     }
     for (at, key) in remove.iter().enumerate() {
         require(!named.contains(key) && !remove[..at].contains(key), ArgsUnported)?;
-        if own(&after, key)?.is_active() {
+        let base = known(&after, key)?;
+        require(!base.is_shipped, ArgsUnported)?;
+        after.grammar.remove()?;
+        if base.is_active() {
             turned.push((key, None));
         }
     }
     for (key, replacement) in turned {
-        let base = own(&after, key)?;
+        let base = known(&after, key)?;
         if !base.is_active() {
             require(base.replaced_by.as_deref() == replacement, ArgsUnported)?;
             continue;
@@ -296,9 +275,8 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
         let entry = Entry { status, replaced_by, ..base.clone() };
         touch(&mut after, entry)?;
     }
-    let shipped: Vec<Entry> = before.entries.iter().filter(|entry| entry.is_shipped).cloned().collect();
-    // A fault that the document gets here is the proposal's.
-    let after = Overlay::parsed(registry, &shipped, after.grammar, after.document)
+    // The text that is there had no fault, so one that is there now is the proposal's.
+    let after = Overlay::parsed(registry, after.grammar, after.document)
         .map_err(|refusal| if refusal == back(PageUnported) { back(ArgsUnported) } else { refusal })?;
     require(after.own().count() <= registry.cap, ArgsUnported)?;
     check(&registry.check, before, &after)?;
@@ -332,18 +310,19 @@ pub fn find<'a>(entries: &'a [Entry], key: &str) -> Option<&'a Entry> {
     entries.iter().find(|entry| entry.key == key)
 }
 
-/// An entry that a save may change.
-fn own<'a>(overlay: &'a Overlay, key: &str) -> Result<&'a Entry, Refusal> {
-    find(&overlay.entries, key).filter(|entry| !entry.is_shipped).ok_or_else(|| back(ArgsUnported))
+/// An entry that a verb changes. The grammar says whether a shipped one may be.
+fn known<'a>(overlay: &'a Overlay, key: &str) -> Result<&'a Entry, Refusal> {
+    find(&overlay.entries, key).ok_or_else(|| back(ArgsUnported))
 }
 
-/// `registry._patch`. Each field and attribute must be one that the registry takes, and no shipped entry changes.
+/// `registry._patch`. Each field and attribute of the row must be one that the registry takes.
 pub fn patched(registry: &Registry, key: &str, row: &V, base: Option<&Entry>) -> Result<Entry, Refusal> {
-    require(base.is_none_or(|base| !base.is_shipped), ArgsUnported)?;
     require(fields(row)?.iter().all(|(name, _)| registry.fields.iter().any(|field| field == name)), ArgsUnported)?;
-    let entry = Entry::over(key, row, base)?;
-    require(entry.attributes.iter().all(|(name, _)| registry.attributes.contains(name)), ArgsUnported)?;
-    Ok(entry)
+    if let Some(attributes) = row.get("attributes") {
+        let is_known = |(name, _): &(&str, &V)| registry.attributes.iter().any(|attribute| attribute == name);
+        require(fields(attributes)?.iter().all(is_known), ArgsUnported)?;
+    }
+    Entry::over(key, row, base)
 }
 
 /// The row of the call with its attributes in the caller's order.

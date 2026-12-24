@@ -6,18 +6,20 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::Deserialize;
+use serde_json::Value;
 
-use super::super::delta::{find, strings, Entry, ACTIVE, DEPRECATED};
-use super::{below, set};
+use super::{Document, Said};
 use crate::derive::unicode::{casefold, lower, nfkc, strip};
 use crate::derive::value::{load, Loaded, V};
 use crate::note::{back, require};
-use crate::protocol::Reason::{ArgsUnported, PageUnported};
+use crate::protocol::Reason::{ArgsUnported, PageUnported, RegistrySkew};
 use crate::save::Refusal;
+use crate::schema::delta::{find, strings, Entry, ACTIVE, DEPRECATED};
+use crate::schema::Registry;
 
 const VERSION: &str = "schema_version";
 /// The part of the document that holds the rows by their key.
-pub const ROWS: &str = "entity_types";
+const ROWS: &str = "entity_types";
 const FACETS: &str = "facets";
 /// The fields of a row that are no list of the overlay.
 const FOLDER: &str = "folder";
@@ -39,9 +41,9 @@ const FIELDS: [&str; 8] = [FOLDER, "label", "aliases", GUIDANCE, PARENT, "status
 const MAX_FACET_NAME: usize = 40;
 
 /// The closed values that `entity_types` holds, and what Python counts of the entries.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct State {
+pub struct EntityTypes {
     /// The fields of a page's header that a type may name (`SUPPORTED_OPTIONAL_FRONTMATTER`).
     optional_fields: BTreeSet<String>,
     /// The characters and the names that no folder has (`_safe_folder`).
@@ -49,12 +51,12 @@ pub struct State {
     unsafe_names: BTreeSet<String>,
     facets: Facets,
     /// The attributes that claim a name as the label does (`contract._tokens`).
-    pub named_by: Vec<String>,
+    pub claims: Vec<String>,
     /// For a proposal, how many pages each type has. None for a save, and where Python cannot count them now.
     pub counts: Option<BTreeMap<String, i64>>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Facets {
     most: usize,
@@ -66,9 +68,9 @@ struct Facets {
 }
 
 /// `_Adapter.document`. A document without a version has a finding, so Python's `setdefault` of it is never reached.
-pub fn document(text: Option<&str>) -> Result<V, Refusal> {
+pub fn document(text: Option<&str>) -> Result<Document, Refusal> {
     let Some(text) = text else {
-        return Ok(V::Map(vec![(V::str(VERSION), V::Int(1)), (V::str(ROWS), V::Map(Vec::new()))]));
+        return Ok(vec![(V::str(VERSION), V::Int(1)), (V::str(ROWS), V::Map(Vec::new()))]);
     };
     let Loaded::Value { value: V::Map(mut document), unique: true } = load(text)? else { return Err(back(PageUnported)) };
     let is_part = |name: &V| matches!(name.as_str(), Some(VERSION | ROWS | FACETS));
@@ -81,14 +83,18 @@ pub fn document(text: Option<&str>) -> Result<V, Refusal> {
         }
         None => document.push((V::str(ROWS), V::Map(Vec::new()))),
     }
-    let document = V::Map(document);
     // Python also reads `true` and `1.0` as the version one.
-    require(document.get(VERSION) == Some(&V::Int(1)), PageUnported)?;
+    require(part(&document, VERSION) == Some(&V::Int(1)), PageUnported)?;
     Ok(document)
 }
 
+fn part<'a>(document: &'a Document, name: &str) -> Option<&'a V> {
+    document.iter().find(|(held, _)| held.as_str() == Some(name)).map(|(_, value)| value)
+}
+
 /// `_Adapter.put`.
-pub fn put(document: &mut V, entry: &Entry) -> Result<(), Refusal> {
+pub fn put(document: &mut Document, entry: &Entry, base: Option<&Entry>) -> Result<(), Refusal> {
+    require(base.is_none_or(|base| !base.is_shipped), ArgsUnported)?;
     let lists = LISTS.iter().filter_map(|name| Some((*name, plain(entry.attribute(name)?))));
     let mut fields = vec![
         ("label", V::str(&entry.label)),
@@ -98,7 +104,9 @@ pub fn put(document: &mut V, entry: &Entry) -> Result<(), Refusal> {
     for (name, list) in lists {
         fields.push((name, list?));
     }
-    let rows = below(document, ROWS)?;
+    let Some((_, V::Map(rows))) = document.iter_mut().find(|(name, _)| name.as_str() == Some(ROWS)) else {
+        return Err(back(PageUnported));
+    };
     let is_there = rows.iter().any(|(key, _)| key.as_str() == Some(&entry.key));
     if !is_there {
         fields.insert(0, (FOLDER, entry.attribute(FOLDER).cloned().unwrap_or(V::Null)));
@@ -121,6 +129,14 @@ pub fn put(document: &mut V, entry: &Entry) -> Result<(), Refusal> {
         row.retain(|(name, _)| name.as_str() != Some(SELF_IDENTITY));
     }
     Ok(())
+}
+
+/// Sets a field as Python's `dict` does: a new one comes last, and an old one keeps its place.
+fn set(fields: &mut Vec<(V, V)>, name: &str, value: V) {
+    match fields.iter_mut().find(|(held, _)| held.as_str() == Some(name)) {
+        Some((_, held)) => *held = value,
+        None => fields.push((V::str(name), value)),
+    }
 }
 
 fn below_key<'a>(rows: &'a mut [(V, V)], key: &str) -> Result<&'a mut Vec<(V, V)>, Refusal> {
@@ -192,10 +208,20 @@ struct Taken {
     folders: HashSet<String>,
 }
 
-impl State {
+impl EntityTypes {
+    pub fn stated(state: &Value) -> Result<EntityTypes, Refusal> {
+        EntityTypes::deserialize(state).map_err(|_| back(RegistrySkew))
+    }
+
+    /// `_Adapter.parse_document`.
+    pub fn read(&self, registry: &Registry, document: &Document) -> Result<Said, Refusal> {
+        let entries = self.entries(&registry.shipped()?, document)?;
+        Ok(Said { sharing: vec![(registry.name.clone(), entries.clone())], entries })
+    }
+
     /// `_parse_extension_data` and `_Adapter.entries`.
-    pub fn entries(&self, shipped: &[Entry], document: &V) -> Result<Vec<Entry>, Refusal> {
-        let Some(V::Map(rows)) = document.get(ROWS) else { return Err(back(PageUnported)) };
+    fn entries(&self, shipped: &[Entry], document: &Document) -> Result<Vec<Entry>, Refusal> {
+        let Some(V::Map(rows)) = part(document, ROWS) else { return Err(back(PageUnported)) };
         let mut taken = Taken { names: HashSet::new(), folders: HashSet::new() };
         for entry in shipped {
             let folder = entry.attribute(FOLDER).and_then(V::as_str).ok_or_else(|| back(PageUnported))?;
@@ -220,7 +246,7 @@ impl State {
             let is_known = |next: &String| find(&entries, next).is_some();
             require(entry.replaced_by.as_ref().is_none_or(is_known), PageUnported)?;
         }
-        self.check_facets(document.get(FACETS), &entries)?;
+        self.check_facets(part(document, FACETS), &entries)?;
         Ok(entries)
     }
 

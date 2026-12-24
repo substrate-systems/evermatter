@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import pickle
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +26,7 @@ from test_schema_saves import (  # noqa: F401
     REFUSED,
     TRAPS,
     _frame,
+    _made,
     _proposed,
     _upsert,
     inputs,
@@ -295,15 +295,6 @@ def test_a_policy_that_comes_between_gives_the_save_of_a_type_to_python(service)
     assert saved("bucket", "Bucket", "Buckets") == {"conflict": 1}
     keys = {entry["key"] for entry in asked("inspect")["entries"]}
     assert {"trowel", "bucket"} <= keys
-
-
-def _made(binary: str, folder: Path, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:  # noqa: F811
-    """What the engine makes of the calls (`src/schema/grammar/proof.rs`)."""
-    (folder / "calls.json").write_text(json.dumps(calls), encoding="utf-8")
-    subprocess.run(  # noqa: S603
-        [binary, "--ignored", "--exact", "schema::grammar::proof::answer_the_proposals"], check=True, timeout=120,
-        env={**os.environ, "EVERMATTER_SCHEMA_CALLS": str(folder)})
-    return json.loads((folder / "made.json").read_text(encoding="utf-8"))
 
 
 def _wrong(binary, inputs, tmp_path, proposals) -> list[str]:  # noqa: F811

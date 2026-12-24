@@ -1,134 +1,164 @@
-//! The grammars of the overlays. A registry's adapter in Python has one, and the state names it with its closed values.
+//! How a registry writes its overlay. The state names the grammar and gives its closed values. Everything else in
+//! `schema` is the same for each registry.
 //!
-//! An overlay asks its grammar for four things: to read the text into rows and entries, to put an entry, to remove one,
-//! and to write the document. All the rest of `schema` is the same for every registry.
+//! An overlay asks its grammar for four things: what a text says, to put an entry into the document, to take one out, and
+//! the text of the document. To port another grammar, add a file with those and a variant here.
 
-pub mod calls;
 mod entity_types;
 mod fixed;
 mod ordered;
-#[cfg(test)]
-mod proof;
+mod taxonomy;
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::Value;
 
-use super::delta::Entry;
+use self::entity_types::EntityTypes;
+use self::taxonomy::Taxonomy;
+use super::delta::{Entry, Overlay};
 use super::Registry;
 use crate::derive::value::V;
 use crate::note::back;
-use crate::protocol::Reason::RegistrySkew;
+use crate::protocol::Reason::{ArgsUnported, RegistrySkew};
 use crate::save::Refusal;
 
-/// The grammar that the word `grammar` of the state names, with the values of `grammar_state`.
-#[derive(Clone, Deserialize)]
-#[serde(tag = "grammar", content = "grammar_state", rename_all = "snake_case", deny_unknown_fields)]
+/// The top of an overlay's document, in its own order.
+pub type Document = Vec<(V, V)>;
+
+/// What a document says.
+pub struct Said {
+    /// The entries of the registry that are in effect: the shipped ones first, then those of the overlay.
+    pub entries: Vec<Entry>,
+    /// The entries of each registry that this overlay holds, by its name and in Python's order of the registries.
+    pub sharing: Vec<(String, Vec<Entry>)>,
+}
+
+#[derive(Clone, Debug)]
 pub enum Grammar {
     /// `registry.FixedPackAdapter`.
-    Fixed {},
+    Fixed,
     /// `entity_types._Adapter`.
-    EntityTypes(Box<entity_types::State>),
+    EntityTypes(Box<EntityTypes>),
+    /// `source_taxonomy._Adapter`.
+    SourceTaxonomy(Box<Taxonomy>),
+}
+
+/// The word of the state that names a variant.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Word {
+    Fixed,
+    EntityTypes,
+    SourceTaxonomy,
 }
 
 impl Grammar {
-    pub fn stated(registry: &Registry) -> Result<Grammar, Refusal> {
-        let stated = json!({"grammar": registry.grammar, "grammar_state": registry.grammar_state});
-        serde_json::from_value(stated).map_err(|_| back(RegistrySkew))
+    /// The grammar that the state names, with its values.
+    pub fn stated(word: Word, state: &Value) -> Result<Grammar, Refusal> {
+        match word {
+            Word::Fixed if state.as_object().is_some_and(|state| state.is_empty()) => Ok(Grammar::Fixed),
+            Word::Fixed => Err(back(RegistrySkew)),
+            Word::EntityTypes => Ok(Grammar::EntityTypes(Box::new(EntityTypes::stated(state)?))),
+            Word::SourceTaxonomy => Ok(Grammar::SourceTaxonomy(Box::new(Taxonomy::stated(state)?))),
+        }
     }
 
-    /// The document of an overlay's text, or the one that a vault without an overlay starts from.
-    pub fn document(&self, text: Option<&str>) -> Result<V, Refusal> {
+    /// The document of a text, or of a vault without an overlay.
+    pub fn document(&self, text: Option<&str>) -> Result<Document, Refusal> {
         match self {
-            Grammar::Fixed {} => fixed::document(text),
+            Grammar::Fixed => fixed::document(text),
             Grammar::EntityTypes(_) => entity_types::document(text),
+            Grammar::SourceTaxonomy(taxonomy) => taxonomy.document(text),
         }
     }
 
-    /// The shipped entries, and after them those of the document in its own order.
-    pub fn entries(&self, registry: &Registry, shipped: &[Entry], document: &V) -> Result<Vec<Entry>, Refusal> {
+    /// What the document says. Refuses one in which Python finds a fault.
+    pub fn read(&self, registry: &Registry, document: &Document) -> Result<Said, Refusal> {
         match self {
-            Grammar::Fixed {} => fixed::entries(registry, shipped, document),
-            Grammar::EntityTypes(state) => state.entries(shipped, document),
+            Grammar::Fixed => fixed::read(registry, document),
+            Grammar::EntityTypes(types) => types.read(registry, document),
+            Grammar::SourceTaxonomy(taxonomy) => taxonomy.read(document),
         }
     }
 
-    pub fn put(&self, document: &mut V, entry: &Entry) -> Result<(), Refusal> {
+    /// Write `entry` into the document, over the one that is in effect under its key.
+    pub fn put(&self, document: &mut Document, entry: &Entry, base: Option<&Entry>) -> Result<(), Refusal> {
         match self {
-            Grammar::Fixed {} => fixed::put(document, entry),
-            Grammar::EntityTypes(_) => entity_types::put(document, entry),
+            Grammar::Fixed => fixed::put(document, entry, base),
+            Grammar::EntityTypes(_) => entity_types::put(document, entry, base),
+            Grammar::SourceTaxonomy(taxonomy) => taxonomy.put(document, entry, base),
         }
     }
 
-    pub fn remove(&self, document: &mut V, key: &str) -> Result<(), Refusal> {
+    /// Take an entry out. Where nothing counts the uses of a key, Python keeps the entry and only deprecates it, which
+    /// the delta does. Where something counts them, the removal is Python's.
+    pub fn remove(&self) -> Result<(), Refusal> {
         match self {
-            Grammar::Fixed {} => take_out(document, fixed::ROWS, key),
-            Grammar::EntityTypes(_) => take_out(document, entity_types::ROWS, key),
+            Grammar::Fixed => Ok(()),
+            Grammar::EntityTypes(_) | Grammar::SourceTaxonomy(_) => Err(back(ArgsUnported)),
         }
     }
 
-    /// The text of the document.
-    pub fn write(&self, document: &V) -> Result<String, Refusal> {
+    pub fn render(&self, document: &Document) -> Result<String, Refusal> {
         match self {
-            Grammar::Fixed {} => crate::edge::text::registry::rendered(document),
+            Grammar::Fixed => fixed::render(document),
             Grammar::EntityTypes(_) => ordered::rendered(document),
+            Grammar::SourceTaxonomy(taxonomy) => taxonomy.render(document),
         }
     }
 
-    /// The attributes that claim a name for their entry as its label does (`contract._tokens`).
-    fn named_by(&self) -> &[String] {
+    /// The attributes whose text counts as a name of the entry, for the collisions of a proposal.
+    pub fn claims(&self) -> &[String] {
         match self {
-            Grammar::Fixed {} => &[],
-            Grammar::EntityTypes(state) => &state.named_by,
+            Grammar::Fixed => &[],
+            Grammar::EntityTypes(types) => &types.claims,
+            Grammar::SourceTaxonomy(taxonomy) => &taxonomy.claims,
         }
     }
 
-    /// How many pages use each key. None where nobody counted them.
-    fn counts(&self) -> Option<&BTreeMap<String, i64>> {
+    /// How many pages use each key, where the state says so.
+    pub fn counts(&self) -> Option<&BTreeMap<String, i64>> {
         match self {
-            Grammar::Fixed {} => None,
-            Grammar::EntityTypes(state) => state.counts.as_ref(),
+            Grammar::Fixed => None,
+            Grammar::EntityTypes(types) => types.counts.as_ref(),
+            Grammar::SourceTaxonomy(taxonomy) => taxonomy.counts.as_ref(),
         }
     }
-}
 
-/// The entries of the mapping `document` below `part`.
-fn below<'a>(document: &'a mut V, part: &str) -> Result<&'a mut Vec<(V, V)>, Refusal> {
-    let V::Map(parts) = document else { return Err(back(RegistrySkew)) };
-    match parts.iter_mut().find(|(name, _)| name.as_str() == Some(part)) {
-        Some((_, V::Map(rows))) => Ok(rows),
-        _ => Err(back(RegistrySkew)),
-    }
-}
-
-fn take_out(document: &mut V, part: &str, key: &str) -> Result<(), Refusal> {
-    below(document, part)?.retain(|(name, _)| name.as_str() != Some(key));
-    Ok(())
-}
-
-/// Sets a field of a mapping as Python's `dict` does: a new one comes last, and an old one keeps its place.
-fn set(fields: &mut Vec<(V, V)>, name: &str, value: V) {
-    match fields.iter_mut().find(|(held, _)| held.as_str() == Some(name)) {
-        Some((_, held)) => *held = value,
-        None => fields.push((V::str(name), value)),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_row_keeps_its_place_until_it_is_taken_out() {
-        let row = |text: &str| V::Map(vec![(V::str("label"), V::str(text))]);
-        let mut document = Grammar::Fixed {}.document(None).expect("an empty overlay");
-        let rows = below(&mut document, fixed::ROWS).expect("its rows");
-        for (key, text) in [("oar", "Oar"), ("net", "Net"), ("oar", "Long oar")] {
-            set(rows, key, row(text));
+    /// Whether only the owner may set the attribute.
+    pub fn is_owners(&self, attribute: &str) -> bool {
+        match self {
+            Grammar::Fixed | Grammar::EntityTypes(_) => false,
+            Grammar::SourceTaxonomy(taxonomy) => taxonomy.is_owners(attribute),
         }
-        assert_eq!(*rows, [(V::str("oar"), row("Long oar")), (V::str("net"), row("Net"))]);
-        Grammar::Fixed {}.remove(&mut document, "oar").expect("a document");
-        assert_eq!(*below(&mut document, fixed::ROWS).expect("its rows"), [(V::str("net"), row("Net"))]);
+    }
+
+    /// Whether `read` takes a text by hand as Python does, or refuses it.
+    pub fn reads_any_text(&self) -> bool {
+        matches!(self, Grammar::EntityTypes(_))
+    }
+}
+
+/// The overlay as this module's callers hold it.
+impl Overlay {
+    /// Refuses an overlay that Python read otherwise in a registry beside the one of the call.
+    pub fn is_as_stated(&self) -> Result<(), Refusal> {
+        match &self.grammar {
+            Grammar::Fixed | Grammar::EntityTypes(_) => Ok(()),
+            Grammar::SourceTaxonomy(taxonomy) => taxonomy.agrees(&self.sharing),
+        }
+    }
+
+    /// Refuses a restore that changes what only the owner may set.
+    pub fn keeps_owner_values(&self, after: &Overlay) -> Result<(), Refusal> {
+        match &self.grammar {
+            Grammar::Fixed | Grammar::EntityTypes(_) => Ok(()),
+            Grammar::SourceTaxonomy(taxonomy) => taxonomy.keeps_owner_values(&self.sharing, &after.sharing),
+        }
+    }
+
+    pub fn render(&self) -> Result<String, Refusal> {
+        self.grammar.render(&self.document)
     }
 }

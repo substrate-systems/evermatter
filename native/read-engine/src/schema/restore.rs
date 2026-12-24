@@ -3,11 +3,11 @@
 use rusqlite::Connection;
 
 use super::commit::{Saved, Saving};
-use super::delta::{check, Entry, Overlay};
+use super::delta::{check, find, Entry, Overlay};
 use super::{Asked, Held, Registry};
 use crate::derive::inputs::Inputs;
 use crate::derive::unicode::{require_assigned, strip};
-use crate::edge::text::registry::{rendered, split, NO_OVERRIDE};
+use crate::edge::text::registry::{split, NO_OVERRIDE};
 use crate::json::J;
 use crate::note::page::stored;
 use crate::note::{back, require};
@@ -30,18 +30,18 @@ pub fn restore(
     let kept = stored(store, &page)?.ok_or_else(|| back(ArgsUnported))?;
     let text = split(&kept.text);
     require_assigned(inputs.versions.unicode, text)?;
-    let shipped: Vec<Entry> = held.overlay.entries.iter().filter(|entry| entry.is_shipped).cloned().collect();
-    let after = Overlay::read(registry, &shipped, Some(text))?;
-    // A text that no save rendered may read otherwise in Python.
-    require(text == NO_OVERRIDE || rendered(&after.document())? == text, PageUnported)?;
+    let after = Overlay::read(registry, held.overlay.grammar.clone(), Some(text))?;
+    // A text that no save rendered may read otherwise in Python, unless the grammar reads every text as Python does.
+    require(text == NO_OVERRIDE || after.grammar.reads_any_text() || after.render()? == text, PageUnported)?;
     check(&registry.check, &held.overlay, &after)?;
+    held.overlay.keeps_owner_values(&after)?;
 
     let saving = Saving { request, registry, held, operation: "restore", why, text: text.to_owned(), after: &after };
     saving.plan(store, inputs, |saved| Ok(answer(registry, held, &after, why, given, saved)))
 }
 
 /// `registry_history.VERSION_RE`: `20260310T090021250000Z-1a2b3c4d`.
-pub fn is_version(version: &str) -> bool {
+fn is_version(version: &str) -> bool {
     let shape = "00000000T000000000000Z-ffffffff";
     let fits = |(byte, form): (u8, u8)| match form {
         b'0' => byte.is_ascii_digit(),
@@ -51,28 +51,49 @@ pub fn is_version(version: &str) -> bool {
     version.len() == shape.len() && version.bytes().zip(shape.bytes()).all(fits)
 }
 
-pub fn answer(registry: &Registry, held: &Held, after: &Overlay, why: &str, version: &str, saved: Saved) -> J {
-    let mut removed: Vec<&str> = held.overlay.entries.iter().map(|entry| entry.key.as_str()).collect();
-    removed.retain(|key| after.entries.iter().all(|entry| entry.key != *key));
-    removed.sort_unstable();
-    let keys = || J::Arr(removed.iter().copied().map(J::str).collect());
-    let gone = if removed.is_empty() { String::new() } else { format!("; removed {}", removed.join(", ")) };
+fn answer(registry: &Registry, held: &Held, after: &Overlay, why: &str, version: &str, saved: Saved) -> J {
+    let removed = gone(&held.overlay.entries, &after.entries);
+    let keys = |keys: &[&str]| J::Arr(keys.iter().copied().map(J::str).collect());
+    // An exact restore can take keys from each registry that the overlay holds.
+    let missing = held.overlay.sharing.iter().zip(&after.sharing).map(|((name, held), (_, after))| (name.as_str(), gone(held, after)));
+    let missing: Vec<(&str, Vec<&str>)> = missing.filter(|(_, keys)| !keys.is_empty()).collect();
     let line = format!(
-        "{}: restored version {version}{gone}. Pages keep their bytes; a page using a removed key is now unregistered \
+        "{}: restored version {version}{}. Pages keep their bytes; a page using a removed key is now unregistered \
          debt. Undo: {}",
-        registry.name, saved.route
+        registry.name, clause(&missing), saved.route
     );
     J::obj([
         ("subject", J::str(&registry.name)),
         ("valid", J::Bool(true)),
         ("why", J::str(why)),
         ("restored", J::str(version)),
-        ("removed_keys", keys()),
-        ("removed_by_registry", if removed.is_empty() { J::Obj(Vec::new()) } else { J::obj([(registry.name.as_str(), keys())]) }),
+        ("removed_keys", keys(&removed)),
+        ("removed_by_registry", J::obj(missing.iter().map(|(name, gone)| (*name, keys(gone))))),
         ("findings", J::Arr(Vec::new())),
         ("vocabulary_receipt", J::Arr(vec![J::Str(line)])),
         ("saved", saved.saved),
     ])
+}
+
+/// The keys that only the first of the two has, sorted.
+fn gone<'a>(before: &'a [Entry], after: &[Entry]) -> Vec<&'a str> {
+    let mut gone: Vec<&str> = before.iter().map(|entry| entry.key.as_str()).collect();
+    gone.retain(|key| find(after, key).is_none());
+    gone.sort_unstable();
+    gone
+}
+
+/// `contract._removed_clause`: each registry is named only where several lost keys.
+fn clause(missing: &[(&str, Vec<&str>)]) -> String {
+    match missing {
+        [] => String::new(),
+        [(_, keys)] => format!("; removed {}", keys.join(", ")),
+        several => {
+            let mut named: Vec<String> = several.iter().map(|(name, keys)| format!("{name} {}", keys.join(", "))).collect();
+            named.sort();
+            format!("; removed {}", named.join("; "))
+        }
+    }
 }
 
 #[cfg(test)]
