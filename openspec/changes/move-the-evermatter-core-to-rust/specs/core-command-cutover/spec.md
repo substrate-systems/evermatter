@@ -83,7 +83,7 @@ While a read command is `on`, the service SHALL compare a sample of the replies 
 
 ### Requirement: A command goes back to Python once a served reply is proven wrong
 
-When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if both pairs differ in what a caller may see. No other result SHALL do so.
+When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if the first pair differed without a move to explain it and the second one differs in what a caller may see. A move explains no difference in what a caller may see. No other result SHALL do so.
 
 #### Scenario: A second read confirms the difference
 

@@ -494,15 +494,17 @@ def test_a_difference_that_no_second_read_confirms_leaves_the_command_with_the_d
     assert DOOR.status()["withdrawn"] == {}
 
 
-def test_a_hidden_page_in_both_replies_withdraws_the_command_whatever_the_store_did(on, monkeypatch):
+@pytest.mark.parametrize("first", [HIDDEN, WRONG], ids=["in both replies", "after a wrong reply at a still store"])
+def test_a_hidden_page_in_the_second_reply_withdraws_the_command_whatever_the_store_did(on, monkeypatch, first):
     """Catches a busy store that keeps an engine serving what the caller may not see."""
-    commits = iter(range(1000))
-    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits)),))
+    commits = iter(range(1, 1000))
+    still = lambda: first is WRONG and len(on.in_door) < 2  # noqa: E731
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, 0 if still() else next(commits)),))
 
     async def scenario():
         async with on:
-            on.engine = lambda attempt: mcp(HIDDEN)
-            assert await on.read(gets=HIDDEN) == "served"
+            on.engine = lambda attempt: mcp(first if len(on.in_door) < 2 else HIDDEN)
+            assert await on.read(gets=first) == "served"
             found = await on.compared()
             assert found["differs"]["count"] == found["sampled"] == 1 and len(on.in_door) == 2
             assert await on.read() == "withdrawn"

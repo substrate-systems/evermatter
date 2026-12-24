@@ -408,7 +408,7 @@ class Gate:
 
         A served reply that was wrong is asked about once more, too. If the two differ again while nothing moved, this
         release's door serves the command no longer. If not, the first result stands: the caller got that reply. A
-        commit excuses no difference in what a caller may see, so two of those need no store that stood still.
+        commit excuses no difference in what a caller may see, so one of those confirms a first wrong reply at any store.
         """
         from . import media_brakes, read_door_serve, read_door_shadow, reply_judge, vault
 
