@@ -852,6 +852,12 @@ _TRIAGEABLE_CATEGORIES: tuple[str, ...] = (
     audit_module.RELATIONSHIP_ROLE_UNMAPPED,
 )
 
+#: The triageable categories that no review listing shows unasked. A save's own question and a due row
+#: hand out their ids, so a decision looks here for an id that is on no listing (`review_ids.bind`).
+UNLISTED_CATEGORIES: tuple[str, ...] = tuple(
+    category for category in _TRIAGEABLE_CATEGORIES if category not in DEFAULT_ATTENTION_CATEGORIES
+)
+
 
 def _item_by_ref_fallback(
     vault_root: Path, wanted: str, *, today=None
@@ -1115,13 +1121,13 @@ def _whole_lookup(vault_root: Path) -> Iterator[None]:
             with request_budget.checking_budget(lookup):
                 yield
         except request_budget.ReadBudgetExhausted:
-            raise _queues_warming(vault_root) from None
+            raise queues_warming(vault_root) from None
         except ValueError:
             if lookup.yielded():
-                raise _queues_warming(vault_root) from None
+                raise queues_warming(vault_root) from None
             raise
         if lookup.yielded():
-            raise _queues_warming(vault_root)
+            raise queues_warming(vault_root)
 
 
 def _about(seconds: float) -> str:
@@ -1134,7 +1140,7 @@ def _about(seconds: float) -> str:
     return f"about {round(seconds / 3600)} hours"
 
 
-def _queues_warming(vault_root: Path) -> OpError:
+def queues_warming(vault_root: Path) -> OpError:
     """The retryable refusal of a lookup that could not read every queue, with what is true of the review pass.
 
     A retry advice is promised only where a retry can find the lookup faster: a pass runs or is due

@@ -91,7 +91,7 @@ _EXPORT_CHECKPOINT_DOMAIN = b"exomem-collection-store-export-checkpoint:v1\0"
 #: never what the comparison looks at.
 _ROUND_TRIP_PROBE_KEY = "00000000-0000-4000-8000-000000000000"
 _MAX_RECEIVED_KEY_CHARS = 256
-_HELD_TYPE = "held-record"
+_HELD_TYPE = record_formats.HELD_TYPE
 _HELD_DIRECTORY = "Held"
 #: Tagged form for the floats strict JSON cannot spell, restored on resume.
 _HELD_FLOAT_TAG = "__float__"
@@ -6734,7 +6734,7 @@ def _due_state_carrier(
     *,
     path: str,
     key: str,
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | None,
     previous: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The advisory block this structured write may carry (design D7).
@@ -6750,6 +6750,8 @@ def _due_state_carrier(
     the receipt is composed; the projection is derived state that no other writer
     is waiting on, and holding the writer lease across it made 31-40% of the lock
     hold time an advisory nobody had asked for.
+
+    ``values`` None is a retracted Records row.
 
     A failure here is never allowed to fail the commit: the bytes are already
     written, and an advisory count is not worth a receipt.

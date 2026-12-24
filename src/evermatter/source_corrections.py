@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, TypeVar
 
@@ -287,7 +287,7 @@ class Silence:
         """Whether the page at `path` is a replaced Source, or a part or frame of one."""
         return path in self.pages or path.rpartition("/")[0] in self.folders or (
             self.root is not None and bool(self.unplaced)
-            and any(_identity_at(self.root, page) in self.unplaced for page in _page_and_owner(path))
+            and any(_identity_seen(self.root, page) in self.unplaced for page in _page_and_owner(path))
         )
 
     def covers_page(self, page: Any) -> bool:
@@ -331,7 +331,18 @@ _REPLACED: dict[Path, tuple[tuple[int, int, int], frozenset[str]]] = {}
 _SILENCE: dict[Path, Silence] = {}
 #: The id that a file held when `_identity_at` last read it, with the file's signature then.
 _HELD_IDS: dict[Path, tuple[tuple[int, int, int], str | None]] = {}
-_REQUEST: ContextVar[dict[Path, Silence] | None] = ContextVar("evermatter_replaced_sources", default=None)
+
+
+@dataclass(slots=True)
+class _Request:
+    """What one reply already asked."""
+
+    silences: dict[Path, Silence] = field(default_factory=dict)
+    #: The id at each page that `Silence.covers` had to look at: a graph query asks about one page for many rows.
+    identities: dict[tuple[Path, str], str | None] = field(default_factory=dict)
+
+
+_REQUEST: ContextVar[_Request | None] = ContextVar("evermatter_replaced_sources", default=None)
 
 
 @contextmanager
@@ -340,7 +351,7 @@ def one_request() -> Iterator[None]:
     if _REQUEST.get() is not None:
         yield
         return
-    token = _REQUEST.set({})
+    token = _REQUEST.set(_Request())
     try:
         yield
     finally:
@@ -381,7 +392,7 @@ def silence(root: Path) -> Silence:
     """
     root = Path(root)
     request = _REQUEST.get()
-    if request is not None and (held := request.get(root)) is not None:
+    if request is not None and (held := request.silences.get(root)) is not None:
         return held
     identities = replaced_identities(root)
     if not identities:
@@ -393,7 +404,7 @@ def silence(root: Path) -> Silence:
         if (answer.identities, answer.pages, answer.unplaced) != (identities, pages, unplaced):
             answer = _SILENCE[root] = Silence(identities, pages, _folders_of(pages), unplaced, root)
     if request is not None:
-        request[root] = answer
+        request.silences[root] = answer
     return answer
 
 
@@ -451,6 +462,17 @@ def _identity_at(root: Path, path: str) -> str | None:
     return identity
 
 
+def _identity_seen(root: Path, path: str) -> str | None:
+    """`_identity_at`, looked up once for each page of one request."""
+    request = _REQUEST.get()
+    if request is None:
+        return _identity_at(root, path)
+    key = root, path
+    if key not in request.identities:
+        request.identities[key] = _identity_at(root, path)
+    return request.identities[key]
+
+
 def _page_and_owner(path: str) -> tuple[str, ...]:
     """`path` where it is a page, and the page that owns it where its folder says that it is a part or frame of one."""
     from . import extraction_parts, scene_frames
@@ -464,32 +486,35 @@ def _page_and_owner(path: str) -> tuple[str, ...]:
     return (path,) if page.suffix == ".md" else ()
 
 
-def unanswered_receipts(root: Path) -> list[tuple[str, str, str]]:
-    """Each receipt for which no page speaks: its path, the replaced Source's ref and what is wrong.
+def unanswered_receipts(root: Path) -> list[tuple[str, str, bool]]:
+    """Each receipt that leads from a kept Source to no page: its path, the Source's ref and whether it can be read.
 
-    The receipt still silences its Source, so without this list nobody would learn that both pages are out of
-    every reply. A successor that no index can place just now is left out: that is no proof that it is gone.
+    The receipt still silences its Source, so without this list nobody would learn that the Source leads nowhere.
+    A receipt whose Source is gone too is left out, for nothing is missing then. So is a page that no index can
+    place just now: that is no proof that it is gone.
     """
     root = Path(root)
-    found: list[tuple[str, str, str]] = []
-    unseen: list[tuple[str, str, str]] = []
+    found: list[tuple[str, str, str | None]] = []
     for identity in sorted(replaced_identities(root)):
         reference = memory_refs.memory_ref(identity)
-        path = _receipt_path(root, reference).relative_to(root).as_posix()
         try:
             entry, _guard = _receipt(root, reference)
         except (OSError, ValueError, TypeError, KeyError):
-            found.append((path, reference, "the receipt cannot be read"))
+            found.append((identity, reference, None))
             continue
         successor = memory_refs.canonical_id(entry["new_ref"]) if entry is not None else None
         if entry is not None and successor and _identity_at(root, entry["new_path"]) != successor:
-            unseen.append((successor, path, reference))
-    owners, unplaced = _owners(root, frozenset(successor for successor, _path, _reference in unseen))
-    found.extend(
-        (path, reference, "the replacement is gone") for successor, path, reference in unseen
-        if not owners.get(successor) and successor not in unplaced
+            found.append((identity, reference, successor))
+    owners, unplaced = _owners(root, frozenset(page for row in found for page in (row[0], row[2]) if page))
+
+    def gone(identity: str) -> bool:
+        return not owners.get(identity) and identity not in unplaced
+
+    return sorted(
+        (_receipt_path(root, reference).relative_to(root).as_posix(), reference, successor is not None)
+        for identity, reference, successor in found
+        if not gone(identity) and (successor is None or gone(successor))
     )
-    return sorted(found)
 
 
 def _folders_of(pages: Iterable[str]) -> frozenset[str]:

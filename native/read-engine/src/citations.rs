@@ -226,13 +226,13 @@ impl Reader<'_> {
         let stored = Stored::open(self.conn, &citing.id, &encoding).map_err(|error| self.failed(error))?;
         let shown = || {
             Some(Shown {
-                title: header_text(&manifest, "title")?,
-                profile: header_text(&manifest, "semantic_profile")?,
+                title: header_text(&manifest, "title", self.control)?,
+                profile: header_text(&manifest, "semantic_profile", self.control)?,
                 stored: stored?,
             })
         };
         let source = Record { path, unit: citing.id.clone(), revision, fragment: String::new() };
-        Ok((shown().ok_or(Reason::Citations)?, source))
+        Ok((shown().ok_or_else(|| self.control.refusal(Reason::Citations))?, source))
     }
 
     /// `page_citations._citation`.

@@ -24,7 +24,7 @@ from lifecycle_fixtures import (
 from test_vocabulary_registries import _govern, _reset_governance, _served
 
 from evermatter import audit as audit_module
-from evermatter import commands
+from evermatter import commands, planning
 from evermatter import due_state as due_state_module
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
@@ -287,6 +287,135 @@ def test_plan_write_help_exposes_only_admitted_values_and_parent_rules(
             assert "Shipped values only" in restricted
             assert "initiative" in restricted and "milestone-review" not in restricted
             assert "reconciling" not in restricted
+
+
+def _inbox_item(call, title: str) -> dict:
+    """The collection and row id that the public edit takes, of one default inbox item."""
+    added = call("add_plan_item", {"collection": PLANNING_PATH, "item": {"title": title}, "why": "keep it"})
+    assert "error" not in added, added
+    return {"collection": PLANNING_PATH, "plan_item": added["id"], "why": "it is finished"}
+
+
+@pytest.mark.parametrize("word", ["done", "completed"])
+def test_one_refusal_says_all_that_finishing_an_inbox_item_takes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str,
+) -> None:
+    """Defect: finishing an inbox to-do met one refusal for each fault: the status word, the commitment and the
+    horizon, a horizon that no text had listed, and the parent chain. Each had to be sent to learn the next one."""
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    item = _inbox_item(call, "Return the ladder")
+
+    refused = call("edit_plan_item", {**item, "status": word})["error"]
+
+    assert refused["code"] == "INVALID_PLAN"
+    message = refused["message"]
+    assert ("status must be one of" in message.lower()) == (word == "done")
+    assert ("completed need committed" if word == "done" else "commitment committed") in message
+    assert "horizon week, month, quarter, year, multi-year" in message
+    assert "kind work-item takes an active parent of kind: initiative" in message
+    assert "lifecycle archived" in message
+
+    # What the refusal named, in one corrected call.
+    landed = call("edit_plan_item", {**item, "status": "completed", "changes": {
+        "commitment": "committed", "horizon": "week", "lifecycle": "archived"}})
+    assert "error" not in landed, landed
+    row = next(row for row in call("plan_memory", {"action": "query", "collection": PLANNING_PATH,
+               "lifecycle": "archived"})["rows"] if row["title"] == "Return the ladder")
+    assert row["status"] == "completed"
+
+
+def test_a_refused_horizon_does_not_hide_the_missing_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a bad horizon was refused alone, and the corrected call then met the parent rule."""
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    item = _inbox_item(call, "Return the ladder")
+    refused = call("edit_plan_item", {**item, "changes": {
+        "status": "completed", "commitment": "committed", "horizon": "now"}})["error"]
+    assert refused["code"] == "INVALID_PLAN"
+    assert "orizon must be one of" in refused["message"]
+    assert "kind work-item takes an active parent of kind: initiative" in refused["message"]
+
+
+def test_the_parent_rule_of_a_finished_item_names_the_way_without_a_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    item = _inbox_item(call, "Return the ladder")
+    changes = {"commitment": "committed", "horizon": "week"}
+    refused = call("edit_plan_item", {**item, "changes": {**changes, "status": "completed"}})["error"]
+    assert refused["code"] == "INVALID_PLAN_RELATION"
+    assert "lifecycle archived" in refused["message"]
+    refused = call("edit_plan_item", {**item, "changes": {**changes, "status": "planned"}})["error"]
+    assert refused["code"] == "INVALID_PLAN_RELATION"
+    assert "lifecycle archived" not in refused["message"]
+
+
+def test_the_way_without_a_parent_names_the_statuses_that_the_registry_calls_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the refusal always named the two shipped statuses, so an item that the owner's own finished status
+    fits was sent to one that says something else."""
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    before = call("schema_memory", {"subject": "planning-values", "operation": "inspect"})
+    call("schema_memory", {
+        "subject": "planning-values", "operation": "save", "expected_hash": before["content_hash"],
+        "proposal": {"upsert": {"status.on-hold": {"attributes": {"class": "open"}},
+                                "status.parked": {"attributes": {"class": "dropped"}}}},
+        "why": "some work is shelved",
+    })
+    item = _inbox_item(call, "Return the ladder")
+    refused = call("edit_plan_item", {**item, "changes": {
+        "commitment": "committed", "horizon": "week", "status": "parked"}})["error"]
+    assert refused["code"] == "INVALID_PLAN_RELATION"
+    assert "lifecycle archived and a finished status (completed, cancelled, parked)" in refused["message"]
+
+
+def test_a_refusal_of_every_value_fits_the_message_and_ends_with_a_whole_rule(tmp_path: Path) -> None:
+    """Defect: with several refused values the rules beside them took the message past the length that every Planning
+    refusal keeps."""
+    with pytest.raises(collections.CollectionError) as refused:
+        planning.normalize_item({
+            "title": "Return the ladder", "kind": "work-item", "lifecycle": "active", "status": "done-soon",
+            "priority": "urgent", "commitment": "maybe", "horizon": "sometime", "health": "fine",
+        }, vault_root=tmp_path, apply_defaults=False)
+    message = refused.value.reason
+    assert len(message.encode("utf-8")) <= collections.REFUSAL_MESSAGE_MAX_BYTES, message
+    for name in ("status", "priority", "commitment", "horizon", "health"):
+        assert f"{name} must be one of: " in message
+    assert message.endswith("each needs horizon outside inbox")
+
+
+def test_a_refused_value_that_breaks_no_other_rule_is_named_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    item = _inbox_item(call, "Return the ladder")
+    message = call("edit_plan_item", {**item, "changes": {"priority": "urgent"}})["error"]["message"]
+    assert "riority must be one of" in message
+    assert "commitment" not in message and "parent" not in message
+
+
+def test_a_status_may_come_beside_the_other_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: a status move with the fields that it needs was refused for its shape, though it said one thing."""
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    item = _inbox_item(call, "Return the ladder")
+    changes = {"commitment": "considering", "horizon": "month"}
+    refused = call("edit_plan_item", {**item, "status": "planned", "changes": {**changes, "status": "waiting"}})
+    assert refused["error"]["code"] == "INVALID_ARGUMENT"
+    landed = call("edit_plan_item", {**item, "status": "planned", "changes": changes, "body": "It is Ada's."})
+    assert "error" not in landed, landed
+    row = next(row for row in call("plan_memory", {"action": "query", "collection": PLANNING_PATH})["rows"]
+               if row["title"] == "Return the ladder")
+    assert (row["status"], row["commitment"], row["horizon"]) == ("planned", "considering", "month")
+    neither = call("edit_plan_item", item)
+    assert neither["error"]["code"] == "INVALID_ARGUMENT"
 
 
 def test_registry_parents_bind_only_the_writes_that_depend_on_them(

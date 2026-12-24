@@ -2936,20 +2936,23 @@ def _page_bytes(vault_root: Path, rel_path: str) -> bytes:
 
 def _markdown_scopes(
     vault_root: Path, rel_path: str, policy: Policy, *, raw: bytes | None, content_hash: str, mtime: float,
+    unproven: frozenset[str] | None = None,
 ) -> frozenset[str] | None:
     """The scopes of the Markdown page whose current bytes are ``raw``; None when they do not decode.
 
-    Raises ``membership.MembershipUnresolved`` when its membership cannot be decided.
+    Raises ``membership.MembershipUnresolved`` when its membership cannot be decided. `unproven` is as in
+    ``membership.evaluate``.
     """
     full_path = vault_root / rel_path
     scope_ids = membership_module.cached_snapshot_membership(
         vault_root, find_corpus.page_relative_path(full_path, vault_root), policy, content_hash=content_hash,
+        unproven=unproven,
     )
     if scope_ids is None:
         page = find_corpus._parse_page_after_checkpoint(full_path, mtime, vault_root, content=raw)
         if page is None:
             return None
-        scope_ids = membership_module.evaluate_snapshot(page, policy, content_hash=content_hash)
+        scope_ids = membership_module.evaluate_snapshot(page, policy, content_hash=content_hash, unproven=unproven)
     return scope_ids
 
 
@@ -2974,14 +2977,15 @@ def _item_page_bytes(vault_root: Path, rel_path: str) -> tuple[bytes, str]:
 
 
 def page_scopes(
-    vault_root: Path, rel_path: str, policy: Policy, *, item: bool = False,
+    vault_root: Path, rel_path: str, policy: Policy, *, item: bool = False, unproven: frozenset[str] | None = None,
 ) -> tuple[frozenset[str], str] | None:
     """The scopes of the Markdown page at ``rel_path`` and the sha256 of the bytes they were read from.
 
     A read classifies a page from its own bytes, so a scope that selects by tag, project or type
     places it here exactly as it does for the read. None when ``rel_path`` names no Markdown page or
     its bytes cannot be read or decoded; raises ``membership.MembershipUnresolved`` when its
-    membership cannot be decided. `item` reads the page as a Records item reader does (`_item_page_bytes`).
+    membership cannot be decided. `item` reads the page as a Records item reader does (`_item_page_bytes`), and
+    `unproven` is as in ``membership.evaluate``.
     """
     if not _is_markdown_path(rel_path):
         return None
@@ -2995,7 +2999,8 @@ def page_scopes(
             digest = hashlib.sha256(raw).hexdigest()
     except OSError:
         return None
-    scope_ids = _markdown_scopes(vault_root, rel_path, policy, raw=raw, content_hash=digest, mtime=st.st_mtime)
+    scope_ids = _markdown_scopes(vault_root, rel_path, policy, raw=raw, content_hash=digest, mtime=st.st_mtime,
+                                 unproven=unproven)
     return None if scope_ids is None else (scope_ids, digest)
 
 
@@ -3027,22 +3032,24 @@ def _page_present(vault_root: Path, rel_path: str) -> bool:
 
 
 def file_scopes(
-    vault_root: Path, rel_path: str, policy: Policy, *, item: bool = False,
+    vault_root: Path, rel_path: str, policy: Policy, *, item: bool = False, unproven: frozenset[str] | None = None,
 ) -> tuple[frozenset[str], str | None]:
     """The scopes of the file at `rel_path`, and the sha256 of the bytes that placed it; None when its path did.
 
     A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy with
     scopes its bytes decide, exactly as a page read does. Other files, and a deleted page whose history
     only its path can place, keep the path placement. Raises `membership.MembershipUnresolved` when the
-    file cannot be placed. `item` places a page for a Records item reader (`page_scopes`).
+    file cannot be placed. `item` places a page for a Records item reader (`page_scopes`), and `unproven` is as in
+    `membership.evaluate`.
     """
     if (_is_markdown_path(rel_path) and not policy.empty and bool(policy.scopes)
             and _page_present(vault_root, rel_path)):
-        found = page_scopes(vault_root, rel_path, policy, item=item)
+        found = page_scopes(vault_root, rel_path, policy, item=item, unproven=unproven)
         if found is None:
             raise membership_module.MembershipUnresolved("the page's bytes cannot be read or decoded")
         return found
-    return membership_module.evaluate_path_only(vault_root, rel_path, policy).require_classified(), None
+    return membership_module.evaluate_path_only(
+        vault_root, rel_path, policy, unproven=unproven).require_classified(), None
 
 
 def _decision_from_scopes(
@@ -3233,16 +3240,12 @@ def _decide_path(
         # decision on the way. Path/ref selectors decide a binary with no
         # parse at all; semantic selectors remain explicitly unresolved until
         # companion descriptors are implemented.
-        try:
-            scope_ids = membership_module.evaluate_path_only(
-                vault_root, rel_path, policy, artifact_copy=artifact_copy
-            ).require_classified()
-        except membership_module.ClassesUnproven:
-            scope_ids = _unproven_classes_scopes(vault_root, who)
-            if scope_ids is None:
-                return None
-        except membership_module.MembershipUnresolved:
+        found = deciding_scopes(vault_root, who, policy, lambda unproven: membership_module.evaluate_path_only(
+            vault_root, rel_path, policy, artifact_copy=artifact_copy, unproven=unproven,
+        ).require_classified())
+        if found is None:
             return None
+        scope_ids = found
     else:
         from ..foreground_activity import checkpoint
 
@@ -3251,23 +3254,18 @@ def _decide_path(
         if held is not None:
             scope_ids = held.scopes[0]
         else:
-            try:
-                found = _markdown_scopes(vault_root, rel_path, policy, raw=raw,
-                                         content_hash=live_content_hash or "", mtime=mtime)
-                if found is None:
-                    # Undecodable Markdown retains the ordinary read refusal.
-                    return None
-                scope_ids = found
-            except membership_module.ClassesUnproven:
-                scope_ids = _unproven_classes_scopes(vault_root, who)
-                if scope_ids is None:
-                    return None
-            except membership_module.MembershipUnresolved:
-                # Same fail-closed signal as the stat failure above: no decision,
+            found = deciding_scopes(vault_root, who, policy, lambda unproven: _markdown_scopes(
+                vault_root, rel_path, policy, raw=raw, content_hash=live_content_hash or "", mtime=mtime,
+                unproven=unproven,
+            ))
+            if found is None:
+                # Undecodable Markdown retains the ordinary read refusal. An unresolved membership is the
+                # same fail-closed signal as the stat failure above: no decision,
                 # so every consumer withholds. Reached on a TOCTOU race — the page
                 # was stattable one line ago and is not now — which is exactly
                 # when guessing is least defensible.
                 return None
+            scope_ids = found
     if live_content_hash is None and authorization_context is not None:
         try:
             grant_bytes = page_snapshot if page_snapshot is not None else _page_bytes(vault_root, rel_path)
@@ -6989,6 +6987,7 @@ def _attach_raw_content(
     _cleaned, blocked = scrubber.scrub_text(raw_text)
     if blocked:
         _record_credential_block()
+        read_door.left_to_record(read_door.WITHHELD, path=page.get("path"))
         raise ValueError("SECRET_BLOCKED: raw content contains protected material")
     out = dict(page)
     out["content"] = raw_text
@@ -7116,13 +7115,9 @@ def _decide_markdown_snapshot(
         content=raw,
     )
     if decision is None:
-        try:
-            scope_ids = membership_module.evaluate_snapshot(
-                parsed, policy, content_hash=content_hash
-            )
-        except membership_module.MembershipUnresolved as unresolved:
-            placeless = isinstance(unresolved, membership_module.PlaceUnproven)
-            scope_ids = _unproven_classes_scopes(vault_root, principal) if placeless else None
+        scope_ids = deciding_scopes(vault_root, principal, policy, lambda unproven: membership_module.evaluate_snapshot(
+            parsed, policy, content_hash=content_hash, unproven=unproven,
+        ))
         if scope_ids is None:
             _record_blocked_outcome(principal.audience_id)
             return None
@@ -10310,19 +10305,26 @@ def _release_level_for_path_only_snapshot(
     if policy.blocked or not who.resolved:
         return DISCLOSURE_MIN
     placed_digest: str | None = None
-    try:
+
+    def place(unproven: frozenset[str] | None) -> frozenset[str]:
+        nonlocal placed_digest
         if place_by_bytes and resolve_bytes:
-            scope_ids, placed_digest = file_scopes(
-                vault_root, rel_path, policy, item=keep_unreadable_for_owner
+            scopes, placed_digest = file_scopes(
+                vault_root, rel_path, policy, item=keep_unreadable_for_owner, unproven=unproven,
             )
-        else:
-            scope_ids = membership_module.evaluate_path_only(
-                vault_root, rel_path, policy, resolve_bytes=resolve_bytes
-            ).require_classified()
+            return scopes
+        return membership_module.evaluate_path_only(
+            vault_root, rel_path, policy, resolve_bytes=resolve_bytes, unproven=unproven,
+        ).require_classified()
+
+    try:
+        scope_ids = place(None)
     except membership_module.MembershipUnresolved as unresolved:
-        placeless = isinstance(unresolved, membership_module.PlaceUnproven)
-        scope_ids = _unproven_classes_scopes(vault_root, who) if placeless else None
-        if scope_ids is None and place_by_bytes and _is_folder(vault_root, rel_path):
+        # A folder has no classes to prove: its path alone places it.
+        folder = (place_by_bytes and not isinstance(unresolved, membership_module.PlaceUnproven)
+                  and _is_folder(vault_root, rel_path))
+        scope_ids = None if folder else _unproven_scopes(vault_root, who, policy, unresolved, place)
+        if folder:
             # A folder holds no metadata that a semantic selector could match, so its path alone places it
             # (a Records collection's item folder, under a tag scope, would otherwise hide from its owner).
             # Any folder is placed this way, not only the item folder (the collection's own check is no item
@@ -13159,14 +13161,37 @@ def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:
     ).level
 
 
-def _unproven_classes_scopes(vault_root: Path, who: RequestPrincipal) -> frozenset[str] | None:
-    """The scopes that decide an item whose sensitivity classes or place prove none, or None to withhold it.
+def _unproven_scopes(
+    vault_root: Path, who: RequestPrincipal, policy: Policy, unresolved: membership_module.MembershipUnresolved,
+    evaluate: Callable[[frozenset[str]], frozenset[str] | None],
+) -> frozenset[str] | None:
+    """The scopes that decide an item whose membership is `unresolved`, or None to withhold it.
 
-    A caller from whom nothing is withheld reads the item in no scope, as in file mode, where it gets no filter at
-    all; a bound store decides the owner's pages too. Any other caller gets no decision, so every consumer withholds
-    the item.
+    A caller from whom anything can be withheld gets no decision, so every consumer withholds the item. For any other
+    caller without a rule of its own, an item with unproven classes is in no scope. With such a rule, `evaluate` places
+    the item again, and it counts under the class scopes that this passes. An item at a former place of the vault is in
+    no scope for that caller, as in file mode.
     """
-    return None if caller_restricted(vault_root, principal=who) else frozenset()
+    if not isinstance(unresolved, membership_module.ClassesUnproven) or caller_restricted(vault_root, principal=who):
+        return None
+    counted = membership_module.unproven_class_scopes(policy, who.audience_id)
+    if counted is None or isinstance(unresolved, membership_module.PlaceUnproven):
+        return frozenset()
+    try:
+        return evaluate(counted)
+    except membership_module.MembershipUnresolved:
+        return None
+
+
+def deciding_scopes(
+    vault_root: Path, who: RequestPrincipal, policy: Policy,
+    evaluate: Callable[[frozenset[str] | None], frozenset[str] | None],
+) -> frozenset[str] | None:
+    """The scopes that decide an item for `who`, or None to withhold it (`_unproven_scopes`)."""
+    try:
+        return evaluate(None)
+    except membership_module.MembershipUnresolved as unresolved:
+        return _unproven_scopes(vault_root, who, policy, unresolved, evaluate)
 
 
 def path_levels(vault_root: Path, basis: ReleaseBasis, rel_paths: Iterable[str]) -> dict[str, int]:

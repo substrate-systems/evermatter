@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -436,6 +437,30 @@ def _store_binary(rel: str) -> bool:
     from .vault_store import ownership
 
     return ownership.classify(rel) is ownership.Ownership.BINARY
+
+
+def trashed_from(census: PlacementCensus, path: str) -> tuple[str | None, bool]:
+    """The path that the file at `path` in the trash had before its deletion, and whether a placement that could tell it
+    cannot be read.
+
+    The path is None for a file outside the trash, and when no placement beside it, or beside the folder that went to
+    the trash with it, tells one. Only a failure of the store itself is raised.
+    """
+    if not is_trash_path(path):
+        return None, False
+    current, failed = PurePosixPath(path), False
+    for root in (current, current.with_suffix(""), *current.parents):
+        if not is_trash_path(root.as_posix()):
+            continue
+        try:
+            placement = census._placement(root.as_posix())
+            if placement is not None:
+                return original_path(placement, trash_root=root.as_posix(), current_path=path), False
+        except sqlite3.Error:
+            raise
+        except Exception:  # noqa: BLE001 - the name is lost, and nothing else of the page
+            failed = True
+    return None, failed
 
 
 class PlacementCensus:

@@ -745,6 +745,24 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
     return checks
 
 
+def _check_access_file(vault_root: Path | None) -> list[DoctorCheck]:
+    """Say when `_access.yaml` is not the rules in force: a folder that it should hide may be open."""
+    from . import access
+    from .layout import LayoutError
+
+    if vault_root is None:
+        return []
+    try:
+        fault = access.unread_rules(vault_root)
+    except LayoutError:
+        return []  # `vault.layout` reports it; without a layout nothing says where the file is.
+    if fault is None:
+        return []
+    # The rules in force go on while the service runs, and only a running service can tell the owner.
+    return [_check("vault.access_file", "fail", fault, f"Correct `{access.ACCESS_FILENAME}` in the managed folder.",
+                   blocks_start=False)]
+
+
 def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
     """Report the filename style new pages are named in, and where that choice came from.
 
@@ -4144,8 +4162,7 @@ def _check_latency() -> DoctorCheck:
                       "Fix the slow command, or go back to a release that met the limit. "
                       + latency_watch.CLOSING_RULE,
                       details=details, blocks_start=False)
-    # nosemgrep: ep-word-set -- two of the judge's closed states.
-    if warnings or any(row["verdict"] in ("slow", "slow in bursts") for row in core):
+    if warnings or any(row["verdict"] not in latency_watch.QUIET_VERDICTS for row in core):
         return _check("latency", "warn", "; ".join([*warnings, core_text]),
                       "Read the independent source coverage and dominant spans in docs/observability.md.",
                       details=details)
@@ -4233,6 +4250,8 @@ def _check_mcp_clients() -> DoctorCheck:
                 reached_floor = True
                 break
             oldest = at
+            if row.get("transport") == "rest":
+                continue  # a call without a handshake, so it declares no feature
             key = (
                 _printable(row.get("client_name") or "unknown client"),
                 _printable(row.get("protocol_version") or "unknown revision"),
@@ -4939,6 +4958,7 @@ def _doctor_report(
         *_check_schema_files(vault_root),
         *_check_vault_layout(vault_root, vault_check),
         *_check_filename_style(vault_root),
+        *_check_access_file(vault_root),
         _check_repo_env(),
         _check_registry(),
         _check_resource_posture(profile),
