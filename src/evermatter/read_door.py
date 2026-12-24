@@ -32,6 +32,8 @@ from typing import Any
 #: an operation of its own (``Routes``).
 LOOKUPS = ("browse_memory", "query_dataset", "connect_memory", "inspect_source_url",  # nosemgrep: ep-word-set -- the commands this protocol ports
            "review_memory", "compile_source")
+#: The one of them whose reply names the bytes of its file (``read_door_shadow.Compared.read``).
+DATASET = "query_dataset"
 #: The commands a door can serve, each with its own switch (``switch``).
 COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context", *LOOKUPS)  # nosemgrep: ep-word-set -- the commands this protocol ports
 #: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
@@ -178,6 +180,8 @@ class Attempt:
     shadow: bool = False
     #: The reply is compared with the worker's after it left, so the read also notes what a shadow notes.
     sampled: bool = False
+    #: The second look of a comparison. It waits for a slot, so that callers who hold them all cannot prevent it.
+    repeat: bool = False
     #: True once the caller proved to be the owner and the request one of the reads that this door answers.
     owners: bool = False
     #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by

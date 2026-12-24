@@ -90,6 +90,13 @@ def scored(score: float) -> dict:
     (mcp(scored(0.7123), wrapped=True), mcp(scored(0.7124), wrapped=True), "differs",
      ("$.reply.hits[].signals.vector_score:last_place",)),
     (mcp(REPLY), mcp(REPLY, text="another text"), "differs", ("truth", "$.reply.result.content[].text:type")),
+    (mcp({**REPLY, "mtime": 100.0}), mcp({**REPLY, "mtime": 100}), "differs", ("$.reply.mtime:value",)),
+    (mcp({**REPLY, "marks": [0, 1]}), mcp({**REPLY, "marks": [0.0, 1.0]}), "differs", ("$.reply.marks[]:value",)),
+    (mcp({**REPLY, "marks": [0, 1]}), mcp({**REPLY, "marks": [False, True]}), "differs", ("$.reply.marks[]:type",)),
+    (mcp({"hits": [{"id": 1}, {"id": 2}]}), mcp({"hits": [{"id": 1.0}, {"id": 2}]}), "differs", ("$.reply.hits[].id:value",)),
+    (mcp(scored(1.0), wrapped=True), mcp(scored(1), wrapped=True), "differs", ("$.reply.hits[].signals.vector_score:value",)),
+    (mcp({**REPLY, "mtime": 100.0}), mcp({**REPLY, "mtime": 100.0}, text=json.dumps({**REPLY, "mtime": 100})), "differs",
+     ("truth", "$.reply.result.content[].text:type")),
     (mcp(None, error="Error calling tool 'read_page': NOT_FOUND: no such page"), mcp(REPLY), "differs",
      ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
     (mcp(None, error="Error calling tool 'read_page': COLLECTION_STORE_BUSY: ask again"), mcp(REPLY), "worker_busy",
@@ -117,7 +124,8 @@ def scored(score: float) -> dict:
      ("$.refused.QUERY_BUSY",)),
     (mcp({"error": {"code": "NOT_FOUND", "message": "no such page"}}), mcp(REPLY), "differs",
      ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
-], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "refused", "busy", "no-time", "no-session",
+], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "a-fraction", "places-as-fractions",
+        "places-as-yes-and-no", "a-fraction-in-a-list", "a-score-without-its-fraction", "a-fraction-in-the-text", "refused", "busy", "no-time", "no-session",
         "no-receipt", "no-authority", "code-in-a-title", "code-only-in-a-title", "own-properties", "own-columns", "busy-in-a-reply", "no-time-in-a-reply", "refused-in-a-reply"])
 def test_two_replies_differ_only_where_a_caller_would_see_it(worker, door, verdict, classes):
     found = compare(worker, door)

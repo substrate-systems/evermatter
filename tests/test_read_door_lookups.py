@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import itertools
 import json
 import os
+import time
 
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
@@ -374,8 +376,11 @@ def test_a_served_lookup_that_differs_is_given_back_only_when_it_differs_again(o
     monkeypatch.setenv(SWITCH + "BROWSE_MEMORY", "on")
     monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "browse_memory"}))
 
+    waits = []
+
     def engine(attempt):
         attempt.command = "browse_memory"
+        waits.append(attempt.repeat)
         return mcp(RECOUNTED if len(on.in_door) < 2 else second)
 
     async def scenario():
@@ -388,6 +393,92 @@ def test_a_served_lookup_that_differs_is_given_back_only_when_it_differs_again(o
     found = asyncio.run(scenario())
     assert list(DOOR.status()["withdrawn"]) == withdrawn and len(on.in_door) == 2
     assert (found["same"]["count"], found["differs"]["count"]) == ((0, 1) if withdrawn else (1, 0)), found
+    assert waits == [False, True], "only the second look waits for a slot"
+
+
+def test_a_served_lookup_that_nobody_could_compare_again_stays_a_difference(on, monkeypatch):  # noqa: F811
+    """Catches a wrong reply that a caller has and that the status puts down to a file, because the worker had no answer
+    the second time."""
+    monkeypatch.setenv(SWITCH + "BROWSE_MEMORY", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "browse_memory"}))
+
+    def engine(attempt):
+        attempt.command = "browse_memory"
+        return mcp(FOUND)
+
+    async def scenario():
+        async with on:
+            on.engine = engine
+            on.worker = lambda: mcp(COUNTED) if len(on.in_worker) < 2 else b"no reply"
+            assert await on.read(gets=FOUND) == "served"
+            return await on.compared("browse_memory")
+
+    found = asyncio.run(scenario())
+    assert found["differs"]["count"] == 1 and found["not_compared"] == {} and len(on.in_door) == 2, found
+    assert {"governance", read_door_shadow.FILES_MOVED} < set(found["classes"]["differs"])
+    assert "governance" in found["blocks_a_switch"] and read_door_shadow.FILES_MOVED not in found["blocks_a_switch"]
+    assert list(DOOR.status()["withdrawn"]) == [], "one look proves nothing, as for a page read"
+
+
+def table(read: str, rows: int = 2) -> dict:
+    """A reply about a dataset that was read from the bytes ``read``."""
+    return {"path": TABLE, "total_rows": rows, "rows": [{"path": f"{read}.md"}], "provenance": {"sha256": read * 64}}
+
+
+@pytest.mark.parametrize(("door", "worker", "counts", "withdrawn"), [
+    ([table("1"), table("3")], [table("2"), table("4")], {read_door_shadow.FILES_MOVED: 1}, []),
+    ([table("1"), table("3")], [table("2"), table("3")], {"same": 1}, []),
+    ([table("1", 3), table("1", 3)], [table("1"), table("1")], {"differs": 1}, ["query_dataset"]),
+    ([table("1", 3), table("1")], [table("1"), table("1")], {"differs": 1}, []),
+    ([table("1"), table("1")], [table("2"), table("2")], {"differs": 1}, ["query_dataset"]),
+    ([table("1"), table("1")], [table("2"), table("3")], {read_door_shadow.FILES_MOVED: 1}, []),
+], ids=["written all the time", "written once", "a wrong count each time", "a wrong count once", "an old file each time",
+        "an old file while it is written"])
+def test_the_bytes_that_both_read_decide_about_a_dataset(on, monkeypatch, door, worker, counts, withdrawn):  # noqa: F811
+    """Catches a table that a device writes all the time and that takes every dataset from the engine, and an engine that is
+    wrong about the bytes it names and is excused by the saves of other pages. A save lies between any two reads here."""
+    commits = itertools.count()
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits)),))
+    monkeypatch.setenv(SWITCH + "QUERY_DATASET", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "query_dataset"}))
+
+    def engine(attempt):
+        attempt.command = "query_dataset"
+        return mcp(door[len(on.in_door) - 1])
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = engine, lambda: mcp(worker[len(on.in_worker) - 1])
+            assert await on.read(gets=door[0]) == "served"
+            return await on.compared("query_dataset")
+
+    found = asyncio.run(scenario())
+    assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
+    assert list(DOOR.status()["withdrawn"]) == withdrawn and len(on.in_door) == len(on.in_worker) == 2
+
+
+def test_only_the_second_look_of_a_comparison_waits_for_a_slot(look, monkeypatch):
+    """Catches a wrong lookup that nobody looks at again, because callers hold every slot at that moment; and a caller who
+    waits for a slot instead of getting the worker's answer."""
+    class Busy:
+        """The slot of the long reads, which another read gives back after a moment."""
+
+        def acquire(self, timeout: float) -> bool:
+            time.sleep(min(timeout, 0.05))
+            return timeout > 0.05
+
+        def release(self) -> None:
+            """Nobody else takes it."""
+
+    asked = ("browse_memory", BROWSE, listing((PAGE, "file")), [{"path": PAGE}])
+    monkeypatch.setattr(read_door_serve, "_long", Busy())
+    assert look(*asked)[0] == look(*asked, shadow=True)[0] == "slots"
+    began = time.monotonic()
+    assert look(*asked, shadow=True, repeat=True)[0] == "served"
+    assert look.attempts[-1].started - began >= 60 + 0.05, "the wait is no part of the time that the read has"
+    assert read_door_serve.REPEAT_SECONDS + read_door.budget_ms("browse_memory", copy=True) / 1000 < read_door.SETTLE_SECONDS
+    monkeypatch.setattr(read_door_serve, "REPEAT_SECONDS", 0.01)
+    assert look(*asked, shadow=True, repeat=True)[0] == "slots"
 
 
 def test_the_names_of_a_lookups_fields_are_known_and_the_owners_are_not():
@@ -403,6 +494,8 @@ def test_the_names_of_a_lookups_fields_are_known_and_the_owners_are_not():
 
     replies = [overview(), listing((PAGE, "file")), suggested(PAGE), history(PAGE), prepared([PAGE], [PAGE]), tagged(PAGE)]
     # What stands beside a result in every reply, and what a name with many meanings leaves out.
-    replies.append(dict.fromkeys(("omitted_candidate_count", "reporting_detail", "store", "vault_id")))
+    replies.append(dict.fromkeys((
+        "category", "entity_family", "entity_type", "max_comments", "omitted_candidate_count", "reporting_detail", "store",
+        "vault_id")))
     assert {key for key in keys(replies) if reply_judge.name(key) == "*"} == {"shop"}, "the key of a tag is the owner's"
     assert reply_judge.name("blade_width") == "*"

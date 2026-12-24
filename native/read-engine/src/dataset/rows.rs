@@ -17,7 +17,7 @@ use crate::records::from_value;
 use crate::store::Window;
 
 /// One record. A row of a CSV file may be longer than the header: Python then keeps the rest under the key `None`, which
-/// no column names and which JSON writes as `"null"`.
+/// no column names and which the worker's MCP library writes as `"None"`.
 #[derive(Debug, PartialEq)]
 pub(super) struct Row {
     pub fields: Fields,
@@ -424,13 +424,13 @@ impl Row {
 
     /// The row as JSON shows it.
     pub(super) fn shown(&self) -> Result<J, Reason> {
-        const REST: &str = "null";
+        const REST: &str = "None";
         let mut shown = match &self.fields {
             Fields::Own(fields) => fields.clone(),
             Fields::Shared { names, values } => J::Obj(names.iter().cloned().zip(values.iter().cloned()).collect()),
         };
         if let (J::Obj(entries), Some(rest)) = (&mut shown, &self.rest) {
-            // Python writes both keys, and a reader keeps one of them.
+            // The library writes both keys, and a reader keeps one of them.
             if entries.iter().any(|(name, _)| name == REST) {
                 return Err(Reason::PageUnported);
             }
