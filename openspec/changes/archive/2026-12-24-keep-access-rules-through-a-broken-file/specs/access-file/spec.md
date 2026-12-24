@@ -16,14 +16,14 @@ The system SHALL read each entry of `readonly` and `excluded` in `_access.yaml` 
 - **THEN** its identity differs from the one that the earlier release gave it, so no index of that release counts as current
 
 ### Requirement: A fault in the access file opens nothing that was closed
-Whatever `_access.yaml` says beyond entries of `readonly` and `excluded` SHALL be a fault, an unknown key and an entry that names no folder included. While the file has a fault, the system SHALL keep closed each folder that either the last good rules or a readable entry of the file closes, also after a restart. With no good rules kept, the readable entries SHALL apply alone.
+Whatever `_access.yaml` says beyond entries of `readonly` and `excluded` SHALL be a fault, an unknown key and an entry that names no folder included. While the file has a fault, the system SHALL keep closed each folder that either the rules in force before or a readable entry of the file closes, also after a restart. With no earlier rules, the readable entries SHALL apply alone.
 
 #### Scenario: A slip while editing
 - **WHEN** a file that hides a folder is saved with YAML that does not parse, or with `exclude:` in place of `excluded:`
 - **THEN** the folder stays hidden, before and after a restart of the service
 
 #### Scenario: One bad entry beside good ones
-- **WHEN** a vault with no kept rules has a file with one entry that cannot be read
+- **WHEN** a vault with no earlier rules has a file with one entry that cannot be read
 - **THEN** the other entries of both tiers apply
 
 #### Scenario: The file is corrected
@@ -31,10 +31,10 @@ Whatever `_access.yaml` says beyond entries of `readonly` and `excluded` SHALL b
 - **THEN** its rules alone apply on the next call
 
 ### Requirement: An access file that cannot be opened hides pages, not rules
-A file that exists and cannot be opened, a link whose target is gone included, SHALL leave the last good rules in force. With no good rules kept it SHALL hide every page.
+A file that exists and cannot be opened, a link whose target is gone included, SHALL leave the rules in force before in force. With no earlier rules it SHALL hide every page.
 
 #### Scenario: The file's permissions are lost
-- **WHEN** the file cannot be opened and no good rules are kept
+- **WHEN** the file cannot be opened and there are no earlier rules
 - **THEN** every page is excluded, and the owner's refusals say why
 
 ### Requirement: The owner hears that the access file has a fault

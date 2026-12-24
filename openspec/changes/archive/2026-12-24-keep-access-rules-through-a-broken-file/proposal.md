@@ -11,8 +11,8 @@ A slip while editing also opens the folders that were hidden a moment before, be
 
 - An entry means the same with and without the managed folder's name in front, in any letter case.
 - One name in place of a list is a list of one, and the names in a mapping (`Diary:`) count like list entries. A name is read as text, whatever type YAML would give it.
-- Everything else that the file says is a fault. While the file has a fault, a folder stays closed that either the last good rules or a readable entry of the file closes. A copy of the last good file in the vault's private state folder carries those rules over a restart.
-- With no good rules kept, the readable entries apply alone. A file that cannot be opened hides every page when no good rules are kept, as today, and a link whose target is gone counts as such a file.
+- Everything else that the file says is a fault. While the file has a fault, a folder stays closed that either the rules in force before or a readable entry of the file closes. A copy of the last good file in the vault's private state folder carries those rules over a restart.
+- With no earlier rules, the readable entries apply alone. A file that cannot be opened hides every page when no good rules are kept, as today, and a link whose target is gone counts as such a file.
 - While the file has a fault or cannot be opened, each result object and each refusal that the owner's assistant gets has an `access_warning`, over MCP and REST. It names the line and what applies, and quotes nothing from the file. `evermatter doctor` fails with the same text. Another caller gets no such field.
 - `evermatter personalize` writes nothing over a file from which it would lose an entry.
 
@@ -33,5 +33,5 @@ A slip while editing also opens the folders that were hidden a moment before, be
 - A file that is absent gives no rules, also when it was deleted by accident: nothing tells that apart from a wish. The kept copy stays, so a later file with a fault is read beside the rules of the last good one.
 - An entry that names no existing folder has no effect and gives no warning, because an owner may write the rule before the folder.
 - An owner of a hosted vault who cannot edit files reads the warning and needs whoever imported the file to correct it.
-- Two processes that serve one vault may hold different last good rules until the file is correct again.
+- Two processes that serve one vault may hold different rules until the file is correct again. Neither opens a folder that it held closed, and the kept copy never gets narrower beside a fault.
 - The command line shows the fault through `doctor` only.

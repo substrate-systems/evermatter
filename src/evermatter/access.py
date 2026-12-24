@@ -34,7 +34,7 @@ import posixpath
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -75,6 +75,7 @@ _PolicyState = tuple[str, dict[str, list[str]], bool]
 class _Rules:
     """The rules in force for one access file, and the stat of the bytes that gave them.
 
+    `source` is the digest of those bytes, so that they decide the same way each time this process reads them.
     `fault` is what the owner must know when the bytes do not decide alone. `known` is False when no byte of the file
     could be read as a rule and no earlier rules were kept, so nothing may fall back on this.
     """
@@ -82,6 +83,7 @@ class _Rules:
     signature: _PolicySignature
     fingerprint: str
     tiers: dict[str, list[str]]
+    source: str = ""
     fault: str | None = None
     known: bool = True
 
@@ -284,32 +286,43 @@ def _in_force(vault_root: Path, key: str) -> _Rules | None:
     cached = _CACHE.get(key)
     if cached is not None:
         return cached if cached.known else None
+    rules = _kept(vault_root)
+    if rules is not None:
+        _CACHE[key] = rules
+    return rules
+
+
+def _kept(vault_root: Path) -> _Rules | None:
+    """The rules in force that a process of this vault kept last."""
     from . import state_paths
 
     try:
         kept = json.loads((state_paths.vault_state_dir(vault_root) / KEPT_RULES_FILENAME).read_bytes())
-        rules = _Rules(_KEPT, str(kept["fingerprint"]), {name: [str(x) for x in kept[name]] for name in _empty_policy()})
+        return _Rules(_KEPT, str(kept["fingerprint"]), {name: [str(x) for x in kept[name]] for name in _empty_policy()})
     except (OSError, ValueError, TypeError, KeyError):
         return None
-    _CACHE[key] = rules
-    return rules
 
 
 def _decided(vault_root: Path, key: str, raw: bytes, signature: _PolicySignature = _KEPT) -> _Rules:
     """The rules in force once these bytes are read.
 
     Bytes without a fault decide alone. Beside a fault a folder stays closed that either the rules in force before or
-    an entry that reads closes, so a slip opens nothing that was closed, however many slips follow each other.
+    an entry that reads closes, so a slip opens nothing that was closed, however many slips follow each other. Another
+    process of the vault may have read a slip that this one missed, so what it kept counts too.
     """
+    source = hashlib.sha256(raw).hexdigest()
+    cached = _CACHE.get(key)
+    if cached is not None and cached.source == source:
+        return replace(cached, signature=signature)
     reading = read_config(raw)
     if reading.fault is None:
-        return _Rules(signature, _identity(raw, reading.tiers), reading.tiers)
+        return _Rules(signature, _identity(raw, reading.tiers), reading.tiers, source)
     before = _in_force(vault_root, key)
-    tiers = reading.tiers if before is None else {
-        name: list(dict.fromkeys([*before.tiers[name], *reading.tiers[name]])) for name in reading.tiers}
+    earlier = [rules.tiers for rules in (before, _kept(vault_root)) if rules is not None]
+    tiers = {name: list(dict.fromkeys(x for part in (*earlier, reading.tiers) for x in part[name])) for name in reading.tiers}
     unmoved = before is not None and tiers == before.tiers
     return _Rules(
-        signature, before.fingerprint if unmoved else _identity(raw, tiers), tiers,
+        signature, before.fingerprint if unmoved else _identity(raw, tiers), tiers, source,
         f"{ACCESS_FILENAME} has a fault: {reading.fault}. Until it is corrected, a folder is closed only if the rules"
         " in force before or another entry of the file closes it, so a folder that you mean to hide may be open.",
         known=reading.parsed or before is not None,
@@ -330,14 +343,14 @@ def _keep(vault_root: Path, rules: _Rules) -> None:
 
 
 def _degraded_state(vault_root: Path, key: str) -> _PolicyState:
-    """Resolve a transient stat/read failure without ever widening visibility.
+    """Resolve a transient stat/read failure without opening what is closed.
 
     The rules in force stay so under their own fingerprint — and they are
-    reused REGARDLESS of whether the stat signature moved. Reuse can only
-    hold visibility narrower or equal to the real policy, never wider, and
-    convergence to changed content happens at the next successful read. With no
-    successful load to fall back on there is nothing safe to serve, so every
-    path is excluded until a read succeeds.
+    reused REGARDLESS of whether the stat signature moved. So nothing that they
+    close opens; a folder that the unread bytes add stays open until the next
+    successful read, and the owner is told that the file cannot be opened. With
+    no rules to fall back on there is nothing safe to serve, so every path is
+    excluded until a read succeeds.
     """
     kept = _in_force(vault_root, key)
     if kept is not None:

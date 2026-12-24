@@ -5,6 +5,6 @@
 
 ## 2. A file with a fault
 
-- [x] 2.1 Keep the last good rules beside the readable entries, also over a restart
+- [x] 2.1 Keep the rules in force before beside the readable entries, also over a restart
 - [x] 2.2 `access_warning` for the owner, and the doctor check
 - [x] 2.3 `personalize` leaves a file alone from which it would lose an entry

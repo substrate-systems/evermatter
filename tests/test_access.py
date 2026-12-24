@@ -558,6 +558,27 @@ def test_rules_beside_a_fault_outlast_the_next_slip(
     assert "in force" in access.unread_rules(vault)
 
 
+def test_a_process_that_missed_a_slip_takes_its_rules_from_the_one_that_saw_it(vault: Path) -> None:
+    """Catches a second process of the vault that writes its older rules over the wider ones, and opens a folder."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "excluded: [Other]\n")
+    access.policy_fingerprint(vault)
+    second = dict(access._CACHE)
+    config.write_text("version: 1\nexcluded: [Private]\n", encoding="utf-8")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+
+    access._CACHE.clear()
+    access._CACHE.update(second)  # the other process, which has not read the file since
+    config.write_text("excluded: [\n", encoding="utf-8")
+    for folder in ("Private", "Other"):
+        assert access.access_tier(vault, f"Knowledge Base/{folder}/secret.md") == access.TIER_EXCLUDED, folder
+    assert access.publication_policy_snapshot(vault).fingerprint == access.policy_fingerprint(vault)
+    _restart()
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+
+
 @pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege there")
 def test_a_link_to_a_missing_file_is_a_file_that_cannot_be_opened(vault: Path) -> None:
     from evermatter import read_engine_client
@@ -597,10 +618,12 @@ def test_each_reply_to_the_owner_says_that_the_file_cannot_be_used(vault: Path, 
     calls = (("read_instructions", {}), ("recall_context", {"turn": "anything"}), ("search_memory", {"query": "anything"}))
     config = _write_cfg(vault, "excluded:\n  - Private\n")
     for name, arguments in calls:
-        assert "access_warning" not in owner_reply(monkeypatch, name, arguments), name
+        reply = owner_reply(monkeypatch, name, arguments)
+        assert "access_warning" not in reply.get("result", reply), name
     config.write_text("excluded:\n  - [Private]\n", encoding="utf-8")
     for name, arguments in calls:
-        warning = owner_reply(monkeypatch, name, arguments)["access_warning"]
+        reply = owner_reply(monkeypatch, name, arguments)
+        warning = reply.get("result", reply)["access_warning"]  # a search reply stands in a field of its own
         assert "line 2" in warning and "Private" not in warning, name
 
 
