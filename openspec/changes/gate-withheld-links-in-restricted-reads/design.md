@@ -40,6 +40,8 @@ One check in the dispatcher, over the finished answer, was rejected. A title, a 
 
 Every reader and door already answers for a withheld page like for an absent one, and this change tests that. An excluded page takes the same path, so it needs no answer of its own.
 
+One case differs from a rule. A search admits a page of a picture or a scene only with its parent, because the page can hold the parent's text. An excluded parent counts as absent there, so its page stands on its own. A parent that a rule or a protected name refuses still takes its page along.
+
 ### D3. Without rules, a reference to an excluded page stays as written
 
 A vault without rules can still have an access file, a RAW page or a remembered deletion. Its answers never mark a reference to an absent page. A marker or a dropped entry for an excluded page would therefore tell that the page exists. So the page's text, rows and hits are withheld there as in every vault, but a text that only names the page keeps the name (`_named_as_absent`).

@@ -26,6 +26,7 @@ from test_derived_identifier_egress import (
     WITHHELD_DIR,
     _call,
     _filler,
+    _materialize,
     _page,
     _principal,
     _text,
@@ -234,6 +235,24 @@ def test_an_exclusion_counts_from_its_first_request_to_its_last(tmp_path: Path) 
 
 
 # Without a rule only `_access.yaml` hides a page.
+@pytest.mark.parametrize("hidden_by", ["excluded"], indirect=True)
+@pytest.mark.parametrize(("name", "found"), [("quiet-otter.png", True), ("__exomem_raw_v1__otter.png", False)],
+                         ids=["ordinary", "protected-name"])
+def test_a_page_is_found_whether_its_excluded_parent_exists_or_not(tmp_path: Path, name: str, found: bool) -> None:
+    """Defect: a search left out a visible page because the access file closes the folder of its picture.
+
+    A protected name still takes its page along, because no reader learns whether that parent exists.
+    """
+    parent = f"{NOTES}/Withheld/{name}"
+    child = _page("Probe", "Marmalade.", type="source", media_type="image", parent_media=parent)
+    there = {f"{parent}.md": _page("Otter", "Withheld words.", type="source", media_type="image")}
+    for label, files in (("missing", {}), ("existing", there)):
+        vault = _materialize(
+            tmp_path / label / "vault", {**_filler(), PROBE: child, **files}, "external", "Notes/Withheld/**")
+        answer = _text(_call(vault, _principal("external"), "find", query="marmalade"))
+        assert (Path(PROBE).name in answer) is found, (label, answer[:300])
+
+
 @pytest.mark.parametrize("hidden_by", ["excluded"], indirect=True)
 @pytest.mark.parametrize("remembers", [True, False], ids=["with-a-deletion", "with-no-deletion"])
 @pytest.mark.parametrize("audience", AUDIENCES)

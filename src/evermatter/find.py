@@ -874,9 +874,11 @@ class FreshnessSnapshot:
         admits_parent = admit_path if named is None else named({
             parent for path in paths if (parent := parents.get(path)) is not None
         }).__contains__
+        absent = _absent_parent(self._root) if isinstance(admit_path, CallerAdmission) else None
         return {
             path for path in paths if path in parents
-            and ((parent := parents[path]) is None or admits_parent(parent))
+            and ((parent := parents[path]) is None or admits_parent(parent)
+                 or (absent is not None and absent(parent)))
         }
 
     def _named_cut(self, admit_path: Callable[[str], bool]) -> Callable[[Iterable[str]], set[str]] | None:
@@ -1727,6 +1729,14 @@ class CallerAdmission(AdmittedPredicate):
     """
 
     __slots__ = ()
+
+
+def _absent_parent(vault_root: Path) -> Callable[[str], bool]:
+    """Whether a refused parent counts as absent for the current caller, decided once for each parent."""
+    from .governance import egress
+    from .governance.principal import effective_principal
+
+    return cache(partial(egress.only_access_withholds, vault_root, who=effective_principal()))
 
 
 def caller_admission(vault_root: Path) -> Callable[[str], bool] | None:
