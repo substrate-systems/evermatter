@@ -261,6 +261,25 @@ def test_a_confined_observation_retried_under_its_key_replays_with_its_unit_refe
     assert (vault / OWN_NOTE).read_text().count("Keep a retried observation.") == 1
 
 
+@pytest.mark.parametrize("detail", ["compact", "full"])
+def test_a_confined_writer_hears_that_a_repeated_observation_changed_nothing(confined, vault, detail):
+    """The release gate finds the page of the reply's unit by the reply's `after_hash`; without it the reply is lost."""
+    _, authenticate = confined
+    writer = authenticate("writer")
+    observed = _call(vault, writer, "observe_memory", path=OWN_NOTE, operation="add", category="finding",
+                     content="Keep a repeated observation.")
+    held = (vault / OWN_NOTE).read_bytes()
+    current = _call(vault, writer, "read_memory", path=OWN_NOTE, unit_ref=observed["unit_ref"])
+    again = _call(vault, writer, "observe_memory", path=OWN_NOTE, operation="update", category="finding",
+                  content="Keep a repeated observation.", unit_ref=observed["unit_ref"],
+                  expected_hash=current["parent"]["content_hash"], expected_fingerprint=current["unit"]["fingerprint"],
+                  response_detail=detail)
+    assert isinstance(again, dict) and again.get("unit_ref") == observed["unit_ref"], again
+    assert again["mutated"] is False
+    assert again["user_summary"] == "The observation already says this; nothing changed.", again
+    assert (vault / OWN_NOTE).read_bytes() == held
+
+
 def _committed_unit_reply(path, source, reference):
     """The public committed-terminal protocol, without unrelated producer diagnostics."""
     from evermatter import vault as vault_module

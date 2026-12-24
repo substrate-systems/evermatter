@@ -1243,6 +1243,7 @@ def test_linking_an_observation_to_a_link_it_already_holds_leads_with_one_outcom
 
 
 _TIDE = "Knowledge Base/Notes/Observations/Tide.md"
+_PIER = "Knowledge Base/Entities/Concepts/Old pier.md"
 _TIDE_PAGES = {
     _TIDE: (
         "---\ntitle: Tide\ntype: insight\nstatus: active\nexomem_id: 00000000-0000-4000-8000-000000000101\n"
@@ -1257,6 +1258,12 @@ _TIDE_PAGES = {
     "Knowledge Base/Sources/tide-export.md": (
         "---\ntype: source\ntitle: Tide export\ningested_into: []\n"
         "exomem_id: 00000000-0000-4000-8000-000000000103\n---\n\n# Tide export\n\nTwo high tides.\n"
+    ),
+    _PIER: (
+        "---\ntitle: Old pier\ntype: entity\nentity_type: concept\nstatus: active\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000104\n"
+        'sources: ["[[Knowledge Base/Sources/tide-export]]"]\n---\n\n# Old pier\n\n'
+        "## Observations\n\n- [rule] Close it at spring tide. ^close\n"
     ),
 }
 _SOURCE_LINK = {"relation": "derived_from", "page": "Tide export"}
@@ -1314,9 +1321,9 @@ def _assert_already_linked(reply, summary="The link is already recorded; nothing
     assert "error" not in reply and reply["user_summary"] == summary, reply
     assert reply["mutated"] is False
     assert {"unit_ref", "unit_id"} <= reply.keys()
-    assert not {"semantic", "operation", "unit", "before_hash", "after_hash"} & reply.keys()
+    assert not {"semantic", "operation", "unit", "before_hash"} & reply.keys()
     assert {"semantic", "operation", "unit"} <= reply["diagnostics"].keys()
-    assert reply["diagnostics"]["before_hash"] == reply["diagnostics"]["after_hash"]
+    assert reply["diagnostics"]["before_hash"] == reply["after_hash"]
 
 
 def test_a_repeated_link_changes_nothing_and_a_new_one_beside_it_is_written(tide):
@@ -1358,6 +1365,88 @@ def test_an_update_whose_source_the_page_already_cites_says_so_without_asking_fo
     saved = edit("edit_observation", **call, text="Read the tide log.", unlinked_reason="No note fits.")
     assert "error" not in saved and saved["user_summary"].startswith("Updated"), saved
     assert state() != held
+
+
+def _unit_id(root, anchor, path=_TIDE):
+    units = semantic_index.selected_parent_index_state(root, path).document.units
+    [unit] = [unit for unit in units if unit.anchor == anchor]
+    return observe_memory.unit_id(unit)
+
+
+@pytest.mark.parametrize("links", [[_SOURCE_LINK], None], ids=["repeated link", "no link"])
+def test_an_origin_sent_with_an_unchanged_observation_is_saved(tide, links, request):
+    """Defect: the call answered that nothing changed, and the origin in its text was lost."""
+    from evermatter import provenance
+
+    root, edit, state = tide
+    source = _TIDE_PAGES["Knowledge Base/Sources/tide-export.md"]
+    block = provenance.encode_origin({
+        "inputs": {"original": {"reference": memory_refs.ref_from_markdown(source),
+                                "version": provenance.evidence_version(source)}},
+        "assessments": [],
+        "bindings": [{"inputs": ["original"], "scope": {"kind": "unit", "unit_ref": "#log"}}],
+    }, authoring=True)
+    held = state()
+    saved = edit("edit_observation", observation=_unit_id(root, "log"), text="Read the log.\n\n" + block,
+                 unlinked_reason="No note fits.", **({"links": links} if links else {}))
+    assert "error" not in saved and saved["user_summary"].startswith("Updated"), saved
+    assert state() != held
+    stored_mode = request.node.callspec.params["tide"] == "store"
+    page = stored_body(root, _TIDE).decode() if stored_mode else (root / _TIDE).read_text(encoding="utf-8")
+    bound = provenance.parse_origin(page, managed=True, strict=True).payload
+    assert [binding["scope"]["unit_ref"] for binding in bound["bindings"]], page
+
+
+@pytest.mark.parametrize("path, anchor, text", [
+    (_PIER, "close", "Close it at spring tide."), (_TIDE, "log", "Read the log."),
+], ids=["entity page", "compiled page without a decision"])
+def test_a_reason_that_an_unchanged_observation_cannot_record_is_named(tide, path, anchor, text):
+    """Defect: the reply said only that the link was there, so the caller took the reason as recorded."""
+    root, edit, state = tide
+    # The file vault's fixture can only stop its writer after a write.
+    assert "error" not in edit("replace_text", note=_PIER, old_text="# Old pier", new_text="# The old pier")
+    held = state()
+    reply = edit("edit_observation", note=path, observation=_unit_id(root, anchor, path), text=text,
+                 links=[_SOURCE_LINK], unlinked_reason="No note fits.")
+    _assert_already_linked(reply)
+    assert len([line for line in reply.get("warnings", []) if "reason was not recorded" in line]) == 1, reply
+    assert state() == held
+
+
+def test_a_call_that_repeats_what_an_observation_says_changes_nothing(tide):
+    """Defect: the same verdict or the same text sent twice answered "Not saved"."""
+    root, edit, state = tide
+    verdict = dict(unit="pier", verdict="confirmed")
+    first = edit("assess_observation", **verdict, unlinked_reason="No note fits.")
+    assert "error" not in first and first["user_summary"].startswith("Updated"), first
+    held = state()
+    said = "The observation already says this; nothing changed."
+    _assert_already_linked(edit("assess_observation", **verdict), said)
+    _assert_already_linked(edit("edit_observation", observation=_unit_id(root, "log"), text="Read the log."), said)
+    assert state() == held
+    changed = edit("assess_observation", unit="pier", verdict="refuted")
+    assert "error" not in changed and changed["user_summary"].startswith("Updated"), changed
+
+
+def test_a_fenced_connector_gets_the_answer_for_a_repeated_link(tide, tmp_path, monkeypatch):
+    """The release gate finds the page of a unit reference by the page's hash in the reply."""
+    root, edit, state = tide
+    link = dict(unit="pier", links=[_SOURCE_LINK])
+    assert "error" not in edit("link_observation", **link, unlinked_reason="No note fits yet.")
+    from evermatter.governance import policy
+
+    # Everything outside the notes and sources is withheld, so a reference that no page explains is too.
+    restrict_external(root, "residual: true")
+    (policy.governance_root(root) / "scopes" / "open.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAX\npaths: ["Notes/**", "Sources/**"]\n', encoding="utf-8")
+    held = state()
+    config = tmp_path / "host-boundary.json"
+    config.write_text(json.dumps({
+        "version": 1, "default_denied_scope_ids": ["01ARZ3NDEKTSV4RRFFQ69G5FAV"], "clients": [],
+    }), encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    _assert_already_linked(edit("link_observation", **link))
+    assert state() == held
 
 
 def test_a_previewed_repeated_link_is_refused_when_the_page_changed_in_between(tide):
