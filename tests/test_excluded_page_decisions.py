@@ -26,9 +26,9 @@ from test_derived_identifier_egress import (
 )
 from test_governance_egress import _hit
 
-from evermatter import duplicates
+from evermatter import deferred_write_advisory, duplicates
 from evermatter.governance import egress
-from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.governance.principal import effective_principal, owner_principal, request_scope
 from evermatter.published_admission import admission_of
 
 OPEN, HIDDEN, ABSENT = f"{NOTES}/open.md", f"{WITHHELD_DIR}/plan.md", f"{WITHHELD_DIR}/none.md"
@@ -79,6 +79,10 @@ DECISIONS: dict[str, Callable[[Path, str], bool]] = {
         egress.filter_withheld_entries(vault, {"items": [{"path": path}]})["items"]
     ),
     "duplicates.withheld": lambda vault, path: not duplicates.withheld(vault, path),
+    "the target of a late advisory": deferred_write_advisory._path_authority_allows,
+    "preview_may_materialize": lambda vault, path: egress.preview_may_materialize(
+        vault, path, effective_principal()
+    ),
 }
 
 
@@ -86,6 +90,7 @@ DECISIONS: dict[str, Callable[[Path, str], bool]] = {
 READERS = {
     "duplicates.withheld",
     "full_release_among",
+    "preview_may_materialize",
     "release_allows_download",
     "release_download_filter",
     "release_level_for",

@@ -104,6 +104,13 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **WHEN** `_access.yaml` starts or stops excluding a page that a restricted caller already read
 - **THEN** the caller's next request follows the file as it is now, also where an earlier answer, verdict or set of pages was kept
 
+#### Scenario: The parent of a page is hidden
+
+- **WHEN** a page that a restricted caller may see names a video or a picture as its parent, and the caller may not see that parent
+- **THEN** a search finds the page by its own words and its own fields, as it does when the parent does not exist
+- **AND** no field of the parent decides whether the page is found
+- **AND** a parent with a protected name takes its page along, whether or not the parent exists
+
 #### Scenario: The unrestricted owner and an excluded page
 
 - **WHEN** the unrestricted owner reads a page that links an excluded page

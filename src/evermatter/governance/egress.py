@@ -2450,16 +2450,6 @@ def _access_withholds(vault_root: Path, path: str, who: RequestPrincipal) -> boo
     return caller_restricted(vault_root, principal=who)
 
 
-def only_access_withholds(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
-    """Whether `_access.yaml` alone keeps `path` from `who`, so that it counts as absent.
-
-    A page that names an absent parent stands on its own. One whose parent another floor refuses, by
-    a rule or by a protected name, stays with that parent, because it can hold the parent's text.
-    """
-    return (_access_withholds(vault_root, path, who)
-            and _content_permits(vault_root, path, who, _judge_access=False))
-
-
 def _access_withholds_filter(vault_root: Path, who: RequestPrincipal) -> Callable[[str], bool]:
     """`_access_withholds` for each path of one walk.
 
@@ -2642,8 +2632,8 @@ def _content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                      snapshot: bytes | None = None, derived: bool = False,
                      artifact_copy: reserved_paths.GenericFileCopy | None = None,
                      on_unavailable: Callable[[], None] | None = None,
-                     _registry_projection: bool = False, _judge_access: bool = True) -> bool:
-    if _judge_access and _access_withholds(vault_root, path, who):
+                     _registry_projection: bool = False) -> bool:
+    if _access_withholds(vault_root, path, who):
         return False
     if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
         return False
@@ -12991,6 +12981,16 @@ class ReleaseBasis:
     ceiling: connector_boundary.Ceiling
     tombstones: frozenset[str]
     grants_hash: str
+
+
+def hidden_parents(vault_root: Path) -> Callable[[str], bool] | None:
+    """Whether a page's parent counts as absent, because the caller may not see it. None for a caller without limits.
+
+    A search reports a scene or a part as its parent, and filters it by the parent's fields. With a hidden parent the
+    page stands on its own, as it does when the parent is missing, so no answer tells that the parent exists.
+    """
+    released = restricted_release_filter(vault_root) if caller_restricted(vault_root) else None
+    return None if released is None else functools.cache(lambda path: not released(path))
 
 
 def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBasis:

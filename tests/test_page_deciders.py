@@ -20,7 +20,16 @@ from evermatter.vault_store import governed_views
 SOURCE = Path(evermatter.__file__).parent
 #: The functions that decide: about one path, about the scopes that a path is in, and about a class
 #: of paths.
-KERNEL = {"_decide_path", "_decision_from_scopes", "scope_set_level"}
+KERNEL = {
+    "_decide_markdown_snapshot",
+    "_decide_path",
+    "_decision_from_scopes",
+    "_release_level_for_path_only_snapshot",
+    "evaluate_path_only",
+    "scope_set_level",
+}
+#: The policy's own decision. Other modules have a `decide` too, so it counts by where it comes from.
+_DECISION, _DECISION_HOMES = "decide", {"decisions", "governance"}
 _VIEW = re.compile(rf"\b({'|'.join(sorted(governed_views.PUBLIC_VIEWS))})\b")
 _EGRESS = "governance/egress.py"
 
@@ -61,9 +70,85 @@ DECIDERS = {
         f"{_EGRESS}:_stored_admission_many",
         f"{_EGRESS}:reply_reference_index.admit_owners",
     },
-    "it decides a class or a set of scopes, and answers for no page": {
-        f"{_EGRESS}:scope_set_level",
+    "it asks `_access.yaml` for the path itself, or a content floor that does": {
+        *(
+            f"{_EGRESS}:{name}"
+            for name in (
+                "_release_level_for_markdown_snapshot",
+                "_release_level_for_path_only_snapshot",
+                "_release_level_for_path_only_snapshot.place",
+                "browse_path_concealment.concealed",
+                "pending_identity_candidates",
+                "preview_may_materialize",
+                "store_notice_filter.permits",
+            )
+        ),
+        "artifact_recovery.py:permits_restore_notice",
+        "deferred_write_advisory.py:_path_authority_allows",
+        "read_engine_client.py:_released_whole",
+        "registry_history.py:_require_snapshot_admission",
+    },
+    "it takes the level from one of those functions, or runs after one": {
+        *(
+            f"{_EGRESS}:{name}"
+            for name in (
+                "_decide_markdown_snapshot",
+                "release_level_for_file",
+                "release_level_for_path_only",
+            )
+        ),
+        "source_imports.py:_released_upload_payload",
+        "source_imports.py:upload_receipt_releasable",
+        "upload_handoff.py:visible_saved_receipt",
+        "vocabulary/contract.py:_history_storage_level",
+        "vocabulary/contract.py:_raw_registry_refusal",
+    },
+    "a collection asks `_access.yaml` for the paths of its rows (`content_available`)": {
+        "collection_store/governance.py:OperationAuthorization._allows_path_metadata",
+        "collection_store/governance.py:OperationAuthorization._projection_decision",
+        "collection_store/governance.py:OperationAuthorization._scope_decision",
+        "collection_store/governance.py:OperationAuthorization._scopes_decision",
+        "collection_store/history.py:PageContext._allows",
+    },
+    "it answers a restricted caller nothing": {
+        f"{_EGRESS}:browse_omission_visibility.visibility",
+    },
+    "one part of the content floor, which asks `_access.yaml` before it": {
+        "governance/connector_boundary.py:permits",
+    },
+    "it decides a class or a set of scopes, or names the scopes, and answers for no page": {
+        *(
+            f"{_EGRESS}:{name}"
+            for name in (
+                "_decision_from_scopes",
+                "file_scopes",
+                "scope_set_level",
+            )
+        ),
+        "governance/connector_boundary.py:_membership_sets",
+        "governance/connector_boundary.py:_writable",
+        "governance/lifecycle.py:_scope_ids",
+        "governance/membership.py:_container_membership",
+        "governance/membership.py:_path_only_outcome",
+        "governance/membership.py:live_inherited_scopes",
+        "governance/name_disclosure.py:withholder.reaches_a_reader_that_may_not_read",
+        "governance/projection_authorization.py:build_authorization_map",
+        "governance/projections.py:enumerate_projection_variants",
+        "governance/projections.py:page_reader_states",
         "sensitivity_classes.py:disclosure",
+        "source_capture.py:require_authority",
+        "vocabulary/contract.py:RegistryAdmission._recheck",
+        "vocabulary/contract.py:_capture_admission",
+    },
+    "it guards a write or a restore, or shows the owner a change of the policy": {
+        "governance/connector_boundary.py:require_write",
+        "governance/lifecycle.py:_is_governed_for_restore",
+        "governance/tool.py:_FileMembership.decide",
+        "governance/tool.py:_memberships_for_path",
+    },
+    "the reference form of the policy's decision, which no reader calls": {
+        "governance/__init__.py:",
+        "governance/__init__.py:decide_paths",
     },
     "it fills the inner governed view, which asks `_access.yaml` before a level": {
         "governance/admitted_view.py:AdmittedView.ensure_built",
@@ -105,27 +190,51 @@ DECIDERS = {
 }
 
 
+def _decision_names(tree: ast.Module) -> set[str]:
+    """The names under which a module imports the policy's decision."""
+    return {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        and (node.module or "").split(".")[-1] in _DECISION_HOMES
+        for alias in node.names
+        if alias.name == _DECISION
+    }
+
+
 def _deciding(tree: ast.Module) -> Iterator[str]:
     """The functions of a module that use the kernel or name a view. A docstring names no view."""
+    decisions = _decision_names(tree)
 
-    def visit(node: ast.AST, inside: tuple[str, ...]) -> Iterator[str]:
+    def decides(node: ast.AST, own: bool) -> bool:
+        if isinstance(node, ast.Attribute):
+            return node.attr in KERNEL or (
+                node.attr == _DECISION
+                and getattr(node.value, "id", None) in {*_DECISION_HOMES, "egress"}
+            )
+        return isinstance(node, ast.Name) and (
+            node.id in KERNEL or (node.id in decisions and not own)
+        )
+
+    def visit(node: ast.AST, inside: tuple[str, ...], own: bool = False) -> Iterator[str]:
+        # A function can define a `decide` of its own, and calls inside it then mean that one.
+        own = own or (
+            isinstance(node, ast.FunctionDef)
+            and any(isinstance(item, ast.FunctionDef) and item.name in decisions for item in ast.walk(node)
+                    if item is not node)
+        )
         for child in ast.iter_child_nodes(node):
             if isinstance(node, ast.Expr) and isinstance(child, ast.Constant):
                 continue
-            called = (
-                getattr(child, "attr", getattr(child, "id", None))
-                if isinstance(child, ast.Attribute | ast.Name)
-                else None
-            )
             text = (
                 child.value
                 if isinstance(child, ast.Constant) and isinstance(child.value, str)
                 else ""
             )
-            if called in KERNEL or _VIEW.search(text):
+            if decides(child, own) or _VIEW.search(text):
                 yield ".".join(inside)
             named = isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
-            yield from visit(child, (*inside, child.name) if named else inside)
+            yield from visit(child, (*inside, child.name) if named else inside, own)
 
     return visit(tree, ())
 
@@ -134,7 +243,7 @@ def test_each_function_that_decides_what_a_caller_sees_of_a_page_is_in_the_list(
     found = set()
     for path in SOURCE.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
-        if _VIEW.search(text) or any(name in text for name in KERNEL):
+        if _VIEW.search(text) or any(name in text for name in {*KERNEL, _DECISION}):
             found |= {
                 f"{path.relative_to(SOURCE).as_posix()}:{name}"
                 for name in _deciding(ast.parse(text))
@@ -146,13 +255,23 @@ def test_each_function_that_decides_what_a_caller_sees_of_a_page_is_in_the_list(
 def test_the_list_finds_a_new_decider() -> None:
     """A call, a call through a module, a reference handed on, and the text of a statement."""
     source = '''
+from .governance.decisions import decide as verdict
 class Reader:
     """Reads released_pages."""
     def rows(self): return self.conn.execute(f"SELECT path FROM released_inbound {self.where}")
+def alone(scopes): return verdict(scopes)
+def by_module(scopes): return egress.decide(scopes)
+def scoped(root, path): return membership.evaluate_path_only(root, path)
+def level(root, path): return egress._release_level_for_path_only_snapshot(root, path)
+def another(row):
+    def decide(row): return row
+    return decide(row)
 def one(path):
     def inner(): return egress._decide_path(path)
     return inner
 def many(paths): return map(scope_set_level, paths)
 def neither(released_pages): return released_pages
 '''
-    assert set(_deciding(ast.parse(source))) == {"Reader.rows", "one.inner", "many"}
+    assert set(_deciding(ast.parse(source))) == {
+        *("Reader.rows", "alone", "by_module", "level", "many", "one.inner", "scoped")
+    }

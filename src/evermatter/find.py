@@ -69,6 +69,7 @@ from .find_types import (
     SemanticUnitHit,
 )
 from .governance import policy as governance_policy
+from .governance import raw_protection
 from .kbdir import managed_form, managed_root, managed_split, managed_splitter, stays_in_vault
 from .published_admission import AdmittedPredicate
 
@@ -869,16 +870,17 @@ class FreshnessSnapshot:
                 path: page.emitted_parent
                 for path in paths if (page := resolve(path)) is not None
             }
-        # Parent authority does not depend on existence: an ordinary orphan stays
-        # visible, while a missing protected parent cannot authorize its child.
+        # Parent authority does not depend on existence, or the answer would tell that a hidden parent is there. A
+        # parent that this caller may not see counts as absent, so its child stays, as an ordinary orphan does. A
+        # protected name is judged without its page, so such a parent refuses its child, present or missing.
         admits_parent = admit_path if named is None else named({
             parent for path in paths if (parent := parents.get(path)) is not None
         }).__contains__
-        absent = _absent_parent(self._root) if isinstance(admit_path, CallerAdmission) else None
+        hides = isinstance(admit_path, CallerAdmission)
         return {
             path for path in paths if path in parents
             and ((parent := parents[path]) is None or admits_parent(parent)
-                 or (absent is not None and absent(parent)))
+                 or (hides and not raw_protection.floored(parent)))
         }
 
     def _named_cut(self, admit_path: Callable[[str], bool]) -> Callable[[Iterable[str]], set[str]] | None:
@@ -1730,14 +1732,6 @@ class CallerAdmission(AdmittedPredicate):
     """
 
     __slots__ = ()
-
-
-def _absent_parent(vault_root: Path) -> Callable[[str], bool]:
-    """Whether a refused parent counts as absent for the current caller, decided once each."""
-    from .governance import egress
-    from .governance.principal import effective_principal
-
-    return cache(partial(egress.only_access_withholds, vault_root, who=effective_principal()))
 
 
 def caller_admission(vault_root: Path) -> Callable[[str], bool] | None:
@@ -2605,9 +2599,9 @@ def find(
     cache_size = (
         0
         if (prefer_used or mixed or retrieval_trace is not None or pending_active or admit_path is not None
-            # What a restricted caller may see decides whether BM25 answers, so that answer is its own.
-            # The other modes reach a keyword search only as a failed lane, which no cache keeps.
-            or (mode == "keyword" and query_norm and _release() is not None))
+            # What a restricted caller may see decides whether BM25 answers and which pages count as a parent, so
+            # its answer is its own.
+            or _release() is not None)
         else _find_cache_size()
     )
     cache_key: tuple | None = None
@@ -5366,6 +5360,9 @@ def _eligible_filter_paths(
             exclude_file_types=None,
         )
 
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
     eligibility_by_emitted_path: dict[str, bool] = {}
     eligible: set[str] = set()
     for page in pages.values():
@@ -5373,7 +5370,8 @@ def _eligible_filter_paths(
         # scene-frame child whose match is emitted as its parent video.
         if not _indexable(page):
             continue
-        emitted = pages.get(page.emitted_parent, page) if page.emitted_parent else page
+        parent = page.emitted_parent
+        emitted = pages.get(parent, page) if parent and not (hides is not None and hides(parent)) else page
         if page.part_of and emitted is page:
             # A part is its Source's text, never a memory of its own.
             continue
@@ -6365,10 +6363,13 @@ def _reusable_eligible_filter_paths(
     part of the plan's identity (`FilterPlan.to_dict`), and the values it serves follow inputs the
     proof does not name.
     """
-    # A plan gated for a caller who may not see positions answers differently from the same plan ungated, and the
-    # cache key does not carry the gate, so a gated plan neither reads nor fills the cache.
+    from .governance import egress
+
+    # A plan gated for a caller who may not see positions answers differently from the same plan ungated, and so does
+    # one asked by a caller from whom a page can be hidden. The cache key carries neither, so such a plan neither reads
+    # nor fills the cache.
     if (plan.has_unit_predicate or plan.position_withheld or plan.dimensions is not None
-            or plan.by_view is not None):
+            or plan.by_view is not None or egress.hidden_parents(vault_root) is not None):
         return _managed_eligible_filter_paths(vault_root, scope=scope, plan=plan, snapshot=snapshot)
     proof = _eligibility_proof(vault_root, scope, snapshot)
     if proof is None:
@@ -6577,10 +6578,15 @@ def _emission_rule(
     One rule for the eligibility pass and both browse routes. A navigation page, or a page that the
     caller may not see, is dropped. A child is reported as its emitted parent when that parent has a
     view and is a recall candidate, else as itself; the page it is reported as must be visible too.
+    A parent that the caller may not see counts as absent.
     `proven` holds the paths that the catalogue's projection already admitted for recall; the
     symlink and access walk runs only for the others, once per path, in one
     `recall_policy.admitted_among` batch over the rows of `metadata`, which applies the access policy.
     """
+
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
 
     def viewed(rel: str | None) -> bool:
         row = metadata.get(rel) if rel is not None else None
@@ -6600,7 +6606,8 @@ def _emission_rule(
         if rel.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES or not visible(rel):
             return None
         parent = metadata[rel].parent
-        emitted = parent if viewed(parent) and recall_admitted(parent) else rel
+        shown = viewed(parent) and recall_admitted(parent) and not (hides is not None and hides(parent))
+        emitted = parent if shown else rel
         return emitted if visible(emitted) else None
 
     return emitted_as
@@ -6761,6 +6768,9 @@ def _indexed_eligible_filter_paths(
             exclude_file_types=None,
         )
 
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
     eligibility_by_emitted_path: dict[str, bool] = {}
     eligible: set[str] = set()
     for rel_path in candidate_parent_paths:
@@ -6771,8 +6781,10 @@ def _indexed_eligible_filter_paths(
         # scene-frame child whose match is emitted as its parent video.
         if page is None or not _indexable(page):
             continue
+        parent = page.emitted_parent
         emitted = (
-            _resolve_page(vault_root, page.emitted_parent, pending) if page.emitted_parent else None
+            _resolve_page(vault_root, parent, pending)
+            if parent and not (hides is not None and hides(parent)) else None
         ) or page
         if page.part_of and emitted is page:
             # A part is its Source's text, never a memory of its own.
@@ -7616,6 +7628,11 @@ class _KeywordRecall:
         keep = self.release()
         return keep is None or keep(rel_path)
 
+    def parent_of(self, page: ParsedPage) -> str | None:
+        """The parent that `page` is emitted under. One that the caller may not see counts as absent."""
+        parent = page.emitted_parent
+        return parent if parent and self.visible(parent) else None
+
 
 class _KeywordReader:
     """One keyword search's canonical page reads, and the hit that a selected group gives."""
@@ -7887,12 +7904,10 @@ def _bm25_groups(
             judged.add(path)
             if not recall.visible(path) or (source := reader.page(path)) is None:
                 continue
-            if source.emitted_parent and not recall.visible(source.emitted_parent):
-                continue
             seen += 1
             if path.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES:
                 continue
-            parent = reader.page(source.emitted_parent) if source.emitted_parent else None
+            parent = reader.page(shown) if (shown := recall.parent_of(source)) else None
             if source.part_of and (parent is None or not _listed_part(reader.vault_root, source)):
                 # A part is its Source's text, never a memory of its own; a leftover is no text of it.
                 continue
@@ -7913,6 +7928,7 @@ def _find_managed_keyword(
 ) -> list[Hit]:
     """Fix emitted groups in SQL, then verify only the selected canonical evidence."""
     from . import lexstore
+    from .governance import egress
 
     vault_root, query_norm = reader.vault_root, reader.query_norm
     allowed_paths = eligible_paths if eligible_paths is not None else admitted_paths
@@ -7924,7 +7940,7 @@ def _find_managed_keyword(
             # These keys transport held parser facts, not caller-configured vocabulary.
             pending_rows.append({
                 "path": path,
-                "parent": page.emitted_parent if page is not None else None,
+                "parent": recall.parent_of(page) if page is not None else None,
                 "updated": page.updated if page is not None else None,
                 "hash": page.snapshot_hash if page is not None else None,
                 "media_file": page.media_file if page is not None else None,
@@ -7945,7 +7961,7 @@ def _find_managed_keyword(
     def ranked_groups(depth: int) -> list[KeywordGroup]:
         result = lexstore.search_keyword_groups_result(
             vault_root, query_norm, scope=scope, freshness=freshness_key, limit=depth,
-            allowed_paths=allowed_paths, pending_rows=pending_rows,
+            allowed_paths=allowed_paths, pending_rows=pending_rows, hides_parent=egress.hidden_parents(vault_root),
         )
         if not result.readiness.complete:
             _raise_catalog_outcome(result.readiness, "keyword")
@@ -8121,9 +8137,10 @@ def _find_keyword(
         part_match: dict[str, object] | None = None
         child: ParsedPage | None = None  # the page that lends its text and frame to its parent's hit
         if page.emitted_parent:
-            parent_page = _resolve_page(vault_root, page.emitted_parent, pending)
-            if page_memo is not None:
-                page_memo[page.emitted_parent] = parent_page
+            shown = recall.parent_of(page)
+            parent_page = _resolve_page(vault_root, shown, pending) if shown else None
+            if page_memo is not None and shown:
+                page_memo[shown] = parent_page
             if page.part_of and (parent_page is None or not _listed_part(vault_root, page)):
                 # A part is its Source's text, never a memory of its own; a leftover is no text of it.
                 continue

@@ -49,6 +49,8 @@
 - [x] 1.24 Make no file name from a stored text that the caller does not read in full, when a rename, an import, a created page or a collection row is planned, applied, resumed, retried or finished.
       Verify: `tests/test_names_from_hidden_text.py` passes, with `test_a_restricted_caller_renames_no_page_whose_title_hides_something_from_them`, `test_a_restricted_caller_imports_no_file_whose_title_hides_something_from_them`, `test_a_restricted_caller_applies_no_plan_that_creates_a_page_with_a_title_they_do_not_read_whole` and `test_a_restricted_caller_still_applies_a_rename_whose_title_they_read_whole`.
 - [x] 1.25 Judge an excluded page like a withheld one in the inner governed view and in the content floors, name the access file in the key of a kept verdict and of a kept page cut, and list each function that decides about a page.
+
+- [x] 1.26 Count a parent that the caller may not see as absent in every search mode and filter, and list each function that asks the policy about a path.
       Verify: `test_no_governed_view_gives_a_restricted_caller_a_row_of_an_excluded_page`, `test_a_kept_page_cut_answers_only_under_the_access_file_that_it_was_read_under`, `test_every_decision_withholds_a_hidden_page_from_a_restricted_caller`, `test_an_excluded_page_or_original_downloads_like_a_missing_one`, `test_an_exclusion_counts_from_its_first_request_to_its_last` and `tests/test_page_deciders.py` pass, and the modules that use `tests/_hidden_by.py` pass for both ways to hide a page.
 
 ## 2. Verify the released package

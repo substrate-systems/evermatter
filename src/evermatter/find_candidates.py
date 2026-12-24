@@ -345,8 +345,12 @@ def collapse_frame_children(
     recall_paths: AbstractSet[str] | None = None,
     metadata_paths: AbstractSet[str] | None = None,
     frame_sources: dict[str, str] | None = None,
+    hides_parent: Callable[[str], bool] | None = None,
 ) -> list[str]:
-    """Remap scene-frame candidates onto their parent video sidecar, and part pages onto their Source."""
+    """Remap scene-frame candidates onto their parent video sidecar, and part pages onto their Source.
+
+    A parent that `hides_parent` names counts as absent.
+    """
     if not ranking:
         return ranking
     out: list[str] = []
@@ -376,6 +380,7 @@ def collapse_frame_children(
         if parent_sidecar:
             if (
                 admitted(parent_sidecar)
+                and not (hides_parent is not None and hides_parent(parent_sidecar))
                 and (
                     parent_sidecar in metadata_paths
                     if metadata_paths is not None
@@ -1103,6 +1108,10 @@ def collect_candidates(
     if ranking_metadata is not None:
         metadata_paths = (rows if rows is not None else ranking_pages).keys()
 
+    # A parent that the caller may not see counts as absent, so its child keeps its own place.
+    from .governance import egress
+
+    hides_parent = egress.hidden_parents(vault_root)
     vector_ranking = collapse_frame_children(
         vector_ranking,
         vault_root,
@@ -1112,6 +1121,7 @@ def collect_candidates(
         vector_score_by_path,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
+        hides_parent=hides_parent,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )
@@ -1125,6 +1135,7 @@ def collect_candidates(
         clip_frame_ts_by_path,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
+        hides_parent=hides_parent,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )
@@ -1137,6 +1148,7 @@ def collect_candidates(
         bm25_score_by_path,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
+        hides_parent=hides_parent,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )
@@ -1148,6 +1160,7 @@ def collect_candidates(
         frame_attribution,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
+        hides_parent=hides_parent,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )

@@ -4,7 +4,10 @@
 
 Two things hide a page from a restricted caller. A rule of the policy withholds it from that caller, and `_access.yaml` excludes it for every caller. This change promises that a restricted answer never tells whether a hidden page exists, so both must give the answer that an absent page gives.
 
-The reviews of this change found one fault again and again: a function asked the policy and forgot `_access.yaml`. Each repair added the question to the function that the review named, and the next review found the next function. The tests hid pages with a rule only, so none of them could fail for an excluded page.
+The reviews of this change found two kinds of fault.
+
+- **A function asked the policy and forgot `_access.yaml`.** Each repair added the question to the function that the review named, and the next review found the next function. The tests hid pages with a rule only, so none of them could fail for an excluded page. This design is about that kind.
+- **A stored plan showed or made a name from a text that the caller does not read in full.** The proposal closes that kind under "No name is made from a title that hides something". A test there lists each function that turns a text into a file name.
 
 ## Goals and non-goals
 
@@ -17,9 +20,9 @@ Two things are not part of this change:
 
 ## Decisions
 
-### D1. Two places judge the exclusion
+### D1. Two places judge the exclusion of a page
 
-Every decision about a page goes through one of two places. One is SQL and gives the store's rows, the other is Python and decides one path. Neither can call the other, so the exclusion stands in both.
+Most decisions about a page go through one of two places. One is SQL and gives the store's rows, the other is Python and decides one path. Neither can call the other, so the exclusion stands in both.
 
 | Place | What passes through it |
 | --- | --- |
@@ -28,11 +31,15 @@ Every decision about a page goes through one of two places. One is SQL and gives
 
 Both take the exclusion from `access.request_indexable_filter`, which reads the file once for a request, and both ask `caller_restricted` who the caller is.
 
-An earlier draft filtered the finished page cut and asked again in the walk filter, in the reference gate and in the check of a hit's successor. It missed what reads a view without a cut. A restricted caller that asked for the inbound links of a visible page got a row, a count and a line of text from an excluded page. Those extra checks are gone, with one exception.
+An earlier draft filtered the finished page cut and asked again in the walk filter, in the reference gate and in the check of a hit's successor. It missed what reads a view without a cut. A restricted caller that asked for the inbound links of a visible page got a row, a count and a line of text from an excluded page. Those extra checks are gone.
 
-The exception is the reference gate (`_ArtifactReferenceGate._permits`). It asks for the exclusion before it asks the floors, because in a vault without rules its answer is another one (D3).
+A few functions decide without either place, and ask `_access.yaml` themselves:
 
-`tests/test_page_deciders.py` lists each function that decides a page's level or reads a released view, with the place that gives it the exclusion. It fails on a function that the list does not name.
+- **The reference gate** (`_ArtifactReferenceGate._permits`) asks before it asks the floors, because in a vault without rules its answer is another one (D3).
+- **Collections** decide the rows of a store and their plain files in one operation of their own, which holds the access rules beside the policy (`content_available`).
+- **A few checks that read no page**: the folders of a listing, a notice about a missing store, the target of a late advisory whose page is deleted, and the candidates for a duplicate.
+
+`tests/test_page_deciders.py` lists each function that calls the policy's decision, asks for the scopes of a path, takes a level from its path alone or reads a released view, with what gives it the exclusion. It fails on a function that the list does not name.
 
 One check in the dispatcher, over the finished answer, was rejected. A title, a count and an error code no longer show which page they came from.
 
@@ -40,7 +47,11 @@ One check in the dispatcher, over the finished answer, was rejected. A title, a 
 
 Every reader and door already answers for a withheld page like for an absent one, and this change tests that. An excluded page takes the same path, so it needs no answer of its own.
 
-One case differs from a rule. A search admits a page of a picture or a scene only with its parent, because the page can hold the parent's text. An excluded parent counts as absent there, so its page stands on its own. A parent that a rule or a protected name refuses still takes its page along.
+A search reports a scene or a part as its parent, and filters it by the parent's fields. **A parent that the caller may not see counts as absent**, whatever hides it (`egress.hidden_parents`). The page of a scene or a picture then stands on its own and only its own fields count, and a part is not reported, as without its source. Otherwise a search would leave the page out, or find it by a tag of the parent, only when the parent exists. A page that inherits the scopes of its parent, such as a frame in the folder of its video, is hidden with the parent by its own level.
+
+A parent with a protected name still takes its page along. That name is judged without its page, so the answer is the same whether the parent exists.
+
+A restricted caller could already read such a page by its path. Now a search finds it too. The cost is a search that no cache keeps between requests, because the answer depends on what this caller may see.
 
 ### D3. Without rules, a reference to an excluded page stays as written
 
@@ -56,6 +67,7 @@ For the unrestricted owner, and in a vault that excludes nothing, the keys are t
 
 ### D5. The cost falls on a restricted caller of a vault that excludes something
 
+- **A search.** It is made anew for each request of a restricted caller, and it asks once for each parent of a page that it finds.
 - **A path.** The floors compare the path with the entries of the file. No page is read for it.
 - **The store.** SQLite calls Python for each page that a statement decides. A page cut decides every page, so it makes one call for each page of the vault. The cut is then kept across requests, and the next one is made after a commit, an edit of `_access.yaml` or a change of the caller's levels. The cut leaves out the excluded pages itself, so nothing filters it a second time.
 
@@ -67,12 +79,13 @@ The tests build the same vault with and without the hidden pages and compare the
 
 An access entry names a place, a folder or one file. Where a test hides pages by a pattern of their names, that part stays with the rule, and an excluded folder stands beside it.
 
-More tests cover what the doubling cannot: the exclusion is written after the vault was read, and removed again; each function that decides about one page is asked directly; and each governed view is read for an excluded page.
+More tests cover what the doubling cannot: a hidden parent in each search mode and filter; the exclusion is written after the vault was read, and removed again; each function that decides about one page is asked directly; and each governed view is read for an excluded page.
 
 ## Risks
 
 - **The view and the floors disagree.** Both take the exclusion from the same function, and the tests on a vault with a store use both.
-- **New code decides about a page without either place.** The list of deciders fails on a new function that calls the policy's decision or reads a released view. It cannot see a statement that reads the stored tables without a view. The store guard records those reads, and a review must judge a new one.
+- **New code decides about a page without either place.** The list of deciders fails on a new function that calls the policy's decision, asks for the scopes of a path or reads a released view. It cannot see a statement that reads the stored tables, or the view that the product's own code reads whole. Most such statements select candidates that a later step decides, and one forgot the parent of a candidate. The tests with and without the hidden page are what finds such a statement, so a new search mode or filter belongs in `tests/test_hidden_parents.py`, and a new read in `tests/test_references_by_view.py`.
+- **The last filter of an answer keeps an excluded entry in a vault without rules.** `filter_withheld_entries` and `classify_units` drop nothing there, because they cannot tell an entry about an excluded page from one that only names it (D3). The reader before them must leave the page's own entry out, and the tests ask the readers.
 - **A second engine answers some reads.** It serves the unrestricted owner alone and hands every other caller to this code.
 - **A caller that relied on seeing an excluded path** loses it. That is the purpose.
 
