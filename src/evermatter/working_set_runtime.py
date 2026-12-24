@@ -1312,7 +1312,9 @@ def ensure_index(
         registry_changed = (
             index.project_registry_hash() != project_keys.load_project_registry(root).content_hash
         )
-        plans = _plans_behind(index)
+        # The slot's own jobs follow a build, and a plan that it could not read whole stays behind. If they asked for the
+        # next build, or waited for it, the slot would build without end and no map would be made. A recall asks.
+        plans = frozenset() if _in_slot(root) else _plans_behind(index)
         moved = (
             registry_changed
             or (freshness_stamp and index.freshness_stamp() != freshness_stamp)
@@ -1342,6 +1344,12 @@ def ensure_index(
     if _managed():
         _schedule_reembed(root, index, freshness_stamp=freshness_stamp)
     return READY, index, plans_lag
+
+
+def _in_slot(root: Path) -> bool:
+    """Whether this thread is the one that runs the vault's background builds."""
+    with _CACHE_LOCK:
+        return _BUILDS.get(root.absolute()) is threading.current_thread()
 
 
 def _plans_behind(index: working_set_index.WorkingSetIndex) -> frozenset[str] | None:

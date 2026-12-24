@@ -53,10 +53,10 @@ class PlanRowRelease:
         return item_key in self._released[collection_id]
 
     def may_read_any(self, collection_id: str, keys: frozenset[str]) -> bool:
-        """Whether the caller may read one of these rows of a collection, or the store cannot say so now.
+        """Whether the caller may read one of these rows of a collection, or the store fails to say so now.
 
         They are asked together with the collection's anchored rows. So a row that has an anchor costs no read beside
-        the one that decides the anchors.
+        the one that decides the anchors. In a request that no store is bound to, none may be read (`_read`).
         """
         if self._rows is None:
             self._rows = self._anchored_rows()
@@ -87,16 +87,17 @@ class PlanRowRelease:
         ))
 
     def _read(self, collection_id: str, keys: frozenset[str]) -> frozenset[str] | None:
-        """The keys of the rows that the store releases to the caller, or None when it could not decide them."""
+        """The keys of the rows that the store releases to the caller, or None when it failed to decide them."""
         writer = bound_writer(self._root)
-        # The store decides for the request's own caller only; another principal's rows are not ours to decide.
-        if writer is not None and self._who == effective_principal():
-            try:
-                return writer.released_item_keys(collection_id, keys)
-            except (structured_collections.CollectionError, store_connection.CollectionStoreError,
-                    store_connection.CollectionStoreUnavailable):
-                pass
-        return None
+        # The store decides for the request's own caller only; another principal's rows are not ours to decide. A
+        # request that no store is bound to names no such row in any reply, before a build and after it.
+        if writer is None or self._who != effective_principal():
+            return frozenset()
+        try:
+            return writer.released_item_keys(collection_id, keys)
+        except (structured_collections.CollectionError, store_connection.CollectionStoreError,
+                store_connection.CollectionStoreUnavailable):
+            return None
 
 
 class PagesWithPlanRows:
