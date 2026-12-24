@@ -153,8 +153,9 @@ struct Paging {
 
 impl Paging {
     /// The page that a request asks for. Its digest names every argument that decides the ranking as `op_find` gets it,
-    /// so an empty list and none are two requests.
-    fn page(&self, args: &Value, limit: i64) -> Result<paging::Page, Reason> {
+    /// so an empty list and none are two requests. Python words every refusal of a `more` value, and it alone continues a
+    /// page while the release gate acts (`gated`).
+    fn page(&self, args: &Value, limit: i64, gated: bool) -> Result<paging::Page, Reason> {
         let mut fields = self.defaults.clone();
         let options = args.get("options").and_then(Value::as_object);
         for (name, value) in args.as_object().into_iter().chain(options).flatten().filter(|(_, value)| !value.is_null()) {
@@ -166,7 +167,12 @@ impl Paging {
         let fields: Vec<(&str, J)> = fields.iter().map(|(name, value)| (name.as_str(), value.clone())).collect();
         let request = paging::ranked_request_digest(&fields, &[], false);
         let size = usize::try_from(limit.clamp(1, self.depth)).map_err(|_| Reason::BadFrame)?;
-        Ok(paging::Page { request, size, cursor: None })
+        let cursor = match args.get("more").and_then(Value::as_str) {
+            None => None,
+            Some(_) if gated => return Err(Reason::ArgsUnported),
+            Some(more) => Some(paging::decode(more, &request).map_err(|_| Reason::ArgsUnported)?),
+        };
+        Ok(paging::Page { request, size, cursor })
     }
 
     /// The step that a page of `shown` hits asks for. None when the surface cannot search.
@@ -336,8 +342,11 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
         return Err(Reason::VectorLane);
     }
     let asked = arguments(&request.args, search.default_limit)?;
-    let page = search.paging.page(&request.args, asked.limit)?;
-    let mut query = Query::parse(&asked.query, asked.limit, search.release_gate.unwrap_or(0))?;
+    let page = search.paging.page(&request.args, asked.limit, search.release_gate.is_some())?;
+    // A continued page is cut from the deepest ranking, and the log still names the caller's own limit.
+    let ranked = if page.cursor.is_some() { search.paging.depth } else { asked.limit };
+    let mut query = Query::parse(&asked.query, ranked, search.release_gate.unwrap_or(0))?;
+    query.asked = asked.limit;
     query.never_rerank = asked.never_rerank;
     query.full = asked.full;
     query.vault = asked.vault;
@@ -378,6 +387,8 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
         match key.as_str() {
             _ if value.is_null() => {}
             "query" => query = value.as_str(),
+            // `Paging::page` reads it.
+            "more" if value.is_string() => {}
             // Zero asks for nothing and a negative limit for one hit: both are rare, and Python answers them.
             "limit" => asked.limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
             "detail" => match value.as_str() {
@@ -1318,7 +1329,9 @@ impl Run<'_> {
     ) -> Result<Reply, Reason> {
         let Run { reader, search, query, pages, .. } = *self;
         // Python cuts the pages and the datasets together at the caller's own limit, which can be more than a lane gives.
-        let order = fused(selected.len(), self.found.len(), usize::try_from(query.asked).unwrap_or(query.shown));
+        // It cuts a continued page from all of them.
+        let most = if self.page.cursor.is_some() { usize::MAX } else { usize::try_from(query.asked).unwrap_or(query.shown) };
+        let order = fused(selected.len(), self.found.len(), most);
         let (cut, order, selected) = self.cut(order, selected);
         // A vault without collections says nothing of citations.
         let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
@@ -1811,6 +1824,7 @@ mod tests {
             json!({"query": "tide", "file_types": ["image"], "options": {"file_types": ["video"]}}),
             json!({"query": "tide", "detail": "whole"}),
             json!({"query": "tide", "limit": 0}),
+            json!({"query": "tide", "more": 3}),
             json!({"query": "tide", "limit": true}),
             json!({"query": "tide", "deep": false}),
             json!({"query": "tide", "options": {"rerank": false, "mode": "keyword"}}),
