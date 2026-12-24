@@ -156,9 +156,6 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
 
     class Turns(list):
         def __iter__(self):
-            # The filling ended its service before the store had written the ledgers' files, and until they are written
-            # the engine leaves each question about them to Python.
-            harness.published(vault_root)
             day._known(vault_root)
             semantic_contract.build_corpus_context(vault_root)
             yield from super().__iter__()

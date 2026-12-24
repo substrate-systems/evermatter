@@ -163,7 +163,7 @@ class TestUserSummary:
             "Nothing in the part of memory that was searched matches this message. "
             "Memory could not search everything; see limits." + VAULT
         )
-        assert packet["limits"] == ["Recent changes may not be searchable yet."]
+        assert packet["limits"] == ["Recent changes may be missing, or shown as they were before."]
 
     @pytest.mark.parametrize(
         ("reason", "expected"),
@@ -313,7 +313,7 @@ class TestLimits:
     def test_stale(self):
         packet = _packet(generation={"index_stale": True})
         recall_summary.attach(packet)
-        assert packet["limits"] == ["Recent changes may not be searchable yet."]
+        assert packet["limits"] == ["Recent changes may be missing, or shown as they were before."]
 
     def test_collections_reached(self):
         packet = _packet(
@@ -415,6 +415,32 @@ class TestLimits:
         assert len(packet["limits"]) == 4
         assert packet["limits"][-1].startswith("Records were not searched.")
 
+    def test_cap_keeps_that_recent_changes_may_be_missing(self):
+        """Four other causes took its place, and a compact reply drops the marks in `generation` and on the map."""
+        older = {
+            "request_budget": {"applied": True},
+            "missing": [{"role": "a", "reason": "lane_failed"}],
+            "standing_rules": {"state": "unavailable", "reason": "disabled"},
+            "domain_profiles": {"state": "ready", "selection": "none"},
+            "generation": {"index_stale": True},
+        }
+        alone, routed = _packet(**older), _packet(**older, skills={"state": "unavailable", "turn_items": [
+            {"kind": "collection", "name": "Purchases"},
+        ]})
+        for packet in (alone, routed):
+            recall_summary.attach(packet)
+        assert alone["limits"] == [
+            "Memory ran out of time, so part of it was not searched.",
+            "Part of memory could not be read this time.",
+            "Rules in force were not checked: that check is turned off on this server.",
+            "Recent changes may be missing, or shown as they were before.",
+        ]
+        assert routed["limits"][1:] == [
+            "The list of Records collections could not be loaded; query_records lists them.",
+            "Recent changes may be missing, or shown as they were before.",
+            "Records were not searched. Purchases may hold rows for this; read them with query_records before relying on this answer.",
+        ]
+
     def test_store_pages_withheld_say_pages_kept_in_records(self):
         packet = _packet(generation={"collection_store": "unavailable"})
         recall_summary.attach(packet)
@@ -442,7 +468,7 @@ class TestLimits:
         assert packet["limits"] == [
             "Memory ran out of time, so part of it was not searched.",
             "Part of memory could not be read this time (recorded positions and pages kept in Records).",
-            "Recent changes may not be searchable yet.",
+            "Recent changes may be missing, or shown as they were before.",
             "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned.",
         ]
         assert packet["user_summary"] == (
@@ -743,7 +769,7 @@ def test_compact_drops_an_abstention_with_no_reason():
 def test_a_store_lag_fires_the_stale_limit():
     packet = _packet(lag={"store_revision": 3, "registry_revision": 1})
     recall_summary.attach(packet)
-    assert "Recent changes may not be searchable yet." in packet["limits"]
+    assert "Recent changes may be missing, or shown as they were before." in packet["limits"]
     assert packet["user_summary"].endswith("Memory could not search everything; see limits." + VAULT)
 
 

@@ -188,10 +188,6 @@ MAX_ANCHORS = 2000
 #: vectorless until a later pass, which costs them `vector_band`, not a request.
 INLINE_VECTOR_ENCODE_LIMIT = 64
 MAX_PLAN_ITEMS = 200
-#: Items that one read of a plan asks for. A reply holds 64 KiB, about this many with the fields below.
-PLAN_PAGE_ITEMS = 50
-# nosemgrep: ep-word-set -- the Planning core fields that `_plan_candidate` reads
-PLAN_ANCHOR_FIELDS = ("title", "kind", "tags", "status", "lifecycle")
 #: Changed pages that one request reads again while an index or a map trails the vault. Each costs one page read.
 READ_AGAIN_MAX = 32
 MAX_LINKS_PER_ANCHOR = 40
@@ -1936,9 +1932,7 @@ def _collection_candidates(
     published. A store that is rolled back serves no collection, so its
     collections leave recall, as they do without a store. Whenever a build
     could not read collections that a store owns, it says so (`_note_store_unread`),
-    and the first request after a writer is admitted builds again. A Planning
-    collection of the store whose own query failed keeps its anchors too, and
-    is noted (`_note_plans_failed`), so it stays one that the index is behind.
+    and the first request after a writer is admitted builds again.
     """
     from .cli_ops import OpError
     from .collection_store import capability
@@ -1967,23 +1961,17 @@ def _collection_candidates(
     unread = bool(unreachable) and not capability.records_summary_disabled(Path(vault_root))
     records: list[_Candidate] = []
     plans: list[_Candidate] = []
-    failed: list[str] = []
     for manifest, rel, stored in discovered:
         profile = str(getattr(manifest, "semantic_profile", "") or "")
         if profile == "records":
             records.append(_collection_candidate(manifest, rel, stored or _source_signature(Path(vault_root) / rel)))
         elif profile == "planning":
             if stored is None:
-                plans.extend(_planning_candidates(vault_root, manifest, rel, lambda work: work()) or ())
+                plans.extend(_planning_candidates(vault_root, manifest, rel))
                 continue
             try:
-                found = _planning_candidates(
-                    vault_root, manifest, rel, functools.partial(store_runtime.read_served, vault_root))
-                if found is None:
-                    carry.append(rel)
-                    failed.append(rel)
-                else:
-                    plans.extend(found)
+                plans.extend(store_runtime.read_served(
+                    vault_root, functools.partial(_planning_candidates, vault_root, manifest, rel)))
             except (CollectionStoreError, OpError):
                 log.debug("activation index: a store Planning collection could not be read now", exc_info=True)
                 carry.append(rel)
@@ -1991,7 +1979,6 @@ def _collection_candidates(
     for candidate in carried(carry) if carried is not None and carry else ():
         (records if candidate.kind == "collection" else plans).append(candidate)
     _note_store_unread(unread)
-    _note_plans_failed(failed)
     return records, plans
 
 
@@ -2035,66 +2022,22 @@ def _held_store_manifests(vault_root: Path, paths: Collection[str]) -> tuple[Any
     return found if {str(manifest.path) for manifest in found} == set(paths) else None
 
 
-def _planning_candidates(
-    vault_root: Path, manifest: Any, rel: str, read: Callable[[Callable[[], Any]], Any],
-) -> list[_Candidate] | None:
-    """The anchors of one Planning collection's active items, or None when they could not be read.
+def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Candidate]:
+    from . import planning, planning_values
 
-    `read` runs one short read of the collection. The store's own work waits for each, so no read holds more than a
-    page of the items.
-    """
-    rows = _planning_rows(vault_root, manifest, rel, read)
-    if rows is None:
-        return None
-    return read(functools.partial(_plan_candidates, vault_root, manifest, rel, rows))
-
-
-def _planning_rows(
-    vault_root: Path, manifest: Any, rel: str, read: Callable[[Callable[[], Any]], Any],
-) -> list[Any] | None:
-    """The first `MAX_PLAN_ITEMS` active items of a Planning collection, or None when they could not be read.
-
-    A plan that changes between two pages ends the read: its commit asks for the next pass.
-    """
-    from . import planning
-
-    columns = [name for name in PLAN_ANCHOR_FIELDS if name in manifest.schema.fields]
-    rows: list[Any] = []
-    size, after = PLAN_PAGE_ITEMS, None
-
-    def page() -> Any:
-        try:
-            return planning.query(Path(vault_root), manifest, lifecycle="active", columns=columns,
-                                  limit=min(size, MAX_PLAN_ITEMS - len(rows)), continuation=after)
-        except Exception as error:  # noqa: BLE001 - a planning lane that cannot read costs its anchors only
-            return error  # not raised: what `read` raises says that the store is busy, and nothing of the plan
-
-    while len(rows) < MAX_PLAN_ITEMS:
-        found = read(page)
-        if getattr(found, "code", "") == "PLAN_RESPONSE_TOO_LARGE":
-            if size > 1:
-                size //= 2
-                continue
-            # No later pass reads it either, so it must not count as behind: each recall would ask for a pass.
-            log.warning("activation index: an item of %s is more than one reply holds, so recall names neither it "
-                        "nor the items after it", rel)
-            return rows
-        if isinstance(found, Exception):
-            log.warning("activation index: planning query failed for %s", rel, exc_info=found)
-            return None
-        rows.extend(found["rows"])
-        after = found["continuation"]
-        if after is None:
-            return rows
-    log.warning("activation index: recall names the first %d of the %d active items of %s",
-                len(rows), found["total_matched"], rel)
-    return rows
-
-
-def _plan_candidates(vault_root: Path, manifest: Any, rel: str, rows: Iterable[Any]) -> list[_Candidate]:
-    """The anchors of these rows of one Planning collection."""
-    from . import planning_values
-
+    try:
+        result = planning.query(
+            Path(vault_root),
+            manifest,
+            lifecycle="active",
+            limit=MAX_PLAN_ITEMS,
+        )
+    except Exception:  # noqa: BLE001 - a planning lane that cannot read costs its anchors only
+        log.debug("activation index: planning query failed for %s", rel, exc_info=True)
+        return []
+    rows = result.get("rows") if isinstance(result, Mapping) else None
+    if not isinstance(rows, list):
+        return []
     item_pages = _planning_item_pages(vault_root, manifest)
     writer = selected_writer(vault_root, manifest)
     signature = manifest.manifest_version.hash if writer is not None else _source_signature(Path(vault_root) / rel)
@@ -2676,8 +2619,6 @@ class _Discovery:
     store_unread: bool = False
     #: `record_governance.stored_plan_heads` from before the update read any collection, or None when it is unknown.
     plan_heads: Mapping[str, str] | None = None
-    #: The Planning collections of the store whose items it could not read, by manifest path.
-    plans_failed: tuple[str, ...] = ()
 
 
 #: THIS update's discovery. A box like `_PENDING_MANIFESTS` and for the same reason.
@@ -2689,13 +2630,6 @@ def _note_store_unread(unread: bool) -> None:
     found = _DISCOVERY.get()
     if found is not None:
         found.store_unread = unread
-
-
-def _note_plans_failed(paths: Sequence[str]) -> None:
-    """Hold the Planning collections whose items this update could not read until its write records it."""
-    found = _DISCOVERY.get()
-    if found is not None:
-        found.plans_failed = tuple(paths)
 
 
 def _note_discovered_manifests(manifests: Sequence[Any] | None) -> None:
@@ -2761,21 +2695,15 @@ _AnchorRows = tuple[frozenset[Any], ...]
 def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
     """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`), and the
     state of each Planning collection that it read (`plans_behind`). A build that missed some carried the rows of
-    before, so the states of before stand too. So does the state of one whose items could not be read."""
+    before, so the states of before stand too."""
     if found.store_unread:
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('store_unread', '1')")
         return
     conn.execute("DELETE FROM index_meta WHERE key = 'store_unread'")
     if found.plan_heads is not None:
-        heads = dict(found.plan_heads)
-        if found.plans_failed:
-            row = conn.execute("SELECT value FROM index_meta WHERE key = 'plan_heads'").fetchone()
-            before = json.loads(row[0]) if row else {}
-            heads = {path: head for path, head in heads.items() if path not in found.plans_failed}
-            heads |= {path: before[path] for path in found.plans_failed if path in before}
         conn.execute(
             "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('plan_heads', ?)",
-            (json.dumps(heads, sort_keys=True),),
+            (json.dumps(dict(found.plan_heads), sort_keys=True),),
         )
 
 
@@ -3283,8 +3211,7 @@ class WorkingSetIndex:
         """The manifests of the Planning collections in the store that have a commit since the last build read them.
 
         A commit to a collection moves no freshness key, so an index at the current key can still name an item as it
-        was, name one that is gone, or lack a new one. None is named while no build has read any, as on a host that
-        never gets a writer: every recall there would call the map old without end.
+        was, name one that is gone, or lack a new one.
         """
         from . import record_governance
 
@@ -3293,8 +3220,6 @@ class WorkingSetIndex:
         if now is None or conn is None:
             return frozenset()
         row = conn.execute("SELECT value FROM index_meta WHERE key = 'plan_heads'").fetchone()
-        if row is None and self.store_unread():
-            return frozenset()
         read = json.loads(row[0]) if row else {}
         return frozenset(path for path in now.keys() | read.keys() if now.get(path) != read.get(path))
 
