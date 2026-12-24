@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.259.2](https://github.com/substrate-systems/evermatter/compare/v0.259.1...v0.259.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **access:** read the access file as its author wrote it, and say when it cannot be read ([#4435](https://github.com/substrate-systems/evermatter/issues/4435)) ([1d0483b](https://github.com/substrate-systems/evermatter/commit/1d0483be8e7e74cf3e8a3a35a381856f30943584))
+* **saves:** let a recall answer beside unsettled saves ([#4436](https://github.com/substrate-systems/evermatter/issues/4436)) ([50c51ce](https://github.com/substrate-systems/evermatter/commit/50c51ce6b0dc360f3f837d09cfd4cd90a92d819d))
+* **saves:** repair refused saves in one step and list only saves that are really missing ([#4434](https://github.com/substrate-systems/evermatter/issues/4434)) ([c468ee8](https://github.com/substrate-systems/evermatter/commit/c468ee8ca4c5c708f3f295b7763f93a4c3f58e95))
+
 ## [0.259.1](https://github.com/substrate-systems/evermatter/compare/v0.259.0...v0.259.1) (2026-12-24)
 
 
