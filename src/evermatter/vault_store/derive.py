@@ -482,7 +482,7 @@ class _Derivation:
         if any(raw is not None for _, raw, _ in rows) and not self._scope_basis_read:
             self._scope_basis, self._scope_basis_read = scope_sets.current_basis(self.root), True
         # The row reads the page's effective classes as this transaction has just derived them.
-        with sensitivity_lineage.reading(self.tx):
+        with sensitivity_lineage.reading(self.tx, self.root):
             for rel, raw, page in rows:
                 self.give_way()
                 scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)
@@ -496,9 +496,12 @@ class _Derivation:
         rules = sensitivity_lineage.claim_rules(self.root)
         held = frozenset(sensitivity_classes.held_keys(self.root))
         self.fixed_seconds += time.monotonic() - began
+        removed = frozenset(self.removed)
 
         def source(rel: str) -> bytes | None:
-            found = self.source(rel)
+            # A removed page's file stays on disk until the projector deletes it. Read as the page, it would keep a
+            # moved page from taking its item along. A file that is there and cannot be read raises.
+            found = None if rel in removed else self.source(rel) or read.file_source(self.root, rel)
             return None if found is None else found[0]
 
         sensitivity_lineage.derive_pages(
