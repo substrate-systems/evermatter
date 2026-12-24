@@ -1062,7 +1062,7 @@ def probe_staleness(root: Path, run: dict) -> list[str]:
     for p in selected:
         fpath = root / p
         row = inv.get(p)
-        if not fpath.exists():
+        if not fpath.exists() or access.refuse_if_excluded(root, p):
             # Adoption removes a staged copy after it files it; that copy is not missing, it is consumed.
             # The flag settles it at once; the index is read only for a call that stopped before it saved.
             if not (outcomes.get(p) or {}).get("consumed") and (
