@@ -64,6 +64,7 @@ from evermatter import (  # noqa: E402
     find,
     hook_cadence_carrier,
     ranking_config,
+    read_door_recall,
     read_engine_client,
     read_engine_recall_day,
     read_engine_recall_state,
@@ -71,6 +72,7 @@ from evermatter import (  # noqa: E402
     readiness,
     recall_migration,
     records_rows,
+    reply_judge,
     semantic_contract,
     source_corrections,
     state_migration,
@@ -378,20 +380,26 @@ def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.E
     return engine_client.request("recall", args, answer=answer, **recall_frame(root, args))
 
 
+class Unnamed(dict):
+    """A recall over REST that does not name itself as a session fetch. The hook's other mode sends one with the turn."""
+
+
 async def hook_fetch(client, args: dict) -> None:
     """The session fetch of a coding agent's hook, at the service's REST door."""
     transport = httpx.ASGITransport(app=client.transport.server.http_app())
-    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}", hook_cadence_carrier.HEADER: "1"}
+    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}"}
+    if not isinstance(args, Unnamed):
+        headers[hook_cadence_carrier.HEADER] = "1"
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver", headers=headers) as door:
         reply = await door.post("/api/recall_context", json=args)
     assert reply.status_code == 200, reply.text
 
 
-def engine_fetch(served: dict, *asked: Any) -> read_engine_client.EngineReply:
+def engine_fetch(served: dict, engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
     """Ask the engine within the scope that the REST door opened for the hook's fetch that Python ``served``."""
     with (capabilities.active_surface(served["surface"]), request_scope(served["principal"]),
-          hook_cadence_carrier.session_fetch(True)):
-        return engine_recall(*asked)
+          hook_cadence_carrier.session_fetch(not isinstance(args, Unnamed))):
+        return engine_recall(engine_client, root, args)
 
 
 def difference(theirs: dict, ours: dict) -> str:
@@ -540,6 +548,9 @@ def same_parts(
                     refused[turn] = served.reason
                     continue
                 assert served.records or not turn.strip(), (turn, "the reply names no page that the door could decide")
+                lets_go = read_door_recall.let_go(served)
+                unplaced = [name for name in reply_judge.only_named(served.reply.get("map"), {}) if not lets_go(name)]
+                assert not unplaced, (turn, unplaced, "beside an earlier map of the worker's, these would count as hidden pages")
                 # The number by which a page read and a search name the store's state as well.
                 assert served.revision == committed(vault_root)
                 reached += len(packet.get("turn_slice", {}).get("items", ()))
