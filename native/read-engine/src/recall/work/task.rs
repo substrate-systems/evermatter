@@ -136,6 +136,8 @@ struct Named {
     title: String,
     carrier: Option<String>,
     current: bool,
+    /// The path and the reference of the page that replaced it.
+    successor: Option<(String, String)>,
     /// The line that the packet serves of it, without its links.
     line: String,
     item: Item,
@@ -244,6 +246,9 @@ impl Part for Task {
             // A page of the slice comes back only to list its links.
             if *links > 0 || !covered(&lead.path) {
                 super::record(recall, draft, &lead.path, &lead.reference, lead.line.clone())?;
+                if let Some((path, reference)) = &lead.successor {
+                    super::record(recall, draft, path, reference, String::new())?;
+                }
             }
             reached.pages.insert(lead.path.clone());
             for link in listed {
@@ -515,7 +520,7 @@ impl Task {
         }
         let successor = if current { None } else { self.successor(recall, reach, links, path)? };
         let advice = match &successor {
-            Some(successor) => {
+            Some((_, successor)) => {
                 let quoted = serde_json::to_string(successor).map_err(|_| Reason::NotPorted)?;
                 self.rules.replaced_by_advice.replace("{successor}", &quoted)
             }
@@ -548,7 +553,7 @@ impl Task {
         if !current {
             item.push(("current".to_owned(), J::Bool(false)));
         }
-        item.extend(successor.map(|successor| ("successor_ref".to_owned(), J::Str(successor))));
+        item.extend(successor.as_ref().map(|(_, successor)| ("successor_ref".to_owned(), J::str(successor))));
         Ok(Some(Named {
             path: path.to_owned(),
             reference: carrier.reference.clone(),
@@ -556,19 +561,21 @@ impl Task {
             title,
             carrier: page.page_type.clone(),
             current,
+            successor,
             line: format!("{label}: {advice}"),
             item,
         }))
     }
 
-    /// The reference of the current page at the end of the chain of replacements (`context_task._current_successor`).
+    /// The current page at the end of the chain of replacements, by its path and its reference
+    /// (`context_task._current_successor`).
     fn successor(
         &self,
         recall: &Recall,
         reach: &Reach,
         links: &Links,
         path: &str,
-    ) -> Result<Option<String>, Reason> {
+    ) -> Result<Option<(String, String)>, Reason> {
         let Recall { pages, world, .. } = recall;
         let mut seen = vec![path.to_owned()];
         let mut last = path.to_owned();
@@ -588,7 +595,8 @@ impl Task {
             return Ok(None);
         }
         // Python reads the reference of a page outside the catalogue, such as a Source, from the page itself.
-        world.carriers.get(&last).map(|carrier| Some(carrier.reference.clone())).ok_or(Reason::NotPorted)
+        let reference = world.carriers.get(&last).ok_or(Reason::NotPorted)?.reference.clone();
+        Ok(Some((last, reference)))
     }
 
     /// Whether the page is the manifest of a collection that names a method for what it keeps

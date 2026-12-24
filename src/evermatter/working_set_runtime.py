@@ -1312,43 +1312,28 @@ def ensure_index(
         registry_changed = (
             index.project_registry_hash() != project_keys.load_project_registry(root).content_hash
         )
-        plans = _plans_behind(index)
         moved = (
             registry_changed
             or (freshness_stamp and index.freshness_stamp() != freshness_stamp)
             or _store_readable_again(root, index)
-            # A build that could not read the store's collections is asked for again only once it can.
-            or (plans and not index.store_unread())
         )
-        plans_lag = bool(plans) and (visible is None or any(visible(path) for path in plans))
     if moved:
         built_at = index.freshness_stamp()
         # A managed refresh never lands inside the request, so its reader's lag is decided before it is scheduled:
         # a reader that answers warming on the lag has nothing to serve until that build lands.
         lags = None
         if visible is not None and _managed():
-            lags = plans_lag or _view_lags(
-                root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+            lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
         with call_spans.span("working_set.readiness.refresh"):
             refreshed = refresh_index(index, freshness_stamp=freshness_stamp, cold=abstains_on_lag and bool(lags))
         if not refreshed and visible is not None:
             if lags is None:
-                lags = plans_lag or _view_lags(
-                    root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+                lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
             return READY, index, lags
         return READY, index, not refreshed
     if _managed():
         _schedule_reembed(root, index, freshness_stamp=freshness_stamp)
-    return READY, index, plans_lag
-
-
-def _plans_behind(index: working_set_index.WorkingSetIndex) -> frozenset[str]:
-    """The Planning collections whose items the catalogue has not followed yet (`WorkingSetIndex.plans_behind`)."""
-    try:
-        return index.plans_behind()
-    except Exception:  # noqa: BLE001 - a recall reads the same state again and abstains when it cannot
-        log.debug("the Planning collections could not be compared with the activation index", exc_info=True)
-        return frozenset()
+    return READY, index, False
 
 
 def _store_readable_again(root: Path, index: working_set_index.WorkingSetIndex) -> bool:
