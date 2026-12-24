@@ -176,6 +176,10 @@ def leave(attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], pac
             root, packet=packet, client=client, session=session, duration_ms=took,
             conversation=working_set_conversation.bound(arguments.get("conversation")).counts,
             trigger=arguments.get("trigger") or "user_turn", task_context_guard=_guard(packet)))
+    built_from = packet.get("generation") or {}
+    if built_from.get("index_stale"):
+        # The worker's own recall would ask for the builds that it finds missing. The door has none to ask for.
+        attempt.leave("lagging", state=built_from["freshness_key"])
 
 
 def _guard(packet: dict[str, Any]) -> dict[str, Any] | None:

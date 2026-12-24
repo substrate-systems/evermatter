@@ -1292,6 +1292,12 @@ def _stamped_triple(count: int, revision: int, rows: str | None) -> tuple[int, i
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
 
 
+def recorded_revision(key: str) -> int | None:
+    """The store revision that a recorded freshness key names (`_stamped_triple`). None for a key of a vault in files."""
+    revision = key.partition("'store:")[2].partition(":")[0]
+    return int(revision) if revision.isdecimal() else None
+
+
 #: The page rows of each scope, counted through the scope's own index (``pages_kb``,
 #: ``pages_vault``), with the revision that the catalogue's triggers give its rows.
 _FREQUENCY_REVISION = "SELECT value FROM meta WHERE key = 'frequency_revision'"

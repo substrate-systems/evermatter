@@ -51,6 +51,7 @@ from evermatter import (
     structured_collections,
     upkeep,
     vocabulary_delta,
+    working_set_runtime,
 )
 from evermatter.governance import principal
 from evermatter.read_door_process import DOOR
@@ -144,6 +145,24 @@ def test_a_recall_that_is_answered_leaves_the_worker_what_its_own_would(ask, rec
     own_to_each = {"ts", "ts_utc", "request_id", "duration_ms"}
     assert {name: value for name, value in doors.items() if name not in own_to_each} == {
         name: value for name, value in own.items() if name not in own_to_each}
+
+
+def test_a_recall_from_older_rows_tells_the_worker_which_state_they_are_of(ask, recall, vault, monkeypatch):  # noqa: F811
+    """Catches a vault that stays behind its last save, because the one process that can build never hears of it."""
+    heard = []
+    monkeypatch.setattr(working_set_runtime, "follow_lag", lambda root, state: heard.append((root, state)))
+
+    def told(generation, **how):
+        assert recall(packet(generation=generation), **how)[0] == "served"
+        return [intent for intent in ask.attempts[-1].intents if intent["kind"] == "lagging"]
+
+    older = {"freshness_key": "the state before the save", "index_stale": True}
+    [notice] = told(older)
+    read_door_control._record(vault, json.loads(json.dumps(notice)))
+    assert heard == [(vault, "the state before the save")]
+    assert told({"freshness_key": "the state of now"}) == [], "these rows follow the vault"
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "shadow")
+    assert told(older, shadow=True) == [], "the worker answers this recall itself"
 
 
 def test_new_vocabulary_is_told_to_one_of_two_recalls_and_again_after_one_that_did_not_leave(ask, recall, monkeypatch):  # noqa: F811
@@ -324,7 +343,7 @@ def test_the_shadow_names_what_a_caller_is_told_once_and_compares_the_rest(shado
     assert found == Compared("same", ("not_compared:episode_due", "not_compared:vocabulary_delta"))
     assert compare(mcp(told), mcp(plain)).verdict == "differs", "no other read may leave a part out"
     assert compare(mcp(plain), mcp(plain), recall=True) == Compared("same")
-    wrong = compare(mcp(told), mcp({**plain, "limits": ["Recent changes may not be searchable yet."]}), recall=True)
+    wrong = compare(mcp(told), mcp({**plain, "limits": ["Recent changes may be missing, or shown as they were before."]}), recall=True)
     assert wrong.verdict == "differs" and "$.reply.limits:extra" in wrong.classes
     full = {"diagnostics": {"budget": {"limit_chars": 6000, "used_chars": 1000}}}
     fuller = {"diagnostics": {"budget": {"limit_chars": 6000, "used_chars": 1090}, "upkeep": {"items": []}}}

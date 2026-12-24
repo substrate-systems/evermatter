@@ -51,7 +51,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import date
@@ -3061,6 +3061,31 @@ def schedule_after_write(vault_root: Path) -> None:
 
     if not writer_lease.defer_housekeeping_until_terminal_persisted(schedule):
         schedule()
+
+
+def follow_lag(vault_root: Path, state: str) -> None:
+    """Ask for the builds after a write once more, because a recall was answered from the older `state`.
+
+    The read door answers in a process of its own and can schedule nothing. The write asked already, so mostly a
+    build runs or waits, and this leaves it. With none, the sidecars tell: while one still records that state, its
+    build failed or this process started after the write. The new build keeps its gap, so one that keeps failing
+    runs once in a gap at most, and only while recalls come.
+    """
+    if not _managed() or working_set_index.disabled():
+        return
+    from . import context_catalogue
+
+    root = Path(vault_root).absolute()
+    with _CACHE_LOCK:
+        if root in _BUILDS:
+            return
+    with (
+        closing(working_set_index.WorkingSetIndex(root)) as index,
+        closing(context_catalogue.ContextCatalogue(root)) as catalogue,
+    ):
+        stands = state in (index.freshness_stamp(), catalogue.freshness_stamp())
+    if stands:
+        schedule_after_write(root)
 
 
 def _live_stamp(root: Path) -> str:
