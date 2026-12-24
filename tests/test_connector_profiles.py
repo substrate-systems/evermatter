@@ -1,0 +1,340 @@
+"""A connector recall brings the whole profile of the product (OpenSpec show-the-whole-profile-through-the-connector).
+
+An assistant with only the connector learns a person's goals from its recalls alone. The ordinary budget cut a long
+profile after its first lines, the fit could cut what was left, and nothing said that a goal was missing. Each check
+here reads a real vault through the connector's own seam, and the last ones read the text that the server sends.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastmcp.tools.base import default_serializer
+from test_context_catalogue import _page
+from test_domain_profiles import (
+    BOTH_TURN,
+    GAMES_TURN,
+    KB,
+    _activate,
+    _profile,
+    _refresh,
+    _rule,
+    _set_budgets,
+)
+from test_domain_profiles import _roomy_replacement_deadline as _roomy_replacement_deadline
+from test_domain_profiles import profiles_vault as profiles_vault
+from test_governance_egress import _external
+from test_working_set_withheld_twins import _withhold
+
+from evermatter import (
+    command_surface,
+    commands,
+    disk_report,
+    recall_fit,
+    reporting_detail,
+    working_set,
+    write_intake,
+    write_intake_notice,
+)
+from evermatter.governance import principal
+from evermatter.writer_lease import invoke_command
+
+SETTING = "connector_profiles_max_chars"
+#: The goal that decides, in the last line of the profile. The ordinary budget passes over a line that does not fit, so
+#: this one is as long as the others.
+DECIDES = f"The table seats two people, {'whatever a guest may say ' * 9}so a game for four is never bought."
+CHANGED = DECIDES.replace("two people", "six people")
+NOTICE = "Two saves did not finish. " * 30
+
+
+def _goals(name: str, last: str = DECIDES, count: int = 12) -> str:
+    """A profile of more characters than the ordinary budget holds, whose last line decides."""
+    goals = "".join(f"- [goal] Finish {name} plan {n} {'with the same crew ' * 9}first. ^{name}-goal-{n}\n"
+                    for n in range(count))
+    return _rule(name) + goals + f"- [goal] {last} ^{name}-last\n"
+
+
+@pytest.fixture
+def connector(profiles_vault: Path, monkeypatch: pytest.MonkeyPatch):
+    """The connector's recall on the vault: the text that its tool returns, before the transport adds to it."""
+    monkeypatch.setattr(disk_report, "warning", lambda root: None)
+    command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
+    bound = command_surface.bind_vault(command.leaf, profiles_vault, command=command)
+
+    def recall(turn: str, *, who: Any = None, **arguments: Any) -> dict[str, Any]:
+        with principal.request_scope(who or principal.owner_principal(surface="mcp")):
+            return json.loads(default_serializer(bound(turn=turn, **arguments)))
+
+    return recall
+
+
+def _long_games(vault: Path, last: str = DECIDES, **budgets: int) -> None:
+    _profile(vault, "games", ["games"], _goals("games", last))
+    _set_budgets(vault, **budgets)
+    _refresh(vault)
+
+
+def _entry(reply: dict[str, Any], domain: str = "games") -> dict[str, Any]:
+    return next(entry for entry in reply["domain_profiles"]["profiles"] if entry["domain"] == domain)
+
+
+def _texts(reply: dict[str, Any], domain: str = "games") -> list[str]:
+    return [line["text"] for line in _entry(reply, domain)["lines"]]
+
+
+def test_the_ordinary_budget_cannot_hold_the_goal_that_decides(profiles_vault: Path, connector) -> None:
+    """What the connector's reply was: the first lines of the profile and never the last one."""
+    _long_games(profiles_vault, **{SETTING: 0})
+
+    reply = connector(GAMES_TURN)
+
+    assert _texts(reply) and DECIDES not in json.dumps(reply)
+
+
+def test_a_first_default_recall_holds_every_goal_of_the_product(profiles_vault: Path, connector) -> None:
+    _long_games(profiles_vault)
+
+    reply = connector(GAMES_TURN)
+
+    entry = _entry(reply)
+    assert len(entry["lines"]) == 14 and entry["lines"][-1]["text"].endswith(DECIDES)
+    assert entry["lines_shown"] == 14 and "omitted" not in entry
+    assert [*reply][-1] == "domain_profiles" and [*reply["domain_profiles"]][-1] == "profiles"
+    assert all([*each][-1] == "lines" for each in reply["domain_profiles"]["profiles"])
+
+
+def test_each_recall_without_a_token_holds_the_profile_and_one_with_it_is_not_told_again(
+    profiles_vault: Path, connector,
+) -> None:
+    _long_games(profiles_vault)
+
+    first, again = connector(GAMES_TURN), connector(GAMES_TURN)
+    held = connector(GAMES_TURN, continuity=first["continuity"])
+
+    assert _texts(first) == _texts(again) and DECIDES in _texts(first)[-1]
+    assert not any(entry.get("lines") for entry in held.get("domain_profiles", {}).get("profiles", ()))
+
+
+def test_two_products_then_the_second_alone(profiles_vault: Path, connector) -> None:
+    for name in ("games", "music"):
+        _profile(profiles_vault, name, [name], _goals(name, count=6))
+    _set_budgets(profiles_vault, **{SETTING: 2400})
+    _refresh(profiles_vault)
+
+    both = connector(BOTH_TURN)
+    [first] = [name for name in ("games", "music") if name in {
+        entry["domain"] for entry in both["domain_profiles"]["profiles"]}]
+    [second] = {"games", "music"} - {first}
+    assert _texts(both, first)[-1].endswith(DECIDES)
+    assert second in {entry["domain"] for entry in both["domain_profiles"]["omitted"]}
+
+    turn = {"games": GAMES_TURN, "music": "Pick analogue warm albums"}[second]
+    alone = connector(turn, continuity=both["continuity"])
+
+    assert len(_texts(alone, second)) == 8 and _texts(alone, second)[-1].endswith(DECIDES)
+
+
+def test_an_edited_last_goal_arrives_with_the_next_recall(profiles_vault: Path, connector) -> None:
+    _long_games(profiles_vault)
+    first = connector(GAMES_TURN)
+    _long_games(profiles_vault, last=CHANGED)
+
+    reply = connector(GAMES_TURN, continuity=first["continuity"])
+
+    assert len(_texts(reply)) == 14 and _texts(reply)[-1].endswith(CHANGED)
+
+
+def test_an_edit_past_the_budget_leaves_the_count_of_missing_goals(profiles_vault: Path, connector) -> None:
+    _long_games(profiles_vault, **{SETTING: 1500})
+    first = connector(GAMES_TURN)
+    entry = _entry(first)
+    shown = len(entry["lines"])
+    assert entry["lines_shown"] == shown < 14 and entry["omitted"] == 14 - shown
+    assert [*entry].index("omitted") < [*entry].index("lines")
+
+    _long_games(profiles_vault, last=CHANGED, **{SETTING: 1500})
+    reply = connector(GAMES_TURN, continuity=first["continuity"])
+
+    held = _entry(reply)
+    assert held["state"] == "unchanged" and not held.get("lines") and held["omitted"] == 14 - shown
+
+
+def test_a_small_recall_first_does_not_keep_the_whole_profile_away(profiles_vault: Path, connector) -> None:
+    _long_games(profiles_vault)
+    small = connector(GAMES_TURN, max_chars=4000)
+    assert DECIDES not in json.dumps(small)
+
+    reply = connector(GAMES_TURN, continuity=small["continuity"])
+
+    assert len(_texts(reply)) == 14 and _texts(reply)[-1].endswith(DECIDES)
+
+
+@pytest.mark.parametrize("off", ("domain_profile_max_chars", "profiles_max_chars"))
+def test_profiles_that_the_owner_switched_off_stay_off(profiles_vault: Path, connector, off: str) -> None:
+    _long_games(profiles_vault, **{off: 0})
+
+    assert DECIDES not in json.dumps(connector(GAMES_TURN))
+
+
+def test_the_setting_never_lowers_what_the_owner_set(profiles_vault: Path, connector) -> None:
+    _long_games(profiles_vault, domain_profile_max_chars=5000, profiles_max_chars=5000, **{SETTING: 300})
+
+    assert _texts(connector(GAMES_TURN))[-1].endswith(DECIDES)
+
+
+def test_a_restricted_caller_sees_no_trace_of_a_withheld_goal(profiles_vault: Path, connector) -> None:
+    """The withheld line stands past the ordinary budget, on the page that also holds the lines the caller may see."""
+    hidden = _page(profiles_vault, "hidden", body="- [rule] Secret instruction. ^secret\n")
+    _withhold(profiles_vault, hidden, ceiling=0)
+    _long_games(profiles_vault)
+    plain = connector(GAMES_TURN, who=_external())
+    link = f"- [goal] Follow [[{hidden.removesuffix('.md')}]] for the last table. ^link\n"
+    _profile(profiles_vault, "games", ["games"], _goals("games") + link)
+    _refresh(profiles_vault)
+
+    linked = connector(GAMES_TURN, who=_external())
+
+    assert _texts(plain)[-1].endswith(DECIDES)
+    assert linked["domain_profiles"] == plain["domain_profiles"] and "hidden" not in json.dumps(linked)
+    # The owner, who may read the page, gets the line and a count of one more.
+    assert _entry(connector(GAMES_TURN))["lines_shown"] == _entry(linked)["lines_shown"] + 1
+
+
+#: What differs between any two recalls, whatever the vault holds.
+_OF_ONE_RECALL = ("served_context_id", "continuity", "generation")
+
+
+def _alike(packet: dict[str, Any], *also: str) -> str:
+    packet = json.loads(json.dumps(packet, default=str))
+    return json.dumps({key: value for key, value in packet.items() if key not in (*_OF_ONE_RECALL, *also)})
+
+
+def test_the_other_parts_of_the_packet_do_not_follow_the_budget_of_the_profiles(
+    profiles_vault: Path, connector, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    packets: list[dict[str, Any]] = []
+    fit = recall_fit.fit
+    monkeypatch.setattr(recall_fit, "fit", lambda packet, *args, **more: packets.append(packet) or fit(packet, *args, **more))
+    _long_games(profiles_vault, **{SETTING: 0})
+    connector(GAMES_TURN)
+    _long_games(profiles_vault)
+    connector(GAMES_TURN)
+
+    ordinary, larger = packets
+    assert ordinary["domain_profiles"] != larger["domain_profiles"]
+    for packet in packets:
+        del packet["budget"]["serialized_chars"]
+    also = ("domain_profiles", "domain_registers")
+    assert _alike(ordinary, *also) == _alike(larger, *also)
+
+
+@pytest.mark.parametrize("arguments", ({"response_detail": "full"}, {"max_chars": working_set.DEFAULT_BUDGET_CHARS - 1}))
+def test_every_other_connector_reply_keeps_its_bytes(profiles_vault: Path, connector, arguments: dict[str, Any]) -> None:
+    _long_games(profiles_vault, **{SETTING: 0})
+    before = connector(GAMES_TURN, **arguments)
+    _long_games(profiles_vault)
+    after = connector(GAMES_TURN, **arguments)
+
+    assert _alike(before, "diagnostics") == _alike(after, "diagnostics")
+    assert [*after][-1] != "domain_profiles" and "lines_shown" not in json.dumps(after)
+
+
+def test_the_packet_of_rest_the_cli_and_the_hooks_keeps_its_bytes(profiles_vault: Path) -> None:
+    _long_games(profiles_vault, **{SETTING: 0})
+    command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
+    for surface in ("rest", "cli", "library"):
+        packets = []
+        for budgets in ({SETTING: 0}, {}):
+            _long_games(profiles_vault, **budgets)
+            with principal.request_scope(principal.owner_principal(surface=surface)):
+                packets.append(invoke_command(command, profiles_vault, turn=GAMES_TURN))
+        assert _alike(packets[0]) == _alike(packets[1]) and DECIDES not in json.dumps(packets[1], default=str)
+    assert _activate(profiles_vault, GAMES_TURN)["domain_profiles"]["profiles"]
+
+
+# --------------------------------------------------------------------------- #
+# The text that the server sends
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def sent(profiles_vault: Path, monkeypatch: pytest.MonkeyPatch):
+    """The text of a tool call as the server's transport sends it."""
+    from evermatter import server as server_module
+
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(profiles_vault))
+    monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr(disk_report, "warning", lambda root: None)
+    for name in ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_RELEVANCE_CHECK", "EVERMATTER_DISABLE_FILE_WATCHER"):
+        monkeypatch.setenv(name, "1")
+    mcp = server_module.build_server(require_auth=False)
+
+    def call(tool: str, **arguments: Any) -> str:
+        return asyncio.run(mcp.call_tool(tool, arguments, run_middleware=True)).content[0].text
+
+    return call
+
+
+def _skill_page(vault: Path, name: str) -> None:
+    folder = vault / KB / "Notes" / "Skills" / name
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Checks one shelf before the firing. {'It logs the cones used. ' * 8}\n---\n\n"
+        f"The steps of {name}.\n", encoding="utf-8")
+
+
+def _beside(reply: dict[str, Any]) -> int:
+    """Characters of a reply without the two parts that stand beside the size: the profiles and the skills' names."""
+    rest = {key: value for key, value in reply.items() if key != "domain_profiles"}
+    if "skills" in rest:
+        rest["skills"] = {key: value for key, value in rest["skills"].items() if key != "names"}
+    return recall_fit.text_chars(rest)
+
+
+@pytest.mark.parametrize("notice", (None, NOTICE), ids=("quiet", "save_notice"))
+def test_the_server_sends_the_profile_whole_and_last(
+    profiles_vault: Path, sent, monkeypatch: pytest.MonkeyPatch, notice: str | None,
+) -> None:
+    for number in range(40):
+        _skill_page(profiles_vault, f"shelf-check-{number:02}")
+        _page(profiles_vault, f"table-{number}", body=f'What "suits" tonight, evening {number}. ' * 12 + "\n")
+    _long_games(profiles_vault)
+    monkeypatch.setattr(write_intake_notice, "save_notice", lambda root, who: notice)
+    monkeypatch.setattr(write_intake, "drainer_for", lambda root: SimpleNamespace(unsettled_revision=lambda: 0))
+
+    text = sent("recall_context", turn=GAMES_TURN)
+    reply = json.loads(text)
+
+    assert _texts(reply)[-1].endswith(DECIDES) and len(_texts(reply)) == 14
+    assert [*reply][-1] == "domain_profiles" and {"reporting_detail", "user_summary", "continuity"} <= {*reply}
+    assert reply.get("save_notice") == notice
+    assert _beside(reply) <= working_set.DEFAULT_BUDGET_CHARS
+    # The list of the skills had no room, and each name opens its skill.
+    names = reply["skills"]["names"]["skill"]
+    assert len(names) > 5 and len(json.dumps(reply["skills"]["names"])) <= 600
+    assert f"The steps of {names[-1]}." in sent("read_page", page=names[-1])
+    assert "read_page(page=" in reply["skills"]["note"], reply["skills"]
+
+
+def test_every_part_that_the_transport_adds_stands_before_the_profiles(profiles_vault: Path, connector) -> None:
+    _long_games(profiles_vault)
+    reply = connector(GAMES_TURN)
+    block = {"state": "unsettled", "summary": "One save is not settled."}
+
+    for add in (
+        lambda held: write_intake.render_unsettled_writes(block, held),
+        lambda held: write_intake_notice.with_save_notice(held, NOTICE),
+        lambda held: write_intake_notice.without_names(held, "One save did not finish."),
+        lambda held: reporting_detail.with_guidance(held, "Say it in plain words."),
+    ):
+        reply = add(reply)
+        assert [*reply][-1] == "domain_profiles"
+    assert reply["user_summary"].endswith("One save is not settled.") and reply["save_notice"] == "One save did not finish."
+    # Any other reply takes each at its end, as before.
+    plain = reporting_detail.with_guidance(write_intake_notice.with_save_notice({"user_summary": "."}, "Late."), "Plain.")
+    assert [*plain] == ["user_summary", "save_notice", "reporting_detail"]
+

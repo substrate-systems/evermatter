@@ -8101,7 +8101,7 @@ def op_activate_context(
 
     Args:
         turn: The current request to find context for, not the conversation.
-        max_chars: Text to return, 500 to 8,000 characters.
+        max_chars: 500 to 8,000 characters; whole goal profiles on top from 6,000.
         purpose: Why you recall, when the user's sharing rules depend on it.
         continuity: Your last recall's continuity value, unchanged; omit in a new conversation.
         anchor: Ref of a subject already settled here, to keep recall on it.
@@ -8110,9 +8110,9 @@ def op_activate_context(
         workspace: Project key or working folder's absolute path; serves its profiles.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
         trigger: task_refresh for a new subject but no new message, or next_action asks: same turn, subject in conversation.focus.
-        initiator: Who started this call. It grants nothing.
+        initiator: Who started this call; grants nothing.
         native_skills: Skills your application already loads.
-        response_detail: compact (default) fits most calls; full adds debugging diagnostics.
+        response_detail: compact fits most calls; full adds diagnostics.
         repository: Your repository's git remote, or its key.
         repositories: Git remote URLs of the task's repositories, newest first; at most 4.
     """

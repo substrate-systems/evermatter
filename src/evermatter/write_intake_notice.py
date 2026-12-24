@@ -1266,7 +1266,9 @@ def with_save_notice(result: Any, notice: str | None) -> Any:
     """`result` with `notice` as its `save_notice`; a reply that is no object stays as it is."""
     if notice is None or not isinstance(result, Mapping) or NOTICE_KEY in result:
         return result
-    return {**result, NOTICE_KEY: notice}
+    from .connector_profiles import with_field
+
+    return with_field(result, NOTICE_KEY, notice)
 
 
 def without_names(result: Any, notice: str) -> Any:

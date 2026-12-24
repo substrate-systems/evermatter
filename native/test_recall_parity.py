@@ -55,6 +55,7 @@ from evermatter import (  # noqa: E402
     capabilities,
     cli_ops,
     commands,
+    connector_profiles,
     context_catalogue,
     context_task,
     context_views,
@@ -372,9 +373,13 @@ def committed(root: Path) -> int:
 def recall_frame(root: Path, args: dict) -> dict:
     """What the door will send with a recall."""
     frame = owner_frame(root)
-    frame["state"]["read"]["surface"]["kind"] = "rest" if effective_principal().surface == "rest" else "mcp"
+    connector = effective_principal().surface != "rest"
+    frame["state"]["read"]["surface"]["kind"] = "mcp" if connector else "rest"
     search = read_engine_search_state.search_frame_state(root)
-    recall = read_engine_recall_state.recall_frame_state(root, args)
+    # The connector's seam says so around the door, as it does around Python's own recall (`command_surface.bind_vault`).
+    compact = args.get("response_detail", "compact") == "compact"
+    with connector_profiles.scope(connector and compact and connector_profiles.asked(args)):
+        recall = read_engine_recall_state.recall_frame_state(root, args)
     frame["state"] |= {"search": search, "recall": recall}
     folder = Path(frame["store"]["root"])
     for name in (*recall["files"].values(), search["vectors"] and search["vectors"]["sidecar"]["file"]):

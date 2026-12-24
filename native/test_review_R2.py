@@ -570,6 +570,7 @@ def test_a_profile_that_has_no_room_ends_the_list(engine, tmp_path, monkeypatch,
         f"{SCHEMA}/source-taxonomy.yaml": "schema_version: 1\ndomains:\n" + "".join(f"  {key}: {{label: {key}}}\n" for key in domains),
         f"{SCHEMA}/activation-conventions.yaml":
             "schema_version: 1\nbudgets:\n  domain_profile_max_chars: 900\n  profiles_max_chars: 500\n"
+            "  connector_profiles_max_chars: 0\n"
             "  profile_lexical_floor: 1.0\n",
         f"{SCHEMA}/project-keys.yaml": "projects:\n  northern-corridor:\n    folder: Northern Corridor\n    category: logistics\n"
                                        "    label: Northern corridor\n    domain: [atlas, folio]\n",

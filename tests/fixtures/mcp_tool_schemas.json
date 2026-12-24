@@ -1311,7 +1311,7 @@
         },
         "max_chars": {
           "default": 6000,
-          "description": "Text to return, 500 to 8,000 characters.",
+          "description": "500 to 8,000 characters; whole goal profiles on top from 6,000.",
           "type": "integer"
         },
         "purpose": {
@@ -1401,7 +1401,7 @@
         },
         "initiator": {
           "type": "string",
-          "description": "Who started this call. It grants nothing."
+          "description": "Who started this call; grants nothing."
         },
         "native_skills": {
           "items": {
@@ -1412,7 +1412,7 @@
         },
         "response_detail": {
           "default": "compact",
-          "description": "compact (default) fits most calls; full adds debugging diagnostics.",
+          "description": "compact fits most calls; full adds diagnostics.",
           "enum": [
             "compact",
             "full"

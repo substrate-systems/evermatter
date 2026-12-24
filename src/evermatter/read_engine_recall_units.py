@@ -183,8 +183,6 @@ def _domains(root: Path) -> dict[str, Any]:
         "lexical_floor": budget("profile_lexical_floor"),
         "most_domains": max(0, int(budget("profile_domains_max") or 0)),
         "most_subjects": max(0, int(budget("profile_subject_domains_max") or 0)),
-        "each": max(0, budget("domain_profile_max_chars") or 0),
-        "total": max(0, budget("profiles_max_chars") or 0),
         "domains": {
             key: {"label": definition.label, "above": list(taxonomy.domain_ancestors(key))}
             for key, definition in taxonomy.domains.items()
@@ -200,10 +198,14 @@ def _domains(root: Path) -> dict[str, Any]:
 
 
 def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
-    from . import context_views, domain_profiles, source_taxonomy
+    from . import activation_conventions, connector_profiles, context_views, domain_profiles, source_taxonomy
 
+    # By the request, so never among the kept settings: a connector recall has a larger budget than any other.
+    each, total = connector_profiles.budgets(activation_conventions.load_conventions(root).conventions.budget)
     return {
         **_domains(root),
+        "each": each,
+        "total": total,
         "about": domain_profiles._about(root, context_views.CallerView.current(root)),  # noqa: SLF001
         "subjects": _subjects(root, source_taxonomy.load_taxonomy(root), args),
     }

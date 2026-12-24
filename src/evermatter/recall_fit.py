@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import agenda, capabilities, prominence, read_next_action, recall_summary
+from . import agenda, capabilities, connector_profiles, prominence, read_next_action, recall_summary, vault_skills
 
 #: The reply's field that names each block the fit cut, in part or whole.
 OMITTED = "omitted"
@@ -166,18 +166,22 @@ def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:
 def fit(
     packet: dict[str, Any], appended: Mapping[str, Any], limit: int, *,
     turn: str = "", own_chars: int = 0, grows: bool = True, policy_in_full: bool = True,
+    whole: bool = False,
 ) -> Fitted | None:
     """The compact reply of the released `packet` with the seam's `appended` fields, within `limit` characters.
 
     `own_chars` bounds the skills that the fit itself finds for the `turn`, `grows` says whether the caller could ask
-    for more characters, and `policy_in_full` whether this call in full detail returns the saving policy. None means
-    that the reply needs more room: its status alone does not fit, or it would hold nothing that the turn reached
-    although something was found.
+    for more characters, and `policy_in_full` whether this call in full detail returns the saving policy. `whole` keeps
+    the profiles whole and last, and names the skills that lose their description, both beside `limit`. None means that
+    the reply needs more room: its status alone does not fit, or it would hold nothing that the turn reached although
+    something was found.
     """
     if grows and _found_no_room(packet):
         return None
     reply = recall_summary.project(packet) | dict(appended)
-    if text_chars(reply) <= limit:
+    if whole:
+        reply = connector_profiles.last(reply, packet)
+    if text_chars(connector_profiles.beside(reply, names=False) if whole else reply) <= limit:
         return Fitted(packet, reply)
     if (bare := recall_summary.without_lists(packet)) is not packet:
         # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
@@ -187,7 +191,7 @@ def fit(
             fitted = fitted._replace(reply=named) if text_chars(named) <= limit else fitted
         return fitted
     work = _Cutting(packet, reply, dict(appended), limit, turn=turn, own_chars=own_chars, grows=grows,
-                    policy_in_full=policy_in_full)
+                    policy_in_full=policy_in_full, whole=whole)
     best: Fitted | None = None
     held = (0 if work.reached else -1, False, False)
     for form in _FORMS:
@@ -207,12 +211,14 @@ class _Cutting:
 
     def __init__(
         self, packet: dict[str, Any], uncut: Mapping[str, Any], appended: dict[str, Any], limit: int, *,
-        turn: str, own_chars: int, grows: bool, policy_in_full: bool,
+        turn: str, own_chars: int, grows: bool, policy_in_full: bool, whole: bool,
     ) -> None:
         self.packet, self.appended, self.limit, self.grows = packet, appended, limit, grows
+        self.whole = whole
         self.own = _own_skills(packet, turn, own_chars) if "skills" in uncut else []
         # Only blocks that the reply carries: one that the projection already left out is not a cut.
-        named = [name for name in uncut if name in packet and name not in _STATUS]
+        named = [name for name in uncut if name in packet and name not in _STATUS
+                 and not (whole and name == connector_profiles.BLOCK)]
         #: The forms of each block that shortens by form, the shortest first: the policy's shortest is status.
         rest = _POLICY_REST if policy_in_full else ""
         self.forms = {name: forms for name in named if (forms := _forms(name, packet[name], rest))}
@@ -320,7 +326,8 @@ class _Cutting:
         return low
 
     def _fits(self, fitted: Fitted) -> bool:
-        return text_chars(fitted.reply) <= self.limit
+        reply = connector_profiles.beside(fitted.reply, names="skills" in fitted.cut) if self.whole else fitted.reply
+        return text_chars(reply) <= self.limit
 
     def _compose(self, levels: Mapping[str, int], form: int) -> Fitted:
         # The text that a rules block explains itself with is not something left out; a rule or the block itself is.
@@ -331,6 +338,8 @@ class _Cutting:
                 trimmed[name] = value
             elif levels[name]:
                 trimmed[name] = value if levels[name] == self.full[name] else self._at(name, value, levels[name])
+            elif name == "skills" and self.whole and connector_profiles.skill_names(value, ()):
+                trimmed[name] = _own_block(value, [], whole=True)
         if form >= _COUNTS and (counts := _agenda_counts(trimmed.get("agenda"))) is not None:
             trimmed["agenda"] = counts
             cut.append("agenda")
@@ -343,14 +352,15 @@ class _Cutting:
         if self._hides_rules(levels):
             trimmed["limits"] = [*(trimmed.get("limits") or ()), _LIMIT_RULES]
         named = {OMITTED: cut} if cut else {}
-        return Fitted(trimmed, recall_summary.project(trimmed) | named | appended, tuple(cut))
+        reply = recall_summary.project(trimmed) | named | appended
+        return Fitted(trimmed, connector_profiles.last(reply, trimmed) if self.whole else reply, tuple(cut))
 
     def _at(self, name: str, block: Any, level: int) -> Any:
         """`block` in its form of this `level`, or with its first `level` items."""
         if name in self.forms:
             return self.forms[name][level - 1]
         if name == "skills":
-            return _own_block(block, self.own[:level])
+            return _own_block(block, self.own[:level], whole=self.whole)
         items = _items(block, name)
         kept = items[:level]
         if isinstance(block, list):
@@ -599,14 +609,21 @@ def _known_skills(block: Mapping[str, Any]) -> int:
     return len(block.get("items") or ()) + sum(len(group or ()) for group in names.values()) + int(block.get("omitted") or 0)
 
 
-def _own_block(block: Mapping[str, Any], own: list[dict[str, Any]]) -> dict[str, Any]:
-    """The skills block with the turn's own items, and the rest as a count with the calls that list or find them."""
-    rest = _known_skills(block) - len(own)
+def _own_block(block: Mapping[str, Any], own: list[dict[str, Any]], *, whole: bool = False) -> dict[str, Any]:
+    """The skills block with the turn's own items, and the rest as a count with the calls that list or find them.
+
+    With `whole` it names other skills too, within their own bound, and counts what it neither shows nor names.
+    """
+    names = connector_profiles.skill_names(block, own) if whole else []
+    rest = _known_skills(block) - len(own) - len(names)
     note = [str(block["note"])] if block.get("note") else []
     if rest > 0:
-        whole = capabilities.active_call_text("activate_context", {"turn": "<turn>", "response_detail": "full"})
+        full = capabilities.active_call_text("activate_context", {"turn": "<turn>", "response_detail": "full"})
         one = capabilities.active_call_text("search_memory", {"query": "<task>"})
-        note.append(f"{rest} more skills and collections not listed: {whole} lists them, {one} finds one.")
+        more = "" if names else "skills and collections "
+        note.append(f"{rest} more {more}not listed: {full} lists them, {one} finds one.")
+    if names:
+        note.append(f"{capabilities.active_call_text('read_memory', {'path': '<name>'})} opens a skill by its name.")
     kept = {key: value for key, value in block.items()
             if key not in ("items", "names", "omitted", "generation", "turn_items", "note", "advice", "names_advice")}
     if own:
@@ -615,6 +632,8 @@ def _own_block(block: Mapping[str, Any], own: list[dict[str, Any]]) -> dict[str,
         if "names_advice" in block and any(not item.get("ref") for item in own):
             kept["names_advice"] = block["names_advice"]
         kept["turn_items"] = own
+    if names:
+        kept["names"] = {vault_skills.KIND_SKILL: names}
     if note:
         kept["note"] = " ".join(note)
     return kept

@@ -5310,7 +5310,9 @@ def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
     spoken = block.pop(_SPOKEN, block.get("summary"))
     block.pop(_FACTS, None)
     summary = result.get("user_summary")
-    rendered = {**result, "unsettled_writes": block}
+    from .connector_profiles import with_field
+
+    rendered = with_field(result, "unsettled_writes", block)
     if isinstance(summary, str) and summary and spoken:
         rendered["user_summary"] = f"{summary} {spoken}" if summary.endswith(".") else f"{summary}. {spoken}"
     return rendered

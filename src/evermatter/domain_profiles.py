@@ -26,6 +26,7 @@ from . import (
     access,
     activation,
     activation_conventions,
+    connector_profiles,
     context_catalogue,
     context_roles,
     domain_profile_selection,
@@ -407,8 +408,7 @@ def compile_block(
     for page in pages:
         by_domain.setdefault(page.domain, []).append(page)
     conventions = activation_conventions.load_conventions(root).conventions
-    each = max(0, conventions.budget("domain_profile_max_chars") or 0)
-    total = max(0, conventions.budget("profiles_max_chars") or 0)
+    each, total = connector_profiles.budgets(conventions.budget)
     if pages and turn.strip() and reading.evidence == domain_profile_selection.NONE and not reading.subjects:
         # Profiles exist, neither reading could run and no subject is known: the turn's profiles are unknown, not
         # absent. A known subject's profiles are served below with `selection: none`.
