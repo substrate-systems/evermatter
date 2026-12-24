@@ -261,9 +261,14 @@ def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(servi
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     rules.write_text(f"excluded: [{hidden.removeprefix('Knowledge Base/')!r}]\n", encoding="utf-8")
     try:
-        _on_core(service, page)
+        # On another page: a note that links to an excluded page goes back to Python, whatever the save changes in it.
+        _on_core(service, service.pages[0])
+        before = _made(service, "edit_note")
         assert "STRING_NOT_FOUND" in edited("Sealed as in [[Night rota]]", "Sealed by nobody")
-        assert "STRING_NOT_FOUND" not in edited("Sealed as in", "Stamped as in")
+        stamped = edited("Sealed as in", "Stamped as in")
+        assert "STRING_NOT_FOUND" not in stamped and "Night rota" not in stamped, stamped
+        now = _made(service, "edit_note") - before
+        assert now["page_unported"] and not now["core"], now
     finally:
         rules.unlink()
 

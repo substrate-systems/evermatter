@@ -917,9 +917,9 @@ def test_a_commit_of_the_core_is_seen_by_what_was_prepared_before_it(shared):
 
 @unhurried
 def test_the_audit_tells_the_time_of_the_save_and_not_that_of_a_clock_that_once_ran_ahead(shared):
-    """A device's clock ran a week ahead for one save and was put right. Every remark that the core saves in the week
-    after it stands in the audit with that wrong time, until a save of Python's writes the right one again. The person who
-    looks up when a remark was made reads a day that has not come yet."""
+    """Catches a core that takes the audit's time from the row before it. A device's clock ran a week ahead for one save
+    and was put right, and every remark of the week after it would stand there with a day that has not come yet. The
+    service's daily audit must also find nothing wrong in rows whose times go back."""
     number, before = ready(shared)
     changed(shared, "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at, from_path) "
             "SELECT revision, path, operation, origin, sha256, reason, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+7 days'), "
@@ -931,31 +931,35 @@ def test_the_audit_tells_the_time_of_the_save_and_not_that_of_a_clock_that_once_
     assert by_the_core(shared) == before + 1
     rows = shared.rows("SELECT path, at FROM store_audit WHERE seq > ? AND unixepoch(at) > unixepoch('now', '+1 hour')", last)
     assert rows == [], "saved now, and the audit says next week"
+    assert shared.ask("settle") is True
+    report = shared.ask("audit", seconds=300)
+    figures = [checks for command in report["commands"].values() for checks in command.values()]
+    assert sum(each["checked"] for each in figures) and not any(each["different"] for each in figures), report
+    assert not report["kept"]["different"], report["kept"]
 
 
-@pytest.mark.parametrize("folder", [
-    pytest.param("cannot be written", marks=pytest.mark.skipif(os.geteuid() == 0, reason="no mode of a folder stops root")),
-    "is a file", "is gone",
-])
+@pytest.mark.parametrize("folder", ["cannot be written", "is a file", "is gone"])
 def test_a_save_without_a_journal_is_saved_once_and_not_by_the_core(shared, folder):
     """Catches a core that commits although it could not keep the text that it replaces. After a wrong save nobody could
     then say what the page held before it."""
     (number, before), journal = ready(shared), shared.store.with_name("save-core")
     call, aside = remark(PAGES[0], f"The sanderling{number}q was counted."), journal.with_name(f"aside-{number}")
+    refused = dict(shared.ask("made")).get("journal", 0)
     journal.rename(aside)
     if folder == "cannot be written":
-        journal.mkdir(mode=0o500)
+        journal.symlink_to("/proc/sys/kernel")  # a folder in which root makes no file either, whatever its mode says
     elif folder == "is a file":
         journal.write_text("")
     try:
         assert settled(shared, call, f"journal {number}") == "saved"
         # The worker makes a folder that is gone when it next renews the core's lease. Until then the save is Python's.
         assert folder == "is gone" or by_the_core(shared) == before
+        if folder == "cannot be written":
+            assert dict(shared.ask("made")).get("journal", 0) > refused, "the save was Python's for another reason"
     finally:
-        if journal.is_file():
+        if journal.is_symlink() or journal.is_file():
             journal.unlink()
         elif journal.exists():
-            journal.chmod(0o700)
             shutil.rmtree(journal)
         aside.rename(journal)
     assert shared.copies(f"sanderling{number}q") == 1
@@ -968,20 +972,20 @@ def test_a_commit_that_the_disk_has_no_room_for_is_settled_before_python_saves(s
     hold the save although the core could not say so, and a second one beside it would be the person's remark twice."""
     number, before = ready(shared)
     call, key = remark(PAGES[0], f"The whimbrel{number}q was counted."), f"full {number}"
-    folder = shared.store.with_name("save-core")
-    earlier = set(folder.glob("*.jsonl"))
+    # By what is new: a token's own time says nothing here, because another test moves the clock that makes the tokens.
+    outcomes = "SELECT key, value FROM store_meta WHERE key LIKE 'core.outcome.%'"
+    stood = dict(shared.rows(outcomes))
     try:
         _reply, noted = cut(shared, "inside", call, key, ["no room"])
         assert noted == ["the core goes on", ["unsettled", "commit_unknown"]]
         assert settled(shared, call, key) == "saved"
         assert (shared.copies(f"whimbrel{number}q"), by_the_core(shared)) == (1, before)
         assert proofs(shared.store)["integrity"] == ["ok"]
-        outcomes = shared.rows("SELECT value FROM store_meta WHERE key LIKE 'core.outcome.%' ORDER BY key DESC LIMIT 1")
-        assert outcomes == [("saved",)], "Python's save did not take over the token"
+        ((name, outcome),) = [row for row in shared.rows(outcomes) if row[0] not in stood]
+        assert outcome == "saved", "Python's save did not take over the token"
         # Only the disk knows whether this COMMIT landed, so the old text stays until the outcome is as old as it may get.
-        kept = [json.loads(line).get("path") for journal in set(folder.glob("*.jsonl")) - earlier
-                for line in journal.read_text("utf-8").splitlines()]
-        assert "Insights/Harbor tide log.md" in kept
+        kept = (shared.store.with_name("save-core") / f"{name.removeprefix('core.outcome.')}.jsonl").read_text("utf-8")
+        assert "Insights/Harbor tide log.md" in [json.loads(line).get("path") for line in kept.splitlines()]
     finally:
         shared.engine.kill()  # the next one has its room again
         shared.engine.wait()

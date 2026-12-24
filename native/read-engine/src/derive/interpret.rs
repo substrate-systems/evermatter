@@ -1,5 +1,7 @@
 //! Which units of a reading the shipped vocabulary recognises: the selection of `interpret_neutral_summary`.
 
+use std::collections::HashMap;
+
 use super::inputs::Headings;
 use super::units::{block_label, registry_label, Form, Unit, Units};
 
@@ -41,4 +43,27 @@ pub fn recognised<'a>(found: &'a Units, headings: &Headings) -> Vec<&'a Unit> {
         }
     }
     units
+}
+
+/// Leaves a unit without a name that is `recognised` one print for each equal unit without a name up to itself there,
+/// so that its own comes last (`semantic_units._bind_identities`). A stored reading also counts the equal units with a
+/// name and those that no vocabulary knows.
+pub fn number(found: &mut Units, headings: &Headings) {
+    let mut places = Vec::new();
+    {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for unit in recognised(found, headings) {
+            if unit.anchor.as_ref().is_none_or(String::is_empty) {
+                let count = seen.entry(&unit.identity.signature).or_default();
+                *count += 1;
+                places.push((unit.span.line, *count));
+            }
+        }
+    }
+    let mut places = places.into_iter().peekable();
+    for unit in &mut found.units {
+        if let Some((_, count)) = places.next_if(|(line, _)| *line == unit.span.line) {
+            unit.identity.fingerprints.truncate(count);
+        }
+    }
 }
