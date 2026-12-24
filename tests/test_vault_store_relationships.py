@@ -1288,6 +1288,120 @@ def test_a_one_line_observation_that_mixes_a_source_citation_with_another_link_k
     ]
 
 
+SIGNAL = "Knowledge Base/Notes/Observations/Signal.md"
+
+
+def _claim_with_stored_links(served, writer, count, *, secret=()):  # noqa: F811
+    """The unit ref of a claim whose `count` stored `supports` links each name a page of their own; the pages
+    numbered in `secret` carry the tag the external caller's policy withholds."""
+    targets = [f"Knowledge Base/Notes/Observations/Pier {number:02d}.md" for number in range(count)]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the pages.", puts=(
+            write.PagePut(SIGNAL, (
+                b"---\ntitle: Signal\ntype: insight\nstatus: active\n"
+                b"exomem_id: 00000000-0000-4000-8000-000000000098\n---\n\n# Signal\n\n"
+                b"## Claim\n- id: lamp\n- category: rule\n\nLight the lamp at dusk.\n"
+            )),
+            *(write.PagePut(target, (
+                f"---\ntitle: Pier {number:02d}\ntype: insight\nstatus: active\n"
+                f"{'tags: [secret]' if number in secret else 'tags: [pier]'}\n"
+                f"exomem_id: 00000000-0000-4000-8000-{number + 200:012d}\n---\n\n# Pier\n\nThe pier floods.\n"
+            ).encode()) for number, target in enumerate(targets)),
+        ),
+    ))
+    with library_scope():
+        if targets:
+            commands.op_observe_memory(
+                served, path=SIGNAL, operation="assess", unit="lamp", reason="Record the support.",
+                relations=[{"kind": "supports", "target": f"[[{target.removesuffix('.md')}]]"} for target in targets],
+            )
+        return commands.op_read_memory(served, path=SIGNAL, units=True)["units"][0]["unit_ref"]
+
+
+def _unit_read(served, unit_ref, **options):  # noqa: F811
+    return commands.op_read_memory(served, path=SIGNAL, unit_ref=unit_ref, **options)
+
+
+def test_an_exact_unit_read_lists_its_stored_links_unasked(served, writer):  # noqa: F811
+    """Defect (2026-12-24): a link stored on a one-line observation was kept, but an exact read of the line showed
+    nothing of it unless the agent knew to ask, so an agent that checked its save believed the link was lost."""
+    unit_ref = _claim_with_stored_links(served, writer, 1)
+    with library_scope():
+        unit = _unit_read(served, unit_ref)
+    assert unit["stored_relationships"] == {
+        "status": "available", "total": 1, "next_after": None,
+        "items": [{**unit["stored_relationships"]["items"][0], "kind": "supports",
+                   "target_path": "Knowledge Base/Notes/Observations/Pier 00.md", "target_anchor": None}],
+    }, unit
+    # `relations` stays what the page's own text states, which names no link here.
+    assert unit["unit"]["relations"] == [], unit["unit"]
+    assert "stored_relationships_unchecked" not in unit
+
+
+def test_an_exact_unit_read_without_stored_links_is_unchanged(served, writer, monkeypatch):  # noqa: F811
+    unit_ref = _claim_with_stored_links(served, writer, 0)
+    with library_scope():
+        listed = _unit_read(served, unit_ref)
+        monkeypatch.setattr(commands, "_unasked_stored_relationships", lambda *_arguments: {})
+        unlisted = _unit_read(served, unit_ref)
+    assert json.dumps(listed) == json.dumps(unlisted)
+    assert not {"stored_relationships", "stored_relationships_unchecked"} & set(listed)
+
+
+def test_an_unasked_unit_read_lists_ten_stored_links_and_an_asked_one_pages_as_before(served, writer):  # noqa: F811
+    unit_ref = _claim_with_stored_links(served, writer, 12)
+    with library_scope():
+        unasked = _unit_read(served, unit_ref)["stored_relationships"]
+        asked = _unit_read(served, unit_ref, relationship_limit=50)["stored_relationships"]
+        first = _unit_read(served, unit_ref, relationship_limit=4)["stored_relationships"]
+        rest = _unit_read(served, unit_ref, relationship_after=tuple(unasked["next_after"]))["stored_relationships"]
+    assert (unasked["total"], len(unasked["items"])) == (12, 10) and unasked["next_after"] is not None
+    assert (asked["total"], len(asked["items"]), asked["next_after"]) == (12, 12, None)
+    assert (first["total"], len(first["items"])) == (12, 4)
+    assert asked["items"] == unasked["items"] + rest["items"]
+
+
+@pytest.mark.parametrize("refusal", ["parser pass", "fault"])
+def test_an_unasked_unit_read_that_cannot_check_its_stored_links_says_so_and_still_answers(
+    served, writer, monkeypatch, refusal,  # noqa: F811
+):
+    unit_ref = _claim_with_stored_links(served, writer, 1)
+
+    def refuse(*_arguments, **_keywords):
+        if refusal == "parser pass":
+            raise OpError(store_read.DERIVED_BEHIND, "The stored semantic rows are not yet qualified.", "Wait.")
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store_read, "require_current_parser", refuse)
+    with library_scope():
+        unit = _unit_read(served, unit_ref)
+    assert unit["status"] == "found" and "stored_relationships" not in unit, unit
+    assert unit["stored_relationships_unchecked"] == commands.STORED_RELATIONSHIPS_UNCHECKED
+
+
+@pytest.mark.parametrize("secret", [(1,), (0, 1)], ids=["one withheld", "all withheld"])
+def test_an_unasked_unit_read_shows_no_sign_of_a_link_whose_far_end_the_caller_may_not_see(
+    served, writer, monkeypatch, secret,  # noqa: F811
+):
+    restrict_external(served, 'tags: ["secret"]')
+    unit_ref = _claim_with_stored_links(served, writer, 2, secret=secret)
+    with library_scope():
+        owned = _unit_read(served, unit_ref)
+    with request_scope(EXTERNAL):
+        shared = _unit_read(served, unit_ref)
+        monkeypatch.setattr(commands, "_unasked_stored_relationships", lambda *_arguments: {})
+        unlisted = _unit_read(served, unit_ref)
+    assert owned["stored_relationships"]["total"] == 2, owned
+    if secret == (1,):
+        assert shared["stored_relationships"]["total"] == 1, shared
+        assert [item["target_path"] for item in shared["stored_relationships"]["items"]] == [
+            "Knowledge Base/Notes/Observations/Pier 00.md",
+        ]
+    else:
+        # Not a total, not a notice: the reply is the one a unit without stored links gets.
+        assert json.dumps(shared) == json.dumps(unlisted), shared
+
+
 def test_an_observation_relation_the_registry_does_not_know_is_refused_before_it_queues(
     served, writer, corpus_cache_on,  # noqa: F811
 ):
