@@ -174,10 +174,11 @@ def holds_access_rules(vault_root: Path, rel_path: str) -> bool:
 def _portable(path: str) -> str:
     """`path` as the most lenient disk reads it.
 
-    It folds case, character forms and a backslash for a slash, and it drops what Windows drops from a name: a
-    stream behind a colon, and dots and spaces at the end.
+    It folds case, character forms and a backslash for a slash. It drops what Windows drops from a name, which is a
+    stream behind a colon and dots and spaces at the end, and the invisible characters that older macOS disks drop.
     """
-    parts = unicodedata.normalize("NFKC", path).replace("\\", "/").casefold().split("/")
+    folded = unicodedata.normalize("NFKC", path).replace("\\", "/").casefold()
+    parts = "".join(char for char in folded if unicodedata.category(char) != "Cf").split("/")
     return "/".join(part if part in {".", ".."} else part.split(":", 1)[0].rstrip(". ") for part in parts)
 
 

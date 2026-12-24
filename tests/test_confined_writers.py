@@ -683,7 +683,7 @@ def test_the_conversion_to_shared_originals_leaves_the_access_file(ruled, vault,
     "Knowledge Base\\.\\_access.yaml",
     "Knowledge Base/Notes/../_access.yaml",
     "knowledge base/_ACCESS.yaml", "Knowledge Base/_access.yaml/rules.md",
-    "Knowledge Base/_access.yaml.", "Knowledge Base/_access.yaml::$DATA", "Knowledge Base./_access.yaml /rules",
+    "Knowledge Base/_acc\u200cess.yaml", "Knowledge Base/_access.yaml.", "Knowledge Base/_access.yaml::$DATA", "Knowledge Base./_access.yaml /rules",
     "Knowledge Base/_access.yaml/../Notes/new", "Knowledge Base/Notes/../_access.yaml/../Notes",
 ])
 def test_each_spelling_that_a_disk_accepts_is_the_access_file(vault, spelling):
@@ -692,7 +692,7 @@ def test_each_spelling_that_a_disk_accepts_is_the_access_file(vault, spelling):
     assert not access.holds_access_rules(vault, other)
 
 
-def test_a_second_name_that_the_disk_gives_the_access_file_is_the_access_file(vault):
+def test_a_second_name_that_the_disk_gives_the_access_file_is_the_access_file(ruled, vault):
     """As a short name on Windows, which `test_windows_path_alias_guard.py` asks a real disk for."""
     os.link(vault / ACCESS_FILE, vault / "Knowledge Base/_ACCES~1.YAM")
     (vault / "Knowledge Base/_OTHER~1.YAM").write_bytes((vault / ACCESS_FILE).read_bytes())
