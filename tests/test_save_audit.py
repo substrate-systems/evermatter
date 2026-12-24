@@ -98,9 +98,14 @@ def row_save(root: Path, writer, command: str, key: str, title: str, **values: o
 
 def leave(root: Path, writer, command: str, leaf: dict[str, object]) -> str:  # noqa: F811
     """Leave what the core leaves with a save of ``command`` whose result is ``leaf``."""
+    return keep(root, writer, command, {
+        "terminal": {"paths": leaf["affected_paths"], "leaf_result": leaf},
+        "intents": [{"wrote": [], "created": []}, {"row_saved": MOORINGS}], "revision": 1})
+
+
+def keep(root: Path, writer, command: str, reply: dict[str, object]) -> str:  # noqa: F811
+    """Leave ``reply`` as the core's result of a save of ``command`` that replaced no page."""
     token = save_protocol.new_token()
-    reply = {"terminal": {"paths": leaf["affected_paths"], "leaf_result": leaf},
-             "intents": [{"wrote": [], "created": []}, {"row_saved": MOORINGS}], "revision": 1}
     with writer.handle.transaction() as tx:
         tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?), (?, ?)", (
             save_settle.OUTCOME + token, save_settle.SAVED, save_settle.RESULT + token, json.dumps(reply)))
@@ -403,6 +408,21 @@ def test_a_row_taken_back_is_judged(stored, writer):  # noqa: F811
     row = f"(SELECT row_id FROM item_rows WHERE item_key = ? AND collection_id = '{MOORINGS_ID}')"  # noqa: S608
     spoil(writer, (f"UPDATE item_dates SET row_id = {row} WHERE row_id = {row}", (KEY, OTHER)))  # noqa: S608
     assert judged() == figures(1, item_dates=1)
+
+
+def test_an_exported_pack_is_no_page_and_no_row_to_judge(stored, writer):  # noqa: F811
+    """Catches an audit that calls each export unproved, or that lays another commit's page to it: the zip stands beside
+    the store, and its result states the revision that the store had."""
+    commit(writer, "edit_note", ALPHA, body("Alpha", "The keeper logs the tide."))
+    exported(writer, ALPHA)
+    (revision,), = rows(stored, "SELECT max(revision) FROM store_audit")
+    path = "Knowledge Base/_Packs/exports/tide-tables-1.0.0.zip"
+    keep(stored, writer, "manage_packs", {
+        "terminal": {"path": path, "leaf_result": {"operation": "manage_packs", "status": "written", "path": path}},
+        "intents": [{"wrote": [], "created": []}], "revision": revision})
+    made = audited(stored)
+    assert (made["state"], made["saves"], made["commands"]) == (save_audit.NO_SAVES, {"manage_packs": 1}, {})
+    assert (made["kept"]["checked"], made["kept"]["different"], made["examples"]) == (0, 0, [])
 
 
 def test_a_vault_without_a_knowledge_folder_is_judged_by_its_own_layout(vault_root, monkeypatch):  # noqa: F811

@@ -877,6 +877,7 @@ from .cases_fields import FIRST as _FIRST  # noqa: E402
 from .cases_links import CASES as _LINKED  # noqa: E402
 from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
 from .cases_note_fields import CASES as _NOTE_FIELDS  # noqa: E402
+from .cases_pack_export import CASES as _PACK_EXPORTS  # noqa: E402
 from .cases_revert import CASES as _REVERT  # noqa: E402
 from .cases_schema import CASES as _SCHEMA  # noqa: E402
 from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
@@ -887,5 +888,5 @@ from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
 CASES = (_FIRST, _FIRST_APPENDED, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
          *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_APPENDED, *_SCHEMA,
-         *_BINDING, *_ENTITIES)
+         *_BINDING, *_ENTITIES, *_PACK_EXPORTS)
 BY_ID = {case.id: case for case in CASES}

@@ -7,6 +7,9 @@
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use super::UNPORTED;
+use crate::derive::value::V;
+use crate::derive::yaml_dump::{analyze, scalar, Emitter, INDENT};
+use crate::derive::{Derived, Refusal};
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read;
@@ -228,6 +231,52 @@ fn field_key(key: &str) -> bool {
         && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
         && matches!(yaml::resolve(key), Ok(Y::Str(text)) if text == key)
+}
+
+/// `yaml_text.field_path` for a key.
+pub fn field_path(parent: &str, field: &str) -> String {
+    if parent.is_empty() { field.to_owned() } else { format!("{parent}.{field}") }
+}
+
+/// `yaml_text.dump`: a mapping with its keys in their own order.
+pub fn dump(value: &V) -> Derived<String> {
+    let V::Map(_) = value else { return Err(Refusal("yaml document that is no mapping")) };
+    let mut emitter = Emitter { out: String::new(), column: 0, whitespace: true, indention: true, unicode: true };
+    node(&mut emitter, value, None, false)?;
+    emitter.write_indent(0);
+    Ok(emitter.out)
+}
+
+/// `Emitter::node`, which sorts the keys of a mapping.
+fn node(emitter: &mut Emitter, value: &V, indent: Option<usize>, value_of_key: bool) -> Derived<()> {
+    match value {
+        V::Seq(items) if !items.is_empty() => {
+            let indentless = value_of_key && !emitter.indention;
+            let inner = indent.map_or(0, |indent| if indentless { indent } else { indent + INDENT });
+            for item in items {
+                emitter.write_indent(inner);
+                emitter.nested_indicator("-");
+                node(emitter, item, Some(inner), false)?;
+            }
+        }
+        V::Map(entries) if !entries.is_empty() => {
+            let inner = indent.map_or(0, |indent| indent + INDENT);
+            for (key, value) in entries {
+                emitter.write_indent(inner);
+                let (text, tag, implicit) = scalar(key)?;
+                let text: Vec<char> = text.chars().collect();
+                let analysis = analyze(&text, true);
+                if text.is_empty() || analysis.multiline || text.len() + tag >= 128 {
+                    return Err(Refusal("yaml key that is not simple"));
+                }
+                emitter.scalar(&text, &analysis, implicit, inner + INDENT, false);
+                emitter.indicator(":", false);
+                node(emitter, value, Some(inner), true)?;
+            }
+        }
+        _ => emitter.node(value, indent, value_of_key)?,
+    }
+    Ok(())
 }
 
 #[cfg(test)]

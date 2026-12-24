@@ -97,7 +97,7 @@ def _own_pages(conn: sqlite3.Connection, order: Order, saves: Iterable[Save]) ->
     A page at the revision of a core save is the core's, also when that save did not name it: it must not vouch for the core.
     """
     pages = sorted({path for save in saves for path in save.wrote | save.replaced.keys()})
-    revisions = sorted({save.revision for save in saves if save.revision is not None and not save.is_row})
+    revisions = sorted({save.revision for save in saves if save.revision is not None and save.has_pages})
     return [path for (path,) in conn.execute(
         "SELECT a.path FROM store_audit AS a JOIN store_pages AS p ON p.path = a.path AND p.revision = a.revision "
         "WHERE unixepoch(a.at) * 1000 BETWEEN ? AND ? AND a.path NOT IN (SELECT value FROM json_each(?)) "
@@ -394,6 +394,8 @@ def _save(
     """The lines on one save of the window: its text, or its row."""
     if save.is_row:
         yield _guarded({"rows": save.command, "token": save.token, "page": None}, lambda: {"classes": rows.save(save)})
+        return
+    if not save.has_pages and save.path is not None:
         return
     line = {"text": save.command, "token": save.token}
     if save.revision is None and save.command == NO_JOURNAL:

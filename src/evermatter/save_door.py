@@ -276,6 +276,8 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
             root, terminal["leaf_result"], collection, is_advised="advice_skipped" in said)
     elif (registry := said.get("registry_saved")) is not None:
         _follow_registry(root, registry)
+    elif terminal.get("leaf_result", {}).get("operation") == "manage_packs":
+        pass  # an exported pack is a file beside the store: no page to advise on, and Python logs no write for it
     elif (trace := writer_lease.active_mutation_trace()) is not None:
         # Python logs a new page and an observation as a write, and an edit of a page's text or fields not.
         logged = said.get("logged") or ({"tool": trace[1], "cited_sources": []} if trace[1] == "observe_memory" else None)

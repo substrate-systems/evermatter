@@ -91,6 +91,7 @@ pub enum Command {
     CreateGuardedNote,
     SupersedeGuardedNote,
     SetGuardedNoteStatus,
+    ManagePacks,
 }
 
 /// Decide one save from its request and one snapshot of the store.
@@ -112,6 +113,7 @@ fn decider(command: Command) -> Option<Decide> {
         Command::ManageMemoryFile => Some(crate::note::manage_memory_file),
         Command::SchemaMemory => Some(crate::schema::schema_memory),
         Command::ConnectMemory => Some(crate::note::connect_memory),
+        Command::ManagePacks => Some(crate::packs::export::export),
         Command::SaveSource
         | Command::SaveEvidence
         | Command::DecideReviewItem

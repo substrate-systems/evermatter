@@ -52,7 +52,7 @@ SETTING_PREFIX = "EVERMATTER_SAVE_CORE_"
 CONFIG_KEY = "save_core"
 #: What the core can save, and the parts of the state that it plans each one from: a public command, or `_OPERATIONS`'
 #: name for some operations of the write door. `Kept` keeps the parts of a page. Those of a row, ``record`` and
-#: ``plans``, are read for each save, for what its caller may see.
+#: ``plans``, are read for each save, for what its caller may see, and so is ``export``, for what its caller selects.
 _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "add_observation": ("inputs", "note"),
     "create_note": ("inputs", "note", "new_page"),
@@ -67,6 +67,7 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "manage_memory_file": ("inputs", "note", "classify"),
     "connect_memory": ("inputs", "note", "new_page", "hub"),
     "schema_memory": ("inputs", "schema", "binding"),
+    "manage_packs": ("export",),
 }
 #: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
 _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
@@ -78,6 +79,7 @@ _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that
     "schema.restore": "schema_memory",
     "schema.bind_project": "schema_memory",
     "schema.unbind_project": "schema_memory",
+    "pack.export": "manage_packs",
 }
 #: The ported commands whose saves may go to the core. Every other one stays off by name until a release adds it here.
 _OPEN: tuple[str, ...] = ("add_observation",)  # nosemgrep: ep-word-set -- the commands that this release may switch on
@@ -93,6 +95,7 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "manage_memory_file": ("manage_memory_file",),
     "schema_memory": ("schema_memory",),
     "connect_memory": ("connect_memory",),
+    "manage_packs": ("manage_packs",),
 }
 #: What the core may spend on a save. The client waits one second longer, and settling a silent core needs the rest of
 #: the five seconds within which this process has to save again.
@@ -329,6 +332,10 @@ def _state(
         from . import save_state_schema
 
         return {**route.state(owners, asked), "schema": save_state_schema.state(route.root, call or {})}
+    if "export" in owners:
+        from . import save_state_packs
+
+        return {"export": save_state_packs.export_state(route.root, call or {})}
     if "record" not in owners:
         return route.state(owners, asked)
     from . import save_state_records

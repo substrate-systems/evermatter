@@ -9,9 +9,11 @@
 //! or a cursor that Python answers with an error is Python's to answer, because its reply carries the words of the error.
 
 mod archive;
+mod checks;
 // No command commits what these three decide yet (`disable`).
 #[cfg_attr(not(test), allow(dead_code))]
 mod disable;
+pub(crate) mod export;
 mod format;
 mod held;
 mod list;
@@ -20,6 +22,7 @@ mod proof;
 mod record;
 #[cfg_attr(not(test), allow(dead_code))]
 mod switch;
+mod symbols;
 #[cfg_attr(not(test), allow(dead_code))]
 mod written;
 mod yaml_text;
