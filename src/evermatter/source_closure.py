@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import find as find_module
-from . import memory_refs, note_types, source_corrections, vault
+from . import memory_refs, note_types, reserved_paths, source_corrections, vault
 from .kbdir import managed_relative
 
 PUBLIC_UNRESOLVED_LIMIT = 8
@@ -24,7 +24,8 @@ UNRESOLVED_REMEDIATION = (
     "unsupported citation."
 )
 
-_EXTERNAL_LOCATOR = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
+#: A URL names no page. Any other text before a colon may start a title ("Evidence: plan.txt"), so it is looked up.
+_EXTERNAL_LOCATOR = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +214,56 @@ def resolve_reference(
     """
     relative = locate(root, supplied, resolver=resolver, visible=visible)
     return relative if relative is not None and _eligible_path(relative) else None
+
+
+def governed_page(
+    root: Path,
+    supplied: str,
+    *,
+    resolver: vault.WikilinkResolver,
+    visible: Callable[[str], bool] | None = None,
+) -> str | None:
+    """The page that a citation of `supplied` has to name instead, without `.md`; None when it names no other page.
+
+    A capture kept as Markdown is two files: the original, which its save reply and a search name, and the page beside
+    it, which holds the identity, the classes and the back-references. A citation is stored on that page. The title of
+    such a page may end in `.md`, which a link drops as a file ending, so it is also looked up as written.
+    """
+    from . import originals
+
+    relative = resolve_reference(root, supplied, resolver=resolver, visible=visible)
+    if relative is None:
+        target = _target(supplied)
+        if not target.endswith(".md"):
+            return None
+        key = vault.title_key(target)
+        titled = vault.wikilink_candidates(
+            resolver.candidates_by_key, resolver.titles.get(key, ()), title_key=key, visible=visible,
+        )
+        if len(titled) != 1 or not _eligible_path(titled[0].path):
+            return None
+        return titled[0].path.removesuffix(".md")
+    try:
+        bound = originals.bound_companion(root, relative)
+    except (OSError, UnicodeError, vault.FrontmatterError, reserved_paths.ReservedPathLeafError):
+        return None
+    if bound is None or (visible is not None and not visible(bound[0])):
+        return None
+    return bound[0].removesuffix(".md")
+
+
+def governed_citations(root: Path, value: Any) -> Any:
+    """A `sources` value as an edit sends it, with each entry that names an original changed to its governed page."""
+    if not isinstance(value, str | list):
+        return value
+    resolver = find_module.writer_resolver_snapshot(root)
+    visible = vault.writer_link_visibility(root)
+
+    def cited(entry: Any) -> Any:
+        page = governed_page(root, entry, resolver=resolver, visible=visible) if isinstance(entry, str) else None
+        return entry if page is None else f"[[{vault.render_wikilink_target(page, root, resolver=resolver)}]]"
+
+    return cited(value) if isinstance(value, str) else [cited(entry) for entry in value]
 
 
 def _resolve_one(

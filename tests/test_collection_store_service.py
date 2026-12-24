@@ -6160,6 +6160,32 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
         write_intake.stop(root)
 
 
+def test_a_refused_move_of_an_inbox_item_says_all_it_needs_while_the_store_is_busy(service, monkeypatch):
+    """The check at call time names what the whole item lacks, as the commit does, so the two texts are equal and
+    the move is refused at once instead of being queued to fail."""
+    from evermatter import write_intake
+
+    root = service.root
+    _create_release_plan_with_effort(root)
+    call(root, "plan_memory", action="add", collection=RELEASE_PLAN, why="keep it", item={"title": "Return the ladder"})
+    (row,) = call(root, "plan_memory", action="query", collection=RELEASE_PLAN)["rows"]
+    move = dict(action="triage", collection=RELEASE_PLAN, item_id=row["id"], transition={"status": "done"},
+                why="it is back")
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "plan_memory")
+    with pytest.raises(OpError) as direct:
+        call(root, "plan_memory", **move)
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), request_scope(OWNER):
+            with pytest.raises(OpError) as busy:
+                writer_lease.invoke_command(
+                    command, root, implicit_idempotency_scope="principal:session-b", **move)
+        assert (busy.value.code, busy.value.message) == (direct.value.code, direct.value.message)
+        assert "each needs horizon week" in busy.value.message
+        assert _queue_listing(root) == []
+    finally:
+        write_intake.stop(root)
+
+
 def test_an_area_update_that_deletes_a_field_it_lacks_is_refused_for_its_value_while_the_store_is_busy(
         service, monkeypatch):
     """Defect: an update of an area that deleted a parent it never had and set an undeclared effort queued, and its
