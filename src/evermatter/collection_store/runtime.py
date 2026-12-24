@@ -1985,7 +1985,8 @@ def create_look_up(vault_root, arguments):
             return None  # A vault without a store creates files, or refuses the enrolment.
     except (connection.CollectionStoreError, held_fs.HeldFsError, OSError):
         return None  # The create itself says what is wrong with the marker.
-    save_answer.note_create(arguments.get("manifest_path"))
+    path = arguments.get("manifest_path")
+    save_answer.note_create(collections._reference_key(root, path) or path if isinstance(path, str) else None)
     return collections.declarations_look_up(root)
 
 

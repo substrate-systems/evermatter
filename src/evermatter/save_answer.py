@@ -92,6 +92,8 @@ class InFlight:
     titles: frozenset[str] | None = None
     #: The title key and the manifest path of the collection that it creates (`note_create`); empty for any other save.
     creates: frozenset[str] = frozenset()
+    #: Whether the queue applies it now, so that a later save can queue behind it.
+    from_queue: bool = False
 
 
 @dataclass(eq=False)
@@ -193,17 +195,21 @@ def note_create(manifest_path: str | None) -> None:
     """This call creates the collection of its title, or at this path, and first reads the vault's files for it."""
     own = _ENTRY.get()
     if own is not None:
-        own.creates = (own.titles or frozenset()) | ({manifest_path.strip()} if manifest_path else set())
+        from . import write_intake
+
+        own.creates = (own.titles or frozenset()) | ({manifest_path} if manifest_path else set())
+        own.from_queue = write_intake.intake_replay_running()
 
 
-def awaits_create(name: str) -> bool:
+def awaits_create(name: str, *, queued: bool = True) -> bool:
     """Whether this call is a covered save, and another one in flight in this process creates the collection `name`.
 
     `name` is a title's key or a manifest path. A create does not wait for another one of the same collection: its
-    own turn decides.
+    own turn decides. Without `queued`, a create that the queue applies does not count.
     """
     own = _ENTRY.get()
-    return own is not None and name not in own.creates and any(name in entry.creates for entry in others_in_flight())
+    return own is not None and name not in own.creates and any(
+        name in entry.creates and (queued or not entry.from_queue) for entry in others_in_flight())
 
 
 def entry_for(command: Any, leaf: Mapping[str, Any]) -> InFlight | None:

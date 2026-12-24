@@ -604,41 +604,46 @@ def test_local_runtime_activation_waits_for_liveness_and_starts_once(
         readiness.reset()
 
 
-@pytest.mark.parametrize("stopped", [False, True])
-def test_the_look_for_unread_media_holds_up_nothing_that_a_search_needs(
-    tmp_path, monkeypatch: pytest.MonkeyPatch, stopped: bool
+def test_the_look_for_unread_media_holds_up_nothing_and_ends_with_the_runtime(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Defect: the start read every page for unread pictures before it started what follows. In a large vault each
-    search said for up to an hour after a restart that it was still starting up."""
+    search said, long after a restart, that it was still starting up."""
     order: list[str] = []
+    looking, looked = threading.Event(), threading.Event()
     activation = server_runtime.LocalRuntimeActivation(tmp_path, deferred=True)
 
-    def media(_root, *, stop, discover_later):
-        discover_later(lambda: order.append("looked for media"))
-        return SimpleNamespace(stop=lambda: None)
+    def media(_root, *, stop, discover_apart):
+        def look() -> None:
+            looking.set()
+            assert stop.wait(30)
+            looked.set()
 
-    monkeypatch.setattr(server_runtime, "_start_media_worker", media)
+        discover_apart(look)
+        return SimpleNamespace(stop=lambda: order.append("worker stopped") or True)
 
     def component(label, starter):
         order.append(label)
-        if label in ("media", "media discovery"):
+        if label == "media":
             starter(tmp_path)
-        if stopped and label == "dreamer":
-            activation._shutdown.set()
 
+    monkeypatch.setattr(server_runtime, "_start_media_worker", media)
+    monkeypatch.setattr("evermatter.face_scan.start_backfill", lambda _root: None)
     monkeypatch.setattr(activation, "_start_component", component)
     monkeypatch.setattr(activation, "_start_matrix_warmup", lambda _root: order.append("vectors"))
     for name in ("_downgrade_recall_runtime", "_wait_for_recall_seed", "_wait_for_required_admission"):
         monkeypatch.setattr(activation, name, lambda: None)
-    monkeypatch.setattr(activation, "_stop_background_workers", lambda: order.append("stopped"))
     try:
         activation._activate()
+        assert looking.wait(5) and not looked.is_set()
+        assert {"upload sessions", "file watcher recovery", "vectors", "vault backup", "dreamer"} <= set(order)
+        activation._shutdown.set()
+        activation._stop_background_workers()
+        assert looked.is_set() and order[-1] == "worker stopped"
+        assert not activation.media_discovery.is_alive()
     finally:
-        activation.media_worker = None
+        activation._shutdown.set()
         readiness.reset()
-
-    assert {"media", "upload sessions", "file watcher recovery", "vectors", "vault backup"} <= set(order)
-    assert order[order.index("dreamer") + 1:] == (["stopped"] if stopped else ["media discovery", "looked for media"])
 
 
 def test_local_runtime_activation_bounds_failed_seed_wait_before_compute(

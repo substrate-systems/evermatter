@@ -270,8 +270,8 @@ class LocalRuntimeActivation:
         self.retrieval_warmup: threading.Thread | None = None
         self.recall_seed_follower: threading.Thread | None = None
         self.matrix_warmup: threading.Thread | None = None
-        #: The look for media that still owe work, kept for the end of activation.
-        self._media_discovery: list[Callable[[], None]] = []
+        #: The look for media that still owe work. It reads every page, so nothing in the start waits for it.
+        self.media_discovery: threading.Thread | None = None
         self.dreamer: Any | None = None
         self.graph_drain: threading.Thread | None = None
         self.original_fixity: threading.Thread | None = None
@@ -464,10 +464,6 @@ class LocalRuntimeActivation:
         watcher = self.file_watcher
         if not self._shutdown.is_set() and watcher is not None:
             watcher.arm_optional_recovery()
-        # Last on this thread: these walks read every page and can take an hour, and a search needs what starts above.
-        while self._media_discovery and not self._shutdown.is_set():
-            discover = self._media_discovery.pop()
-            self._start_component("media discovery", lambda _root, discover=discover: discover())
         if self._shutdown.is_set():
             self._stop_background_workers()
 
@@ -654,6 +650,11 @@ class LocalRuntimeActivation:
             from . import vault_backup
 
             vault_backup.stop(worker=self.vault_backup)
+        if self.media_discovery is not None:  # `_shutdown` ends its walks between two files
+            self.media_discovery.join(timeout=MEDIA_DISCOVERY_JOIN_SECONDS)
+            if self.media_discovery.is_alive():
+                producers_stopped = False
+                log.warning("the look for media did not stop before its deadline")
         if self.media_worker is not None:
             from . import face_scan
 
@@ -742,7 +743,7 @@ class LocalRuntimeActivation:
     def _start_media_worker(self, vault_root: Path) -> None:
         self._media_worker_absence_proven = bool(os.environ.get(media_engines.RUNTIME_DISABLE_ENV))
         self.media_worker = _start_media_worker(
-            vault_root, stop=self._shutdown, discover_later=self._media_discovery.append
+            vault_root, stop=self._shutdown, discover_apart=self._start_media_discovery
         )
         if self.media_worker is not None:
             from . import face_scan
@@ -752,6 +753,10 @@ class LocalRuntimeActivation:
                 face_scan.start_backfill(vault_root)
             except Exception:  # noqa: BLE001 - faces must never deny the core service
                 log.warning("face backfill startup failed", exc_info=True)
+
+    def _start_media_discovery(self, discover: Callable[[], None]) -> None:
+        self.media_discovery = threading.Thread(target=discover, name="media-discovery", daemon=True)
+        self.media_discovery.start()
 
     def _start_compute_runtime(self, vault_root: Path) -> None:
         _start_compute_runtime(vault_root, owner=self)
@@ -1243,6 +1248,8 @@ VOCABULARY_REDRAIN_MAX_BACKOFF_SECONDS = 60.0
 #: How long shutdown waits for the watcher. It polls its stop event every
 #: quarter second, so this bounds only a recovery pass already in flight.
 VOCABULARY_WATCHER_JOIN_SECONDS = 5.0
+#: The look for media ends between two files, and one file can be long to hash.
+MEDIA_DISCOVERY_JOIN_SECONDS = 10.0
 
 
 def drain_vocabulary_recovery(
@@ -1593,13 +1600,13 @@ def _start_compute_runtime(
 
 def _start_media_worker(
     vault_root: Path, *, stop: threading.Event | None = None,
-    discover_later: Callable[[Callable[[], None]], None] | None = None,
+    discover_apart: Callable[[Callable[[], None]], None] | None = None,
 ) -> Any | None:
     """Start the optional off-request media extraction worker, then look for the media that still owe work.
 
     ``stop`` is the runtime's shutdown. It ends the start-up reconcile and the start-up scan's walks, each
     between two files, and nothing else: the worker, once started, is returned on every path.
-    ``discover_later`` takes that look, which grows with the vault, for the caller to run when it has time.
+    ``discover_apart`` takes that look, which grows with the vault, for the caller to run on another thread.
     """
     from . import media_store
 
@@ -1650,8 +1657,8 @@ def _start_media_worker(
     def discover() -> None:
         _discover_media(vault_root, worker, unavailable_reason, unavailable_action, stop=stop)
 
-    if discover_later is not None:
-        discover_later(discover)
+    if discover_apart is not None:
+        discover_apart(discover)
     else:
         discover()
     return worker

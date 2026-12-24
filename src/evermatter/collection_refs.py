@@ -198,7 +198,7 @@ def resolve_collection(
     if selector is None:
         return selector
     # Before the look-up, so that a create that ends between the two is found by one of them.
-    awaited = awaits_create(selector)
+    awaited = awaits_create(Path(vault_root), selector)
     if names_a_manifest(selector.strip()):
         if awaited and not _is_there(Path(vault_root), selector.strip()):
             raise create_running()
@@ -219,10 +219,14 @@ def resolve_collection(
     return matches[0] if matches else selector
 
 
-def awaits_create(selector: str) -> bool:
-    """Whether another save in flight creates the collection that this save names by `selector`."""
+def awaits_create(root: Path, selector: str, *, queued: bool = True) -> bool:
+    """Whether another save in flight creates the collection that this save names by `selector`.
+
+    Without `queued`, a create that the queue applies does not count: a save can queue behind it.
+    """
     name = selector.strip()
-    return save_answer.awaits_create(name if names_a_manifest(name) else vault.title_key(name))
+    key = collections._reference_key(root, name) or name if names_a_manifest(name) else vault.title_key(name)
+    return save_answer.awaits_create(key, queued=queued)
 
 
 def create_running() -> OpError:

@@ -23,8 +23,9 @@ A create checks its paths against every file declaration (`_collection.md`) at f
 - Many creates at once each walk.
 - A create that the store refuses anyway walks first.
 - Not every hold of the boundary advances the commit generation. `projection_guard` does not: it writes derived rows, projection files and job rows. The steps of the offline owner that hold only `consistency_guard` do not: the export to files, the change to and from store mode, a relayout, and the settings that `store_mode_write` saves. They refuse to run while a service holds the writer lease. A create of a store collection does not either, but it changes the marker, which each check reads. The media, receipt and episode steps that hold only `consistency_guard` place no declaration.
-- A process that ends between its write and its advance leaves the counter behind. The next create walks, but a create that walked just before does not see that file.
-- A save hears "busy" for a title that another caller's create is about to give, where another title is unknown. The queue already made this difference.
+- A process that ends between its write and its advance, or that cannot write the counter, leaves it behind. The next create walks, but a create that walked just before does not see that file.
+- A save hears "busy" for a title that another caller's create is about to give, where another title is unknown. With a queue this is not new. Without one it is, and it needs the exact title or path.
+- A row can queue behind a create that the queue applies. A create that is not queued answers its rows with "busy", because a queued row would run before it.
 
 ## Rejected ways
 

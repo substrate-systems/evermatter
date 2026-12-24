@@ -72,6 +72,7 @@ from evermatter import (
     records,
     request_side,
     reserved_paths,
+    save_answer,
     semantic_contract,
     state_migration,
     vault,
@@ -8070,7 +8071,7 @@ def walking_create(service, monkeypatch):
             write_intake.stop(root)
 
 
-@pytest.mark.parametrize("selector", ["Daily", DAILY_PATH], ids=["title", "path"])
+@pytest.mark.parametrize("selector", ["Daily", DAILY_PATH, f"./{DAILY_PATH}"], ids=["title", "path", "dotted path"])
 @pytest.mark.parametrize("answers", ["within a budget", "with an intake", "neither"])
 def test_rows_that_arrive_during_the_walk_of_their_create_answer_busy(walking_create, monkeypatch, answers, selector):
     """Defect: nothing listed the create as in flight while it walked, so an agent that sent a create and its first
@@ -8099,6 +8100,56 @@ def test_a_create_that_walks_changes_no_answer_about_another_collection(walking_
     else:
         refused(lambda: call(walking_create.root, "record_memory", **row), code)
     walking_create.go_on()
+
+
+@pytest.mark.parametrize("selector", ["title", "path"])
+def test_a_row_for_a_stored_collection_ignores_a_save_that_would_create_its_name(service, monkeypatch, selector):
+    """A row save that may start a collection walks too, also where the collection is there already."""
+    root = service.root
+    monkeypatch.setattr(save_answer, "awaits_create", lambda name, *, queued=True: True)
+    names = "Work" if selector == "title" else manifest_path()
+    judge = commands._unknown_collection_title_refusal("records")
+    row = {"action": "append", "collection": names, "item": {"title": "Not held up"}, "why": "row"}
+    assert judge(root, row, SimpleNamespace(remaining=lambda: 5.0)) is None
+    assert call(root, "record_memory", **row)["outcome"] == "committed"
+
+
+def test_a_row_queues_behind_the_queued_create_of_its_collection(service, monkeypatch):
+    """Defect: while the queue applied a create, its walk made each row for that collection a busy refusal, though
+    the row can wait in the queue behind it."""
+    root, walk = service.root, artifact_census.vault_listing
+    create = admission.create_new
+    walking, released = threading.Event(), threading.Event()
+
+    def busy_for_the_caller(*args, **kwargs):
+        if write_intake._REPLAY.get() is None:
+            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Retry shortly.",
+                          details={"committed": False, "status": "retryable"})
+        return create(*args, **kwargs)
+
+    def stopped(*args, **kwargs):
+        if write_intake._REPLAY.get() is not None and not walking.is_set():
+            walking.set()
+            assert released.wait(60)
+        return walk(*args, **kwargs)
+
+    def state(ref):
+        return write_intake.read(root, ref=ref)["queued_write"]["state"]
+
+    monkeypatch.setattr(admission, "create_new", busy_for_the_caller)
+    monkeypatch.setattr(artifact_census, "vault_listing", stopped)
+    write_intake.start(root)
+    try:
+        made = create_daily(root)["queued_write"]["ref"]
+        assert walking.wait(30)
+        row = call(root, "record_memory", action="append", collection="Daily", item={"title": "First row"}, why="row",
+                   idempotency_key="first-row")["queued_write"]["ref"]
+        released.set()
+        _until(lambda: state(row) in {"applied", "failed"}, seconds=60)
+        assert (state(made), state(row)) == ("applied", "applied")
+    finally:
+        released.set()
+        write_intake.stop(root)
 
 
 def test_the_store_thread_checks_the_files_when_it_finishes_a_create(service, monkeypatch, quick_retry):
