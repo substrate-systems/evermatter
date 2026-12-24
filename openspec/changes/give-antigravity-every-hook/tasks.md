@@ -12,8 +12,8 @@
 
 ## 3. Self-hosted, update and pages
 
-- [ ] 3.1 The template, and `install-hook --client antigravity` with `--check` (decision 6). First show on the client that the local connection works from inside a plugin.
-- [ ] 3.2 The start text for the self-hosted plugin, at a start and after a shortening.
+- [x] 3.1 The template, and `install-hook --client antigravity` with `--check` (decision 6). First show on the client that the local connection works from inside a plugin.
+- [x] 3.2 The start text for the self-hosted plugin, at a start and after a shortening.
 - [ ] 3.3 The notice about an old plugin (decision 7).
 - [ ] 3.4 `README.md`, `docs/ai-assistant-guide.md`, `docs/cloud-plugin-distribution.md`, `plugins/cloud/definition.json` and the edition's readme: the one-line install and update, what the hooks do at each level, that the install line needs `git`, the gap of decision 3, scripted runs, and that the App is not proven. One user note.
 

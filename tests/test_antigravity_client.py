@@ -29,10 +29,12 @@ SAVED = {"success": True, "data": {"saved_to_vault": True}}
 #: The folder of the test inside the client's own namespace. There the hooks refuse a state folder below `/tmp`, whose
 #: owner that namespace does not know.
 INSIDE = Path("/mnt")
+HOME = INSIDE / "home"
+NOTES = HOME / "notes"
 #: Shows the folder at that place, starts the stand-in and waits until it answers.
 RUN = """ip link set lo up
 mount --bind "$0" /mnt
-cd /mnt/home/work
+cd "/mnt/home"/work
 "$1" -I "$2" "$3" /mnt/stand-in & server=$!
 until (exec 3<>/dev/tcp/127.0.0.1/"$3") 2>/dev/null; do sleep 0.05; done
 shift 3
@@ -101,7 +103,7 @@ class Client:
         self.level("balanced")
         self.environment = {
             "PATH": f"{INSIDE}/bin:{os.environ['PATH']}",
-            "HOME": f"{INSIDE}/home",
+            "HOME": str(HOME),
             "GEMINI_API_KEY": "not-a-key",
             "GOOGLE_GEMINI_BASE_URL": f"http://127.0.0.1:{PORT}",
             "BROWSER": "true",
@@ -110,12 +112,12 @@ class Client:
     def level(self, level: str) -> None:
         self.replies["read_instructions"] = {"engagement": {"level": level, "source": "preference", "context": "coding"}}
 
-    def run(self, *arguments: str, timeout: float = 100) -> str:
+    def run(self, *arguments: str, program: str | None = CLIENT, timeout: float = 100) -> str:
         (self.stand_in / "replies.json").write_text(json.dumps(self.replies))
         network = ["unshare", "-rnm", "bash", "-c", RUN, str(self.folder), sys.executable]
         server = [str(ROOT / "tests/antigravity_stand_in.py"), str(PORT)]
         done = subprocess.run(
-            [*network, *server, CLIENT, *arguments],
+            [*network, *server, program, *arguments],
             env=self.environment, capture_output=True, text=True, timeout=timeout, check=False,
         )
         assert done.returncode == 0, done.stdout + done.stderr
@@ -158,6 +160,31 @@ def cloud(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def client(tmp_path: Path, cloud: Path) -> Client:
     made = Client(tmp_path)
     made.install(cloud)
+    return made
+
+
+def install_hook(client: Client, *arguments: str) -> str:
+    """The command that a person with a server of their own runs."""
+    client.environment["PYTHONPATH"] = str(ROOT / "src")
+    return client.run("-m", "evermatter", "install-hook", "--client", "antigravity", *arguments, program=sys.executable)
+
+
+@pytest.fixture
+def own(tmp_path: Path) -> Client:
+    """The plugin of a server of one's own, installed by the command. The service answers both start requests."""
+    made = Client(tmp_path)
+    made.environment |= {"EVERMATTER_REST_PORT": str(PORT), "EVERMATTER_REST_API_KEY": "not-a-key"}
+    line = {"ref": "evermatter://memory/lantern#g1", "categories": ["goal"], "text": "The lantern stays lit."}
+    product = {
+        "domain": "lantern", "label": "Lantern", "role": "product", "pages": ["evermatter://memory/lantern"],
+        "lines": [line], "live": 1, "omitted": 0, "unreadable": 0,
+    }  # fmt: skip
+    profile = {"state": "ready", "profiles": [product], "about": "The goals."}
+    (made.stand_in / "session_profile.json").write_text(json.dumps({"success": True, "data": profile}))
+    stance = {"generation": "1", "items": [{"ref": "stance.md#lamps", "text": "Prefers brass lamps."}]}
+    packet = {"abstained": False, "stance": {"state": "ready", **stance}, "map": {"generation": "1", "items": []}}
+    (made.stand_in / "recall_context.json").write_text(json.dumps({"success": True, "data": packet}))
+    install_hook(made, "--mcp-url", f"http://127.0.0.1:{PORT}")
     return made
 
 
@@ -255,7 +282,7 @@ def test_a_helper_that_was_stopped_does_not_silence_the_file_check(client: Clien
             DONE,
         ],
         stuck=[[runs("sleep 60")]],
-        writer=[[runs("sleep 3"), writes(f"{INSIDE}/home/notes/tides.md")], [says(f"I wrote `{INSIDE}/home/notes/tides.md`")]],
+        writer=[[runs("sleep 3"), writes(f"{NOTES}/tides.md")], [says(f"I wrote `{NOTES}/tides.md`")]],
     )
     # The command still runs when the check comes.
     asked = next(text for text in client.sent("root") if FILES in text)
@@ -264,7 +291,7 @@ def test_a_helper_that_was_stopped_does_not_silence_the_file_check(client: Clien
 
 def test_a_report_in_the_helpers_own_folder_is_named_until_it_is_kept(client: Client) -> None:
     kept = """printf '{"stored_path":"x","outcome":"stored","hash_algorithm":"sha256","hash":"%s"}' "$(sha256sum FILE | cut -c1-64)\""""
-    kept = kept.replace("FILE", f"{INSIDE}/home/.gemini/antigravity-cli/brain/{{RUNS:helper}}/tides.md")
+    kept = kept.replace("FILE", f"{HOME}/.gemini/antigravity-cli/brain/{{RUNS:helper}}/tides.md")
     conversation = client.say(
         "root",
         root=[[LEVEL], [helps("helper")], [says("A helper is on it.")], [says("It is ready.")], [runs(kept)], [says("Kept.")]],
@@ -283,3 +310,30 @@ def test_a_hook_that_crashes_leaves_the_conversation_alone(client: Client) -> No
     client.say("root", root=[[LEVEL], [runs(COMMIT)], [says("Landed.")]])
     assert len(client.sent("root")) == 3
     assert "hook" not in client.sent("root")[-1]
+
+
+def test_the_command_replaces_the_cloud_plugin_and_starts_a_server_of_its_own(client: Client) -> None:
+    said = install_hook(client, "--vault", f"{HOME}/work")
+    assert f"{HOME}/work" in said
+    assert install_hook(client, "--check").startswith("[ok]")
+    assert client.run("plugin", "list").count("evermatter (") == 1
+    # The same server, on its standard input and output.
+    config = client.home / ".gemini/config/plugins/evermatter/mcp_config.json"
+    servers = json.loads(config.read_text())
+    server = servers["mcpServers"]["evermatter"]
+    server.update(command=sys.executable, args=["-I", str(ROOT / "tests/antigravity_stand_in.py"), "stdio", f"{INSIDE}/stand-in"])
+    config.write_text(json.dumps(servers))
+    client.say("root", root=[[LEVEL], [says("Done.")]])
+    assert client.sent("root")[-1].count(level_line("balanced")) == 1
+
+
+def test_a_server_of_ones_own_gives_the_start_context_at_the_start_and_after_a_shortening(own: Client) -> None:
+    turns = [[LEVEL], [runs("echo one"), {"tokens": 990000}], [runs("echo two")], [runs("echo three")], [says("Done.")]]
+    own.say("root", root=turns)
+    texts = [(text.count("The lantern stays lit."), text.count("Prefers brass lamps.")) for text in own.sent("root")]
+    assert texts == [(1, 1), (1, 1), (0, 0), (1, 1), (1, 1)]
+
+
+def test_a_server_of_ones_own_gets_the_reminder_after_a_landing(own: Client) -> None:
+    own.say("root", root=[[LEVEL], [runs(COMMIT)], [says("Landed.")], DONE, DONE])
+    assert own.sent("root")[-1].count(CAPTURE) == 1
