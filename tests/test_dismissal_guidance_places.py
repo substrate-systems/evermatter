@@ -439,7 +439,7 @@ def test_a_block_that_cannot_be_read_leaves_a_new_failure_named(
     reply = _recall(server, vault, who, fits._small())  # noqa: SLF001
 
     assert reply["unsettled_writes"]["state"] == "unknown"
-    assert "could not check earlier saves" in reply["unsettled_writes"]["summary"]
+    assert "could not check your earlier saves" in reply["unsettled_writes"]["summary"]
     assert 'Earlier, "Fresh notes" was not saved.' in reply["save_notice"]
 
 
