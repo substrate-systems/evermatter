@@ -6217,6 +6217,19 @@ def _create_missing_guard_parents(
             _after_batch_parent_created(vault_root, relative)
 
 
+def _schedule_index_build(vault_root: Path | None) -> None:
+    """Ask for the activation index build of a batch that the live registry already holds.
+
+    The build records the registry's key as it starts. Asked for earlier, it can record the key from before the
+    batch, and the next recall then finds the index behind and answers without the page that was just saved.
+    """
+    if vault_root is None:
+        return
+    from . import working_set_runtime
+
+    working_set_runtime.schedule_after_write(Path(vault_root))
+
+
 def post_commit_batch_fanout(
     vault_root: Path | None,
     replaced: list[Path],
@@ -6233,6 +6246,7 @@ def post_commit_batch_fanout(
     if store_mode.store_mode_for_reads(Path(vault_root)):
         # The store commit derived every row of a store-mode vault; the sidecars this fan-out
         # refreshes belong to file mode, and nothing in store mode reads them.
+        _schedule_index_build(vault_root)
         return True
     # Register the self-authored replacements so the live watcher drops
     # their echo instead of re-embedding the same files a second time.
@@ -6247,6 +6261,7 @@ def post_commit_batch_fanout(
         corpus_publication = file_watcher.register_self_write_and_close(
             vault_root, replaced, publication_intents
         )
+    _schedule_index_build(vault_root)
     try:
         from . import index_sync
 
@@ -7765,9 +7780,9 @@ def _batch_atomic_write_locked(
 
         # A recall serves the catalogue's stored rows, so a skill page this batch wrote is folded once the command commits.
         context_catalogue.fold_written_skills(vault_root, _under_vault(vault_root, replaced))
-        from . import working_set_runtime
-
-        working_set_runtime.schedule_after_write(Path(vault_root))
+        if fast_receipt is None and not post_commit_fanout and publication_intents_out is None:
+            # Nothing below registers this batch and no caller owes its fan-out, so the build is asked for here.
+            _schedule_index_build(vault_root)
 
     if fast_receipt is not None:
         if canonical_commit_monotonic is None:  # pragma: no cover - receipt implies a batch
@@ -7787,6 +7802,7 @@ def _batch_atomic_write_locked(
                     vault_root, replaced, publication_intents
                 )
             publication_intents.clear()
+        _schedule_index_build(vault_root)
         with call_spans.span("commit_tail.batch_complete"):
             complete_active_derived_batch(
                 fast_receipt,
@@ -12778,10 +12794,12 @@ def render_title_links(
     same order and stem priority as a write (`normalize_wikilink`), to that same page. A duplicate
     title, a title that is another page's filename stem, and a withheld page therefore stay as
     stored, and a withheld page's title is never read. So does a link to a Source that a correction
-    replaced: its title can hold what the replacement leaves out. Skips code, fences and origin
-    carriers, as a write does. The cost is one pass over the body and in-memory lookups.
+    replaced: its title can hold what the replacement leaves out. And so does a link to a page that the
+    access rules exclude, for the owner too: the resolver holds its title, and the exclusion covers it.
+    Skips code, fences and origin carriers, as a write does. The cost is one pass over the body and
+    in-memory lookups.
     """
-    from . import source_corrections
+    from . import access, source_corrections
 
     admitted: dict[str, bool] = {}
 
@@ -12803,6 +12821,11 @@ def render_title_links(
 
     shown_by_target: dict[str, str | None] = {}
     replaced = functools.cache(lambda: source_corrections.silence(vault_root))
+    indexable = functools.cache(lambda: access.indexable_filter(vault_root)[1])
+
+    def excluded(path: str) -> bool:
+        admits = indexable()
+        return admits is not None and not admits(path)
 
     def shown(target: str) -> str | None:
         if target not in shown_by_target:
@@ -12811,7 +12834,7 @@ def render_title_links(
             title = candidate.display_title if candidate is not None else None
             if (
                 candidate is not None and title and _LINK_TITLE_REFUSED.isdisjoint(title)
-                and not replaced().covers(candidate.path)
+                and not excluded(candidate.path) and not replaced().covers(candidate.path)
             ):
                 link = f"[[{title}]]"
                 # A writer reads the link through the same masking, so it must come out whole.
