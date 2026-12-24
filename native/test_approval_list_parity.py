@@ -36,6 +36,7 @@ from evermatter import (
     approvals_frame,
     commands,
     context_roles,
+    held_fs,
     kbdir,
     memory_refs,
     procedure_approval,
@@ -505,6 +506,27 @@ def test_the_key_is_read_by_the_same_rules(bench):
     bench.report(answered=len(states) + 1)
 
 
+def test_a_key_is_read_only_from_a_folder_that_python_can_hold(bench):
+    """The frame says so of the key's own anchor. Anything but a plain yes is refused, before the key is opened."""
+    part = bench.frame()
+    assert part["key_held_fs"] is True and part["key"]["anchor"] != str(bench.root)
+    assert bench.same("a folder that Python holds")["approvals"][0]["verdict"] == "approved"
+    assert bench.engine(approvals={**part, "key_held_fs": False}).reason == "held_fs"
+    for other in (None, "yes", 1):
+        assert bench.engine(approvals={**part, "key_held_fs": other}).reason == "bad_frame"
+    if os.geteuid():
+        folder = Path(part["key"]["anchor"])
+        rights = folder.stat().st_mode & 0o777
+        folder.chmod(0o555)
+        held_fs.reset_capability_cache_for_tests()  # what a start of the service does
+        try:
+            assert bench.same("a folder that takes no probe", reason="held_fs")["approvals"][0]["verdict"] == "unapproved"
+        finally:
+            folder.chmod(rights)
+            held_fs.reset_capability_cache_for_tests()
+        bench.same("the folder as it was")
+
+
 # --- the call ------------------------------------------------------------------------------------
 
 
@@ -664,6 +686,29 @@ def test_a_page_that_its_derivation_has_not_reached_reads_alike(bench, monkeypat
     bench.report(answered=1)
 
 
+def _parked(bench, monkeypatch, rel: str, text: str) -> None:
+    """Save a page whose derivation does not come."""
+    monkeypatch.setattr(derivation, "drain", lambda *_a, **_k: None)
+    save(bench.root, rel, text)
+    assert underived(bench.root, rel)
+
+
+@pytest.mark.parametrize("folder", [f"{INSIGHTS}/_archive", "Knowledge Base/_trash", "Knowledge Base/_Schema"])
+def test_a_waiting_copy_where_the_scan_does_not_look_leaves_the_approval_alone(bench, monkeypatch, folder):
+    _parked(bench, monkeypatch, f"{folder}/Release steps.md", page(1))
+    _parked(bench, monkeypatch, f"{folder}/Lone steps.md", page(2, "Lone steps"))
+    bench.put(2, bench.entry(2, bench.version(f"{folder}/Lone steps.md")))
+    rows = bench.same(folder)["approvals"]
+    assert [(row["path"], row["verdict"]) for row in rows] == [(bench.rel, "approved"), (None, "unapproved")]
+
+
+@pytest.mark.parametrize("folder", [INSIGHTS, f"{INSIGHTS}/Archive", "Knowledge Base/Notes/trash"])
+def test_a_waiting_copy_in_any_other_folder_is_a_second_holder(bench, monkeypatch, folder):
+    _parked(bench, monkeypatch, f"{folder}/Second copy.md", page(1))
+    [row] = bench.same(folder)["approvals"]
+    assert row["verdict"] == "unapproved"
+
+
 # --- the vocabularies ------------------------------------------------------------------------------
 
 
@@ -746,6 +791,23 @@ def test_folders_that_the_access_file_keeps_from_writes_hold_no_procedure(bench)
         rules.write_text(f"{text}\n", encoding="utf-8")
         assert bench.same(text)["approvals"][0]["verdict"] == expected, text
     bench.report(answered=5)
+
+
+def test_the_two_parts_of_a_frame_must_be_from_one_access_file(bench):
+    """Either way round: rules that came since, and rules that have gone since. Parts of one moment are answered."""
+    rules = kbdir.managed_root(bench.root) / access.ACCESS_FILENAME
+    without = bench.frame()
+    assert bench.same("no access file")["approvals"][0]["verdict"] == "approved"
+    rules.write_text("readonly: [Notes/Insights]\n", encoding="utf-8")
+    kept = bench.frame()
+    assert bench.same("a read-only folder")["approvals"][0]["verdict"] == "unapproved"
+    assert bench.engine(approvals=without).reason == "governance"
+    rules.write_text("readonly: [Notes/Patterns]\n", encoding="utf-8")
+    assert bench.same("another read-only folder")["approvals"][0]["verdict"] == "approved"
+    assert bench.engine(approvals=kept).reason == "governance"
+    rules.unlink()
+    assert bench.engine(approvals=kept).reason == "governance"
+    assert bench.same("no access file again")["approvals"][0]["verdict"] == "approved"
 
 
 # --- changes while the list is made ------------------------------------------------------------------

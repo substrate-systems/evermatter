@@ -1291,8 +1291,16 @@ impl Reader<'_> {
     }
 
     /// The id that a waiting page's stored bytes hold, as the drain will derive it; a page the
-    /// port cannot parse refuses, since Python would count whatever it holds.
+    /// port cannot parse refuses, since Python would count whatever it holds. A page that the reference scan
+    /// skips holds none, whatever its bytes say (`memory_refs.is_scanned_page`).
     fn claimed(&self, path: &str) -> Result<Option<String>, Reason> {
+        // The scan also skips two kinds of scratch folder that the frame does not name; the store holds no page there.
+        let ScanSkip { names, prefixes } = &self.state.scan_skip;
+        let skipped = |part: &str| names.iter().any(|name| name == part) || prefixes.iter().any(|start| part.starts_with(start));
+        let page = path.starts_with(&self.state.vault.managed_prefix) && crate::derive::inputs::is_markdown(path);
+        if !page || path.split('/').any(skipped) {
+            return Ok(None);
+        }
         match self.page(path)? {
             None => Ok(None),
             Some(page) => match identity(&page.frontmatter, &self.state.names.identity_keys)? {

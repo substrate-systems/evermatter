@@ -56,6 +56,8 @@ struct Rules {
     ledger: Held,
     /// The folder of the key file, and the file's name.
     key: Held,
+    /// Whether the worker's own `held_fs.acquire` succeeds for the key's anchor. Python reads no key when it fails.
+    key_held_fs: bool,
     key_file: String,
     /// `held_fs.PUBLISH_TEMP_PREFIX`: a file by this and 32 hex digits is a write that did not end, and no entry.
     temporary: String,
@@ -95,6 +97,8 @@ struct Pages {
     compact_kind: String,
     max_categories: usize,
     managed_prefix: String,
+    /// The stamp of the access file that `readonly` is from, or null without a file. The read part has one of its own.
+    access: Value,
     /// The folders below the managed one that the access policy keeps from writes, and those that only grow.
     readonly: Vec<String>,
     append_only: Vec<String>,
@@ -140,6 +144,13 @@ pub(crate) fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Re
         .ok_or(Reason::BadFrame)?;
     let cap = limit(&request.args, &rules)?;
     let state = read::settled(request)?;
+    if !rules.key_held_fs {
+        return Err(Reason::HeldFs);
+    }
+    let read_part = request.state.get("read").and_then(|read| read.pointer("/vault/access/harmless"));
+    if rules.pages.as_ref().is_some_and(|pages| Some(&pages.access) != read_part) {
+        return Err(Reason::Governance); // the two parts of the frame are from two access policies
+    }
     let files = Files::read(&rules, cap, deadline)?;
     Ok(Admitted { state, rules, cap, files, deadline })
 }
