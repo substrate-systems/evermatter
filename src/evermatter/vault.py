@@ -8658,12 +8658,15 @@ def excluded_path(vault_root: Path, path: str) -> bool:
     """Whether `_access.yaml` excludes the place that `path` names, as spelled or as a link leads to it."""
     from . import access
 
+    indexable = access.indexable_filter(vault_root)[1]
+    if indexable is None:
+        return False
     try:
         place = resolve_under_vault(vault_root, path, return_details=True)
     except VaultPathError:
         return False
     assert isinstance(place, VaultPathResolution)
-    return any(access.refuse_if_excluded(vault_root, rel) for rel in (place.relative, place.resolved_relative))
+    return not (indexable(place.relative) and indexable(place.resolved_relative))
 
 
 def missing_path_reason(path: str) -> str:

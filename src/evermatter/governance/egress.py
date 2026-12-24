@@ -9169,10 +9169,13 @@ def release_level_for(
     may show and hands nothing from the item itself to anyone.
 
     Whole-document consumers can require an unstripped decision on the very bytes they retained.
+
+    An item in an `excluded` folder of `_access.yaml` is `None` for every caller, the owner too, and leaves no
+    receipt, as an erased one. The rules are read at each call, so no verdict outlives a change of them.
     """
     vault_root = Path(vault_root)
     if (lifecycle.is_tombstoned(vault_root, rel_path) if tombstones is None
-            else lifecycle.is_tombstoned_in(tombstones, rel_path)):
+            else lifecycle.is_tombstoned_in(tombstones, rel_path)) or access.refuse_if_excluded(vault_root, rel_path):
         return None
     who = principal if principal is not None else effective_principal()
     if not content_permits(vault_root, rel_path, who, snapshot=page_snapshot, artifact_copy=artifact_copy):
@@ -9235,7 +9238,9 @@ def full_release_among(
     vault_root: Path, paths: Iterable[str], *, require_unstripped: bool = False,
 ) -> frozenset[str]:
     """Admit unit endpoints through the existing release decision without emitting receipts."""
-    wanted = list(dict.fromkeys(paths))
+    # The scope-class route below asks no `release_level_for`, so the folder rules are asked here.
+    indexable = access.indexable_filter(vault_root)[1]
+    wanted = [path for path in dict.fromkeys(paths) if indexable is None or indexable(path)]
     if not wanted:
         return frozenset()
     policy = policy_module.load(vault_root)

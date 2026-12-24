@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import markdown_regions, originals, reserved_paths
+from . import access, markdown_regions, originals, reserved_paths
 from .backfill import iter_kb_files
 from .kbdir import managed_join
 from .vault import APPEND_ONLY_KB_SUBPATHS, in_append_only_tree, kb_root
@@ -135,15 +135,17 @@ def canonical_relative(path: str) -> str | None:
 def withheld_filter(vault_root: Path) -> Callable[[str], bool] | None:
     """What this caller may not see, decided as `egress.write_target_withheld` decides it.
 
-    None for the owner and on an ungoverned vault. The decision reads the path alone, so a
-    withheld path reads the same whether or not a file is there.
+    None where nothing is withheld. The decision reads the path alone, so a withheld path reads the
+    same whether or not a file is there. A file in an `excluded` folder of `_access.yaml` is withheld
+    from every caller, the owner too.
     """
     from .governance import egress
 
-    if not egress.caller_restricted(vault_root):
+    indexable = access.indexable_filter(vault_root)[1]
+    keep = egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
+    if indexable is None and keep is None:
         return None
-    keep = egress.restricted_release_filter(vault_root)
-    return None if keep is None else (lambda rel: not keep(rel))
+    return lambda rel: not ((indexable is None or indexable(rel)) and (keep is None or keep(rel)))
 
 
 def locate(vault_root: Path, rel: str, withheld: Callable[[str], bool] | None) -> Located:

@@ -488,10 +488,15 @@ def binding_for(vault: Path) -> StoreBinding | None:
 
 
 def resolve_original_relative(vault: Path, value: str) -> str:
-    """Keep physical spelling checks, admitting a missing leaf only by its binding."""
-    from . import reserved_paths
-    from .vault import canonical_vault_rel
+    """Keep physical spelling checks, admitting a missing leaf only by its binding.
 
+    An original in an `excluded` folder of `_access.yaml` is missing.
+    """
+    from . import reserved_paths
+    from .vault import canonical_vault_rel, excluded_path
+
+    if excluded_path(vault, value):
+        raise reserved_paths.ReservedPathLeafError("MISSING")
     try:
         return reserved_paths.resolve_physical_relative(vault, value)
     except reserved_paths.ReservedPathLeafError as error:
@@ -508,10 +513,15 @@ def resolve_original_relative(vault: Path, value: str) -> str:
 
 
 def resolve_original_path(vault: Path, value: str) -> tuple[Path, str]:
-    """Resolve an ordinary path or a canonically bound original whose bytes live elsewhere."""
-    from . import reserved_paths
-    from .vault import VaultPathError, resolve_under_vault
+    """Resolve an ordinary path or a canonically bound original whose bytes live elsewhere.
 
+    A path in an `excluded` folder of `_access.yaml` raises what an absent one raises.
+    """
+    from . import reserved_paths
+    from .vault import VaultPathError, excluded_path, missing_path_reason, resolve_under_vault
+
+    if excluded_path(vault, value):
+        raise VaultPathError("NOT_FOUND", missing_path_reason(resolve_under_vault(vault, value)[1]))
     try:
         return resolve_under_vault(vault, value, must_exist=True, must_be_file=True)
     except VaultPathError as missing:

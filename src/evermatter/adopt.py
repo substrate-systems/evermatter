@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     adoption_plan,
     capabilities,
     context_refs,
@@ -235,6 +236,8 @@ def _resolve_manifest_path(root: Path, manifest_path: str | None, today: dt.date
         connector_boundary.require_create(root, rel)
     except ValueError as error:
         raise AdoptError("WRITE_REFUSED", "target is unavailable") from error
+    if (protected := access.writable_reason(root, rel)) is not None:
+        raise AdoptError("READONLY_PROTECTED", protected)
     from .vault_store import read as store_read
 
     if defaulted:

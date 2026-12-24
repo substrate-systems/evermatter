@@ -240,6 +240,18 @@ def path_spellings(raw: str) -> tuple[str, ...]:
     return tuple(candidate for _, candidate in _spellings_by_root(raw))
 
 
+def _nameable(root: Path) -> Callable[[str], bool] | None:
+    """Whether a name may mean a page for this caller, None when every page counts.
+
+    A page in an `excluded` folder of `_access.yaml` is no page for any caller, the owner too: no name leads to it,
+    and it never makes the name of an open page ambiguous.
+    """
+    visible, indexable = egress.visible_page_filter(root), access.indexable_filter(root)[1]
+    if indexable is None:
+        return visible
+    return lambda path: indexable(path) and (visible is None or visible(path))
+
+
 def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> str | None:
     """The vault-relative path of the file the caller may see that `raw` names as a vault- or KB-relative
     path, else None.
@@ -255,8 +267,7 @@ def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> 
     with egress.decide_without_receipt(root):
         for base, candidate in _spellings_by_root(raw):
             try:
-                if (read.holds_file(root, candidate) and not access.refuse_if_excluded(root, candidate)
-                        and (visible is None or visible(candidate))):
+                if read.holds_file(root, candidate) and (visible is None or visible(candidate)):
                     # Never the matched `.md` spelling itself: a pooled or evicted original has no file at its
                     # own path, so its companion page matches, and answering that would read the page instead.
                     return f"{base}{raw}"
@@ -269,7 +280,7 @@ def names_file(root: Path, value: str) -> bool:
     """Whether `value` names a file the caller may see by its path, which `resolve_page` answers before any id or
     title lookup, so a save that adds a page cannot make `value` name another page."""
     raw = str(value or "").strip()
-    return bool(raw) and _named_file(root, raw, egress.visible_page_filter(root)) is not None
+    return bool(raw) and _named_file(root, raw, _nameable(root)) is not None
 
 
 def _identity_owners(root: Path, serve_stale: bool) -> Iterable[str]:
@@ -403,14 +414,13 @@ def _paths_for_head(
         resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
         if resolver is None:
             return []
-        visible = egress.visible_page_filter(root)
+        visible = _nameable(root)
         return sorted(
             candidate.path
             for candidates in resolver.candidates_by_key.values()
             for candidate in candidates
             if page_ids.id_head(None, candidate.path) == head
             and (visible is None or visible(candidate.path))
-            and not access.refuse_if_excluded(root, candidate.path)
             and _carries_head(root, candidate.path, head)
         )
 
@@ -540,7 +550,7 @@ def resolve_page(
     """
     root = Path(root)
     raw = str(value or "").strip()
-    visible = egress.visible_page_filter(root)
+    visible = _nameable(root)
     if not raw or memory_refs.names_reference(raw):
         return resolve_reference(root, value, serve_stale=serve_stale)
     if (named := _named_file(root, raw, visible)) is not None:
@@ -689,7 +699,7 @@ def near_titles(
     from a page the caller may see. The resemblance scan stops after `budget_s`; the second value says whether it
     reached every title, so a caller never reports a partial scan as the whole vault.
     """
-    visible = egress.visible_page_filter(root)
+    visible = _nameable(root)
     near: list[tuple[str, str]] = []
     with egress.decide_without_receipt(root):
         # The value is ranked against titles that the vault holds, so a spelling the vault lacks never decides anything.
@@ -764,7 +774,7 @@ def stale_edit(
     """
     root = Path(root)
     rel_path = kb_page_target(root, path)[1]
-    visible = egress.visible_page_filter(root)
+    visible = _nameable(root)
     if visible is not None and not visible(rel_path):
         return None
     current = read_identity(root, rel_path)
