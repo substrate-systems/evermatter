@@ -1242,6 +1242,141 @@ def test_linking_an_observation_to_a_link_it_already_holds_leads_with_one_outcom
     ]
 
 
+_TIDE = "Knowledge Base/Notes/Observations/Tide.md"
+_TIDE_PAGES = {
+    _TIDE: (
+        "---\ntitle: Tide\ntype: insight\nstatus: active\nexomem_id: 00000000-0000-4000-8000-000000000101\n"
+        'updated: 2026-07-15\nsources: ["[[Knowledge Base/Sources/tide-export]]"]\n---\n\n# Tide\n\n'
+        "## Observations\n\n- [rule] Check the tide. ^check\n\n- [rule] Read the log. ^log\n\n"
+        "## Claim\n- category: rule\n- id: pier\n\nThe pier floods.\n"
+    ),
+    "Knowledge Base/Notes/Observations/Harbour.md": (
+        "---\ntitle: Harbour\ntype: insight\nstatus: active\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000102\n---\n\n# Harbour\n\nThe pier floods at spring tide.\n"
+    ),
+    "Knowledge Base/Sources/tide-export.md": (
+        "---\ntype: source\ntitle: Tide export\ningested_into: []\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000103\n---\n\n# Tide export\n\nTwo high tides.\n"
+    ),
+}
+_SOURCE_LINK = {"relation": "derived_from", "page": "Tide export"}
+_PAGE_LINK = {"relation": "supports", "page": "Harbour"}
+
+
+@pytest.fixture(params=["file", "store"])
+def tide(request, monkeypatch):
+    """A page that cites a source and holds three observations, in each mode: `(root, edit, state)`.
+
+    `edit` sends one edit_note call; `state` is all that a write would change: every page and history file of the
+    vault, or the store's pages and relationship history. The Records database is no part of it: every call may touch it.
+    """
+    from test_consolidated_tools import _build, _tool
+
+    from evermatter.governance import principal
+
+    if request.param == "file":
+        root = request.getfixturevalue("vault")
+        for rel, text in _TIDE_PAGES.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(text.encode())
+
+        def state():
+            return {path.relative_to(root).as_posix(): path.read_bytes()
+                    for path in (root / "Knowledge Base").rglob("*")
+                    if path.is_file() and ".sqlite" not in path.name}
+    else:
+        from evermatter.collection_store import connection
+        from evermatter.collection_store.writer import CollectionWriter
+
+        root = request.getfixturevalue("stored")
+        with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+            writer = CollectionWriter(root, handle)
+            write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "Record the pages.",
+                puts=tuple(write.PagePut(rel, text.encode()) for rel, text in _TIDE_PAGES.items()),
+            ))
+            projector.Projector(root, run=lambda work: work(writer)).run_pass()
+
+        def state():
+            return (rows(root, "SELECT path, revision, sha256 FROM store_pages ORDER BY path"),
+                    rows(root, "SELECT action, relationship_id FROM store_relationship_history ORDER BY 2, 1"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    mcp = _build(monkeypatch)
+
+    def edit(action, **fields):
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            return _tool(mcp, "edit_note", {"note": _TIDE, "action": action, "why": "Record the link.", **fields})
+
+    return root, edit, state
+
+
+def _assert_already_linked(reply, summary="The link is already recorded; nothing changed."):
+    assert "error" not in reply and reply["user_summary"] == summary, reply
+    assert reply["mutated"] is False
+    assert {"unit_ref", "unit_id"} <= reply.keys()
+    assert not {"semantic", "operation", "unit", "before_hash", "after_hash"} & reply.keys()
+    assert {"semantic", "operation", "unit"} <= reply["diagnostics"].keys()
+    assert reply["diagnostics"]["before_hash"] == reply["diagnostics"]["after_hash"]
+
+
+def test_a_repeated_link_changes_nothing_and_a_new_one_beside_it_is_written(tide):
+    """Defect: in file mode a link the observation already held answered "Not saved", because the write's before and
+    after state were equal."""
+    _, edit, state = tide
+    first = edit("link_observation", unit="pier", links=[_SOURCE_LINK], unlinked_reason="No note fits yet.")
+    assert "error" not in first and first["user_summary"].startswith("Updated"), first
+    held = state()
+    _assert_already_linked(edit("link_observation", unit="pier", links=[_SOURCE_LINK]))
+    _assert_already_linked(edit("link_observation", unit="pier", links=[_SOURCE_LINK], unlinked_reason="None fits."))
+    assert state() == held
+
+    both = edit("link_observation", unit="pier", links=[_SOURCE_LINK, _PAGE_LINK])
+    assert "error" not in both and both["user_summary"].startswith("Updated"), both
+    held_both = state()
+    assert held_both != held
+    _assert_already_linked(edit("link_observation", unit="pier", links=[_PAGE_LINK, _SOURCE_LINK]),
+                           "The links are already recorded; nothing changed.")
+    assert state() == held_both
+
+
+def test_an_update_whose_source_the_page_already_cites_says_so_without_asking_for_a_reason(tide):
+    """Defect: an unchanged one-line observation sent again with a source the page cites asked why the page stands
+    alone, and answered "Not saved" when it got the reason."""
+    root, edit, state = tide
+    held = state()
+    [unit] = [unit for unit in semantic_index.selected_parent_index_state(root, _TIDE).document.units
+              if unit.anchor == "log"]
+    call = dict(observation=observe_memory.unit_id(unit), links=[_SOURCE_LINK])
+    _assert_already_linked(edit("edit_observation", **call, text="Read the log."))
+    _assert_already_linked(edit("edit_observation", **call, text="Read the log.", unlinked_reason="No note fits."))
+    assert state() == held
+
+    # Changed text is a real write: the page still links to no other note, so it asks once and the retry saves.
+    asked = edit("edit_observation", **call, text="Read the tide log.")
+    assert "links to no other page" in asked["error"]["message"], asked
+    assert state() == held
+    saved = edit("edit_observation", **call, text="Read the tide log.", unlinked_reason="No note fits.")
+    assert "error" not in saved and saved["user_summary"].startswith("Updated"), saved
+    assert state() != held
+
+
+def test_a_previewed_repeated_link_is_refused_when_the_page_changed_in_between(tide):
+    """The answer for a repeated link must not hide a page that someone else changed after the preview."""
+    _, edit, state = tide
+    link = dict(unit="pier", links=[_SOURCE_LINK])
+    assert "error" not in edit("link_observation", **link, unlinked_reason="No note fits yet.")
+    preview = edit("link_observation", **link, preview=True)
+    token = preview["semantic"].get("transition_token")
+    assert token, preview
+    _assert_already_linked(edit("link_observation", **link, review=token))
+    other = edit("replace_text", old_text="Check the tide.", new_text="Check the spring tide.")
+    assert "error" not in other, other
+    held = state()
+    refused = edit("link_observation", **link, review=token)
+    assert "error" in refused and "transition token does not match" in json.dumps(refused).lower(), refused
+    assert state() == held
+
+
 def test_a_one_line_observation_that_mixes_a_source_citation_with_another_link_keeps_each_in_one_place(
     served, writer,  # noqa: F811
 ):
