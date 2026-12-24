@@ -4,7 +4,7 @@ One test stands for each difference that was found, and fails until it is gone. 
 states, pages and calls from a fixed seed, in both layouts of a vault, and passes: the engine gives Python's reply and
 file, or refuses and leaves the file alone.
 
-Run it with ``PYTHONPATH=src:tests:benchmarks:native pytest -p conftest native/test_hunt_R3.py``. It builds the engine's
+Run it with ``PYTHONPATH=src:tests:benchmarks:native pytest -p conftest native/test_review_lists_generated.py``. It builds the engine's
 test binary with cargo, or uses the one that ``EVERMATTER_SAVE_TEST_BINARY`` names.
 """
 
