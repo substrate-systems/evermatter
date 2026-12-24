@@ -62,7 +62,7 @@ impl NoteTypes {
     pub fn read(&self, registry: &Registry, document: &Document) -> Result<Said, Refusal> {
         // Any other attribute has a check that is not here. The state names none.
         require(registry.attributes.iter().all(|name| ORDER.contains(&name.as_str())), RegistrySkew)?;
-        let Said { mut entries, .. } = fixed::read(registry, &Rule::Plain, document)?;
+        let Said { mut entries, .. } = fixed::read(registry, &fixed::Rule::Plain, document)?;
         // The frame of the call loses the order of a shipped entry's attributes. Those that no answer names come last.
         let place = |name: &String| ORDER.iter().position(|held| held == name).unwrap_or(ORDER.len());
         let shipped = entries.iter_mut().filter(|entry| entry.is_shipped);
