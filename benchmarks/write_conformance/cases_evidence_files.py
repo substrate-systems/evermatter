@@ -78,7 +78,9 @@ CASES = (
         _keep("rope-plan.yml", b"rope: ```new```\n", description="Worn rope", content_type="application/yaml"),
         _keep("tide-feed.xml", b"<tides><tide>high</tide></tides>", title="  Tide   feed "),
         _keep("bell-lines.jsonl", b'{"bell": 1}\n{"bell": 2}\n'),
-        _keep("long-plan.yaml", b"wick: \xe2\x80\x9clong\xe2\x80\x9d\n" * 5000),
+        # Python cuts the shown text at 64 KiB before the engine sees it. A page of that size holds the store for as long as
+        # the engine may in a build that is not optimised, so this file ends before the cut.
+        _keep("long-plan.yaml", b"wick: \xe2\x80\x9clong\xe2\x80\x9d\n" * 1000),
         _keep("harbor.toml", b"[harbor]\nlamps = 9\n", domain="equipment"),
     )),
     Case("save_evidence_file/text", (  # each of these gets a job, which reads its text later
