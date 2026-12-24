@@ -40,6 +40,7 @@ import contextvars
 import logging
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -95,6 +96,12 @@ _REASON_CHARS = 240
 #: and a cut one would hand the agent half an instruction. Shared remediations stay well under it; one that embeds
 #: registry values can grow with the vault.
 _REMEDIATION_CHARS = 600
+
+
+#: A stored refusal's words, as SQL columns that follow others. A row with no valid error gives none.
+REFUSAL_COLUMNS = "".join(
+    f", CASE WHEN json_valid(intake.error) THEN json_extract(intake.error, '$.{field}') END AS {field}"
+    for field in ("message", "remediation"))
 
 
 def naming_window_seconds() -> float:
@@ -186,8 +193,10 @@ class Aged:
     past_failed: int = 0
     past_later: int = 0
     past_kept: int = 0
-    #: Whether one of those can be dismissed together with others (`shared_dismissal_allowed`).
+    #: Whether one of those can be dismissed together with others (`shared_dismissal_allowed`), and whether one of the
+    #: retired ones can.
     gather: bool = False
+    gather_retired: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,42 +275,63 @@ def _clip(text: str | None) -> str:
     return text if len(text) <= _REASON_CHARS else text[:_REASON_CHARS].rstrip() + "..."
 
 
-def _named_line(save: Named) -> str:
+def refusal_text(message: str | None, remediation: str | None) -> str:
+    """Why a save was refused, in one field: the refusal's words, then what to do where that can be quoted whole."""
+    fix = " ".join((remediation or "").split())
+    return _sentences(_clip(message), fix if len(fix) <= _REMEDIATION_CHARS else "")
+
+
+def _sentences(*said: str) -> str:
+    return _joined(*(part if part.endswith((".", "!", "?")) else f"{part}." for part in said if part))
+
+
+def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: bool = True,
+                below: bool = True) -> str:
     """One named save's line: the first sentence is for the person; the rest is for the agent.
 
     The agent-facing part may name a tool. No error code or raw refusal text appears. When a later
     save wrote the target, the line carries the read-and-check step instead of "correct it and send it again".
+    A compact recall leaves out the `offer` to dismiss, and the `refusal` and the `step` where they have no room.
+    `below` says that the refusal's words stand in the notice's last line, not in this one.
     """
     from .write_intake_settle import DISMISSAL_OFFER, unknown_step
 
     what = f'"{save.label}"' if save.label else "a save with no title"
+    dismissal = DISMISSAL_OFFER if offer else ""
     if save.outcome == NOT_CONFIRMED:
         # Queued and kept alike: the agent settles it, or sends it again, or asks the person (decision 7).
-        return f"Not confirmed: {what}. It may have landed. {unknown_step(save.label, read_first=save.read_first)}"
+        return _joined(f"Not confirmed: {what}. It may have landed.",
+                       unknown_step(save.label, read_first=save.read_first) if step else "")
     if save.outcome == SAVED_FOLLOW_UP_FAILED:
-        return f"Saved, but its follow-up failed: {what}. {DISMISSAL_OFFER}"
+        return _joined(f"Saved, but its follow-up failed: {what}.", dismissal)
     # A refusal's own message names its tool and fields, so it goes to the diagnostics line. The remediation is
     # written to be read as it stands; a refusal that has none is told as refused, with its words in the diagnostics.
     # Quoted as written, so the agent never acts on half an instruction; only its line breaks fold into the line.
     reason = " ".join((save.remediation or "").split())
     if not reason or len(reason) > _REMEDIATION_CHARS:
-        reason = "Evermatter refused it; the diagnostics line below has its words."
-    # A registration's every conversation reads this line, so its first sentence tells the person a fact
-    # about an earlier save, which may not be this conversation's.
-    failed = f"Earlier, {what} was not saved."
+        reason = "Evermatter refused it; the diagnostics line below has its words." if below else _NO_REASON
     if save.later:
         # A later save of the same target already answered this failure, so correcting and sending it
         # again writes twice: the line carries the unsettled block's own next step instead.
         from . import write_intake
 
-        return (f"{failed} {reason} A later save wrote the same target. "
-                f"{write_intake._later_save_next_step(1)} {DISMISSAL_OFFER}")  # noqa: SLF001
-    if save.held:
+        fix = f"A later save wrote the same target. {write_intake._later_save_next_step(1)}"  # noqa: SLF001
+    elif save.held:
         # Sending the same value again is refused again: the held candidate is the way to correct and keep it.
         fix = _HELD.format(held=_clip(save.held))
     else:
         fix = "Correct it and send it again."
-    return f"{failed} {reason} {fix} {DISMISSAL_OFFER}"
+    # A registration's every conversation reads this line, so its first sentence tells the person a fact
+    # about an earlier save, which may not be this conversation's.
+    return _joined(f"Earlier, {what} was not saved.", reason if refusal else "", fix if step else "", dismissal)
+
+
+#: The reason in a compact recall's line when the refusal gave none that can be quoted whole.
+_NO_REASON = "Evermatter refused it."
+
+
+def _joined(*sentences: str) -> str:
+    return " ".join(sentence for sentence in sentences if sentence)
 
 
 #: What a line says of a refused Records save whose candidate the collection kept: the value to correct is named by
@@ -318,10 +348,8 @@ PAST_IS_NOT_NEWS = (
     "line after you save something for them, or when they ask about their saves.")
 
 
-def lines(counts: Counts) -> list[str]:
-    """The notice's lines for `counts`; none when nothing is unresolved and no cap is full."""
-    if counts.unknown:
-        return [UNKNOWN_LINE]
+def _groups(counts: Counts) -> str:
+    """The counted saves of the notice's first line; empty when nothing is unresolved."""
     groups = []
     if counts.failed:
         recent = " in the last 7 days" if counts.windowed else ""
@@ -329,6 +357,19 @@ def lines(counts: Counts) -> list[str]:
     if counts.unconfirmed:
         groups.append("1 save not confirmed" if counts.unconfirmed == 1
                       else f"{counts.unconfirmed} saves not confirmed")
+    return ", ".join(groups)
+
+
+def _only_past(counts: Counts) -> bool:
+    """Whether every save that the notice counts is past its naming window."""
+    return 0 < counts.failed <= counts.past_window and not counts.unconfirmed and not counts.named
+
+
+def lines(counts: Counts) -> list[str]:
+    """The notice's lines for `counts`; none when nothing is unresolved and no cap is full."""
+    if counts.unknown:
+        return [UNKNOWN_LINE]
+    groups = _groups(counts)
     from .write_intake_settle import DISMISSAL_GATHER
 
     found = []
@@ -336,12 +377,11 @@ def lines(counts: Counts) -> list[str]:
         # A save past its window is counted, never named: no title, reference or diagnostics. The line names the
         # review that lists it and, when one can be dismissed together, the offer to do so. Its reader is any
         # conversation of the registration, so when nothing newer is counted it also says when to tell the person.
-        only_past = counts.past_window >= counts.failed and not counts.unconfirmed and not counts.named
-        found.append(f"{', '.join(groups)}; {_review_route()} lists them." + (
-            f" {PAST_IS_NOT_NEWS}" if only_past else "") + (
+        found.append(f"{groups}; {_review_route()} lists them." + (
+            f" {PAST_IS_NOT_NEWS}" if _only_past(counts) else "") + (
             f" {DISMISSAL_GATHER}" if counts.gather_past else ""))
     elif groups:
-        found.append(", ".join(groups) + "; see review.")
+        found.append(f"{groups}; see review.")
     if counts.named:
         found += [_named_line(save) for save in counts.named]
         if (any(save.outcome != NOT_CONFIRMED and save.can_gather for save in counts.named)
@@ -356,9 +396,124 @@ def lines(counts: Counts) -> list[str]:
     return [*found, FULL_LINE] if counts.full else found
 
 
+#: The parts of `recall_lines` that `read_recall_lines` looks for.
+_CLEARS = " and tells how to clear a save"
+_CHECK_FIRST = "Check a save that is not confirmed in that review before you call it saved."
+_NOT_NAMED = "This reply does not name {more} of them."
+_TELL, _TELL_WHY = "Tell the person what failed.", "Tell the person what failed and why."
+
+
+def recall_lines(counts: Counts, *, refusals: bool, steps: bool, names: bool, listed: frozenset[str]) -> list[str]:
+    """The notice's lines in a compact recall. `refusals`, `steps` and `names` say what the reply has room for.
+
+    The count line names the review, and says that it tells how to clear a save where `lines` offers the dismissal.
+    Each save has one line that holds its title, its reference and why it was refused. `listed` holds the saves that
+    the `unsettled_writes` block titles, so that the count of the unnamed ones is that of the whole reply.
+    """
+    if counts.unknown:
+        return [UNKNOWN_LINE]
+    found = []
+    if groups := _groups(counts):
+        offers = counts.past_window and counts.gather_past or any(
+            save.outcome != NOT_CONFIRMED and save.can_gather for save in counts.named)
+        found.append(f"{groups}; {_review_route()} lists them{_CLEARS if offers else ''}."
+                     + (f" {PAST_IS_NOT_NEWS}" if _only_past(counts) else ""))
+    if counts.unconfirmed:
+        found.append(_CHECK_FIRST)
+    named = counts.named if names else ()
+    found += [_joined(_named_line(save, refusal=refusals, step=steps, offer=False, below=False),
+                      f"Diagnostics: {_diagnostics(save, titled=False)}" if refusals else f"({save.ref})") for save in named]
+    told = {save.ref for save in named} | listed
+    if (more := counts.failed + counts.unconfirmed - counts.past_window - len(told)) > 0:
+        found.append(_NOT_NAMED.format(more=more))
+    if named:
+        found.append(_TELL_WHY if refusals else _TELL)
+    return [*found, FULL_LINE] if counts.full else found
+
+
+@dataclass(frozen=True, slots=True)
+class RecallLines:
+    """What the notice of a compact recall says, read back from its lines."""
+
+    #: The lines that every form gives alike.
+    counts: tuple[str, ...]
+    #: Whether the count line says that the review tells how to clear a save.
+    clears: bool
+    #: What the notice says of each save that it names, by the save's reference.
+    saves: dict[str, dict[str, Any]]
+    #: How many saves the reply says that it does not name.
+    unnamed: int
+
+
+#: One line of `recall_lines` that names a save: its first sentence, what follows it, and its reference.
+_SAVE_LINE = re.compile(
+    r'(?P<told>[^"]*?(?:"(?P<title>.+?)"|a save with no title)(?: was not saved\.|\. It may have landed\.|\.))'
+    r"(?: (?P<more>.+?))? (?:\((?P<ref>\S+)\)|Diagnostics: (?P<known>\S+) (?P<refuser>\S+ .+?)(?:: (?P<words>.+))?)")
+
+
+def read_recall_lines(notice: str | None) -> RecallLines | None:
+    """The notice of a compact recall read back; None when it holds a line that `recall_lines` does not write."""
+    said = notice.split("\n") if notice else []
+    full = [said.pop()] if said and said[-1] == FULL_LINE else []
+    if not said:
+        return RecallLines(tuple(full), False, {}, 0)
+    first, *said = said
+    counts = [first.replace(_CLEARS, "", 1)]
+    if said and said[0] == _CHECK_FIRST:
+        counts.append(said.pop(0))
+    tell = said.pop() if said and said[-1] in (_TELL, _TELL_WHY) else None
+    more = re.fullmatch(_NOT_NAMED.format(more=r"(\d+)"), said[-1]) if said else None
+    if more:
+        said.pop()
+    read = [_read_save_line(line, whole=tell == _TELL_WHY) for line in said]
+    if None in read or bool(read) != (tell is not None) or len(saves := dict(read)) != len(read):
+        return None
+    return RecallLines((*counts, *full), _CLEARS in first, saves, int(more[1]) if more else 0)
+
+
+def _read_save_line(line: str, *, whole: bool) -> tuple[str, dict[str, Any]] | None:
+    """The reference in one line of `recall_lines` and what the line says of the save; None for another line.
+
+    `whole` says that the notice has room for the refusals. What the `unsettled_writes` block can say of a save, too, has
+    the block's name and words: `title`, `refusal` and `next_step`. `step` and `refused` stand in a notice alone.
+    """
+    from .write_intake_settle import NOT_LANDED_CODE
+
+    found = _SAVE_LINE.fullmatch(line)
+    if found is None or whole != bool(found["known"]):
+        return None
+    # Written once more: only what `_named_line` gives for a save counts as read. The held candidate and the review's
+    # call, which each surface spells for itself, stay open.
+    for outcome, why in ((NOT_SAVED, {"later": True}), (NOT_SAVED, {"held": "\0"}), (NOT_SAVED, {}),
+                         (NOT_CONFIRMED, {"read_first": True}), (NOT_CONFIRMED, {"read_first": False}),
+                         (SAVED_FOLLOW_UP_FAILED, {})):
+        save = replace(Named(found["known"] or found["ref"], 0, outcome, "", found["title"],
+                             None, None, None, None, None), **why)
+        told = _named_line(save, refusal=False, step=False, offer=False)
+        step = re.escape(_named_line(save, refusal=False, offer=False)[len(told) + 1:])
+        for varies in ("\0", _review_route()):
+            step = step.replace(re.escape(varies), ".+")
+        ends = re.fullmatch(f"(?P<reason>.*?) ?(?P<step>{step})" if whole else f"(?P<reason>)(?P<step>{step}|)",
+                            found["more"] or "")
+        if told != found["told"] or ends is None or bool(ends["reason"]) != (whole and outcome == NOT_SAVED):
+            continue
+        reason = ends["reason"]
+        says = {"title": save.label, "outcome": outcome}
+        if ends["step"]:
+            says["next_step" if outcome == NOT_CONFIRMED else "step"] = ends["step"]
+        if whole:
+            says["refused"] = (found["refuser"], found["words"], reason)
+            refusal = _sentences(found["words"] or "", "" if reason == _NO_REASON else reason)
+            if refusal and outcome == NOT_SAVED and found["refuser"].split(" ")[0] != NOT_LANDED_CODE:
+                says["refusal"] = refusal
+        return save.ref, says
+    return None
+
+
 def agree(one: str | None, other: str | None) -> bool | None:
     """Whether the notices of two processes tell one caller the same. None when nobody can say: one of them could not
-    count the saves, or had no time for the names that the other gives (``Counts.named``)."""
+    count the saves, or had no time for the names that the other gives (``Counts.named``). The notices of two compact
+    recalls differ by the room of their replies, too: `write_intake_recall.agree`."""
     if one == other:
         return True
     if UNKNOWN_LINE in (one, other):
@@ -368,6 +523,13 @@ def agree(one: str | None, other: str | None) -> bool | None:
     return None if counts[0] == counts[1] and counts[0] in said else False
 
 
+def in_full(notice: str | None) -> bool:
+    """Whether this is a notice of `lines` that points to the review or names its saves, which has one form alone."""
+    first, *rest = (notice or "").split("\n")
+    return notice != UNKNOWN_LINE and (
+        first.endswith("; see review.") or any(line.startswith("Diagnostics: ") for line in rest))
+
+
 def _review_route() -> str:
     """The call, spelled for the serving surface, that lists every saved failure with its reason."""
     from . import write_intake
@@ -375,13 +537,17 @@ def _review_route() -> str:
     return write_intake.review_route()
 
 
-def _diagnostics(save: Named) -> str:
-    """The reference, code, tool and the refusal's own words of one named save, for the agent's tools."""
+def _diagnostics(save: Named, *, titled: bool = True) -> str:
+    """The reference, code, tool, title and the refusal's own words of one named save, for the agent's tools.
+
+    The title ties the reference to the save's line above; `titled` is False on the save's own line.
+    """
     from . import write_intake
 
     words = f": {_clip(save.message)}" if save.message else ""
+    title = f' "{save.label}"' if titled and save.label else ""
     tool = write_intake._listed_tool(save.command)  # noqa: SLF001
-    return f"{save.ref} {save.code or save.outcome} {tool}{words}"
+    return f"{save.ref} {save.code or save.outcome} {tool}{title}{words}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -894,8 +1060,10 @@ def _aged(conn: sqlite3.Connection, holding: dict[str, set[str]], candidates: li
                 bound).fetchall()
         if any(sum(row[2] for row in rows) >= _AGE_SCAN for rows in reads.values()):
             return Retirement.none(now)
-        gather = False
+        gather = gather_retired = False
         for rows in reads.values():
+            gather_retired = gather_retired or any(
+                row[3] and shared_dismissal_allowed(row[0], bool(row[1])) for row in rows)
             # A group with a save past its window that `shared_dismissal_allowed` lets through can be gathered.
             gather = gather or any(row[5] and shared_dismissal_allowed(row[0], bool(row[1])) for row in rows)
             for row in rows:
@@ -907,7 +1075,7 @@ def _aged(conn: sqlite3.Connection, holding: dict[str, set[str]], candidates: li
         failed, kept = reads.get(write_intake.FAILED, ()), reads.get(write_intake_kept.KEPT, ())
         aged[scope] = Aged(failed=_total(failed, 3), later=_total(failed, 4), kept=_total(kept, 3),
                            past_failed=_total(failed, 5), past_later=_total(failed, 6), past_kept=_total(kept, 5),
-                           gather=gather)
+                           gather=gather, gather_retired=gather_retired)
     return Retirement(cutoff, aged, None if oldest is None else oldest + RETIRE_SECONDS,
                       named_cutoff=named_cutoff, window=window,
                       window_edge=None if oldest_named is None else oldest_named + window,
@@ -937,9 +1105,9 @@ def _named_columns(conn: sqlite3.Connection) -> tuple[str, str]:
     titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
     titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
     # A refusal's public fields come from the stored error; a row with no valid error names none.
-    reason = "".join(f", CASE WHEN json_valid(intake.error) THEN json_extract(intake.error, '$.{path}') END "
-                     f"AS {field}" for field, path in (("code", "code"), ("message", "message"),
-                                                        ("remediation", "remediation"), ("held", "held.held_id")))
+    reason = REFUSAL_COLUMNS + "".join(
+        f", CASE WHEN json_valid(intake.error) THEN json_extract(intake.error, '$.{path}') END AS {field}"
+        for field, path in (("code", "code"), ("held", "held.held_id")))
     # A store that no target-keyed failure has touched yet has no `later_save_at` column.
     marked = write_intake._has_table(conn, write_intake_kept.LATER_COUNTS)
     columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, intake.commit_reached, "
@@ -1050,14 +1218,12 @@ def _counter(vault_root: Path) -> _Counter:
         return counter
 
 
-def save_notice(vault_root: Path, who: Any) -> str | None:
-    """The notice for caller `who` of the serving process, or None when it hears nothing.
+def caller_counts(vault_root: Path, who: Any) -> Counts | None:
+    """What the notice tells caller `who` of the serving process, or None when it hears nothing.
 
-    The notice requires a drainer, a direct owner and a way for the person to review a save. A signed
-    login's names leave only after the transport's final login check: the delivery keeps the notice
-    without them, and `without_names` puts it in their place when that check cannot release them.
+    The notice requires a drainer, a direct owner and a way for the person to review a save.
     """
-    from . import write_intake, write_intake_access, write_intake_kept
+    from . import write_intake, write_intake_kept
 
     if write_intake.drainer_for(vault_root) is None or not write_intake_kept.person_parts_on():
         return None
@@ -1076,6 +1242,19 @@ def save_notice(vault_root: Path, who: Any) -> str | None:
     ):
         # Names are stored display text: the caller needs a current unrestricted disclosure basis.
         counts = replace(counts, named=())
+    return counts
+
+
+def save_notice(vault_root: Path, who: Any) -> str | None:
+    """The notice for caller `who` of the serving process, or None when it hears nothing.
+
+    A signed login's names leave only after the transport's final login check: the delivery keeps the notice
+    without them, and `without_names` puts it in their place when that check cannot release them.
+    """
+    from . import write_intake, write_intake_access
+
+    counts = caller_counts(vault_root, who)
+    delivery = write_intake._RECEIPT_DELIVERY.get()  # noqa: SLF001
     found = lines(counts) if counts is not None else []
     if counts is not None and counts.named and who is not None and write_intake_access.needs_authoritative_release(who):
         if delivery is not None:

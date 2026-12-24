@@ -184,6 +184,24 @@ def test_missing_receipt_and_collected_row_close_locally_with_unknown_past(attem
         call("capture_source", **args, capture_reservation=ticket)
 
 
+def test_an_expired_attempt_and_one_that_this_cell_never_issued_both_answer_unknown_custody(vault, attempts, monkeypatch):
+    """A missing attempt is not proof of a clean one: a caller that read either answer as clear could drop bytes
+    that no cell took over."""
+    manager, call = attempts
+    expired = reserve(call, authored())
+    never_issued = {**expired, "ticket": "f" * len(expired["ticket"])}
+    monkeypatch.setattr(manager.idempotency, "clock", lambda: expired["admission_expires_at"] + 1)
+    with manager.mutation_guard(vault) as boundary:
+        assert manager.idempotency.capture_attempts.collect(boundary) == 1
+
+    for ticket in (expired, never_issued):
+        for retire_owned in (False, True):
+            result = call("settle_source_capture", reservation=ticket, retire_owned=retire_owned)
+            assert result["past_outcome"] == "unknown" and result["capture_receipt"] is None
+            assert (result["custody_state"], result["owned_targets"]) == ("unknown", None)
+            assert result["attempt_residue"] == {"state": "unknown", "owners": None}
+
+
 def test_another_process_preserves_unused_and_never_reexecutes_accepted(vault, attempts):
     manager, call = attempts
     args = authored()

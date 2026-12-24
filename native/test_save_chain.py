@@ -45,6 +45,10 @@ CALLS = {
     "edit": ("edit_note", {"note": cases.TIDE, "action": "replace_text", "old_text": "Tides were logged",
                            "new_text": f"{TEXT} Tides were logged", "why": "An invented addition.",
                            "unlinked_reason": "An invented remark stands alone."}, "kelp-edit"),
+    "replacement": ("supersede_note", {
+        "note": cases.TIDE, "title": "Harbor tide table", "type": "insight", "why": "An invented change.",
+        "content": f"{TEXT}\n\n## Observations\n\n- [finding] The table hangs in the shed\n",
+        "unlinked_reason": "An invented note stands alone."}, "kelp-table"),
     "row": RECORD,
     "plan item": ("add_plan_item", {"collection": PLANS[1]["arguments"]["manifest_path"], "why": "An invented aim.",
                                     "item": {"title": "Count the kelp"}}, "kelp-plan"),

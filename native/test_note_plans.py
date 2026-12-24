@@ -52,7 +52,7 @@ STEPS[ADD] = {
     "absent_page": {0: "name_unresolved"},
     "no_reason": {0: None},
     "withheld": {1: "governance"},  # another caller sees only a part of the vault
-    "on_source": {1: "args_unported", 4: None},  # Python cites the source of the line in the header of its page
+    "on_source": {1: "args_unported", 4: None},  # Python writes the source into the header of the page
     "after_a_link_to_a_source": {2: None, 3: None},
 }
 STEPS[CREATE] = {

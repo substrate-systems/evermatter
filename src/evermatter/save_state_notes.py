@@ -483,6 +483,7 @@ def listing(vault_root: Path, store: sqlite3.Connection) -> dict[str, object] | 
         for name in ("top", "notes") if name in text}
     rows = {owner.token: _rows(text["top"], drawn["top"], marked.notes, owner.token) for owner in owners}
     headings = {owner.token: _heading(text["notes"].split("\n"), drawn["notes"], marked, owner)
+                # nosemgrep: ep-lexical-intent -- the key of an index page that the vault has or lacks
                 for owner in owners} if "notes" in text else {}
     with read.snapshot(vault_root, join_request=False) as view:
         counted = census(vault_root, view, areas, areas.sources)
@@ -490,6 +491,7 @@ def listing(vault_root: Path, store: sqlite3.Connection) -> dict[str, object] | 
         "pages": {pages[name]: page[1] for name, page in held.items() if page is not None},
         "census": counted,
         **{name: pages[name] for name in ("top", "sources", "entities")},
+        # nosemgrep: ep-lexical-intent -- the key of an index page that the vault has or lacks
         "notes": pages["notes"] if "notes" in text else None,
         "rows": {token: found for token, found in rows.items() if found is not None},
         "headings": {token: found[0] for token, found in headings.items() if found is not None},

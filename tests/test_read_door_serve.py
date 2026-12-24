@@ -18,6 +18,7 @@ from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_vault_store_availability import LEASE_ENV, _enter_store_mode
 
 from evermatter import (
+    access,
     call_ledger,
     cli_ops,
     client_saves,
@@ -41,7 +42,7 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
-from evermatter.governance import egress, principal, raw_protection
+from evermatter.governance import egress, principal, raw_protection, receipts
 from evermatter.read_door_process import DOOR
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -319,6 +320,34 @@ def test_a_link_to_a_replaced_source_leaves_the_page_to_the_worker(ask, vault):
     assert not kept_back.keys() & _workers_marks(vault, PAGE)
 
 
+def replaces_a_source(vault, number=1):
+    """What a correction leaves behind: a receipt that names the Source which another one replaced."""
+    receipts = source_corrections.receipt_root(vault)
+    receipts.mkdir(parents=True, exist_ok=True)
+    (receipts / f"00000000-0000-4000-8000-0000000000e{number}.json").write_text("", encoding="utf-8")
+
+
+def test_a_source_that_is_replaced_while_the_door_answers_holds_the_reply_back(ask, door, vault):
+    """Catches a reply that names or quotes a Source which was replaced after the engine had read which ones are, also
+    when the correction lands while the receipt waits, and one that a correction of long ago holds back for good."""
+    rows = {"collection_id": CID, "rows": [], "truncated": False}
+    for number, asked in enumerate((door, lambda **steps: ask("record_memory", QUERY, rows, **steps)), 1):
+        assert asked()[0] == "served"
+        assert asked(meanwhile=lambda number=number: replaces_a_source(vault, number))[::2] == ("corrections_moved", [])
+        assert asked()[0] == "served", "control: the receipt itself does not hold this reply back"
+    assert door(before_append=lambda: replaces_a_source(vault, 3))[::2] == ("corrections_moved", [])
+
+
+def test_the_ids_alone_tell_of_a_receipt_that_landed_within_one_tick_of_the_clock(vault):
+    """Catches a correction that the times of the folder do not show, because the file system's clock had not moved."""
+    assert source_corrections.receipts_stamp(vault) == (None, frozenset())
+    replaces_a_source(vault, 1)
+    before = source_corrections.receipts_stamp(vault)
+    assert source_corrections.receipts_stamp(vault) == before
+    replaces_a_source(vault, 2)
+    assert len(source_corrections.receipts_stamp(vault)[1] - before[1]) == 1
+
+
 def test_a_page_with_links_is_decided_over_one_opened_store(ask, vault, monkeypatch):
     """Catches a filter that opens the store once for each page that a page links, which a page with twenty links does
     not finish in time, and a linked page that is withheld and whose title leaves in a link."""
@@ -365,12 +394,13 @@ def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, 
 
 
 @pytest.mark.parametrize(("reasons", "engine_says", "told"), [
-    (["deadline", "deadline", "name_unresolved"], ["none", "kept", "kept", "kept"], "warmed"),
-    (["deadline"] * 5, ["none", *["kept"] * 5], "unfinished"),
+    (["deadline", "deadline", "name_unresolved"], ["none", "unfinished", "unfinished", "kept"], "warmed"),
+    (["deadline"] * 5, ["none", *["unfinished"] * 5], "unfinished"),
+    (["name_unresolved"], ["none", "unfinished"], "unfinished"),
     (["deadline"], ["none", "walks", "walks"], "walks"),
     ([], ["walks", "walks"], "walks"),
     (["governance"], ["none", "none"], "none"),
-], ids=["ends", "never ends", "refused by the system", "refused before", "no read may be answered"])
+], ids=["ends", "never ends", "ended by a folder", "refused by the system", "refused before", "no read may be answered"])
 def test_a_door_that_warms_up_has_the_folders_listed(ask, vault, monkeypatch, reasons, engine_says, told):
     """Catches a start of the door without the listing, one that asks for it without end, and one that has an engine
     without a listing walk the vault for each try."""
@@ -401,6 +431,79 @@ def test_a_page_that_is_only_counted_holds_the_read_back_once_it_is_withheld(ask
     assert ask(*asked)[0] == "served"
     assert ask(*asked, meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("governance_moved", [])
     assert ask(*asked)[0] == "served", "control: the page that it shows is not withheld"
+
+
+def _exclude_unrelated_folder(vault):
+    access.access_config_path(vault).write_text("excluded: [Notes/Unrelated]\n", encoding="utf-8")
+
+
+def _receipts_written(vault):
+    logs = sorted((vault / "Knowledge Base/_Governance").glob("events/*/*.jsonl"))
+    return [json.loads(line)["event_type"] for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("rule", [_exclude_unrelated_folder, _deny_unrelated_folder_to_owner], ids=["access file", "policy"])
+def test_a_rule_that_lands_while_the_receipt_waits_for_its_lock_holds_the_page_back(door, vault, rule):
+    """Catches a page that leaves under a rule which withholds it. Without a policy its only receipt says that a credential
+    was masked. Another writer holds the receipt lock after the door's first check, and the rule lands in that wait."""
+    assert door()[0] == "served"
+    assert _receipts_written(vault) == ["credential_block"]
+    holds = threading.Event()
+
+    def other_writer():
+        with receipts._receipt_lock(vault):
+            holds.set()
+            rule(vault)
+
+    writer = threading.Thread(target=other_writer)
+
+    def meets_the_other_writer():
+        writer.start()
+        assert holds.wait(60)
+
+    assert door(before_append=meets_the_other_writer)[::2] == ("governance_moved", [])
+    writer.join(60)
+    assert _receipts_written(vault) == ["credential_block"], "the worker answers, and writes its own"
+
+
+def test_a_rule_that_lands_between_two_receipts_leaves_no_word_that_a_page_left(door, vault, monkeypatch):
+    """Catches a receipt for a page that the door kept back, where a reply needs two: one says that a credential was
+    masked, which the door did, and the other that the page left."""
+    _deny_unrelated_folder_to_owner(vault)
+    assert door(OTHER)[0] == "served"
+    assert _receipts_written(vault) == ["credential_block", "disclosure"]
+    append = receipts.append_event
+
+    def then_a_rule(*args, **how):
+        append(*args, **how)
+        _exclude_unrelated_folder(vault)
+
+    monkeypatch.setattr(receipts, "append_event", then_a_rule)
+    assert door(OTHER)[::2] == ("governance_moved", [])
+    assert _receipts_written(vault) == ["credential_block", "disclosure", "credential_block"]
+
+
+@pytest.mark.parametrize("gone", ["_access.yaml", "_Governance/rules/unrelated-owner.yaml", "_Governance/rules"])
+def test_a_rule_that_was_away_while_the_engine_read_holds_the_reply_back(ask, vault, gone):
+    """Catches a reply that was read while a rule was away. An editor saves by a delete and a write, and the rule is back
+    with the same bytes before the reply leaves. No record names the page that it withholds, which is only counted."""
+    _exclude_unrelated_folder(vault)
+    _deny_unrelated_folder_to_owner(vault)
+    asked = ("read_memory", {"path": OTHER},
+             {"path": OTHER, "body": "# Deploy", "cited_by": {"state": "ready", "items": [], "count": 7}}, [{"path": OTHER}])
+    assert ask(*asked)[0] == "served"
+    place = vault / "Knowledge Base" / gone
+
+    def away_and_back():
+        if place.is_dir():
+            place.rename(place.with_name("away")).rename(place)
+        else:
+            rule = place.read_bytes()
+            place.unlink()
+            place.write_bytes(rule)
+
+    assert ask(*asked, meanwhile=away_and_back)[::2] == ("governance_moved", [])
+    assert ask(*asked)[0] == "served", "control: the rule itself does not hold this reply back"
 
 
 @pytest.mark.parametrize("change", [("store", "other", 7), ("store", "instance", 8), None])

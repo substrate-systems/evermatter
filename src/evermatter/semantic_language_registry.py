@@ -353,6 +353,8 @@ class SemanticLanguageRegistry:
     # `beside_headings_digest`, once per instance: every activation index open compares it, several
     # times a request. Only a new instance holds a changed registry, so the memo cannot outlive one.
     _digest_cache: list[str] = field(default_factory=list, init=False, repr=False, compare=False)
+    # `adds_nothing`, once per instance, for the same reason.
+    _adds_nothing_cache: list[bool] = field(default_factory=list, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         for name in (
@@ -380,6 +382,20 @@ class SemanticLanguageRegistry:
                 ),
             )
         object.__setattr__(self, "findings", tuple(self.findings))
+
+    @property
+    def adds_nothing(self) -> bool:
+        """Whether this registry means exactly what the core one means: it differs in `content_hash` alone.
+
+        A section that a vault's file names and leaves empty adds no entry, so it is no difference.
+        """
+        if not self._adds_nothing_cache:
+            written = {section: entries for section, entries in self.label_entries.items() if entries}
+            core = core_registry()
+            self._adds_nothing_cache.append(
+                replace(self, content_hash=core.content_hash, label_entries=written) == core
+            )
+        return self._adds_nothing_cache[0]
 
     def _has_error_findings(self) -> bool:
         return any(finding["severity"] == "error" for finding in self.findings)

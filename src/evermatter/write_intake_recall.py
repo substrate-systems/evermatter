@@ -1,0 +1,336 @@
+"""The save notices of a compact recall: they say less than elsewhere, and give way to what the turn reached.
+
+A recall that fits a size carries the `unsettled_writes` block and the `save_notice` beside its answer. Both come from
+here, once: `RecallNotices.room` measures the text that `RecallNotices.send` puts in the reply, also for the case in which
+the transport's last login check withholds the saves' names.
+
+`save_notice` gives a save's title with its reference and its refusal, and the block then gives that reference's redeem
+call. For a save that the notice does not name (a queued one, one beyond the notice's limit, every one in Cloud) the
+block gives all of it, so a title never stands apart from the reference that its redeem call takes. `user_summary` names
+the saves too, because the person hears it. Where another reply offers the shared dismissal, these say that the review
+tells how to clear a save.
+
+`LEVELS` are the forms, each shorter than the one before: the refusals go first, then the redeem calls and settle steps,
+then the names. The counts, the review route, the sentence to check a save that is not confirmed, the one that keeps old
+failures out of other answers and the unknown state are in every form.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+from . import (
+    serving_vault,
+    write_intake,
+    write_intake_access,
+    write_intake_kept,
+    write_intake_notice,
+)
+
+#: Each form leaves out what its name says, and all that the forms before it leave out.
+WHOLE, NO_REFUSALS, NO_STEPS, NO_NAMES = LEVELS = range(4)
+
+_LANDED = "Saved, but its follow-up failed."
+#: Stands for the reference of each save in the one redeem call that a block gives for all of them.
+ANY_REF = "<ref>"
+
+
+@dataclass(frozen=True, slots=True)
+class RecallNotices:
+    """What one compact recall says of its caller's saves, read once."""
+
+    #: The caller's block as `write_intake` read it; None when it has none.
+    block: dict[str, Any] | None
+    counts: write_intake_notice.Counts | None
+    #: The transport's last login check decides whether the block and the names leave.
+    checked: bool
+
+    def _named(self, level: int) -> frozenset[str]:
+        """The saves that the notice gives with their references in this form."""
+        return frozenset() if self.counts is None or self.counts.unknown or level >= NO_NAMES else frozenset(
+            save.ref for save in self.counts.named)
+
+    def _notice(self, level: int, *, released: bool = True) -> str | None:
+        if self.counts is None:
+            return None
+        # A withheld block titles nothing, and a queued save is none that the notice counts.
+        titled = self.block["saves"] if released and level < NO_NAMES and self.block and "saves" in self.block else ()
+        found = write_intake_notice.recall_lines(
+            self.counts if released else replace(self.counts, named=()),
+            refusals=level < NO_REFUSALS, steps=level < NO_STEPS, names=level < NO_NAMES,
+            listed=frozenset(save["ref"] for save in titled
+                             if save["state"] in (write_intake.FAILED, write_intake_kept.KEPT)))
+        return "\n".join(found) or None
+
+    def _block(self, level: int) -> dict[str, Any] | None:
+        return None if self.block is None else _worded(
+            self.block, level, named=self._named(level), alone=self._notice(level) is None)
+
+    def _add(self, reply: Mapping[str, Any], level: int, *, released: bool) -> dict[str, Any]:
+        """`reply` as it is sent with this form, or with what is left of it when the last login check withholds it."""
+        if self.block is not None:
+            reply = write_intake.render_unsettled_writes(self._block(level) if released else None, reply)
+        return write_intake_notice.with_save_notice(reply, self._notice(level, released=released))
+
+    def room(self, level: int) -> int:
+        """The characters that `send` and the transport after it add to a reply in this form."""
+        from .recall_fit import added_chars
+
+        return max(added_chars(partial(self._add, level=level, released=released))
+                   for released in ((True, False) if self.checked else (True,)))
+
+    def send(self, reply: dict[str, Any], level: int) -> dict[str, Any]:
+        """`reply` with both notices in this form. A signed login's block waits for the transport's last login check."""
+        delivery = write_intake._RECEIPT_DELIVERY.get()  # noqa: SLF001
+        if delivery is not None:
+            delivery.recall_settled = True
+        if not self.checked or delivery is None:
+            return self._add(reply, level, released=True)
+        delivery.recall_block = self._block(level)
+        named = self.counts is not None and bool(self.counts.named)
+        delivery.notice_without_names = self._notice(level, released=False) if named else None
+        return write_intake_notice.with_save_notice(reply, self._notice(level))
+
+
+def read(vault_root: Path, released: dict[str, Any], *, notice: bool) -> tuple[RecallNotices, dict[str, Any]]:
+    """The notices for the recall whose packet `released` is, and that packet without them.
+
+    `notice` is False for a call that takes no `save_notice`.
+    """
+    from .governance.principal import effective_principal
+
+    who = effective_principal()
+    delivery = write_intake._RECEIPT_DELIVERY.get()  # noqa: SLF001
+    checked = delivery is not None and who is not None and write_intake_access.needs_authoritative_release(who)
+    block = None
+    if checked and delivery.unsettled is not None:
+        block = delivery.pending_unsettled()
+    elif isinstance(sent := released.get("unsettled_writes"), Mapping):
+        block = delivery.unsettled_read if delivery is not None else None
+        if sent.get("state") == "unknown":
+            block = dict(sent)
+        elif block is None and (scopes := write_intake._unsettled_scopes(who)):  # noqa: SLF001
+            # Another process released this packet, so its counts are read here once more.
+            block = write_intake._pending_unsettled(Path(vault_root), scopes)  # noqa: SLF001
+    counts = write_intake_notice.caller_counts(vault_root, who) if notice else None
+    return RecallNotices(block, counts, checked), _without(released, block)
+
+
+def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
+    """Whether the replies of two processes tell one caller the same of the saves, in `save_notice` and `unsettled_writes`.
+
+    None when nobody can say: a process could not read the saves, or its reply had less room or time than the other one.
+    What one reply leaves out for that reason is taken out of the other one, and the rest must be equal. So another count,
+    another save, or another title or reason for a save that both name is a difference, and so is a text of another form.
+    """
+    replies = (one, other)
+    notices, blocks = ([reply.get(key) for reply in replies] for key in (write_intake_notice.NOTICE_KEY, "unsettled_writes"))
+    if notices[0] == notices[1] and blocks[0] == blocks[1]:
+        return True
+    unread = [block == write_intake._UNKNOWN_UNSETTLED for block in blocks]  # noqa: SLF001
+    if any(map(write_intake_notice.in_full, notices)):
+        alike = write_intake_notice.agree(*notices), blocks[0] == blocks[1] or (None if any(unread) else False)
+        return False if False in alike else None
+    mine, its = both = [_Told.read(*said) for said in zip(notices, blocks, strict=True)]
+    if mine is None or its is None:
+        return False
+    # Each list names the same saves in every form, or none of them.
+    if any(first and second and list(first) != list(second)
+           for first, second in ((mine.lines, its.lines), (mine.entries, its.entries))):
+        return False
+    # Judged before anything is taken out: a save that both name, each in its own place.
+    if any(save[part] != same[part] for save, same in ((mine.said(ref), its.said(ref)) for ref in mine.refs() & its.refs())
+           for part in save.keys() & same.keys()):
+        return False
+    if any(unread):
+        for side in both:
+            side.leave_entries()
+            side.rest = None
+    elif any(side.lines and not side.entries for side in both) and (mine.entries or its.entries):
+        return False  # A form without the names has them in neither place.
+    if not (mine.lines and its.lines):
+        for side in both:
+            side.leave_lines()
+    if not (mine.entries and its.entries):
+        for side in both:
+            side.leave_entries()
+    for parts in (_REASONS, _STEPS):
+        if not (mine.gives(parts) and its.gives(parts)):
+            for side in both:
+                side.leave(parts)
+    if mine.counts is None or its.counts is None:
+        for side in both:
+            side.counts, side.unnamed = None, 0
+    return None if mine == its else False
+
+
+#: What a form without the refusals leaves out of what it says of a save, and what one without the steps does.
+_REASONS = ("refusal", "refused")  # nosemgrep: ep-word-set -- the closed field names of `_entry` and `read_recall_lines`
+_STEPS = ("step", "redeem", "fill", "resend", "next_step", write_intake_kept.OVERRIDES_NOT_KEPT)  # nosemgrep: ep-word-set -- the same
+#: How the block's summary says how to redeem a kept save, and how it says that no part of the reply names a save.
+_REDEEM_STEP = re.compile(r": fix what the refusal named, then redeem (?:it|each one) [^.]+(?=\.)")
+_NOT_NAMED = re.compile(r" ?This reply does not name (\d+) of these\.")
+
+
+@dataclass(slots=True)
+class _Told:
+    """What one compact recall tells of its caller's saves, apart, so that `agree` can take a part out of it."""
+
+    #: The lines that the notice has in every form; None when its process could not count the saves.
+    counts: tuple[str, ...] | None
+    #: Whether the notice says that the review tells how to clear a save.
+    clears: bool
+    #: How many saves the reply says that it does not name. Without a notice the block says it, and counts the queued ones.
+    unnamed: int
+    alone: bool = field(compare=False)
+    #: What the lines of the notice and the entries of the block say of each save, by its reference.
+    lines: dict[str, dict[str, Any]]
+    entries: dict[str, dict[str, Any]]
+    #: The block without its entries.
+    rest: dict[str, Any] | None
+
+    @classmethod
+    def read(cls, notice: str | None, block: Any) -> _Told | None:
+        """The notice and the block of a reply, read back; None when one of them has a form that no reply has."""
+        uncounted = notice == write_intake_notice.UNKNOWN_LINE
+        said = write_intake_notice.read_recall_lines(None if uncounted else notice)
+        if said is None or not (block is None or isinstance(block, Mapping)):
+            return None
+        rest = None if block is None else {key: value for key, value in block.items() if key != "saves"}
+        unnamed, entries = said.unnamed, {}
+        if rest and (more := _NOT_NAMED.search(rest.get("summary", ""))):
+            rest["summary"], unnamed = _NOT_NAMED.sub("", rest["summary"]), unnamed + int(more[1])
+        for save in (block or {}).get("saves", ()):
+            entry = {key: value for key, value in save.items() if key != "ref"}
+            if save["ref"] in entries:
+                return None
+            if save["ref"] not in said.saves:
+                entry = {"title": None, **entry, "outcome": _outcome(entry)}
+            elif entry.keys() & {"title", "outcome", "refusal", *(("next_step",) if "committed" in entry else ())}:
+                return None  # The line in the notice says that.
+            entries[save["ref"]] = entry
+        return cls(None if uncounted else said.counts, said.clears, unnamed, notice is None, said.saves, entries, rest)
+
+    def refs(self) -> set[str]:
+        return self.lines.keys() | self.entries.keys()
+
+    def said(self, ref: str) -> dict[str, Any]:
+        """What the reply says of one save, in either place."""
+        return {**self.entries.get(ref, {}), **self.lines.get(ref, {})}
+
+    def _leave(self, refs: set[str]) -> None:
+        """Count these saves as ones that the reply does not name. The count of a notice holds no queued save."""
+        self.unnamed += sum(self.alone or self.said(ref).get("state") not in write_intake._OPEN_STATES for ref in refs)  # noqa: SLF001
+
+    def leave_lines(self) -> None:
+        """As a process without the time for the names tells it: the block says what it can of the saves that it lists."""
+        self._leave(self.lines.keys() - self.entries.keys())
+        self.entries = {ref: {part: value for part, value in self.said(ref).items() if part not in ("step", "refused")}
+                        for ref in self.entries}
+        self.lines, self.clears = {}, False
+
+    def leave_entries(self) -> None:
+        """As a form without names tells it: the block lists no save."""
+        self._leave(self.entries.keys() - self.lines.keys())
+        if self.entries and self.rest is not None:
+            self.rest["truncated"] = True
+        self.entries = {}
+
+    def gives(self, parts: tuple[str, ...]) -> bool:
+        return any(part in save for save in (*self.lines.values(), *self.entries.values()) for part in parts) or (
+            parts is _STEPS and self.rest is not None and _REDEEM_STEP.search(self.rest.get("summary", "")) is not None)
+
+    def leave(self, parts: tuple[str, ...]) -> None:
+        """As a form without these parts tells it."""
+        for told in (self.lines, self.entries):
+            for ref, save in told.items():
+                told[ref] = {part: value for part, value in save.items() if part not in parts}
+        if parts is _STEPS and self.rest is not None:
+            self.rest.pop("redeem_call", None)
+            if "summary" in self.rest:
+                self.rest["summary"] = _REDEEM_STEP.sub("", self.rest["summary"])
+
+
+def _outcome(entry: Mapping[str, Any]) -> str | None:
+    """The outcome that the notice would give a save which only the block names; None for one still in the queue."""
+    if (said := entry.get("outcome")) is not None:
+        return write_intake_notice.SAVED_FOLLOW_UP_FAILED if said == _LANDED else said
+    if entry.get("state") in write_intake._OPEN_STATES:  # noqa: SLF001
+        return None
+    return write_intake_notice.NOT_CONFIRMED if entry.get("committed", False) is None else write_intake_notice.NOT_SAVED
+
+
+def _without(released: dict[str, Any], block: Mapping[str, Any] | None) -> dict[str, Any]:
+    """`released` as it was before `render_unsettled_writes` put `block` and its words in it."""
+    if "unsettled_writes" not in released:
+        return released
+    bare = {key: value for key, value in released.items() if key != "unsettled_writes"}
+    spoken = (block or {}).get(write_intake._SPOKEN, (block or {}).get("summary"))  # noqa: SLF001
+    said = bare.get("user_summary")
+    if spoken and isinstance(said, str) and said.endswith(f" {spoken}"):
+        said = said.removesuffix(f" {spoken}")
+        # The words before it end with the vault's name, which takes a full stop only before another sentence.
+        mark = serving_vault.summary_suffix(mark_read_only=True)
+        bare["user_summary"] = said.removesuffix(".") if said.endswith(f"{mark}.") else said
+    return bare
+
+
+def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: bool) -> dict[str, Any]:
+    """The `unsettled_writes` block in this form; an unknown one stays as it is.
+
+    `named` holds the saves that the reply's `save_notice` names, and `alone` says that the reply has none.
+    """
+    facts = block.get(write_intake._FACTS)  # noqa: SLF001
+    if facts is None:
+        return block
+    saves = [_entry(save, facts, level, named=save["ref"] in named) for save in block["saves"]] if level < NO_NAMES else []
+    alike = [save["ref"] for save in saves if save.get("redeem") == write_intake_kept.redeem_call(save["ref"])]
+    once = len(alike) > 1
+    if once:
+        saves = [{**save, "redeem": write_intake_kept.REDEEM_OPERATION} if save["ref"] in alike else save for save in saves]
+    redeem = None if level >= NO_STEPS else "with redeem_call and its ref" if once else "with the call in its entry"
+    if once and any(save.get("redeem", write_intake_kept.REDEEM_OPERATION) != write_intake_kept.REDEEM_OPERATION
+                    for save in saves):
+        redeem = "with the call in its entry, or redeem_call and its ref"
+    say = partial(write_intake._unsettled_sentence, **facts.wording)  # noqa: SLF001
+    # Each title stands beside its reference, so the summary only counts.
+    counted = partial(say, names=(), kept_names=(), later_names=())
+    summary = counted(past=facts.past, redeem=redeem, unnamed=max(0, facts.current - len(saves)) if alone else 0)
+    route = write_intake.review_route()
+    if facts.cloud and facts.current:
+        summary += f" Check a save that is not confirmed with {route} before you call it saved."
+    if facts.offers:
+        summary += f" {'That review' if route in summary else route} tells how to clear a save."
+    if facts.retired and summary:
+        summary += f" {write_intake_notice.OLDER_IN_REVIEW}"
+    return {
+        **{key: value for key, value in block.items() if key != "summary"},
+        **({"summary": summary.strip()} if summary else {}),
+        write_intake._SPOKEN: (say if level < NO_NAMES else counted)(for_person=True),  # noqa: SLF001
+        **({"redeem_call": write_intake_kept.redeem_call(ANY_REF)} if once else {}),
+        "saves": saves,
+        "truncated": block["truncated"] or len(saves) < len(block["saves"]),
+    }
+
+
+def _entry(save: Mapping[str, Any], facts: write_intake.UnsettledFacts, level: int, *, named: bool) -> dict[str, Any]:
+    """One save of the block: its title, refusal and settle step stand here only when the notice does not name it."""
+    entry = dict(save)
+    if named:
+        entry.pop("title", None)
+        if "committed" in entry:
+            entry.pop("next_step", None)
+    else:
+        if save["ref"] in facts.landed:
+            entry["outcome"] = _LANDED
+        if level < NO_REFUSALS and save["ref"] in facts.refusals:
+            entry["refusal"] = facts.refusals[save["ref"]]
+    if level >= NO_STEPS:
+        for key in ("redeem", "fill", "resend", "next_step", write_intake_kept.OVERRIDES_NOT_KEPT):
+            entry.pop(key, None)
+    return entry

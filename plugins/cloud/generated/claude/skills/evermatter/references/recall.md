@@ -179,26 +179,3 @@ Before consequential output, or after a continuation is restored, check held epi
 Planning refs against newer closure evidence. Refresh only for a gap that remains. Memory replies
 and rephrased summaries never justify another refresh. Tool-only clients start refresh on a best
 effort; if refresh is unavailable, keep ordinary reads within their bounds.
-
-### Native checkpoint controller
-
-A hook installed with an explicit memory binding reports a checkpoint controller: its arguments, an
-opaque `scope_id`, the limits and the coverage.
-
-1. Send `controller.declare_input` as JSON on standard input through `controller.argv` and
-   `controller.declare_args`. Change its `task_revision` or `source_versions` only when they changed.
-   Expect a checkpoint association; a refusal names the field to change.
-2. Make the memory reads the gap needs. Expect each covered read to reserve its allowance first.
-3. End with `scope_id` and `checkpoint_id` through `controller.argv` and `controller.end_args`.
-   Expect the association to clear; totals do not renew.
-
-The declaration is JSON with `schema_version: 1`, `kind: "checkpoint"`, the `scope_id`, a
-`task_revision`, a `basis`, `boundary_ids` and at most twelve `source_versions`. Add no prompt,
-focus, summary or result. The basis is `external_evidence`, `source_correction`, `task_transition`
-or `continuation_restore`. Name only boundaries that the hook observed in this scope. A memory reply
-never creates an external boundary.
-
-An exhausted association refuses only covered reads and says how to end it. Writes, imports and
-reads outside the association stay available. Missing metadata reports accounting as unavailable;
-it creates no gate. The controller cannot prove what a task revision means or that a turn came
-from a person.

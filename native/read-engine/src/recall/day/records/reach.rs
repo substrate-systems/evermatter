@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 
@@ -115,7 +116,7 @@ pub fn leads(draft: &Draft) -> &[J] {
 /// `memory_refs.parse_memory_ref`. Python's parser of an identity takes some spellings that no writer makes, and a
 /// reference with one is refused.
 pub fn identity(reference: &str) -> Result<Option<String>, Reason> {
-    let text = reference.trim();
+    let text = reference.trim_matches(fold::is_space);
     let after = |prefix: &str| {
         let head = text.get(..prefix.len())?;
         head.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])

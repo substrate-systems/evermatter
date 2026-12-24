@@ -1,4 +1,4 @@
-"""The four saves of a note where a save goes wrong most easily: two sends at once, a silent core, and another writer.
+"""The five saves of a note where a save goes wrong most easily: two sends at once, a silent core, and another writer.
 
 `native/test_save_route.py` holds the same for remarks and more, and `native/test_save_commit_hostile.py` holds what the
 engine's transaction does alone. Here each save goes through the shipped manager, ingress, worker and engine.
@@ -31,7 +31,7 @@ pytestmark = pytest.mark.timeout(900)
 
 NUMBERS = itertools.count(1)
 ALONE = {"unlinked_reason": "An invented remark stands alone."}
-EACH = pytest.mark.parametrize("command", ["add_observation", "create_note", "edit_note", "save_episode"])
+EACH = pytest.mark.parametrize("command", ["add_observation", "create_note", "edit_note", "supersede_note", "save_episode"])
 #: How often all pages of the store together hold the words. A second save of the same call leaves them there again.
 HELD = """
 import json, os
@@ -46,10 +46,19 @@ with library_scope(), closing(connection.open_reader(connection.store_path(vault
 """
 
 
-def _call(command: str, page: str) -> tuple[str, dict[str, Any]]:
-    """Words that no other save has, and the arguments that save them. An edit that is made twice adds them twice."""
+def _page(service: Service) -> str:  # noqa: F811
+    return created(service, f"Mooring buoy {next(NUMBERS):04d}", "The invented buoy is green.")["path"]
+
+
+def _call(service: Service, command: str, page: str) -> tuple[str, dict[str, Any]]:  # noqa: F811
+    """Words that no other save has, and the arguments that save them. An edit that is made twice adds them twice.
+
+    A note can be replaced once, so each save that does this gets a page of its own."""
     number = next(NUMBERS)
     words = f"The invented tally stood at {number:04d}."
+    if command == "supersede_note":
+        return words, {"note": _page(service), "title": f"Mooring order {number:04d}", "type": "insight", **ALONE,
+                       "content": f"## Observations\n\n- [finding] {words}\n", "why": "An invented change."}
     return words, {
         "add_observation": {"note": page, "category": "finding", "text": words, **ALONE},
         "create_note": {"title": f"Mooring sheet {number:04d}", "type": "insight", **ALONE,
@@ -84,11 +93,11 @@ def _settled(service: Service) -> None:  # noqa: F811
 def _ready(service: Service, command: str) -> tuple[str, int]:  # noqa: F811
     """A page of its own, once the core makes this kind of save on it, and how often the store holds the words of one
     save that nothing disturbed."""
-    page = created(service, f"Mooring buoy {next(NUMBERS):04d}", "The invented buoy is green.")["path"]
+    page = _page(service)
     once: list[int] = []
 
     def core_saved() -> bool:
-        words, arguments = _call(command, page)
+        words, arguments = _call(service, command, page)
         before = _made(service, command)["core"]
         _sent(service, command, arguments, words)
         _settled(service)
@@ -111,7 +120,7 @@ def test_calls_with_one_key_that_come_at_once_are_one_save(service: Service, com
     page, once = _ready(service, command)
     made = []
     for _round in range(5):
-        words, arguments = _call(command, page)
+        words, arguments = _call(service, command, page)
         together, before = threading.Barrier(3), _made(service, command)
 
         def send(key: str, call: dict[str, Any] = arguments, start: threading.Barrier = together) -> tuple[float, float]:
@@ -137,7 +146,7 @@ def test_calls_with_one_key_that_come_at_once_are_one_save(service: Service, com
 def test_a_save_that_meets_a_silent_core_is_made_once_by_python(service: Service, command: str) -> None:  # noqa: F811
     """Catches a save that waits for a core that says nothing, and one that the core makes too, once it runs on."""
     page, once = _ready(service, command)
-    words, arguments = _call(command, page)
+    words, arguments = _call(service, command, page)
     engine, before = service.pid("engine"), _made(service, command)
     (service.root / "fault").write_text("slow")
     began = time.monotonic()
@@ -156,7 +165,7 @@ def test_a_save_that_meets_a_silent_core_is_made_once_by_python(service: Service
 def test_a_save_that_meets_another_writer_in_the_store_is_made_once_by_python(service: Service, command: str) -> None:  # noqa: F811
     """Catches a save that fails, is lost or is made twice because another program writes to the store when it comes."""
     page, once = _ready(service, command)
-    words, arguments = _call(command, page)
+    words, arguments = _call(service, command, page)
     before = _made(service, command)
     path = service.state() / connection.STORE_FILENAME
     with closing(sqlite3.connect(path, isolation_level=None, timeout=30)) as other, ThreadPoolExecutor(1) as caller:

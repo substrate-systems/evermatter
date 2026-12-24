@@ -14,9 +14,15 @@ from types import SimpleNamespace
 
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
-from test_read_door_serve import OTHER, PAGE, ask  # noqa: F401 - the fixture is used by name
+from test_read_door_serve import (  # noqa: F401 - the fixture is used by name
+    OTHER,
+    PAGE,
+    ask,
+    replaces_a_source,
+)
 from test_read_door_shadow import mcp, shadow  # noqa: F401 - the fixture is used by name
 from test_recall_reply_fits import _packet as large_packet
+from test_recall_summary import _packet as whole_packet
 
 from evermatter import (
     activation_conventions,
@@ -28,6 +34,7 @@ from evermatter import (
     disk_report,
     due_state,
     episode_nudge,
+    kbdir,
     query_log,
     read_door,
     read_door_control,
@@ -304,6 +311,13 @@ def test_a_rule_that_changes_while_the_engine_recalls_keeps_the_packet_back(reca
     assert way == "served"
 
 
+def test_a_source_that_is_replaced_during_a_recall_keeps_the_packet_back(recall, vault):
+    """Catches a lead that names or quotes a Source which was replaced after the engine had read which ones are."""
+    assert recall()[0] == "served"
+    assert recall(meanwhile=lambda: replaces_a_source(vault))[::2] == ("corrections_moved", [])
+    assert recall()[0] == "served", "control: the receipt itself does not hold this recall back"
+
+
 def test_the_shadow_names_what_a_caller_is_told_once_and_compares_the_rest(shadow):  # noqa: F811
     """Catches a shadow that calls every first recall different, one that counts such a part as equal, and one that
     leaves a difference beside it out."""
@@ -415,6 +429,83 @@ def test_a_page_that_the_door_did_not_let_go_counts_at_once_beside_an_earlier_ma
     assert found.verdict == "differs" and "governance" in forbidding(found.verdict, found.classes)
 
 
+CUT = read_door.mark({"kind": read_door.CUT_SEARCH})
+NO_TIME = {"limits": [recall_summary._LIMIT_OUT_OF_TIME]}
+UNREAD = {"limits": [recall_summary._LIMIT_UNAVAILABLE.replace("<blocks>", "the map of topics")]}
+#: A page as a whole recall names it, by its path and by its reference.
+BY_PATH, BY_REF = ({"task_context": {"candidates": [{**named, "title": "Moorings", "text": "Two boats fit."}]}}
+                   for named in ({"path": "Knowledge Base/Notes/new.md"}, {"ref": NEW}))
+
+
+def on_a_cut_recall(worker, engine, *left, kept_back=None, lets_go=LETS_GO):
+    return compare(mcp(worker), mcp(engine), ([CUT, *left], []), kept_back, recall=True, lets_go=lets_go)
+
+
+@pytest.mark.parametrize("worker", [packet(**NO_TIME), packet(**UNREAD), packet()], ids=["no-time", "a-lane", "says-nothing"])
+def test_a_recall_that_the_worker_cut_short_is_no_measure_of_a_whole_one(worker):
+    """Catches a right engine that loses a release's switch, because the worker once had no time for a lead that the
+    engine names. And a recall that both answered alike and that does not count as equal."""
+    found = on_a_cut_recall(worker, packet(**BY_REF))
+    assert found.verdict == "worker_cut" and not asks_again(found) and not forbidding(found.verdict, found.classes)
+    assert settled(found, moved=True, marked=True, again=False) == found
+    assert on_a_cut_recall(worker, packet(**BY_PATH)).verdict == "worker_cut", "a page that was let go, by its path"
+    assert on_a_cut_recall(worker, worker).verdict == "same"
+    unmarked = compare(mcp(worker), mcp(packet(**BY_REF)), ([], []), recall=True, lets_go=LETS_GO)
+    assert unmarked.verdict == "differs" and "governance" in unmarked.classes
+
+
+SECRET = {"capture_policy": "The spare key hangs behind the third stone."}
+
+
+@pytest.mark.parametrize(("engine", "how"), [
+    (packet(**BY_REF, map={"items": [{"ref": HIDDEN}]}), {}), (packet(**BY_REF), {"lets_go": None}),
+    (packet(**BY_REF), {"kept_back": {"withheld:x": "withheld $.map"}}),
+    (packet(**BY_PATH), {"left": [read_door.mark({"kind": read_door.WITHHELD, "path": "Knowledge Base/Notes/new.md"})]}),
+    (packet(**BY_REF, **SECRET), {"left": list(read_door.filtered(packet(**SECRET), packet()))}),
+], ids=["a-page-not-let-go", "nobody-can-tell", "kept-back-by-the-door-alone", "a-page-that-the-worker-withheld",
+        "a-line-that-the-worker-took-out"])
+def test_a_cut_recall_hides_nothing_that_the_caller_may_not_see(engine, how):
+    """Catches an engine that shows what Python's rules withhold, on the one recall that Python cut short."""
+    how = dict(how)
+    found = on_a_cut_recall(packet(**NO_TIME), engine, *how.pop("left", ()), **how)
+    assert found.verdict == "differs" and "governance" in forbidding(found.verdict, found.classes)
+    assert "worker_cut" in found.classes, "the row says that the worker's was cut, too"
+
+
+def test_a_line_that_both_releases_took_out_is_no_leak_of_a_cut_recall():
+    marks = read_door.filtered(packet(**SECRET), packet())
+    assert on_a_cut_recall(packet(**NO_TIME), packet(**BY_REF), *marks, kept_back=marks).verdict == "worker_cut"
+
+
+def test_a_gap_that_both_replies_name_explains_no_difference():
+    """Catches a part of the vault that neither process can read any more, which takes every recall out of the count."""
+    wrong = on_a_cut_recall(packet(**UNREAD), packet(**UNREAD, **BY_REF))
+    assert wrong.verdict == "differs" and forbidding(wrong.verdict, wrong.classes)
+    both = {"limits": [*NO_TIME["limits"], *UNREAD["limits"]]}
+    assert on_a_cut_recall(packet(**both), packet(**UNREAD, **BY_REF)).verdict == "worker_cut"
+
+
+@pytest.mark.parametrize(("said", "cut"), [
+    ({"request_budget": {"applied": True, "skipped": ["working_set.relevant_due"]}}, True),
+    ({"request_budget": {"applied": True, "skipped": [vocabulary_delta.STAGE]}}, False),
+    ({"missing": [{"reason": "task_lookup_budget"}]}, True), ({"missing": [{"reason": "lane_failed"}]}, True),
+    ({"turn_slice": {"state": "ready", "items": [], "missing": [{"reason": "task_lookup_unavailable"}]}}, True),
+    ({"missing": [{"reason": "task_candidates_truncated"}]}, False),
+    ({"generation": {"semantic_evidence": "warming"}}, True), ({"generation": {"semantic_evidence": "unavailable"}}, False),
+    ({}, False),
+])
+def test_the_worker_marks_a_recall_that_it_cut_short(said, cut):
+    """Catches a cut that only the caller is told of, so that the shadow holds the shorter recall against the engine. And
+    a recall that merely had no room, or a gap that stays, which would take every recall out of the count."""
+    marks = []
+    token = read_door._LEFT.set(marks)
+    try:
+        recall_summary.attach(whole_packet(**said))
+    finally:
+        read_door._LEFT.reset(token)
+    assert marks == ([CUT] if cut else [])
+
+
 def anchor(ref, **more):
     """An anchor of the map as the engine writes it: with the path of its page, if it has one."""
     return {"kind": context_views.KIND_ANCHOR, "title": "Harbour", "ref": ref, **more}
@@ -457,6 +548,18 @@ def test_a_plain_value_of_a_row_leaves_with_its_collection(block, rows):
         # Beside an earlier map, a second answer decides on such a value.
         found = compare(mcp(packet()), mcp(packet(**entry(*plain))), ([EARLIER], []), recall=True, lets_go=lets_go)
         assert (found.verdict, "governance" in found.classes) == (("worker_behind", False) if own else ("differs", True))
+
+
+@pytest.mark.parametrize("layout", list(kbdir.Layout))
+def test_a_plain_text_with_a_slash_is_no_page_in_either_layout(layout):
+    """Catches a vault without the wrapper folder, where every plain text would pass for a path inside the managed root and
+    a right engine would lose the command, and a path below that folder that leaves there."""
+    kbdir.bind(kbdir.Managed(layout))
+    ref, texts = f"evermatter://memory/{FLEET}", ["Quay / north", "n/a", "Knowledge Base/Notes/other"]
+    lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
+        "served", None, {"records": {"entries": [{"collection": {"ref": ref}, "units": dict(enumerate(texts))}]}},
+        records=[{"path": "Knowledge Base/Records/fleet.md", "unit": FLEET}]))
+    assert [text for text in texts if lets_go(text)] == texts[:2]
 
 
 def test_the_state_of_the_vault_names_no_page(tmp_path):

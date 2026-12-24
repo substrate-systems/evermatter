@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import reserved_paths
+from evermatter import find_corpus, reserved_paths
 from evermatter.governance import egress, lifecycle, policy
 from evermatter.governance.principal import RequestPrincipal, owner_principal
 from evermatter.governance.tool import GovernanceError, op_govern_memory
@@ -215,6 +215,51 @@ def test_proposal_refuses_a_graph_rebuild_lookalike(vault: Path) -> None:
         )
 
     assert raised.value.code == "MEMBERSHIP_UNRESOLVED"
+
+
+@pytest.mark.parametrize("fault", ["vanished", "vanished-before-its-time-is-read", "not-text"])
+def test_proposal_refuses_a_page_it_cannot_read(vault: Path, monkeypatch, fault: str) -> None:
+    """Defect: a page file that went missing or was being replaced while a proposal read the vault ended the
+    proposal in an internal error. The page's scopes are unknown then, so the proposal is refused, with its reason."""
+    page = vault / "Knowledge Base/Notes/Insights/allotment-rota.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\ntype: insight\n---\n\n# Allotment rota\n", encoding="utf-8")
+    if fault == "not-text":
+        page.write_bytes(b"\xff\xfe half of a page")
+    elif fault == "vanished-before-its-time-is-read":
+        is_file = Path.is_file
+
+        def seen_once(path: Path, *args, **kwargs) -> bool:
+            there = is_file(path, *args, **kwargs)
+            if there and path == page:
+                page.unlink()
+            return there
+
+        monkeypatch.setattr(Path, "is_file", seen_once)
+    else:
+        parse = find_corpus.parse_page
+
+        def vanish(path: Path, *args, **kwargs):
+            if path == page:
+                page.unlink(missing_ok=True)
+            return parse(path, *args, **kwargs)
+
+        monkeypatch.setattr(find_corpus, "parse_page", vanish)
+
+    with pytest.raises(GovernanceError) as raised:
+        op_govern_memory(
+            vault,
+            operation="propose",
+            principal=owner_principal(),
+            intent="Restrict sources",
+            documents=_semantic_documents(),
+            selector_paths=[],
+            target_ceiling=1,
+            duration="standing",
+        )
+
+    assert raised.value.code == "MEMBERSHIP_UNRESOLVED"
+    assert "allotment-rota.md" in str(raised.value) and "send the request again" in str(raised.value)
 
 
 def test_proposal_refuses_unresolved_scene_frames(vault: Path) -> None:

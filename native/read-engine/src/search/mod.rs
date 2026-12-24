@@ -67,8 +67,9 @@ use values::Found;
 const RERANK_WORDS: usize = 5;
 /// `CandidateBundle.neutral_prefix`: the first places of the ranking without the type factors.
 const NEUTRAL: usize = 3;
-/// `page_citations.RECALL_CITATIONS` and `_HIT_ITEM`: how many citations a hit names, and what it says of each.
+/// `page_citations.RECALL_CITATIONS`: how many citations a hit names.
 const CITATIONS: usize = 3;
+/// `page_citations._HIT_ITEM`: what a hit says of each.
 const CITATION: [&str; 4] = ["ref", "label", "collection_title", "field"];
 
 /// The `search` part of a request's `state`, as `read_engine_search_state.search_frame_state` builds it.
@@ -1339,7 +1340,8 @@ impl Run<'_> {
         let (Some(at), Some(file)) = (at, file.filter(|_| page.media_type.as_ref() == Some(&search.frames.kind))) else {
             return Ok(None);
         };
-        let scene = search.frames.nearest(Path::new(&reader.state.vault.root), file, at)?;
+        let silence = pages.silence()?;
+        let scene = search.frames.nearest(Path::new(&reader.state.vault.root), file, at, |page| silence.covers(page))?;
         // Python leaves the hit out when the picture has no page.
         scene.as_ref().map_or(Ok(()), |scene| pages.page(&scene.page).map(|_| ()))?;
         Ok(scene)

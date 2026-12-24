@@ -54,7 +54,7 @@ from test_save_commit import ROSTER as TIDE  # noqa: E402
 from test_store_second_writer import coordinator, refusal, serve  # noqa: E402
 
 from evermatter import save_protocol, save_route, save_settle, state_paths  # noqa: E402
-from evermatter.collection_store import connection  # noqa: E402
+from evermatter.collection_store import connection, schema  # noqa: E402
 from evermatter.mutation_lock import VaultMutationCoordinator  # noqa: E402
 
 pytestmark = pytest.mark.timeout(600)
@@ -155,8 +155,9 @@ class Planned:
 
 @pytest.fixture(scope="module")
 def saves(tmp_path_factory, save_binary) -> Iterator[dict[str, Planned]]:  # noqa: F811
-    """The save of a new note, of an observation that links another page, of an edit and of a recap. The recap has a vault
-    of its own, because the first one of a vault makes more than a plan of this proof can say."""
+    """The save of a new note, of an observation that links another page, of an edit, of a note that replaces an older one
+    and of a recap. The recap has a vault of its own, because the first one of a vault makes more than a plan of this
+    proof can say."""
     with (pytest.MonkeyPatch.context() as patch, arranged(_built(tmp_path_factory)) as (root, url),
           arranged(_built(tmp_path_factory)) as (second, its_url)):
         with serve(second, its_url) as running:
@@ -165,13 +166,13 @@ def saves(tmp_path_factory, save_binary) -> Iterator[dict[str, Planned]]:  # noq
         patch.setenv(planned.BINARY, save_binary)
         yield {
             **{name: Planned(root, url, call, save_binary) for name, call in (
-                ("note", NOTE), ("unit", OBSERVE), ("edit", CALLS["edit"]))},
+                ("note", NOTE), ("unit", OBSERVE), ("edit", CALLS["edit"]), ("replacement", CALLS["replacement"]))},
             "recap": Planned(second, its_url, CALLS["recap"], save_binary),
         }
 
 
-#: Each of the four saves of a note.
-EACH = pytest.mark.parametrize("name", ["unit", "note", "edit", "recap"])
+#: Each of the five saves of a note.
+EACH = pytest.mark.parametrize("name", ["unit", "note", "edit", "replacement", "recap"])
 
 
 def _built(folders: pytest.TempPathFactory) -> tuple[Path, Path]:
@@ -221,7 +222,8 @@ STANDS_IN_THE_WAY: dict[str, tuple[str, list[Statement], str]] = {
     "the linked page's file does": ("unit", [_moving(LINKED)], "move_pending"),
     "the linked page is another one now": ("unit", [("UPDATE store_pages SET revision = 6 WHERE path = ?", LINKED)], "conflict"),
     "the store is one of two that went apart": ("note", [_meta("replica_divergence", "{}")], "store_diverged"),
-    "a newer release changed the store's form": ("note", [_meta("schema_version", "27")], "store_schema"),
+    "a newer release changed the store's form": (
+        "note", [_meta("schema_version", str(schema.SCHEMA_VERSION + 1))], "store_schema"),
     "a newer release changed the catalogue's form": (
         "note", [("UPDATE meta SET value = '24' WHERE key = 'schema_version'",)], "store_schema"),
     "the store was restored from a copy": ("note", [_meta("instance_id", "another one")], "identity_mismatch"),
@@ -254,28 +256,6 @@ def test_a_save_that_the_store_does_not_allow_leaves_no_row(saves: dict[str, Pla
     assert saves[name].save() == {"refused": refusal}
     assert saves[name].tables() == before
     assert list(saves[name].journal.iterdir()) == []
-
-
-def test_a_store_that_only_took_the_next_number_takes_the_same_rows(saves: dict[str, Planned]) -> None:
-    """Every save of a person would go to Python, because the release that raised the store's number to 26, and changed
-    nothing else in it, came before the engine that knows the number."""
-    save, token, kept = saves["note"], save_protocol.new_token(), []
-    for number in ("25", "26"):
-        save.fresh(_meta("schema_version", number))
-        assert "revision" in save.save(token=token), number
-        assert save.meta("schema_version") == number
-        save.sql(*_meta("schema_version", "any"))
-        kept.append(_unminted(save.tables()))
-    assert kept[0].keys() == kept[1].keys()
-    assert {name: set(rows) ^ set(kept[1][name]) for name, rows in kept[0].items() if rows != kept[1][name]} == {}
-
-
-def _unminted(tables: dict[str, list[str]]) -> dict[str, list[str]]:
-    """The rows without what each save draws at random (`stored_rows.DECLARED`), which is the last value of its row."""
-    drawn = ("('revision_token', ", "('frequency_revision', ", "('vault_store_entity_names', ")
-    rows = {name: [row for row in tables[name] if not row.startswith(drawn)] for name in ("store_meta", "meta")}
-    stamped = {name: [row.rsplit(", ", 1)[0] for row in tables[name]] for name in ("unit_revisions", "catalogue_changes")}
-    return {**tables, **rows, **stamped}
 
 
 def _entity(frame: dict[str, Any]) -> None:

@@ -78,7 +78,9 @@ OWNER = "owner"
 BUDGET_MS = 1000
 #: The commands with a budget of their own: what a caller may wait for, and what a copy may take. A copy keeps nobody
 #: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
-BUDGETS_MS = {command: (1000, 5000) for command in ("ask_memory", RECALL, *LOOKUPS)}
+#: A late engine costs its limit and the worker's time, so a search and a recall get a limit well past the engine's own
+#: slow tail.
+BUDGETS_MS = {"ask_memory": (2000, 5000), RECALL: (2000, 5000), **dict.fromkeys(LOOKUPS, (1000, 5000))}
 SILENCE_MS = 200
 #: What the door leaves of that wait for a finished reply to reach the ingress.
 SEND_MS = 10
@@ -311,8 +313,8 @@ COLD_TITLES = "python_cold_titles"
 #: the Source that it was compiled from, to follow a replaced page to the current one, or to find the method that a
 #: collection names. Its leads may then be other ones than the engine's, or say less.
 COLD_LEADS = "python_cold_leads"
-#: What a worker marks when its own search was cut: it was still starting up, ran out of time, or one of its methods
-#: failed. It says so to its caller, and its hits are then no measure of the engine's.
+#: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, or one of its
+#: methods failed. Its hits or its leads are then no measure of the engine's.
 CUT_SEARCH = "python_cut_search"
 #: What a recall marks when it served the map of an earlier build. The engine reads the rows as they stand, so this reply
 #: is no measure of the engine's until the worker was asked once more without that map (``asked_anew``).

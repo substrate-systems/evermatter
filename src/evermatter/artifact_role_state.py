@@ -7,10 +7,13 @@ index; readers validate generations and apply their audience before counting.
 from __future__ import annotations
 
 import itertools
+import json
 import logging
+import marshal
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -262,14 +265,17 @@ def _target(index: Mapping[str, Any], raw: str, source: str) -> tuple[str, str |
     if len(paths) != 1:
         return None
     path = paths[0]
-    page = index["pages"].get(path)
-    if not page:
+    if not _fields(index, path):
         return None
     if not anchor:
         return path, None
+    pages = index["pages"]
+    if isinstance(pages, _PackedPages):
+        ref = pages.unit_ref(path, anchor)
+        return None if ref is None else (path, ref)
     matches = [
         u
-        for u in page["units"]
+        for u in pages[path]["units"]
         if u["ref"].rpartition("#")[2] == anchor or u["unit"]["anchor"] == anchor.removeprefix("^")
     ]
     if len(matches) != 1 or not matches[0]["valid"]:
@@ -289,7 +295,7 @@ def _resolved(index: Mapping[str, Any], page: Mapping[str, Any]) -> tuple[dict, 
             dependencies.add(path)
             if ref:
                 exact.append(ref)
-            if index["pages"][path]["captured"]:
+            if _fields(index, path)["captured"]:
                 documents.append(path)
         links[unit["ref"]] = tuple(sorted(set(exact)))
         sources[unit["ref"]] = tuple(sorted(set(documents)))
@@ -411,9 +417,9 @@ def _origin(index: dict[str, Any], path: str, *, bounded: bool = False) -> dict[
         _checkpoint(index)
         if index.get("_authorize") is not None and not index["_authorize"](dest):
             continue
-        destination = index["pages"].get(dest)
+        destination = _fields(index, dest)
         if destination and destination["complete"] and _eligible(index, destination):
-            _, _, external_superseded, _ = _resolved(index, destination)
+            _, _, external_superseded, _ = _resolved(index, index["pages"][dest])
             superseded.update(external_superseded)
     result = sensor.detect(
         _view({**page, "eligible": _eligible(index, page)}),
@@ -426,19 +432,26 @@ def _origin(index: dict[str, Any], path: str, *, bounded: bool = False) -> dict[
     )
     _checkpoint(index)
     rows = []
+    covered = []
     for candidate in result.candidates:
         row = _candidate_row(candidate)
         row["supports"] = []
         if candidate.family == sensor.FAMILIES[0]:
-            for dest in destinations:
-                _checkpoint(index)
-                if index.get("_authorize") is not None and not index["_authorize"](dest):
-                    continue
-                destination = index["pages"].get(dest)
-                support = _covers(index, path, row, destination) if destination else None
-                if support:
-                    row["supports"].append(support)
+            covered.append(row)
         rows.append(row)
+    # Page by page, not candidate by candidate: each linking page is read once for all candidates.
+    for dest in destinations if covered else ():
+        _checkpoint(index)
+        if index.get("_authorize") is not None and not index["_authorize"](dest):
+            continue
+        fields = _fields(index, dest)
+        if not fields or not fields["complete"] or fields["trial"]:
+            continue
+        destination = index["pages"][dest]
+        for row in covered:
+            _checkpoint(index)
+            if support := _covers(index, path, row, destination):
+                row["supports"].append(support)
     return {"epoch": index["support_epoch"], "coverage": dict(result.coverage), "candidates": rows}
 
 
@@ -479,13 +492,138 @@ def _edges(index: dict[str, Any], path: str) -> None:
     index["dependencies"][path] = sorted(dependencies)
 
 
-def build(root: Path, parsed_pages: list[Any]) -> dict[str, Any]:
+#: At most this many unpacked unit rows stay at hand (`_PackedPages`).
+_UNPACKED_ROWS = 4_096
+
+
+class _PackedPages(MutableMapping[str, dict[str, Any]]):
+    """`{path: page descriptor}` with each page's unit rows packed until somebody reads them.
+
+    One pass keeps every page's descriptor to its end and reads the units of only a few at a time. A unit row
+    holds text, flags and lists of text alone, so it comes back as it went in. The other fields stay unpacked:
+    `fields` gives them at no cost, which is all that a link to a whole page needs. The pages unpacked last stay
+    at hand, up to a fixed number of rows, since many pages link to units of the same few. A descriptor read
+    here is a copy: assign it to change it.
+
+    The rows are packed for speed rather than for size alone: every page is packed once and unpacked at least
+    once in a pass. So their field names are held once for all pages, and nothing is compressed.
+    """
+
+    def __init__(self) -> None:
+        #: The field names of a row and of its `unit`, each pair once; a packed row names its pair by number.
+        self._layouts: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+        self._layout_numbers: dict[tuple[tuple[str, ...], tuple[str, ...]], int] = {}
+        #: Each page's `kind_traits` by its text: most pages have one of a few.
+        self._traits: dict[str, dict[str, Any]] = {}
+        self._held: dict[str, tuple[dict[str, Any], bytes]] = {}
+        #: What a link to one unit needs of each page that such a link has named (`unit_ref`).
+        self._names: dict[str, bytes] = {}
+        self._recent: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._recent_rows = 0
+
+    def _packed(self, rows: list[dict[str, Any]]) -> bytes:
+        packed = []
+        for row in rows:
+            unit = row["unit"]
+            layout = (tuple(row), tuple(unit))
+            number = self._layout_numbers.get(layout)
+            if number is None:
+                number = self._layout_numbers[layout] = len(self._layouts)
+                self._layouts.append(layout)
+            packed.append((number, tuple({**row, "unit": tuple(unit.values())}.values())))
+        return marshal.dumps(packed)
+
+    def _unpacked(self, packed: bytes) -> list[dict[str, Any]]:
+        rows = []
+        for number, values in marshal.loads(packed):
+            names, unit_names = self._layouts[number]
+            row = dict(zip(names, values, strict=True))
+            row["unit"] = dict(zip(unit_names, row["unit"], strict=True))
+            rows.append(row)
+        return rows
+
+    def fields(self, path: str) -> dict[str, Any] | None:
+        """The page's descriptor without its unit rows (`units` is None), or None for an unknown page."""
+        held = self._held.get(path)
+        return None if held is None else held[0]
+
+    def unit_ref(self, path: str, anchor: str) -> str | None:
+        """The ref of the one valid unit that a link's anchor names, as `_target` decides it on plain rows.
+
+        Many links can name units of many large pages, in any order. So a page's rows are unpacked for its first
+        such link only. The names of its units stay packed on their own, and reading those costs no more than a
+        look at plain rows.
+        """
+        packed = self._names.get(path)
+        if packed is None:
+            rows = self[path]["units"]
+            cut = [row["ref"].rpartition("#") for row in rows]
+            heads = {head + mark: head + mark for head, mark, _ in cut}
+            packed = self._names[path] = marshal.dumps((
+                [heads[head + mark] for head, mark, _ in cut], [name for _, _, name in cut],
+                [row["unit"]["anchor"] for row in rows], [bool(row["valid"]) for row in rows],
+            ))
+        heads, names, anchors, valid = marshal.loads(packed)
+        bare = anchor.removeprefix("^")
+        found = [at for at, name in enumerate(names) if name == anchor or anchors[at] == bare]
+        return heads[found[0]] + names[found[0]] if len(found) == 1 and valid[found[0]] else None
+
+    def _forget(self, path: str) -> None:
+        self._names.pop(path, None)
+        self._unhold(path)
+
+    def _unhold(self, path: str) -> None:
+        page = self._recent.pop(path, None)
+        if page is not None:
+            self._recent_rows -= len(page["units"])
+
+    def __getitem__(self, path: str) -> dict[str, Any]:
+        page = self._recent.get(path)
+        if page is not None:
+            self._recent.move_to_end(path)
+            return page
+        fields, packed = self._held[path]
+        page = {**fields, "units": self._unpacked(packed)}
+        self._recent[path] = page
+        self._recent_rows += len(page["units"])
+        while self._recent_rows > _UNPACKED_ROWS and len(self._recent) > 1:
+            self._unhold(next(iter(self._recent)))
+        return page
+
+    def __setitem__(self, path: str, page: dict[str, Any]) -> None:
+        self._forget(path)
+        # `units` keeps its place, so an unpacked page lists its fields in the order they were given.
+        traits = page["kind_traits"]
+        fields = {**page, "units": None, "kind_traits": self._traits.setdefault(repr(traits), traits)}
+        self._held[path] = (fields, self._packed(page["units"]))
+
+    def __delitem__(self, path: str) -> None:
+        self._forget(path)
+        del self._held[path]
+
+    def __contains__(self, path: object) -> bool:
+        return path in self._held
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._held)
+
+    def __len__(self) -> int:
+        return len(self._held)
+
+
+def _fields(index: Mapping[str, Any], path: str) -> Mapping[str, Any] | None:
+    """The page's descriptor for a reader of anything but its units, which a packed index leaves packed."""
+    pages = index["pages"]
+    return pages.fields(path) if isinstance(pages, _PackedPages) else pages.get(path)
+
+
+def build(root: Path, parsed_pages: Iterable[Any]) -> dict[str, Any]:
     from .vault_store import read
 
     read.prime_page_metadata(root, (page.rel_path for page in parsed_pages))
     index: dict[str, Any] = {
         "support_epoch": 0,
-        "pages": {},
+        "pages": _PackedPages(),
         "origins": {},
         "aliases": {},
         "reverse": {},
@@ -503,9 +641,9 @@ def build(root: Path, parsed_pages: list[Any]) -> dict[str, Any]:
     for path in foreground_priority.yielding_in_bulk(index["pages"]):
         request_budget.checkpoint()
         _edges(index, path)
-    for path, page in foreground_priority.yielding_in_bulk(index["pages"].items()):
+    for path in foreground_priority.yielding_in_bulk(index["pages"]):
         request_budget.checkpoint()
-        if page["trial"]:
+        if _fields(index, path)["trial"]:
             try:
                 index["origins"][path] = _origin(index, path)
             except Exception:  # noqa: BLE001 - derived advice never changes authored state
@@ -636,7 +774,7 @@ def compose(
         read.prime_page_metadata(root, dependencies)
 
     def current(dependency: str) -> bool:
-        desc = index["pages"].get(dependency)
+        desc = _fields(index, dependency)
         return bool(desc and (not validate or _generation(root, dependency) == desc["generation"]))
 
     if not current(path):
@@ -737,7 +875,6 @@ def store_path(root: Path) -> Path:
 
 
 def persist(root: Path, index: Mapping[str, Any]) -> dict[str, Any]:
-    import json
     import sqlite3
 
     from . import state_paths
@@ -792,8 +929,6 @@ class _Rows(Mapping):
         self.cache: dict[str, Any] = {}
 
     def __getitem__(self, key: str) -> Any:
-        import json
-
         if key not in self.cache:
             row = self.connection.execute(
                 "SELECT payload FROM rows WHERE section=? AND key=?", (self.section, key)
@@ -804,8 +939,6 @@ class _Rows(Mapping):
         return self.cache[key]
 
     def __setitem__(self, key: str, value: Any) -> None:
-        import json
-
         self.cache[key] = value
         self.connection.execute(
             "INSERT OR REPLACE INTO rows VALUES (?,?,?)",

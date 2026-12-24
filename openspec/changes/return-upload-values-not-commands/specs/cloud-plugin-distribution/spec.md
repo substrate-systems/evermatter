@@ -2,26 +2,30 @@
 
 ### Requirement: The upload block ships in every edition
 
-Every edition of the plugin SHALL carry the same filled upload block that the packaging step builds. Every edition except the listed Claude edition SHALL carry it as skill text in a fenced code block of a Markdown file, which the skill tells the agent to copy to a private file.
+Every edition of the plugin except the listed Claude edition SHALL carry the same filled upload block that the packaging step builds. It SHALL carry it as skill text in a fenced code block of a Markdown file, which the skill tells the agent to copy to a private file.
 
 #### Scenario: An unlisted edition carries the block as text
 
 - **WHEN** an edition other than the listed Claude edition is built
 - **THEN** a `.md` file holds the filled block, and the run command checks its digest
 
-### Requirement: The listed Claude edition ships the block as a script
+### Requirement: The listed Claude edition ships no uploader
 
-The listed Claude edition SHALL carry the upload block as one script file, `scripts/upload-block.sh` in the core skill. Its skill SHALL tell the agent to run that file in place and never to copy, change or write it. The requirements on the private copy and its digest do not cover this edition.
+The listed Claude edition SHALL carry no upload block, no script, no shell command and no upload ticket or environment variable to use. The requirements on the upload block, its private copy and its digest do not cover this edition. Its `references/upload-block.md` SHALL keep that name, because server replies name it, and SHALL say how a file is kept instead.
 
-#### Scenario: The listed edition carries the block as a script
+#### Scenario: A reply carries upload values
 
-- **WHEN** the listed Claude edition is built
-- **THEN** `scripts/upload-block.sh` holds the filled block, no Markdown file holds it, and the edition carries no other script
+- **WHEN** a server reply carries `send` values and names the upload-block reference
+- **THEN** the reference says that nothing was kept, that the agent must not use the values, and which route keeps the file
 
-#### Scenario: The script sends a file
+### Requirement: The listed Claude edition keeps a file without an uploader
 
-- **WHEN** the agent runs the script with the reply's address and ticket and a file's path
-- **THEN** it behaves as the block of every other edition does, and writes no copy of itself
+The skills of the listed Claude edition SHALL keep text in the save call itself and an attached file through its handle. For every other file they SHALL tell the agent to say that the file is not kept yet, and to give the person the Home link from the import handoff. They SHALL tell the agent never to open an upload.
+
+#### Scenario: The client gives no handle for a binary file
+
+- **WHEN** a person asks to keep a binary file and the client holds no handle for it
+- **THEN** the edition's text tells the agent to say that the file is not kept yet, and to give the person their Home link
 
 ### Requirement: The listed Claude edition installs nothing
 
@@ -48,11 +52,25 @@ The skills of the listed Claude edition SHALL hold their operating rules themsel
 
 ### Requirement: The build refuses the listed Claude edition's barred text
 
-The build SHALL fail when a file of the listed Claude edition holds a known install command, names a command of a program that the edition does not ship, or holds a known phrasing that sends the agent to a reply for a rule. It SHALL admit one script, at its one path and with the packaged upload block's own bytes.
+The build SHALL fail and name the file when a file of the listed Claude edition holds a known install command, a shell command, an environment variable or a credential to pass on. It SHALL also fail when the file names a command of a program that the edition does not ship, or holds a known phrasing that sends the agent to a reply for a rule.
 
-#### Scenario: Another script takes the admitted name
+#### Scenario: A document brings back a shell command
 
-- **WHEN** a file with the script's name stands in another folder, or its bytes differ from the packaged block
+- **WHEN** a document of the edition holds a fenced `sh` example or a value of an upload ticket to pass on
+- **THEN** the build fails and names the file
+
+#### Scenario: Ordinary prose names a token
+
+- **WHEN** a document of the edition speaks of a `continuity` token or of a train ticket
+- **THEN** the build admits it
+
+### Requirement: The build admits only known files to the listed Claude edition
+
+The build SHALL fail and name the file when a file of the listed Claude edition stands outside the edition's closed list of places, or is not UTF-8 text or the edition's PNG icon. It SHALL also fail when the text files together are larger than the directory's limit.
+
+#### Scenario: A script comes back
+
+- **WHEN** a script stands anywhere in the listed Claude edition
 - **THEN** the build fails and names the file
 
 ### Requirement: The listed Claude edition takes only state from the server
@@ -85,7 +103,7 @@ The readme of the listed Claude edition SHALL say what the plugin runs, reads, s
 #### Scenario: A reviewer compares the readme with the files
 
 - **WHEN** a reviewer reads the readme's account of what the plugin runs
-- **THEN** it names the edition's one script, and no other file of the edition is a script or a hook
+- **THEN** it says that the plugin runs nothing, and no file of the edition is a script or a hook
 
 ### Requirement: Every Claude edition passes the mutable-install lint
 

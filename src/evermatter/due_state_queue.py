@@ -522,7 +522,10 @@ class _Projection:
         #: A finished build: its payload, its point pair, the lost updates it began with, and the last item that was
         #: queued when it ended.
         self.handed: tuple[dict[str, Any], Points | None, int, int] | None = None
+        #: Whether a rebuild that `request_rebuild` started runs. Only that rebuild ends it (``_rebuild_requested``).
         self.rebuilding = False
+        #: A refused repair left its work to the rebuild that runs, until a build of it starts.
+        self.repair_owed = False
         #: Set when an item failed to apply, until a build starts that reads its commit.
         self.failed_apply = False
         #: When the last build that answered a failed apply ended, or infinity while one runs
@@ -660,8 +663,10 @@ class _Projection:
             delay = 0.05
             while True:
                 with self.lock:
+                    self._let_go()
                     while not self.items and not self._replay_due() and not self.stopping:
                         self.lock.wait()
+                        self._let_go()
                     if self.stopping and not self.items and not self._replay_due():
                         return
                 try:
@@ -676,6 +681,11 @@ class _Projection:
                         self.lock.wait(delay)
                     # A refusal is cheap and the store hands off in about a second.
                     delay = min(delay * 2, RETRY_SECONDS)
+
+    def _let_go(self) -> None:
+        """Drop the kept items once no build needs them. On the drainer, under ``lock``."""
+        if not self.keep:
+            self.keeping = None
 
     def _replay_due(self) -> bool:
         return self.handed is not None or self.build is not None
@@ -811,8 +821,8 @@ class _Projection:
         self.current, self.read_to = payload, read_to
         if points is not None and (self.covered is None or self.covered.before(points)):
             self.covered = points
-        self.build, self.replayed = None, 0
         with self.lock:
+            self.build, self.replayed = None, 0
             # Another build that runs still needs every item that it may not hold.
             self.keep = self.building > 0 or self.handed is not None
             if not self.keep:
@@ -821,7 +831,10 @@ class _Projection:
             again = self.lost_count != lost_count
             if not again:
                 self.lost, self.pin = False, None
-            self.rebuilding = False
+            elif not self.lost:
+                # A newer build cleared the mark. This build may lack any commit after its own points, also one that
+                # ``covered`` is already past.
+                self.lost, self.pin = True, points
             self.lock.notify_all()
         if again:
             self.request_rebuild()
@@ -829,8 +842,12 @@ class _Projection:
     # -- the rebuild -------------------------------------------------------------------
 
     def request_rebuild(self, *, inline: bool = True) -> None:
-        """Start the rebuild. A caller that never waits for it, whatever the mode, says ``inline=False``."""
+        """Start the rebuild, unless it runs: then it builds again for a loss that its build does not answer.
+
+        A caller that never waits for it, whatever the mode, says ``inline=False``.
+        """
         from . import due_state
+        from .request_budget import ReadBudgetExhausted
 
         with self.lock:
             if self.rebuilding or self.stopping:
@@ -840,16 +857,19 @@ class _Projection:
             due_state._WARMING.add(str(self.root))
         if inline and _sync() and self._may_wait():
             # The suite asks for background work inline (`due_state._schedule_reconcile`).
+            answered = True
             try:
-                self._rebuild(lambda: due_state._rebuilt(self.root), wait=60.0)
-            except Exception:  # noqa: BLE001 -- the mark stays; a later read starts it again
+                answered = self._rebuild_requested(wait=60.0)
+            except (Exception, ReadBudgetExhausted):  # noqa: BLE001 -- the mark stays; a later read starts it again
                 log.warning("due-state rebuild failed for %s", self.root, exc_info=True)
                 with self.lock:
                     self.rebuilding = False
             finally:
-                with due_state._SCHEDULE_LOCK:
-                    due_state._WARMING.discard(str(self.root))
-            return
+                if answered:
+                    with due_state._SCHEDULE_LOCK:
+                        due_state._WARMING.discard(str(self.root))
+            if answered:
+                return
 
         def run() -> None:
             from . import foreground_priority
@@ -863,23 +883,52 @@ class _Projection:
                     try:
                         # The audit inside gives way to requests between its units only in a bulk pass.
                         with background_scope(self.root), library_scope(), foreground_priority.bulk():
-                            self._rebuild(lambda: due_state._rebuilt(self.root), wait=None)
-                        return
+                            answered = self._rebuild_requested(wait=None)
+                        if answered:
+                            return
+                        self._hold_off()
+                        delay = 1.0
+                        continue
                     except _Refused:
                         # The store's own state, so no fault to report.
                         log.debug("due-state rebuild starts again", exc_info=True)
-                    except Exception:  # noqa: BLE001 -- the mark stays; the rebuild starts again
+                    except (Exception, ReadBudgetExhausted):  # noqa: BLE001 -- the mark stays; the rebuild starts again
                         log.warning("due-state rebuild failed for %s", self.root, exc_info=True)
-                    # Nothing was handed on and the kept items stay. The next try can cost a whole pass, so the
-                    # wait before it grows.
+                    # Nothing was handed on. The next try can cost a whole pass, so the wait before it grows.
                     with self.lock:
                         self.lock.wait_for(lambda: self.stopping, delay)
                     delay = min(delay * 2, 60.0)
+            except BaseException:
+                with self.lock:
+                    self.rebuilding = False
+                raise
             finally:
                 with due_state._SCHEDULE_LOCK:
                     due_state._WARMING.discard(str(self.root))
 
-        threading.Thread(target=run, name="exomem-due-state-rebuild", daemon=True).start()
+        try:
+            threading.Thread(target=run, name="exomem-due-state-rebuild", daemon=True).start()
+        except RuntimeError:
+            log.warning("could not start the due-state rebuild for %s", self.root, exc_info=True)
+            with due_state._SCHEDULE_LOCK:
+                due_state._WARMING.discard(str(self.root))
+            with self.lock:
+                self.rebuilding = False
+                self.keep = self.building > 0 or self._replay_due()
+                self.lock.notify_all()
+
+    def _rebuild_requested(self, *, wait: float | None) -> bool:
+        """Run one build of the requested rebuild. True ends the rebuild; False when a loss still needs a build."""
+        from . import due_state
+
+        with self.lock:
+            self.repair_owed = False
+        self._rebuild(lambda: due_state._rebuilt(self.root), wait=wait)
+        with self.lock:
+            # The publish that ended the wait can be another build's, and this one's decides whether a loss is left.
+            self.lock.wait_for(lambda: self.stopping or not self._replay_due(), wait)
+            self.rebuilding = not self.stopping and (self.lost or self.repair_owed)
+            return not self.rebuilding
 
     def _hold_off(self) -> None:
         """Start a rebuild that a failed apply asked for no sooner than ``FAILED_APPLY_REBUILD_SECONDS``
@@ -907,8 +956,9 @@ class _Projection:
         try:
             return self._rebuild(build, wait=60.0 if self._may_wait() else 0.0)
         except _Refused:
-            # The caller reports its repair without this one, and the drainer keeps every later item until a
-            # rebuild publishes, so the background one takes over.
+            # The caller reports its repair without this one, so the background one takes over.
+            with self.lock:
+                self.repair_owed = True
             self.request_rebuild()
             raise
 
@@ -984,10 +1034,12 @@ class _Projection:
         except BaseException:
             with self.lock:
                 self.building -= 1
+                # No replay uses the kept items now: each is applied or marked lost, and the next build reads them all.
+                self.keep = self.building > 0 or self._replay_due()
                 if answers_failed:
                     # Not answered: the retry rebuilds for these failures without a wait.
                     self.failed_apply, self.failed_rebuild_at = True, None
-                    self.lock.notify_all()
+                self.lock.notify_all()
             raise
         with self.lock:
             self.building -= 1

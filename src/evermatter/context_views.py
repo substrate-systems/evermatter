@@ -52,6 +52,7 @@ from . import (
     context_roles,
     domain_profile_selection,
     domain_profiles,
+    find_corpus,
     find_types,
     foreground_priority,
     homes,
@@ -712,18 +713,19 @@ def _rows_now(
         else:
             moved[row.entry_id] = _row(entry, row.topics, entry.activity or row.activity)
     plans = [row for row in rows if row.anchor_kind == working_set_index.PLAN_ANCHOR_KIND]
-    return moved | (_plans_now(prepared, plans) if plans else {}), frozenset(unread)
+    try:
+        moved |= _plans_now(prepared, plans) if plans else {}
+    except Exception:  # noqa: BLE001 - nothing is known of them, as of a page that a passing fault kept from this call
+        log.warning("the Planning items could not be compared with the vault, so none is listed", exc_info=True)
+        unread.update(row.entry_id for row in plans)
+    return moved, frozenset(unread)
 
 
 def _plans_now(prepared: _Prepared, rows: Iterable[Row]) -> dict[str, Row | None]:
-    """The rows of Planning items that the store has moved past: each with its title and state of now, or None.
-
-    An item that is renamed has another entry id from the next build on, so between that build and the catalogue's fold
-    its row here is one of no item.
-    """
+    """The rows of Planning items that the vault has moved past: each with its title and state of now, or None."""
     index = working_set_index.WorkingSetIndex(prepared.root)
     try:
-        index.follow_the_plans()
+        index.follow_the_plans({row.entry_id for row in rows})
         anchors = {anchor.anchor_id: anchor for anchor in index.anchors()}
     finally:
         index.close()
@@ -1229,9 +1231,12 @@ class _OwnerMap:
     def following(self, moved: Mapping[str, Row | None], lost: Collection[str]) -> _OwnerMap:
         """This build with the rows that moved as they read now, and without the states that no longer hold.
 
-        A page that has retired since leaves the map's own rows and stays in the world with its new status.
+        A page that has retired since leaves the map's own rows and stays in the world with its new status. A Planning
+        item that was opened again comes back from there.
         """
-        rows = [row for row in _with_moved(self.rows, moved) if _on_the_map(row)]
+        listed = {row.entry_id for row in self.rows}
+        back = (row for entry_id, row in moved.items() if row is not None and entry_id not in listed)
+        rows = [row for row in (*_with_moved(self.rows, moved), *back) if _on_the_map(row)]
         return replace(
             self,
             # Topics first, then the pages by newest activity, as `_view_rows` orders the map.
@@ -1337,7 +1342,8 @@ def _select_standing(
     A stale serve may lack a page or its newest text for as long as the background pass takes. It never names a page
     that is gone, and never quotes text that a page has lost. So the lines of a selection are checked, with what their
     held states quote, and where something moved the map is selected again. A request asks about each entry once. From
-    the third selection on it asks about all that are left, so a burst of changes costs no more selections.
+    the third selection on it asks about all that are left, so a burst of changes costs no more selections. The first
+    asks about the store's Planning items that are off the map too: one that was opened again belongs on it.
     """
     checked: set[str] = set()
     unread: frozenset[str] = frozenset()
@@ -1346,7 +1352,11 @@ def _select_standing(
         compiled, owner = _select(
             owner, prepared, max_chars, stale=True, graph=graph, timings=timings, source=source, unread=unread
         )
-        served = [compiled.view.rows[position] for position in compiled.selected] if attempt < 2 else owner.rows
+        served = [compiled.view.rows[position] for position in compiled.selected] if attempt < 2 else list(owner.rows)
+        if not attempt and find_corpus.store_serves(prepared.root):
+            listed = {row.entry_id for row in owner.rows}
+            served += [row for row in owner.world.rows if row.entry_id not in listed
+                       and row.anchor_kind == working_set_index.PLAN_ANCHOR_KIND]
         fresh = [row for row in served if row.entry_id not in checked]
         checked.update(row.entry_id for row in fresh)
         moved, passed_over = _rows_now(prepared, fresh, left)
