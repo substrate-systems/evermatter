@@ -339,8 +339,9 @@ def test_a_spoiled_header_does_not_end_the_audit(stored, writer, clock, header):
     spoil(writer, ("UPDATE store_pages SET frontmatter_json = CAST(? AS TEXT) WHERE path = ?", (header, BESIDE)))
     spoil(writer, ("DELETE FROM store_binaries WHERE path = ?", (FILE,)))
     clock.ahead += 86_400
-    assert [(example["page"], example["classes"]) for example in night(stored)["examples"]] == [
-        (FILE, ["store_binaries:missing"])]
+    made = night(stored)
+    assert [(example["page"], example["classes"]) for example in made["examples"]] == [(FILE, ["store_binaries:missing"])]
+    assert made["stopped"] is None
 
 
 @pytest.mark.parametrize("change", [
