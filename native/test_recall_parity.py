@@ -756,10 +756,12 @@ def test_a_collection_that_changed_since_the_index_is_left_to_python(
             later = await answered(engine_client, vault_root, turn)
             assert later.status == "served", later
             assert "Lantern register" in named(later.reply) and "Beacon ledger" not in named(later.reply), named(later.reply)
-            # The map comes from the catalogue, which a pass of its own brings up.
+            # The map comes from the catalogue, which a pass of its own brings up. The row of an earlier manifest has the
+            # digest of that manifest too. With the digest of now, every pass would take the row for current and leave it.
             with closing(sqlite3.connect(context_catalogue.sidecar_path(vault_root))) as sidecar, sidecar:
                 changed = sidecar.execute(
-                    "UPDATE entries SET source_signature = 'earlier' || source_signature WHERE path = ?", (path,))
+                    "UPDATE entries SET source_signature = 'earlier' || source_signature, entry_digest = 'earlier' "
+                    "WHERE path = ?", (path,))
                 assert changed.rowcount == 1
             reply = await answered(engine_client, vault_root, turn)
             assert (reply.status, reply.reason) == ("not_served", "catalogue_behind")
