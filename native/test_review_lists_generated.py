@@ -5,7 +5,8 @@ states, pages and calls from a fixed seed, in both layouts of a vault, and passe
 file, or refuses and leaves the file alone.
 
 Run it with ``PYTHONPATH=src:tests:benchmarks:native pytest -p conftest native/test_review_lists_generated.py``. It builds the engine's
-test binary with cargo, or uses the one that ``EVERMATTER_SAVE_TEST_BINARY`` names. ``EVERMATTER_REVIEW_SEED`` draws from another seed.
+test binary with cargo, or uses the one that ``EVERMATTER_SAVE_TEST_BINARY`` names. ``EVERMATTER_REVIEW_SEED`` draws from another seed,
+and ``EVERMATTER_REVIEW_MINUTES`` goes on with further seeds for that time.
 """
 
 from __future__ import annotations
@@ -38,7 +39,8 @@ from evermatter.collection_store import preview
 from evermatter.governance.principal import library_scope
 from evermatter.vault_store import read, write
 
-pytestmark = [pytest.mark.usefixtures("_isolate_state_root"), pytest.mark.timeout(170), pytest.mark.skipif(sys.platform != "linux", reason="Python holds files on Linux only")]
+MINUTES = float(os.environ.get("EVERMATTER_REVIEW_MINUTES", "0"))
+pytestmark = [pytest.mark.usefixtures("_isolate_state_root"), pytest.mark.timeout(170 + 60 * MINUTES), pytest.mark.skipif(sys.platform != "linux", reason="Python holds files on Linux only")]
 
 ITEM, NEXT, FIRST, SECOND, THIRD = fam.ITEM, fam.NEXT, fam.FIRST, fam.SECOND, fam.THIRD
 STATES, PAGES, SEED = 400, 60, int(os.environ.get("EVERMATTER_REVIEW_SEED", "20260710"))
@@ -254,8 +256,8 @@ def python_does(store: review_state.ReviewStateStore, asked: fam.Asked) -> str |
         return None
 
 
-def compare_states(program: str, folder: Path) -> tuple[collections.Counter[str], list[Any]]:
-    runs = {str(seed): drawn_state(SEED + seed) for seed in range(STATES)}
+def compare_states(program: str, folder: Path, first: int) -> tuple[collections.Counter[str], list[Any]]:
+    runs = {str(seed): drawn_state(first + seed) for seed in range(STATES)}
     ours = {name: fam.new_vault(folder / f"{name}-ours", raw) for name, (raw, _, _) in runs.items()}
     calls = [(name, ours[name], asked) for name, (_, all_asked, _) in runs.items() for asked in all_asked]
     answers = iter(fam.Engine(program, folder / "asked", calls, which=[runs[name][2] for name, _, _ in calls]).ended())
@@ -381,8 +383,8 @@ def vault(folder: Path, layout: str, pages: dict[str, str]) -> Iterator[due.Worl
             kbdir.bind(before)
 
 
-def compare_pages(program: str, folder: Path, layout: str) -> tuple[collections.Counter[str], list[Any]]:
-    draw = random.Random(f"{SEED} {layout}")  # noqa: S311 -- invented pages, no secret
+def compare_pages(program: str, folder: Path, layout: str, seed: int) -> tuple[collections.Counter[str], list[Any]]:
+    draw = random.Random(f"{seed} {layout}")  # noqa: S311 -- invented pages, no secret
     pages = {draw.choice(NAMES).format(f"Drawn page {number}"): drawn_page(draw, number) for number in range(PAGES)}
     pages |= {name: drawn_page(draw, PAGES + number) for number, name in enumerate(["index", "Quay/Log", "Closed/One"])}
     said, wrong = collections.Counter(), []
@@ -433,11 +435,21 @@ def compare_pages(program: str, folder: Path, layout: str) -> tuple[collections.
     return said, wrong
 
 
-@pytest.mark.parametrize("drawn", ["states", "nested", "root"])
+#: What a run has to meet for each seed that it drew, on average: a single seed may well draw no damaged put-off.
+LEAST = {"states": {"advisory saved": 100, "family saved": 100}, "nested": {"nested saved": 15, "nested snooze_date": 1}, "root": {"root saved": 15, "root snooze_date": 1}}
+
+
+@pytest.mark.parametrize("drawn", LEAST)
 def test_drawn_calls_end_as_in_python(binary, tmp_path, drawn):  # noqa: F811
     """Catches a decision with another byte than Python's, one that Python refuses, and a refusal that wrote something."""
-    said, wrong = compare_states(binary, tmp_path) if drawn == "states" else compare_pages(binary, tmp_path, drawn)
-    print(f"seed {SEED}, {drawn}: {said.total()} calls: {dict(said.most_common())}")
-    assert not wrong, f"{len(wrong)} differ:\n" + "\n".join(str(each)[:900] for each in wrong[:6])
-    for kind, least in {"advisory saved": 100, "family saved": 100}.items() if drawn == "states" else {f"{drawn} saved": 15, f"{drawn} snooze_date": 1}.items():
-        assert said[kind] >= least, kind
+    until, met, seeds = time.monotonic() + 60 * MINUTES, collections.Counter(), 0
+    while not seeds or time.monotonic() < until:
+        seed, folder = SEED + seeds * STATES, tmp_path / str(seeds)  # the states of one seed are those of STATES numbers
+        folder.mkdir()
+        said, wrong = compare_states(binary, folder, seed) if drawn == "states" else compare_pages(binary, folder, drawn, seed)
+        print(f"seed {seed}, {drawn}: {said.total()} calls: {dict(said.most_common())}")
+        assert not wrong, f"seed {seed}, {drawn}: {len(wrong)} differ:\n" + "\n".join(str(each)[:900] for each in wrong[:6])
+        met, seeds = met + said, seeds + 1
+    print(f"{drawn}, {seeds} seeds: {met.total()} calls: {dict(met.most_common())}")
+    for kind, least in LEAST[drawn].items():
+        assert met[kind] >= least * seeds, f"{kind}: {met[kind]} in {seeds} seeds"
