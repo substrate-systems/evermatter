@@ -111,7 +111,7 @@ pub fn serve(reader: &Noting, admitted: &Admitted, asked: &Asked) -> Result<(J, 
     Ok((J::Obj(reply), records))
 }
 
-/// The one page below the folder of the entities that the target names.
+/// The one page below the folder of the entities that the target names. Each page of a bare name says whether there is one.
 fn entity(reader: &Noting, config: &Config, target: &str) -> Result<Option<String>, Reason> {
     let prefix = reader.state.vault.managed_prefix.as_str();
     let short = config.entities.strip_prefix(prefix).unwrap_or(&config.entities);
@@ -133,12 +133,11 @@ fn entity(reader: &Noting, config: &Config, target: &str) -> Result<Option<Strin
     } else {
         Vec::new()
     };
-    let mut admitted = named.into_iter();
-    Ok(match (admitted.next(), admitted.next()) {
-        (Some(page), None) if page.starts_with(&config.entities) => {
-            reader.decides(&page);
-            Some(page)
-        }
+    for page in &named {
+        reader.decides(page);
+    }
+    Ok(match <[String; 1]>::try_from(named) {
+        Ok([page]) if page.starts_with(&config.entities) => Some(page),
         _ => None,
     })
 }

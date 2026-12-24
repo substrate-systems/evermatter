@@ -456,6 +456,9 @@ class Gate:
         any store. Beside an earlier map that is a page which this door's own release step did not let go. One that it
         let go may be newer than the map, so there a commit leaves the pair not compared.
 
+        A first difference of a lookup is no wrong reply yet either: a file beside the store may have changed, which no
+        moment of the store shows. The second pair decides that one, also for a reply that this door has served.
+
         A recall that the worker answered from an earlier map is no wrong reply yet. The worker answers that one again,
         without the map, and the engine's first reply is judged by it: an engine that has caught up meanwhile cannot
         stand in for the one that answered. The notice of failed saves is judged apart. When the first two differed in
@@ -504,7 +507,7 @@ class Gate:
             tallies = [read_door_shadow.Tally(told, why, count)
                        for told, why, count in (() if worker is None else worker.unasked)]
             if attempt.served or attempt.kept_back and let_in:
-                compared, marks = self._compare(attempt, reply, worker, copy)
+                compared, marks = self._compare(attempt, reply, worker, copy, again=first is not None)
                 if compared is not None:
                     behind = compared.verdict == read_door_shadow.WORKER_BEHIND
                     uneven, again = compared.notice is not None, first is not None
@@ -569,7 +572,8 @@ class Gate:
         return b"".join(message.get("body", b"") for message in reply if message["type"] == "http.response.body")
 
     @staticmethod
-    def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str) -> tuple[Any, Any]:
+    def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str, *,
+                 again: bool = False) -> tuple[Any, Any]:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
         was nothing to compare with. And the marks of what both reads leave to record."""
         from . import reply_judge
@@ -592,7 +596,8 @@ class Gate:
             if not attempt.served:
                 return handed_back(worker.body, left, attempt.kept_back), marks
             return compare(worker.body, Gate._body(reply), marks, attempt.kept_back,
-                           recall=attempt.command == read_door.RECALL, lets_go=attempt.lets_go), marks
+                           recall=attempt.command == read_door.RECALL, lets_go=attempt.lets_go,
+                           lookup=attempt.command in read_door.LOOKUPS and not again), marks
         except ValueError:
             return Compared("unreadable"), marks
 

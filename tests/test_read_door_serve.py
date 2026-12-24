@@ -41,7 +41,7 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
-from evermatter.governance import egress, principal
+from evermatter.governance import egress, principal, raw_protection
 from evermatter.read_door_process import DOOR
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -354,6 +354,14 @@ def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
     read_door_serve.prime()
     assert receipts == []
     assert [sorted(frame["state"]) for frame in ask.frames] == [["read"]]
+
+
+def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, vault, monkeypatch):
+    """Catches a reply that was read for an owner from whom nothing is withheld, and leaves for one who has rules now."""
+    _deny_unrelated_folder_to_owner(vault)  # A policy is what makes the released page's own receipt due.
+    assert door(OTHER)[0] == "served"
+    ends = lambda: monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *_who, **_how: False)  # noqa: E731
+    assert door(OTHER, before_append=ends)[::2] == ("governance_moved", [])
 
 
 @pytest.mark.parametrize("change", [("store", "other", 7), ("store", "instance", 8), None])

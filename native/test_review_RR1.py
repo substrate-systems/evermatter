@@ -167,6 +167,24 @@ def test_a_page_that_only_decides_which_links_count_has_a_record(side):  # noqa:
     run(side, scenario)
 
 
+@pytest.mark.parametrize("target", ["Lone lamp", "Lone lamp.md"])
+def test_each_page_of_a_bare_name_has_a_record(side, target):  # noqa: F811
+    """A person asks who links to the file name `Lone lamp`, which is no page's title. The reply names no page of that name,
+    and yet Python lets each of them decide: a name of one entity brings mentions, and of two pages none."""
+    lamp, other = f"{side.notes}/Lone lamp.md", f"{side.base}Entities/Places/Lone lamp.md"
+    plan = f"{side.notes}/Willow plan.md"
+
+    async def scenario():
+        await side.fill({lamp: page(1, "Lamp alone"), plan: page(2, "Willow plan", "Beside [[Lone lamp]].")})
+        oracle, records = await recorded(side, "connect", {"operation": "inbound-links", "target": target})
+        assert (oracle["count"], records) == (1, {lamp, plan}), "the page of the name has no record"
+        await side.fill({other: person(3, "Lamp of the pier", "place")})
+        oracle, records = await recorded(side, "connect", {"operation": "inbound-links", "target": target})
+        assert "derived_mentions" not in oracle and records >= {lamp, other}, "a page that takes the name has no record"
+
+    run(side, scenario)
+
+
 def test_an_entity_that_the_reply_only_counts_has_a_record(side):  # noqa: F811
     """A person asks who `Rowan Quill` is, with room for one answer. The reply says that the name is ambiguous and that one
     more was left out. That second page decides both: without a record the reply tells of a page that the door never

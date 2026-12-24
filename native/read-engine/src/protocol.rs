@@ -380,7 +380,11 @@ pub struct Request {
     pub answers: bool,
 }
 
-/// One unit the reply serves, which the door re-decides before the reply leaves (plan D4).
+/// One unit that the reply shows or gives a number for, which the door re-decides before the reply leaves (plan D4).
+///
+/// What only decides needs no record: a page that takes a place in a ranking, one that is counted beside the listed ones,
+/// one that a chain did not reach. The engine answers only an owner from whom nothing is withheld, and the door compares the
+/// vault's governance at the release with the one that the call began under (D10).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Record {
     pub path: String,

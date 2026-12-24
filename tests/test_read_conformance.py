@@ -81,7 +81,9 @@ def test_a_case_of_the_root_vault_is_asked_of_the_nested_one_by_the_paths_that_i
     every = {case.id: case for case in fixtures.in_each_layout(cases.load(cli.PUBLIC_CASES))}
     twin = every["read-path@nested"]
     assert (twin.fixture, twin.args) == ("nested", {"page": "Knowledge Base/Notes/Insights/Harbor tide log.md"})
-    assert {case.op for case in every.values() if case.fixture == "nested"} == set(cases.OPS)
+    assert every["dataset-rows@nested"].args["arguments"]["path"] == "Knowledge Base/Evidence/workshop/exports/chisels.csv"
+    nested = {name for name, fixture in fixtures.FIXTURES.items() if fixture.layout == fixtures.NESTED}
+    assert {case.op for case in every.values() if case.fixture in nested} == set(cases.OPS)
 
 
 def test_a_journal_stamp_and_a_governance_chain_hash_are_noise_but_a_chain_position_is_not() -> None:

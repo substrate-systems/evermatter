@@ -23,6 +23,11 @@ After a save the worker serves the map of an earlier build until its next one is
 they stand. That excuses nothing: a difference beside such a map only waits (``WORKER_BEHIND``). The worker answers once
 more without that map, and the engine's first reply is compared with that answer, whole and by the rules of any other pair.
 
+A lookup also reads files that lie beside the store, such as a picture or a dataset, and nothing here can see that one of
+those came or went between the two reads. So the first difference of a lookup waits as well (``FILES_MOVED``): both read
+once more, and that result counts by the rules of any other read. Folder names and counts have no record, and a
+difference in one is judged like that in any other field. The door serves no lookup that names a file without a record.
+
 Some differences have a cause that is no fault of the engine: a worker without a list of the vault's titles, a cut to
 the caller's size, a search that was cut short. Such an excuse takes out of the comparison only the fields that its cause
 explains, and the rest is compared. The pages that the engine names are judged on the whole replies, before any excuse.
@@ -120,8 +125,13 @@ TOLD_APART = "told_apart"
 #: The verdict on two recalls that differ while the worker served the map of an earlier build (``read_door.BEHIND``). It
 #: stands only when the worker could not answer without that map either.
 WORKER_BEHIND = "worker_behind"
+#: The verdict on two lookups that differ, before both were asked twice: a file beside the store may have changed. It
+#: stands only when the second pair could not be compared.
+FILES_MOVED = "files_may_have_moved"
 #: Those of them after which a second read decides.
-_ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, TOLD_APART, WORKER_BEHIND)
+_ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, TOLD_APART, WORKER_BEHIND, FILES_MOVED)
+#: The verdicts on two replies that differ. A commit between the two reads explains each of them.
+_DIFFER = ("differs", WORKER_BEHIND, FILES_MOVED)  # nosemgrep: ep-word-set -- this module's own verdicts
 #: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files, and on a recall
 #: whose worker had no current list of titles and so quoted no line of a linked page: no fault of the engine, and no
 #: comparison either.
@@ -449,8 +459,9 @@ def told_of_saves(worker: bytes, door: bytes | None) -> str | None:
 
 def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | None = None,
             kept_back: dict[str, str] | None = None, *, recall: bool = False,
-            lets_go: Callable[[str], bool] | None = None) -> Compared:
-    """The judge's verdict on two MCP replies to one request, a ``recall`` or a read.
+            lets_go: Callable[[str], bool] | None = None, lookup: bool = False) -> Compared:
+    """The judge's verdict on two MCP replies to one request, a ``recall`` or a read. ``lookup`` says that it is a lookup
+    which both were asked for once so far.
 
     ``marks`` is what the two reads leave to record, or None when the worker cannot say. ``kept_back`` is what the
     door's filter took out of the engine's reply. It counts although it never left (``_alone``). What a notice, unknown
@@ -460,6 +471,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
 
     A recall that the worker answered from an earlier map decides nothing when it differs (``WORKER_BEHIND``). Only a page
     that the door's own release check did not let go (``lets_go``), or that only the door kept back, counts at once.
+    The first difference of a lookup decides nothing either (``FILES_MOVED``), but for what only the door kept back: its
+    release check let every page go that the reply names, or it served none.
     """
     ours, theirs = Answer.read(worker), Answer.read(door)
     if unavailable := _unavailable(ours):
@@ -530,6 +543,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         found += _differences(ours.around, theirs.around)
     if behind and recall and (found or beyond) and not alone and all(map(lets_go or (lambda _name: False), beyond)):
         return Compared(WORKER_BEHIND, tuple(dict.fromkeys([*found, *excused, *apart])), notice)
+    if lookup and (found or beyond) and not alone:
+        return Compared(FILES_MOVED, tuple(dict.fromkeys(found)), notice)
     if classes := [*([reply_judge.GOVERNANCE] if beyond or alone else ()), *found, *alone]:
         return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *apart])), notice)
     explained = [cls for classes in excused.values() for cls in classes]
@@ -547,9 +562,9 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool) -> Co
     no comparison, however often. Unknown marks explain no difference: they only keep equal replies from counting as equal.
     """
     verdict, classes, notice = compared.verdict, compared.classes, compared.notice
-    if reply_judge.GOVERNANCE in classes or verdict not in (*JUDGED, WORKER_BEHIND) and notice is None:
+    if reply_judge.GOVERNANCE in classes or verdict not in (*JUDGED, *_DIFFER) and notice is None:
         return compared
-    if moved and (notice or verdict in ("differs", WORKER_BEHIND)):
+    if moved and (notice or verdict in _DIFFER):
         return Compared(STORE_MOVED, classes)
     if notice and verdict != "differs" and (notice == NOTICE_UNKNOWN or not again):
         return Compared(notice, classes)
