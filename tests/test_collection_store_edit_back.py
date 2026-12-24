@@ -1357,7 +1357,7 @@ def test_a_view_edit_committed_beside_a_queued_request_re_renders_under_continuo
         demanding.clear()
 
 
-@pytest.mark.parametrize("minimum", [0.0, None], ids=["window-ends-for-the-request", "window-runs-its-minimum"])
+@pytest.mark.parametrize("minimum", [0.0, 3600.0], ids=["window-ends-for-the-request", "window-runs-its-minimum"])
 def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, monkeypatch, minimum):
     """Defect: the tick's publication window kept the store thread for its whole run of rows while
     a request queued, so the request waited out the window. The window ends between rows now, the
@@ -1367,8 +1367,10 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
     from evermatter.collection_store import runtime
     from evermatter.collection_store.writer import CollectionWriter
 
-    if minimum is not None:
-        monkeypatch.setattr(runtime, "VIEWS_WINDOW_MIN_SECONDS", minimum)
+    # The shipped minimum is a wall-clock bound, which a store thread that gets no processor time can spend before
+    # its first row. So the window is either past its minimum at once or never.
+    assert runtime.VIEWS_WINDOW_MIN_SECONDS > 0
+    monkeypatch.setattr(runtime, "VIEWS_WINDOW_MIN_SECONDS", minimum)
 
     root = served.root
     server = runtime._server(root)
@@ -1414,7 +1416,7 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
     release.set()
 
     assert windowed.wait(60), "no tick reached its publication window"
-    if minimum is None:
+    if minimum:
         assert "projection_pending" not in results[0]["warnings"], "the window stopped before its first row"
         assert results[0]["examined"] >= 1
         return

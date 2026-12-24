@@ -1479,6 +1479,16 @@ def routed(root):
     return {entry["collection_id"] for entry in json.loads(authority.read_marker(root))["collections"]}
 
 
+def _until_routed(root, collection=DAILY, seconds=10):
+    """Wait until the cutover of the pending create is over, then check that the marker names its collection.
+
+    The cutover replaces the marker before it clears the intent, both under the vault boundary. A test thread does
+    not hold it, and a read during the replacement is refused with IDENTITY_CHANGED, so it waits on the intent.
+    """
+    _until(lambda: authority.PENDING_CREATE not in store_meta(root), seconds=seconds)
+    assert collection in routed(root)
+
+
 def installed(root, sql):
     """Rows of the installed vault replica, read without writing beside it."""
     with closing(sqlite3.connect(f"{replica.replica_path(root).as_uri()}?mode=ro&immutable=1", uri=True)) as copy:
@@ -1611,7 +1621,7 @@ def test_a_routine_create_cuts_over_while_requests_never_stop(service, monkeypat
         _until(covered, seconds=15)
         # A starved tick waits out another thread's hold of the vault boundary for one mutation timeout at most;
         # the bound leaves a loaded host room past that.
-        _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root), seconds=15)
+        _until_routed(root, seconds=15)
         assert append(root, DAILY, "Daily row")["outcome"] == "committed"
     finally:
         stop.set()
@@ -1663,7 +1673,7 @@ def test_a_routine_create_whose_cutover_fails_retries_at_its_fixed_interval_even
     monkeypatch.setattr(admission, "cut_over_local", borrowed)
     _until(lambda: len(busy) >= 3, seconds=20)
     monkeypatch.setattr(admission, "cut_over_local", cut_over)
-    _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root), seconds=20)
+    _until_routed(root, seconds=20)
     failed = attempts[first:]
     assert all(later - earlier >= retry for earlier, later in zip(failed, failed[1:], strict=False)), failed
     assert all(later - earlier < retry for earlier, later in zip(busy, busy[1:], strict=False)), busy
@@ -1835,7 +1845,7 @@ def test_a_routine_create_stays_committed_and_cuts_over_beside_a_read(service, m
     assert operational(created)["status"] == "committed"
     assert "need not be sent again" in created["warnings"][0], created["warnings"]
     late[0] = False
-    _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root), seconds=30)
+    _until_routed(root, seconds=30)
     assert "COLLECTION_STORE_BUSY" not in cutovers, cutovers
     assert append(root, DAILY, "Daily row")["outcome"] == "committed"
 
@@ -1855,7 +1865,7 @@ def test_a_late_attempt_is_skipped(service, monkeypatch):
     assert operational(created)["status"] == "committed"
     assert created["warnings"][0].startswith("collection_publication_pending")
     assert attempts == []
-    _until(lambda: DAILY in routed(root))  # the publisher and the store thread finish it
+    _until_routed(root)  # the publisher and the store thread finish it
 
 
 def test_a_second_create_waits_for_the_first(service, monkeypatch):
@@ -1876,7 +1886,7 @@ def test_a_second_create_waits_for_the_first(service, monkeypatch):
     assert store_meta(root)[authority.PENDING_CREATE] == intent
     assert store_meta(root)[schema.META_COMMIT_SEQ] == head
     copies.release()
-    _until(lambda: DAILY in routed(root))
+    _until_routed(root)
 
 
 def wait_warning(answer):
@@ -1915,7 +1925,7 @@ def test_a_pending_create_names_the_wait_that_its_collection_refuses_with(servic
         assert names_its_refusal(wait_warning(answer), refusal.value)
     monkeypatch.setattr(admission, "_require_create_file_ownership", check)
     waiting[0] = False
-    _until(lambda: DAILY in routed(root), seconds=60)
+    _until_routed(root, seconds=60)
 
 
 def test_a_cutover_failure_after_its_create_finished_does_not_reach_the_next_create(service, monkeypatch):
@@ -1945,7 +1955,7 @@ def test_a_cutover_failure_after_its_create_finished_does_not_reach_the_next_cre
     assert "COLLECTION_STORE_BUSY" in wait_warning(created)
     refused(lambda: append(root, WEEKLY, "Weekly row"), "COLLECTION_STORE_BUSY")
     late[0] = waiting[0] = False
-    _until(lambda: WEEKLY in routed(root), seconds=60)
+    _until_routed(root, WEEKLY, seconds=60)
 
 
 def test_a_large_store_publishes_past_the_request_deadline(service, monkeypatch):
@@ -1972,8 +1982,7 @@ def test_a_large_store_publishes_past_the_request_deadline(service, monkeypatch)
     late[0] = False
     skew[0] = 31.0
 
-    # The cutover names the collection in the marker, then clears the intent in its next transaction.
-    _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root))
+    _until_routed(root)
 
     skew[0] = 0.0
     assert append(root, DAILY, "Daily row")["outcome"] == "committed"
@@ -2010,7 +2019,7 @@ def test_a_replica_that_does_not_cover_the_create_leaves_the_marker(service, mon
     assert authority.PENDING_CREATE in store_meta(root)
     assert schema.META_REPLICA_DIVERGENCE not in store_meta(root)
     installed[0] = covering
-    _until(lambda: DAILY in routed(root))
+    _until_routed(root)
 
 
 def test_a_restart_with_a_pending_create_readmits_and_finishes(service, monkeypatch):
@@ -2034,7 +2043,7 @@ def test_a_restart_with_a_pending_create_readmits_and_finishes(service, monkeypa
         assert DAILY not in routed(root)
         late[0] = False
         copies.release()
-        _until(lambda: DAILY in routed(root))
+        _until_routed(root)
         assert append(root, DAILY, "Daily row")["outcome"] == "committed"
     finally:
         copies.release()
@@ -2074,7 +2083,7 @@ def test_repeated_stopped_copies_leave_no_kept_workspace(service, monkeypatch):
             restarted = Service(root, writer_lease.start_server_lifecycle())
             cleanup.callback(restarted.stop)
             _until(lambda: stopped, seconds=60)
-        _until(lambda: DAILY in routed(root), seconds=30)
+        _until_routed(root, seconds=30)
         workspace = replica.replica_path(root).parent
         assert not [entry.name for entry in workspace.iterdir() if entry.name.startswith(replica.WORKSPACE_PREFIX)]
         assert schema.META_REPLICA_PUBLICATION_HELD not in store_meta(root)
@@ -2294,11 +2303,7 @@ def test_an_adopter_finishes_a_routine_create(service, monkeypatch, tmp_path, lo
     adopter = adopt()
     try:
         _until(lambda: adopter.manager.status().get("collection_store", {}).get("status") == "admitted", seconds=60)
-        # The cutover names the collection in the marker before it clears the intent, both under the vault boundary.
-        # This thread does not hold it, so it reads the marker only once the intent is gone: a read during the
-        # replacement is refused with IDENTITY_CHANGED.
-        _until(lambda: authority.PENDING_CREATE not in store_meta(root), seconds=60)
-        assert DAILY in routed(root)
+        _until_routed(root, seconds=60)
         assert append(root, DAILY, "Daily row")["outcome"] == "committed"
     finally:
         adopter.stop(deadline=time.monotonic() + 60)
