@@ -9014,9 +9014,9 @@ def test_a_typed_edit_operation_is_stored_as_json_and_replayed(vault: Path, mana
 def test_a_typed_edit_sent_again_is_answered_from_its_claim(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, claim: str, key: dict
 ) -> None:
-    """Defect: the claim of an edit covers its typed operation, and the look at that claim took the operation's JSON. A
-    saved edit that was sent again to a busy line met no claim and was queued as a second save, or was told that its
-    key belongs to another call."""
+    """Defect: the claim of an edit covers its normalised arguments, and the look at that claim took them as they came.
+    A saved edit that was sent again to a busy line met no claim and was queued as a second save, or was told that
+    its key belongs to another call."""
     writer, _holder = managers
     page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
 
