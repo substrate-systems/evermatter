@@ -10,13 +10,13 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from ..stored_words import HELPERS, JOURNALS, LEASES, LOGS, SHARED, StoredWords, declaration
+from ..stored_words import HELPERS, JOURNALS, LEASES, LOGS, MEMORY, SHARED, StoredWords, declaration
 from .ties import mark
 
 #: The name of the places that a search on this computer cannot reach.
 HELPERS_ELSEWHERE = "helper files on your other computers"
 UNKNOWN = "unknown"
-MEMORY, STATE = "memory", "state"
+STATE = "state"
 
 #: Why a place is listed without its text.
 UNVOUCHED = "a file of this kind can hold a key or a sign-in, so its text is not shown"
@@ -97,17 +97,19 @@ class Places:
             *(Folder("import journal folder", machine_paths.resolved_journal_folder(name), JOURNALS, "import journal")
               for name in machine_paths.JOURNAL_FOLDERS),
         ]
-        helpers = [folder for folder in _helpers() if folder.path.exists()]
+        helpers = [folder for folder in _helpers() if _stands(folder.path)]
         self.helpers_here = bool(helpers)
-        self.folders = [folder for folder in listed if folder.path.exists()] + helpers
+        self.folders = [folder for folder in listed if _stands(folder.path)] + helpers
         #: State folders of other memories, or of this one before it was moved. Their names carry a folder's name.
-        self.other_states = sum(
-            state_paths.is_vault_state_key(name) and Path(root, name) != own and Path(root, name).is_dir()
-            for name in _names(root)
-        )
         served = writer_lease._commit_generation_path(leases, self.vault_root)
-        self._shared = self.other_states > 0 or any(
-            name.endswith(served.suffix) and name != served.name for name in _names(served.parent)
+        states, memories = _names(root), _names(served.parent)
+        self.other_states = sum(
+            state_paths.is_vault_state_key(name) and Path(root, name) != own and os.path.isdir(Path(root, name))
+            for name in states or ()
+        )
+        # Where a list of the memories cannot be read, there can be others.
+        self._shared = states is None or memories is None or self.other_states > 0 or any(
+            name.endswith(served.suffix) and name != served.name for name in memories
         )
 
     def walk(self, done: set[int] | frozenset[int], look: Callable[[], object]) -> Iterator[File]:
@@ -116,8 +118,8 @@ class Places:
         # A searched folder inside another one is read once, under its own name.
         own = {os.path.realpath(folder.path) for folder in self.folders}
         for folder in self.folders:
-            if folder.path.is_file():
-                yield _single(folder)
+            if (single := _single(folder)) is not None:
+                yield single
                 continue
             pending = [("", iter(_entries(folder, "", folder.path, seen)))]
             while pending:
@@ -139,9 +141,9 @@ class Places:
     def file(self, address: tuple[int, ...]) -> File | None:
         """The file at an address, found by looking into the folders on its way alone."""
         for folder in self.folders:
-            if folder.path.is_file():
-                if (file := _single(folder)).address == address:
-                    return file
+            if (single := _single(folder)) is not None:
+                if single.address == address:
+                    return single
             elif File(folder, "", folder.path, 0).address[0] == address[0]:
                 rel, path, found = "", folder.path, None
                 for part in address[1:]:
@@ -223,17 +225,34 @@ LAST = 2
 _QUICKLY_COUNTED = 10_000
 
 
-def _single(folder: Folder) -> File:
+def _stands(path: Path) -> bool:
+    """Whether anything stands at a path. What only cannot be looked at stands there, and the walk counts it as not read."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _single(folder: Folder) -> File | None:
     """A searched folder that is one file."""
-    info = folder.path.stat()
-    return File(folder, folder.path.name, folder.path, info.st_size, mtime=info.st_mtime_ns)
+    try:
+        info = os.stat(folder.path)
+    except OSError:
+        return None
+    return File(folder, folder.path.name, folder.path, info.st_size, mtime=info.st_mtime_ns) if stat.S_ISREG(info.st_mode) else None
 
 
-def _names(path: Path) -> list[str]:
+def _names(path: Path) -> list[str] | None:
+    """The names in a folder; None when it stands there and cannot be listed."""
     try:
         return os.listdir(path)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return []
+    except OSError:
+        return None
 
 
 def _helpers() -> Iterator[Folder]:
@@ -309,8 +328,8 @@ def kind(file: File) -> str:
 
     if (family := _family(file)) is not None:
         return family.replace("-", " ")
-    if file.folder.role != MEMORY:
-        words = Places.words(file)
+    words = Places.words(file)
+    if file.folder.role != MEMORY or words is not None:
         return words.kind if words is not None and words.kind else file.folder.kind
     if in_bin(file):
         return "bin entry"

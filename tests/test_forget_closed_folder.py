@@ -141,6 +141,7 @@ PLANTED = {
         "result": pickle.dumps({"path": BEFORE, "leaf_result": {"ref": REF, "slug": text}})}),
     "logs": lambda root: lines(lambda _root: root.parent / "logs elsewhere", "writes.jsonl", written_path=f"{CLOSED}/trunks.md")(root),
     "helpers": helper,
+    "memory": documents("_Schema/relation-reviews", ("page_identity", IDENTITY)),
     "collection-store": collection,
     "collection-archive": archive,
     "collection-replica": lambda root: collection(root, copy=root / KB / "_collections" / "store.sqlite"),
@@ -149,8 +150,9 @@ PLANTED = {
 
 @pytest.fixture
 def world(home):  # noqa: F811
-    """A page with the words in an open folder and one without them in the folder that will be closed."""
+    """Pages with the words in an open folder and one without them in the folder that will be closed."""
     write(home, f"{NOTES}/pool.md", page("Pool", "Mira swims."))
+    write(home, BEFORE, page("Before", "Mira swims here."))
     write(home, f"{CLOSED}/trunks.md", page("Trunks", "Nothing.", IDENTITY))
     return home
 
@@ -170,8 +172,8 @@ def test_no_store_shows_a_text_of_a_closed_folder(world, words):
 
     assert QUIET not in json.dumps(closed)
     # A place with the words is still named, and a linked text is counted as not read.
-    paths = {entry.get("path") for entry in listed(open_)} - {entry.get("path") for entry in listed(closed)}
-    assert not paths and any(entry.get("not_shown") for entry in listed(closed))
+    assert sorted(entry["kind"] for entry in listed(open_)) == sorted(entry["kind"] for entry in listed(closed))
+    assert any(entry.get("not_shown") for entry in listed(closed))
     last = next(reply for reply in closed if not reply["to_read"].get("next"))
     assert last["to_read"]["not_read"] > 0 and any("closed to assistants" in note for note in last["notes"])
 
@@ -200,23 +202,22 @@ def shown(root, path):
 
 def test_an_earlier_version_goes_with_its_page_into_and_out_of_a_closed_folder(home):  # noqa: F811
     """Defect: a version is judged by the path of its time, and its page has moved since."""
+    write(home, BEFORE, page("Before", "Nothing."))
     path = version(home, BEFORE)
     write(home, f"{CLOSED}/trunks.md", page("Trunks", "Nothing.", IDENTITY))
     close(home)
     assert shown(home, path)["not_shown"] and QUIET not in json.dumps(ask_everything(home, "Mira swims"))
 
     (home / CLOSED / "trunks.md").rename(home / NOTES / "trunks.md")
-    path = version(home, f"{CLOSED}/trunks.md")
     assert QUIET in shown(home, path)["text"]
 
 
-def test_what_has_no_live_page_is_judged_by_the_path_it_records(home):  # noqa: F811
-    open_, closed = version(home, BEFORE), None
+@pytest.mark.parametrize("recorded", [BEFORE, f"{CLOSED}/gone.md"])
+def test_what_leads_to_no_page_that_stands_is_not_shown(home, recorded):  # noqa: F811
+    path = version(home, recorded)
     close(home)
-    assert QUIET in shown(home, open_)["text"]
 
-    closed = version(home, f"{CLOSED}/gone.md")
-    assert shown(home, closed)["not_shown"]
+    assert shown(home, path)["not_shown"] and QUIET not in json.dumps(ask_everything(home, "Mira swims"))
 
 
 @pytest.mark.parametrize(("folder", "is_shown"), [(NOTES, True), (CLOSED, False)])
@@ -227,15 +228,16 @@ def test_a_bin_entry_is_judged_by_its_old_path(home, folder, is_shown):  # noqa:
 
     replies = ask_everything(home, "Mira swims")
 
-    assert {entry, f"{entry}.meta.json"} == set(found(replies[0]))
-    assert (QUIET in json.dumps(replies)) is is_shown
+    assert len(replies[0]["found"]) == 2
+    assert (QUIET in json.dumps(replies)) is is_shown and ("letter" in json.dumps(replies)) is is_shown
     assert all(("not_shown" in place) is not is_shown for place in listed(replies))
 
 
-@pytest.mark.parametrize(("folder", "is_shown"), [(NOTES, True), (CLOSED, False), (None, False)])
-def test_a_failed_save_of_a_page_that_never_existed_is_judged_by_its_target(home, folder, is_shown):  # noqa: F811
-    """A save without a target, like any place that nothing leads to a page, is only named while a folder is closed."""
-    arguments = {"content": f"Mira swims, {QUIET}."} | ({"path": f"{folder}/never.md"} if folder else {"title": "Never"})
+@pytest.mark.parametrize(("target", "is_shown"), [
+    (f"{NOTES}/pool.md", True), (f"{NOTES}/never.md", False), (f"{NOTES}/Pool.md", False), (f"{CLOSED}/never.md", False), (None, False)])
+def test_a_failed_save_is_shown_only_when_its_target_stands_in_an_open_folder(home, target, is_shown):  # noqa: F811
+    write(home, f"{NOTES}/pool.md", page("Pool", "Nothing."))
+    arguments = {"content": f"Mira swims, {QUIET}."} | ({"path": target} if target else {"title": "Never"})
     with write_intake._write(home, create=True) as conn:
         conn.execute(
             "INSERT INTO intake(id, command, arguments, principal, state, accepted_at, updated_at, next_attempt_at)"
@@ -263,6 +265,7 @@ def test_a_collection_that_moved_into_a_closed_folder_takes_its_rows_along(home)
 
 def test_a_line_of_the_activity_log_and_of_an_index_follows_the_page_it_is_about(home):  # noqa: F811
     write(home, f"{CLOSED}/trunks.md", page("Trunks", "Nothing."))
+    write(home, f"{KB}/Notes/pool.md", page("Pool", "Nothing."))
     (home / KB / "log.md").write_text(
         f"# Log\n\n## [2026-01-02] edit | Health/trunks\n\nMira swims, {QUIET}\n\n## [2026-01-01] edit | Notes/pool\n\nMira swims, open\n")
     (home / KB / "index.md").write_text(f"# Index\n\n- [[trunks]] - Mira swims, {QUIET}\n")
@@ -299,7 +302,7 @@ def test_nothing_is_looked_up_while_no_folder_is_closed(world, monkeypatch):
     from evermatter.forget import databases, homes
 
     collection(world)
-    monkeypatch.setattr(homes.Homes, "pages", lambda *_: pytest.fail("the pages were looked up"))
+    monkeypatch.setattr(homes.Homes, "learn", lambda *_: pytest.fail("the pages were looked up"))
     monkeypatch.setattr(databases.Database, "asked", lambda *_: pytest.fail("the store was asked"))
 
     assert QUIET in json.dumps(parts(world, "Mira swims"))
@@ -321,7 +324,7 @@ def test_a_name_with_the_words_in_a_closed_folder_is_not_in_the_reply(home):  # 
     said = json.dumps([[reply["found"], reply["to_read"], reply["diagnostics"], reply["not_checked"]] for reply in replies]).lower()
     assert "mira-swims" not in said and "mira swims" not in said and QUIET not in said
     first = replies[0]["found"]
-    assert {entry.get("path") for entry in first} == {None, f"{CLOSED}/plain.md"}
+    assert "plain" not in said and "week" not in said and not any("path" in entry for entry in first)
     [named] = [entry for entry in first if "memory_id" in entry]
     assert named["memory_id"] == IDENTITY and named["inside"] == CLOSED and named["kind"] == "page" and named["not_shown"]
     assert len(first) == 4 and all(entry["folder"] == "memory folder" for entry in first)
@@ -350,15 +353,15 @@ def test_the_check_number_of_a_text_that_is_not_shown_says_nothing_about_it(home
 
     def checks():
         reply = find(home, "Mira swims")
-        return {entry["path"]: reference["check"] for entry, reference in
+        return {entry.get("path"): reference["check"] for entry, reference in
                 zip(reply["found"], reply["diagnostics"]["places"], strict=True)}
 
     one, two = checks(), checks()
 
     assert one[f"{NOTES}/pool.md"] == two[f"{NOTES}/pool.md"]
-    for hidden in (f"{CLOSED}/pool.md", ".env"):
+    for hidden in (None, ".env"):
         assert one[hidden] != two[hidden] and len(one[hidden]) == 64
-    assert one[f"{CLOSED}/pool.md"] != one[f"{NOTES}/pool.md"]
+    assert one[None] != one[f"{NOTES}/pool.md"]
 
 
 def test_a_secret_of_the_store_is_a_secret_in_its_copy(home):  # noqa: F811

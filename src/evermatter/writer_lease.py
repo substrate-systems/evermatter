@@ -120,7 +120,7 @@ _IMPLICIT_RETRY_TTL_SECONDS = 600.0
 STORED_WORDS = StoredWords(
     folder=LEASES, files=("idempotency-*.sqlite",), kind="stored reply",
     secrets=("commit_token", "commit_secret"), memory="receipt_root", is_memory=lambda value, root: os.path.realpath(value) == os.path.realpath(root),
-    home=Home(("result.leaf_result.ref", "result.path", "arguments.path", "arguments.manifest_path", "arguments.collection")),
+    home=Home(("arguments.collection",), every=True),
 )
 
 _REQUEST_BOUND_REMOTE_SURFACES = frozenset({"mcp", "rest"})

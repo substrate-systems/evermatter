@@ -23,10 +23,10 @@ UUID_RE = re.compile(r"(?<![0-9a-fA-F-])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-
 WIKILINK_RE = re.compile(r"\[\[([^\[\]\n|#]{1,400})")
 _FILE_ENDING_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{1,6}(?![A-Za-z0-9])")
 #: Signs that no path holds, so a written path starts after the last of them.
-_NOT_IN_PATH_RE = re.compile(r"[\n\t\"'`\[\]()|<>{}]")
+NOT_IN_PATH_RE = re.compile(r"[\n\t\"'`\[\]()|<>{}]")
 _MAX_PATH_CHARS = 400
 #: An entry of the activity log names its page after the bar, without a file ending.
-LOG_HEADING_RE = re.compile(r"^## \[[^\]\n]*\] [^|\n]*\|[ \t]*([^\n]+?)[ \t\r]*$", re.MULTILINE)
+LOG_HEADING_RE = re.compile(r"^## \[[^\]\n]*+\] [^|\n]*+\|([^\n]++)", re.MULTILINE)
 _NOTE_SUFFIX = ".md"
 #: A file name inside a sentence can start at any of its last words.
 _MAX_NAME_WORDS = 16
@@ -66,28 +66,42 @@ class Links:
                     return
                 keep(match)
 
-    def tails(self) -> Iterator[str]:
-        return (name.rpartition("/")[2] for name in self.names)
-
 
 def plain_name(path: str) -> str:
     return fold(path.strip().replace("\\", "/")).removesuffix(_NOTE_SUFFIX)
 
 
-def _written_names(text: str, ending: re.Match[str]) -> Iterator[str]:
+def _written(text: str, ending: re.Match[str]) -> str:
+    """What stands before a file ending and can belong to its path; empty when nothing there is written as a path."""
     before = text[max(0, ending.start() - _MAX_PATH_CHARS) : ending.start()]
-    note = ending[0].lower() == _NOTE_SUFFIX
-    if not note and "/" not in before and "%" not in before:
-        return
-    written = _NOT_IN_PATH_RE.split(before)[-1] + ending[0]
+    if ending[0].lower() != _NOTE_SUFFIX and "/" not in before and "%" not in before:
+        return ""
+    return NOT_IN_PATH_RE.split(before)[-1] + ending[0]
+
+
+def _written_names(text: str, ending: re.Match[str]) -> Iterator[str]:
+    written = _written(text, ending)
     if "%" in written:
         written = unquote(written)
     if "/" in written:
         yield plain_name(written)
-    elif note:
+    elif ending[0].lower() == _NOTE_SUFFIX:
         words = written.split()
         for start in range(max(0, len(words) - _MAX_NAME_WORDS), len(words)):
             yield plain_name(" ".join(words[start:]))
+
+
+def linked_names(text: str) -> Iterator[tuple[int, int]]:
+    """Where in a text the names of files stand that it links to or writes out."""
+    for pattern in (WIKILINK_RE, LOG_HEADING_RE):
+        for match in pattern.finditer(text):
+            yield match.start(1) + match[1].rfind("/") + 1, match.end(1)
+    for ending in _FILE_ENDING_RE.finditer(text):
+        written = _written(text, ending)
+        if "/" in written or ending[0].lower() == _NOTE_SUFFIX:
+            tail = written[written.rfind("/") + 1 :]
+            words = tail.split(maxsplit=max(0, len(tail.split()) - _MAX_NAME_WORDS)) if "/" not in written else [tail]
+            yield ending.end() - len(words[-1] if words else tail), ending.end()
 
 
 #: A name as digests: of the whole path first, then of each shorter end of it, its file name last.
@@ -145,7 +159,7 @@ class ToRead:
 
 
 @dataclass(slots=True)
-class _Names:
+class Names:
     """The names of many texts, asked whether a link means one of them."""
 
     ids: set[int] = field(default_factory=set)
@@ -176,9 +190,9 @@ class Ties:
     done: bool = False
     #: The numbers of the caller's known pages that were met.
     met: set[int] = field(default_factory=set)
-    _all: _Names = field(default_factory=_Names)
-    _sources: _Names = field(default_factory=_Names)
-    _targets: _Names = field(default_factory=_Names)
+    _all: Names = field(default_factory=Names)
+    _sources: Names = field(default_factory=Names)
+    _targets: Names = field(default_factory=Names)
     #: File names that a found place links to where no text has that path, as when a file was moved.
     _moved: set[int] = field(default_factory=set)
     _named: set[int] = field(default_factory=set)
@@ -214,10 +228,10 @@ class Ties:
 
     def _let_go(self) -> None:
         """Keep of all texts only what tells later whether the line of a log names a found place."""
-        kept = _Names()
+        kept = Names()
         for text in self.texts:
             kept.add([name for name in text.names if name[-1] in self._sources.files])
-        self._all, self._targets, self.texts = kept, _Names(), []
+        self._all, self._targets, self.texts = kept, Names(), []
         for numbers in (self.said, self._moved, self._named, self._here, self._families):
             numbers.clear()
 
@@ -227,7 +241,7 @@ class Ties:
             self.said.update(text.beside)
 
     def _source(self, number: int, text: Text, asked: list[tuple[int, set[int], Name]]) -> None:
-        own = _Names()
+        own = Names()
         if asked:
             own.add(text.names)
         for page, ids, name in asked:

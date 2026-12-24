@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .. import request_budget
+from .. import access, request_budget
 from ..cli_ops import OpError
 from . import reply
 from .folders import Places
@@ -109,10 +109,11 @@ def _sweep() -> None:
             _sweeper.start()
 
 
-def _run(asked: str, name: str) -> Run | None:
+def _run(asked: str, name: str, key: bytes = b"") -> Run | None:
     with _runs_lock:
         if not name:
             run = Run(asked, asked_at=time.monotonic())
+            run.key = key or run.secret
             while len(_runs) >= _RUNS_KEPT:
                 # A finished search can be made again, and one that still runs would lose what it has read.
                 del _runs[min(_runs, key=lambda name: (not _runs[name].ties.done, _runs[name].asked_at))]
@@ -138,12 +139,15 @@ def _find(vault_root: Path, wordings: Sequence[str], known: tuple[str, ...], nex
         raise _start_again("`next` is not a value that this search gave.")
     clock = Clock(_left, _REPLY_RESERVE_SECONDS, request_budget.DELIVERY_RESERVE_SECONDS)
     asked = hashlib.sha256(repr((str(vault_root), tuple(wordings), known)).encode("utf-8", "surrogatepass")).hexdigest()
-    run = _run(asked, mark["run"] if mark else "")
+    # The number in `next` stands on names that a reply may not say. Only where any process can go on with it, and the
+    # caller thus reads the files himself, is it made with a key that each process finds.
+    key = b"" if clock.limited else repr(access.policy_file_stamp(vault_root)).encode()
+    run = _run(asked, mark["run"] if mark else "", key)
     if run is None:
         if clock.limited:
             raise _start_again("This search is no longer known here, as after a restart of the program.")
         # With no time limit the whole search runs again, and the check numbers tell whether its lists are the same.
-        run = _run(asked, "")
+        run = _run(asked, "", key)
     assert run is not None
     left = _left()
     if not run.lock.acquire(timeout=_WAIT_SECONDS if left is None else max(0.0, left - _REPLY_RESERVE_SECONDS)):
@@ -202,7 +206,7 @@ def _answer(
     try:
         if scan.homes.closed and (run.places or run.ties.items):
             # Where the pages stand now is learned before the first text, and the next call goes on with it.
-            scan.homes.pages()
+            scan.homes.learn()
         after = part.fill(at, check=mark["check"] if mark else "", complete=complete)
     except Stopped:
         after = at
@@ -239,7 +243,7 @@ def _in_full(part: Part, run: Run, at: Position, check: str, answer: dict[str, A
 def _check(run: Run, at: Position) -> str:
     """A number for what the lists gave before a position. It holds no word of them."""
     before = [place.at for place in run.places[: at.place]], [item.text.at for item in run.ties.items[: at.item]]
-    return hashlib.sha256(repr(before).encode("utf-8", "replace")).hexdigest()[:16]
+    return hashlib.blake2b(repr(before).encode("utf-8", "replace"), key=run.key[:64], digest_size=8).hexdigest()
 
 
 def _notes(words: Wordings, known: tuple[str, ...], run: Run, *, complete: bool, counted: bool) -> list[str]:
@@ -257,7 +261,7 @@ def _notes(words: Wordings, known: tuple[str, ...], run: Run, *, complete: bool,
             "still be missing. Call again with `next` from to_read: the search goes on from the last place read."
         )
         return notes
-    notes.append(reply.LAST_LOOK)
+    notes += [reply.LAST_LOOK, reply.UNKNOWN_FORMS]
     if missing := [number for number in range(1, len(known) + 1) if number not in run.ties.met]:
         notes.append(f"Known page {reply.numbers(missing)} was not found. Check its reference or path.")
     return notes

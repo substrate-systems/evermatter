@@ -300,9 +300,10 @@ def test_a_version_is_shown_unless_the_owner_closed_the_folder_of_its_page(home)
     config = home / KB / "_access.yaml"
     config.write_text("excluded:\n  - Notes/Private\n", encoding="utf-8")
     assert access.refuse_if_excluded(home, path)
-    closed = {entry["path"]: entry for entry in find(home, "Mira swims")["found"]}
+    closed = {entry["kind"]: entry for entry in find(home, "Mira swims")["found"]}
 
-    assert not closed[path]["text"] and not closed[version]["text"] and closed[version]["not_shown"]
+    assert closed["page"]["not_shown"] and "path" not in closed["page"] and not closed["page"]["text"]
+    assert closed[open_[version]["kind"]]["not_shown"] and "it was said" not in json.dumps(closed)
 
 
 # Several memories on one computer.

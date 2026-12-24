@@ -15,9 +15,10 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 
+from ..stored_words import secret_names
 from . import databases, folders, passages, unpack
 from .folders import Address, File, Places
-from .homes import Homes
+from .homes import Header, Homes
 from .letters import Wordings
 from .passages import Unit
 from .ties import Links, Text, Ties, ends, mark, plain_name
@@ -28,14 +29,13 @@ WINDOW_BYTES = 8 * 1024 * 1024
 #: Bytes that are no text are searched up to this size; the rest of a larger file is not checked.
 MAX_BINARY_BYTES = 64 * 1024 * 1024
 _ATTEMPTS = 3
-#: Texts that one file may add, and as many places again. A file with more is counted as not checked.
+#: Texts and links that one file may add, and as many places again. A file with more is counted as not checked.
 MAX_TEXTS = 100_000
 #: The pass after the last one, which looks once more over what the program cannot build again.
 AGAIN = folders.LAST + 1
 #: How many times as long as a wording its written form can be: letters of several bytes, escaped or packed.
 _WRITTEN_OUT = 12
 
-_TITLE_RE = re.compile(r"^title:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
 _HEX_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -79,9 +79,9 @@ class Run:
     looks: dict[int, tuple[tuple[int, ...], object]] = field(default_factory=dict)
     reading: tuple[int, ...] = ()
     began: object = None
-    #: The ids in the headers of pages, kept only while a folder is closed.
-    homes: dict[int, tuple[tuple[int, int], frozenset[str]]] = field(default_factory=dict)
-    #: How many texts with a wording, and how many others, the file that is being read has added.
+    #: What the headers of pages say of their places, kept only while a folder is closed.
+    homes: dict[int, Header] = field(default_factory=dict)
+    #: How many texts with a wording, and how many other texts and links, the file that is being read has added.
     added: Counter[bool] = field(default_factory=Counter)
     #: How many of the places earlier replies have listed. Their numbers stay.
     handed: int = 0
@@ -95,6 +95,8 @@ class Run:
     asked_at: float = 0.0
     #: Makes the check numbers of places that are not shown mean nothing outside this search.
     secret: bytes = field(default_factory=lambda: secrets.token_bytes(16))
+    #: The same for the number of the lists up to a place.
+    key: bytes = b""
 
     @property
     def elsewhere(self) -> dict[int, str]:
@@ -321,9 +323,7 @@ class Scan:
                 place = Place(unit.at, unit.kind, check, shown.hidden)
                 text.found = True
         else:
-            found = passages.hits(unit.pieces, self.wordings, unit.at.over)
-            linked = self.wordings.in_names(self._links(unit).tails())
-            if found or linked or named:
+            if passages.hits(unit.pieces, self.wordings, unit.at.over) or named:
                 shown = self.shown(unit, reading=True)
                 place = Place(unit.at, unit.kind, unit.check, shown.hidden)
                 text.found = True
@@ -331,29 +331,62 @@ class Scan:
                     text.beside = () if text.hidden else tuple(
                         passages.said(text_) for _a, _b, text_ in passages.paragraphs(unit.whole))
                 elif not shown.hidden and not unit.export:
-                    beside = (passages.said(text_) for _piece, text_ in passages.sayings(unit, secrets=self.keeps_secrets(file)))
+                    beside = (passages.said(text_) for _piece, text_ in passages.sayings(unit, secrets=self.keeps_secrets(unit)))
                     text.beside = tuple(paragraph for paragraph in beside if paragraph not in shown.shown)
         # Most rows of a large file name nothing and are named by nothing.
         versions = unit.row is not None and len(unit.row.table.key) > 1 and not text.silent
         if not (text.found or text.ids or text.names or text.link_ids or text.links or versions):
             return
         # Counted apart, so that rows which only name other pages push no found place out.
-        run.added[text.found] += 1
+        run.added[False] += len(text.link_ids) + len(text.links) + (not text.found)
+        run.added[True] += text.found
         if run.added[text.found] > MAX_TEXTS:
             run.unread[Address(file.address)] = unit.kind
             return
+        if run.added[False] > MAX_TEXTS:
+            run.unread[Address(file.address)] = unit.kind
+            text.link_ids, text.links = frozenset(), ()
         # A store that nobody vouches for is one place, however many of its rows hold the words.
         if place is not None and not (self.places.hidden(file) and run.places and run.places[-1].at.file == unit.at.file):
             self._list(place)
         run.ties.add(text)
 
-    def withheld(self, unit: Unit, entry: str = "") -> str:
-        """Why the access rule keeps a text back, or one entry of a text of many, as the folders stand now."""
-        if not self.homes.closed:
-            return ""
-        pieces = list(unpack.texts(entry, unpack.Allowance(stop=self.clock))) if entry else unit.pieces
+    def withheld(self, unit: Unit) -> str:
+        """Why the access rule keeps a text back, as the folders stand now."""
         return self.homes.withheld(
-            unit.file, self.places.words(unit.file), pieces, entry=entry, looked_up=unit.looked_up)
+            unit.file, self.places.words(unit.file), unit.pieces, looked_up=unit.looked_up,
+            whole=lambda: self._all_of(unit.file, unit.kind))
+
+    def _entry_withheld(self, unit: Unit, entry: str, pieces: list[Piece], *, reading: bool = False) -> str:
+        """Why one entry of a text of many is not shown. While `reading`, folders are not asked yet."""
+        words = self.places.words(unit.file)
+        if reason := self.places.whose(unit.file, _names_memory(pieces, words), words):
+            return reason
+        if _can_hold_a_key(unit.file, entry, pieces):
+            return folders.SECRET
+        return "" if reading else self.homes.withheld(
+            unit.file, words, pieces, entry=entry, whole=lambda: self._all_of(unit.file, unit.kind))
+
+    def _all_of(self, file: File, kind: str) -> Iterator[list[Piece] | None]:
+        """Every text of a file, and None for what cannot be read."""
+        if databases.may_be_database(file.path, file.size):
+            try:
+                with databases.opened(file.path, self.clock, records=self.places.records(file)) as database:
+                    for row in (row for table in database.tables for row in database.rows(table, None)):
+                        unit = self.row_unit(file, kind, row)
+                        yield from (unit.pieces, None) if unit.unread else (unit.pieces,)
+                        self._look()
+                    if database.partial or database.end or database.computed or not database.reached():
+                        yield None
+                return
+            except databases.NotADatabase:
+                pass
+        at: Address | None = Address(file.address)
+        while at is not None:
+            unit = self.unit(file, kind, at)
+            yield from (unit.pieces, None) if unit.unread else (unit.pieces,)
+            at = unit.next
+            self._look()
 
     def shown(
         self, unit: Unit, numbers: set[int] | None = None, *, full: bool = False, reading: bool = False,
@@ -363,24 +396,25 @@ class Scan:
         if hidden:
             return passages.View(hidden=hidden)
         if not unit.lines:
-            shown = passages.view(
-                unit, self.wordings, passages.hits(unit.pieces, self.wordings, unit.at.over), secrets=self.keeps_secrets(unit.file), full=full)
-            if self.wordings.in_names(self._links(unit).tails()):
-                shown.where.append("a link")
-            return shown
-        view = passages.View(more=True)
-        words = self.places.words(unit.file)
+            return passages.view(
+                unit, self.wordings, passages.hits(unit.pieces, self.wordings, unit.at.over), secrets=self.keeps_secrets(unit), full=full)
+        view, checks = passages.View(more=True), []
         numbers = passages.lines_with(unit, self.wordings) if numbers is None else numbers
         first = unit.at.line - 1
         reasons = set()
         for line, entry in passages.entries(unit, numbers):
-            if reason := self.places.whose(unit.file, _names_memory(entry, words), words) or (
-                "" if reading else self.withheld(unit, entry)
-            ):
-                reasons.add(reason)
+            pieces = list(unpack.texts(entry, unpack.Allowance(stop=self.clock)))
+            text = ""
+            if not (reason := self._entry_withheld(unit, entry, pieces, reading=reading)):
+                text = passages.readable(entry, pieces, self.wordings, full=full)
+            if not text:
+                reasons.add(reason or folders.SECRET)
                 continue
+            checks.append(_check(pieces, entry))
             view.where += [f"line {number + first}" for number in sorted(numbers) if line <= number <= line + entry.count("\n")]
-            view.parts.append((f"line {line + first}", passages.readable(entry, self.wordings, full=full)[0]))
+            view.parts.append((f"line {line + first}", text))
+        # Of the entries that are shown alone, or a guess at the others could be tried on the number.
+        view.check = passages.check_of(*checks)
         if reasons:
             view.hidden, view.withheld = ("", min(reasons)) if view.parts else (min(reasons), "")
         return view
@@ -390,18 +424,22 @@ class Scan:
         file, words = unit.file, self.places.words(unit.file)
         if hidden := self.places.hidden(file):
             return hidden
-        if words is None:
-            return ""
-        cells = unit.row.cells if unit.row is not None else None
-        if cells is not None and any(value in words.secrets for value in cells.values() if isinstance(value, str)):
+        cells = unit.row.cells.values() if unit.row is not None else ()
+        if any(value in secret_names() for value in cells if isinstance(value, str)):
             return folders.SECRET
         if unit.lines:
             return ""
-        return self.places.whose(file, next(_values(unit, words.memory), "") if words.memory else "", words)
+        if unit.row is None and _can_hold_a_key(file, unit.whole, unit.pieces):
+            return folders.SECRET
+        return "" if words is None else self.places.whose(
+            file, next(_values(unit.pieces, words.memory), "") if words.memory else "", words)
 
-    def keeps_secrets(self, file: File) -> bool:
-        words = self.places.words(file)
-        return words is not None and bool(words.secrets)
+    def keeps_secrets(self, unit: Unit) -> bool:
+        """Whether a key can stand in the text beside its own field, as in the written form of a document."""
+        words = self.places.words(unit.file)
+        return (words is not None and bool(words.secrets)) or any(
+            piece.secret or ((piece.opened or piece.binary) and any(name in piece.text for name in secret_names()))
+            for piece in unit.pieces)
 
     # What a text links to and which page it is.
 
@@ -428,7 +466,7 @@ class Scan:
             family = unit.row.family and mark(repr((unit.at.file, unit.row.family)))
             for name in unit.row.names:
                 (names if name.lower().endswith(".md") else ids).add(plain_name(name))
-            silent = next(passages.sayings(unit, secrets=self.keeps_secrets(unit.file)), None) is None
+            silent = next(passages.sayings(unit, secrets=self.keeps_secrets(unit)), None) is None
         return Text(
             unit.at, unit.kind, frozenset(map(mark, ids)), tuple(map(ends, names)), frozenset(map(mark, links.ids)),
             tuple(map(ends, links.names)), family, unit.lines, unit.page, self._hidden(unit), silent=silent,
@@ -438,8 +476,8 @@ class Scan:
         from .. import originals
 
         ids.update(passages.identities(header))
-        if (title := _TITLE_RE.search(header)) is not None:
-            names.add(plain_name(title[1].strip("\"'")).replace("/", " "))
+        if (title := passages.TITLE_RE.search(header)) is not None:
+            names.add(plain_name(title[1].strip().strip("\"'")).replace("/", " "))
         if piece.where is None and file.folder.role == folders.MEMORY and any(
             key in header for key in (*originals.SCALAR_POINTERS, originals.NESTED_PATH_KEY)
         ):
@@ -487,13 +525,9 @@ class Scan:
 
     # Reading one text, also a second time for a reply.
 
-    def _allowance(self, file: File) -> unpack.Allowance:
-        words = self.places.words(file)
-        return unpack.Allowance(stop=self.clock, secrets=() if words is None else words.secrets)
-
     def unit(self, file: File, kind: str, at: Address) -> Unit:
         """A file as one text, or the part of a long one that starts at `at`."""
-        allowance = self._allowance(file)
+        allowance = unpack.Allowance(stop=self.clock)
         with folders.opened(file) as stream:
             stream.seek(at.start)
             data = stream.read(WINDOW_BYTES + 1)
@@ -513,7 +547,7 @@ class Scan:
                 cut = cut or not over
                 after = replace(at, start=at.start + begin, line=at.line + data.count(b"\n", 0, begin), over=over)
         pieces = list(unpack.pieces(data, allowance))
-        unit = Unit(file, kind, at, pieces, passages.check_of(data), unread=cut or allowance.cut or allowance.opaque, next=after)
+        unit = Unit(file, kind, at, pieces, _check(pieces, data), unread=cut or allowance.cut or allowance.opaque, next=after)
         # A document that is written over several lines is one entry, wherever it is kept.
         unit.lines = bool(unit.whole) and (lines or (_by_lines(file, kind) and not (
             pieces[0].opened and "\n" in unit.whole.strip())))
@@ -531,14 +565,17 @@ class Scan:
         return begin, over
 
     def row_unit(self, file: File, kind: str, row: databases.Row) -> Unit:
-        allowance, pieces = self._allowance(file), []
+        allowance, pieces = unpack.Allowance(stop=self.clock), []
         for name, value in row.cells.items():
             secret, where = name in allowance.secrets, unpack.Field(name)
+            if isinstance(value, databases.Damaged):
+                allowance.opaque, value = True, value.raw
             if isinstance(value, bytes):
                 pieces.extend(unpack.pieces(value, allowance, where, secret=secret))
             else:
                 pieces.extend(unpack.values(value, allowance, where, secret=secret))
-        check = passages.check_of(row.table.name, row.key, sorted(row.cells.items()))
+        key = [value for name, value in zip(row.table.key, row.key, strict=False) if name not in allowance.secrets] or row.number
+        check = passages.check_of(row.table.name, key, _check(pieces, sorted(row.cells.items())))
         return Unit(file, kind, Address(file.address, mark(row.table.name), row.address), pieces, check, row=row,
                     unread=row.unread or allowance.cut or allowance.opaque)
 
@@ -575,7 +612,12 @@ class Scan:
             with databases.opened(file.path, self.clock, records=self.places.records(file)) as database:
                 run.databases = True
                 self._tables(file, kind, database)
-                partial, end = database.partial, database.end
+                reached: list[bool] = []
+                whole = run.rank == folders.LAST or (
+                    self._whole_unit(lambda database=database, reached=reached: reached.append(database.reached())) and reached[0])
+                partial, end = database.partial or not whole, database.end
+                # The owner of a declared store knows what such a column says.
+                partial = partial or (database.computed and self.places.words(file) is None)
             if not database.changed:
                 break
             del run.places[kept[0] :]
@@ -593,7 +635,7 @@ class Scan:
 
     def _after_the_last_page(self, file: File, kind: str, at: Address) -> Unit:
         data = databases.bytes_after(file.path, at.start)
-        pieces = list(unpack.left_over(data, self._allowance(file)))
+        pieces = list(unpack.left_over(data, unpack.Allowance(stop=self.clock)))
         return Unit(file, kind, at, pieces, passages.check_of(data), unread=True)
 
     def _tables(self, file: File, kind: str, database: databases.Database) -> None:
@@ -649,17 +691,17 @@ class Scan:
         view = passages.View()
         if unit is None or not unit.lines:
             return view
-        words, first = self.places.words(unit.file), unit.at.line - 1
+        first = unit.at.line - 1
         for line, entry in passages.entries(unit, self._lines_that_tie(unit)):
             pieces = list(unpack.texts(entry, unpack.Allowance(stop=self.clock)))
-            if any(passages.spans(piece, self.wordings) for piece in pieces) or self.places.whose(
-                unit.file, _names_memory(entry, words), words
+            if any(passages.spans(piece, self.wordings) for piece in pieces) or self._entry_withheld(
+                unit, entry, pieces, reading=True
             ):
                 continue
-            if reason := self.withheld(unit, entry):
+            if reason := self._entry_withheld(unit, entry, pieces):
                 view.withheld = reason
             else:
-                view.parts.append((f"line {line + first}", passages.readable(entry, self.wordings, full=True)[0]))
+                view.parts.append((f"line {line + first}", passages.readable(entry, pieces, self.wordings, full=True)))
         return view
 
     def _lines_that_tie(self, unit: Unit) -> Iterator[int]:
@@ -673,17 +715,27 @@ class Scan:
                 yield number
 
 
-def _names_memory(entry: str, words: folders.StoredWords | None) -> str:
+def _check(pieces: list[Piece], stored: object) -> str:
+    """The number of a text as it is stored, or without the keys in it, which nobody may try a guess on."""
+    if any(piece.secret for piece in pieces):
+        stored = [(str(piece.where), piece.text) for piece in pieces if not (piece.secret or piece.opened or piece.binary)]
+    return passages.check_of(stored)
+
+
+def _can_hold_a_key(file: File, text: str, pieces: list[Piece]) -> bool:
+    """Whether a text that is no document names a key, which can then stand anywhere in it. A page is a person's own text."""
+    return bool(text) and not pieces[0].opened and not file.rel.lower().endswith(".md") and (
+        any(piece.secret for piece in pieces) or any(name in text for name in secret_names()))
+
+
+def _names_memory(pieces: list[Piece], words: folders.StoredWords | None) -> str:
     """The memory that one line of a shared log names; empty when it names none."""
-    if words is None or not words.memory or not entry.startswith("{"):
-        return ""
-    return next((piece.text for piece in unpack.texts(entry, unpack.Allowance())
-                 if piece.where is not None and piece.where.parent is None and piece.where.name == words.memory), "")
+    return next(_values(pieces, words.memory), "") if words is not None and words.memory else ""
 
 
-def _values(unit: Unit, name: str) -> Iterator[str]:
+def _values(pieces: list[Piece], name: str) -> Iterator[str]:
     """The values of one named field at the top of a document or row."""
-    return (piece.text for piece in unit.pieces if piece.where is not None and piece.where.parent is None and piece.where.name == name)
+    return (piece.text for piece in pieces if piece.where is not None and piece.where.parent is None and piece.where.name == name)
 
 
 def _never_text() -> frozenset[str]:

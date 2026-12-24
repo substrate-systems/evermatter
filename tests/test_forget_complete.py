@@ -380,7 +380,7 @@ def test_a_database_of_the_person_is_read_as_an_ordinary_one(home, name):  # noq
 
     [entry] = find(home, "Mira swims")["found"]
 
-    assert entry["path"] == f"{KB}/{name}" and entry["text"] == "words: Mira swims"
+    assert entry["path"] == f"{KB}/{name}" and entry["text"] == "[words] Mira swims"
 
 
 def test_deleted_rows_are_named_only_when_a_database_was_read_and_no_answer_denies_them(home, monkeypatch):  # noqa: F811

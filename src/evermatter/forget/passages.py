@@ -13,8 +13,8 @@ from . import unpack
 from .databases import Row
 from .folders import SECRET, UNKNOWN, Address, File
 from .letters import Wordings, fold
-from .ties import Links, mark
-from .unpack import Allowance, Piece
+from .ties import mark
+from .unpack import Piece
 
 #: An export up to this size is shown whole, and a longer paragraph by what stands around the words.
 ENTRY_CHARS = 4000
@@ -24,8 +24,10 @@ _MAX_AROUND = 20
 #: Shorter words stand in random bytes by chance.
 _LEAST_LETTERS_IN_BYTES = 4
 _NAMED_CHARS = 400
+_LINK_CHARS = 500
 
 HEADER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---", re.DOTALL)
+TITLE_RE = re.compile(r"^title:([^\n]*)", re.MULTILINE)
 #: Values that name something and say nothing: digests, references, paths, dates and numbers.
 _NAMING_RE = re.compile(r"[0-9a-fA-F-]{16,}|[\w+.-]+:\S+|[^\n]*/[^\n/]*\.\w{1,6}|[\d\s:.,TZ+-]*|[\[\]{}]+")
 
@@ -87,10 +89,18 @@ class View:
     #: Why nothing is shown, and why other entries of the same part of a log are not.
     hidden: str = ""
     withheld: str = ""
+    #: The check number of the shown entries of a log.
+    check: str = ""
 
     @property
     def text(self) -> str:
-        return "\n".join(f"{where}: {text}" if where else text for where, text in self.parts)
+        return "\n".join(labelled(where, text) for where, text in self.parts)
+
+
+def labelled(where: object, text: str) -> str:
+    """A text under the name of its field. With a colon behind it, the name would read as the scheme of an address, and
+    the filter that every reply passes would then drop the whole text for one key in it."""
+    return f"[{where}] {text}" if where else text
 
 
 def identities(header: str) -> set[str]:
@@ -214,10 +224,16 @@ def around(text: str, wordings: Wordings) -> list[str]:
     # In the form that is compared, or an accent on its own and a wide gap make the words longer than is looked at.
     text = _WIDE_RE.sub(lambda gap: "\n" if "\n" in gap[0] else " ", unicodedata.normalize("NFC", text))
     beside = wordings.longest + 80
+
+    def near(start: int, reach: int) -> str:
+        return text[max(0, start - reach) : start + _AROUND_CHARS + reach]
+
     ranges: list[list[int]] = []
     for count, start in enumerate(
         start for start in range(0, len(text), _AROUND_CHARS)
-        if wordings.lines(text[max(0, start - beside) : start + _AROUND_CHARS + beside])
+        # What makes a link of the words can begin further away than what is shown.
+        if wordings.lines(near(start, beside)) or (wordings.differ_in_names and wordings.lines(
+            near(start, beside), names=True) and wordings.lines(near(start, _LINK_CHARS)))
     ):
         if count == _MAX_AROUND:
             break
@@ -284,12 +300,6 @@ def lines_with(unit: Unit, wordings: Wordings) -> set[int]:
         for start, end in spans(piece, wordings, over if piece.line is None else wrapped):
             inside = piece.where is not None and piece.line is None
             numbers.update((1,) if inside else range(start, end + 1) if piece.line is None else (piece.line,))
-    if wordings.differ_in_names:
-        for number, line in enumerate(lines[over:], over + 1):
-            links = Links()
-            links.add(line)
-            if wordings.in_names(links.tails()):
-                numbers.add(number)
     return numbers
 
 
@@ -308,16 +318,16 @@ def entries(unit: Unit, numbers: Iterable[int]) -> Iterator[tuple[int, str]]:
         yield start, "\n".join(lines[start - 1 : kept]).rstrip()
 
 
-def readable(text: str, wordings: Wordings, *, full: bool) -> tuple[str, bool]:
-    """One entry as a person reads it, its fields by name, and whether something was left out."""
-    pieces = list(unpack.texts(text, Allowance()))
+def readable(text: str, pieces: list[Piece], wordings: Wordings, *, full: bool) -> str:
+    """One entry as a person reads it, its fields by name, without its keys."""
+    kept = any(piece.secret for piece in pieces)
     if pieces[0].opened:
-        text = "\n".join(f"{piece.where}: {piece.text}" for piece in pieces if _says(piece, False)) or text
-    if not wordings.lines(text) and (found := hits(pieces, wordings)):
+        text = "\n".join(labelled(piece.where, piece.text) for piece in pieces if _says(piece, False)) or ("" if kept else text)
+    if not wordings.lines(text) and (found := hits([piece for piece in pieces if _showable(piece, kept)], wordings)):
         text = found[0][0].text
     if full or len(text) <= ENTRY_CHARS:
-        return text, False
-    return "\n[…]\n".join(around(text, wordings)) or text[:ENTRY_CHARS], True
+        return text
+    return "\n[…]\n".join(around(text, wordings)) or text[:ENTRY_CHARS]
 
 
 def check_of(*parts: object) -> str:

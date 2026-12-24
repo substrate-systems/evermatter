@@ -188,7 +188,8 @@ APPEND_ONLY_TABLES = (*_V1_APPEND_ONLY_TABLES, "version_identity", "import_membe
 #: of trusting a copied one. ``item_date_state`` copies and resets to warming, as ``item_reference_state`` does.
 DERIVED_INDEX_TABLES = ("item_references", "field_spans", "field_span_state", "item_dates")
 
-_COLLECTION = "SELECT collection_id, manifest_path, source_path FROM collections WHERE collection_id"
+# The id leads to where the manifest stands now; `manifest_path` can still name the place it left.
+_COLLECTION = "SELECT collection_id, source_path FROM collections WHERE collection_id"
 _UNIT = "SELECT parent_ref, parent_path FROM store_unit_ids WHERE id"
 STORED_WORDS = StoredWords(
     family="collection-store", secrets=("query_cursor_key",), records=True,

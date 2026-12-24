@@ -239,7 +239,7 @@ def test_one_listed_place_is_fetched_in_full_and_in_parts(home):  # noqa: F811
         fetched += reply["found"][0]["text"]
         mark = reply["to_read"].get("next")
 
-    assert fetched == f"words: {text}"
+    assert fetched == f"[id] 1\n[words] {text}"
 
 
 def test_what_a_version_says_beyond_the_page_goes_to_the_list_to_read(home):  # noqa: F811
@@ -291,7 +291,7 @@ def test_reading_a_packed_text_stops_within_the_file(home):  # noqa: F811
     allowance = unpack.Allowance(stop=stop)
 
     with pytest.raises(unpack.Stopped):
-        for _piece in unpack.pieces(gzip.compress(json.dumps(["bc"] * 500_000).encode()), allowance):
+        for _piece in unpack.pieces(gzip.compress(json.dumps(["bc"] * 200_000).encode()), allowance):
             pass
     assert stop.looks == 4
 

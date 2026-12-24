@@ -32,6 +32,12 @@ _SUFFIXES = (".sqlite", ".sqlite3", ".db")  # nosemgrep: ep-word-set -- Customar
 #: How SQLite begins the two side files whose changes it reads itself.
 _SIDECAR_STARTS = {"-wal": b"\x37\x7f\x06", "-journal": b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"}
 _SMALLEST_PAGE = 512
+#: SQLite makes a `-shm` file of whole blocks of this size.
+_SHM_BLOCK = 32 * 1024
+#: From this size on a database has one page that belongs to nothing, for its locks.
+_LOCKED_PAGE_AT = 1 << 30
+#: What `PRAGMA table_xinfo` says of a column: one of a virtual table alone, and one that is worked out at each reading.
+_NO_VALUE, _WORKED_OUT = 1, 2
 #: The names under which SQLite gives the number of a row, unless a column has taken them.
 _NUMBER_NAMES = ("rowid", "_rowid_", "oid")  # nosemgrep: ep-word-set -- SQLite fixes these names.
 _PROGRESS_STEPS = 20_000
@@ -41,6 +47,17 @@ _UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 class Unreadable(Exception):
     """The file is a database that could not be read whole."""
+
+
+class Damaged(str):
+    """A text cell that is no UTF-8, with its bytes. What another encoding made of its letters is not known."""
+
+    __slots__ = ("raw",)
+
+    def __new__(cls, raw: bytes) -> Damaged:
+        made = super().__new__(cls, raw.decode("utf-8", "replace"))
+        made.raw = raw
+        return made
 
 
 class NotADatabase(Exception):
@@ -67,7 +84,7 @@ class Row:
     table: Table
     number: int | None
     key: tuple[object, ...]
-    #: Texts and byte values by column, and a typed row's values by the names of its fields.
+    #: Values by column, and a typed row's values by the names of its fields.
     cells: dict[str, object]
     #: The value of the first primary key column. Rows of several tables that share it are one entry with its versions.
     family: tuple[str, object] | None
@@ -108,6 +125,8 @@ class Database:
     partial: str = ""
     #: Where the last page ends, when more bytes follow it.
     end: int = 0
+    #: A column is worked out at each reading. What it takes to do that nobody can bound or stop, so it is not read.
+    computed: bool = False
     before: dict[str, tuple[int, int]] = field(default_factory=dict)
     _shared: dict[str, object] = field(default_factory=dict)
 
@@ -142,6 +161,21 @@ class Database:
         where = " AND ".join(f"{column} IS ?" for column, _value in known)
         rows = self._select(table, f"WHERE {where}" if where else "", tuple(value for _column, value in known))
         return next((row for row in rows if row.address == address), None)
+
+    def reached(self) -> bool:
+        """Whether the tables take up all pages of the file, but for the ones that SQLite counts as free."""
+        pages, free, kept, size = (
+            self.conn.execute(f"PRAGMA {name}").fetchone()[0] for name in ("page_count", "freelist_count", "auto_vacuum", "page_size"))
+        try:
+            used = self.conn.execute("SELECT count(*) FROM dbstat").fetchone()[0]
+        except sqlite3.OperationalError as error:
+            if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                raise Stopped from None
+            # This build of SQLite cannot count them. An empty list beside full pages still shows.
+            used = pages if any(table.declaration for table in self.tables) else 1
+        # A file that shrinks by itself keeps one page in a hundred, at most, for a list of its own.
+        spare = pages // 100 + 2 if kept else int(pages * size > _LOCKED_PAGE_AT)
+        return used + free + spare >= pages
 
     def asked(self, query: str, value: object) -> list[str]:
         """The texts that a store's own query gives for a value; none where this database lacks the tables for it."""
@@ -191,7 +225,7 @@ class Database:
             else:
                 cells = {column: value for column, value in cells.items() if column not in columns} | values
                 row.cells = {name: value for name, value in cells.items() if name in values and value is not None}
-        row.cells = {name: value for name, value in cells.items() if isinstance(value, (str, bytes)) and value} | row.cells
+        row.cells = {name: value for name, value in cells.items() if value is not None and value not in ("", b"")} | row.cells
         return row
 
     def _decoded(self, layout: Layout, table: str, columns: list[object]) -> dict[str, object]:
@@ -215,7 +249,8 @@ def opened(path: Path, stop: Callable[[], bool], *, records: bool = False) -> It
     before = state(path)
     try:
         with closing(_connected(path, before, stop)) as conn:
-            database = Database(conn, path, _tables(conn), set(), before=before)
+            tables, computed = _tables(conn)
+            database = Database(conn, path, tables, set(), computed=computed, before=before)
             if "-shm" not in before and before.keys() & {"-wal", "-journal"}:
                 database.partial = "the last changes of this database are in a file that only its program may open"
             if records:
@@ -224,6 +259,8 @@ def opened(path: Path, stop: Callable[[], bool], *, records: bool = False) -> It
             # With a write-ahead log the file keeps old pages until the program shortens it.
             if "-wal" not in before and before[""][0] > pages * size:
                 database.end = pages * size
+            elif "-wal" not in before and before[""][0] < pages * size:
+                database.partial = "the file ends inside a page"
             yield database
     except sqlite3.DatabaseError as error:
         _raise(error, path)
@@ -233,7 +270,7 @@ def _connected(path: Path, state: dict[str, tuple[int, int]], stop: Callable[[],
     mode = "mode=ro" if "-shm" in state else "mode=ro&immutable=1"
     conn = sqlite3.connect(f"{path.absolute().as_uri()}?{mode}", uri=True, timeout=1.0)
     try:
-        conn.text_factory = lambda raw: raw.decode("utf-8", "replace")
+        conn.text_factory = _as_text
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_UNPACKED_BYTES)
         conn.set_progress_handler(stop, _PROGRESS_STEPS)
         conn.execute("PRAGMA trusted_schema=OFF")
@@ -242,6 +279,13 @@ def _connected(path: Path, state: dict[str, tuple[int, int]], stop: Callable[[],
         conn.close()
         raise
     return conn
+
+
+def _as_text(raw: bytes) -> str:
+    try:
+        return raw.decode()
+    except UnicodeDecodeError:
+        return Damaged(raw)
 
 
 def _raise(error: sqlite3.DatabaseError, path: Path) -> None:
@@ -254,7 +298,11 @@ def _raise(error: sqlite3.DatabaseError, path: Path) -> None:
 
 
 def side_file(path: Path) -> bool:
-    """Whether SQLite keeps the file at `path` beside a database, and not a person who gave it such a name."""
+    """Whether SQLite keeps the file at `path` beside a database, and not a person who gave it such a name.
+
+    Opening a `-shm` file would drop the locks of this process, so its size and its database are asked instead. One that
+    they do not explain stays unread.
+    """
     for suffix in SIDECARS:
         if path.name.endswith(suffix):
             main = path.with_name(path.name.removesuffix(suffix))
@@ -263,14 +311,15 @@ def side_file(path: Path) -> bool:
             if (start := _SIDECAR_STARTS.get(suffix)) is not None:
                 with path.open("rb") as stream:
                     return stream.read(len(start)) == start
-            # Opening a `-shm` file would drop the locks of this process, so its database is asked instead.
+            size = path.stat().st_size
             try:
-                with opened(main, bool):
-                    return True
+                with opened(main, bool) as database:
+                    logged = database.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
             except NotADatabase:
                 return False
-            except Unreadable:
+            if not size or logged and size % _SHM_BLOCK == 0:
                 return True
+            raise Unreadable("a file beside a database is not what SQLite keeps there")
     return False
 
 
@@ -306,7 +355,9 @@ def state(path: Path) -> dict[str, tuple[int, int]]:
     return found
 
 
-def _tables(conn: sqlite3.Connection) -> list[Table]:
+def _tables(conn: sqlite3.Connection) -> tuple[list[Table], bool]:
+    """Every ordinary table, and whether one has a column that is worked out at each reading."""
+    computed = False
     tables = [Table("sqlite_master", ["type", "name", "sql"], ["type", "name"], "rowid", [], "")]
     unnumbered = {row[1] for row in conn.execute("PRAGMA table_list") if row[4]}
     for name, sql in conn.execute(
@@ -315,18 +366,19 @@ def _tables(conn: sqlite3.Connection) -> list[Table]:
         # A virtual table keeps its values in ordinary tables of its own, which are read.
         if sql.lstrip().upper().startswith("CREATE VIRTUAL"):
             continue
-        columns = conn.execute(f"PRAGMA table_info({_quoted(name)})").fetchall()
+        listed = conn.execute(f"PRAGMA table_xinfo({_quoted(name)})").fetchall()
+        columns = [column for column in listed if column[6] not in (_NO_VALUE, _WORKED_OUT)]
+        computed = computed or any(column[6] == _WORKED_OUT for column in listed)
         key = [column[1] for column in sorted((c for c in columns if c[5]), key=lambda c: c[5])]
-        naming = key[-1:]
+        naming, names = key[-1:], [column[1] for column in columns]
         for index in conn.execute(f"PRAGMA index_list({_quoted(name)})").fetchall():
             if index[2]:
-                naming += [part[2] for part in conn.execute(f"PRAGMA index_info({_quoted(index[1])})") if part[2]][-1:]
-        names = [column[1] for column in columns]
+                naming += [part[2] for part in conn.execute(f"PRAGMA index_info({_quoted(index[1])})") if part[2] in names][-1:]
         taken = {column.lower() for column in names}
         number = "" if name in unnumbered else next((number for number in _NUMBER_NAMES if number not in taken), "")
         exact = bool(number) or name in unnumbered
         tables.append(Table(name, names, key if number or key else names, number, list(dict.fromkeys(naming)), sql, exact))
-    return tables
+    return tables, computed
 
 
 def _know_rows(database: Database, stop: Callable[[], bool]) -> None:

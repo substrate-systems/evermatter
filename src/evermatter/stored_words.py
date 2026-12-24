@@ -29,6 +29,8 @@ class Home:
     lookups: tuple[tuple[str, str], ...] = ()
     #: What the path of the file says.
     named: Callable[[str], tuple[str, ...]] | None = None
+    #: Also every value that is as a whole a reference or a path, for a document that can be put together from many pages.
+    every: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -42,7 +44,8 @@ class StoredWords:
     files: tuple[str, ...] = ()
     #: What a person is told the store is; empty keeps the name that its folder or family gives.
     kind: str = ""
-    #: Columns and fields that hold a key or a token. In a table of names and values, such a name hides its row.
+    #: Columns and fields that hold a key or a token, in this store and wherever else a copy of it lies. In a table of
+    #: names and values, such a name hides its row.
     secrets: tuple[str, ...] = ()
     #: A database whose rows the record store's own modules decode.
     records: bool = False
@@ -51,19 +54,25 @@ class StoredWords:
     is_memory: Callable[[str, Path], bool] | None = None
 
 
-#: The folders that are not one memory's own.
-SHARED, LEASES, LOGS, HELPERS, JOURNALS = "shared", "leases", "logs", "helpers", "journals"
+#: The folder of a memory, then those that are not one memory's own.
+MEMORY, SHARED, LEASES, LOGS, HELPERS, JOURNALS = "memory", "shared", "leases", "logs", "helpers", "journals"
 
 _OWNERS = (
     "compiled_history", "source_corrections", "source_imports", "generated_fragment_store", "write_intake",
     "media_jobs", "review_state", "writer_lease", "logging_config", "install_hook", "collection_store.schema",
-    "collection_store.conversion", "collection_store.replica", "vault_store.relationships",
+    "collection_store.conversion", "collection_store.replica", "vault_store.relationships", "relation_review",
 )
 
 
 @lru_cache(maxsize=1)
 def _declared() -> tuple[StoredWords, ...]:
     return tuple(importlib.import_module(f".{owner}", __package__).STORED_WORDS for owner in _OWNERS)
+
+
+@lru_cache(maxsize=1)
+def secret_names() -> frozenset[str]:
+    """The fields that any owner declares as secret. A copy or an export of a store keeps their names."""
+    return frozenset(name for words in _declared() for name in words.secrets)
 
 
 def declaration(family: str | None, folder: str, rel: str) -> StoredWords | None:

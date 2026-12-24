@@ -31,12 +31,17 @@ from . import (
 from .cli_ops import OpError, target_unavailable
 from .kbdir import managed_join, managed_root, managed_root_parts, managed_split_parts
 from .memory_refs import new_id, normalize_id, read_identity
+from .stored_words import MEMORY, Home, StoredWords
 from .vault_store import availability as store_availability
 from .vault_store import targets as store_targets
 
 #: The fixed storage folder below the knowledge base that holds one review record per page; the write gate
 #: (`governance.policy.is_workflow_state_path`) reads it from here.
 REVIEW_FOLDER = ("_Schema", "relation-reviews")
+STORED_WORDS = StoredWords(
+    folder=MEMORY, files=("_Schema/relation-reviews/*.json", "*/_Schema/relation-reviews/*.json"), kind="relation review",
+    home=Home(("page_identity",)),
+)
 _SCHEMA_VERSION = 2
 _OPERATIONS = frozenset({"create", "replacement", "adoption_compile", "tier2_create"})
 _KINDS = frozenset({"reviewed_none", "bootstrap", "qualifying"})

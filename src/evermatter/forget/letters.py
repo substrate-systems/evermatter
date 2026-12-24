@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
 #: A wording with at most this many letters stands inside many other words.
@@ -48,7 +48,7 @@ class Wordings:
             for text, names_only in _spellings(wording):
                 forms[text] = forms.get(text, True) and names_only
         self._forms = [_form(text, names_only=names_only) for text, names_only in forms.items()]
-        #: Whether some form counts only where a file is named, so that links must be looked at on their own.
+        #: Whether some form counts only where a file is named.
         self.differ_in_names = any(form.names_only for form in self._forms)
         self.longest = max(map(len, forms))
 
@@ -63,12 +63,15 @@ class Wordings:
         folded = fold(text)
         found: set[tuple[int, int]] = set()
         for form in self._forms:
-            if (form.names_only and not names) or form.letters < least_letters or form.probe not in folded:
+            if form.letters < least_letters or form.probe not in folded:
                 continue
+            linked = _linked(folded, self._look) if form.names_only and not names else None
             line, position = first, 0
             for number, match in enumerate(form.pattern.finditer(folded)):
                 if not number % _ROUNDS:
                     self._look()
+                if linked is not None and not (linked[match.start()] and linked[match.end() - 1]):
+                    continue
                 line += folded.count("\n", position, match.start())
                 position = match.start()
                 found.add((line, line + folded.count("\n", match.start(), match.end())))
@@ -77,8 +80,17 @@ class Wordings:
     def in_name(self, name: str) -> bool:
         return bool(self.lines(name, names=True))
 
-    def in_names(self, names: Iterable[str]) -> bool:
-        return self.differ_in_names and any(map(self.in_name, names))
+
+def _linked(text: str, look: Callable[[], object]) -> bytearray:
+    """For each sign of a text whether it belongs to the name of a file that the text links to."""
+    from .ties import linked_names
+
+    signs = bytearray(len(text))
+    for number, (start, end) in enumerate(linked_names(text)):
+        if not number % _ROUNDS:
+            look()
+        signs[start:end] = b"\1" * (end - start)
+    return signs
 
 
 def _spellings(wording: str) -> Iterator[tuple[str, bool]]:

@@ -199,7 +199,7 @@ def test_a_program_log_in_a_folder_set_elsewhere_is_named(home, tmp_path):  # no
     entry = places(find(home, "Mira swims"))["log folder", "evermatter.log"]
 
     assert entry["kind"] == "program log"
-    assert entry["text"] == "line 2: Mira swims"
+    assert entry["text"] == "[line 2] Mira swims"
 
 
 def test_a_helper_file_is_found_and_without_a_helper_folder_the_reply_names_what_it_missed(home, tmp_path):  # noqa: F811
@@ -429,4 +429,4 @@ def test_numbers_of_an_entry_are_shown_with_it(home):  # noqa: F811
 
     [entry] = find(home, "Mira swims")["found"]
 
-    assert "lengths: 40" in entry["text"] and "days 2: 3" in entry["text"]
+    assert "[lengths] 40" in entry["text"] and "[days 2] 3" in entry["text"]
