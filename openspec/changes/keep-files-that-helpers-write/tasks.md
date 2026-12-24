@@ -24,6 +24,7 @@
 - [x] 3.8 With a hundred files and long paths, the reminder stays within its ceilings and the list file holds every file. A name with quotes and a line break stays quoted data on one line.
 - [x] 3.9 The limits stop a look and the next Stop continues, also after a kill. A check that hangs costs no older reminder. A list that cannot be written gives no reminder, and an unchanged one is not written again.
 - [x] 3.10 A network or device path meets no file system call. A link does not lead past the folder rules. A later reply can name an earlier report. Evidence sent with `upload_files` counts as a save in both checks.
+- [x] 3.11 Files that only the main reply names continue one turn per cooldown, wait for the next one or join another reminder, and bring no file beside them. A helper's file does not wait.
 
 ## 4. Real client
 

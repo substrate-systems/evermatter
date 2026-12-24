@@ -50,7 +50,7 @@ On Claude Code, at the levels `balanced` and `maximal`, the Stop hook SHALL look
 
 ### Requirement: The file check counts files by structure
 
-A file that a report names SHALL count when it is regular, not empty and within the size limit, changed after that helper or, for the main reply, the session started, and really lies outside hidden folders and git working trees. A file beside it with the same extension SHALL count under the same tests. The hook SHALL NOT look at a network or device path, and SHALL NOT use a list of topic words or file types.
+A file that a report names SHALL count when it is regular, not empty and within the size limit, changed after that helper or, for the main reply, the session started, and really lies outside hidden folders and git working trees. A file beside one that a helper's report names, with the same extension, SHALL count too, but none beside a file that only the main reply names. The hook SHALL NOT look at a network or device path, and SHALL NOT use a list of topic words or file types.
 
 #### Scenario: A report names one file of several
 
@@ -98,7 +98,7 @@ The reminder SHALL give folders, counts, a bounded number of quoted names, and t
 
 ### Requirement: The file check names a file at most twice
 
-The check SHALL name a file that is not proven kept once more at a later Stop, and SHALL NOT name it a third time. The limit SHALL hold for a path whose bytes change and for the same bytes under another path. A file that is proven kept SHALL NOT be named. A save in the turn, a missing landing and the cooldown SHALL NOT silence the check. One Stop SHALL continue the turn at most once, and a continued Stop SHALL send nothing.
+The check SHALL name a file that is not proven kept once more at a later Stop, and SHALL NOT name it a third time. The limit SHALL hold for a path whose bytes change and for the same bytes under another path. A file that is proven kept SHALL NOT be named. A save in the turn and a missing landing SHALL NOT silence the check. One Stop SHALL continue the turn at most once, and a continued Stop SHALL send nothing.
 
 #### Scenario: A save was refused
 
@@ -119,6 +119,15 @@ The check SHALL name a file that is not proven kept once more at a later Stop, a
 
 - **WHEN** a Stop finds unsaved report files and the capture reminder is due too
 - **THEN** one continuation carries both texts
+
+### Requirement: Files that only the reply names keep a pace
+
+Files that only the main reply names SHALL continue a turn at most once per cooldown of the capture reminder. Those that wait SHALL be named together at the first Stop after it, or with any other reminder that continues the turn before. Files that a helper's report names SHALL NOT wait for a cooldown.
+
+#### Scenario: Each reply names a new file
+
+- **WHEN** the assistant writes one file in a plain folder and names it in each of several replies within one cooldown
+- **THEN** the first Stop names the first file, the other Stops end the turn, and the first Stop after the cooldown names the files that waited
 
 ### Requirement: The file check stays local and bounded
 

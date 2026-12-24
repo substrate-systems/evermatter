@@ -16,7 +16,7 @@ The text comes from these places today.
 This change fixes that upload and download cause only. The causes are not all settled.
 
 - A directory may give more reasons than the one above.
-- The plugin's probable blocker is the wording of `read_instructions` and `read_page`, which tell the agent to follow rules it reads from the server. The listing owner's batch handles that wording.
+- The plugin's probable blocker is the wording of `read_instructions` and `read_page`, which tell the agent to follow rules it reads from the server. D8 of this change handles that wording.
 - The pinned `uvx` command of D5 is an open question for the Claude rule. The OpenAI lint is no evidence for it.
 
 The release that carries this change must ship by 2026-12-24.
