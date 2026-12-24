@@ -68,6 +68,8 @@ use values::Found;
 
 /// The query length from which the worker may rerank (`find_policy.should_rerank`).
 const RERANK_WORDS: usize = 5;
+/// The largest page of a search (`ranked_paging.POOL_DEPTH`).
+const MOST_HITS: i64 = 100;
 /// `CandidateBundle.neutral_prefix`: the first places of the ranking without the type factors.
 const NEUTRAL: usize = 3;
 /// `page_citations.RECALL_CITATIONS`: how many citations a hit names.
@@ -1233,7 +1235,12 @@ impl Run<'_> {
         revision: Option<i64>,
     ) -> Result<Reply, Reason> {
         let Run { reader, search, query, pages, .. } = *self;
-        let order = fused(selected.len(), self.found.len(), query.shown);
+        // Python cuts the pages and the datasets together at the caller's own limit, which can be more than a lane gives.
+        let order = fused(selected.len(), self.found.len(), usize::try_from(query.asked).unwrap_or(query.shown));
+        // Python says that a full page may have more after it: not ported.
+        if order.len() as i64 >= query.asked.min(MOST_HITS) {
+            return Err(Reason::NotPorted);
+        }
         selected.truncate(order.iter().filter(|place| matches!(place, Place::Page(_))).count());
         // A vault without collections says nothing of citations.
         let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
