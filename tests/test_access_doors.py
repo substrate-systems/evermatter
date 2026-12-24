@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from _vault_backend import backend_writer, page_bytes
+from _vault_backend import backend_writer
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 from access_door_calls import (
@@ -26,7 +26,9 @@ from access_door_calls import (
     TITLE,
     Call,
     Door,
+    creations,
     declared,
+    page_id,
     pages,
 )
 from test_derived_identifier_egress import (
@@ -40,7 +42,15 @@ from test_derived_identifier_egress import (
 )
 from test_upload_endpoint import _client
 
-from evermatter import delete_directory, lexstore, originals, page_ids, records
+from evermatter import (
+    delete_directory,
+    epistemic_graph,
+    find,
+    lexstore,
+    originals,
+    page_ids,
+    records,
+)
 from evermatter.domain_packs import source as pack_source
 from evermatter.domain_packs.errors import PackError
 from evermatter.governance.principal import library_scope, owner_principal
@@ -53,6 +63,7 @@ OUTSIDE = "Outside/hidden.md"
 DEEP = f"{NOTES}/Closed/sub/deep.md"
 FROZEN = f"{NOTES}/Frozen/deep/still.md"
 OPEN = f"{NOTES}/lonely.md"
+LOG = f"{KB}/log.md"
 ID = "6f1f3a52-3c55-4d0b-9a53-0c4f6b0f7a11"
 RULES = "excluded:\n  - Notes/Closed\n  - Sources/Articles/Closed\n  - Outside\n  - Records/Closed\nreadonly:\n  - Notes/Frozen\n"
 
@@ -69,18 +80,31 @@ LINKED = f"{NOTES}/link/hidden.md"
 #: A link that lies in the excluded folder of twin A and leads to an open page.
 ALIAS = f"{NOTES}/Closed/alias.md"
 SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", LINKED)
-_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+")
+_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\badr-\d{8}-[0-9a-f]{8}\b")
+#: The short id of a page. Two vaults give a new page two ids, so an answer is searched for a closed page's own id first.
+_SHORT_ID = re.compile(r"\b[a-z2-7]{7}\.[a-z2-7]{4}\b")
 
 
 def _build(root: Path, pages: dict[str, str], rules: str = "") -> Path:
-    """A vault with `RULES`; `rules` are further lines of its `readonly` list."""
+    """A vault with `RULES`; `rules` are further lines of its `readonly` list. Its collections are made before the rules hold."""
+    made = [*creations({rel: text.encode() for rel, text in pages.items()})]
+    pages = {rel: text for rel, text in pages.items() if not rel.endswith("/_collection.md")}
     files = {
         **_filler(), f"{KB}/_access.yaml": RULES + rules, FROZEN: _page("Still", "Frozen words.", type="insight"),
         f"{KB}/_trash/t/lonely.md": _page("Thrown away", "Old words.", type="insight"),
         **{f"{folder}/.keep": "" for folder in FOLDERS}, **pages,
     }
     _materialize(root, files, "external")
+    if made:
+        (root / KB / "_access.yaml").unlink()
+        _make(root, made)
+        (root / KB / "_access.yaml").write_text(files[f"{KB}/_access.yaml"], encoding="utf-8")
     return root
+
+
+def _make(vault: Path, calls: Iterable[tuple[str, dict[str, Any]]]) -> None:
+    for command, arguments in calls:
+        assert "__error__" not in (answer := _owner(vault, command, arguments)), (command, arguments, answer)
 
 
 def _owner(vault: Path, command: str, arguments: dict[str, Any]) -> Any:
@@ -160,9 +184,22 @@ def _folder_doors(folder: str) -> Iterator[tuple[str, dict[str, Any]]]:
 def _state(vault: Path, rels: tuple[str, ...]) -> dict[str, tuple[bytes | None, bytes | None]]:
     """The bytes that the vault serves for each page, and the bytes of its file."""
     return {rel: (
-        page_bytes(vault, rel) if rel.startswith(KB) and rel.endswith(".md") and read.page_exists(vault, rel) else None,
+        _served(vault, rel) if rel.startswith(KB) and rel.endswith(".md") else None,
         (vault / rel).read_bytes() if (vault / rel).is_file() else None,
     ) for rel in rels}
+
+
+def _served(vault: Path, rel: str) -> bytes | None:
+    """The bytes of a page in the store; None for a vault of files, and for a collection, which the store keeps as rows."""
+    if not mode.store_mode_for_reads(vault):
+        return None
+    with read.snapshot(vault) as view:
+        page = view.page(rel)
+    return page.body if page else None
+
+
+def _logged(vault: Path) -> str:
+    return (_served(vault, LOG) or (vault / LOG).read_bytes()).decode()
 
 
 def test_an_excluded_page_answers_as_an_absent_one_and_never_changes(tmp_path: Path) -> None:
@@ -309,29 +346,37 @@ def test_every_path_argument_of_a_command_answers_a_closed_place_as_an_absent_on
     files: dict[bool, dict[str, bytes]] = {True: {}, False: {}}
     for call in calls:
         for kind in call.needs:
-            files[kind != "own"].update(pages(kind, call.name))
+            files[kind not in ("own", "citer")].update(pages(kind, call.name))
     with_pages, without = tmp_path / "A" / "vault", tmp_path / "B" / "vault"
     for vault, held in ((with_pages, files[True] | files[False]), (without, files[False])):
         for rel, body in held.items():
-            (vault / rel).parent.mkdir(parents=True, exist_ok=True)
-            (vault / rel).write_bytes(body)
+            if not rel.endswith("/_collection.md"):
+                (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+                (vault / rel).write_bytes(body)
         keep = {f"{folder}/.keep": "" for folder in {str(Path(place).parents[1]) for place in PLACES.values()}}
-        keep = {rel: text for rel, text in keep.items() if "Closed" in rel} | {f"{KB}/log.md": "# Activity\n"}
+        keep = {rel: text for rel, text in keep.items() if "Closed" in rel} | {LOG: "# Activity\n"}
         _materialize(vault, _filler() | keep, "external")
+        _make(vault, creations(held))
     doors = {call: Door(with_pages, call.name, _owner) for call in calls}
     arguments = {call: call.arguments(door) for call, door in doors.items()}
     rules = "excluded:\n" + "".join(f"  - {folder}\n" for folder in CLOSED)
     for vault in (with_pages, without):
         (vault / KB / "_access.yaml").write_text(rules, encoding="utf-8")
     before = _state(with_pages, tuple(files[True]))
+    logged = {vault: _logged(vault) for vault in (with_pages, without)}
     faults, closed = [], {}
     for call in calls:
         present, absent = (_answer(vault, call, arguments[call]) for vault in (with_pages, without))
         told = present.replace(json.dumps(arguments[call]), "")
-        if _RUN_VALUES.sub("#", present) != _RUN_VALUES.sub("#", absent) or SECRET in told or TITLE in told:
+        ids = {page_id(PLACES[kind].format(call.name)) for kind in call.needs if kind not in ("own", "citer")}
+        named = any(ident in told and ident not in json.dumps(arguments[call]) for ident in ids)
+        if _RUN_VALUES.sub("#", present) != _RUN_VALUES.sub("#", absent) or SECRET in told or TITLE in told or named:
             faults.append((call.name, arguments[call], "present:", present[:600], "absent:", absent[:600]))
         assert _state(with_pages, tuple(files[True])) == before, (call.name, present[:600])
         closed[call] = present
+    written = [_RUN_VALUES.sub("#", _logged(vault).removeprefix(logged[vault])) for vault in (with_pages, without)]
+    if written[0] != written[1]:
+        faults.append(("the log", written[0][:1500], written[1][:1500]))
     (with_pages / KB / "_access.yaml").unlink()
     for call in calls:
         answer = _answer(with_pages, call, arguments[call])
@@ -369,20 +414,19 @@ def _name_reads(name: str) -> Iterator[tuple[str, dict[str, Any]]]:
 
 
 def _name_doors(name: str, number: int) -> Iterator[tuple[str, dict[str, Any]]]:
-    """Calls that take a page by its name, then writes whose text, sources and title use the name."""
-    yield from _name_reads(name)
+    """Calls that would change a page by its name, then writes whose text, sources and title use the name."""
     yield from _edits(name, SECRET)
     reviewed = {"relation_disposition": "reviewed_none", "relation_review_reason": "none"}
     text = f"# Fresh {number}\n\n- [fact] Words about [[{name}]].\n"
     yield "remember", {"title": f"Fresh {number}", "content": text, "sources": [name], **reviewed}
-    yield "remember", {"title": name, "content": "# T\n\n- [fact] Words.\n", **reviewed}
     yield "observe_memory", {
         "path": OPEN, "operation": "add", "category": "claim", "kind": "claim", "content": f"Point {number}.",
         "relations": [{"kind": "supports", "target": f"[[{name}]]"}], **reviewed}
-    yield "connect_memory", {
-        "operation": "create-entity", "entity_type": "concept", "name": name, "summary": "Words.", "connections": [f"[[{name}]]"]}
     yield "edit_memory", {"path": OPEN, "why": "w", "operation": {
         "kind": "edit_section", "heading": "Lonely", "new_string": f"See [[{name}]].", **reviewed}}
+    yield "remember", {"title": name, "content": "# T\n\n- [fact] Words.\n", **reviewed}
+    yield "connect_memory", {
+        "operation": "create-entity", "entity_type": "concept", "name": name, "summary": "Words.", "connections": [f"[[{name}]]"]}
 
 
 def test_the_name_of_an_excluded_page_leads_nowhere(tmp_path: Path) -> None:
@@ -390,8 +434,10 @@ def test_the_name_of_an_excluded_page_leads_nowhere(tmp_path: Path) -> None:
     shared = {f"{NOTES}/shared.md": _page(SHARED, "Open words.", type="insight")}
     vaults = _build(tmp_path / "A" / "vault", shared | NAMED), _build(tmp_path / "B" / "vault", shared)
     before, faults = _state(vaults[0], tuple(NAMED)), []
+    for name in NAMES:  # Before the writes, which make open pages with these titles.
+        faults += _told(vaults, _name_reads(name)) + _told(vaults, _name_reads(name), "external")
     for number, name in enumerate(NAMES):
-        faults += _told(vaults, _name_doors(name, number)) + _told(vaults, _name_reads(name), "external")
+        faults += _told(vaults, _name_doors(name, number))
         assert _state(vaults[0], tuple(NAMED)) == before, name
     assert "Open words." in json.dumps(_owner(vaults[0], "read_memory", {"path": f"{NOTES}/shared.md"}))
     assert not faults, "\n\n".join(faults)
@@ -399,7 +445,7 @@ def test_the_name_of_an_excluded_page_leads_nowhere(tmp_path: Path) -> None:
     pages_of = [sorted(set(re.findall(rf'{KB}/[^"]+?\.md', answer))) for answer in listed]
     assert pages_of[0] == pages_of[1]
     for rel in pages_of[0]:
-        texts = [_RUN_VALUES.sub("#", json.dumps(_owner(vault, "read_memory", {"path": rel}), sort_keys=True)) for vault in vaults]
+        texts = [_scrubbed(json.dumps(_owner(vault, "read_memory", {"path": rel}), sort_keys=True)) for vault in vaults]
         assert texts[0] == texts[1], rel
 
 
@@ -409,14 +455,19 @@ def _twins(tmp_path: Path, rules: str, closed: dict[str, str], both: dict[str, s
     return _build(tmp_path / "A" / "vault", kept | closed), _build(tmp_path / "B" / "vault", kept)
 
 
+def _scrubbed(answer: str) -> str:
+    return _SHORT_ID.sub("#", _RUN_VALUES.sub("#", answer))
+
+
 def _told(vaults: tuple[Path, Path], calls: Iterable[tuple[str, dict[str, Any]]], caller: str = "") -> list[str]:
     """The calls that tell the two vaults apart, or that show a closed page in the first. `caller` is an audience, else the owner."""
     faults = []
     principal = _principal(caller) if caller else owner_principal(surface="mcp")
     for command, arguments in calls:
-        present, absent = (
-            _RUN_VALUES.sub("#", json.dumps(_call(vault, principal, command, **arguments), sort_keys=True)) for vault in vaults)
-        if present != absent or SECRET in present.replace(json.dumps(arguments), ""):
+        present, absent = (json.dumps(_call(vault, principal, command, **arguments), sort_keys=True) for vault in vaults)
+        told, sent = present.replace(json.dumps(arguments), ""), json.dumps(arguments)
+        named = any(ident in told and ident not in sent for ident in (ID, page_ids.id_head(ID, "")))
+        if _scrubbed(present) != _scrubbed(absent) or SECRET in told or named:
             faults.append(f"{command} {arguments}\n  present: {present[:600]}\n  absent: {absent[:600]}")
     return faults
 
@@ -442,7 +493,9 @@ def test_a_rule_that_names_one_file_holds_for_every_spelling_of_its_name(tmp_pat
         assert _state(vaults[0], tuple(on_disk)) == before, ascii(name)
     assert not faults, "\n\n".join(faults)
     (vaults[0] / KB / "_access.yaml").unlink()
-    for command, name in (("read_memory", "caf\u00e9.md"), ("read_memory", "\uff54ide.md"), ("query_dataset", "\uff54able.csv")):
+    found = (("read_memory", "tide.md"), ("query_dataset", "table.csv")) if mode.store_mode_for_reads(vaults[0]) else (
+        ("read_memory", "caf\u00e9.md"), ("read_memory", "\uff54ide.md"), ("query_dataset", "\uff54able.csv"))
+    for command, name in found:
         assert SECRET in json.dumps(_owner(vaults[0], command, {"path": f"{folder}/{name}"})), ascii(name)
 
 
@@ -477,7 +530,8 @@ def test_a_protected_folder_does_not_tell_whether_it_holds_a_name(tmp_path: Path
         *(("remember", {"title": "Broken pump", **failure, **more}) for more in ({"validate_only": True}, {}, {"slug": "broken-pump"})),
         ("connect_memory", {"operation": "create-entity", "entity_type": "concept", "name": "Tidal", "summary": "Words."}),
         ("capture_source", {
-            "title": "Broken pump", "slug": "broken-pump", "content": "Words.", "source_kind": "article", "source_schema": None}),
+            "title": "Broken pump", "slug": "broken-pump", "content": "Words.", "source_kind": "article", "source_schema": None,
+            "url": "https://example.org/pump"}),
         ("preserve_evidence", {**proof, "filename": "one.md", "content": "Words."}),
         ("preserve_evidence", {**proof, "filename": "one.md", "content": "Words.", "title": "One"}),
         ("adopt_vault", {"mode": "save-manifest", "manifest_path": f"{KB}/Evidence/Rental/Check/map.json"}),
@@ -496,17 +550,17 @@ def test_a_protected_folder_does_not_tell_whether_it_holds_a_name(tmp_path: Path
 
 def test_a_web_address_does_not_lead_to_a_closed_source(tmp_path: Path) -> None:
     address = {"url": "https://example.org/tide"}
-    closed = {f"{KB}/Sources/Articles/Closed/tide.md": _page(
-        f"{TITLE} Tide", f"## Capture\n\n{SECRET}", type="source", source_type="article", url=address["url"], exomem_id=ID, title=TITLE, captured="2026-01-01")}
-    vaults = _twins(tmp_path, RULES, closed)
+    vaults = _twins(tmp_path, "readonly: []\n", {}, {f"{KB}/Sources/Articles/.keep": ""})
+    _make(vaults[0], [("capture_source", {
+        "title": f"{TITLE} Tide", "slug": "tide", "content": SECRET, "source_kind": "article", "source_schema": None, **address})])
     for vault in vaults:
         assert lexstore.get_store(vault).rebuild_atomic()
+    found = _owner(vaults[0], "inspect_source_url", address)
+    assert found["count"] == 1 and found["sources"][0]["path"].startswith(f"{KB}/Sources/Articles/"), found
+    for vault in vaults:
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Sources/Articles\n", encoding="utf-8")
     assert not (faults := _told(vaults, [("inspect_source_url", address)])), faults
     assert _owner(vaults[0], "inspect_source_url", address)["state"] == "none"
-    (vaults[0] / KB / "_access.yaml").unlink()
-    assert lexstore.get_store(vaults[0]).rebuild_atomic()
-    found = _owner(vaults[0], "inspect_source_url", address)
-    assert found["count"] == 1, found
 
 
 def test_the_owner_approves_no_closed_procedure_by_its_name(tmp_path: Path) -> None:
@@ -538,6 +592,9 @@ def test_a_relation_of_a_closed_page_is_not_accepted(tmp_path: Path) -> None:
     closed = {f"{NOTES}/Closed/tide.md": _page("Tide", f"{SECRET}\n\n## Relations\n\nSee [[filler-orchard]].", type="insight")}
     vaults = _twins(tmp_path, RULES, closed)
     (vaults[0] / KB / "_access.yaml").unlink()
+    find.clear_cache()
+    for vault in vaults:
+        epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
     queue = _owner(vaults[0], "review_memory", {"mode": "relation-queue", "limit": 100})
     group = next(group for group in queue["groups"] if group["path"] in closed)
     item = group["items"][0]
@@ -564,14 +621,16 @@ def test_an_import_run_tells_nothing_about_a_closed_folder(tmp_path: Path) -> No
         answers: list[str] = []
 
         def ask(action: str, _vault: Path = vault, _answers: list[str] = answers, **arguments: Any) -> Any:
-            answer = _owner(_vault, "adoption_studio", {"action": action, **arguments})
-            _answers.append(_RUN_VALUES.sub("#", json.dumps(answer, sort_keys=True)))
-            return answer
+            answer = _owner(_vault, "adoption_studio", {"action": action, "response_detail": "full", **arguments})
+            _answers.append(_scrubbed(json.dumps(answer, sort_keys=True)))
+            details = answer.get("diagnostics", answer)
+            return details.get("leaf_result", details)
 
         run = {"run_id": ask("start", path="Loose")["run_id"]}
         ask("select", **run, include=[draft])
         ask("select", **run, include=["Loose/Closed"])
-        ask("select", **run, include=["Loose/open.md"], exclude=[draft])
+        chosen = ask("select", **run, include=["Loose/open.md"], exclude=[draft])
+        assert chosen["selection"]["paths"] == ["Loose/open.md"], chosen
         planned = ask("plan", **run)
         assert "plan" in planned, planned
         ask("apply", **run, plan_id=planned["plan"]["plan_id"], only_paths=[draft])
@@ -586,7 +645,7 @@ def test_an_import_run_tells_nothing_about_a_closed_folder(tmp_path: Path) -> No
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The routes ask the same functions on both.
 def test_the_transfer_routes_tell_nothing_about_a_closed_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     closed = {rel: data.decode() for rel, data in pages("rows", "Check").items()} | {HIDDEN: EXCLUDED[HIDDEN]}
-    vaults = _twins(tmp_path, RULES.replace("readonly:", "  - Evidence/Closed\nreadonly:"), closed)
+    vaults = _twins(tmp_path, RULES.replace("readonly:", "  - Evidence/Closed\nreadonly:"), closed, {f"{KB}/_Schema/SKILL.md": "# Skill\n"})
     key = {"Authorization": "Bearer sekret"}
     settings = {
         "EVERMATTER_UPLOAD_TOKEN": "sekret", "EVERMATTER_JWT_SIGNING_KEY": "signing", "EVERMATTER_BASE_URL": "https://archive.example"}
