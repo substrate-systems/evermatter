@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import uuid
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path, PurePosixPath
@@ -20,6 +21,8 @@ from .cases import ANY, READ, CaseError
 _ALONE = "An invented text for a comparison stands alone."
 _WHY = "An invented reason for a comparison."
 _RECORDS, _PLANNING = "records", "planning"
+_ENTITY_TYPES = "entity-types"
+_REGISTRIES = (_ENTITY_TYPES, "source-kinds", "domains")  # those whose saves the core makes and a comparison can use
 Steps = list[dict[str, Any]]
 
 
@@ -47,6 +50,9 @@ class _Draw:
                 "FROM collections c JOIN collection_manifests m USING (collection_id, manifest_version) ORDER BY c.collection_id"
             ):
                 self._collections[kind].append((name, json.loads(schema), bool(filled)))
+            #: The folders that hold the folders of the record collections.
+            self._shelves = [PurePosixPath(path).parent.parent.as_posix() for (path,) in conn.execute(
+                "SELECT manifest_path FROM collections WHERE type_name = ? ORDER BY collection_id", (_RECORDS,))]
         if not self._pages or not all(self._collections.values()):
             raise CaseError("the copy has no note, no record collection or no plan collection to save in")
 
@@ -117,6 +123,29 @@ class _Draw:
                 "collection": name, "item_id": _reply(0, "id"), "why": _WHY}}),
         ]
 
+    def new_collection(self, number: int) -> Steps:
+        title = f"Invented ropes {number}"
+        more = "dated: {starts: spliced}\n" if number % 2 else ""
+        manifest = (f"---\ntype: collection\nexomem_id: {uuid.UUID(int=self._chance.getrandbits(128), version=4)}\ntitle: {title}\n"
+                    "semantic_profile: records\ncollection_version: 1\nschema_version: 1\nlifecycle: active\nview_mode: summary\n"
+                    f"storage: {{strategy: sqlite, source: Items, format_version: 1}}\n{more}item_schema:\n  natural_key: [rope]\n"
+                    "  fields:\n    rope: {type: string, required: true}\n    spliced: {type: date}\n    metres: {type: number}\n---\n")
+        return [_step("manage_memory", {"operation": "records.create", "arguments": {
+            "manifest_path": f"{self._chance.choice(self._shelves)}/{title}/_collection.md", "manifest_text": manifest, "why": _WHY}})]
+
+    def vocabulary(self, number: int) -> Steps:
+        """An entry of a registry that the vault may have changed before, so the save goes on from what stands there."""
+        subject = _REGISTRIES[number % len(_REGISTRIES)]
+        row: dict[str, Any] = {"label": f"Invented thing {number}", "aliases": [f"invented item {number}"]}
+        if subject == _ENTITY_TYPES:
+            row |= {"guidance": "An invented thing of a comparison.", "attributes": {"folder": f"Inventions{number}"}}
+        return [
+            _step("inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": subject}}, READ),
+            _step("manage_memory", {"operation": "schema.save", "arguments": {
+                "subject": subject, "proposal": {"upsert": {f"invented-{number}": row}}, "expected_hash": _reply(0, "content_hash"),
+                "why": _WHY}}),
+        ]
+
     def plan(self, number: int) -> Steps:
         item = {"title": f"Invented aim {number}", "kind": "outcome", "status": "planned", "commitment": "committed", "horizon": "quarter"}
         return [_step("add_plan_item", {
@@ -166,6 +195,7 @@ class _Draw:
 _ROUND: dict[Callable[[_Draw, int], Steps], int] = {
     _Draw.observation: 20, _Draw.record: 5, _Draw.plan: 3, _Draw.note: 5, _Draw.episode: 5, _Draw.note_change: 5,
     _Draw.record_change: 3, _Draw.plan_change: 3, _Draw.record_withdrawn: 1,
+    _Draw.new_collection: 1, _Draw.vocabulary: 1,
 }
 ROUND = sum(_ROUND.values())
 
