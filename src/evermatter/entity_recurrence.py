@@ -50,7 +50,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
-from . import foreground_priority, markdown_relations, note_types
+from . import audit_pages, foreground_priority, markdown_relations, note_types
 from .entity_candidates import _aliases as alias_values
 from .entity_candidates import identity_key
 from .entity_types import EntityTypeRegistry
@@ -1673,7 +1673,7 @@ def collect_pages(
 ) -> list[Candidate]:
     """The full sweep: `collect_evidence` over pages the caller has already parsed."""
     cues = cue_grammar(entity_types)
-    by_path = {str(page.rel_path): page for page in foreground_priority.yielding_in_bulk(pages)}
+    by_path = audit_pages.by_path(pages)
 
     # The pages the sweep holds are the caller's visible ones: a folder that holds none of them is absent.
     is_path = slashed_path_check(vault_root, lambda: kb_folder_pages(by_path))
