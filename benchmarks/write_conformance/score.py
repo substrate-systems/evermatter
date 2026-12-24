@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -98,11 +98,11 @@ def score(
              if twin.get("ended")]
     run.broken += ended
     short = bool(ended) or len(reference["steps"]) != len(candidate["steps"])
+    ours_at, theirs_at = ([step["at"] for step in twin["steps"]] for twin in (reference, candidate))
+    both = set(ours_at) & set(theirs_at)
     if ended or candidate.get("real"):  # what both twins did is still compared
-        both = {step["at"] for step in reference["steps"]} & {step["at"] for step in candidate["steps"]}
-        reference, candidate = ({**twin, "steps": [step for step in twin["steps"] if step["at"] in both]}
-                                for twin in (reference, candidate))
-    if [step["at"] for step in reference["steps"]] != [step["at"] for step in candidate["steps"]]:
+        ours_at, theirs_at = ([at for at in each if at in both] for each in (ours_at, theirs_at))
+    if ours_at != theirs_at:
         run.broken.append(f"{fixture}: the twins did not run the same steps")
         return run
     run.broken += [f"the capture of changed keys missed {name}" for twin in (reference, candidate) for name in twin["missed"]]
@@ -110,7 +110,7 @@ def score(
     run.steps.append(Scored(OPENING, "opening", "", layout, opening.diffs))
     run.declared += opening.declared
     leaves_behind = False
-    for ours, theirs in zip(reference["steps"], candidate["steps"], strict=True):
+    for ours, theirs in zip(_shared(python, reference, both), _shared(other, candidate, both), strict=True):
         at = At(*ours["at"])
         python.declared = other.declared = entries(name, python_made=theirs["python_made"] not in (None, READS))
         verdict = compare.judge(python, other, ours, theirs)
@@ -144,6 +144,15 @@ def score(
     return run
 
 
+def _shared(twin: compare.Twin, recorded: dict[str, Any], both: set[tuple[str, int]]) -> Iterator[dict[str, Any]]:
+    """The steps that ``both`` twins did. What this one stored in another step is where its later ones start from."""
+    for step in recorded["steps"]:
+        if step["at"] in both:
+            yield step
+        else:
+            twin.advance(step["changed"])
+
+
 def _named(twin: dict[str, Any]) -> list[At]:
     """The steps of the saves that the audit gives as examples: each stored its own token."""
     tokens = [example["token"] for example in (twin["audit"] or {}).get("examples", ())]
@@ -168,6 +177,14 @@ def unheard(runs: list[Run]) -> dict[str, bool]:
     for step in (step for run in runs for step in run.steps if step.at != OPENING):
         found[step.at.case] = found.get(step.at.case, True) and step.python_made is not None
     return found
+
+
+def kept(runs: list[Run]) -> list[str]:
+    """The cases of these runs in which the candidate made every save itself."""
+    found: dict[str, bool] = {}
+    for step in (step for run in runs for step in run.steps if step.at != OPENING and step.python_made != READS):
+        found[step.at.case] = found.get(step.at.case, True) and step.python_made is None
+    return [case for case, own in found.items() if own]
 
 
 def misdeclared(runs: list[Run]) -> list[str]:

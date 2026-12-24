@@ -138,6 +138,15 @@ def _slot(_command: str, vault: Path) -> Iterator[tuple[read_gate.Window, read_g
         yield window, lease
 
 
+def _words(part: Any) -> Iterator[str]:
+    """Each text in the arguments of a call."""
+    if isinstance(part, str):
+        yield part
+    elif isinstance(part, (dict, list)):
+        for value in part.values() if isinstance(part, dict) else part:
+            yield from _words(value)
+
+
 async def _called(
     client: read_engine_client.ReadEngineClient, op: str, call: Callable[[], Awaitable[Any]],
 ) -> tuple[read_engine_client.EngineReply, Any]:
@@ -260,7 +269,8 @@ class Engine:
 
         A recall, a lookup, and a search whose hits the door packs, are asked through ``call``, the server's own call of
         the tool. A lookup's record without a part stands for a page that decided something and that the reply need not
-        name, so Python's reply cannot be asked for it. The parity test of its operation compares those.
+        name, so Python's reply cannot be asked for it. So does the page that the call itself names, such as the one that
+        links are suggested for. The parity test of its operation compares those.
         """
         if op != "recall" and op not in _LOOKUPS and not leaf.get("deep"):
             return self._asked(op, leaf)
@@ -269,7 +279,9 @@ class Engine:
         except read_door_serve.Pass as passed:
             return Answer("fallback", passed.reason, None, [], [], None, {})
         if op in _LOOKUPS:
-            answer = replace(answer, records=[record for record in answer.records if record["fragment"] or record["whole"]])
+            named = set(_words(leaf))
+            answer = replace(answer, records=[record for record in answer.records if record["path"] not in named
+                                              and (record["fragment"] or record["whole"])])
         return _answered(answer, reply)
 
     def _asked(self, op: str, leaf: dict[str, Any]) -> Answer:

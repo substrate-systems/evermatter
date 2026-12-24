@@ -19,6 +19,8 @@ from evermatter.stored_rows import STORE, Address, Columns, Keys, Row, Rows, rea
 
 from .declared import not_read
 
+#: Rows by their place and table, and then by their key.
+Tables = dict[tuple[str, str], dict[tuple[Any, ...], Row]]
 FILE = "file"
 LINE = "line"
 #: The table of `change_capture.note` in the store of a copy. It is no part of what a save stores.
@@ -46,18 +48,28 @@ class Camera:
         self.step = 0
         self._journal_end = 0
         self._journal: dict[str, int] = {}
+        # The name in the report of each path that was seen, or None for a file that is not read.
+        self._labels: dict[str, str | None] = {}
 
-    def files(self, places: Collection[str] | None = None) -> Iterator[tuple[str, Path]]:
-        """Every file that is read, by its name in the report. Only of these ``places``, if any are named."""
+    def _listed(self, places: Collection[str] | None) -> Iterator[tuple[str, str, bool]]:
+        """Every file that is read: its name in the report, its path, and whether a log of SQLite lies beside it."""
         for place, root in sorted(self._places.items()):
             if places is not None and place not in places:
                 continue
             for directory, _, names in os.walk(root):
+                beside = frozenset(names)
                 for name in sorted(names):
-                    path = Path(directory) / name
-                    label = f"{place}:{path.relative_to(root).as_posix()}"
-                    if not name.endswith(_SQLITE_SIDES) and not_read(label) is None:
-                        yield label, path
+                    path = os.path.join(directory, name)
+                    if path not in self._labels:
+                        label = f"{place}:{Path(path).relative_to(root).as_posix()}"
+                        self._labels[path] = None if name.endswith(_SQLITE_SIDES) or not_read(label) else label
+                    if (known := self._labels[path]) is not None:
+                        yield known, path, f"{name}-wal" in beside or f"{name}-journal" in beside
+
+    def files(self, places: Collection[str] | None = None) -> Iterator[tuple[str, Path]]:
+        """Every file that is read, by its name in the report. Only of these ``places``, if any are named."""
+        for label, path, _ in self._listed(places):
+            yield label, Path(path)
 
     def path(self, label: str) -> Path:
         """Where the file that a report calls ``label`` is, or was."""
@@ -66,7 +78,7 @@ class Camera:
 
     def signs(self, places: Collection[str] | None = None) -> dict[str, Signature]:
         """What moves when a file is written, for each file by name. Only of these ``places``, if any are named."""
-        return {label: Signature.of(path) for label, path in self.files(places)}
+        return {label: Signature.of(path, logged=logged) for label, path, logged in self._listed(places)}
 
     def shoot(self) -> Rows:
         """Everything that is stored now."""
@@ -92,6 +104,32 @@ class Camera:
         self.columns[place, FILE] = ("bytes",)
         return {Address(place, FILE, (name,)): (content,)}
 
+    def by_table(self, label: str, path: Path) -> Tables:
+        """What `file` reads, by table and key. A table with a key of its own is read in one go: the databases
+        beside a real store can be large, and each save moves some of them."""
+        try:
+            if not _head(path).startswith(_SQLITE):
+                return _by_table(self.file(label, path))
+        except FileNotFoundError:
+            return {}
+        found: Tables = {}
+        with closing(reader(path)) as conn:
+            conn.execute("BEGIN")
+            kinds = tables(conn)
+            renamed = any(surrogate.table in kinds for surrogate in stored_rows.SURROGATES)
+            for table, kind in kinds.items():
+                columns, key = stored_rows.key_columns(conn, table)
+                if kind == "table" and key and not renamed and table not in _left_out():
+                    chosen = ", ".join(f'"{name}"' for name in (*key, *columns))
+                    listed = conn.execute(f'SELECT {chosen} FROM "{table}"').fetchall()
+                    rows = {row[: len(key)]: row[len(key):] for row in listed}
+                    if len(rows) == len(listed):  # else a key is empty, which SQLite lets several rows have
+                        self.columns[label, table] = tuple(columns)
+                        found[label, table] = rows
+                        continue
+                found |= _by_table(self.read(conn, label, {table: None}))
+        return found
+
     def _database(self, sink: str, path: Path) -> Rows:
         with closing(reader(path)) as conn:
             conn.execute("BEGIN")
@@ -101,7 +139,7 @@ class Camera:
         """The rows of the ``wanted`` tables that this connection sees: all of a table, or only the given keys."""
         journal = sink == STORE and change_journal() in wanted
         rows, columns = stored_rows.read(conn, sink, {
-            name: keys for name, keys in wanted.items() if name not in (change_journal(), NOTED)})
+            name: keys for name, keys in wanted.items() if name not in _left_out()})
         self.columns.update(columns)
         if journal and change_journal() in tables(conn):
             self.columns[sink, change_journal()] = ("step",)
@@ -140,6 +178,10 @@ def change_journal() -> str:
     return lexstore.CHANGE_JOURNAL
 
 
+def _left_out() -> tuple[str, ...]:
+    return change_journal(), NOTED
+
+
 class Whole:
     """Reads everything around each step, which a fixture vault is small enough for."""
 
@@ -163,6 +205,13 @@ def changed(before: Rows, after: Rows) -> dict[Address, Row | None]:
         address: row for address, row in after.items() if before.get(address) != row
     }
     found.update({address: None for address in before.keys() - after.keys()})
+    return found
+
+
+def _by_table(rows: Rows) -> Tables:
+    found: Tables = {}
+    for address, row in rows.items():
+        found.setdefault((address.sink, address.table), {})[address.key] = row
     return found
 
 

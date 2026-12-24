@@ -140,9 +140,19 @@
 {"args": {"arguments": {"requested_relation": "part_of"}, "operation": "connections.resolve_relation"}, "fixture": "shelf", "id": "connect-relation", "op": "connect", "principal": "owner"}
 {"args": {"arguments": {"query": "which one is honed beside the other"}, "operation": "connections.resolve_relation"}, "fixture": "shelf", "id": "connect-relation-words", "op": "connect", "principal": "owner"}
 {"args": {"arguments": {"path": "Insights/Oak plane.md"}, "operation": "connections.suggest_links"}, "fixture": "shelf", "id": "connect-suggest-links", "op": "connect", "principal": "owner"}
+{"args": {"arguments": {"draft_body": "Set the iron of the oak plane before you scrape.", "draft_title": "Setting the iron"}, "operation": "connections.suggest_links"}, "fixture": "shelf", "id": "connect-suggest-links-draft", "op": "connect", "principal": "owner"}
 {"args": {"arguments": {"url": "https://tools.example/planes?page=2"}, "operation": "sources.by_url"}, "fixture": "shelf", "id": "address-found", "op": "address", "principal": "owner"}
 {"args": {"arguments": {"url": "https://tools.example/planes?page=3"}, "operation": "sources.by_url"}, "fixture": "shelf", "id": "address-other-page", "op": "address", "principal": "owner"}
 {"args": {"arguments": {"url": "https://tools.example/saws"}, "operation": "sources.by_url"}, "fixture": "shelf", "id": "address-none", "op": "address", "principal": "owner"}
+{"args": {"arguments": {}, "operation": "review.provenance"}, "fixture": "shelf", "id": "review-tags", "op": "review", "principal": "owner"}
+{"args": {"arguments": {"key": "shop", "value": "elm"}, "operation": "review.provenance"}, "fixture": "shelf", "id": "review-tag-value", "op": "review", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights/Which plane to buy.md"}, "operation": "review.provenance"}, "fixture": "shelf", "id": "review-tags-of-a-page", "op": "review", "principal": "owner"}
+{"args": {"arguments": {"key": "harbor"}, "operation": "review.provenance"}, "fixture": "shelf", "id": "review-no-tag", "op": "review", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights/Oak plane.md"}, "operation": "review.evolution"}, "fixture": "shelf", "id": "review-history", "op": "review", "principal": "owner"}
+{"args": {"arguments": {"query": "smoothing with a plane"}, "operation": "review.evolution"}, "fixture": "shelf", "id": "review-history-words", "op": "review", "principal": "owner"}
+{"args": {"arguments": {"sources": ["Oak plane"]}, "operation": "sources.compile"}, "fixture": "shelf", "id": "suggest-note", "op": "suggest", "principal": "owner"}
+{"args": {"arguments": {"sources": ["Insights/Oak plane.md", "Smoothing order"], "suggested_title": "How to smooth a board"}, "operation": "sources.compile"}, "fixture": "shelf", "id": "suggest-note-titled", "op": "suggest", "principal": "owner"}
+{"args": {"arguments": {"sources": ["Birch saw"]}, "operation": "sources.compile"}, "fixture": "shelf", "id": "suggest-note-no-source", "op": "suggest", "principal": "owner"}
 {"args": {"page": "Harbor tide log"}, "fixture": "file", "id": "file-mode-read", "op": "read", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries"}, "fixture": "file", "id": "file-mode-records", "op": "records", "principal": "owner"}
 {"args": {"query": "harbor tide"}, "fixture": "file", "id": "file-mode-search", "op": "search", "principal": "owner"}

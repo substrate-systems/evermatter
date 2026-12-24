@@ -92,6 +92,7 @@ class Recorder:
 
         self.vault = vault
         commit, terminal, merged = write.commit, writer_lease.committed_terminal, write_advice.Run.merged
+        declare = writer_lease.declare_write_advisory
 
         def committing(writer: Any, change: Any, **options: Any) -> Any:
             if self.held is not None and change.origin is write.Origin.GOVERNED:
@@ -104,6 +105,11 @@ class Recorder:
                 # Only inside the call is the surface bound whose words the state repeats.
                 self.held["state"]["note"].update(save_state_notes.missing())
             return commit(writer, change, **options)
+
+        def declaring(inputs: Any) -> Any:
+            if self.held is not None and inputs is not None:
+                self.held["compared"] = inputs.route
+            return declare(inputs)
 
         def answering(*args: Any, **named: Any) -> Any:
             made = terminal(*args, **named)
@@ -128,6 +134,7 @@ class Recorder:
 
         write.commit, writer_lease.committed_terminal = committing, answering
         write_advice.Run.merged = advising
+        writer_lease.declare_write_advisory = declaring
 
     def begin(self, at: candidate.At, store: Path, tool: str, arguments: Any, *, external: bool) -> None:
         from evermatter import due_state, find, save_state_notes, save_state_rows
@@ -147,7 +154,7 @@ class Recorder:
                 "inputs": save_state_rows.state(self.vault, conn),
                 "note": save_state_notes.state(self.vault, conn),
             }
-        self.held = {"name": name, "at": list(at), "tool": tool, "args": arguments, "external": external}
+        self.held = {"name": name, "at": list(at), "tool": tool, "args": arguments, "external": external, "compared": None}
         self.held["state"] = state
         self.held["given"] = {"at_ns": time.time_ns(), "day": dt.date.today().isoformat()}
 

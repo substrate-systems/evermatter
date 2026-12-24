@@ -2,6 +2,7 @@
 
 use super::note::list;
 use super::observation::updated;
+use super::patched::others;
 use super::Body;
 use crate::derive::parse;
 use crate::derive::unicode::is_space;
@@ -14,6 +15,9 @@ pub fn body(stored: &str) -> &str {
 
 /// The page `stored` with another body, with `at` in its `updated` line and with `tags` in place of its own
 /// (`edit.render_editable`). None for a page whose line endings Python would change, or that has no header.
+///
+/// None also where another field would change with the tags: an old tag that stands below an empty line stays behind, and
+/// the field above takes it.
 pub fn edited(stored: &str, body: &str, at: &str, tags: Option<&[String]>) -> Option<Body> {
     if stored.contains('\r') || !stored.starts_with("---\n") {
         return None;
@@ -22,7 +26,15 @@ pub fn edited(stored: &str, body: &str, at: &str, tags: Option<&[String]>) -> Op
     if let Some(tags) = tags {
         header = format!("{}\n{}", without(&header, "tags:").trim_end_matches(is_space), list("tags", tags)?);
     }
-    Some(Body(format!("---\n{header}\n---\n{}\n", body.trim_end_matches(is_space)).into_bytes()))
+    let page = format!("---\n{header}\n---\n{}\n", body.trim_end_matches(is_space));
+    // A header that no strict reader takes has no fields to compare, and no save changes such a page (`page::check`).
+    if let (Some(_), Some((before, _))) = (tags, parse::strict_fields(stored).ok()?) {
+        let (after, _) = parse::strict_fields(&page).ok()??;
+        if others(&before, "tags") != others(&after, "tags") {
+            return None;
+        }
+    }
+    Some(Body(page.into_bytes()))
 }
 
 /// The header without the lines of the field that starts with `field` (`edit._remove_yaml_key`).
@@ -64,5 +76,16 @@ mod tests {
             let expected = "---\ntype: x\ntags_seen: 1\nupdated: now\ntags: [quay, \"2026-10-24\"]\n---\nWords.\n";
             assert_eq!(std::str::from_utf8(page.bytes()).unwrap(), expected);
         }
+    }
+
+    /// Catches an old tag that becomes an item of the field above, such as a source that nobody has.
+    #[test]
+    fn an_old_tag_does_not_move_into_another_field() {
+        let set = |header: &str| {
+            let stored = format!("---\ntype: x\n{header}updated: then\n---\n\nWords.\n");
+            edited(&stored, "Words.\n", "now", Some(&["quay".to_owned()]))
+        };
+        assert!(set("sources:\ntags:\n- harbor\n\n- quay side\n").is_none());
+        assert!(set("sources:\ntags:\n- harbor\n- quay side\n").is_some());
     }
 }

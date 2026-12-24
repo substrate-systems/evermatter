@@ -34,8 +34,9 @@ A save of the engine carries only a part of the advice that Python gives with a 
 that part too and marks the rest as Python marks advice that ran out of time (`served.advise_as_the_engine`). The
 report names each block that was left out and its steps, neither as equal nor as different. What the advice stores is
 compared: Python's whole advice still runs, so a question that it records as asked is a difference when the engine's
-save records none. Before each save the run also reads the parts of the state that a door keeps, and fails when one of
-them is older than the vault (`evermatter.save_state`).
+save records none. The reminder that Python gives with the first save after half an hour without one is compared too: the
+run puts such a pause before each case, and one after every five steps of it. Before each save the run also reads the
+parts of the state that a door keeps, and fails when one of them is older than the vault (`evermatter.save_state`).
 
 A new vault keeps its pages at its root, and an older one in a folder inside, which changes how a page is named and
 linked. A run therefore builds and judges each fixture in both layouts, at the same time, and prints one line for each.
@@ -157,14 +158,18 @@ before the save and from one opened after it. The saves stay in the write-ahead 
 the parent process holds a reader on the settled store, which blocks the others. After each twin the log is dropped and
 every other file is put back, and at the end the main file's hash must be the one that the run began with. The engine's
 connection holds no trigger of this process, so for it `change_capture.note` puts triggers into the copy's store, which
-note each key in a table there. A file on a read-only mount is neither copied nor put back, so mount large files that no
+note each key in a table there. Of the other files each one that moved is read. A file on a read-only mount is neither copied nor put back, so mount large files that no
 save writes in that way.
 
 The report and the drawn cases quote private text, so they stay in `--out`, which may not be a place that a commit can
 reach. Only counts are printed, by command, by reason and by class.
 
-`--captured` runs the fixture cases in this way and also reads whole images, so a row that the capture missed fails the
-run. `--check` does the same for a small copy.
+Of a long value a run records only the bytes that the row did not hold before, and the hash of the whole (`parts.py`).
+
+Each change has to start from the row that the last change of that row left. Else the capture missed one, and the run fails.
+`--captured` runs the fixture cases in this way and also reads the whole copy before the first save and after the last: the
+first image with every change applied has to be the second. `--check` does the same for a small copy. Only a change that no
+look saw and that was also taken back unseen stays unknown.
 
 ## Time the engine's saves beside Python's on a copy
 

@@ -20,8 +20,10 @@ import threading
 import time
 import traceback
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +47,9 @@ _LOOKED_AT: Collection[str] | None = None
 #: A drawn run ends after this many saves in a row that Python made for one reason, and after its first few when none of
 #: them was the engine's: it would compare nothing.
 _IN_A_ROW, _FIRST = 10, 5
+#: A case begins after a pause without saves, for which Python has a reminder (`capture_sweep`), and so does each step of
+#: it after that many others.
+PAUSE_EVERY = 5
 
 
 def _allow_for_a_real_store() -> None:
@@ -232,12 +237,27 @@ def _compares_nothing(steps: Sequence[Mapping[str, Any]]) -> str | None:
     return None
 
 
+class _Spent:
+    """Where a twin's time went: each call gives the time since the last one to its name."""
+
+    def __init__(self) -> None:
+        self._seconds: Counter[str] = Counter()
+        self._since = time.perf_counter()
+
+    def __call__(self, name: str) -> None:
+        now = time.perf_counter()
+        self._seconds[name] += now - self._since
+        self._since = now
+
+    def __str__(self) -> str:
+        return ", ".join(f"{name} {seconds:.1f}" for name, seconds in self._seconds.items())
+
+
 def _stored_mints(mints: list[Mint], changed: dict[Any, Any]) -> list[Mint]:
     """The random values that this step stored, as they were drawn: what a core has to be given to store the same."""
-    kept = b"\n".join(
-        value if isinstance(value, bytes) else str(value).encode()
-        for row in changed.values() if row is not None for value in row
-    )
+    from .parts import new_bytes
+
+    kept = new_bytes(changed.values())
     found = []
     for mint in mints:
         shapes = [mint.value, mint.value.hex().encode()]
@@ -365,7 +385,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
 
     from . import between
     from . import candidate as candidates
-    from .change_capture import Captured, Watch, kept_copy
+    from .change_capture import Captured, Recorded, Watch, kept_copy
     from .image import Camera, Whole
 
     if arguments.real:
@@ -429,15 +449,33 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
             view = Captured(camera, store, watch, kept_copy(Path(arguments.keep), [vault, state_root or work / "state"]))
         else:
             view = Whole(camera)
-        checked = Whole(Camera(places, store)) if arguments.check else None
+        so_far = Recorded(Camera(places, store) if arguments.check else None) if arguments.keep else None
+        spent = _Spent()
         steps: list[dict[str, Any]] = []
         missed, unasked, left, ended, cut = [], [], None, None, False
+        from evermatter import capture_sweep, save_door
+        from evermatter.vault_store import projector
+
+        paused = 0
+        capture_sweep._clock = lambda: float(paused * capture_sweep.QUIET_SECONDS)
+        save_door.NAMES_SECONDS = OPENING_SECONDS  # a busy machine must not leave names out of a reply that is compared
+        projection_of = projector.projection_of
+
+        def without_age(vault_root: Path, rels: list[str]) -> Any:
+            """Where the files stand. A wait keeps no age, for SQLite counts it by a clock that nobody holds still."""
+            found = projection_of(vault_root, rels)
+            return found if found is None or found.age_seconds is None else replace(found, age_seconds=0)
+
+        projector.projection_of = without_age
 
         async def turn(case: Case, number: int, step: Step, replies: list[Any]) -> bool:
             """Serve one step and record what it stored. False when an earlier reply lacks what it asks for."""
-            nonlocal left
+            nonlocal left, paused
             at = candidates.At(case.id, number)
+            spent("other")
+            paused += number % PAUSE_EVERY == 0
             titles_behind, left = await asyncio.to_thread(_titles_at_hand, vault, step.tool not in cores, left)
+            spent("title index")
             view.ready()
             sources.step(f"{case.id}#{number}")
             left_out.clear()
@@ -459,15 +497,18 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                         titles_moved, _ = await asyncio.to_thread(_titles_at_hand, vault)
                     outcome = await asyncio.wait_for(candidate.call(at, step, sent), CALL_SECONDS)
             seconds = time.perf_counter() - started
+            spent("call")
             await _quiet(camera, store, vault, order)
             if candidate.settled(at, view.before):
                 await _quiet(camera, store, vault, order)
             if await asyncio.to_thread(_announce_views, store, vault):
                 await _quiet(camera, store, vault, order)
+            spent("wait until the store is quiet")
             moved = view.look()
-            if checked and (full := checked.look()) != moved:
-                missed.extend(f"{case.id}#{number}: {tuple(address)}" for address in full.keys() | moved.keys()
-                              if full.get(address, "not seen") != moved.get(address, "not seen"))
+            if so_far:
+                moved, unseen = so_far.add(moved, view.before)
+                missed.extend(f"{case.id}#{number}: {tuple(address)} had changed before" for address in unseen)
+            spent("read the change")
             replies.append(outcome.reply)
             # A removal leaves no page that could prove it: the audit row that says why the page is gone is asked for anyway.
             removes = isinstance(sent, dict) and sent.get("operation") == "files.delete"
@@ -506,6 +547,10 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 ended = ended or (_compares_nothing(steps) if arguments.served else None)
                 if ended:
                     break
+        if so_far and not ended:  # a step that broke off may have stored what no look read
+            missed.extend(f"{tuple(address)} is not at the end as the steps say" for address in so_far.end())
+            spent("check the whole image")
+        print(f"{len(steps)} steps; seconds: {spent}", flush=True)
         return {
             "columns": camera.columns, "append_only": camera.append_only, "opening": view.opening, "steps": steps,
             # Python refused the step that a drawn one goes on from, which is an answer too.
@@ -533,7 +578,7 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--vault", help="the vault of a copy, which stands outside --work")
     parser.add_argument("--state-root", help="the state root of that copy")
     parser.add_argument("--keep", help="read only what each step changes; the files as they were are here")
-    parser.add_argument("--check", action="store_true", help="with --keep: also read whole images, and name each missed row")
+    parser.add_argument("--check", action="store_true", help="with --keep: also read a whole image at the start and at the end, and name each missed row")
     parser.add_argument("--first", type=int, help="the number of the first step, which sets the clock")
     parser.add_argument("--doctored", action="store_true")
     parser.add_argument("--reference")
@@ -556,7 +601,8 @@ def main(argv: Sequence[str]) -> int:
         return 0
     with Sources(first=first) as sources:
         twin = asyncio.run(_twin(arguments, sources))
-    Path(arguments.out).write_bytes(pickle.dumps(twin))
+    Path(arguments.out).write_bytes(told := pickle.dumps(twin))
+    print(f"recorded: {len(told) / (1 << 20):.1f} MiB")
     sys.stdout.flush()
     os._exit(0)  # a daemon thread of the product must not hold the twin up, nor write after its last image
 

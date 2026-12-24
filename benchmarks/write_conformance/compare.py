@@ -41,6 +41,7 @@ from evermatter.stored_rows import (
 
 from .declared import NORMALISED
 from .image import FILE, fields, taken_apart
+from .parts import whole
 
 LOST = "lost"
 TWICE = "twice"
@@ -61,7 +62,7 @@ class Twin(stored_rows.Twin):
             if row is None:
                 self.rows.pop(address, None)
             else:
-                self.rows[address] = row
+                self.rows[address] = whole(row, self.before[address])
 
     def named(self, address: Address, row: Row | None) -> dict[str, Any]:
         values = {} if row is None else fields(self.columns[address.sink, address.table], row)

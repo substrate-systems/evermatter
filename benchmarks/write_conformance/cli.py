@@ -121,8 +121,8 @@ def run_copy(
 ) -> Run:
     """Serve the cases twice on one copy of a vault, reading only what each save changes, and undo each run.
 
-    ``selection`` is the child's arguments that name the cases. ``check`` also reads whole images, which only a small
-    vault allows, and reports each row that the capture missed. A ``real`` store gets the time that its size needs. No
+    ``selection`` is the child's arguments that name the cases. ``check`` also reads a whole image at the start and at
+    the end of each twin, which only a small vault allows, and reports each row that the capture missed. A ``real`` store gets the time that its size needs. No
     save begins after ``ends``, on the clock of `time.monotonic`: Python's twin gets half of the time until then, and
     the candidate the cases that Python came to.
     """
@@ -272,7 +272,7 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--layout", choices=LAYOUTS,
                         help="where the fixture vaults keep their pages: at the root or in a folder (default: a run of each)")
     parser.add_argument("--captured", action="store_true",
-                        help="read the changed rows by key, as on a real copy, and check them against whole images")
+                        help="read the changed rows by key, as on a real copy, and check them against two whole images")
     parser.add_argument("--saves", type=Path, metavar="JSONL",
                         help="run these cases on a copy of a real store (needs --vault, --state-root, --out)")
     parser.add_argument("--draw", type=int, metavar="COUNT",
@@ -280,7 +280,7 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--seed", type=int, default=1, help="with --draw: which of them it picks (default: 1)")
     parser.add_argument("--seconds", type=float, help="with --saves or --draw: begin no save after this time")
     parser.add_argument("--check", action="store_true",
-                        help="with --saves or --draw: also read whole images, which only a small copy allows")
+                        help="with --saves or --draw: also read two whole images, which only a small copy allows")
     parser.add_argument("--vault", type=Path, help="the copy's vault, never a live one")
     parser.add_argument("--state-root", type=Path, help="the copy's state root, which holds its store")
     parser.add_argument("--out", type=Path, help="a new directory for the report and the raw twins (default: a temporary one)")
@@ -337,6 +337,7 @@ def _private(args: argparse.Namespace) -> int:
     data, _ = report.write(board, out)
     print(f"cases: {len(compared)} of {asked}; steps: {board['steps']}; different: {board['different']}; "
           f"broken: {len(board['broken'])}")
+    print(f"cases in which the candidate made every save itself: {board['kept']} of {asked}")
     for command, row in board["commands"].items():
         print(f"{command}: {row['matched']} equal, {row['different']} different, {row['uncompared']} made by Python in both")
     for reason, names in board["uncompared_reasons"].items():
