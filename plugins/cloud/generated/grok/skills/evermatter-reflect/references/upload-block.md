@@ -12,15 +12,17 @@ A skill that looks for `send.shell` is out of date: the plugin needs an update.
 ## Set up once
 
 1. Make a private folder: `mkdir -p "$HOME/.evermatter" && chmod 700 "$HOME/.evermatter"`
-2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block.sh`. When this file is on
-   your disk, copy it with your shell from this file's own path, so that no file tool has to ask:
-   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block.sh"`.
+2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block-47cf366cebcb.sh`. When
+   this file is on your disk, copy it with your shell from this file's own path, so that no file tool has to ask:
+   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block-47cf366cebcb.sh"`.
    Otherwise write it with your file tool.
 3. Run the command under "Run it" with the values of the reply.
 
-The run command carries the SHA-256 of this block. It changes with each plugin update, and the run command runs
-nothing when the file differs. If it prints `Upload block mismatch.`, copy the block again, once, from this text.
-If it prints that sentence a second time, stop. Tell the person you could not set up the uploader. Send nothing.
+The run command carries the SHA-256 of this block, and the file's name carries its first characters. Both change when
+an update changes the block, so assistants with different versions of this skill never share a file. The run command
+runs nothing when the file is missing or differs. If it prints `Upload block mismatch.`, copy the block again, once,
+from this text. If it prints that sentence a second time, stop. Tell the person you could not set up the uploader.
+Send nothing.
 
 ## Run it
 
@@ -33,7 +35,7 @@ Check every value that you copy from the reply before you run anything. Do not r
 `-._:/[]`. Ask for a new reply instead.
 
 ```sh
-( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 47cf366cebcbfbe75ee8688d230374d31261a7626b77c6db24081acbb6dc4781*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block-47cf366cebcb.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 47cf366cebcbfbe75ee8688d230374d31261a7626b77c6db24081acbb6dc4781*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
@@ -87,7 +89,7 @@ An import from a personal server stages a folder with `upload_files` and the lan
 this block, the lane `import` that you asked for and the archive's name.
 
 An import into Evermatter Cloud runs this pinned command on the person's machine. Replace the folder with theirs:
-`uvx evermatter@0.259.0 cloud import <folder>`.
+`uvx evermatter@0.259.1 cloud import <folder>`.
 
 ## The block
 

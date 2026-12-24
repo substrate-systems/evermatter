@@ -721,14 +721,19 @@ def boundary_digest(vault_root: str | os.PathLike[str]) -> str:
 def _access_frame(root: Path) -> dict[str, Any]:
     """The access file, with its stamp when the worker's own load says that it hides no page.
 
-    The stamp is taken first, so a file that changed after it no longer matches where the engine looks.
+    The stamp is taken first, so a file that changed after it no longer matches where the engine looks. A file that
+    the worker cannot use gets a stamp that no file has, because the reply then needs the worker's warning to the owner
+    and because a link without a target looks like no file to the engine.
     """
     from . import access
 
     stamp = access.policy_file_stamp(root)
     _fingerprint, tiers, closed = access.unbounded_policy_state(root)
+    file = str(access.access_config_path(root))
+    if access.unread_rules(root) is not None:
+        return {"file": file, "harmless": [-1] * 5}
     harmless = isinstance(stamp, tuple) and not closed and not tiers["excluded"]
-    return {"file": str(access.access_config_path(root)), "harmless": list(stamp) if harmless else None}
+    return {"file": file, "harmless": list(stamp) if harmless else None}
 
 
 def read_frame_state(
@@ -885,6 +890,9 @@ def _released_whole(root: Path) -> bool:
     from . import access
     from .governance import decisions, egress, policy, principal
 
+    if access.unread_rules(root) is not None:
+        # Beside a fault each process keeps the rules that it knew, so the worker may close a folder that is open here.
+        return False
     who = principal.effective_principal()
     compiled = policy.load(root)
     _fingerprint, rules, blocked = access._policy_state(root)  # noqa: SLF001
@@ -914,7 +922,7 @@ def governance_digest(vault_root: str | os.PathLike[str]) -> str:
     stamps = access.policy_file_stamp(root), policy.files_stamp(root)
     fingerprint, _rules, blocked = access._policy_state(root)  # noqa: SLF001
     parts = (stamps, layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
-             sorted(lifecycle.tombstoned_paths(root)))
+             access.unread_rules(root), sorted(lifecycle.tombstoned_paths(root)))
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
 
 

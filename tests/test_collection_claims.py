@@ -1071,6 +1071,62 @@ def test_record_delta_settles_only_its_claimed_observation_family(
     ]
 
 
+def test_a_retracted_record_no_longer_reflects_its_observation(tmp_path: Path) -> None:
+    """Defect: the row left its collection, and the observation that only it logged stayed settled."""
+    manifest = collections.load_manifest(tmp_path, _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS))
+    path, page_ref = _write_observation(tmp_path)
+    now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
+    due_state.reconcile(tmp_path, now=now)
+    before = due_state.load(tmp_path)
+    row = {"path": "Knowledge Base/Records/Accounts/Entries/a.md", "key": "22222222-2222-4222-8222-222222222229"}
+    values = {"account": "account-alpha", "effective_on": "2026-09-03", "status": "active",
+              "provider": "Provider Alpha", "tags": ["subscriptions"], "sources": [page_ref]}
+
+    def reflecting():
+        entry = due_state.load(tmp_path)["categories"]["unreflected_observations"][path]["open"][0]
+        return entry["component"].get("reflecting_records") or []
+
+    due_state.apply_record_write_delta(tmp_path, manifest, **row, values=values, today=now.date())
+    assert len(reflecting()) == 1
+    due_state.apply_record_write_delta(tmp_path, manifest, **row, values=None, previous=values, today=now.date())
+
+    assert reflecting() == []
+    assert due_state.load(tmp_path)["claims"][str(manifest.path)] == before["claims"][str(manifest.path)]
+
+
+@pytest.mark.parametrize("then", ["an update", "a retraction", "a rebuild"])
+def test_a_log_row_held_under_its_former_bulk_path_is_replaced_by_its_next_write(tmp_path: Path, then: str) -> None:
+    """Defect: an earlier bulk write recorded a log's row under `Log.md#<key>`. A later write of the row names the log
+    alone, so it left that entry beside its own."""
+    manifest = collections.load_manifest(tmp_path, _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS))
+    path, page_ref = _write_observation(tmp_path)
+    now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
+    due_state.reconcile(tmp_path, now=now)
+    log, key = "Knowledge Base/Records/Accounts/Log.md", "22222222-2222-4222-8222-222222222229"
+    values = {"account": "account-alpha", "effective_on": "2026-09-03", "status": "active",
+              "provider": "Provider Alpha", "tags": ["subscriptions"], "sources": [page_ref]}
+    other = {"path": f"{log}#another", "key": "another", "values": values}
+    due_state.apply_record_write_delta(tmp_path, manifest, **other, today=now.date())
+    due_state.apply_record_write_delta(tmp_path, manifest, path=f"{log}#{key}", key=key, values=values,
+                                       today=now.date())
+
+    def held():
+        payload = due_state.load(tmp_path)
+        entry = payload["categories"]["unreflected_observations"][path]["open"][0]
+        return [sorted(row["path"] for row in rows) for rows in (
+            payload["claims"][str(manifest.path)]["items"], entry["component"].get("reflecting_records") or [])]
+
+    assert held() == [[f"{log}#{key}", other["path"]]] * 2
+    if then == "a rebuild":
+        due_state.reconcile(tmp_path, now=now)
+        assert held() == [[], []]  # no row is in the collection itself
+        return
+    due_state.apply_record_write_delta(tmp_path, manifest, path=log, key=key, today=now.date(), previous=values,
+                                       values=values if then == "an update" else None)
+
+    assert held() == [([log] if then == "an update" else []) + [other["path"]]] * 2
+
+
 def test_record_delta_does_not_settle_on_one_natural_key_token(
     tmp_path: Path,
 ) -> None:
