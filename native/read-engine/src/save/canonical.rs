@@ -278,7 +278,7 @@ fn original(tx: &Connection, page: &PageRef, (sha256, size): (&str, i64), stamp:
     tx.execute(
         "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at, from_path) \
          VALUES (?1, ?2, 'write', ?3, ?4, ?5, ?6, NULL)",
-        params![stamp.revision, path, ORIGIN, sha256, reason, stamp.audited],
+        params![stamp.revision, path, ORIGIN, sha256, reason, stamp.at],
     )?;
     let stated = companion(tx, path, sha256, size)?;
     tx.execute(
