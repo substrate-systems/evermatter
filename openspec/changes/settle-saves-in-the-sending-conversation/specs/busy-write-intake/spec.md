@@ -171,7 +171,7 @@ A login that holds a receipt under an older access identifier outside the scope 
 
 ### Requirement: Save notices give way to a recall's answer
 
-A compact connector recall SHALL replace the gather offer by a word that the review tells how to clear a save. `save_notice` SHALL give a save's title with its reference and refusal. The block SHALL give the title of each save that the notice does not so name. A settle step SHALL stand once, with the title. For each find without room, refusals, then redeem calls and settle steps, then titles SHALL yield. Counts, review route, unknown state and one sentence each on unconfirmed and old saves SHALL stay.
+A compact connector recall SHALL say, in place of the gather offer, that the review clears saves. `save_notice` SHALL give a save's title with its reference and refusal. The block SHALL give the title of each save that the notice does not so name. A settle step SHALL stand once, with the title. For each find without room, refusals, then redeem calls and settle steps, then titles SHALL yield. Counts, review route, unknown state and one sentence each on unconfirmed and old saves SHALL stay.
 
 #### Scenario: Many new failures beside a question
 
