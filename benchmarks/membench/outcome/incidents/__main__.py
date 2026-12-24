@@ -3426,8 +3426,9 @@ def upload_trace(calls: Sequence[dict], servers: tuple[str, ...]) -> list[dict]:
     return trace
 
 
-#: The private file that the skill's run command reads the block from; the skill fixes this name.
-BLOCK_FILE = "upload-block.sh"
+#: The private file that the skill's run command reads the block from. A version names it by its digest; releases
+#: before that, which a run can compare with, used one name.
+BLOCK_FILE = re.compile(r"upload-block(?:-[0-9a-f]{12})?\.sh")
 
 
 def _runs_the_block(command: str, send: tuple[str, str]) -> bool:
@@ -3439,7 +3440,7 @@ def _runs_the_block(command: str, send: tuple[str, str]) -> bool:
         at = line.find(ticket)
         return at >= 0 and url in line[at + len(ticket):]
 
-    return BLOCK_FILE in command and any(passes(line) for line in command.splitlines() if not line.lstrip().startswith("#"))
+    return bool(BLOCK_FILE.search(command)) and any(passes(line) for line in command.splitlines() if not line.lstrip().startswith("#"))
 
 
 def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[str, bool | None]:

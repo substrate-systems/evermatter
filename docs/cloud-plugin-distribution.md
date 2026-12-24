@@ -41,9 +41,12 @@ and says this. No skill reads its rules from the server.
 The build checks the whole edition in `refuse_barred` and names the file when it fails. It fails when:
 
 - a file stands outside the closed list of places, `_PLACES`, or is not UTF-8 text or the PNG icon;
-- the text holds a shell command, an environment variable, a credential to pass on, a package or plugin
+- the text holds a shell code block or another known form of a command, an environment variable, a credential to pass on, a package or plugin
   install, a call for the server's rules, or a command of a program that the edition does not ship;
 - a scaffold edit moves a passage that the edition rewrites.
+
+The check knows forms, not meaning: a command in a plain sentence or in a block without a language can pass. Read the
+changed text yourself before a release.
 
 To admit a new file, add its place to `_PLACES` after you read the directory's current rules.
 `claude plugin validate --profile directory --strict` does not replace this check: it runs only a part of the

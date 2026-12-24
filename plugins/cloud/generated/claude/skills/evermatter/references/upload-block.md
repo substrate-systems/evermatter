@@ -5,6 +5,9 @@ handle, or when a server reply or a tool description names the upload block.
 
 ## Keep a file
 
+Never keep a password, a PIN, a card security code or a live key, by any route. Ask for a copy with it covered, and say
+why.
+
 Take the first route that fits the file.
 
 1. **Text**, such as a text file or a report that you wrote. Put the whole text in the call, word for word:
@@ -13,8 +16,8 @@ Take the first route that fits the file.
    - For proof or a finished report, call `save_evidence` with `scope`, `category`, `text` and `name`. Evermatter keeps a
      text file with that name.
 
-   Evermatter takes payment card numbers, labelled passwords and labelled keys out of the text, and the reply says so. When you
-   cannot send the text whole and unchanged, take route 3.
+   Evermatter takes payment card numbers and some long keys out of the text, and the reply says so. It does not find every
+   secret, and it keeps a short password as written. When you cannot send the text whole, take route 3.
 2. **A file that the client gave you a handle for.** Call `save_source` or `save_evidence` with the handle in `files`,
    up to eight in one call. On Evermatter Cloud, `upload_files` takes no handle.
 3. **Every other file**: a binary file with no handle, a file on a disk, or text that is too long for a call. You
