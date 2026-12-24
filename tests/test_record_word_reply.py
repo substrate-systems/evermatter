@@ -621,6 +621,9 @@ def unsaid_or_false(reply: dict, lists: dict[str, dict], asked: list[str], uncom
             for title in re.findall(r"Random list \d+", titles):
                 if not {place for place in holding[word] if place[0] == title} - shown:
                     faults.append(f"{word} is named in {title}, which holds no row of it that is not shown")
+            unnamed = {title for title, _item in holding[word] - shown} - {*re.findall(r"Random list \d+", titles)}
+            if unnamed and not re.search("(further|more) lists", limit):
+                faults.append(f"{word} stands in {sorted(unnamed)} too, and the reply does not say so: {limit}")
     # Named lists are examples. Nothing may say or suggest that they are all.
     for text in (*limits, *re.findall("Records hold .*?limits says how", reply["user_summary"])):
         if CLOSED.search(text) or ("Random list" in text) != ("perhaps in further lists" in text):
@@ -660,10 +663,12 @@ def test_named_lists_are_examples_when_further_lists_hold_the_word(store, monkey
     """One word in lists that the turn names, that words reach and that nothing serves, whichever of them can be read."""
     lists = {f"random-{at}": {"title": f"Random list {at}", "key": ["item"], "fields": {"item": "string"},
                               "rows": [{"item": name} for name in names]}
-             for at, names in enumerate((["kelvono a"], ["kelvadan b"], ["zormesk c"], ["zormesk d"], ["zormesk e", "mirtono e"]))}
+             for at, names in enumerate((["kelvono a", "kelvono b", "zormesk c", "zormesk d"],) * 2 + (["zormesk a", "mirtono b"],) * 2
+                                        + (["zormesk a"], ["zormesk a", "haldrono b"]))}
     root = filled(store, monkeypatch, lists)
     settings, reading, faults, texts = records_digest.settings_for, records_rows.read_matching, [], set()
-    turns = {"kelvono kelvadan zormesk": ("random-0", "random-1"), "zormesk": (), "zormesk mirtono": tuple(lists)}
+    # The first turn is shown two lists for another word, whose rows with "zormesk" are not shown, and four lists hold it too.
+    turns = {"kelvono zormesk": (), "kelvono mirtono": ("random-0", "random-1"), "zormesk": (), "haldrono mirtono zormesk": tuple(lists)}
     for (turn, named), listed, kept in itertools.product(turns.items(), (1, 2, 3, 6), range(len(lists) + 1)):
         asked, failing = turn.split(), {identity(name) for name in [*lists][kept:]}
 
