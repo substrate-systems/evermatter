@@ -41,7 +41,7 @@ pub fn bindings(corpus: &Corpus, config: &Config) -> Result<Outcome, Reason> {
         meta: None,
         decided_by: Vec::new(),
     };
-    Ok(Outcome::from(config.bindings.iter().map(finding).collect()))
+    Ok(Outcome::from(config.bindings.iter().map(finding).collect::<Vec<_>>()))
 }
 
 /// `audit._check_unregistered_project_keys`.

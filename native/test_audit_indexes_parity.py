@@ -57,8 +57,11 @@ from evermatter import (  # noqa: E402
     init,
     memory_refs,
     original_fixity,
+    read_engine_audit_contradictions_state,
     read_engine_audit_dates_state,
+    read_engine_audit_fields_state,
     read_engine_audit_indexes_state,
+    read_engine_audit_links_state,
     read_engine_audit_state,
     read_engine_client,
     vault_skills,
@@ -155,12 +158,19 @@ def test_the_state_names_the_held_part_as_the_engine_does():
 def test_each_category_has_one_stage_in_the_order_of_python_and_the_state_of_its_group():
     layer = (REPOSITORY / "native/read-engine/src/audit/mod.rs").read_text(encoding="utf-8")
     stages = layer.split("const STAGES", 1)[1].split("];\n", 1)[0].replace("indexes::HELD", f'"{domain_packs.HOLD_REVIEW_CATEGORY}"')
-    served = re.findall(r'"(\w+)"', stages)
-    groups = (read_engine_audit_dates_state.CATEGORIES, read_engine_audit_indexes_state.CATEGORIES)
-    assert sorted(served) == sorted(category for group in groups for category in group)
-    named = {domain_packs.HOLD_REVIEW_CATEGORY: "HOLD_REVIEW_CATEGORY", "uncompiled_episode": "review_state_module.EPISODE_BACKLOG"}
+    [swept] = read_engine_audit_contradictions_state.CATEGORIES
+    served = re.findall(r'"(\w+)"', stages.replace("contradictions::CATEGORY", f'"{swept}"'))
+    groups = (
+        read_engine_audit_dates_state, read_engine_audit_indexes_state, read_engine_audit_contradictions_state,
+        read_engine_audit_links_state, read_engine_audit_fields_state,
+    )
+    assert sorted(served) == sorted(category for group in groups for category in group.CATEGORIES)
+    named = {"uncompiled_episode": "review_state_module.EPISODE_BACKLOG"}
     named |= dict.fromkeys(audit.DUPLICATE_CATEGORIES, "duplicate_categories")
+    named |= dict.fromkeys(("broken_wikilink", "forward_reference"), "link_categories")
     order = re.findall(r"with stage\((.+?)\) as run", inspect.getsource(audit.audit))
+    # A stage names its category as a text or by a constant of the module.
+    named |= {getattr(audit, name): name for name in order if isinstance(getattr(audit, name, None), str)}
     at = [order.index(named.get(category, f"'{category}'")) for category in served]
     assert at == sorted(at)
 

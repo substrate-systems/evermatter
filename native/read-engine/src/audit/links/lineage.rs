@@ -189,7 +189,7 @@ impl Chains<'_> {
                         .to_owned(),
                 ),
                 meta: Some(J::obj([
-                    ("signal_version", J::Str(page.map_or_else(String::new, Page::signal_version))),
+                    ("signal_version", J::Str(page.map_or_else(String::new, |page| page.signal_version()))),
                     ("review_partition", J::Str(short(&format!("multi_head\0{}", heads.join("\0"))))),
                     ("defect", J::str("multi_headed_chain")),
                     ("heads", texts(&heads)),
