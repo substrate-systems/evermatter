@@ -47,6 +47,7 @@ pub fn rows(page: &Page, catalogue: &Catalogue) -> Derived<Vec<Row>> {
     note_edges(&links, found, &mut related, &mut edges)?;
     field_edges(&links, &mut edges)?;
     link_edges(&links, &related, &mut edges)?;
+    edges::keep_first(&mut edges, page.path);
     let mut dependencies = dependencies(page, found);
     mentions::add(&links, found, &mut edges, &mut dependencies)?;
     rows.extend(edges::rows(edges, page)?);
@@ -104,7 +105,7 @@ fn file_node(page: &Page, found: &Semantics) -> Derived<Row> {
     let page_type = page.text_field("type")?;
     let mut structural = structure(page, found)?;
     let counts = page.inputs.relations.fields.iter().map(|(field, ..)| {
-        (field.clone(), J::Int(page.field(field).map_or(0, |value| field_links(value).len()) as i64))
+        (field.clone(), J::Int(page.field(field).map_or(0, |value| entries(value).len()) as i64))
     });
     structural.push(("frontmatter_link_counts".to_owned(), J::Obj(counts.collect())));
     structural.push(("body_wikilinks".to_owned(), J::Int(found.links.len() as i64)));
@@ -361,13 +362,23 @@ pub struct FieldLink {
     pub is_wikilink: bool,
 }
 
-/// `_frontmatter_field_links`.
+/// `_frontmatter_field_links`: the entries that name something.
 pub fn field_links(value: &V) -> Vec<FieldLink> {
+    let mut found = entries(value);
+    found.retain(|link| !link.target.is_empty());
+    found
+}
+
+/// `activation._frontmatter_links`: every entry, also a wikilink that names no page.
+fn entries(value: &V) -> Vec<FieldLink> {
     match value {
         V::Str(text) => {
             let letters: Vec<char> = text.chars().collect();
-            // The header's rule wants a label after the bar.
-            let is_link = |link: &Link| letters[link.span.1 - 3] != '|';
+            // The header's rule wants something after the first bar, and a second bar is enough.
+            let is_link = |link: &Link| {
+                let inner = &letters[link.span.0 + 2..link.span.1 - 2];
+                inner.iter().position(|&c| c == '|') != Some(inner.len() - 1)
+            };
             let links: Vec<Link> = wikilinks(&letters).into_iter().filter(is_link).collect();
             if links.is_empty() {
                 let plain = Some(strip(text)).filter(|text| !text.is_empty());
@@ -377,10 +388,10 @@ pub fn field_links(value: &V) -> Vec<FieldLink> {
                 target: strip(link.target.split('#').next().unwrap_or_default()).to_owned(),
                 is_wikilink: true,
             };
-            links.into_iter().filter(|link| !link.target.is_empty()).map(page).collect()
+            links.into_iter().map(page).collect()
         }
-        V::Seq(items) => items.iter().flat_map(field_links).collect(),
-        V::Map(entries) => entries.iter().flat_map(|(_, value)| field_links(value)).collect(),
+        V::Seq(items) => items.iter().flat_map(entries).collect(),
+        V::Map(fields) => fields.iter().flat_map(|(_, value)| entries(value)).collect(),
         _ => Vec::new(),
     }
 }
@@ -582,7 +593,7 @@ fn unit_links(links: &Links, found: &Semantics, rows: &mut Vec<Row>) -> Derived<
         }
         let holder = open.peek().map(|(_, _, Reverse(key))| key.clone());
         let outcome = landed.fragment.as_ref().map(|(_, outcome)| *outcome);
-        let target = landed.is_resolved.then(|| landed.page.trim_start_matches("file:").to_owned());
+        let target = landed.is_resolved.then(|| landed.page.strip_prefix("file:").unwrap_or(&landed.page).to_owned());
         rows.push(Row::new(
             "graph_unit_links",
             [

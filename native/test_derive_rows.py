@@ -60,6 +60,10 @@ FIELDS = (
     "sources: ['[[Knowledge Base/Notes/Harbor/Pier-nine]]', '[[Notes/Harbor/Far-shoal.md.md]]', '[[knowledge base/sources/far-shoal.MD#North]]']",
     "sources: ['[[/Harbor/Pier-nine/]]', '[[Knowledge Base/]]', '[[Knowledge Base/.md]]', '[[Harbor / Tide-chart.md]]', Knowledge Base/Notes/Walk/Cafe\u0301-corner]",
     "sources: ['[[Knowledge Base.old/Notes/Harbor/Pier-nine]]', '[[Knowledge Base]]', '[[Quay.md/Mooring-list.MD|moorings]]', ' Quay/Mooring-list', exomem://memory/{id}#north]",
+    # A label that ends with a bar, a link to nothing, and one page named twice.
+    "sources: ['[[Pier-nine|nine|]]', '[[Tide-chart||]]', '[[Log-sheet|]]']", "related: '[[Harbor/Tide-chart|a|b|]] and [[ ]]'",
+    "supersedes: ['[[ ]]', '[[ |x]]', '[[Pier-nine]] [[ ]]', '[[\u3000|]]']", "related: ['[[Pier-nine]]', Knowledge Base/Notes/Harbor/Pier-nine]",
+    "transcripts: ['[[Tide-chart]]', Notes/Harbor/Tide-chart, '[[Tide-chart|again]]']",
     "title: Harbor/Pier-nine", "sensitivity: [health]", "sensitivity:\n  2026-03-01: health",
     "emoji: 🌊 tide", "nested: {a: {b: {c: [1, {d: e}]}}}", "text: 'multi\n\n  line'", "text: \"a\\\n  b\"",
 )
@@ -102,12 +106,17 @@ BLOCKS = (
 
 #: The pages that short links name, some of them by a page of the same name too, and some later or no longer.
 ADA = "---\ntype: entity\nentity_type: person\n---\n# Ada Lovelace\n"
+#: An Entity whose name the prose of other pages holds: it stands in the folder of its type, and is active.
+MASTER = "---\ntype: entity\nentity_type: person\nstatus: active\naliases: [Berth Keeper]\n---\n# Harbor Master\n"
 MET = "# Quay meeting\n\nAda Lovelace met the Harbor Master.\n\n- [finding] The quay stays open\n"
 NAMED = {
     "Notes/Harbor/Pier-nine.md": None, "Notes/Harbor/Tide-chart.md": None, "Sources/Log-sheet.md": None, "Entities/Log-sheet.md": None,
     "Notes/ Quay/Mooring-list.md": None, "Notes/Quay.md/Mooring-list.md.md": None, "Notes/Quay/Deep/\u1e9eTRA\u1e9eE \u0130.MD": None,
     "Notes/Walk/Cafe\u0301-corner.md": None, "Entities/Walk/Ada Lovelace.md": ADA,
+    "Entities/People/Harbor Master.md": MASTER,
     "Notes/quay-meeting.md": MET, "Notes/quay-meeting-linked.md": f"---\nrelated: '[[Walk/Ada Lovelace]]'\n---\n{MET}",
+    "Notes/quay-meeting-named.md": f"---\nrelated: '[[People/Harbor Master]]'\n---\n{MET}",
+    "Notes/quay-meeting-twice.md": f"---\nrelated: ['[[quay-meeting]]', Knowledge Base/Notes/quay-meeting]\n---\n{MET}",
 }
 MOVED = {
     **{path: text for path, text in NAMED.items() if path not in {"Notes/Harbor/Pier-nine.md", "Entities/Log-sheet.md"}},
@@ -266,6 +275,32 @@ def test_every_row_equals_pythons_where_the_vaults_root_holds_the_pages(engine, 
     that cites a private one."""
     result = compared(engine, *pythons_rows(tmp_path, 120, 1, managed=""))
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("page", "managed"), [
+    ("---\nrelated: '[[Tide chart|the chart|]]'\n---\n# Long walk\n", "Knowledge Base"),
+    ("---\ntype: source\nsources: ['[[Tide chart||]]', '[[Tide chart|]]']\n---\n# Long walk\n", "Knowledge Base"),
+    ("---\nrelated: '[[ ]]'\nsources: '[[ |x]]'\nsupersedes: '[[Tide chart]] [[ ]]'\ntranscripts: ['[[ ]]', '[[Tide chart]]']\n---\n# Long walk\n",
+     "Knowledge Base"),
+    ("---\nrelated: ['[[Tide chart]]', Knowledge Base/Notes/Tide chart]\n---\n# Long walk\n\nThe Harbor Master went along.\n", "Knowledge Base"),
+    ("# Long walk\n\nSee [[Low water#^low]].\n", ""),
+], ids=["a label that ends with a bar", "two bars", "links to nothing", "one page twice", "a folder named as a key"])
+def test_the_links_of_a_page_are_pythons(engine, tmp_path, page, managed):
+    """A header link that Rust misreads leaves the page that it names without a way back, and a wrong count lets a save
+    compute rows anew or keep old ones."""
+    named = {"Notes/Long walk.md": page, "Notes/Tide chart.md": "# Tide chart\n", "Entities/People/Harbor Master.md": MASTER}
+    if not managed:
+        named["file:walk/Low water.md"] = "# Low water\n\n- [finding] The water is low ^low\n"
+    result = compared(engine, *pythons_rows(tmp_path, 0, 1, named, managed))
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_name_in_prose_has_its_row(derived):
+    """Without an active Entity in the folder of its type no name is looked for, and the comparisons say nothing of it."""
+    with closing(sqlite3.connect(derived[0])) as conn:
+        found = {path for (path,) in conn.execute("SELECT source_path FROM graph_edges WHERE origin = 'name_mention'")}
+    pages = {f"Knowledge Base/Notes/quay-meeting{end}.md" for end in ("", "-linked", "-twice", "-named")}
+    assert found & pages == pages - {"Knowledge Base/Notes/quay-meeting-named.md"}
 
 
 def test_a_page_whose_names_python_reads_by_another_rule_is_refused_by_name(engine, tmp_path):
