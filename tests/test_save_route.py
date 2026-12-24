@@ -10,8 +10,10 @@ import pytest
 
 from evermatter import __main__ as cli
 from evermatter import (
+    commands,
     metrics,
     mode,
+    public_surface,
     read_engine_client,
     resource_status,
     save_protocol,
@@ -122,6 +124,19 @@ def test_no_command_is_on_with_a_sqlite_that_two_writers_can_damage(
     assert cli.main(["save-core", "on", "add_observation"]) == 1
     assert "3.51.3" in capsys.readouterr().err
     assert _states() == ["off", "refused"]
+
+
+@pytest.mark.parametrize(("tool", "wire"), [
+    ("add_observation", {"note": "Tide log", "category": "finding", "text": "The gauge stuck"}),
+    ("edit_note", {"action": "link_observation", "note": "Tide log", "span": "The gauge stuck"}),
+])
+def test_a_save_with_links_reaches_the_core_in_the_words_of_its_tool(tool: str, wire: dict) -> None:
+    """Catches links in the words of the grouped command, which the core refuses, so Python makes each such save."""
+    wire = {**wire, "links": [{"relation": "supports", "page": "Harbor rota"}]}
+    command, leaf = public_surface.public_surface().tools[tool].translate(dict(wire), public_surface._CONTEXT)
+
+    grouped = next(entry for entry in commands.COMMANDS if entry.name == command)
+    assert public_surface.spelled(grouped, leaf) == (tool, wire)
 
 
 def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_still_write(tmp_path: Path) -> None:

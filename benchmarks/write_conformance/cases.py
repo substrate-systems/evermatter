@@ -362,7 +362,7 @@ CASES: tuple[Case, ...] = (
         _observe(_ROSTER, "The rota follows the tide", kind="hypothesis", verdict="confirmed", as_of="2026-02-01",
                  links=[{"relation": "supports", "page": _TIDE}]),
         _read(_ROSTER, "units"), _read(_TIDE),
-    ), python=_PYTHONS),
+    )),
     Case("add_observation/linked_unit", (
         _read(_TIDE, "units"),
         Step("add_observation", lambda replies: {

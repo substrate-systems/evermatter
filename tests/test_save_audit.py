@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import sqlite3
 import threading
 import time
 import uuid
@@ -37,6 +38,7 @@ from evermatter.collection_store.writer import CollectionWriter
 from evermatter.init import init_vault
 from evermatter.kbdir import Layout
 from evermatter.vault_store import (
+    canonicity,
     default_migration,
     derivation,
     projector,
@@ -66,6 +68,7 @@ def core_save(root: Path, writer, command: str, path: str, new: bytes, *, journa
     token = save_protocol.new_token()
     before = rows(root, "SELECT path, revision, sha256, CAST(body AS TEXT) FROM store_pages WHERE path = ?", path)
     commit(writer, command, path, new)
+    exported(writer, path)
     (revision,), = rows(root, "SELECT max(revision) FROM store_audit WHERE path = ?", path)
     reply = {"terminal": {"path": path, "leaf_result": {"after_hash": hashlib.sha256(new).hexdigest()}, "mutated": True},
              "intents": [{"wrote": [path], "created": [] if before else [path]}], "revision": revision}
@@ -108,12 +111,13 @@ def spoil(writer, *statements: tuple[str, tuple[str, ...]]) -> None:  # noqa: F8
             assert tx.execute(statement, arguments).rowcount != 0, statement
 
 
-def exported(writer, path: str, *, later_ns: int) -> None:  # noqa: F811
+def exported(writer, path: str, *, later_ns: int = 0) -> None:  # noqa: F811
     """What the projector records once the file of ``path`` holds the page: the stored page then has the file's time."""
     with writer.handle.transaction(collection_free=True) as tx:
         (sha256, size, at, revision), = tx.execute(
             "SELECT sha256, size, mtime_ns, revision FROM store_pages WHERE path = ?", (path,)).fetchall()
         projector.record_file(tx, path, sha256, size, at + later_ns, revision)
+        tx.execute("DELETE FROM store_projection_queue WHERE path = ?", (path,))
 
 
 def held(root: Path) -> dict[str, str]:
@@ -198,12 +202,111 @@ def test_a_page_that_links_a_file_is_judged_with_the_classes_that_follow_a_save(
     assert audited(stored)["commands"] == {"create_note": {"rows": figures(1), "text": figures(1)}}
 
 
+@pytest.mark.parametrize("is_stated", [True, False], ids=["a result with its revision", "a result without one"])
+def test_a_page_made_where_another_one_was_is_judged_as_its_own(stored, writer, is_stated):  # noqa: F811
+    """Catches a daily alarm over each page that the core creates at a path whose page was deleted or moved away before."""
+    for path in (GAMMA, DELTA):
+        commit(writer, "a save of Python", path, body("An older log", "The keeper left."))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "an invented tidying", deletes=(write.PageDelete(GAMMA),), moves=(write.PageMove(DELTA, OMEGA),)))
+    tokens = [core_save(stored, writer, "create_note", path, body("A new log", f"The {tide} tide."))
+              for path, tide in ((GAMMA, "low"), (DELTA, "high"))]
+    if not is_stated:
+        spoil(writer, *(("UPDATE store_meta SET value = json_remove(value, '$.revision') WHERE key = ?",
+                         (save_settle.RESULT + token,)) for token in tokens))
+    assert audited(stored)["commands"] == {"create_note": {"rows": figures(2), "text": figures(2)}}
+
+
 def test_a_line_of_the_journal_ends_only_where_the_core_ended_it(tmp_path):
     """Catches a save of a text copied from a web page that the audit leaves out as unreadable, and is incomplete each day."""
     body = "The tide\u2028is low\u2029and the\x85boats\x1c rest.\n"
     lines = [{"token": "t", "command": "edit_note", "args": {"text": body}}, {"path": GAMMA, "body": body}]
     (tmp_path / "t.jsonl").write_text("".join(f"{json.dumps(line, ensure_ascii=False)}\n" for line in lines), "utf-8")
     assert save_audit_saves._lines(SimpleNamespace(journals=str(tmp_path)), "t") == lines
+
+
+def test_each_column_that_a_save_stores_of_a_page_is_judged_or_named(stored, writer):  # noqa: F811
+    """Catches an audit that calls a page equal over a column that it never read, such as the header fields by which every
+    list and filter finds the page. The owner then keeps a core that hides or shows the wrong pages."""
+    core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the tide."))
+    derivation.drain(stored, writer)
+    sound = audited(stored)
+    assert (sound["state"], sound["commands"]["add_observation"]["rows"]) == (save_audit.EQUAL, figures(1))
+    unseen, judged = set(), 0
+    for table in ("store_pages", "store_canonicity", "store_manifest", "store_path_keys"):
+        for _number, column, kind, *_ in writer.connection.execute(f"PRAGMA table_info({table})").fetchall():
+            if column == "path":
+                continue
+            put = f"UPDATE {table} SET {column} = ? WHERE path = ?"  # noqa: S608
+            (was,), = rows(stored, f"SELECT {column} FROM {table} WHERE path = ?", ALPHA)  # noqa: S608
+            other = (was or 0) + 1 if kind == "INTEGER" else (was or b"") + b"x" if kind == "BLOB" else f"{was or ''}x"
+            try:
+                spoil(writer, (put, (other, ALPHA)))
+            except sqlite3.IntegrityError:
+                continue  # the store itself does not take it
+            judged += 1
+            if audited(stored)["state"] != save_audit.DIFFERENT:
+                unseen.add(f"{table}.{column}")
+            spoil(writer, (put, (was, ALPHA)))
+    assert judged > 12
+    assert unseen <= set(sound["not_compared"]), unseen - set(sound["not_compared"])
+    assert audited(stored)["state"] == save_audit.EQUAL
+
+
+def test_what_two_right_saves_may_differ_in_is_named_as_not_compared():
+    """Catches a new entry of the values that may differ that the audit's record does not name: the owner reads "equal" for it."""
+    of_the_store = {"store_meta", "meta", "graph_meta"}
+    declared = {f"{each.table}.{each.column}" for each in save_audit_child.AGAIN if each.table not in of_the_store}
+    assert declared <= set(save_audit.NOT_COMPARED)
+
+
+@pytest.mark.parametrize(("table", "found"), [
+    ("store_manifest", "store_manifest:missing"), ("store_canonicity", "store_canonicity.origin:value")])
+def test_a_row_beside_a_page_that_a_save_left_out_is_found(stored, writer, table, found):  # noqa: F811
+    """Catches a core that saves a page and not whether its file has it, or not where it came from. A store that opens
+    fills the second in as of an unknown origin, the copy of the audit too, so that the row is there when it looks."""
+    core_save(stored, writer, "create_note", GAMMA, body("Gamma log", "The tide table."))
+    derivation.drain(stored, writer)
+    spoil(writer, (f"DELETE FROM {table} WHERE path = ?", (GAMMA,)))  # noqa: S608
+    made = audited(stored)
+    assert (made["state"], made["commands"]["create_note"]["rows"]["classes"]) == (save_audit.DIFFERENT, {found: 1})
+
+
+@pytest.mark.parametrize(("sound", "named"), [
+    ("the file is not written yet", {"store_manifest"}),
+    ("the file shows the page's relations", {"store_manifest.sha256", "store_manifest.size"}),
+    ("the page is a copy of another", {"store_canonicity.derivation"}),
+])
+def test_what_the_store_cannot_prove_of_a_right_page_is_named_and_is_no_alarm(stored, writer, sound, named):  # noqa: F811
+    """Catches a daily alarm over a healthy page, after which the owner switches the core off, and an audit that keeps quiet
+    about what it could not judge."""
+    core_save(stored, writer, "create_note", GAMMA, body("Gamma log", "The tide table."))
+    commit(writer, "a save of Python", DELTA, body("Delta log", "The same tide table."))
+    if "written" in sound:
+        spoil(writer, ("DELETE FROM store_manifest WHERE path = ?", (GAMMA,)),
+              ("INSERT INTO store_projection_queue(path, revision, operation, queued_at) "
+               "SELECT path, revision, 'write', '2026-01-01T00:00:00Z' FROM store_pages WHERE path = ?", (GAMMA,)))
+    elif "relations" in sound:
+        spoil(writer, ("UPDATE store_manifest SET canonical_sha256 = sha256, sha256 = ?, size = size + 9 WHERE path = ?",
+                       ("e" * 64, GAMMA)))
+    else:
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "an invented tidying", supersessions=(
+            canonicity.Supersession(GAMMA, DELTA, "invented-copy"),)))
+    derivation.drain(stored, writer)
+    made = audited(stored)
+    assert (made["state"], made["commands"]["create_note"]["rows"]) == (
+        save_audit.EQUAL, figures(1) | {"unjudged": dict.fromkeys(sorted(named), 1)})
+
+
+def test_a_save_that_the_trail_lays_to_somebody_else_is_found(stored, writer, monkeypatch):  # noqa: F811
+    """Catches a core whose saves stand in the history of the vault as edits that a person made outside of it."""
+    monkeypatch.setitem(globals(), "commit", lambda writer, command, path, new: write.commit(
+        writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, command, puts=(write.PagePut(path, new),))))
+    core_save(stored, writer, "create_note", GAMMA, body("Gamma log", "The tide table."))
+    derivation.drain(stored, writer)
+    made = audited(stored)
+    assert (made["state"], made["commands"]["create_note"]["text"]["classes"]) == (
+        save_audit.DIFFERENT, {"store_audit.origin:value": 1})
 
 
 @pytest.mark.parametrize("later_ns", [5_000_000, -5_000_000], ids=["a new file", "the file of the same bytes"])

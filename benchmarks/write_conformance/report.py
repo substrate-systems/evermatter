@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,20 @@ from evermatter import save_audit
 
 from .compare import BLOCKING
 from .declared import NOT_READ, entries
-from .score import DIFFERENT, MATCHED, OPENING, UNCOMPARED, Run, Scored, silence, unheard
+from .histories import History
+from .score import (
+    DIFFERENT,
+    MATCHED,
+    OPENING,
+    UNCOMPARED,
+    Run,
+    Scored,
+    by_core,
+    compared,
+    silence,
+    thin,
+    unheard,
+)
 
 SCHEMA = 2
 
@@ -155,3 +169,102 @@ def write(board: dict[str, Any], directory: Path) -> tuple[Path, Path]:
     data.write_text(json.dumps(board, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     table.write_text(markdown(board), encoding="utf-8")
     return data, table
+
+
+def history(made: History, run: Run, candidate: str, commands: Sequence[str]) -> dict[str, Any]:
+    """What one history showed in one layout. ``commands`` are those that the candidate's core saves, or none without a core."""
+    judged = {step.at.step: step for step in run.steps if step.at != OPENING}
+    saves = [save for save in made.saves if save.step in judged]
+    asked, core = by_core(made, run, commands)
+    apart = [step for step in run.steps if step.diffs]
+    windows = {made.window(step.at.step) for step in apart if step.at != OPENING}
+    ended = {window for window in windows if window >= compared(made, run)}  # one that the run did not finish
+    inside = [save for save in saves if save.other]
+    told: dict[str, Any] = {
+        "seed": made.seed, "layout": run.layout, "steps": len(made.saves), "saves": len(saves),
+        "asked_of_the_core": dict(asked), "by_the_core": dict(core),
+        "handed_back": dict(sorted(Counter(
+            f"{judged[save.step].tool}: {judged[save.step].python_made}" for save in saves
+            if judged[save.step].tool in commands and judged[save.step].python_made is not None).items())),
+        "second_writer": {
+            "inside_a_save": len(inside), "of_these_the_core_saved": sum(judged[save.step].python_made is None for save in inside)
+            if commands else 0, "between_two_saves": sum(step in judged for step in made.between),
+        },
+        "comparisons": compared(made, run), "comparisons_due": len(made.checks), "comparisons_that_differed": len(windows - ended),
+        "red": [*run.broken, *thin(made, run, commands)], "first": None,
+    }
+    if run.audit and run.audit["state"] == save_audit.DIFFERENT:
+        steps = [made.shortest(at.step) for at in run.audited]
+        told["red"].append(
+            f"the daily audit finds a difference in the core's own saves: {run.audit['examples']}"
+            + (f". These are the saves {steps}. Again: `{_again(made, steps[0], candidate, run.layout)}`" if steps else ""))
+    if apart and apart[0].at == OPENING:
+        told["red"].append(f"the twins differ before the first save: {apart[0].diffs[0].example}")
+    elif apart:
+        told["first"] = _first(made, judged, apart[0], candidate, run.layout, commands)
+        told["red"].insert(0, f"comparisons that differ: {len(windows - ended)}"
+                              + (", and the saves after the last one differ too" if ended else ""))
+    return told
+
+
+def _first(
+    made: History, judged: dict[int, Scored], apart: Scored, candidate: str, layout: str, commands: Sequence[str],
+) -> dict[str, Any]:
+    """The first difference, with the window that it is in."""
+    window, shortest = made.window(apart.at.step), made.shortest(apart.at.step)
+
+    def maker(step: int) -> str:
+        if step not in judged:
+            return "not reached"
+        if judged[step].python_made is not None:
+            return f"Python ({judged[step].python_made})"
+        return "core" if commands else "candidate"
+
+    examples: dict[str, str] = {}
+    for step in judged.values():
+        if made.window(step.at.step) == window:
+            for diff in step.diffs:
+                examples.setdefault(diff.cls, diff.example)
+    return {
+        "window": window + 1, "step": apart.at.step, "tool": apart.tool, "after_save": shortest,
+        "saves": [{"save": save.number, "step": save.step, "tool": judged[save.step].tool if save.step in judged else "",
+                   "kind": save.kind, "by": maker(save.step), "second_writer": save.other} for save in made.saves_in(window)],
+        "classes": examples,
+        "again": _again(made, shortest, candidate, layout),
+    }
+
+
+def _again(made: History, steps: int, candidate: str, layout: str) -> str:
+    return f"python -m write_conformance --history {made.seed} --steps {steps} --candidate {candidate} --layout {layout}"
+
+
+def histories_markdown(told: list[dict[str, Any]], candidate: str) -> str:
+    lines = ["# Save histories", "", f"Candidate: `{candidate}`.", ""]
+    for one in told:
+        writer = one["second_writer"]
+        by = ", ".join(f"{command} {one['by_the_core'].get(command, 0)} of {count}" for command, count in one["asked_of_the_core"].items())
+        lines += [
+            f"## Seed {one['seed']}, layout {one['layout']}: {'RED' if one['red'] else 'no difference'}", "",
+            *(f"- **{reason}**" for reason in one["red"]),
+            f"- Saves asked: {one['saves']} of {one['steps']}.",
+            *([f"- Saves by the core: {sum(one['by_the_core'].values())} of {sum(one['asked_of_the_core'].values())} "
+               f"that ported commands asked for ({by})."] if by else []),
+            *([f"- Handed back to Python: {', '.join(f'{reason} {count}' for reason, count in one['handed_back'].items())}."]
+              if one["handed_back"] else []),
+            f"- Commits of the second writer: {writer['inside_a_save']} inside a save"
+            + (f", of which the core made {writer['of_these_the_core_saved']}" if by else "")
+            + f"; {writer['between_two_saves']} between two saves.",
+            f"- Comparisons made: {one['comparisons']} of {one['comparisons_due']}; that differed: {one['comparisons_that_differed']}.", "",
+        ]
+        if first := one["first"]:
+            lines += [
+                f"The first difference is in comparison {first['window']}, at save {first['after_save']} "
+                f"(step {first['step']}, `{first['tool']}`). Later differences may follow from it.", "",
+                "| save | tool | kind | made by | second writer inside |", "|---:|---|---|---|---|",
+                *(f"| {save['save']} | {save['tool']} | {save['kind']} | {save['by']} | {save['second_writer']} |" for save in first["saves"]),
+                "", "| class | first example |", "|---|---|",
+                *(f"| {f'**{cls}**' if cls in BLOCKING else f'`{cls}`'} | {example.replace('|', chr(92) + '|').replace(chr(10), ' ')} |"
+                  for cls, example in first["classes"].items()),
+                "", f"Again with the fewest saves: `{first['again']}`", "",
+            ]
+    return "\n".join(lines) + "\n"

@@ -18,13 +18,15 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 from pathlib import Path
 from typing import Any
 
-from .cases import BY_ID, OUTSIDE, READ, SAVED, Case, Step, plans, saves
+from . import histories
+from .cases import BY_ID, OUTSIDE, READ, SAVED, Case, Row, Step, plans, saves
 from .order import Order
 from .sources import Mint, Sources
 
@@ -185,6 +187,17 @@ def _stored_mints(mints: list[Mint], changed: dict[Any, Any]) -> list[Mint]:
     return found
 
 
+def _in_turn(step: Step, mints: list[Mint]) -> list[Mint]:
+    """The values in the order in which a core takes them: those of a view last, after another writer's row.
+
+    The store thread writes the view of such a row before Python's save or after it, as it finds the time. The core would
+    else take the id of a view for the page that it saves.
+    """
+    if not any(isinstance(edit, Row) for edit in step.meanwhile):
+        return mints
+    return sorted(mints, key=lambda mint: mint.site.startswith("collection_store.views."))
+
+
 def _asked(at: Any, step: Step, replies: list[Any]) -> Any:
     """What ``step`` sends. An earlier step that went wrong is named with its reply, which no log of the twin holds."""
     if not callable(step.arguments):
@@ -283,6 +296,8 @@ def _audited(vault: Path, journals: Path) -> dict[str, Any]:
 
 
 async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, Any]:
+    from read_conformance import serve
+
     from . import between
     from . import candidate as candidates
     from .change_capture import Captured, Watch, kept_copy
@@ -294,6 +309,9 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
     chosen: list[Case] = [BY_ID[name] for name in arguments.case]
     if arguments.saves:
         chosen = saves(Path(arguments.saves))
+    if arguments.history is not None:
+        long = histories.history(arguments.history, arguments.steps)
+        chosen = [long.case]
     order, watch = Order(), Watch()
     async with _served(
         work, vault, state_root, order, build=False, watch=watch if arguments.keep else None,
@@ -308,7 +326,9 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
 
             left_out = advise_as_the_engine()
         candidate: Any = candidates.Python(door, store)
-        if arguments.doctored:
+        if arguments.fault:
+            candidate = histories.Doctored(candidate, camera, vault, long, arguments.fault)
+        elif arguments.doctored:
             from .doctored import Doctored
 
             candidate = Doctored(candidate, camera, vault, pickle.loads(Path(arguments.reference).read_bytes()))
@@ -336,49 +356,73 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
         else:
             view = Whole(camera)
         checked = Whole(Camera(places, store)) if arguments.check else None
-        steps, missed, unasked, left = [], [], [], None
-        for case in chosen:
-            replies: list[Any] = []
-            for number, step in enumerate(case.steps):
-                at = candidates.At(case.id, number)
-                titles_behind, left = await asyncio.to_thread(_titles_at_hand, vault, step.tool not in cores, left)
-                view.ready()
-                sources.step(f"{case.id}#{number}")
-                left_out.clear()
-                try:
-                    sent = _asked(at, step, replies)
-                except LookupError as absent:
-                    unasked.append(str(absent))
-                    break
-                started, titles_moved = time.perf_counter(), False
-                async with order.reply_first():
+        steps, missed, unasked, left, ended = [], [], [], None, None
+
+        async def turn(case: Case, number: int, step: Step, replies: list[Any]) -> bool:
+            """Serve one step and record what it stored. False when an earlier reply lacks what it asks for."""
+            nonlocal left
+            at = candidates.At(case.id, number)
+            titles_behind, left = await asyncio.to_thread(_titles_at_hand, vault, step.tool not in cores, left)
+            view.ready()
+            sources.step(f"{case.id}#{number}")
+            left_out.clear()
+            try:
+                sent = _asked(at, step, replies)
+            except LookupError as absent:
+                if arguments.history is not None:
+                    raise  # an earlier save went another way: the history ends here, and what came before is compared
+                unasked.append(str(absent))
+                return False
+            started, titles_moved = time.perf_counter(), False
+            async with order.reply_first():
+                if step.tool == histories.ANOTHER:
+                    await asyncio.to_thread(between.before, vault, step.meanwhile)
+                    outcome = serve.Outcome(False, {})
+                else:
                     if step.meanwhile and not arguments.served:
                         await asyncio.to_thread(between.before, vault, step.meanwhile)
                         titles_moved, _ = await asyncio.to_thread(_titles_at_hand, vault)
                     outcome = await asyncio.wait_for(candidate.call(at, step, sent), CALL_SECONDS)
-                seconds = time.perf_counter() - started
+            seconds = time.perf_counter() - started
+            await _quiet(camera, store, vault, order)
+            if candidate.settled(at, view.before):
                 await _quiet(camera, store, vault, order)
-                if candidate.settled(at, view.before):
-                    await _quiet(camera, store, vault, order)
-                moved = view.look()
-                if checked and (full := checked.look()) != moved:
-                    missed += [f"{case.id}#{number}: {tuple(address)}" for address in full.keys() | moved.keys()
-                               if full.get(address, "not seen") != moved.get(address, "not seen")]
-                replies.append(outcome.reply)
-                says, minted = answered(step, outcome.error, outcome.reply), _stored_mints(sources.minted(), moved)
-                steps.append({
-                    "at": tuple(at), "tool": step.tool, "expect": step.expect, "says": says, "error": outcome.error,
-                    "reply": outcome.reply, "claims": says == SAVED, "changed": moved, "seconds": seconds,
-                    "minted": sorted({mint.site.split("<")[0] for mint in minted}),
-                    "mints": [(mint.site, mint.value.hex()) for mint in minted],
-                    "python_made": candidate.by(at) if arguments.served else None, "titles_behind": titles_behind,
-                    "titles_moved": titles_moved,
-                    "advice_left_out": sorted(left_out),
-                })
+            moved = view.look()
+            if checked and (full := checked.look()) != moved:
+                missed.extend(f"{case.id}#{number}: {tuple(address)}" for address in full.keys() | moved.keys()
+                              if full.get(address, "not seen") != moved.get(address, "not seen"))
+            replies.append(outcome.reply)
+            # A removal leaves no page that could prove it: the audit row that says why the page is gone is asked for anyway.
+            removes = isinstance(sent, dict) and sent.get("operation") == "files.delete"
+            says, minted = answered(step, outcome.error, outcome.reply), _in_turn(step, _stored_mints(sources.minted(), moved))
+            steps.append({
+                "at": tuple(at), "tool": step.tool, "expect": step.expect, "says": says, "error": outcome.error,
+                "reply": outcome.reply, "claims": says == SAVED and not removes, "changed": moved, "seconds": seconds,
+                "minted": sorted({mint.site.split("<")[0] for mint in minted}),
+                "mints": [(mint.site, mint.value.hex()) for mint in minted],
+                "python_made": candidate.by(at) if arguments.served else None, "titles_behind": titles_behind,
+                "titles_moved": titles_moved,
+                "advice_left_out": sorted(left_out),
+            })
+            return True
+
+        for case in chosen:
+            replies: list[Any] = []
+            for number, step in enumerate(case.steps):
+                try:
+                    if not await turn(case, number, step, replies):
+                        break
+                except Exception as error:  # noqa: BLE001 (recorded, and the run is red for it)
+                    if arguments.history is None:
+                        raise
+                    # What the saves before it showed stands, and the saves before it are worth keeping.
+                    traceback.print_exc()
+                    ended = f"{case.id}#{number} {step.tool}: {type(error).__name__}: {error}"
+                    break
         return {
             "columns": camera.columns, "append_only": camera.append_only, "opening": view.opening, "steps": steps,
-            "missed": sorted(missed), "unasked": unasked, "commits": dict(core.made) if core else {}, "timings": getattr(core, "timings", []),
-            "audit": _audited(vault, core.core.private / "journal") if arguments.served else None,
+            "missed": sorted(missed), "unasked": unasked, "ended": ended, "commits": dict(core.made) if core else {}, "timings": getattr(core, "timings", []),
+            "audit": _audited(vault, core.core.private / "journal") if arguments.served and not ended else None,
             "proofs": _proofs(store), "threads": sorted({thread.name for thread in threading.enumerate()}),
             "sqlite": sqlite3.sqlite_version,
         }
@@ -390,6 +434,9 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--build", metavar="FIXTURE")
     parser.add_argument("--layout", help="with --build: where the vault keeps its pages")
     parser.add_argument("--case", action="append", default=[])
+    parser.add_argument("--history", type=int, metavar="SEED", help="the history of this seed instead of --case")
+    parser.add_argument("--steps", type=int, help="with --history: how many saves of it")
+    parser.add_argument("--fault", choices=histories.FAULTS, help="with --history: Python with this fault")
     parser.add_argument("--out")
     parser.add_argument("--admit", action="store_true", help="only let the product take over the copy")
     parser.add_argument("--saves", metavar="JSONL", help="cases from a private file instead of --case")
