@@ -20,12 +20,13 @@ from . import (
     indexes,
     memory_refs,
     recap_folder,
+    save_state_notes,
     sensitivity_classes,
     source_taxonomy,
     vocabulary_authority,
 )
 from .governance import scrubber
-from .kbdir import managed_join
+from .kbdir import Layout, bound, managed_join
 from .vault import (
     is_scan_skipped_runtime_name,
     kb_root,
@@ -99,6 +100,11 @@ def listed(vault_root: Path, _store: sqlite3.Connection) -> dict[str, Any]:
     writes, new = indexes.compute_subindex_writes(vault_root, top_index_text=text, include_sources_index=False)
     is_same = new is not None and indexes._rewrite_sources_count(new, counts={}) == text
     return {**found, "is_in_step": is_same and not writes}
+
+
+def others(vault_root: Path) -> object:
+    """The Markdown files that an editor lists besides the pages, where a link is the shortest text that names its page."""
+    return save_state_notes.editor(vault_root)["others"] if bound().layout is Layout.ROOT else []
 
 
 def state(vault_root: Path) -> dict[str, object]:

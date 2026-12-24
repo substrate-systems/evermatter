@@ -225,6 +225,7 @@ def _parts() -> tuple[_Part, ...]:
         _Part("note", "new", _new, lambda root, _store: notes.new(root), only_for="new_page"),
         _Part("note", "listing", _listing, notes.listing, only_for="new_page"),
         _Part("source", None, _registries, lambda root, _store: sources.state(root)),
+        _Part("source", "others", _editor, lambda root, _store: sources.others(root)),
         _Part("source", "on_disk", _source_folders, lambda root, _store: sources.on_disk(root)),
         _Part("source", "listed", _listings, sources.listed),
         _Part("source", "originals", originals.basis, lambda root, _store: originals.state(root)),

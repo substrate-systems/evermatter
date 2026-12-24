@@ -25,8 +25,9 @@ use self::recap::Recap;
 use self::rules::Rules;
 use crate::derive::carriers;
 use crate::derive::inputs::Inputs;
-use crate::derive::page::{identity, stem, MEMORY};
+use crate::derive::page::{identity, MEMORY};
 use crate::derive::parse;
+use crate::derive::resolve::landing;
 use crate::derive::temporal::DateTime;
 use crate::derive::unicode::casefold;
 use crate::derive::value::V;
@@ -310,8 +311,12 @@ fn activity(
     is_new: bool,
 ) -> Result<Vec<Write>, Refusal> {
     let (kind, page) = (&rules.kind, path.strip_suffix(".md").unwrap_or(path));
-    let link = if inputs.layout.is_root() { stem(path) } else { inputs.layout.linked(path, rules.is_inside) };
-    let [line, asked] = [link, page].map(|link| format!("- {day} — [[{link}]]"));
+    let link = if inputs.layout.is_root() {
+        landing(store, path, &inputs.loose_files, &rules.others)?.ok_or_else(|| back(DerivationBehind))?
+    } else {
+        inputs.layout.linked(path, rules.is_inside).to_owned()
+    };
+    let [line, asked] = [link.as_str(), page].map(|link| format!("- {day} — [[{link}]]"));
     let mut sources = vec![SharedEdit::Capture { section: CAPTURES.to_owned(), line, asked }];
     let page = inputs.layout.relative(page);
     let line = format!("- {day} — `{page}` (source, {kind}, mobile capture via evermatter) — \"{title}\"");
