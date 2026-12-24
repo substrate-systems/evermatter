@@ -97,7 +97,7 @@ def test_a_case_sends_its_request_metadata_to_python_and_its_read_view_to_the_en
             return serve.Outcome(False, {"user_summary": "Read the page."})
 
     class Engine:
-        def ask(self, op: str, leaf: dict[str, Any], *, view: str | None = None) -> Any:
+        async def ask(self, op: str, leaf: dict[str, Any], call: Any, *, view: str | None = None) -> Any:
             asked.append((op, view))
             return SimpleNamespace(wire=lambda: {"status": "fallback", "records": [], "intents": []})
 
