@@ -192,9 +192,9 @@ def test_the_worker_checks_the_receipts_unless_the_door_said_goodbye(vault: Path
 def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs() -> None:
     door = Door()
     door.routes = SimpleNamespace(command=lambda _scope, _body: "read_memory")
-    assert door.takes(read_door.Attempt(), {}, b"") and not door.idle()
+    assert door.takes(read_door.Attempt(), {}, b"", compares=True) and not door.idle()
     door.close()
-    assert not door.takes(read_door.Attempt(), {}, b"") and not door.idle()
+    assert not door.takes(read_door.Attempt(), {}, b"", compares=True) and not door.idle()
     door.finished(SimpleNamespace(served=False, reason="late"), taken=True)
     assert door.idle()
     assert FINISH_SECONDS < LEAVE_SECONDS
@@ -285,3 +285,18 @@ def test_the_status_counts_each_restart_of_a_door_by_its_reason(tmp_path) -> Non
     assert found["restarts_by_reason"] == {"worker_slow": 2, "exited": 1}
     assert found["last_exit"] == {"reason": "worker_slow", "returncode": read_door.WORKER_SLOW}
     assert set(advertised) == {(None,)}, "the ingress sends such a door nothing"
+
+
+@pytest.mark.parametrize(("says", "offered"), [({}, False), ({"keeps_samples": True}, True)], ids=["earlier", "this one"])
+def test_a_door_of_an_earlier_release_is_offered_no_read_to_serve(tmp_path, says, offered) -> None:
+    """Catches a worker that went back to a release whose door keeps no served reply: a wrong one would go on unseen."""
+    advertised = []
+    door = ReadDoorSupervisor(
+        tmp_path, python=lambda: sys.executable, environment=dict, memory_bytes=1, command=lambda python: [python],
+        advertise=lambda *routes: advertised.append(routes))
+    asks = read_door.Routes({"read_page": "read_memory"})
+    door._answered({"release": "1.0.0", "waiting": None, "routes": asks.as_json(), "shadowed": asks.as_json(), **says})
+    assert advertised == [(asks if offered else None, asks, "1.0.0")], "the copies beside the worker go on"
+    assert door.reason == (None if offered else "door_keeps_no_samples")
+    door._answered({"release": "1.0.0", "waiting": None, "routes": read_door.Routes().as_json(), "shadowed": None})
+    assert door.reason is None, "with no command on there is nothing to compare"

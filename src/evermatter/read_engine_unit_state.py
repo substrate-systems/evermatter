@@ -44,7 +44,7 @@ def state(root: Path) -> dict[str, Any] | None:
             return None
         language = semantic_language_registry.load_registry(root)
         relations = relation_registry.load_registry(root)
-        classes = statuses(root)
+        statuses = _statuses(root)
     except (RegistryError, OSError, ValueError):
         return None
     headings, scoped = _headings(language)
@@ -83,7 +83,7 @@ def state(root: Path) -> dict[str, Any] | None:
         },
         "kinds": {trait: sorted(language.kinds_with(trait)) for trait in sorted(semantic_kinds.KIND_TRAITS)},
         "context": semantic_unit_read.PARENT_CONTEXT_MAX_CHARS,
-        "statuses": classes,
+        "statuses": statuses,
     }
 
 
@@ -109,23 +109,15 @@ def _relation_labels(relations: Any) -> set[str]:
     return {*relations.keys, *relations.aliases, *core, *(f"core.{key}" for key in core)}
 
 
-def statuses(root: Path) -> dict[str, str] | None:
-    """The lifecycle class of every spelling of a page status, or None while the vault's own have a fault or a page
-    selects its own."""
+def _statuses(root: Path) -> dict[str, str] | None:
+    """The lifecycle class of every spelling of a page status, or None while the vault's own have a fault."""
     from . import lifecycle_statuses
-    from .vocabulary import instances, registry
+    from .vocabulary import registry
 
-    try:
-        if instances.configuration(root) is not None:
-            return None
-        snapshot = registry.load(lifecycle_statuses.SPEC, root)
-    except (registry.RegistryError, OSError, ValueError):
-        return None
+    snapshot = registry.load(lifecycle_statuses.SPEC, root)
     if snapshot.findings:
         return None
     basis = lifecycle_statuses.Basis(root)
-    spellings = {registry.token(spelling): spelling for entry in snapshot.entries.values()
+    spellings = {spelling for entry in snapshot.entries.values()
                  for spelling in (entry.key, entry.label, *entry.aliases) if spelling}
-    classes = {token: basis.classify(spelling).lifecycle_class for token, spelling in sorted(spellings.items())}
-    # One that cannot be told now leaves none told: the engine takes a spelling that is not here for one that no registry has.
-    return None if None in classes.values() else classes
+    return {registry.token(spelling): basis.classify(spelling).require() for spelling in sorted(spellings)}

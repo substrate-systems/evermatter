@@ -179,16 +179,6 @@ def _refuses_file(answer: read_engine_client.EngineReply) -> bool:
     return isinstance(content, str) and scrubber.scrub_text(answer.records[0].get("fragment") or content)[1]
 
 
-def _shows_a_version_to_withhold(root: Path, reply: dict[str, Any]) -> bool:
-    """Whether a read of a page's history shows a kept version that the worker leaves out."""
-    from . import compiled_history
-
-    kept = reply.get("revision_history")
-    return kept is not None and not all(
-        compiled_history.shown_admitted(root, revision, path=reply["path"], parent_ref=kept["parent_ref"])
-        for revision in kept["revisions"])
-
-
 def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gate.Lease, command: Any, root: Path,
            arguments: dict[str, Any]) -> dict[str, Any]:
     from . import call_ledger, published_admission, read_door_recall, read_door_search
@@ -229,9 +219,6 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
                                          for path in withheld or replaced if path in shown}
                     raise Pass("withheld" if withheld else "links_to_replaced")
-                if not records and asks is None and _shows_a_version_to_withhold(root, answer.reply):
-                    # The worker leaves that version out.
-                    raise Pass("scrubbed")
                 reply = read_door_search.packed(root, answer, shown, arguments, before) if search else answer.reply
                 with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
                     result = egress.postfilter(command.name, reply, root, request_kwargs=arguments)
@@ -467,7 +454,7 @@ def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[s
     surface = capabilities.current_active_surface()
     return public, {"read": read_engine_client.read_frame_state(
         root, surface_kind="mcp" if surface is None else surface.surface,
-        units=read_engine_unit_state.wanted(public), history=public.get("part") == "history")}
+        units=read_engine_unit_state.wanted(public))}
 
 
 def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:

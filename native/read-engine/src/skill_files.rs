@@ -2,14 +2,14 @@
 //! are in the folder and the disk says which other files are, so a page's own file on the disk is never looked at.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde::Deserialize;
 
 use crate::fold;
+use crate::held::Root;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::skill;
@@ -52,7 +52,7 @@ pub type Head<'a> = &'a dyn Fn(&str, usize) -> Result<Vec<u8>, Reason>;
 pub type Stop<'a> = &'a dyn Fn() -> Option<Reason>;
 
 struct Walk<'a> {
-    root: &'a Path,
+    vault: &'a Root,
     folder: &'a str,
     stored: &'a BTreeMap<String, Stored>,
     relations: &'a str,
@@ -72,7 +72,8 @@ impl Walk<'_> {
     /// false below a folder that no listing shows. The answer is `reserved_paths._holds_only_page_files`: the folder
     /// holds something, and all of it is files at the paths of pages.
     fn enter(&mut self, at: &str, shown: bool) -> Result<bool, Reason> {
-        let entries = match fs::read_dir(self.root.join(self.folder).join(at)) {
+        let here = if at.is_empty() { self.folder.to_owned() } else { format!("{}/{at}", self.folder) };
+        let entries = match self.vault.list(&here) {
             Ok(entries) => entries,
             // The file of a page that was just saved may not be there yet, nor its folder.
             Err(error) if at.is_empty() && error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -84,6 +85,8 @@ impl Walk<'_> {
             let entry = entry.map_err(|_| Reason::VaultLayout)?;
             let name = entry.file_name();
             let name = name.to_str().ok_or(Reason::PageUnported)?;
+            // Python opens each entry, and lists no file at all when one is a mount.
+            let found = self.vault.look(&format!("{here}/{name}")).map_err(|_| Reason::VaultLayout)?;
             let lower = name.to_ascii_lowercase();
             if lower.strip_suffix(self.relations).is_some_and(|page| page.len() > 3 && page.ends_with(".md")) {
                 continue;
@@ -97,7 +100,6 @@ impl Walk<'_> {
                 return Err(Reason::PageUnported);
             }
             let path = if at.is_empty() { name.to_owned() } else { format!("{at}/{name}") };
-            let found = entry.metadata().map_err(|_| Reason::VaultLayout)?;
             let page = lower.ends_with(".md");
             if found.is_dir() && !page {
                 let shown = shown && listable(name);
@@ -127,8 +129,10 @@ pub fn list(
     rules: &Rules, root: &Path, page: &str, stored: &BTreeMap<String, Stored>, plain: Plain, head: Head, stop: Stop,
 ) -> Result<Listed, Reason> {
     let folder = page.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let vault = Root::open(root).map_err(|_| Reason::VaultLayout)?;
     let mut walk = Walk {
-        root, folder, stored, relations: &rules.relations, plain, stop, files: BTreeMap::new(), folders: BTreeSet::new(),
+        vault: &vault, folder, stored, relations: &rules.relations, plain, stop,
+        files: BTreeMap::new(), folders: BTreeSet::new(),
     };
     walk.enter("", true)?;
     for (path, page) in stored {
@@ -163,7 +167,7 @@ pub fn list(
         let whole = format!("{folder}/{path}");
         let bytes = match stored.contains_key(path) {
             true => head(&whole, rules.sniffed)?,
-            false => leading(&root.join(&whole), rules.sniffed).map_err(|_| Reason::VaultLayout)?,
+            false => leading(&vault, &whole, rules.sniffed).map_err(|_| Reason::VaultLayout)?,
         };
         shown.push(J::Obj(vec![
             ("path".to_owned(), J::str(path)),
@@ -184,10 +188,9 @@ pub fn list(
     Ok(listed)
 }
 
-fn leading(file: &Path, bytes: usize) -> io::Result<Vec<u8>> {
+fn leading(vault: &Root, path: &str, bytes: usize) -> io::Result<Vec<u8>> {
     let mut head = Vec::new();
-    let opened = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(file)?;
-    opened.take(bytes as u64).read_to_end(&mut head)?;
+    vault.file(path, libc::O_NONBLOCK)?.take(bytes as u64).read_to_end(&mut head)?;
     Ok(head)
 }
 

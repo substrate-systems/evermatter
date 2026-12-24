@@ -545,3 +545,28 @@ def test_a_status_that_is_no_text_is_no_status(side, status):
             assert await compared(side, client, {"query": "lantern"}) == ("served", "")
 
     asyncio.run(run())
+
+
+#: A question as a person writes one, of sixty-two words. It says ``the`` fifteen times.
+ORDINARY = ("Which notes say what the harbor keeper wrote about the tide and the kelp on the morning when the storm took the old"
+            " crane from the harbor wall, who repaired the crane after the tide went out, what did the repair of the wall and"
+            " the crane cost the harbor, and where is the list of the people who helped with it?")
+
+
+def test_a_pasted_text_does_not_hold_the_engine_where_a_page_is_long(side):
+    """A person searches for a pasted text of four hundred words, and one page of the vault is long. SQLite ranks that page in
+    one step, which no deadline ends, so the engine would go on for many seconds after the caller went to Python, with the store
+    open. It leaves the question to Python by name. An ordinary question over the same page still gets the engine's answer."""
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            pages = {f"{side.folder}/Bolt {at}.md": file_page(at, f"Bolt {at}", f"Harbor tide kelp crane {at}.", type="insight")
+                     for at in range(1, 9)}
+            pages[f"{side.folder}/Long tide.md"] = file_page(9, "Long tide", "harbor tide kelp. " * 16_000, type="insight")
+            await side.write(pages)
+            assert await compared(side, client, {"query": ORDINARY}) == ("served", "")
+            pasted = {"query": "harbor tide " * 200}
+            served = await asyncio.to_thread(engine_search, side.engine, side.root, pasted)
+            assert (served.status, served.reason) == ("not_served", "question_too_long")
+
+    asyncio.run(run())

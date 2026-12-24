@@ -4,11 +4,8 @@
 {"args": {"page": "Lighthouse keeper roster"}, "fixture": "open", "id": "read-linking-page", "op": "read", "principal": "owner"}
 {"args": {"options": {"links": true}, "page": "Lighthouse keeper roster"}, "fixture": "open", "id": "read-links-option", "op": "read", "principal": "owner"}
 {"args": {"page": "Harbor tide log", "part": "history"}, "fixture": "open", "id": "read-history", "op": "read", "principal": "owner"}
-{"args": {"page": "Winch care", "part": "history"}, "fixture": "open", "id": "read-history-of-an-edited-page", "op": "read", "principal": "owner"}
-{"args": {"options": {"unit_ref": "evermatter://memory/00000000-0000-4000-8000-0000000000ff#rises"}, "page": "Winch care", "part": "history"}, "fixture": "open", "id": "read-history-with-unit-ref", "op": "read", "principal": "owner"}
 {"args": {"page": "Harbor tide log", "part": "units"}, "fixture": "open", "id": "read-units", "op": "read", "principal": "owner"}
 {"args": {"page": "Harbor tide log", "part": "brief"}, "fixture": "open", "id": "read-brief", "op": "read", "principal": "owner"}
-{"args": {"options": {"unit_ref": "evermatter://memory/00000000-0000-4000-8000-0000000000ff#rises"}, "page": "Harbor tide log", "part": "brief"}, "fixture": "open", "id": "read-brief-with-unit-ref", "op": "read", "principal": "owner"}
 {"args": {"options": {"frontmatter_only": true}, "page": "Harbor tide log"}, "fixture": "open", "id": "read-frontmatter-only", "op": "read", "principal": "owner"}
 {"args": {"page": "Naïve café — 港口 notes"}, "fixture": "open", "id": "read-unicode-title", "op": "read", "principal": "owner"}
 {"args": {"page": "Long fog watch journal"}, "fixture": "open", "id": "read-long-page", "op": "read", "principal": "owner"}

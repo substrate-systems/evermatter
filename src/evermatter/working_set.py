@@ -1456,13 +1456,15 @@ def _compiled_first(vault_root: Path, paths: list[str], *, visible: Callable[[st
     snapshot = find.borrow_query_resolver(
         vault_root, visible=visible, schedule_rebuild=vault.inbound_recovery_available(vault_root),
     )
-    if snapshot is None:
-        return paths
     candidates = set(paths)
 
     def lookup(path: str):
         return find._CACHE.get(vault_root / path, vault_root) if path in candidates else None  # noqa: SLF001
 
+    if snapshot is None:
+        if read_door.marking() and any(page.frontmatter.get("ingested_into") for page in map(lookup, paths) if page is not None):
+            read_door.left_to_record(read_door.COLD_LEADS)
+        return paths
     status_basis, type_basis = lifecycle_statuses.Basis(vault_root), note_types.Basis(vault_root)
     ordered: list[str] = []
     for path in paths:

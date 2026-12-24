@@ -729,8 +729,6 @@ if [[ "$MODE" == "release" ]]; then
     else
         uv pip install --upgrade --python "$VENV_PYTHON" "$PACKAGE_REQUIREMENT" --compile-bytecode
     fi
-    # Before the start, so that the launcher finds the engine at once.
-    evermatter_add_read_engine "$VENV_PYTHON"
 fi
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
     evermatter_update_transition_receipt \
@@ -1114,6 +1112,10 @@ TRANSITION_SUCCEEDED=1
 # RENDERED_VAULT, not VAULT: it is the value service.env carries and doctor checked; the shell's read of the dotenv can differ.
 evermatter_sync_managed_manifest_vault "$VENV_PYTHON" "$RENDERED_VAULT" "http://127.0.0.1:${PORT}" \
     || echo "warning: could not check that the managed install manifest names $RENDERED_VAULT; run scripts/upgrade.sh to rewrite it" >&2
+
+# Only now, because the fetch can take minutes and the service was stopped until here. The launcher that was just
+# installed starts an engine that comes later.
+[[ "$MODE" != "release" ]] || evermatter_add_read_engine "$VENV_PYTHON"
 
 echo "Installed and verified '$SERVICE_ID' on $OS at ${BIND_HOST}:${PORT}."
 echo "  mode:       $MODE"
