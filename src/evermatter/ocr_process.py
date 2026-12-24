@@ -1,0 +1,258 @@
+"""Run one external reading program inside limits, at a low priority, and end it with every child of its own.
+
+The limit that decides is processor time, so a busy machine does not stop a program that works. A wall-clock
+limit beside it ends one that hangs without working. The program stays in the process group of its caller, so
+whoever stops the media process and its tools as a group still reaches it.
+
+Each platform measures, lowers and ends a process its own way; `_Posix` and `_Windows` hold those parts.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import signal
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, BinaryIO, Protocol
+
+log = logging.getLogger(__name__)
+
+#: The niceness of a reading, the value `runtime_resources.lower_background_priority` gives the media process.
+_LOW_NICENESS = 10
+#: Longest wait between two looks at a running program.
+_POLL_SECONDS = 1.0
+_END_WAIT_SECONDS = 10.0
+_PROC = Path("/proc")
+
+
+@dataclass(frozen=True)
+class Limit:
+    #: Seconds of processor time, over the program and its children.
+    processor: float
+    #: Seconds on the clock.
+    wall: float
+
+
+@dataclass(frozen=True)
+class Finished:
+    returncode: int
+    stdout: str
+    stderr: str
+    #: Processor seconds the run took, never less than it really took while the program uses one thread.
+    processor: float
+
+
+class Stopped(Exception):
+    """The program reached a limit and was ended with its children."""
+
+    def __init__(self, reason: str, processor: float) -> None:
+        super().__init__(reason)
+        self.processor = processor
+
+
+class _Platform(Protocol):
+    def options(self) -> dict[str, Any]:
+        """The `Popen` options that this platform needs at the start."""
+
+    def started(self, process: subprocess.Popen[bytes], limit: Limit) -> None:
+        """What is set on the running process."""
+
+    def processor_seconds(self, process: subprocess.Popen[bytes]) -> float | None:
+        """Processor time so far, or None when the platform does not say."""
+
+    def end(self, process: subprocess.Popen[bytes]) -> None:
+        """End the process and every child of its own."""
+
+
+class _Posix:
+    def options(self) -> dict[str, Any]:
+        return {}
+
+    def started(self, process: subprocess.Popen[bytes], limit: Limit) -> None:
+        with contextlib.suppress(OSError):  # it may have ended already
+            # The media process lowered itself and its children inherit that: only a higher priority is lowered.
+            if os.getpriority(os.PRIO_PROCESS, process.pid) < _LOW_NICENESS:
+                os.setpriority(os.PRIO_PROCESS, process.pid, _LOW_NICENESS)
+        with contextlib.suppress(ImportError, AttributeError, OSError, ValueError):
+            import resource
+
+            # Linux only: if this process dies, nobody watches the program, and the kernel then ends it.
+            seconds = int(limit.processor) + 5
+            resource.prlimit(process.pid, resource.RLIMIT_CPU, (seconds, seconds))
+
+    def processor_seconds(self, process: subprocess.Popen[bytes]) -> float | None:
+        table = _process_table()
+        if process.pid not in table:
+            return None
+        return sum(table[pid][1] for pid in (process.pid, *_descendants(table, process.pid)))
+
+    def end(self, process: subprocess.Popen[bytes]) -> None:
+        # Each process is held still before its children are listed, so none can start another or lose its parent.
+        process.send_signal(signal.SIGSTOP)
+        held: list[int] = []
+        while new := [pid for pid in _descendants(_process_table(), process.pid) if pid not in held]:
+            for pid in new:
+                _signal(pid, signal.SIGSTOP)
+            held += new
+        process.kill()
+        for pid in held:
+            _signal(pid, signal.SIGKILL)
+
+
+class _Windows:
+    _BELOW_NORMAL = 0x00004000
+    _NO_WINDOW = 0x08000000
+
+    def options(self) -> dict[str, Any]:
+        # A class, not a step: under a media process that is below normal already, it changes nothing.
+        return {"creationflags": self._BELOW_NORMAL}
+
+    def started(self, process: subprocess.Popen[bytes], limit: Limit) -> None:
+        return None
+
+    def processor_seconds(self, process: subprocess.Popen[bytes]) -> float | None:
+        import ctypes
+
+        times = [ctypes.c_uint64() for _ in range(4)]  # created, ended, kernel, user, in units of 100 ns
+        handle = ctypes.c_void_p(int(process._handle))  # type: ignore[attr-defined]  # noqa: SLF001 - Popen has no public handle
+        if not ctypes.windll.kernel32.GetProcessTimes(handle, *map(ctypes.byref, times)):  # type: ignore[attr-defined]
+            return None
+        return (times[2].value + times[3].value) / 1e7
+
+    def end(self, process: subprocess.Popen[bytes]) -> None:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(  # noqa: S603 - fixed system tool, a process number
+                ["taskkill", "/T", "/F", "/PID", str(process.pid)],  # noqa: S607 - Windows finds it in its system folder
+                capture_output=True, timeout=_END_WAIT_SECONDS, creationflags=self._NO_WINDOW,
+            )
+        with contextlib.suppress(OSError):
+            process.kill()
+
+
+def _platform() -> _Platform:
+    return _Windows() if os.name == "nt" else _Posix()
+
+
+def _signal(pid: int, number: int) -> None:
+    with contextlib.suppress(OSError):
+        os.kill(pid, number)
+
+
+def _process_table() -> dict[int, tuple[int, float]]:
+    """Each process's parent and processor seconds; empty when the platform does not list them."""
+    if (_PROC / "self" / "stat").exists():
+        return _table_from_proc()
+    try:
+        listed = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,time="],  # noqa: S607 - the system's own tool, fixed arguments
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=_END_WAIT_SECONDS,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return _table_from_ps(listed)
+
+
+def _table_from_proc() -> dict[int, tuple[int, float]]:
+    tick = os.sysconf("SC_CLK_TCK")
+    table: dict[int, tuple[int, float]] = {}
+    for entry in os.listdir(_PROC):
+        if not entry.isdigit():
+            continue
+        try:
+            stat = (_PROC / entry / "stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue  # it ended meanwhile
+        # The name in parentheses may hold spaces. After it: state, parent, ..., and at 11 to 14 the user and system
+        # time of the process and of the children it has waited for (proc_pid_stat(5)).
+        fields = stat.rpartition(")")[2].split()
+        table[int(entry)] = (int(fields[1]), sum(map(int, fields[11:15])) / tick)
+    return table
+
+
+def _table_from_ps(listed: str) -> dict[int, tuple[int, float]]:
+    table: dict[int, tuple[int, float]] = {}
+    for line in listed.splitlines():
+        try:
+            pid, parent, spent = line.split()
+            days, _, clock = spent.rpartition("-")  # [[days-]hours:]minutes:seconds
+            seconds = 0.0
+            for part in clock.split(":"):
+                seconds = seconds * 60 + float(part)
+            table[int(pid)] = (int(parent), int(days or 0) * 86400 + seconds)
+        except ValueError:
+            continue
+    return table
+
+
+def _descendants(table: Mapping[int, tuple[int, float]], root: int) -> list[int]:
+    children: dict[int, list[int]] = {}
+    for pid, (parent, _seconds) in table.items():
+        children.setdefault(parent, []).append(pid)
+    found: list[int] = []
+    waiting = [root]
+    while waiting:
+        below = children.get(waiting.pop(), [])
+        found += below
+        waiting += below
+    return found
+
+
+def run(
+    command: Sequence[str], limit: Limit, *, env: Mapping[str, str] | None = None, tick: Callable[[], None] | None = None
+) -> Finished:
+    """Run `command` and return what it wrote. Raises `Stopped` when it reached `limit`.
+
+    `tick` is called at each look at the running program, so a caller can note a run that takes long. The output
+    goes to files: a child that outlives the program could hold a pipe open for ever.
+    """
+    platform = _platform()
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        begun = seen = time.monotonic()
+        process = subprocess.Popen(  # noqa: S603 - the caller's resolved program
+            list(command), stdout=out, stderr=err, env=None if env is None else dict(env), **platform.options()
+        )
+        spent = 0.0
+        poll = min(_POLL_SECONDS, max(0.02, limit.processor / 20))
+        try:
+            platform.started(process, limit)
+            while True:
+                try:
+                    returncode = process.wait(timeout=max(0.0, min(poll, begun + limit.wall - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                now = time.monotonic()
+                measured = platform.processor_seconds(process)
+                if measured is not None:
+                    spent, seen = max(spent, measured), now
+                if spent >= limit.processor:
+                    raise Stopped(f"stopped after {spent:.0f} s of processor time, its limit", spent)
+                if now - begun >= limit.wall:
+                    raise Stopped(f"stopped after {now - begun:.0f} s, its limit on the clock", spent)
+                if tick is not None:
+                    tick()
+        except BaseException:
+            _end(platform, process)
+            raise
+        return Finished(returncode, _text(out), _text(err), spent + time.monotonic() - seen)
+
+
+def _end(platform: _Platform, process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is not None:
+        return
+    platform.end(process)
+    try:
+        process.wait(timeout=_END_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        log.warning("a reading program did not exit after it was ended (process %d)", process.pid)
+
+
+def _text(stream: BinaryIO) -> str:
+    stream.seek(0)
+    return stream.read().decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")

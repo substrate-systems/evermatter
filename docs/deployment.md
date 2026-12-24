@@ -154,6 +154,13 @@ picture takes longer to read in the background, because every listed model reads
 Cloud cells ignore the setting. Pictures read before you set it keep their text
 until you reprocess them.
 
+Reading one picture has a limit in processor time that grows with its size. When the pass with all listed
+models reaches it, OCR stops that pass and reads the picture with the models of its detected script only.
+The page then opens its text with a sentence that says it is incomplete, search results say so in the
+picture's label, and `extracted_by` ends in `+incomplete`. A picture whose reading a restart or a crash cut
+off twice also takes this short way. A picture that no pass could read within the limits in two tries is
+blocked as `reading_limit` and waits for a retry. A shorter list makes each picture faster to read.
+
 A personal install that reads every picture with `EVERMATTER_OCR_ALWAYS_LANGS` can add a second
 reader for Japanese and Cyrillic text in photos. Tesseract still reads first. When it kept only a small
 share of a picture's words, RapidOCR reads the picture again. Its text replaces Tesseract's kept text

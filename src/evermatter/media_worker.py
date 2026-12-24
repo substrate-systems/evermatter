@@ -57,6 +57,7 @@ from . import (
     media_publication,
     media_slot_client,
     media_types,
+    ocr_models,
     originals,
     preserve,
     prior_extraction,
@@ -1259,12 +1260,23 @@ class MediaWorker:
             # The second OCR reader never reads a video's scene frame.
             if (accepts_kwargs or "scene_frame" in signature.parameters) and preserve.is_scene_frame(claimed_content):
                 kwargs["scene_frame"] = True
+            start = None
+            if job.media_type == "image" and (accepts_kwargs or "reading_start" in signature.parameters):
+                start = kwargs["reading_start"] = self._reading_start(job)
             with media_store.logical_view(self._vault_root, job.binary_path) as view:
                 supplied = self._compare_before_transcription(
                     job, view, claimed_content, reprocessing=reprocessing, diarize=diarize, tracks=tracks
                 )
                 if supplied is None:
-                    result = extract.extract_text(view, **kwargs)
+                    try:
+                        result = extract.extract_text(view, **kwargs)
+                    except ocr_models.OcrStopped:
+                        raise  # counted as an unread picture below
+                    except Exception:
+                        # It ended with an error. A stop of this process, as Ctrl-C, is no `Exception` and stays counted.
+                        self._note_reading_ended(job, start)
+                        raise
+                    self._note_reading_ended(job, start)
                 else:
                     result = extract.ExtractResult(text=supplied.text, media_type=job.media_type, engine=supplied.engine)
                     result.capture = capture_metadata.read(view, job.media_type)
@@ -1338,6 +1350,8 @@ class MediaWorker:
                 retryable=False,
             )
             return self._publication_outcome(committed, FAILED, error)
+        except ocr_models.OcrStopped as e:
+            return self._picture_unread(job, e, expected_sidecar, expected_evidence_version, expected_binary)
         except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy):
             raise
         except MemoryError:
@@ -1494,6 +1508,52 @@ class MediaWorker:
             "extracted %s via %s (%d chars)", job.binary_path.name, result.engine, len(result.text)
         )
         return self._publication_outcome(committed, _COMPLETE, None)
+
+    def _reading_start(self, job: _Job) -> ocr_models.ReadingStart:
+        """What the ledger knows of this picture's earlier tries, and where a long reading is counted."""
+        store = self._store
+        if store is None:
+            return ocr_models.ReadingStart()
+
+        def begun() -> None:
+            try:
+                store.note_reading_begun(job)
+            except sqlite3.Error:
+                log.warning("media worker: could not count the reading of %s", job.binary_path.name, exc_info=True)
+
+        return ocr_models.ReadingStart(short=store.takes_short_reading(job), begun=begun)
+
+    def _note_reading_ended(self, job: _Job, start: ocr_models.ReadingStart | None) -> None:
+        if start is None or self._store is None:
+            return
+        try:
+            self._store.note_reading_ended(job)
+        except sqlite3.Error:
+            log.warning("media worker: could not record the end of a reading of %s", job.binary_path.name, exc_info=True)
+
+    def _picture_unread(
+        self,
+        job: _Job,
+        stop: Exception,
+        expected_sidecar: str,
+        expected_evidence_version: str | None,
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None],
+    ) -> _ProcessOutcome:
+        """Return a picture that no pass could read within its limits for one more try, then block it for a person."""
+        log.warning("no pass read %s within its limits: %s", job.binary_path.name, stop)
+        if self._store is not None and self._store.note_picture_unread(job) < media_jobs.MAX_UNREAD_TRIES:
+            return _ProcessOutcome(_RETURNED, "PictureNotRead: the reading reached its time limit; it is tried once more")
+        committed = self._commit_processing_failure(
+            job,
+            expected_sidecar=expected_sidecar,
+            expected_evidence_version=expected_evidence_version,
+            expected_binary=expected_binary,
+            state=BLOCKED,
+            error=media_jobs.READING_LIMIT_ERROR,
+            next_action=media_jobs.READING_LIMIT_ACTION,
+            blocked_reason=media_jobs.READING_LIMIT,
+        )
+        return self._publication_outcome(committed, BLOCKED, media_jobs.READING_LIMIT_ERROR)
 
     def _fail_unreadable_tracks(
         self,

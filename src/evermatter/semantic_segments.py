@@ -344,9 +344,11 @@ def _frame_ocr_tokens(sidecar: Path) -> set[str] | None:
         return None
     from . import preserve
     from .extract import NO_TEXT_DETECTED
+    from .ocr_facts import notice_length
 
     # The kept text only: the words OCR withheld, and the line that marks them, are not the frame's text.
-    body = preserve.extracted_text(content).replace(NO_TEXT_DETECTED, "")
+    body = preserve.extracted_text(content)
+    body = body[notice_length(body):].replace(NO_TEXT_DETECTED, "")
     return set(re.findall(r"[a-z0-9]+", body.lower()))
 
 

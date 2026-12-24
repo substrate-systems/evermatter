@@ -37,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
@@ -74,11 +75,11 @@ from .media_types import (
 from .media_types import (
     media_type_for as _registry_media_type_for,
 )
-from .ocr_facts import OcrFacts, OcrWords
+from .ocr_facts import OcrFacts, OcrWords, with_incomplete_notice
 from .speech_tracks import Track
 
 if TYPE_CHECKING:
-    from .ocr_models import OcrReading
+    from .ocr_models import OcrReading, ReadingStart
 
 log = logging.getLogger(__name__)
 
@@ -153,9 +154,11 @@ class ExtractResult:
 
         An empty extraction takes a placeholder, so that it is not read as unfinished. When OCR read
         words and every one fell under the floor, the section that holds them is the record, and the
-        text stays empty.
+        text stays empty. An incomplete reading of a picture opens with the sentence that says so.
         """
         text = self.text.strip()
+        if self.ocr is not None and self.ocr.incomplete:
+            return with_incomplete_notice(text)
         if text or (self.ocr is not None and self.ocr.low_confidence_text):
             return text
         return NO_TEXT_DETECTED
@@ -263,6 +266,7 @@ def extract_text(
     diarize: bool | None = None,
     tracks: object = None,
     scene_frame: bool = False,
+    reading_start: ReadingStart | None = None,
 ) -> ExtractResult:
     """Extract text from a media file. Raises ExtractionUnavailable if no engine fits/installed.
 
@@ -282,6 +286,9 @@ def extract_text(
     single_voice}` (`speech_tracks.declaration`). Without it, published fields that the speech
     data maps to a microphone decide; the shipped data maps none, so the file is read as one mix
     from its first audio stream.
+
+    `reading_start` says what earlier tries of a picture decide about this one (`ocr_models.ReadingStart`).
+    A picture that no pass could read within its limits raises `ocr_models.OcrStopped`.
     """
     p = Path(path)
     mt = media_type or media_type_for(p)
@@ -300,7 +307,8 @@ def extract_text(
             result.capture = capture_metadata.read(p, mt)
         return result
     if mt == "image":
-        result = _ocr_image(p, scene_frame=scene_frame)
+        reading = {} if reading_start is None else {"start": reading_start}
+        result = _ocr_image(p, scene_frame=scene_frame, **reading)
         result.capture = capture_metadata.read(p, mt)
         return result
     if mt == "pdf":
@@ -1797,20 +1805,23 @@ def _save_png_for_ocr(image, target: Path, dpi: int | None = None) -> None:
     image.save(target, format="PNG", **({"dpi": (dpi, dpi)} if dpi else {}))
 
 
-def _ocr_png(source: Path, *, combined: bool = True) -> OcrReading:
-    """OCR a PNG through the script-first router (`ocr_models`); `combined` allows the always-read pass."""
+def _ocr_png(source: Path, *, combined: bool = True, **options: ReadingStart) -> OcrReading:
+    """OCR a PNG through the script-first router (`ocr_models`); `combined` allows the always-read pass.
+
+    `options` may hold the `start` of a picture.
+    """
     from . import ocr_models
 
     cmd = resolve_tesseract_cmd()
     if cmd is None:
         raise ExtractionUnavailable("Tesseract binary not found")
     try:
-        return ocr_models.read_image(cmd, source, combined=combined)
+        return ocr_models.read_image(cmd, source, combined=combined, **options)
     except ocr_models.OcrUnavailable as e:
         raise ExtractionUnavailable(str(e)) from e
 
 
-def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
+def _ocr_image(path: Path, *, scene_frame: bool = False, start: ReadingStart | None = None) -> ExtractResult:
     from . import image_codecs, ocr_models, ocr_second_reader
 
     with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
@@ -1831,10 +1842,12 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
             upright = img.size
         # The decoded image is closed before Tesseract starts: each process has its own
         # VmData limit, so holding both would let one job take two budgets of the cell.
-        reading = _ocr_png(source)
-        # The second reader reads the PNG that Tesseract read, so it runs before the file goes.
-        second = ocr_second_reader.read_again(
-            reading, source, tesseract_cmd=resolve_tesseract_cmd(), scene_frame=scene_frame
+        deadline = time.monotonic() + ocr_models.picture_wall_seconds(source)
+        reading = _ocr_png(source) if start is None else _ocr_png(source, start=start)
+        # The second reader reads the PNG that Tesseract read, so it runs before the file goes, inside what is left
+        # of the picture's time. Its thresholds were set on the whole always-read pass, so an incomplete one gets none.
+        second = None if reading.incomplete else ocr_second_reader.read_again(
+            reading, source, tesseract_cmd=resolve_tesseract_cmd(), scene_frame=scene_frame, deadline=deadline
         )
     # Words under the confidence floor stay in the sidecar, outside the text every search reads.
     text, low_confidence_text = reading.split(ocr_models.word_floor())
@@ -1850,6 +1863,7 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
         confidence=reading.confidence, low_confidence_text=low_confidence_text, text_available=bool(text.strip()),
         # A second reader's text has no boxes, so Tesseract's words do not describe the searched text.
         words=None if replaced or scene_frame else _boxed_words(reading, text, upright),
+        incomplete=reading.incomplete,
     )
     return ExtractResult(
         text=text,
@@ -1955,8 +1969,8 @@ def _extract_pdf(path: Path) -> ExtractResult:
                     try:
                         ocr_text = _ocr_pdf_page(page)
                     except ocr_models.OcrFailed:
-                        # Tesseract refused this page's image for a reason other than memory: the page
-                        # is damaged, so it stays unread and the rest of the document completes.
+                        # Tesseract refused this page's image for a reason other than memory, or reached the
+                        # limit of a pass: the page stays unread and the rest of the document completes.
                         refused_pages.append(number)
                         ocr_text = ""
                     except ExtractionUnavailable as missing:
@@ -2337,9 +2351,9 @@ def _ocr_pdf_page(page) -> str:
     A deployment whose OCR engine is switched off reads only the text layer, so it gets "". A render or
     OCR failure propagates, so that a page lost to a resource failure ends the extraction as a memory
     stop or a failure and never as a stored extraction that lacks the page. `_extract_pdf` alone
-    skips a page that Tesseract refuses as damaged (`OcrFailed`).
+    skips a page that Tesseract refuses as damaged or that reached its limit (`OcrFailed`).
     """
-    from . import media_engines
+    from . import media_engines, ocr_models
 
     if not media_engines.stage_enabled("image"):
         return ""
@@ -2354,4 +2368,8 @@ def _ocr_pdf_page(page) -> str:
         page.close()
         # PDF page text keeps no confidence floor, so the always-read pass, measured with the floor
         # on pictures, stays off here: a scanned page keeps routing by its detected script.
-        return _ocr_png(source, combined=False).text
+        reading = _ocr_png(source, combined=False)
+        if reading.incomplete:
+            # The document has no place that says a page's text is partial, so the page counts as one not read.
+            raise ocr_models.OcrStopped("a pass over the page was stopped at its limit")
+        return reading.text

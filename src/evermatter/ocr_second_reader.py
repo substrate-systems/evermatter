@@ -503,14 +503,14 @@ def _readiness_locked(entry: Mapping[str, Any], names: tuple[str, ...]) -> Readi
     return fresh
 
 
-def _start_locked(entry: Mapping[str, Any], readiness: Readiness) -> None:
-    """Start the reader process within its own deadline, separate from a picture's read timeout."""
+def _start_locked(entry: Mapping[str, Any], readiness: Readiness, deadline: float) -> None:
+    """Start the reader process within its own timeout, separate from a picture's read timeout, and by `deadline`."""
     global _atexit_registered
     assert readiness.init is not None
     process: _Process | None = None
     try:
         process = _Process(_reader_command())
-        ready = process.ask(readiness.init, time.monotonic() + entry["start_timeout_seconds"])
+        ready = process.ask(readiness.init, min(deadline, time.monotonic() + entry["start_timeout_seconds"]))
         if ready.get("ready") is not True:
             raise ReaderStopped("malformed", "the start reply does not say the reader is ready")
     except (ReaderStopped, OSError) as error:
@@ -523,13 +523,16 @@ def _start_locked(entry: Mapping[str, Any], readiness: Readiness) -> None:
         _atexit_registered = True
 
 
-def _read_locked(entry: Mapping[str, Any], readiness: Readiness, image: Path, names: tuple[str, ...]) -> dict[str, list[Region]]:
+def _read_locked(
+    entry: Mapping[str, Any], readiness: Readiness, image: Path, names: tuple[str, ...], deadline: float
+) -> dict[str, list[Region]]:
     if _session.process is None:
-        _start_locked(entry, readiness)
+        _start_locked(entry, readiness, deadline)
     process = _session.process
     assert process is not None
     try:
-        reply = process.ask({"image": str(image), "recognisers": list(names)}, time.monotonic() + entry["timeout_seconds"])
+        until = min(deadline, time.monotonic() + entry["timeout_seconds"])
+        reply = process.ask({"image": str(image), "recognisers": list(names)}, until)
         return _checked_regions(reply, names)
     except ReaderStopped:
         process.kill()
@@ -549,26 +552,30 @@ class SecondRead:
 
 
 def read_again(
-    reading: ocr_models.OcrReading, image: Path, *, tesseract_cmd: str | None, scene_frame: bool = False
+    reading: ocr_models.OcrReading, image: Path, *, tesseract_cmd: str | None, scene_frame: bool = False,
+    deadline: float = math.inf,
 ) -> SecondRead | None:
     """Read `image` with the second reader when the gate passes, or None when the picture is not gated.
 
     `reading` is the always-read pass's reading of `image`. None means the picture keeps Tesseract's text and
     the label `tesseract`: the reader is off, on a Cloud cell, cannot run, failed, or the picture is a scene
     frame, one the always-read pass did not read, or one Tesseract read well enough. The second reader only
-    adds text, so nothing it raises fails the picture.
+    adds text, so nothing it raises fails the picture. `deadline`, on the monotonic clock, is where the
+    picture's whole limit ends; the reader's own timeouts apply inside it.
     """
-    if scene_frame or not _requested(os.environ.get(SETTING_ENV)) or cloud_mode_enabled():
+    if time.monotonic() >= deadline or scene_frame or not _requested(os.environ.get(SETTING_ENV)) or cloud_mode_enabled():
         return None
     try:
-        return _read_again(reading, image, tesseract_cmd)
+        return _read_again(reading, image, tesseract_cmd, deadline)
     except Exception as error:  # noqa: BLE001 - the picture already holds Tesseract's text; no fault here may fail its job
         log.warning("the second OCR reader failed (%s: %s); the picture keeps Tesseract's text", type(error).__name__, error)
         log.debug("the second OCR reader's failure", exc_info=True)
         return None
 
 
-def _read_again(reading: ocr_models.OcrReading, image: Path, tesseract_cmd: str | None) -> SecondRead | None:
+def _read_again(
+    reading: ocr_models.OcrReading, image: Path, tesseract_cmd: str | None, deadline: float
+) -> SecondRead | None:
     entry = load_entry()
     setting = configured_setting(entry)
     word_floor = ocr_models.word_floor()
@@ -585,7 +592,7 @@ def _read_again(reading: ocr_models.OcrReading, image: Path, tesseract_cmd: str 
             return None
         token = version_token(entry, readiness.runnable, word_floor)
         try:
-            regions = _read_locked(entry, readiness, image, selected)
+            regions = _read_locked(entry, readiness, image, selected, deadline)
         except ReaderUnavailable as unavailable:
             # The reader cannot run here, so the label does not name it, and the next check waits for the recheck time.
             log.warning("the second OCR reader did not start (%s); pictures keep Tesseract's text", unavailable)

@@ -23,6 +23,15 @@ _ENGINE_CHARS = 64
 # The version and boolean tokens belong to the extraction provenance format.
 # An old image label starts with tesseract, even with a configured caption basename.
 _OCR_TEXT_PREFIX = "ocr-v1:"
+# The part of an image label that says a pass was stopped or left out. An older reader skips it, as it does any part.
+_INCOMPLETE_PART = "incomplete"
+#: The first paragraph of the extracted text of a picture whose reading is incomplete.
+INCOMPLETE_NOTICE = (
+    "[This text is incomplete. The reading of this picture was stopped at its time limit or by repeated restarts, "
+    "so some of its text may be missing.]"
+)
+#: What a search hit's label says about such a picture.
+INCOMPLETE_LABEL = "text incomplete, reading was stopped"
 
 
 @dataclass(frozen=True)
@@ -116,6 +125,9 @@ class OcrFacts:
     #: The words of the searched text with their boxes; None when the text has none. The job result carries
     #: them beside this mapping (`media_jobs.extraction_ocr_fields`), which an older runtime reads unchanged.
     words: OcrWords | None = None
+    #: A pass was stopped at its limit or left out, so the text is incomplete. The engine label carries it, and
+    #: not this mapping, whose closed shape an older runtime checks.
+    incomplete: bool = False
 
     def as_payload(self) -> dict[str, object]:
         return {"confidence": self.confidence, "low_confidence_text": self.low_confidence_text}
@@ -142,7 +154,9 @@ def _is_image_ocr_engine(engine: str) -> bool:
 
 
 def engine_with_ocr_text(engine: str, ocr: OcrFacts | None) -> str:
-    """Mark a measured OCR result while keeping the engine within its existing byte limit."""
+    """Mark a measured and an incomplete OCR result while keeping the engine within its existing byte limit."""
+    if ocr is not None and ocr.incomplete and _is_image_ocr_engine(engine):
+        engine = f"{engine}+{_INCOMPLETE_PART}"
     if ocr is None or ocr.text_available is None or not _is_image_ocr_engine(engine):
         return engine
     marked = f"{_OCR_TEXT_PREFIX}{int(ocr.text_available)}:{engine}"
@@ -157,3 +171,24 @@ def ocr_text_available(engine: object) -> bool | None:
     if not _is_image_ocr_engine(original):
         return None
     return {"1": True, "0": False}.get(measured)
+
+
+def ocr_text_incomplete(engine: object) -> bool:
+    """Whether an extraction engine label says that the picture's reading was stopped before it was whole."""
+    if not isinstance(engine, str):
+        return False
+    original = engine.removeprefix(_OCR_TEXT_PREFIX).partition(":")[2] if engine.startswith(_OCR_TEXT_PREFIX) else engine
+    return _is_image_ocr_engine(original) and _INCOMPLETE_PART in original.split("+")
+
+
+def with_incomplete_notice(text: str) -> str:
+    """`text` as the page of an incomplete reading holds it: the notice, then the text there is."""
+    return f"{INCOMPLETE_NOTICE}\n\n{text}" if text else INCOMPLETE_NOTICE
+
+
+def notice_length(extracted: str) -> int:
+    """How many characters of a page's extracted text are the notice and the gap after it, not the picture's words."""
+    if not extracted.startswith(INCOMPLETE_NOTICE):
+        return 0
+    rest = extracted[len(INCOMPLETE_NOTICE):]
+    return len(extracted) - len(rest.lstrip("\n"))
