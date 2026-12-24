@@ -587,15 +587,13 @@ def test_rows_that_were_cut_name_the_tool_that_finds_rows(vault: Path, reply_tex
     (recall_summary._LIMIT_INCOMPLETE_RECORDS, ("check query_records before saying what the person has",)),
     (recall_summary._LIMIT_INCOMPLETE_BEYOND_RECORDS.replace("<names>", "Vase sales"),
      ("check query_records before saying what the person has",)),
-    (recall_summary._LIMIT_STALE, ("Recent changes may be missing",)),
 ))
-def test_a_limit_that_the_reply_says_nowhere_else_keeps_its_meaning_at_any_size(
+def test_a_limit_that_names_query_records_keeps_its_meaning_at_any_size(
     vault: Path, reply_text, sentence: str, kept: tuple[str, ...],
 ) -> None:
-    """The status of one sentence each kept it only when the fit itself had cut the rows, so the agent never asked. And it
-    dropped that the leads can be older than the vault, with the marks that say so in full."""
+    """The status of one sentence each kept it only when the fit itself had cut the rows, so the agent never asked."""
     packet = _packet(records=None, agenda=None)
-    packet["limits"] = [recall_summary._LIMIT_OUT_OF_TIME, sentence]
+    packet["limits"] = ["Recent changes may not be searchable yet.", sentence]
     short = 0
     for size in (1250, 1500, 2000, 2500, 6000):
         reply = json.loads(reply_text(packet, max_chars=size))

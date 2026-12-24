@@ -19,6 +19,7 @@ mod journal;
 mod json;
 mod links;
 mod list;
+mod listing;
 mod loose;
 mod operand;
 mod page;

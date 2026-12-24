@@ -397,8 +397,9 @@ class CollectionWriter:
     def _follow_plans(self):
         """Have the request that made a Planning commit ask for the pass that brings recall's index to it.
 
-        This is the store's thread, which asks for no build. The request does, once its own answer is durable. A
-        commit without such a request, as from an import, is found by the next recall (`plans_behind`), which asks.
+        The request asks once its answer is durable, on this thread, as the derivation of a saved page does: that
+        only enters the pass in the background slot. A commit without such a request, as from an import, asks for
+        nothing, and the next recall finds it (`plans_behind`) and asks.
         No other collection's commits do this: they come in bursts, and recall has no anchor for a record.
         """
         from .. import working_set_runtime, writer_lease

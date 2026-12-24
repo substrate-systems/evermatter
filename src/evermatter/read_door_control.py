@@ -8,7 +8,8 @@ Only the worker writes the vault's state, so the door asks and tells over this s
   A door that leaves between two receipts says goodbye. After any other end, and before it lets the next door in, the
   worker counts the receipt that a killed door may have left half recorded (``receipts.close_exit_gap``).
 - **intents.** What a served request leaves to record (its log rows, its ledger row), sent after the reply left. The
-  door keeps at most ``QUEUE`` of them and counts what it drops; a lost one loses a log row, never a reply.
+  door keeps at most ``QUEUE`` of them and counts what it drops; a lost one loses a log row, never a reply. A door that
+  ends hands over what is left first, for as long as its end may take.
 - **state.** What a recall reads of the worker's memory, sent before the door needs it (``read_door_state``). Only a door
   that answers recalls opens it. Each lease answer names the number that the door has to hold.
 - **marks.** For a shadowed read, the door asks what the worker's own read left to record (``read_door.marks_of``).
@@ -164,6 +165,7 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
         query_log,
         runtime_readiness,
         served_context,
+        server_rest,
         working_set_heat,
     )
     from .governance import principal
@@ -196,6 +198,9 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                 row = intent["row"]
                 call_ledger.record_call(**row, facts=intent["facts"])
                 latency_watch.observe(**intent["watch"])
+                if intent["watch"]["surface"] == "rest":
+                    server_rest._log_rest_success(tool=row["tool"], duration_ms=round(row["duration_ms"], 2))  # noqa: SLF001
+                    return
                 command_surface._log_tool_success(tool=row["tool"], duration_ms=row["duration_ms"])  # noqa: SLF001
                 runtime_readiness.get_silent_traffic_monitor().record_successful_tool_call()
     except Exception:  # noqa: BLE001 - a log row never breaks the link that carries the next one
@@ -208,13 +213,17 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
 class Link:
     """The door's end: the lease it holds now, and the queue of what its replies left to record."""
 
+    #: Whether the worker takes no more records of this door.
+    _cut = False
+
     def __init__(self, path: Path, *, oldest_window: Callable[[], float | None]) -> None:
         self._path, self._oldest_window = path, oldest_window
         self._lease_sock = self._connect("lease")
         self._intents_sock = self._connect("intents")
         self._marks_sock = self._connect("marks")
         #: Only a door that serves recalls costs the worker this.
-        self._state_sock = self._connect("state") if read_door.switch(read_door.RECALL) != "off" else None
+        self._state_sock = self._connect("state") if any(
+            read_door.command_of(name) == read_door.RECALL for name in read_door.commands_in("on", "shadow")) else None
         #: None once a question went unanswered.
         self._marks_lines: Any = self._marks_sock.makefile("rb")
         self._marks_lock = threading.Lock()
@@ -286,8 +295,16 @@ class Link:
 
     def _send_intents(self) -> None:
         self._intents_sock.settimeout(None)
-        while True:
-            self._intents_sock.sendall(self._queue.get())
+        try:
+            while True:
+                self._intents_sock.sendall(self._queue.get())
+                self._queue.task_done()
+        finally:
+            self._cut = True
+
+    def handed_over(self) -> bool:
+        """Whether nothing is left to send: the worker has every record, or takes none any more."""
+        return self._cut or not self._queue.unfinished_tasks
 
     def _follow_state(self) -> None:
         assert self._state_sock is not None

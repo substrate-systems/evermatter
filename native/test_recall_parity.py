@@ -65,6 +65,7 @@ from evermatter import (  # noqa: E402
     find,
     hook_cadence_carrier,
     ranking_config,
+    read_door_recall,
     read_engine_client,
     read_engine_recall_day,
     read_engine_recall_state,
@@ -72,6 +73,7 @@ from evermatter import (  # noqa: E402
     readiness,
     recall_migration,
     records_rows,
+    reply_judge,
     semantic_contract,
     source_corrections,
     state_migration,
@@ -379,20 +381,26 @@ def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.E
     return engine_client.request("recall", args, answer=answer, **recall_frame(root, args))
 
 
+class Unnamed(dict):
+    """A recall over REST that does not name itself as a session fetch. The hook's other mode sends one with the turn."""
+
+
 async def hook_fetch(client, args: dict) -> None:
     """The session fetch of a coding agent's hook, at the service's REST door."""
     transport = httpx.ASGITransport(app=client.transport.server.http_app())
-    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}", hook_cadence_carrier.HEADER: "1"}
+    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}"}
+    if not isinstance(args, Unnamed):
+        headers[hook_cadence_carrier.HEADER] = "1"
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver", headers=headers) as door:
         reply = await door.post("/api/recall_context", json=args)
     assert reply.status_code == 200, reply.text
 
 
-def engine_fetch(served: dict, *asked: Any) -> read_engine_client.EngineReply:
+def engine_fetch(served: dict, engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
     """Ask the engine within the scope that the REST door opened for the hook's fetch that Python ``served``."""
     with (capabilities.active_surface(served["surface"]), request_scope(served["principal"]),
-          hook_cadence_carrier.session_fetch(True)):
-        return engine_recall(*asked)
+          hook_cadence_carrier.session_fetch(not isinstance(args, Unnamed))):
+        return engine_recall(engine_client, root, args)
 
 
 def difference(theirs: dict, ours: dict) -> str:
@@ -544,6 +552,10 @@ def same_parts(
                     refused[turn] = served.reason
                     continue
                 assert served.records or not turn.strip(), (turn, "the reply names no page that the door could decide")
+                # Every name of the packet: one whose page the engine did not record is hidden for all that the door knows.
+                lets_go = read_door_recall.let_go(served)
+                unplaced = [name for name in reply_judge.only_named(served.reply, {}) if not lets_go(name)]
+                assert not unplaced, (turn, unplaced, "beside an earlier map of the worker's, these would count as hidden pages")
                 # The number by which a page read and a search name the store's state as well.
                 assert served.revision == committed(vault_root)
                 reached += len(packet.get("turn_slice", {}).get("items", ()))
@@ -635,10 +647,10 @@ def test_a_collection_that_files_hold_is_left_to_python(vault_root, engine, tmp_
     assert "Mooring log" in compact(served), served
 
 
-async def answered(engine_client, root: Path, turn: str) -> read_engine_client.EngineReply:
+async def answered(engine_client, root: Path, turn: str, **asked) -> read_engine_client.EngineReply:
     """The engine's word on a turn once it, and Python for its frame, holds what a running service has in memory."""
     for _ in range(300):
-        reply = await asyncio.to_thread(engine_recall, engine_client, root, {"turn": turn})
+        reply = await asyncio.to_thread(engine_recall, engine_client, root, {"turn": turn, **asked})
         if reply.reason == "citations":
             await asyncio.to_thread(warmed, root)
         elif reply.reason == "due_state_behind":
@@ -798,6 +810,14 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
     from test_collection_store_writer import manifest_path
     from test_recall_hunt import compared  # that module imports this one
 
+    from evermatter import context_views, planning
+    from evermatter.collection_store import runtime
+    from evermatter.governance.principal import owner_local_producer
+
+    # The largest recall, and most of it for the map: with the usual share the map has no room for the plan's items. The
+    # engine is told this share too.
+    monkeypatch.setattr(context_views, "TURN_SLICE_SHARE", 0.15)
+    room = {"max_chars": 8_000}
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
     path, builds = manifest_path("planning"), working_set_runtime._schedule_build
@@ -813,9 +833,20 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
         ask("add", collection=path, why="An invented plan", item={
             "title": title, "kind": "outcome", "status": "planned", "commitment": "committed", "horizon": "week"})
 
-    def change(title: str, **changes: str) -> None:
+    def change(title: str, /, **changes: str) -> None:
         [row] = [row for row in ask("query", collection=path)["rows"] if row["title"] == title]
         ask("update", collection=path, item_id=row["id"], why="It changed.", changes=changes)
+
+    def indexed_with(*titles: str) -> None:
+        """One pass of the service, which has to give each of these items its row before the engine is asked."""
+        indexed(vault_root)
+        rows = working_set_index.WorkingSetIndex(vault_root).anchors()
+        if (held := {row.title for row in rows if row.kind == "plan"}) != set(titles):
+            # A pass that cannot read a plan leaves its items out and only logs why. Read the plan as the pass does, so
+            # that the test ends with that error.
+            with owner_local_producer(vault_root, "working_set_index"):
+                read = runtime.read_served(vault_root, lambda: planning.query(vault_root, path, lifecycle="active"))
+            raise AssertionError(f"the index holds {sorted(held)}, the plan {[row['title'] for row in read['rows']]}")
 
     async def scenario() -> None:
         async with serving() as client:
@@ -829,28 +860,32 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
             await asyncio.to_thread(importer.Importer(vault_root).import_paths, [path])
             # The service would bring the index up again between two recalls.
             monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_named: None)
-            await asyncio.to_thread(indexed, vault_root)
-            before = await answered(engine_client, vault_root, "How far is it: Oil the runners?")
-            assert before.status == "served" and "Oil the runners" in compact(before.reply), before
-            key = await asyncio.to_thread(store_key, vault_root)
-            for step in (
-                functools.partial(change, "Oil the runners", title="Wax the runners"),
-                functools.partial(change, "Sweep the bench", status="completed"),
-                functools.partial(add, "Mend the harness"),
+            await asyncio.to_thread(indexed_with, "Sweep the bench", "Oil the runners")
+            before = await answered(engine_client, vault_root, "How far is it: Oil the runners?", **room)
+            assert before.status == "served", before
+            shown = before.reply["map"]
+            assert "Oil the runners" in compact(shown), ([row["title"] for row in shown["items"]], shown.get("overflow"))
+            held = ("Sweep the bench", "Wax the runners")
+            for step, titles in (
+                (functools.partial(change, "Oil the runners", title="Wax the runners"), held),
+                (functools.partial(change, "Sweep the bench", status="completed"), held),
+                (functools.partial(add, "Mend the harness"), (*held, "Mend the harness")),
             ):
+                key = await asyncio.to_thread(store_key, vault_root)
                 await asyncio.to_thread(step)
                 assert await asyncio.to_thread(store_key, vault_root) == key, "control: the key does not tell of the change"
-                reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?")
+                reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?", **room)
                 assert (reply.status, reply.reason) == ("not_served", "index_behind"), step
                 await asyncio.to_thread(published, vault_root)
-                await asyncio.to_thread(indexed, vault_root)
-                assert (await answered(engine_client, vault_root, "How far is it: Oil the runners?")).status == "served"
+                await asyncio.to_thread(indexed_with, *titles)
+                reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?", **room)
+                assert reply.status == "served", (step, reply)
 
             monkeypatch.setattr(working_set_runtime, "_schedule_build", builds)
             for asked in ("How far is it: Wax the runners?", "How far is it: Sweep the bench?"):
                 for _ in range(100):
                     packet, last, _took = await compared(client, engine_client, vault_root, packets,
-                                                         {"turn": asked, "max_chars": 20_000})
+                                                         {"turn": asked, **room})
                     if packet and packet.get("map", {}).get("stale") is False:
                         break
                     await asyncio.sleep(0.2)
