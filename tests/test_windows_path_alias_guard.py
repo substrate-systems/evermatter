@@ -121,6 +121,10 @@ def test_the_short_name_of_the_access_file_is_the_access_file(tmp_path: Path) ->
     """A page may name it so, and a job that replaces what the page names must leave the rules alone."""
     managed = tmp_path / "Knowledge Base"
     managed.mkdir()
+    folder = _short_path_name(managed)
+    assert folder is not None and folder.name.casefold() != managed.name.casefold()
+    assert access.holds_access_rules(tmp_path, f"{folder.name}/_access.yaml")  # The file is not there yet.
+    assert not access.holds_access_rules(tmp_path, f"{folder.name}/another.yaml")
     for name, held in (("_access.yaml", True), ("another-long-name.yaml", False)):
         (managed / name).write_text("excluded: []\n", encoding="utf-8")
         short = _short_path_name(managed / name)

@@ -13,7 +13,7 @@ Two kinds of caller ask it:
 - **The write doors**, through `connector_boundary._is_policy_storage`. It stands beside the policy tree and the activation manifest, in the admission of a target and in the last check before the write.
 - **The jobs that treat a page as the companion of an original**: `originals.bound_companion`, the paired file of a move, the inventory of the conversion, and both loops of `evicted_members`. A page names its original freely, so these jobs would otherwise move, replace or export the access file on behalf of the page's author. They run as the owner, so the write doors do not stop them.
 
-The list of jobs comes from a search for every place that opens, moves, replaces or exports a file because a page names it. Each such place asks `bound_companion` or the rule itself, or it accepts only files that cannot be the access file: a Markdown page, a file in the page's own source folder, or a name that Evermatter makes.
+The list of jobs comes from a search for every place that opens, moves, replaces or exports a file because a page names it. Each such place asks `bound_companion` or the rule itself, or it accepts only files that cannot be the access file: a Markdown page, a file in the page's own source folder, a file in the storage folder of a collection, or a name that Evermatter makes.
 
 ### D2. The disk answers when the file is there
 
@@ -40,16 +40,16 @@ D3 looks at each step of the path. A path through the place is refused, also whe
 
 ## What a wrong answer costs
 
-- **A wrong yes** refuses a restricted writer a path, or treats a page as having no original. It takes a name with the same letters as the access file in the managed folder, such as `access.yaml`. Such a name has no other use there, and the owner can still write any path.
+- **A wrong yes** refuses a restricted writer a path, or treats a page as having no original. It takes a name with the same letters as the access file in the managed folder, such as `access.yaml`. Such a name has no other use there, and the owner can still write any path. While a link has no target, the same holds for the target's name in its folder. A target name without Latin letters then covers more names, until the link is repaired.
 - **A wrong no** opens the pages that the owner closed. So the text comparison is meant to be broader than any disk.
 
-For most paths the rule reads three file records at most: the path, the access file, and the access file's own entry. It follows a link only when the target is gone.
+For most paths the rule reads three file records at most: the path, the access file, and the access file's own entry. It follows a link of the access file only when the path or the target is not there.
 
 ## Proof
 
 - `tests/test_confined_writers.py` asks the rule for each kind of spelling, creates files and folders at and through the empty place and the missing target of a link, and gives the file a second name on the disk. It runs the check of the originals and the conversion with a page that names the file.
 - `tests/test_media_store.py` covers both loops of the export.
-- `tests/test_windows_path_alias_guard.py` asks a real NTFS disk for the short name. The native Windows job runs it.
+- `tests/test_windows_path_alias_guard.py` asks a real NTFS disk for the short names of the file and of the managed folder. The native Windows job runs it.
 - These parts of the rule were taken out one at a time, and a test failed each time: each step, the disk's answer for the file, the comparison by letters, the folder, both ways to compare the folder, and the missing target of a link.
 
 ## Limits

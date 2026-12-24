@@ -684,14 +684,24 @@ def test_the_conversion_to_shared_originals_leaves_the_access_file(ruled, vault,
     "Knowledge Base/Notes/../_access.yaml",
     "knowledge base/_ACCESS.yaml", "Knowledge Base/_access.yaml/rules.md",
     "Knowledge Base/_acc\u200cess.yaml", "Knowledge Base/_access\ufe0f.yaml", "Knowledge Base/_acc\u034fess.yaml",
-    "Knowledge Base/\u3164_access.yaml", "Knowledge Base/_access\U000e0100.yaml", "Knowledge\ufe0f Base/_access.yaml",
+    "Knowledge Base/\u3164_access.yaml", "Knowledge Base/_access\U000e0100.yaml", "Knowledge Base/_áccess.yaml", "Knowledge\ufe0f Base/_access.yaml",
     "Knowledge Base/_access.yaml.", "Knowledge Base/_access.yaml::$DATA", "Knowledge Base./_access.yaml /rules",
     "Knowledge Base/_access.yaml/../Notes/new", "Knowledge Base/Notes/../_access.yaml/../Notes",
 ])
 def test_each_spelling_that_a_disk_accepts_is_the_access_file(vault, spelling):
     assert access.holds_access_rules(vault, spelling)
-    other = spelling.replace("_access", "_accesses").replace("_ACCESS", "_ACCESSES")
+    other = spelling.replace("ess", "essed").replace("ESS", "ESSED")
+    assert other != spelling
     assert not access.holds_access_rules(vault, other)
+
+
+def test_another_name_of_the_managed_folder_leads_to_the_empty_place_of_the_access_file(vault):
+    """As the folder's short name on Windows does. Only the disk knows such a name."""
+    (vault / "KNOWLE~1").symlink_to(vault / "Knowledge Base", target_is_directory=True)
+    (vault / "OTHER~1").symlink_to(vault / "Knowledge Base/Notes", target_is_directory=True)
+
+    assert access.holds_access_rules(vault, "KNOWLE~1/_access.yaml")
+    assert not access.holds_access_rules(vault, "OTHER~1/_access.yaml")
 
 
 def test_the_rule_of_the_access_file_is_about_its_folder_too(vault):

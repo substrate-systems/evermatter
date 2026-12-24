@@ -184,7 +184,7 @@ def _letters(name: str) -> str:
 
     Disks fold or ignore many other characters, and no two disks the same ones, so none of them counts.
     """
-    folded = unicodedata.normalize("NFKC", name).casefold().split(":", 1)[0]
+    folded = unicodedata.normalize("NFKD", name).casefold().split(":", 1)[0]
     return "".join(char for char in folded if char.isascii() and char.isalnum())
 
 
