@@ -2489,6 +2489,7 @@ class StoreServer:
         self._derived_retry = DERIVED_RETRY_SECONDS
         self._views_after = None  # where the current pass over pending views continues
         self._views_passes = 0  # completed passes since the last maintenance wake
+        self._views_look_at = 0.0  # when to read the pending rows again after only unpublishable ones were left
         self._views_stopped = frozenset()  # collections whose unpublishable views were logged
         self._views_owed = False  # a publication pass that a wake or a yielding tick left unstarted
         self._edit_back = None  # this store's edit-back settle state, made at its first views tick
@@ -5599,13 +5600,17 @@ class StoreServer:
                     inputs = self._write(writer.invalidate_history_pages)
                     self._history_policy = (*self._store_ids(writer.connection), inputs,
                                             *chain.recorded_head(writer.connection))
-            with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
-                if reader.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone() is None:
-                    self._views_after, self._views_passes = None, 0
-                    return min(wait, IMPORT_IDLE_SECONDS)
-                if self._views_after is None and self._views_passes >= 2 and view_files.only_unpublishable(reader):
-                    # Both passes have run since the last write, and no later pass can write these files.
-                    self._say_views_stopped(view_files.unpublishable(reader))
+            if queued and self._views_passes >= 2 and time.monotonic() < self._views_look_at:
+                return min(wait, IMPORT_IDLE_SECONDS)  # only files that can never be written, and no write since
+            if self._views_after is None:
+                # A pass under way goes on from its place without reading every pending row again.
+                with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                    publishable, unpublishable = view_files.pending_views(reader)
+                self._say_views_stopped(unpublishable)
+                if not publishable:
+                    # A write starts at pass 0 again. A row that something else queues waits for the later look.
+                    self._views_passes = 2 if unpublishable else 0
+                    self._views_look_at = time.monotonic() + IMPORT_RETRY_SECONDS
                     return min(wait, IMPORT_IDLE_SECONDS)
             if not starved and self._aside():
                 # Leave the pass where it is and owed, so it stays views work, and keep this tick's age, so
@@ -5638,7 +5643,7 @@ class StoreServer:
         return min(wait, 0.0 if self._views_after is not None or self._views_passes < 2 else IMPORT_RETRY_SECONDS)
 
     def _say_views_stopped(self, stopped):
-        """Log once per collection that its pending views will not be tried again; inspect and doctor say it too."""
+        """Log once per collection that its pending views are not tried; inspect and doctor say it too."""
         from . import views
 
         for cid, (_count, fault) in stopped.items():

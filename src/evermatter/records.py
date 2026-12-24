@@ -3738,7 +3738,7 @@ def _preflight_collection_create(
 ) -> collections.CollectionManifest:
     _require_creatable_target(root, path)
     manifest = collections.parse_manifest_bytes(root, path, manifest_text.encode("utf-8"))
-    collections.require_portable_paths(manifest)
+    collections.require_writable_paths(manifest)
     require_valid_manifest(root, manifest)
     _require_creatable_source(root, path, manifest, commit=commit)
     if scaffold and manifest.storage.strategy == "markdown-log":

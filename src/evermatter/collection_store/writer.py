@@ -967,7 +967,7 @@ class CollectionWriter:
             )
             committed = len(allowed_rows)
         held_paths = {subject.basis.subject.path for subject in catalog if subject.row_id in held_ids}
-        pending = 0
+        pending = []  # only the paths that this caller may learn about, for the count and for a fault's name alike
         pending_history = {}
         for path, row_id, kind, published in self.connection.execute(
             "SELECT path,row_id,kind,published_sha256 FROM projection_state WHERE collection_id=? AND state='pending'",
@@ -977,9 +977,9 @@ class CollectionWriter:
                 # A hidden-only write may queue a page without changing any released output.
                 if self._operation.projection_decision(path).level >= 6:
                     pending_history[path] = published
-            else:
-                pending += (kind == "manifest" or row_id in allowed_rows or (kind in ("log", "summary") and complete)
-                            or (kind == "held" and path in held_paths))
+            elif (kind == "manifest" or row_id in allowed_rows or (kind in ("log", "summary") and complete)
+                    or (kind == "held" and path in held_paths)):
+                pending.append(path)
         if pending_history:
             from . import history
 
@@ -989,8 +989,8 @@ class CollectionWriter:
             )
             published_history = {path: digest for path, digest in pending_history.items() if digest is not None}
             # Every render has a digest, so an admitted unpublished page is already pending.
-            pending += len(pending_history) - len(published_history)
-            pending += sum(digest != published_history[path] for path, digest in context.digests(published_history))
+            pending += pending_history.keys() - published_history.keys()
+            pending += [path for path, digest in context.digests(published_history) if digest != published_history[path]]
         held = self.connection.execute(
             "SELECT held_id, updated_at, candidate_json, diagnostics_json, kind, code "
             f"FROM held_candidates WHERE collection_id = ? AND held_id IN ({','.join('?' for _ in held_ids)}) ORDER BY held_id",
@@ -1005,12 +1005,11 @@ class CollectionWriter:
                 "reason": "a write that carries these lifecycle guards will be refused, because the host's "
                           "connector boundary limits this connection and they cover only the rows it can read. "
                           f"The boundary does not limit a write {governance.UNLIMITED_WRITE_ROUTES}."})
-        # The fault names the collection's own folder, which the contract below shows too.
-        cid = manifest.collection_id
-        stopped, fault = views.unpublishable(self.connection, cid).get(cid, (0, None)) if pending else (0, None)
+        faults = [views.publication_fault(path) for path in sorted(pending)]
+        fault = next(filter(None, faults), None)
         if fault is not None:
             diagnostics.append({"code": views.VIEW_PATH_REFUSED, "reason": views.refused_sentence(fault)})
-        if pending > stopped:
+        if None in faults:
             diagnostics.append({"code": "PROJECTION_PENDING", "reason": "collection views are pending publication"})
         for code in sorted({candidate[5] for candidate in corrections}):
             diagnostics.append({"code": code, "reason": "held collection view correction"})
@@ -1078,7 +1077,7 @@ class CollectionWriter:
                 ],
                 **record_governance.observation_coverage(manifest, observations, held=len(held)),
             },
-            "projection": {"pending_views": pending, "held_view_corrections": len(corrections)},
+            "projection": {"pending_views": len(pending), "held_view_corrections": len(corrections)},
             **self._timeline_inspection(manifest, field_plan.manifest),
         })
         return payload, selection
@@ -1924,6 +1923,7 @@ class CollectionWriter:
         """Recover one path window; inspect never writes or invokes this path.
 
         The window does not bound file bytes, preserved inputs or directory enumeration.
+        A pending view whose path can never be written is left out, unless ``paths`` names it.
         ``pending_only`` takes only views awaiting publication, as the serving store thread does;
         under the edit-back release it leaves an edit at an item or manifest view path to
         edit-back, which waits for the edit to settle.
@@ -1965,10 +1965,20 @@ class CollectionWriter:
             else:
                 cursor = self.connection.execute(
                     "SELECT * FROM projection_state WHERE kind IN ('item','manifest','held','summary','log','history') AND path>? "
-                    "AND (? OR state='pending') ORDER BY path LIMIT ?",
-                    (after or "", not pending_only, limit + 1),
+                    "AND (? OR state='pending') ORDER BY path",
+                    (after or "", not pending_only),
                 )
-            rows = [dict(zip((c[0] for c in cursor.description), row, strict=True)) for row in cursor.fetchall()]
+            rows = []
+            columns = [column[0] for column in cursor.description]
+            for values in cursor:
+                row = dict(zip(columns, values, strict=True))
+                if paths is None and row["state"] == "pending" and views.publication_fault(row["path"]) is not None:
+                    batch.pending = True
+                    continue
+                rows.append(row)
+                if len(rows) > limit:
+                    break
+            cursor.close()
             more = len(rows) > limit
             if more:
                 rows = rows[:limit]
@@ -2721,7 +2731,7 @@ class CollectionWriter:
         # The core fields come first: a view or presentation that names an omitted one then parses.
         manifest_text, supplied = planning._with_core_fields(manifest_text) if planning_scaffold else (manifest_text, ())
         manifest = collections.parse_manifest_bytes(self.root, manifest_path, manifest_text.encode())
-        collections.require_portable_paths(manifest)
+        collections.require_writable_paths(manifest)
         declared = types.type_for_manifest(manifest)
         if self._facade_profile is not None and manifest.semantic_profile != self._facade_profile:
             raise collections.CollectionError(

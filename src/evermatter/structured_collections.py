@@ -2429,8 +2429,8 @@ def schema_natural_key(schema: ItemSchema, values: Mapping[str, Any]) -> str:
     )
 
 
-def require_portable_paths(manifest: CollectionManifest) -> None:
-    """Refuse a new collection whose manifest path or `storage.source` no file can be published at on every platform.
+def require_writable_paths(manifest: CollectionManifest) -> None:
+    """Refuse a new collection whose manifest path or `storage.source` no file can be published at on this machine.
 
     Only a create asks this. An existing collection at such a path still parses, so it can be read and changed.
     """
@@ -2440,7 +2440,10 @@ def require_portable_paths(manifest: CollectionManifest) -> None:
     for name, path in (("manifest_path", manifest.path), ("storage.source", manifest.storage.source)):
         # A view of the source lies in it, as each view of the manifest's folder lies beside the manifest.
         view = f"{path}/view" if name == "storage.source" else path
-        fault = graph_sync.relative_path_fault(path) or views.publication_fault(view)
+        fault = views.publication_fault(view)
+        if fault is None and name == "manifest_path" and "\\" in path:
+            part = next(part for part in path.split("/") if "\\" in part)
+            fault = graph_sync.PathFault(part, "every later call reads this character as a folder separator", "\\")
         if fault is not None:
             raise CollectionError(
                 "INVALID_COLLECTION_PATH", f"{name} cannot be used: {fault.sentence()}. Choose another name for it",

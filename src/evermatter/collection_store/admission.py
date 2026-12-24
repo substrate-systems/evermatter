@@ -342,6 +342,7 @@ def _prepare_new(writer, manifest_path, manifest_text, *, why, request_id, scaff
     old = None if expected is None else authority.parse_marker(writer.root, expected)
     proof = ownership.current(writer.root, conn=writer.connection)
     manifest = collections.parse_manifest_bytes(writer.root, manifest_path, manifest_text.encode())
+    collections.require_writable_paths(manifest)  # before the marker check, which names no part or character
     # Only a first enrolment reads the coordinator's fence, the basis of its cut.
     fence = fence_client.collection_store_fence() if old is None else None
     existing = list(proof.entries)

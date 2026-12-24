@@ -6,8 +6,8 @@ A create accepted a collection folder whose name holds a colon or ends with a do
 
 ## What Changes
 
-- A create, and its validation, refuse a manifest path or a `storage.source` that is not a canonical portable path. The error names the part and the character.
-- A pending file that can never be written no longer fails its publication pass, and the service stops trying once no other file is pending.
+- A create, and its validation, refuse a manifest path or a `storage.source` at which this machine can write no file. The error names the part and the character.
+- A publication pass leaves out a pending file that can never be written, so it costs other files nothing.
 - `inspect` and `doctor` name such a collection, the character and what to do.
 
 ## Capabilities
@@ -18,5 +18,5 @@ A create accepted a collection folder whose name holds a colon or ends with a do
 
 ## Impact
 
-- The rule is the one that the graph's receipts already use; it now also says which part and character is at fault.
+- The rule is the one that the write path itself asks before it stages a file. On Windows it is the wider rule of the graph's receipts, which now also says which part and character is at fault.
 - An existing collection at such a path is read and changed as before. No new table or schema version.
