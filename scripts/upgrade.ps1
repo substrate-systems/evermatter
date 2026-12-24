@@ -138,6 +138,8 @@ $transitionIdentity = @{
     TargetPort = $targetPort
 }
 $doctorArgs = @("-m", "exomem", "doctor", "--profile", $Profile, "--vault", $resolvedVault)
+# A download can be slow or hang, so it happens while the service still serves.
+$pythonFetched = Save-EvermatterServicePython -Python $ServicePy
 $serviceState = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($serviceState -and $serviceState.Status -eq 'Running') {
     $workerBefore = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
@@ -182,6 +184,7 @@ Set-EvermatterProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $managedStateR
 Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "bound"
 
 # --- Upgrade --------------------------------------------------------------------
+if ($pythonFetched) { Move-EvermatterServiceVenv -Python $ServicePy }
 Install-EvermatterPackage -Python $ServicePy -Profile $Profile -PackageVersion $PackageVersion
 Repair-TorchCuda -Python $ServicePy -Profile $Profile -CudaTorch $CudaTorch
 

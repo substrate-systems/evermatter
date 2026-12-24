@@ -541,7 +541,7 @@ def _intake_bounds_off_the_runner_clock():
     check and the read of a call's own claim each stop at a wall-clock bound of a few tens to a few
     hundred milliseconds, and each miss is a designed answer (`kept: unavailable`, an unknown notice,
     an unavailable receipt, earlier saves unknown, a save queued instead of refused at once, a
-    retryable answer that ran nothing). A loaded test runner
+    retryable answer that ran nothing, a redeem that sends nothing and says it is busy). A loaded test runner
     misses them while the test asserts the success path. The session widens them; a test of a miss
     forces it (a store fault, a held lock, a bound of 0) or sets the shipped bound from the yielded
     values, so a miss is never left to the clock.
@@ -1195,6 +1195,9 @@ _VAULT_WALKING_THREAD_NAMES = frozenset(
         "exomem-link-index-warm",
         # The title resolver build that a budgeted page lookup waits for (`find.await_query_resolver_build`).
         "exomem-query-resolver-warm",
+        # The statement matrix load, which outlives a search that stopped waiting for it at its deadline
+        # (`EmbeddingIndex._await_unit_load`).
+        "exomem-unit-matrix-load",
         # Not a vault walk by design, but its readiness probe can reach one
         # (`available()` -> `_disk_vault_freshness`), and it stops only when
         # its runtime stops it: one still alive here leaked from its test.

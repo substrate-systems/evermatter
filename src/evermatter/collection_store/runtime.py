@@ -1378,6 +1378,7 @@ def wal_limit_bytes() -> int:
 WAL_RETRY_SECONDS = 1.0
 WAL_RECORD_SECONDS = 30.0
 #: How that record names a read beside the store thread, whose work can keep its snapshot for as long as it runs.
+#: ``@`` and the asking site (``_call_site``) follow it.
 READ_BESIDE_HOLDER = "a read beside the store thread"
 _SERVERS: dict[Path, StoreServer] = {}
 _SERVED: dict[Path, object] = {}  # vault root -> the lease manager of the service serving it
@@ -1545,7 +1546,8 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     even where a file collection carries the title, because the open store may call it ambiguous. A
     vault with no store, a process that serves no store, a title that names no visible
     collection, and a call that may create its collection (``creates_from_row``) leave `arguments` as they are,
-    and the facade answers.
+    and the facade answers. The store's answer that a title names no visible collection stands only while the
+    collections are the ones it was looked up under (``proven_look_up``).
     """
     from .. import automatic_collection, collection_refs
     from ..cli_ops import OpError
@@ -1576,10 +1578,30 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     title_preflight = (selector, profile, command, arguments)
     opened = server.runtime is not None
 
+    def proven_look_up():
+        """The look-up, once more where the collections changed between its routing proof and its snapshot.
+
+        The proof hides a collection whose create or import it saw unfinished, and one it never saw. Where that work
+        finished before the snapshot began, the title names nothing here, though its collection answers. A match needs
+        no such check: the request it routes proves its own binding.
+        """
+        from . import ownership
+
+        routed = proof
+        for _again in (False, True):
+            path = server.read_beside(resolve, initial=routed, progress=False, borrow=False,
+                                      title_preflight=title_preflight, slot=not write)
+            if path != selector:
+                return path
+            current = ownership.fresh_proof(root)
+            if current.binding == routed.binding:
+                return path
+            routed = current
+        raise connection.release_changed("the collections changed again while this title was looked up")
+
     def look_up():
         try:
-            return server.read_beside(resolve, initial=proof, progress=False, borrow=False,
-                                      title_preflight=title_preflight, slot=not write)
+            return proven_look_up()
         except OpError as error:
             if not write or error.details.get("status") != "retryable":
                 raise
@@ -3361,6 +3383,7 @@ class StoreServer:
                 refreshed=refreshed, accept_until=accept_until, lock_waits=lock_waits,
                 unit_ran=unit_ran)
 
+        holder = f"{READ_BESIDE_HOLDER}@{_call_site(sys._getframe(1))}"
         # The snapshot route takes no checkout and no reader of the writer handle (design D2).
         borrow = borrow and not records_query
         snapshot_release = not borrow and not records_query and title_preflight is None
@@ -3527,7 +3550,7 @@ class StoreServer:
                     request_budget.checkpoint()
                     query_scope = scope.enter_context(ExitStack())
                     with call_spans.span("store.snapshot_open"):
-                        query_scope.enter_context(connection.pinned_read(runtime.path, READ_BESIDE_HOLDER))
+                        query_scope.enter_context(connection.pinned_read(runtime.path, holder))
                         query = query_scope.enter_context(query_runtime.query_snapshot(
                             runtime.path, limits=query_runtime.QueryLimits(profile="records"), deadline=deadline,
                             wait_for_lock=False))
@@ -3563,7 +3586,7 @@ class StoreServer:
                     return read_inside(scope, records_exit)
             else:
                 with call_spans.span("store.snapshot_open"):
-                    scope.enter_context(connection.pinned_read(runtime.path, READ_BESIDE_HOLDER))
+                    scope.enter_context(connection.pinned_read(runtime.path, holder))
                     reader = scope.enter_context(
                         connection.store_reader(runtime.path, handle.readers if borrow else None))
             with call_spans.span("store.snapshot_bind"):
@@ -3766,12 +3789,10 @@ class StoreServer:
                         raise connection.readers_busy("Records needs another reader to finish this query") from None
                     return ordinary(scope, exit.reason, bounded_records=True)
                 except _StaleQueryHistoryProjection:
-                    deadline = snapshot.query_deadline
+                    # Also before the query began: a create that ended after routing refuses its collection there.
                     if refreshed:
                         raise connection.release_changed(
                             "the collection changed again before the query could be released") from None
-                    if deadline is None:
-                        raise
                     refreshed.append(True)
                     return _StaleSnapshot(True)
             if snapshot_release:

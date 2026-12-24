@@ -1463,6 +1463,89 @@ def _gather_packet_with_lane(
 #: (`hook_cadence_carrier.HEADER`). The service reads it on the REST door alone, so an agent's own recall never gets it.
 _SESSION_FETCH_HEADERS = {"x-evermatter-hook-session": "1"}
 _CADENCE_HEADERS = {**_SESSION_FETCH_HEADERS, "x-evermatter-hook-cadence-only": "1"}
+#: Names this fetch and tells how earlier ones ended (`hook_cadence_carrier.FETCH_HEADER`), so the service learns from
+#: the next request what only the hook saw. An older service ignores it.
+_FETCH_HEADER = "x-evermatter-hook-fetch"
+_FETCH_ENDS_MAX_BYTES = 32_768
+#: The ends that a file written anew takes along. About half a file, so that one written anew has room again.
+_FETCH_ENDS_KEPT = 300
+#: The ends that one request tells, and the age after which an end is told no more.
+_FETCH_ENDS_TOLD, _FETCH_ENDS_SECONDS = 16, 86400
+_FETCH_END = re.compile(r"[a-z]+\.[0-9a-f]{16}\.[a-z_]+\.[0-9]{1,6}")  # `KIND.ID.END.MS`
+_FETCH_TIME = re.compile(r"[0-9]{1,11}")  # the epoch second behind it
+
+
+def _fetch_ends_path() -> Path:
+    """One file per hook home, so the next fetch of any session tells the ends of all of them."""
+    return _state_core().hook_cadence_path(_hook_home()).with_name("fetch_ends")
+
+
+def _fetch_ends() -> dict[str, int] | None:
+    """How the fetches of the last day ended that no service has heard of (`_FETCH_END`), with the time of each,
+    oldest first; None for a file that cannot be read. The file is a log: a line with a `-` takes back the end that a
+    service has heard of since. A damaged line is left out, so it reaches no header and costs no other end."""
+    found: dict[str, int] = {}
+    try:
+        raw = _state_core().read_nudge_file(_fetch_ends_path(), _FETCH_ENDS_MAX_BYTES, private=True)
+        for line in raw.decode("ascii", "replace").split():
+            end, _, at = line.rpartition(".")
+            if line.startswith("-"):
+                found.pop(line[1:], None)
+            elif _FETCH_TIME.fullmatch(at) and _FETCH_END.fullmatch(end):
+                found[end] = int(at)
+        now = time.time()
+        return {end: at for end, at in found.items() if 0 <= now - at <= _FETCH_ENDS_SECONDS}
+    except FileNotFoundError:
+        return {}
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        return None
+
+
+class _SessionFetch:
+    """A session fetch that the next one tells the service of: a random name, the ends of earlier ones that its own
+    request tells, and its end (`hook_cadence_carrier.FETCH_ENDS`)."""
+
+    def __init__(self, kind: str) -> None:
+        self.name = f"{kind}.{secrets.token_hex(8)}"
+        self.told: list[str] = []
+        #: None while the fetch has sent nothing. Such a fetch has no end, but for the pause that held it back.
+        self.end: str | None = None
+        self.waited_ms = 0
+
+    def header(self) -> str:
+        ends, now = _fetch_ends() or {}, int(time.time())
+        self.told = list(ends)[-_FETCH_ENDS_TOLD:]
+        return ",".join((self.name, *(f"{end}.{max(now - ends[end], 0)}" for end in self.told)))
+
+    def returned(self, gathered: tuple[dict | None, str] | None, started: float) -> None:
+        """Note how the request of this fetch came back; `None` is a timeout, and the lane `none` no request."""
+        self.waited_ms = min(int((time.monotonic() - started) * 1000), 999_999)
+        self.end = "gave_up" if gathered is None else None if gathered[1] == "none" else (
+            "failed" if gathered[0] is None else "arrived")
+
+    def keep(self, *, context: bool = True) -> None:
+        """Keep the end for the next fetch to tell, and take back the ends that this one told when it was answered.
+        `context` says whether the agent has the context that the fetch was for. Never raises.
+
+        Each fetch only adds to the file, so sessions that fetch at the same time lose nothing. A long file is written
+        anew, and so is one that cannot be read, or no end would be told any more. An end that is lost there stays
+        unknown to the service, which never takes it for one that arrived."""
+        if self.end is None:
+            return
+        try:
+            path, heard = _fetch_ends_path(), self.told if self.end == "arrived" else []
+            end = "no_context" if self.end == "arrived" and not context else self.end
+            kept = _fetch_ends()
+            if kept is None:  # another session may have replaced the file during that read
+                kept = _fetch_ends()
+            anew = kept is None or path.exists() and path.stat().st_size > _FETCH_ENDS_MAX_BYTES // 2
+            left = [(told, at) for told, at in (kept or {}).items() if told not in heard][-_FETCH_ENDS_KEPT:]
+            lines = [f"{told}.{at}" for told, at in left] if anew else [f"-{told}" for told in heard]
+            lines.append(f"{self.name}.{end}.{self.waited_ms}.{int(time.time())}")
+            _state_core().write_nudge_file(
+                path, "".join(f"{line}\n" for line in lines).encode("ascii"), append=not anew)
+        except Exception:  # noqa: BLE001 - hook must never break prompt submission
+            pass
 
 
 def _session_context_packet(
@@ -1474,6 +1557,7 @@ def _session_context_packet(
     *,
     cadence_only: bool = False,
     transcript_path: str = "",
+    fetch: str = "",
 ) -> tuple[dict | None, str]:
     """Native activation's session-context request, from credential discovery to the answer.
 
@@ -1486,22 +1570,24 @@ def _session_context_packet(
     fields (`repository` and `workspace`), within the same deadline.
 
     `transcript_path` names where the session worked, so the request carries the repositories it touched
-    (`attribution`); without one it carries the working folder's alone.
+    (`attribution`); without one it carries the working folder's alone. `fetch` is the value of `_FETCH_HEADER`.
     """
+    lane = None
     try:
         lane = next(iter(_credentialed_lanes()), None)
         if lane is None:
             return None, "none"
         touched = _touched_repository_keys(cwd, _transcript_directories(transcript_path)) if transcript_path else ()
         sent = _attribution_with_native_skills(attribution(session_id, cwd, touched))
+        headers = _CADENCE_HEADERS if cadence_only else _SESSION_FETCH_HEADERS
         packet = _fetch_packet_via_rest(
             "", lane, continuity, deadline - time.monotonic(), sent,
-            max_chars=max_chars, retry=False, headers=_CADENCE_HEADERS if cadence_only else _SESSION_FETCH_HEADERS,
+            max_chars=max_chars, retry=False, headers={**headers, **({_FETCH_HEADER: fetch} if fetch else {})},
             **_local_origin(lane),
         )
         return packet, lane.name
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
-        return None, "none"
+        return None, lane.name if lane else "none"
 
 
 #: The label the server derives a session's episode key from, per hook client.
@@ -5667,7 +5753,7 @@ def _repository_switch_context(data: dict) -> str:
             or not _entered_another_repository(data)
         ):
             return ""
-        fetched = _fetch_context(str(data.get("session_id") or ""), data, "", session_only=True)
+        fetched = _fetch_context(str(data.get("session_id") or ""), data, "", session_only=True, kind="switch")
         if _PROMINENCE_PRESETS.get(_prominence()) is None:  # the fetch can store the person's saved `off`
             return ""
         return "\n".join(text for text in (fetched.policy_text, fetched.block) if text)
@@ -5816,18 +5902,22 @@ def _cadence_refresh_due() -> bool:
 
 def _bounded_session_fetch(
     session_id: str, cwd: str, continuity: str, max_chars: int, started: float, timeouts_path, timeouts,
-    *, refresh_off: bool = False, budget: float | None = None, transcript_path: str = "",
+    *, told: _SessionFetch, refresh_off: bool = False, budget: float | None = None, transcript_path: str = "",
 ) -> tuple[dict | None, str] | None:
     """The session-context request joined against its budget, and its outcome recorded. `None` is a timeout.
+
+    `told` is the fetch as the service hears of it. The caller keeps its end.
 
     `budget` defaults to the prompt budget; a `None` `timeouts_path` records nothing. `transcript_path` is the
     session's transcript, read for the repositories the session touched (`_session_context_packet`)."""
     deadline = started + (SESSION_CONTEXT_BUDGET_SECONDS if budget is None else budget)
     request = (session_id, cwd, continuity, max_chars, deadline)
+    header = told.header()
 
     def fetch():
         cadence_only = refresh_off or (timeouts[0] > 0 and _cadence_refresh_due())
-        return _session_context_packet(*request, cadence_only=cadence_only, transcript_path=transcript_path)
+        return _session_context_packet(
+            *request, cadence_only=cadence_only, transcript_path=transcript_path, fetch=header)
 
     gathered = _bounded(fetch, deadline - time.monotonic())
     # A worker can return as the join expires. Neither a late packet nor a socket timeout is an on-time answer.
@@ -5835,6 +5925,7 @@ def _bounded_session_fetch(
         gathered = None
     # Written here, on the prompt's thread: the worker may still run past the deadline and writes nothing.
     _record_session_fetch(timeouts_path, timeouts, timed_out=gathered is None)
+    told.returned(gathered, started)
     return gathered
 
 
@@ -5861,10 +5952,12 @@ def _refresh_saved_cadence(session_id: str, data: dict) -> None:
         timeouts = _read_session_timeouts(timeouts_path)
         if _session_fetch_held_off(timeouts):
             return
+        told = _SessionFetch("level")
         gathered = _bounded_session_fetch(
             session_id, str(data.get("cwd") or ""), "", _working_set_max_chars(), started, timeouts_path, timeouts,
-            refresh_off=True,
+            told=told, refresh_off=True,
         )
+        told.keep()
         if gathered is not None and isinstance(gathered[0], dict):
             _record_hook_cadence(gathered[0].get("hook_cadence"))
         # Any outcome starts the next window: an answer with no block rewrites nothing, and would otherwise
@@ -5886,6 +5979,7 @@ def _touch_hook_cadence() -> None:
 
 def _fetch_context(
     session_id: str, data: dict, turn: str, *, session_only: bool = False, start_budget: float | None = None,
+    kind: str = "prompt",
 ) -> _ContextFetch:
     """One `recall_context` fetch, rendered and recorded. Never raises.
 
@@ -5905,9 +5999,12 @@ def _fetch_context(
     `start_budget` makes it the session-start fetch (`--session-start`): a session fetch joined against that
     budget, sent with no continuity token because a session start begins a new run of turns, and outside the
     session's prompt back-off, which it neither reads nor extends. It stores what it rendered as a prompt fetch does.
+    `kind` names a session fetch for the service (`hook_cadence_carrier.FETCHES`). Its end says whether the agent has
+    the context: this call rendered it, or the session holds it already.
     """
     started, started_at = time.monotonic(), time.time()
-    policy_text = ""
+    policy_text, has_context = "", False
+    told = _SessionFetch(kind if start_budget is None else "start")
     try:
         transcript_path = str(data.get("transcript_path") or data.get("transcriptPath") or "")
         timeouts_path, timeouts = None, (0, 0.0)
@@ -5916,6 +6013,7 @@ def _fetch_context(
             timeouts_path = _session_timeouts_path(session_id)
             timeouts = _read_session_timeouts(timeouts_path)
             if _session_fetch_held_off(timeouts):
+                told.end = "paused"
                 return _ContextFetch(False, "none", 0, "", "", False, _SESSION_SKIPPED)
         continuity = "" if start_budget is not None else _read_activation_token(session_id)
         try:
@@ -5935,7 +6033,7 @@ def _fetch_context(
             max_chars = _working_set_max_chars() if max_chars is None else max_chars
             gathered = _bounded_session_fetch(
                 session_id, str(data.get("cwd") or ""), continuity, max_chars, started, timeouts_path, timeouts,
-                budget=start_budget, transcript_path=transcript_path,
+                told=told, budget=start_budget, transcript_path=transcript_path,
             )
             packet, lane = gathered if gathered is not None else (None, "none")
         else:
@@ -6023,6 +6121,7 @@ def _fetch_context(
             # A changed map that reached the agent in no form keeps the old token, so the next prompt's request is
             # served the map again: one request per prompt, as every prompt makes, until the map's floor fits.
             acknowledged = map_shown
+            has_context = map_shown or bool(block)
         elif session_only:
             # No map means the service abstained (warming, disabled, an older service): nothing to render or hold.
             block = ""
@@ -6050,7 +6149,10 @@ def _fetch_context(
                 session = _SESSION_NONE
         return _ContextFetch(packet_available, lane, hit_count, block, policy_text, keep_reminder, session)
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        has_context = False
         return _ContextFetch(False, "none", 0, "", policy_text, False, _SESSION_NONE if session_only else "")
+    finally:
+        told.keep(context=has_context)
 
 
 def main(argv: list[str] | None = None) -> int:
