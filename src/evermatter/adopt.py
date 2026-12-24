@@ -45,7 +45,9 @@ from .vault import (
     VaultPathError,
     batch_atomic_write,
     escape_wikilinks_for_log,
+    excluded_path,
     kb_root,
+    missing_path_reason,
     parse_frontmatter,
     plan_log_content,
     plan_log_entries,
@@ -773,6 +775,8 @@ def create_draft_notes(
 
 def _resolve_selected_text_file(root: Path, raw: str) -> tuple[Path, str] | dict:
     try:
+        if excluded_path(root, raw):
+            raise VaultPathError("NOT_FOUND", missing_path_reason(raw))
         abs_path, rel = resolve_under_vault(root, raw, must_exist=True, must_be_file=True)
     except VaultPathError as e:
         return {"path": raw, "code": e.code, "reason": e.reason}
@@ -1391,6 +1395,8 @@ def _source_wikilink_path(rel_path: str) -> str:
 
 def _resolve_compile_selection(root: Path, raw: str) -> dict:
     try:
+        if excluded_path(root, raw):
+            raise VaultPathError("NOT_FOUND", missing_path_reason(raw))
         abs_path, rel = resolve_under_vault(root, raw, must_exist=True, must_be_file=True)
     except VaultPathError as e:
         return {"kind": "skip", "path": raw, "code": e.code, "reason": e.reason}

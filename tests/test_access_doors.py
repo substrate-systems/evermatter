@@ -45,9 +45,9 @@ def _build(root: Path, pages: dict[str, str]) -> Path:
         f"{KB}/_trash/t/lonely.md": _page("Thrown away", "Old words.", type="insight"),
         **{f"{Path(rel).parent.as_posix()}/.keep": "" for rel in EXCLUDED}, **pages,
     }
-    (root / NOTES).mkdir(parents=True)
+    _materialize(root, files, "external")
     (root / NOTES / "alias.md").symlink_to("Closed/hidden.md")
-    return _materialize(root, files, "external")
+    return root
 
 
 def _owner(vault: Path, command: str, arguments: dict[str, Any]) -> Any:
@@ -95,6 +95,8 @@ def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
     yield _file("reclassify", path=path, source_kind="paper", reason="r")
     yield _file("revert-reclassification", path=path, reason="r")
     yield _file("classify", path=path, sensitivity=[], reason="r")
+    yield "adopt_vault", {"mode": "copy-as-sources", "selected_paths": [path]}
+    yield "adopt_vault", {"mode": "compile-selected", "selected_paths": [path]}
     yield from _changes(path)
 
 
@@ -128,7 +130,7 @@ def test_a_read_only_page_is_read_and_never_changed(tmp_path: Path) -> None:
     before = _state(vault, (FROZEN, OPEN))
     for command, arguments in _changes(FROZEN):
         answer = _owner(vault, command, arguments)
-        assert "READONLY_PROTECTED" in answer.get("message", ""), (command, arguments, answer)
+        assert "`readonly` tree" in answer.get("message", "") or "protects a path inside" in answer["message"], (command, arguments, answer)
         assert _state(vault, (FROZEN, OPEN)) == before, (command, arguments)
     assert "Frozen words." in json.dumps(_owner(vault, "read_memory", {"path": FROZEN}))
 
