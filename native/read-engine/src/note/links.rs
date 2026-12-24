@@ -12,7 +12,7 @@ use crate::derive::graph::on_lines;
 use crate::derive::inputs::Layout;
 use crate::derive::page::Page;
 use crate::derive::resolve::{Found, Names};
-use crate::derive::text::{masked_links, Link};
+use crate::derive::text::masked_links;
 use crate::derive::unicode::{casefold, class, strip, Class};
 use crate::protocol::Reason::{ArgsUnported, PageUnported};
 use crate::save::Refusal;

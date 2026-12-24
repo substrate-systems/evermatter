@@ -336,22 +336,23 @@ claims:
         add("Cited pier", "And after", relation=("supports", TIDE)),
     ],
     # A relation that says only where a claim comes from, or that ends at what somebody else wrote, connects a note as a
-    # link does, and the answer says why no more. One that comes in connects nothing.
+    # link does, and the answer says why no more. One that comes in connects nothing. The letter has a title of its own:
+    # a second save of the same letter answers without a path.
     "loose_relations": [
-        letter("First letter"),
+        letter("Signed letter"),
         note("Quoted pier", "Stands alone."),
-        add("Quoted pier", "The lamp is lit", relation=("derived_from", "First letter")),
+        add("Quoted pier", "The lamp is lit", relation=("derived_from", "Signed letter")),
         add("Quoted pier", "And after"),
-        add("Quoted pier", "The letter bears it out", relation=("supports", "First letter")),
+        add("Quoted pier", "The letter bears it out", relation=("supports", "Signed letter")),
         add("Quoted pier", "Seen in the fog", relation=("observed_in", FOG)),
         add(FOG, "The other end"),
         add("Quoted pier", "With a relation of its own", relation=("supports", TIDE)),
         reworded("Quoted pier", "Stands alone.", "Stands beside [[Dockside memo]]."),
         add("Quoted pier", "Both kinds now"),
-        add("Quoted pier", "Instead of the letter", "page_unported", relation=("supersedes", "First letter")),
-        looked_at("First letter"),
+        add("Quoted pier", "Instead of the letter", "page_unported", relation=("supersedes", "Signed letter")),
+        looked_at("Signed letter"),
         add("Quoted pier", "The letter by its path", relation=("cites", shown(0, "path"))),
-        add("Quoted pier", "The letter by its id", relation=("cites", shown(11))),
+        add("Quoted pier", "The letter by its id", "name_unresolved", relation=("cites", shown(11))),
         change_of(add("Quoted pier", "Both at once", relation=("derived_from", shown(0, "path"))), kind="decision",
                   category="requirement", as_of="2026-02-01"),
     ],
@@ -503,7 +504,7 @@ CALLS[CREATE] = {
         page("Links its source", "Drawn from [[Keeper's letter]].", sources=["Keeper's letter"]),
         looked_at("Second letter"),
         page("By its path", sources=[shown(0, "path")]),
-        page("By its id", sources=[shown(13), shown(0, "path")]),
+        page("By its id", sources=[shown(13), shown(0, "path")], back="name_unresolved"),
         page("By another path", f"Beside [[{FOG}]].", sources=[shown(1, "path")], why=None),
     ],
     # A new page whose text states relations: the record of the save names each one that the vault did not have, and the
@@ -528,7 +529,7 @@ CALLS[CREATE] = {
         page("Loosely", f"Seen.\n\n## Relations\n- relates_to [[{TIDE}]]", back="args_unported"),
         page("As a link", f"Seen.\n\n## Relations\n- links_to [[{TIDE}]]", back="args_unported"),
         page("As a mention", f"Seen.\n\n## Relations\n- mentions [[{TIDE}]]", back="args_unported"),
-        page("In its own word", f"Seen.\n\n## Relations\n- answers [[{TIDE}]]", back="page_unported"),
+        page("As an answer", f"Seen.\n\n## Relations\n- answers [[{TIDE}]]"),
     ],
     # A page that a collection claims as a whole gets a proposal to file it, which Python words.
     "routes": [
@@ -677,10 +678,14 @@ CALLS[EDIT] = {
         note("Told pier", "Seen from the pier.", UNIT + " ^one\n- [finding] Two bells"),
         claimed("Told pier", "one", "No bell rings", unlinked_reason=None, as_of="2026-02-01",
                 links=[{"relation": "cites", "page": shown(0, "path")}]),
+        # Python finds no source by its short id.
+        claimed("Told pier", None, "Three bells ring", "name_unresolved", span="Two bells", unlinked_reason=None,
+                links=[{"relation": "cites", "page": shown(1)}]),
         claimed("Told pier", None, "Three bells ring", span="Two bells", unlinked_reason=None,
-                links=[{"relation": "cites", "page": shown(1)}, {"relation": "derived_from", "page": "First letter"}]),
+                links=[{"relation": "cites", "page": shown(0, "path")},
+                       {"relation": "derived_from", "page": "First letter"}]),
         looked_at("Told pier"),
-        claimed(shown(5), None, "Four bells ring", span="Three bells", unlinked_reason=None, kind="decision",
+        claimed(shown(6), None, "Four bells ring", span="Three bells", unlinked_reason=None, kind="decision",
                 category="requirement", links=[{"relation": "cites", "page": shown(0, "path")}]),
     ],
     # A line keeps its tags and its context only where nothing but the category changes.
@@ -783,8 +788,9 @@ CALLS[EDIT] = {
         note("Early pier", "Seen from the pier."),
         ("supersede_note", {"note": "Early pier", "title": "Later pier", "why": "An invented change.",
                             "content": "Seen from the quay." + UNIT, "unlinked_reason": WHY}, None),
-        reworded("Early pier", "Seen", "Not seen"),
-        change("Early pier", "set_tags", tags=["quay"]),
+        # Python changes no page that another one replaced, and so words these refusals itself.
+        reworded("Early pier", "Seen", "Not seen", "page_unported"),
+        change("Early pier", "set_tags", "page_unported", tags=["quay"]),
         # The header of each of the two names the other one, and so connects the page that is current.
         reworded("Later pier", "Seen", "Heard"),
         note("Naming pier", "Seen from the pier.\n\n- supports: [[Early pier]]"),
@@ -798,14 +804,14 @@ CALLS[EDIT] = {
              f"- cites [[{FOG}|the log]]\n- depends_on [[No such page]]\n- refines [[Kept pier#kept]]\n"
              "- refines [[Kept pier#lost]]\n- contradicts [[Related pier]]\n- answers [[Dockside memo]]"),
         reworded("Related pier", "Seen", "Heard"),
-        reworded("Related pier", "- supports", "- refines", "page_unported"),
+        reworded("Related pier", "- supports", "- refines"),
         reworded("Kept pier", "Seen", "Heard"),
         change("Kept pier", "set_tags", tags=["quay"]),
         note("Loose pier", f"Seen from the pier.\n\n- cites: [[{FOG}]]\n- cites: [[{TIDE}]]\n"
              "- see [[Kept pier]]"),
         reworded("Loose pier", "Seen", "Heard"),
         note("Beside pier", f"Beside [[{FOG}]].\n\n- supports: [[No such page]], and [[{TIDE}]]"),
-        reworded("Beside pier", "Beside [[", "Near [["),
+        reworded("Beside pier", f"Beside [[{FOG}]]", f"Near [[{FOG}]]"),
         note("Rowed pier", "Seen from the pier.", "\n\n## Decision\n- category: requirement\n"
              f"- relations: depends_on: [[{TIDE}]], refines: [[Kept pier#kept|the bell]]\n\nKeep the quay lit"),
         reworded("Rowed pier", "Seen", "Heard"),
@@ -813,7 +819,7 @@ CALLS[EDIT] = {
                fields={"related": [f"[[{FOG}]]", "Kept pier", "Nowhere"]}),
         change("Rowed pier", "set_fields", "args_unported", fields={"evidence": f"[[{TIDE}]]"}),
         reworded("Rowed pier", "Heard", "Seen"),
-        reworded("Rowed pier", "refines: [[Kept pier", "supports: [[Kept pier"),
+        reworded("Rowed pier", "refines: [[Kept pier#kept|the bell]]", "supports: [[Kept pier#kept|the bell]]"),
         reworded("Rowed pier", "- category: requirement", "- id: quay\n- category: requirement"),
         reworded("Rowed pier", f"depends_on: [[{TIDE}]]", f"depends_on: [[{FOG}]]"),
         reworded("Kept pier", "Heard", "Seen"),

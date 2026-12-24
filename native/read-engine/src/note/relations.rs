@@ -381,9 +381,10 @@ fn said(edge: &Edge, note: &Side, others: &mut Others) -> Result<Said, Refusal> 
     let other = if is_outbound { &edge.target.0 } else { &edge.source.0 };
     let other = if *other == note.path { note } else { &others.read(other)?.0 };
     let (source, target) = if is_outbound { (note, other) } else { (other, note) };
-    // Where the note replaced the page at the other end, Python looks whether that page names the note.
+    // Python looks whether the replaced page names the note, but only of a page whose status says that it was replaced,
+    // which this note's does not (`page::check`).
     let is_replacement = rules.replacement.relations.contains(canonical);
-    require(target.is_eligible || !is_replacement, PageUnported)?;
+    require(target.is_eligible || !is_replacement || target.path == note.path, PageUnported)?;
     require(other.role != MANIFEST, PageUnported)?;
     if let Some(ends) = &relation.endpoints {
         entity::joins(store, rules, canonical, (ends, relation.symmetric), source, target)?;

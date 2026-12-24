@@ -210,6 +210,16 @@ def main() -> int:
             outcome.reply["review_token"] = semantic["review_token"]
         return outcome
 
+    asked = child._asked
+
+    def named(at: candidate.At, step: Any, replies: list[Any]) -> Any:
+        try:
+            return asked(at, step, replies)
+        except LookupError as absent:
+            recorder.unprepared(at, str(absent))  # the case ends here, and no later call of it is recorded
+            raise
+
+    child._asked = named
     child.Sources, candidate.Python.call, planned.Transaction = Kept, call, lambda: recorder
     return child.main([*sys.argv[1:], "--planned"])
 

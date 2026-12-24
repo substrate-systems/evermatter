@@ -36,8 +36,8 @@ _WRITERS: dict[str, list[str | None]] = {
     "sensitivity/note_none": [None] * 3,
     "sensitivity/recap_none": [None] * 6,
     "sensitivity/note_classes": [None] * 5,
-    # The class of the second page also goes to the first one, whose link has waited for it.
-    "sensitivity/note_cited": [*["page_unported"] * 3, None],
+    # The class of the second page also goes to the first one, whose link has waited for it, and to the third one.
+    "sensitivity/note_cited": [None, "class_scope", "class_scope", None],
     "sensitivity/note_unknown": ["args_unported", "args_unported", None],
     # A turn that declares other classes than the page has, or one that nobody knows, is Python's to refuse.
     "sensitivity/recap_classes": [*[None] * 4, *["args_unported"] * 2, *[None] * 3, *["args_unported"] * 2],

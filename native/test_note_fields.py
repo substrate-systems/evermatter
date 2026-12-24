@@ -32,13 +32,13 @@ GIVEN_BACK: dict[str, dict[int, str]] = {
     # takes for no change; and a folded text whose lines would stay behind.
     "fields_old_words": dict.fromkeys([1, 7, 8, 9, 10, 11, 12, 13, 15], "args_unported"),
     "fields_same_twice": {1: "args_unported"},  # Python keeps no history of it, and the engine's plan always does
-    # A project key, for which Python also writes the registry of the projects; and, with a reason for no relation, a
-    # page that is or becomes no current one.
-    "fields_places": dict.fromkeys([2, 3, 5, 6, 7, 8], "args_unported"),
+    # A project key, for which Python also writes the registry of the projects; with a reason for no relation, a page
+    # that is or becomes no current one; and a page that becomes one whose relations are reviewed.
+    "fields_places": {**dict.fromkeys([2, 3, 5, 6, 8], "args_unported"), 7: "page_unported"},
     "fields_python_keeps": dict.fromkeys(range(1, 16), "args_unported"),
     # Two fields in one call, and a word of another action, are refused before anybody asks the engine.
     "fields_other_values": {**dict.fromkeys(range(1, 8), "args_unported"), 8: READS, 9: READS, 10: "name_unresolved"},
-    "fields_other_folders": {1: "args_unported", 2: "args_unported"},
+    "fields_other_folders": {1: "args_unported", 2: "page_unported"},  # a source, and an entity without a unit
 }
 #: The cases in groups of about the same length, so that several processes share the work.
 GROUPS = (

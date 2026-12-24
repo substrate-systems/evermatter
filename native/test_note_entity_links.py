@@ -101,7 +101,7 @@ CALLS: dict[str, dict[str, list[Step]]] = {
         "either_end": [
             note("Ring pier", "Seen from the pier."), entity("person", RINGER),
             related("Ring pier", "Two bells, not one", ("contradicts", RINGER)),
-            related(RINGER, "One bell, not two", ("contradicts", "Ring pier"), back="page_unported"),
+            related(RINGER, "One bell, not two", ("contradicts", "Ring pier")),
             related("Ring pier", "Both of them count", ("duplicates", RINGER)),
             add("Ring pier", "The count goes on"),
         ],
@@ -128,7 +128,7 @@ CALLS: dict[str, dict[str, list[Step]]] = {
             note("Lone pier", "Seen from the pier."),
             related("Lone pier", "Nobody there", ("about_entity", "No such keeper"), back="name_unresolved"),
             related("Lone pier", "A collection", ("supports", "Harbor deliveries"), back="name_unresolved"),
-            entity("person", PORTER), related(PORTER, "A trait", ("supports", TIDE), kind="hypothesis", back="page_unported"),
+            entity("person", PORTER), related(PORTER, "A trait", ("supports", TIDE), kind="hypothesis"),
             related("Lone pier", "A unit", ("supports", shown(4, "unit_ref")), back="name_unresolved"),
         ],
         "contexts": [
@@ -173,7 +173,7 @@ CALLS: dict[str, dict[str, list[Step]]] = {
         ],
         "given_back": [
             note("Shut pier", "Seen from the pier.", UNIT + " ^one"), entity("person", PORTER),
-            change(PORTER, "set_tags", "page_unported", tags=["quay"]),
+            change(PORTER, "set_tags", tags=["quay"]),
             claimed("Shut pier", "one", "It rings there", "name_unresolved", context="at [[No such gauge house]]"),
         ],
     },
@@ -183,7 +183,7 @@ CALLS: dict[str, dict[str, list[Step]]] = {
             page("Keeper's pier", f"[[{KEEPER}]] and [[{COOPERATIVE}|the boats]] share it.", why=None),
             page("Second pier", f"Beside [[{TIDE}]].", units=UNIT + f" (at [[{TIDE}]])\n- [finding] Two (by [[{KEEPER}|them]] at dusk)"),
             page("Third pier", units=UNIT + " (at [[No such gauge house]])"),
-            page("Fourth pier", f"Body.\n\n## Relations\n- about_entity [[{KEEPER}]]", back="page_unported"),
+            page("Fourth pier", f"Body.\n\n## Relations\n- about_entity [[{KEEPER}]]"),
         ],
     },
 }
@@ -224,8 +224,7 @@ def test_the_calls_are_planned_as_python_plans_them_or_given_back(
 
 @pytest.mark.parametrize("layout", plans.LAYOUTS)
 @pytest.mark.parametrize(("command", "python_keeps"), [
-    # The engine writes no remark on the page of an Entity: ``page_unported``.
-    (ADD, {f"Python: add_observation {reason}" for reason in ("args_unported", "name_unresolved", "not_owner", "page_unported")}),
+    (ADD, {f"Python: add_observation {reason}" for reason in ("args_unported", "name_unresolved", "not_owner")}),
     (EDIT, {"Python: edit_note args_unported"}),
     (CREATE, set()),
 ])

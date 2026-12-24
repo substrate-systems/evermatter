@@ -271,6 +271,8 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     let (_, meaning) = note_type(page, rules)?;
     // Only a folder of notes holds notes, and it holds nothing else.
     require(is_note && place.routed == meaning.is_compiled && meaning.takes_units, PageUnported)?;
+    // A page that another one replaced is history, which Python refuses to change (`edit.load_editable`).
+    require(class(page, rules)? != Class::Superseded, PageUnported)?;
     let reading = page.reading;
     require(reading.is_valid && reading.is_strict && !carriers::may_carry(&reading.stored), PageUnported)?;
     require(!rules.foreign_fields.iter().any(|field| reading.fields.has(field)), PageUnported)?;
