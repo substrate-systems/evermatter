@@ -269,9 +269,13 @@ def _target(index: Mapping[str, Any], raw: str, source: str) -> tuple[str, str |
         return None
     if not anchor:
         return path, None
+    pages = index["pages"]
+    if isinstance(pages, _PackedPages):
+        ref = pages.unit_ref(path, anchor)
+        return None if ref is None else (path, ref)
     matches = [
         u
-        for u in index["pages"][path]["units"]
+        for u in pages[path]["units"]
         if u["ref"].rpartition("#")[2] == anchor or u["unit"]["anchor"] == anchor.removeprefix("^")
     ]
     if len(matches) != 1 or not matches[0]["valid"]:
@@ -505,6 +509,8 @@ class _PackedPages(MutableMapping[str, dict[str, Any]]):
         #: Each page's `kind_traits` by its text: most pages have one of a few.
         self._traits: dict[str, dict[str, Any]] = {}
         self._held: dict[str, tuple[dict[str, Any], bytes]] = {}
+        #: What a link to one unit needs of each page that such a link has named (`unit_ref`).
+        self._names: dict[str, bytes] = {}
         self._recent: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._recent_rows = 0
 
@@ -534,7 +540,32 @@ class _PackedPages(MutableMapping[str, dict[str, Any]]):
         held = self._held.get(path)
         return None if held is None else held[0]
 
+    def unit_ref(self, path: str, anchor: str) -> str | None:
+        """The ref of the one valid unit that a link's anchor names, as `_target` decides it on plain rows.
+
+        Many links can name units of many large pages, in any order. So a page's rows are unpacked for its first
+        such link only. The names of its units stay packed on their own, and reading those costs no more than a
+        look at plain rows.
+        """
+        packed = self._names.get(path)
+        if packed is None:
+            rows = self[path]["units"]
+            cut = [row["ref"].rpartition("#") for row in rows]
+            heads = {head + mark: head + mark for head, mark, _ in cut}
+            packed = self._names[path] = marshal.dumps((
+                [heads[head + mark] for head, mark, _ in cut], [name for _, _, name in cut],
+                [row["unit"]["anchor"] for row in rows], [bool(row["valid"]) for row in rows],
+            ))
+        heads, names, anchors, valid = marshal.loads(packed)
+        bare = anchor.removeprefix("^")
+        found = [at for at, name in enumerate(names) if name == anchor or anchors[at] == bare]
+        return heads[found[0]] + names[found[0]] if len(found) == 1 and valid[found[0]] else None
+
     def _forget(self, path: str) -> None:
+        self._names.pop(path, None)
+        self._unhold(path)
+
+    def _unhold(self, path: str) -> None:
         page = self._recent.pop(path, None)
         if page is not None:
             self._recent_rows -= len(page["units"])
@@ -549,7 +580,7 @@ class _PackedPages(MutableMapping[str, dict[str, Any]]):
         self._recent[path] = page
         self._recent_rows += len(page["units"])
         while self._recent_rows > _UNPACKED_ROWS and len(self._recent) > 1:
-            self._forget(next(iter(self._recent)))
+            self._unhold(next(iter(self._recent)))
         return page
 
     def __setitem__(self, path: str, page: dict[str, Any]) -> None:

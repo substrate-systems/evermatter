@@ -197,6 +197,8 @@ def test_an_audit_under_a_request_budget_is_complete_over_pages_that_many_links_
                 vault, categories=["artifact_role_promotion", "tag_inconsistency"], today=TODAY, budget=budget,
             )
 
+    # Only one hub fits at a time, so a link must not need its hub's rows again.
+    monkeypatch.setattr(artifact_role_state, "_UNPACKED_ROWS", points)
     whole = run(request_budget.RequestBudget(seconds=600))
     held = sum(len(page["units"]) for page in whole.role_state["pages"].values())
     assert held > hubs * points
@@ -235,3 +237,34 @@ def test_a_link_to_a_whole_page_unpacks_no_units(vault: Path, monkeypatch: pytes
     monkeypatch.setattr(artifact_role_state._PackedPages, "__getitem__", forbidden)
     link = path.removesuffix(".md")
     assert artifact_role_state._target(index, link, path) == artifact_role_state._target(plain, link, path)
+
+
+def test_a_link_to_a_unit_gives_the_same_answer_from_packed_and_plain_rows() -> None:
+    def row(ref: str, anchor: str | None, valid: bool = True) -> dict:
+        return {"ref": ref, "unit": {"anchor": anchor}, "valid": valid}
+
+    pages = {
+        "a.md": [
+            row("page-a#one", "first"), row("page-a#two", "second", valid=False), row("page-a#three", None),
+            # A name that two units claim, one by its ref and one by its anchor, names neither.
+            row("page-a#four", "one-of-two"), row("page-a#one-of-two", None),
+            row("page-a#five", "twice"), row("page-a#six", "twice"),
+            row("page-a#same", "same"), row("no-mark", "^odd"), row("other#seven", ""),
+        ],
+        "b.md": [],
+    }
+    plain = {path: {"units": rows, "kind_traits": {}} for path, rows in pages.items()}
+    packed = artifact_role_state._PackedPages()
+    packed.update(plain)
+    aliases = {"a": ["a.md"], "b": ["b.md"]}
+    names = {part for rows in pages.values() for r in rows for part in (r["ref"].rpartition("#")[2], r["unit"]["anchor"])}
+    answers = []
+    for name in sorted(names - {None}) + ["absent", "x#one"]:
+        for link in (f"[[a#{name}]]", f"a#^{name}", f"b#{name}|label"):
+            wanted = artifact_role_state._target({"pages": plain, "aliases": aliases}, link, "b.md")
+            assert artifact_role_state._target({"pages": packed, "aliases": aliases}, link, "b.md") == wanted, link
+            answers.append(wanted)
+    assert ("a.md", "page-a#one") in answers and ("a.md", "no-mark") in answers and None in answers
+    # A changed page answers with its new units.
+    packed["a.md"] = {"units": [row("page-a#new", "first")], "kind_traits": {}}
+    assert packed.unit_ref("a.md", "^first") == "page-a#new" and packed.unit_ref("a.md", "one") is None
