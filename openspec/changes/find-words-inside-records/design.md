@@ -109,7 +109,7 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
 
 ## Two engines
 
-The Rust engine will serve recall too. While the setting is on, an engine without the lookup must hand such a recall to Python, so that the two never answer differently. No engine does that yet: it is a requirement, and task 5.2 builds it. The setting is not switched on by default before both sides have the lookup. The file, the bounds and every tie-break above are engine-neutral. The Rust side only reads. The cases are data (collections, rows, a turn and the expected rows), and both engines run the same files.
+The Rust engine will serve recall too. While the setting is on, an engine without the lookup must hand such a recall to Python, so that the two never answer differently. Today no other engine serves recall, and nothing hands one over: it is a requirement, and task 5.2 builds it. The setting is not switched on by default before both sides have the lookup. The file, the bounds and every tie-break above are engine-neutral. The Rust side only reads. The cases are data (collections, rows, a turn and the expected rows), and both engines run the same files.
 
 ## Scale
 
