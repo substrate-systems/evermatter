@@ -143,7 +143,7 @@ class Copy:
     @property
     def headers(self) -> list[tuple[bytes, bytes]]:
         """Asks the worker to keep what its own read leaves to record, for the door to ask about."""
-        value = f"{self.id} again" if self.sampled or self.first is not None else self.id
+        value = f"{self.id} anew" if self.first is not None else f"{self.id} again" if self.sampled else self.id
         return [] if self.unseen is not None else [(read_door.SHADOW_HEADER, value.encode("ascii"))]
 
     def begin(self) -> None:
@@ -217,6 +217,8 @@ class DoorUpstream:
         self._sampling = False
         self._next_sample: defaultdict[str, float] = defaultdict(float)
         self._samples: Counter[str] = Counter()
+        #: Held by the one second read that runs. The worker may build a map for it.
+        self._repeating = asyncio.Lock()
 
     def advertise(
         self, routes: read_door.Routes | None, shadowed: read_door.Routes | None = None, release: str | None = None,
@@ -399,7 +401,9 @@ class DoorUpstream:
 
         said = await (with_the_worker(copy) if copy.sampled else self._carry(copy, request, headers))
         if said == read_door.AGAIN:
-            await with_the_worker(Copy(copy.body, copy.command, None, self._missed, first=copy.id, sampled=copy.sampled))
+            async with self._repeating:
+                await with_the_worker(
+                    Copy(copy.body, copy.command, None, self._missed, first=copy.id, sampled=copy.sampled))
 
     async def _carry(
         self, copy: Copy, request: Callable[..., httpx.Request], headers: list[tuple[bytes, bytes]],
