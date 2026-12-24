@@ -284,7 +284,7 @@ def hooks(on, monkeypatch):
 def test_the_door_takes_half_of_the_hooks_limit_at_most():
     """Catches a longer limit of the door's, or a shorter one of the hook's, after which a door that passes makes the hook
     give up before the worker's reply."""
-    longest = read_door.budget_ms(read_door.RECALL_REST) + read_door.silence_ms(read_door.RECALL_REST)
+    longest = read_door.budget_ms(read_door.RECALL_REST) + read_door.silence_ms(read_door.RECALL_REST) + read_door.SEND_MS
     assert longest <= retrieve_hook.SESSION_CONTEXT_BUDGET_SECONDS * 1000 / 2
     release, late = read_door_serve._PARTS_MS[read_door.RECALL_REST]
     assert read_door.budget_ms(read_door.RECALL_REST) - release - late >= 150, "the frame and the engine need some time"
@@ -361,7 +361,7 @@ def test_a_reply_that_leaves_the_door_after_its_silence_is_late(hooks, monkeypat
         hooks.engine = engine
         await hooks.gate._attempt(attempt, {**_scope(target=HOOK)}, b"{}", asyncio.Event().wait)
 
-    asyncio.run(scenario(370))
+    asyncio.run(scenario(360))
     assert attempt.served
     asyncio.run(scenario(400))
     assert (attempt.served, attempt.reason) == (False, "late")

@@ -82,8 +82,9 @@ BUDGET_MS = 1000
 BUDGETS_MS = {"ask_memory": (2000, 5000), RECALL: (2000, 5000), RECALL_REST: (300, 5000)}
 SILENCE_MS = 200
 #: The names with a shorter one. The hook of a coding agent waits 800 ms in all for its context
-#: (``SESSION_CONTEXT_BUDGET_SECONDS``), so a door that passes its recall leaves the worker half of that.
-SILENCES_MS = {RECALL_REST: 100}
+#: (``SESSION_CONTEXT_BUDGET_SECONDS``), so a door that passes its recall leaves the worker half of that,
+#: with ``SEND_MS`` for a reply on its way.
+SILENCES_MS = {RECALL_REST: 90}
 #: What the door leaves of either wait for a finished reply to reach the ingress.
 SEND_MS = 10
 #: How long past its own part of the budget the engine may answer before the door gives it up.

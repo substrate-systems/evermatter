@@ -281,7 +281,7 @@ def test_the_status_says_what_a_caller_would_wait_with_the_door_on(shadow):  # n
         Read("ask_memory", reason="reranker", input="b", worker_ms=1000, door_ms=10)], [])
     found = shadow.summary()["ask_memory"]["if_on_ms"]
     assert found["worker"] == {"p50": 1000, "p95": 1000}
-    late = 500 + read_door.SILENCE_MS + 1000
+    late = 500 + read_door.SILENCE_MS + read_door.SEND_MS + 1000
     assert found["budget_500"] == {"p50": late, "p95": late}, "it is worse than without a door"
     assert found["budget_2000"] == {"p50": 1500, "p95": 1500}
 

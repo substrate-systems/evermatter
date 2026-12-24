@@ -1099,7 +1099,8 @@ class Shadow:
 
         if not rows:
             return {}
-        reads, own, silence = _timed(command, rows), read_door.budget_ms(command), read_door.silence_ms(command)
+        reads, own = _timed(command, rows), read_door.budget_ms(command)
+        silence = read_door.silence_ms(command) + read_door.SEND_MS
         means = ("the most that a caller would wait with the command on, for each time limit, but for the time to write the "
                  f"receipt, because a copy writes none. The limit of this command in this release is {own} ms. The engine "
                  f"gets {kept_ms(command)} ms less than the limit, and a read that is late for it also waits for the worker")

@@ -491,7 +491,7 @@ While a read command is `on`, Python SHALL answer each request that the core can
 
 ### Requirement: A read stands once in the record of use
 
-The core SHALL leave no record of use for a request that Python answers. A core that ends SHALL first hand over the records of use of the replies that have left, within the time that its end may take.
+The core SHALL leave no record of use for a request that Python answers, unless its reply left in time and did not arrive whole. A core that ends SHALL first hand over the records of use of the replies that have left, within the time that its end may take. One that dies MAY leave its last reply without a record.
 
 #### Scenario: The core wakes up after Python answered
 
