@@ -123,27 +123,37 @@ impl Files {
         })
     }
 
-    /// Each file whose title this port cannot read, with its text, while `live` holds. A file that is gone by now has
-    /// no text.
-    pub fn unread(&self, live: &dyn Fn() -> bool) -> Result<Vec<(&str, Option<String>)>, Reason> {
-        let mut found = Vec::new();
-        for (path, _) in self.kept.iter().filter(|(_, kept)| kept.title == Title::Unread) {
-            if !live() {
-                return Err(Reason::Deadline);
-            }
-            let text = fs::read(self.root.join(path)).ok();
-            found.push((path.as_str(), text.map(|bytes| String::from_utf8_lossy(&bytes).into_owned())));
-        }
-        Ok(found)
+    /// Each file whose title this port cannot read.
+    fn untitled(&self) -> impl Iterator<Item = &str> {
+        self.kept.iter().filter(|(_, kept)| kept.title == Title::Unread).map(|(path, _)| path.as_str())
     }
 
-    /// Whether a file has the title that `key` keys, or may have it. The files that may are read while `live` holds.
+    /// The text of a file while `live` holds, none for a file that is gone by now.
+    fn text(&self, path: &str, live: &dyn Fn() -> bool) -> Result<Option<String>, Reason> {
+        if !live() {
+            return Err(Reason::Deadline);
+        }
+        let bytes = fs::read(self.root.join(path)).ok();
+        Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// Each file whose title this port cannot read, with its text.
+    pub fn unread(&self, live: &dyn Fn() -> bool) -> Result<Vec<(&str, Option<String>)>, Reason> {
+        self.untitled().map(|path| self.text(path, live).map(|text| (path, text))).collect()
+    }
+
+    /// Whether a file has the title that `key` keys, or may have it. The files that may are read one by one up to the
+    /// first that does.
     pub fn titled(&self, key: &str, live: &dyn Fn() -> bool) -> Result<bool, Reason> {
         if self.titles().any(|(held, _)| held == key) {
             return Ok(true);
         }
-        let unread = self.unread(live)?;
-        Ok(unread.iter().any(|(path, text)| text.as_deref().is_none_or(|text| may_hold(key, path, text))))
+        for path in self.untitled() {
+            if self.text(path, live)?.is_none_or(|text| may_hold(key, path, &text)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn filed(&self, stem: &str) -> bool {
@@ -304,7 +314,7 @@ mod tests {
     }
 
     /// Catches a walk through a folder of pictures, or the reading of pages whose title nobody can read, that goes on
-    /// after the caller stopped waiting.
+    /// after the caller stopped waiting or after the answer is known.
     #[test]
     fn a_walk_ends_in_time_where_no_file_is_a_page() {
         let root = std::env::temp_dir().join(format!("evermatter-late-walk-{}", std::process::id()));
@@ -317,10 +327,14 @@ mod tests {
         assert_eq!(Files::list(&rule, Instant::now()).err(), Some(Reason::Deadline));
         assert_eq!(Files::list(&rule, later).unwrap().paths().count(), 0);
 
-        fs::write(root.join("odd.md"), "---\ntitle: !odd >-\n  Harbour\n  log\n---\n").unwrap();
+        for name in ["odd.md", "odder.md"] {
+            fs::write(root.join(name), "---\ntitle: !odd >-\n  Harbour\n  log\n---\n").unwrap();
+        }
         let files = Files::list(&rule, later).unwrap();
         assert_eq!(files.titled("harbour log", &|| false), Err(Reason::Deadline));
-        assert_eq!(files.titled("harbour log", &|| true), Ok(true));
+        let first = std::cell::Cell::new(true);
+        assert_eq!(files.titled("harbour log", &|| first.replace(false)), Ok(true), "the first file decides");
+        assert_eq!(files.titled("tide table", &|| true), Ok(false));
         fs::remove_dir_all(&root).unwrap();
     }
 
