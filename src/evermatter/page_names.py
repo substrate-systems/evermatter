@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     call_spans,
     capabilities,
     context_refs,
@@ -254,7 +255,8 @@ def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> 
     with egress.decide_without_receipt(root):
         for base, candidate in _spellings_by_root(raw):
             try:
-                if read.holds_file(root, candidate) and (visible is None or visible(candidate)):
+                if (read.holds_file(root, candidate) and not access.refuse_if_excluded(root, candidate)
+                        and (visible is None or visible(candidate))):
                     # Never the matched `.md` spelling itself: a pooled or evicted original has no file at its
                     # own path, so its companion page matches, and answering that would read the page instead.
                     return f"{base}{raw}"
@@ -408,6 +410,7 @@ def _paths_for_head(
             for candidate in candidates
             if page_ids.id_head(None, candidate.path) == head
             and (visible is None or visible(candidate.path))
+            and not access.refuse_if_excluded(root, candidate.path)
             and _carries_head(root, candidate.path, head)
         )
 

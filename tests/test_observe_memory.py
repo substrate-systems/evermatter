@@ -1431,7 +1431,7 @@ def test_validate_refuses_access_policy_boundaries(tmp_path: Path, tier: str) ->
     policy.write_text(f"{tier}:\n  - Notes/Insights\n", encoding="utf-8")
     before = page.read_bytes()
 
-    with pytest.raises(ValueError, match="OBSERVE_TARGET_NOT_WRITABLE_COMPILED_PAGE"):
+    with pytest.raises(ValueError, match="NOT_FOUND" if tier == "excluded" else "OBSERVE_TARGET_NOT_WRITABLE_COMPILED_PAGE"):
         commands.op_observe_memory(
             tmp_path,
             path=PAGE,
@@ -1459,7 +1459,7 @@ def test_a_restricted_caller_never_learns_that_a_page_is_write_protected(tmp_pat
     assert str(refused.value) == "WRITE_REFUSED: target is unavailable"
 
 
-@pytest.mark.parametrize("tier", ["readonly", "excluded"])
+@pytest.mark.parametrize("tier", ["readonly"])
 def test_policy_protected_tier_names_tier_and_offers_no_resolution(
     tmp_path: Path, tier: str
 ) -> None:

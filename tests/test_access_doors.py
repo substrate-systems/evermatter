@@ -17,6 +17,7 @@ from _vault_backend import page_bytes
 from _vault_backend import vault_backend as vault_backend
 from test_derived_identifier_egress import KB, NOTES, _call, _filler, _materialize, _page
 
+from evermatter import page_ids
 from evermatter.governance.principal import owner_principal
 from evermatter.vault_store import read
 
@@ -34,9 +35,12 @@ EXCLUDED = {
     SOURCE: _page("Hidden Source", SECRET, type="source", source_type="article"),
     OUTSIDE: _page("Hidden Outside", SECRET, type="insight"),
 }
-#: Other spellings that lead to the hidden page: through a parent folder, without the root, by memory id, by a link.
-SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", f"{NOTES}/alias.md")
-_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|\d\d:\d\d:\d\d[.\d]*")
+#: Other spellings that lead to the hidden page: through a parent folder, without the root, by its ids, by a link.
+SPELLINGS = (
+    HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}",
+    page_ids.id_head(ID, ""), f"{NOTES}/alias.md",
+)
+_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+")
 
 
 def _build(root: Path, pages: dict[str, str]) -> Path:
@@ -54,11 +58,11 @@ def _owner(vault: Path, command: str, arguments: dict[str, Any]) -> Any:
     return _call(vault, owner_principal(surface="mcp"), command, **arguments)
 
 
-def _edits(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
-    replace = {"kind": "replace_string", "old_string": SECRET, "new_string": "x"}
+def _edits(path: str, text: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    replace = {"kind": "replace_string", "old_string": text, "new_string": "x"}
     for operation in (
         replace, {**replace, "validate_only": True},
-        {"kind": "batch_replace", "edits": [{"old_string": SECRET, "new_string": "x"}]},
+        {"kind": "batch_replace", "edits": [{"old_string": text, "new_string": "x"}]},
         {"kind": "patch_frontmatter", "field": "status", "value": "active"}, {"kind": "replace_tags", "tags": ["a"]},
     ):
         yield "edit_memory", {"path": path, "why": "w", "operation": operation}
@@ -70,9 +74,9 @@ def _file(operation: str, **arguments: Any) -> tuple[str, dict[str, Any]]:
     return "manage_memory_file", {"operation": operation, **arguments}
 
 
-def _changes(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
+def _changes(path: str, text: str = SECRET) -> Iterator[tuple[str, dict[str, Any]]]:
     """Every call that writes, moves, deletes or overwrites `path`."""
-    yield from _edits(path)
+    yield from _edits(path, text)
     yield _file("create", path=path, content="# X\n\nx", overwrite=True)
     yield _file("append", path=path, content="x")
     yield _file("move", old_path=path, new_path=f"{NOTES}/moved.md")
@@ -103,7 +107,7 @@ def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
 def _state(vault: Path, rels: tuple[str, ...]) -> dict[str, tuple[bytes | None, bytes | None]]:
     """The bytes that the vault serves for each page, and the bytes of its file."""
     return {rel: (
-        page_bytes(vault, rel) if read.holds_file(vault, rel) else None,
+        page_bytes(vault, rel) if rel.startswith(KB) and read.page_exists(vault, rel) else None,
         (vault / rel).read_bytes() if (vault / rel).is_file() else None,
     ) for rel in rels}
 
@@ -128,7 +132,7 @@ def test_an_excluded_page_answers_as_an_absent_one_and_never_changes(tmp_path: P
 def test_a_read_only_page_is_read_and_never_changed(tmp_path: Path) -> None:
     vault = _build(tmp_path / "vault", {})
     before = _state(vault, (FROZEN, OPEN))
-    for command, arguments in _changes(FROZEN):
+    for command, arguments in _changes(FROZEN, "Frozen"):
         answer = _owner(vault, command, arguments)
         assert "`readonly` tree" in answer.get("message", "") or "protects a path inside" in answer["message"], (command, arguments, answer)
         assert _state(vault, (FROZEN, OPEN)) == before, (command, arguments)
