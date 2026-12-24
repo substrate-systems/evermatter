@@ -8,7 +8,7 @@
 //! No search calls this yet, so outside the tests the code is dead.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::json::J;
 use crate::read::base32;
@@ -196,6 +196,128 @@ fn read(payload: &J) -> Option<(Cursor, &str)> {
         changed: payload.get("c") == Some(&J::Int(1)),
     };
     Some((cursor, text(payload, "r")?))
+}
+
+/// The page that a ranked search asks for (`ranked_paging.RankedPage`).
+#[derive(Debug, PartialEq)]
+pub(super) struct Page {
+    /// The digest of the request, which each `more` value of its ranking carries.
+    pub request: String,
+    pub size: usize,
+    /// Where a continued page starts. None on page one.
+    pub cursor: Option<Cursor>,
+}
+
+/// What a page shows of its ranking and what its reply says of the rest.
+#[derive(Debug, PartialEq)]
+pub(super) struct Cut {
+    /// The places in the ranking of the hits that the page shows.
+    pub shown: Vec<usize>,
+    offset: i64,
+    more: bool,
+    changed: bool,
+    next: Option<Cursor>,
+}
+
+/// The step that a page asks for (`ranked_paging.next_state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Next {
+    More { changed: bool },
+    Narrow,
+}
+
+impl Page {
+    /// Cuts the page from the ranking, given as the digest of each hit. None for a page one that is not full, whose
+    /// reply says nothing of paging (`first_page`, `page_of`). `pool_full` when the ranking is as deep as one can be.
+    pub fn cut(&self, ranking: &[String], pool_full: bool, depth: usize) -> Option<Cut> {
+        let Some(cursor) = &self.cursor else {
+            let next = Cursor { seen: ranking.to_vec(), ..Cursor::default() };
+            return (ranking.len() >= self.size).then(|| Cut {
+                shown: (0..ranking.len()).collect(),
+                offset: 0,
+                more: true,
+                changed: false,
+                next: (self.size < depth).then_some(next),
+            });
+        };
+        let mut seen: HashSet<&str> = cursor.seen.iter().map(String::as_str).collect();
+        let (places, rest): (Vec<usize>, Vec<String>) =
+            ranking.iter().enumerate().filter(|(_, digest)| seen.insert(digest)).map(|(at, digest)| (at, digest.clone())).unzip();
+        let current = fingerprint(&rest);
+        let resumed = usize::try_from(cursor.position).map_or(rest.len(), |position| position.min(rest.len()));
+        let moved = !cursor.fingerprint.is_empty() && cursor.fingerprint != current;
+        let start = match rest.iter().position(|digest| *digest == cursor.after) {
+            _ if cursor.fingerprint.is_empty() => 0,
+            Some(last) if moved => last + 1,
+            _ => resumed,
+        };
+        let stop = (start + self.size).min(rest.len());
+        let changed = cursor.changed || moved;
+        let next = (stop < rest.len()).then(|| Cursor {
+            seen: cursor.seen.clone(),
+            position: stop as i64,
+            fingerprint: current,
+            after: rest[stop - 1].clone(),
+            changed,
+        });
+        Some(Cut {
+            shown: places[start..stop].to_vec(),
+            offset: (cursor.seen.len() + start) as i64,
+            more: next.is_some() || pool_full,
+            changed,
+            next,
+        })
+    }
+}
+
+impl Cut {
+    /// `ranked_paging.reply_fields`.
+    pub fn fields(&self, request: &str) -> Vec<(String, J)> {
+        let mut fields = vec![("more_may_match".to_owned(), J::Bool(self.more))];
+        if self.offset > 0 {
+            fields.push(("offset".to_owned(), J::Int(self.offset)));
+        }
+        if let Some(next) = &self.next {
+            fields.push(("continuation".to_owned(), J::Str(encode(next, request))));
+        }
+        if self.changed {
+            fields.push(("list_changed".to_owned(), J::Bool(true)));
+        }
+        fields
+    }
+
+    /// `ranked_paging.summary`: the first line of the reply.
+    pub fn summary(&self) -> String {
+        let (shown, offset) = (self.shown.len() as i64, self.offset);
+        let matches = if shown == 1 { "match" } else { "matches" };
+        let found = match (offset, shown) {
+            (0, _) => format!("Found {shown} {matches}"),
+            (_, 0) => format!("Found no more matches after the first {offset}"),
+            (_, 1) => format!("Found 1 more match, {}", offset + 1),
+            _ => format!("Found {shown} more matches, {} to {}", offset + 1, offset + shown),
+        };
+        let rest = match (self.more, &self.next) {
+            (true, None) => "; more may match, but this search cannot show more of them.",
+            (true, Some(_)) => "; more may match.",
+            (false, _) if shown > 0 => "; these are the last.",
+            (false, _) => ".",
+        };
+        let changed = "The ranking changed since the previous page, so a match may repeat or be missing. ";
+        format!("{}{found}{rest}", if self.changed { changed } else { "" })
+    }
+
+    /// `ranked_paging.next_state`.
+    pub fn next(&self) -> Option<Next> {
+        match self.next {
+            Some(_) => Some(Next::More { changed: self.changed }),
+            None => self.more.then_some(Next::Narrow),
+        }
+    }
+
+    /// Whether the page stands behind others. An empty one then missed nothing (`read_next_action.state`).
+    pub fn continued(&self) -> bool {
+        self.offset > 0
+    }
 }
 
 fn is_hex(text: &str) -> bool {
@@ -486,5 +608,81 @@ pub(super) mod tests {
         // The largest page a search mints stays well inside the bound.
         let page = Cursor { seen: seen(99), ..Cursor::default() };
         assert_eq!(decode(&encode(&page, &request), &request), Ok(page));
+    }
+
+    fn digests(names: &str) -> Vec<String> {
+        names.chars().map(|name| hit_digest(&identity(None, &name.to_string(), false))).collect()
+    }
+
+    fn page(size: usize, cursor: Option<Cursor>) -> Page {
+        Page { request: RANKED_DIGEST.to_owned(), size, cursor }
+    }
+
+    /// Catches a page one that says more may match when it is not full, and a value for a pool that cannot go deeper.
+    #[test]
+    fn a_first_page_continues_only_when_it_is_full_and_a_deeper_pool_exists() {
+        assert_eq!(page(3, None).cut(&digests("ab"), false, 9), None);
+        assert_eq!(page(3, None).cut(&[], false, 9), None);
+        let full = page(2, None).cut(&digests("ab"), false, 9).unwrap();
+        assert_eq!((full.shown.as_slice(), full.next()), (&[0, 1][..], Some(Next::More { changed: false })));
+        assert_eq!(full.next, Some(Cursor { seen: digests("ab"), ..Cursor::default() }));
+        assert_eq!(full.summary(), "Found 2 matches; more may match.");
+        let deepest = page(2, None).cut(&digests("ab"), false, 2).unwrap();
+        assert_eq!((deepest.next(), deepest.fields("r")), (Some(Next::Narrow), vec![("more_may_match".to_owned(), J::Bool(true))]));
+        assert_eq!(deepest.summary(), "Found 2 matches; more may match, but this search cannot show more of them.");
+        assert_eq!(page(1, None).cut(&digests("a"), false, 9).unwrap().summary(), "Found 1 match; more may match.");
+    }
+
+    /// Catches a page that repeats a hit of page one, or that skips one when the ranking stood still.
+    #[test]
+    fn continued_pages_cut_one_ranking_without_the_first_page() {
+        // `b` led page one but not the deep ranking, which also names `d` twice.
+        let ranking = digests("abcddef");
+        let first = Cursor { seen: digests("ba"), ..Cursor::default() };
+        let second = page(2, Some(first)).cut(&ranking, false, 9).unwrap();
+        assert_eq!((second.shown.as_slice(), second.offset, second.changed), (&[2, 3][..], 2, false));
+        assert_eq!(second.summary(), "Found 2 more matches, 3 to 4; more may match.");
+        let next = second.next.clone().unwrap();
+        assert_eq!((next.position, &next.after, &next.fingerprint), (2, &digests("d")[0], &fingerprint(&digests("cdef"))));
+        let keys: Vec<String> = second.fields("r").into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["more_may_match", "offset", "continuation"]);
+        let last = page(2, Some(next.clone())).cut(&ranking, false, 9).unwrap();
+        assert_eq!((last.shown.as_slice(), last.offset, last.next()), (&[5, 6][..], 4, None));
+        assert_eq!(last.summary(), "Found 2 more matches, 5 to 6; these are the last.");
+        let deepest = page(2, Some(next.clone())).cut(&ranking, true, 9).unwrap();
+        assert_eq!(deepest.next(), Some(Next::Narrow));
+        assert_eq!(deepest.summary(), "Found 2 more matches, 5 to 6; more may match, but this search cannot show more of them.");
+        let past = page(2, Some(Cursor { position: i64::MAX, ..next })).cut(&ranking, false, 9).unwrap();
+        assert_eq!((past.shown.len(), past.offset, past.next(), past.continued()), (0, 6, None, true));
+        assert_eq!(past.summary(), "Found no more matches after the first 6.");
+        // A value without seen hits starts at the first one.
+        let bare = page(9, Some(Cursor::default()));
+        assert_eq!(bare.cut(&digests("a"), false, 9).unwrap().summary(), "Found 1 match; these are the last.");
+        let none = bare.cut(&[], false, 9).unwrap();
+        assert_eq!((none.summary().as_str(), none.continued()), ("Found 0 matches.", false));
+    }
+
+    /// Catches a page that serves a moved ranking as if it had stood still, and one that starts over.
+    #[test]
+    fn a_ranking_that_moved_resumes_after_the_last_hit_shown_and_stays_marked() {
+        let cursor = |after: &str| Cursor {
+            seen: digests("a"),
+            position: 2,
+            fingerprint: fingerprint(&digests("bcde")),
+            after: digests(after).concat(),
+            changed: false,
+        };
+        let moved = page(1, Some(cursor("c"))).cut(&digests("acbde"), false, 9).unwrap();
+        assert_eq!((moved.shown.as_slice(), moved.offset, moved.next()), (&[2][..], 2, Some(Next::More { changed: true })));
+        assert_eq!(moved.summary(), "The ranking changed since the previous page, so a match may repeat or be missing. \
+                                     Found 1 more match, 3; more may match.");
+        assert_eq!(moved.fields("r").last(), Some(&("list_changed".to_owned(), J::Bool(true))));
+        // The last hit shown is gone, so the place counts.
+        let gone = page(1, Some(cursor("z"))).cut(&digests("acbde"), false, 9).unwrap();
+        assert_eq!(gone.shown, [3]);
+        assert!(gone.next.as_ref().is_some_and(|next| next.changed));
+        // The mark stays on each later page, though the ranking then stands still.
+        let after = page(9, gone.next).cut(&digests("acbde"), false, 9).unwrap();
+        assert_eq!((after.shown.as_slice(), after.changed, after.next()), (&[4][..], true, None));
     }
 }
