@@ -10,7 +10,8 @@ told the engine: the engine serves rows only where the policy releases every row
 frame withholds. So what the frame decided by is compared again before the reply leaves (``_recheck``).
 
 Every other end is a ``Pass``: the worker answers, and nothing is recorded here. Nothing that decides a release is
-kept from one request to the next (``_forget``).
+kept from one request to the next (``_forget``), but for the access rules while the access file has a fault: then every
+read is the worker's.
 """
 
 from __future__ import annotations
