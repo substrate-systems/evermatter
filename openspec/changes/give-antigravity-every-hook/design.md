@@ -37,7 +37,9 @@ So `PreInvocation` adds one short text, and only when a part of it is new for th
 - a reminder that the capture hook left for the next message;
 - the notice of decision 7.
 
-At level `off` it adds only the level. The short line about the level is written in the retrieve hook, beside the texts for each level.
+Self-hosted, it asks the service for the level once at each new message, as in Claude Code, so a change in another client holds from the next message. The start request brings the level too, and then nothing more is asked. An answer older than a day is no answer: the hook then states no level. It never states one that it only assumes.
+
+At level `off` it adds only the level, and it asks at most once in five minutes. The start text comes when the level is on again. The short line about the level is written in the retrieve hook, beside the texts for each level.
 
 **Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) sends eight messages that need a recall, each on another subject with its own made-up note, in two conversations, one of them after a long piece of other work. If the assistant misses more than one, the full text comes at each message, found as decision 2 says.
 
@@ -65,6 +67,10 @@ The reminder after a landing and the length rule at `maximal` then work as in Cl
 
 One message can bring several such `Stop` events, because each helper and command that ends wakes the agent. So a person's message counts as one typed turn, by the place of its row. A landing counts once, at the first root `Stop` after its outcome is known. The hook keeps both places in the conversation's state, and starts again when the log is shorter than a stored place. For the length rule, only the text since the last root `Stop` counts.
 
+Only the work since the person's latest message counts, as in Claude Code. At `off` and after a cancel the hook does not read the log, and it never asks about that work later.
+
+The state holds no command, because one can carry a key: for a commit or a push that still runs it keeps only the place of the row. The files of a conversation go after 30 days without a hook, the time of the other hook state.
+
 ### 5. The file check waits for helpers, not for commands
 
 A helper is running when its start row has neither a later message from it nor the row that it went idle. No helper runs when `fullyIdle` is true, and the client's notice after a restart ends every helper that started before it. So a helper that a person stopped does not silence the check for good. While one runs, the check names nothing. A message that arrived is a report, also when the helper ended without the idle row. The check follows the logs of helpers of helpers through their parents.
@@ -79,6 +85,7 @@ The Python package carries a template, as it does for the self-hosted Claude plu
 
 - Every tool is loaded eagerly, as in the Cloud edition.
 - The template holds no key. A connection that needs one is refused with the reason, and the guide gives the steps by hand.
+- The address of Evermatter Cloud is refused with the line that installs the Cloud plugin, and a vault that is no folder is refused.
 - `--check` compares the installed folder with the package. `agy plugin uninstall evermatter` removes it.
 - The hooks find the local service and its key as they do in Claude Code. The start requests get their own limit, longer than that of the other hooks, and run side by side.
 
@@ -105,6 +112,7 @@ Claude Code lets no reminder continue a scripted run, because only the last mess
   - one message with two background commands: one typed turn and one reminder, with the pause between reminders set to zero;
   - a helper that was stopped, after which the check still names files;
   - a report in the helper's own folder named, and not named again once it is kept;
+  - self-hosted, the saved level when a conversation goes on after days, and `off` that another client saved;
   - only the level at `off`; a hook that crashes leaves the conversation alone.
 - **The live run** uses the real model, eight made-up notes on different subjects and one save. It settles decision 1, and the notes are deleted afterwards.
 

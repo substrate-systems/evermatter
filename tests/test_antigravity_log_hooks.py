@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -249,6 +250,116 @@ def test_self_hosted_the_start_text_comes_first_and_again_after_a_shortening(cli
     assert sorted(service) == [f"context {ROOT}", f"context {ROOT}", f"profile {ROOT}", f"profile {ROOT}"]
 
 
+@pytest.fixture
+def saved(client: Client, service: list[str], monkeypatch: pytest.MonkeyPatch) -> dict:
+    """The level that the person saved at the service. With `level` None it does not answer."""
+    saved = {"level": "balanced"}
+    start_text = retrieve._session_start_context
+
+    def tell() -> dict | None:
+        if saved["level"] is None:
+            return None
+        reply = {"hook_cadence": {"level": saved["level"], "source": "preference"}}
+        retrieve._record_hook_cadence(reply["hook_cadence"])
+        return reply
+
+    def start(data: dict) -> str:
+        text = start_text(data)
+        return "" if (tell() or {}).get("hook_cadence", {}).get("level") == "off" else text
+
+    def ask(*_args: object, **_options: object) -> tuple[dict, str] | None:
+        service.append("level")
+        reply = tell()
+        return reply and (reply, "mcp")
+
+    monkeypatch.delenv("EVERMATTER_PROMINENCE")
+    monkeypatch.setattr(retrieve, "_session_start_context", start)
+    monkeypatch.setattr(retrieve, "_bounded_session_fetch", ask)
+    return saved
+
+
+def _later(client: Client, text: str) -> list[str]:
+    """A new message and what the hook adds, at the first call of the model and at two more."""
+    client.log.person(text)
+    first, *others = [client.call_model(text, "--self-hosted") for _ in range(3)]
+    assert others == [[], []]
+    return first
+
+
+def _a_day_passes(client: Client) -> None:
+    path = core.hook_cadence_path(client.state)
+    kept = json.loads(path.read_text())
+    path.write_text(json.dumps({**kept, "received_at": kept["received_at"] - core.HOOK_CADENCE_MAX_AGE_SECONDS - 1}))
+
+
+def test_the_saved_level_is_asked_for_once_with_each_message(client: Client, saved: dict, service: list[str]) -> None:
+    said = [_later(client, "Compare the two lamps")]
+    assert "level" not in service  # the start text brought it
+    said.append(_later(client, "And the third?"))
+    assert service.count("level") == 1
+    saved["level"] = "light"
+    said.append(_later(client, "And the fourth?"))
+
+    assert said == [[_level("balanced"), START, PROFILE], [], [_level("light")]]
+    assert service.count("level") == 2
+
+
+def test_off_that_another_client_saved_holds_from_the_next_message(
+    client: Client, saved: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_DELIVERY", "next-turn")
+    _later(client, "Commit the lamp table")
+    client.log.agent("", command("git commit -m lamps"))
+    client.log.exited()
+    client.stop("Committed.")
+    saved["level"] = "off"
+
+    assert _later(client, "Commit the third lamp") == [_level("off")]
+    client.log.agent("", command("git commit -m third"))
+    client.log.exited()
+    assert client.stop("Committed.") == ""
+
+
+@pytest.mark.parametrize("level", ["light", "off"])
+def test_a_level_that_expired_is_asked_for_and_never_guessed(client: Client, saved: dict, level: str) -> None:
+    _later(client, "Compare the two lamps")
+    saved["level"] = level
+    assert _later(client, "And the third?") == [_level(level)]
+    _a_day_passes(client)
+    saved["level"] = None
+    assert _later(client, "And the fourth?") == []
+    saved["level"] = level
+
+    assert _later(client, "And the fifth?") == []
+    assert core.stored_hook_cadence(client.state)["level"] == level
+
+
+def test_a_service_that_tells_no_level_gets_none_stated(client: Client, saved: dict) -> None:
+    saved["level"] = None
+
+    assert _later(client, "Compare the two lamps") == [START, PROFILE]
+    assert _later(client, "And the third?") == []
+
+
+def test_off_in_this_machines_file_does_not_outlive_the_saved_level(client: Client, saved: dict, tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text('{"prominence": "off"}')
+
+    assert _later(client, "Compare the two lamps") == [_level("balanced"), START, PROFILE]
+
+
+def test_the_start_text_waits_until_the_level_is_no_longer_off(
+    client: Client, saved: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved["level"] = "off"
+    monkeypatch.setattr(retrieve, "_print_session_profile", lambda *_args: None)
+    assert _later(client, "Compare the two lamps") == [_level("off")]
+    saved["level"] = "balanced"
+    assert _later(client, "And the third?") == []  # asked moments ago
+    monkeypatch.setattr(retrieve, "_OFF_REFRESH_SECONDS", 0)
+
+    assert _later(client, "And the fourth?") == [_level("balanced"), START]
+
+
 def test_on_cloud_no_start_text_is_asked_for(client: Client, service: list[str]) -> None:
     client.log.person("Compare the two lamps")
 
@@ -308,10 +419,10 @@ def test_the_notice_names_the_line_that_the_plugin_page_gives() -> None:
     repository = Path(__file__).resolve().parents[1]
     plugin = repository / "plugins/cloud/generated/antigravity"
     release = json.loads((plugin / "plugin.json").read_text())["version"]
-    line = f"`{message_hook._CLOUD_UPDATE.format(release=release)}`"
+    line = f"`{message_hook.CLOUD_INSTALL.format(release=release)}`"
     guide = (repository / "docs/ai-assistant-guide.md").read_text()
     assert line in (plugin / "README.md").read_text()
-    assert message_hook._CLOUD_UPDATE.format(release="<version>") in guide
+    assert message_hook.CLOUD_INSTALL.format(release="<version>") in guide
 
 
 @pytest.mark.parametrize(("release", "level"), [("1.9.0", "balanced"), ("1.8.9", "balanced"), ("1.10.0", "off")])
@@ -439,6 +550,64 @@ def test_a_background_command_that_a_restart_ended_never_landed(client: Client) 
     client.log.ended(task)
 
     assert client.stop("It was stopped.") == ""
+
+
+def test_a_restart_keeps_the_outcome_of_what_ended_before_it(client: Client) -> None:
+    client.log.person("Commit the lamp table")
+    client.log.agent("", command("git commit -m lamps"))
+    client.log.exited()
+    client.log.restarted()
+
+    assert CAPTURE in client.stop("Committed.")
+
+
+@pytest.mark.parametrize("before", ["off", "cancelled"])
+def test_only_the_latest_turn_is_asked_about(client: Client, monkeypatch: pytest.MonkeyPatch, before: str) -> None:
+    client.log.person("Good morning")
+    client.stop("Good morning.")
+    client.log.person("Commit the lamp table")
+    client.log.agent("", command("git commit -m lamps"), command("git push"))
+    client.log.exited()
+    task = client.log.running()
+    if before == "off":
+        monkeypatch.setenv("EVERMATTER_PROMINENCE", "off")
+        assert client.stop("Committed.") == ""
+        monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
+    else:
+        assert client.stop(reason="USER_CANCELED") == ""
+    client.log.person("What time is it?")
+    client.log.ended(task)
+
+    assert client.stop("Noon.") == ""
+
+
+def test_the_kept_state_holds_no_command(client: Client) -> None:
+    client.log.person("Push the lamp table")
+    client.log.agent("", command("git push https://user:not-a-key@git.example.org/lamps"), command("serve --key not-a-key"))
+    client.log.running()
+    client.log.running()
+    client.stop("Pushing.", idle=False)
+
+    kept = [path.read_text() for path in (client.state / ".cache/exomem-nudge").iterdir()]
+    assert kept and not any("not-a-key" in text for text in kept)
+
+
+def test_what_a_conversation_left_goes_after_some_time(client: Client, plain: Path) -> None:
+    folder = client.state / ".cache/exomem-nudge"
+    client.log.person("Look into the tides")
+    _helper(client)
+    client.call_model("Look into the tides")
+    client.stop("A helper is on it.", idle=False)
+    _instructions(client, "1.9.0")
+    old = {*folder.glob("antigravity_*")}
+    assert len(old) == 4  # three of the conversation, and the server's release
+    for path in old:
+        os.utime(path, ns=(0, time.time_ns() - core.RETENTION_NS - 10**9))
+    client.log = Log(client.brain, LEAF)
+    client.log.person("Compare the two lamps")
+    client.call_model(root=LEAF)
+
+    assert {*folder.glob("antigravity_*")} & old == {folder / "antigravity_release"}
 
 
 @pytest.mark.parametrize("call", [eager, lazy])
@@ -595,19 +764,32 @@ def test_the_check_names_every_file_itself(client: Client, plain: Path) -> None:
     """The client asks the person before the agent reads a list in the hook's folder."""
     client.log.person("Look into the tides")
     _helper(client)
-    files = [_file(plain, f"tides-{i:02}.md") for i in range(30)]
+    files = [_file(plain / f"coast-{i % 5}", f"tides-{i:02}.md") for i in range(100)]
     client.log.message(HELPER, "I wrote these:\n" + "\n".join(map(str, files)))
 
-    first = client.stop("They are ready.")
-    client.stop("Keeping them.", continuation=True)
-    client.log.person("And the others?")
-    second = client.stop("Here they are.")
+    said = []
+    for _ in range(3):
+        said.append(client.stop("They are ready."))
+        client.stop("Keeping them.", continuation=True)
+        client.log.person("And the others?")
+    first, second, third = said
 
+    assert third == ""  # each file is named twice at most, also one that got no line of its own
     assert str(client.state) not in first and "All of them" not in first
-    assert str(plain) in first and str(plain) in second
-    names = [[file.name for file in files if file.name in text] for text in (first, second)]
-    assert [len(part) for part in names] == [24, 24]  # a file is named twice at most, as in the other clients
-    assert {*names[0], *names[1]} == {file.name for file in files}
+    names = [{file.name for file in files if file.name in text} for text in (first, second)]
+    assert [len(part) for part in names] == [24, 24] and not names[0] & names[1]
+    assert "76 more: " in first and all(str(plain / f"coast-{i}") in first for i in range(5))
+
+
+def test_a_reminder_has_a_size_that_no_path_exceeds(client: Client, plain: Path) -> None:
+    client.log.person("Look into the tides")
+    _helper(client)
+    files = [_file(plain / f"{i:02}{'é' * 100}" / ("é" * 100), f"{'ü' * 100}.md") for i in range(40)]
+    client.log.message(HELPER, "I wrote these:\n" + "\n".join(map(str, files)))
+
+    text = client.stop("They are ready.")
+    assert text.count(".md") > 3 and len(text.encode()) < 9000
+    assert re.search(r"; \d+ more: .*, \d+ more folders?\.", text)
 
 
 def test_the_helper_of_a_helper_is_found_through_its_parent(client: Client, plain: Path) -> None:

@@ -18,7 +18,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import cloud_plugins, setup_wizard
+from . import cloud_address, cloud_plugins, setup_wizard
+from ._hooks.evermatter_antigravity import CLOUD_INSTALL
 from .client_config import (
     McpRoute,
     claude_registrations,
@@ -59,13 +60,24 @@ def connection(
     """The named connection, else the one that Claude Code or Codex holds, else the one that `setup` would give them."""
 
     def local(path: Path, *, light: bool = False) -> McpRoute:
+        if not path.is_dir():
+            raise ValueError(f"there is no vault folder at {path}. Nothing was installed.")
         return setup_wizard._resolve_client_route(
             mcp_url=None, force_stdio=True, cwd=cwd, environ=environ, which_fn=which_fn,
             vault_path=path, profile="lean" if light else "",
         )  # fmt: skip
 
+    def http(url: str) -> McpRoute:
+        route = McpRoute.http(url)
+        if urlsplit(cloud_address.moved(route.url)).hostname == urlsplit(cloud_address.MCP_URL).hostname:
+            raise ValueError(
+                f"{route.url} is Evermatter Cloud, which has a plugin of its own. Install it with "
+                f"`{CLOUD_INSTALL.format(release=release_version())}`. Nothing was installed."
+            )
+        return route
+
     if mcp_url is not None:
-        return McpRoute.http(mcp_url)
+        return http(mcp_url)
     if vault is not None:
         return local(Path(vault).expanduser().resolve())
     # The plugin is for every folder, so only what counts for every folder is taken from Claude Code.
@@ -79,14 +91,15 @@ def connection(
                 "found no Evermatter connection in Claude Code or Codex. Name one: `--vault PATH` starts the server "
                 "for that folder, `--mcp-url URL` connects to a server that runs."
             )
-        return McpRoute.http(url) if url is not None else local(Path(path).expanduser().resolve())
+        return http(url) if url is not None else local(Path(path).expanduser().resolve())
     entry = held[1]
     if "url" in entry:
+        route = http(entry["url"])
         # The fields that hold a key, or make one, in Claude Code and in Codex.
         for field in ("headers", "headersHelper", "http_headers", "env_http_headers", "bearer_token_env_var"):
             if entry.get(field):
                 raise NeedsKey(f"The connection that your other client holds sends a key (`{field}`).")
-        return McpRoute.http(entry["url"])
+        return route
     given = entry.get("env") if isinstance(entry.get("env"), dict) else {}
     settings = rename_settings(given)[0]
     if not settings.get(_VAULT):
@@ -184,7 +197,7 @@ def check() -> dict:
         config = json.loads((folder / _CONNECTION).read_bytes())
         (server,) = config["mcpServers"].values()
         report["installed"] = manifest["version"]
-        report["connection"] = server.get("serverUrl") or (server.get("env") or {}).get(_VAULT)
+        report["connection"] = server.get("serverUrl") or rename_settings(server.get("env") or {})[0].get(_VAULT)
         for name in server.keys() - {"tools"}:  # a person can have written a key here: copy it nowhere
             del server[name]
     except FileNotFoundError:

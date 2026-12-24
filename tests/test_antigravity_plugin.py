@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import antigravity_plugin, cloud_plugins
+from evermatter import antigravity_plugin, cloud_address, cloud_plugins
 from evermatter.__main__ import _install_hook_main
 from evermatter.client_config import McpRoute
 
@@ -20,11 +20,12 @@ URL = "https://kb.example.org/mcp"
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    for name in ("EVERMATTER_VAULT_PATH", "EVERMATTER_BASE_URL", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+    for name in ("EVERMATTER_VAULT_PATH", "EXOMEM_VAULT_PATH", "EVERMATTER_BASE_URL", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.chdir(tmp_path)
+    (tmp_path / "notes").mkdir()
     return tmp_path
 
 
@@ -56,11 +57,33 @@ def test_a_named_connection_wins(home: Path) -> None:
 def test_the_connection_that_setup_gave_the_other_clients_is_taken(home: Path) -> None:
     _codex(home, f'url = "{URL}"')
     assert _connection(home, EVERMATTER_VAULT_PATH="/elsewhere") == McpRoute.http(URL)
-    vault = {"EXOMEM_VAULT_PATH": "/notes", "EVERMATTER_DISABLE_EMBEDDINGS": "1"}
+    vault = {"EXOMEM_VAULT_PATH": str(home / "notes"), "EVERMATTER_DISABLE_EMBEDDINGS": "1"}
     _claude(home, {"type": "stdio", "command": "uvx", "args": ["exomem"], "env": vault})
     light = _connection(home)
     assert light.command == _stdio("").command  # what setup starts today, not what it wrote once
-    assert light.env == {"EVERMATTER_VAULT_PATH": "/notes", "EVERMATTER_DISABLE_EMBEDDINGS": "1"}
+    assert light.env == {"EVERMATTER_VAULT_PATH": str(home / "notes"), "EVERMATTER_DISABLE_EMBEDDINGS": "1"}
+
+
+@pytest.mark.parametrize("url", [cloud_address.MCP_URL, cloud_address.LEGACY_MCP_URL])
+def test_the_address_of_cloud_is_refused_with_the_line_that_installs_its_plugin(home: Path, url: str) -> None:
+    origin = url.removesuffix("/mcp")
+    _claude(home, {"type": "http", "url": url, "headers": {"X-Any": "1"}})
+    for named in ({}, {"mcp_url": origin}):
+        with pytest.raises(ValueError, match="agy plugin install https://.*/cloud/generated/antigravity"):
+            _connection(home, **named)
+    (home / ".claude.json").unlink()
+    with pytest.raises(ValueError, match="Evermatter Cloud"):
+        _connection(home, EVERMATTER_BASE_URL=origin)
+
+
+def test_a_vault_that_is_no_folder_is_refused_wherever_its_name_is_from(home: Path) -> None:
+    missing = str(home / "no-notes")
+    for given in ({"vault": missing}, {"EVERMATTER_VAULT_PATH": missing}):
+        with pytest.raises(ValueError, match="no-notes"):
+            _connection(home, **given)
+    _claude(home, {"type": "stdio", "command": "evermatter", "env": {"EVERMATTER_VAULT_PATH": missing}})
+    with pytest.raises(ValueError, match="no-notes"):
+        _connection(home)
 
 
 def test_a_connection_for_one_project_is_not_taken(home: Path) -> None:
@@ -160,6 +183,19 @@ def test_the_command_installs_one_whole_plugin(home: Path, agy: Path, capsys: py
     assert (agy / "skills/evermatter/SKILL.md").is_file()
 
     assert _install_hook_main(["--client", "antigravity", "--check"]) == 0
+
+
+def test_a_vault_under_the_former_name_is_named_too(
+    home: Path, agy: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(home / "notes"))
+    assert _install_hook_main(["--client", "antigravity"]) == 0
+    assert f"It connects to {home / 'notes'}." in capsys.readouterr().out
+
+
+def test_a_vault_that_is_no_folder_installs_nothing(home: Path, agy: Path, capsys: pytest.CaptureFixture) -> None:
+    assert _install_hook_main(["--client", "antigravity", "--vault", str(home / "no-notes")]) == 1
+    assert "no-notes" in capsys.readouterr().err and not agy.exists()
 
 
 def test_check_names_what_differs_and_changes_nothing(home: Path, agy: Path, capsys: pytest.CaptureFixture) -> None:

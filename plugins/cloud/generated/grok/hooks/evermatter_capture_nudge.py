@@ -858,7 +858,8 @@ class _AntigravityTurn:
 
     One message can bring several such Stops, because each helper and each command that ends wakes the agent. So a
     call counts at the first Stop after its outcome, and `message`, the place of the row that a person wrote, once.
-    A command that still runs is kept until its end, unless a save made meanwhile answers it.
+    Of a landing that still runs, `running` keeps the place until its end, unless a save made meanwhile answers it.
+    What came before the latest message counts no more: at `off` and after a cancel no Stop read it.
     """
 
     def __init__(self, data: dict, conversation: str) -> None:
@@ -866,17 +867,21 @@ class _AntigravityTurn:
         self.path = self.log.state_path(_hook_home(), "stop", conversation)
         self.held = self.log.read_state(_state_core(), self.path)
         rows, at, fresh = self.log.gained(data.get("transcriptPath"), self.held.get("at", 0))
-        if fresh:  # nothing is known of the work before this message
+        if fresh:
             self.held = {}
-            rows = rows[max((place for place, row in enumerate(rows) if self.log.is_message(row)), default=0) :]
+            self.log.forget_old(_state_core(), _hook_home())
         self.held["at"] = at
-        calls = {call["id"]: call for call in self.held.get("running") or ()}
-        said, results = [], {}
+        # The state holds no command, because one can carry a key. Any landing stands for the one that ran at an earlier Stop.
+        landing = {"type": "tool_use", "name": "Bash", "input": {"command": "git push"}}
+        kept = {place: {**landing, "id": place} for place in self.held.get("running", ())}
+        calls, said, results = {**kept}, [], {}
         for row in rows:
             if self.log.is_message(row):
                 self.held["message"] = row.get("step_index")
-            if self.log.is_restart(row):
-                calls.clear()
+                kept = {place: call for place, call in kept.items() if place in calls and place not in results}
+                calls, said, results = {**kept}, [], {}
+            if self.log.is_restart(row):  # what ended before it keeps its outcome
+                calls = {place: call for place, call in calls.items() if place in results}
             for block in _content_blocks((self.log.claude_row(row) or {}).get("message")):
                 if block["type"] == "tool_use":
                     calls[block["id"]] = block
@@ -885,7 +890,7 @@ class _AntigravityTurn:
                 else:
                     said.append(block)
         ended = [calls.pop(place) for place in results if place in calls]
-        self.held["running"] = [call for call in calls.values() if call["name"] == "Bash"]
+        self.held["running"] = [place for place, call in calls.items() if _successful_landing(call)]
         self.text, self.tools = _turn(
             {"type": role, "message": {"content": content}}
             for role, content in (("user", [*results.values()]), ("assistant", [*said, *ended]))
@@ -2049,8 +2054,10 @@ class _FileCheck:
 #: How Antigravity tells an agent that its helper started, and that it stopped without a message of its own.
 _HELPER_STARTED = re.compile(r"(?:\A|\n)Created the following subagents?:\n")
 _HELPER_IDLE = re.compile(r"\ASubagent (\S+) has gone idle\. This was the subagent's most recent response: (.*)", re.S)
-#: Three calls of `upload_files` keep this many.
-_NAMED_AT_ONCE = 24
+#: What one reminder lists: three calls of `upload_files` keep this many files, and the folders of the rest.
+_NAMED_AT_ONCE, _FOLDERS_AT_ONCE = 24, 8
+#: The size of one reminder. The longest paths leave room for fewer files, never for none.
+_FILE_CHECK_BYTES = 8192
 _FILE_LINK = re.compile(r"file://(/[^\s`\"'<>)\]]+)")
 
 
@@ -2147,19 +2154,39 @@ class _AntigravityFileCheck(_FileCheck):
                     stopped.add(name)
 
     def due(self, pace: float, *, joins: bool) -> list[str]:
-        """At most `_NAMED_AT_ONCE` files, those that no reminder named first. The others stay due for the next one."""
-        due = sorted(super().due(pace, joins=joins), key=lambda path: self.files[path]["named"])
-        for path in due[_NAMED_AT_ONCE:]:
-            self.files[path]["named"] -= 1
-        return due[:_NAMED_AT_ONCE]
+        """The due files, those that no reminder listed first. One that gets no line is named all the same."""
+        due = sorted(super().due(pace, joins=joins), key=lambda path: self.files[path].get("listed", False))
+        for path in due[: self._fit(due)[0]]:
+            self.files[path]["listed"] = True
+        return due
 
     def text(self, due: list[str]) -> str:
-        """The reminder with each file: the client asks the person before an agent reads the list in the hook's folder."""
-        folders: dict[str, list[str]] = {}
-        for folder, name in map(os.path.split, due):
-            folders.setdefault(folder, []).append(_shown(name, 255))
-        files = "; ".join(f"{_shown(folder, 1024)}: {len(names)} ({', '.join(names)})" for folder, names in folders.items())
-        return FILE_CHECK.replace(" All of them: {place}.", "").format(files=files)
+        return self._fit(due)[1]
+
+    @staticmethod
+    def _fit(due: list[str]) -> tuple[int, str]:
+        """How many files the reminder has room for, and the reminder: these files, then the number and folders of the rest.
+
+        It points to no list elsewhere: the client asks the person before an agent reads one in the hook's folder.
+        """
+
+        def by_folder(paths: list[str]) -> list[tuple[str, list[str]]]:
+            folders: dict[str, list[str]] = {}
+            for folder, name in map(os.path.split, paths):
+                folders.setdefault(folder, []).append(_shown(name, 255))
+            return [*folders.items()]
+
+        count, text = min(len(due), _NAMED_AT_ONCE) + 1, ""
+        while count and (not text or len(text.encode()) > _FILE_CHECK_BYTES):
+            count -= 1
+            parts = [f"{_shown(folder, 1024)}: {len(names)} ({', '.join(names)})" for folder, names in by_folder(due[:count])]
+            if rest := by_folder(due[count:]):
+                places = [f"{_shown(folder, 200)} ({len(names)})" for folder, names in rest[:_FOLDERS_AT_ONCE]]
+                if len(rest) > _FOLDERS_AT_ONCE:
+                    places.append(f"{len(rest) - _FOLDERS_AT_ONCE} more folders")
+                parts.append(f"{len(due) - count} more: {', '.join(places)}")
+            text = FILE_CHECK.replace(" All of them: {place}.", "").format(files="; ".join(parts))
+        return count, text
 
     def _is_apart(self, real: Path) -> bool:
         """A helper's own folder lies in the client's hidden one, and holds what the helper made for the person."""

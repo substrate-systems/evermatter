@@ -518,14 +518,14 @@ evermatter install-hook --client antigravity
 
 The command takes the connection that `evermatter setup` gave Claude Code or Codex for all projects, and
 installs the plugin with it. To name another one, add `--mcp-url URL` for a running server or `--vault PATH`
-for a local process. The plugin replaces the Cloud plugin, and a later Cloud install replaces it. Run the
+for a local process. It refuses the address of Evermatter Cloud, which has the plugin above. The plugin replaces the Cloud plugin, and a later Cloud install replaces it. Run the
 command again after each update of the Evermatter package. `--check` compares the installed plugin with the
 package. `agy plugin uninstall evermatter` removes it.
 
 The command writes no key, so it refuses a connection that needs one. Then do it by hand:
 
-1. Run `evermatter install-hook --client antigravity --vault PATH`. `PATH` can be any folder, because step 3
-   replaces it.
+1. Run `evermatter install-hook --client antigravity --vault PATH`. `PATH` can be any folder that exists,
+   because step 3 replaces it.
 2. Make the connection file readable only for you:
    `chmod 600 ~/.gemini/config/plugins/evermatter/mcp_config.json`.
 3. Open that file. In the `evermatter` entry, replace `command`, `args` and `env` with your address and header,
@@ -552,7 +552,8 @@ unasked until it has the level.
 | `maximal` | Also ask after a long reply, and for an episode record after a few typed turns without one |
 
 The hooks add text only when it is new in the conversation. With your own server they also add the session
-context and your whole profile when a conversation starts. On Evermatter Cloud the assistant reads the
+context and your whole profile when a conversation starts, and they ask it for your level at each message you
+send, so a change in another client holds from your next message. On Evermatter Cloud the assistant reads the
 profile from the server.
 
 When Antigravity shortens a long conversation, the text that the hooks added is gone. They add it again before

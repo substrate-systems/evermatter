@@ -5876,7 +5876,7 @@ def _bounded_session_fetch(
     return gathered
 
 
-def _refresh_saved_cadence(session_id: str, data: dict) -> None:
+def _refresh_saved_cadence(session_id: str, data: dict, *, always: bool = False) -> None:
     """Under `off`, still ask the service for the saved level, so a person who turns involvement back up is heard.
 
     Only when `off` came from a stored saved level (no operator environment says it) and the hook runs native
@@ -5884,13 +5884,17 @@ def _refresh_saved_cadence(session_id: str, data: dict) -> None:
     the agent never saw: the packet is read for its `hook_cadence` and discarded. At most once per
     `_OFF_REFRESH_SECONDS` for the hook home, and it shares the session fetch's own backoff, so an unreachable
     service costs no more than it does at any other level. Never raises.
+
+    `always` asks at any other level too, and with no stored level: Antigravity's prompts bring no other request.
     """
     try:
-        if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or _stored_cadence() is None:
+        stored = _stored_cadence()
+        if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or (stored is None and not always):
             return
         # Under Off only, even a failed attempt starts the next quiet window.
         # A file time in the future (a clock set back) ends the window, or off would never ask again until then.
-        if 0 <= time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime < _OFF_REFRESH_SECONDS:
+        path = _state_core().hook_cadence_path(_hook_home())
+        if stored and stored["level"] == "off" and 0 <= time.time() - path.stat().st_mtime < _OFF_REFRESH_SECONDS:
             return
         if not _prompt(data).strip() or _is_task_control_event(data) or _inject_mode() != _MCP_MODE:
             return

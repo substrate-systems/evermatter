@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from statistics import median
 
@@ -192,6 +193,28 @@ def level_line(level: str) -> str:
     return retrieve.LEVEL_LINE.format(level=level)
 
 
+def stated(text: str) -> list[str]:
+    """The levels that the hooks stated, in their order."""
+    before, after = level_line("|").split("|")
+    return [part.split(after)[0] for part in text.split(before)[1:]]
+
+
+def saves(client: Client, level: str) -> None:
+    """The person sets the level at the service, from any client."""
+    route = client.stand_in / "recall_context.json"
+    reply = json.loads(route.read_text())
+    reply["data"]["hook_cadence"] = {"level": level, "source": "preference"}
+    route.write_text(json.dumps(reply))
+
+
+def passes(client: Client, days: int) -> None:
+    """The level that the hooks keep gets that much older."""
+    path = client.home / ".gemini/evermatter-hooks/.cache/exomem-nudge/hook_cadence"
+    kept = json.loads(path.read_text())
+    path.write_text(json.dumps({**kept, "received_at": kept["received_at"] - days * 86400}))
+    os.utime(path, (time.time() - max(days, 0.5) * 86400,) * 2)
+
+
 def test_the_level_comes_once_in_a_turn_with_a_call_and_a_helper(client: Client) -> None:
     client.say(
         "root",
@@ -356,6 +379,47 @@ def test_a_server_of_ones_own_gives_the_start_context_at_the_start_and_after_a_s
     own.say("root", root=turns)
     texts = [(text.count("The lantern stays lit."), text.count("Prefers brass lamps.")) for text in own.sent("root")]
     assert texts == [(1, 1), (1, 1), (0, 0), (1, 1), (1, 1)]
+
+
+@pytest.mark.parametrize("level", ["light", "off"])
+def test_a_conversation_that_goes_on_after_days_keeps_the_saved_level(own: Client, level: str) -> None:
+    saves(own, level)
+    conversation = own.say("one", one=[[says("Hello.")]])
+    passes(own, days=2)
+    own.say("later", conversation, later=[[runs(COMMIT)], [says("Landed.")], DONE, DONE])
+    last = own.sent("later")[-1]
+    assert stated(last) == [level]
+    assert last.count("The lantern stays lit.") == int(level != "off")
+    assert level != "off" or "Stop hook" not in last
+
+
+def test_off_that_another_client_saved_holds_from_the_next_message(own: Client) -> None:
+    saves(own, "balanced")
+    conversation = own.say("one", one=[[says("Hello.")]])
+    saves(own, "off")
+    calls = own.stand_in / "server.jsonl"
+    before = calls.read_text().count("recall_context")
+    own.say("later", conversation, later=[[runs(COMMIT)], [runs("echo two")], [says("Landed.")], DONE])
+    last = own.sent("later")[-1]
+    assert stated(last) == ["balanced", "off"] and "Stop hook" not in last
+    assert calls.read_text().count("recall_context") == before + 1  # one question for three calls of the model
+
+
+def test_the_start_text_comes_when_the_level_is_no_longer_off(own: Client) -> None:
+    saves(own, "off")
+    conversation = own.say("one", one=[[says("Hello.")]])
+    saves(own, "balanced")
+    passes(own, days=0)
+    own.say("later", conversation, later=[[says("Good morning.")]])
+    assert stated(own.sent("later")[-1]) == ["off", "balanced"]
+    assert [text.count("Prefers brass lamps.") for text in (own.sent("one")[-1], own.sent("later")[-1])] == [0, 1]
+
+
+def test_without_a_service_on_this_machine_no_level_is_stated_before_the_server_tells_it(client: Client) -> None:
+    install_hook(client, "--mcp-url", f"http://127.0.0.1:{PORT}")
+    client.level("light")
+    client.say("root", root=[[runs("echo one")], [LEVEL], [says("Done.")]])
+    assert [stated(text) for text in client.sent("root")] == [[], [], ["light"]]
 
 
 def test_a_server_of_ones_own_gets_the_reminder_after_a_landing(own: Client) -> None:

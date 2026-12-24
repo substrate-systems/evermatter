@@ -12,6 +12,8 @@ rule carries the activation text. `{}` adds nothing, and any failure ends with i
 `gained`, `claude_row`, `message` and `is_message` read the log, one JSON row per step. The client does not document
 that format. A row of an unknown kind is skipped, so a changed format makes the readers find nothing.
 
+`state_path`, `read_state` and `forget_old` keep what a hook knows of a conversation between two runs.
+
 Standard library only.
 """
 
@@ -146,6 +148,8 @@ def claude_row(row: dict, conversation: str = "") -> dict | None:
 
 # --- What a hook keeps about a conversation between two runs ---
 
+_KEPT = re.compile(r"antigravity_(?:said|stop|files)_")
+
 
 def state_path(home: Path, kind: str, conversation: str) -> Path:
     """`conversation` is digested, so that no two of them meet in one file."""
@@ -166,13 +170,23 @@ def read_state(core, path: Path) -> dict:  # noqa: ANN001
     return state if isinstance(state.get("at"), int) else {}
 
 
+def forget_old(core, home: Path) -> None:  # noqa: ANN001
+    """Delete what was kept of the conversations that no hook ran in for `RETENTION_NS`. Never raises."""
+    with suppress(Exception), core._open_secure_directory(home / ".cache" / "exomem-nudge", create=False) as directory:
+        core._require_trusted_directory(directory)
+        for name in filter(_KEPT.match, core._list_directory(directory)):
+            info = core._entry_stat(directory, name)
+            if info is not None and time.time_ns() - info.st_mtime_ns > core.RETENTION_NS:
+                core._unlink_at(directory, name)
+
+
 # --- The notice about an old plugin ---
 
 #: The plugin's own release stands beside the folder of its scripts.
 _MANIFEST = Path(__file__).resolve().parents[1] / "plugin.json"
 #: Releases are frequent, and most do not change the plugin.
 _TOLD_EVERY = 7 * 24 * 60 * 60
-_CLOUD_UPDATE = "agy plugin install https://github.com/substrate-systems/evermatter/tree/v{release}/plugins/cloud/generated/antigravity"
+CLOUD_INSTALL = "agy plugin install https://github.com/substrate-systems/evermatter/tree/v{release}/plugins/cloud/generated/antigravity"
 _OWN_UPDATE = "evermatter install-hook --client antigravity"
 
 
@@ -198,7 +212,7 @@ def _old_plugin(retrieve, core, home: Path, self_hosted: bool) -> str:  # noqa: 
     if not retrieve._is_older(own, held["server"]):
         return ""
     core.write_nudge_file(_release_path(home), json.dumps({**held, "told": now}).encode())
-    update = _OWN_UPDATE if self_hosted else _CLOUD_UPDATE.format(release=held["server"])
+    update = _OWN_UPDATE if self_hosted else CLOUD_INSTALL.format(release=held["server"])
     return retrieve._STALE_LINE.format(stamped=own, running=held["server"], steps=f"`{update}`")
 
 
@@ -226,6 +240,12 @@ def _start_context(retrieve, asked: dict, started: float) -> list[str]:  # noqa:
     context = retrieve._session_start_context(asked)
     worker.join(max(0.0, started + retrieve.SESSION_START_BUDGET_SECONDS + 0.5 - time.monotonic()))
     return [text for text in (context, *profile) if text]
+
+
+def _known_level(retrieve, core, home: Path) -> str | None:  # noqa: ANN001
+    """The level, or None while neither the environment nor an answer in force says it: a person can have saved `off`."""
+    from_env = retrieve._canonical_level(os.environ.get("EVERMATTER_PROMINENCE"))
+    return from_env or (core.stored_hook_cadence(home, account=retrieve._account_level) and retrieve._prominence())
 
 
 def _texts(argv: list[str]) -> list[str]:
@@ -261,36 +281,46 @@ def _texts(argv: list[str]) -> list[str]:
     rows, at, fresh = gained(data.get("transcriptPath"), held.get("at", 0))
     if fresh:
         held = {}
+        forget_old(core, home)
     if any(row.get("type") == "CHECKPOINT" for row in rows):  # what these hooks added earlier is gone
         core._clear_activation_token(home, args.client, root)
         held = {name: value for name, value in held.items() if name not in ("level", "start")}
     held["at"] = at
     messages = [row.get("step_index") for row in rows if is_message(row)]
     held["message"] = messages[-1] if messages else held.get("message")
+
+    def keep() -> None:
+        core.write_nudge_file(path, json.dumps(held).encode())
+
     prompt = {"prompt": data.get("lastUserInput"), "session_id": root, "cwd": data.get("cwd")}
     new = held["message"] != held.get("answered") and isinstance(prompt["prompt"], str) and (
         not _BARE_COMMAND.match(prompt["prompt"]) and retrieve._is_typed_prompt(prompt)
     )
+    if new:
+        held["answered"] = held["message"]
+        keep()  # before the requests: when the client ends this hook for its time, the next call must not wait again
 
     context: list[str] = []
-    if args.self_hosted and new and retrieve._prominence() == "off":
-        retrieve._refresh_saved_cadence(root, prompt)
+    if args.self_hosted and new and (held.get("start") or retrieve._prominence() == "off"):
+        retrieve._refresh_saved_cadence(root, prompt, always=True)
     if args.self_hosted and not held.get("start") and retrieve._prominence() != "off":
         held["start"] = True
-        # Kept before the requests: when the client ends this hook for its time, the next call must not wait again.
-        core.write_nudge_file(path, json.dumps(held).encode())
-        context = _start_context(retrieve, prompt, started)
-    lines, level = [], retrieve._prominence()
+        keep()
+        context = _start_context(retrieve, prompt, started)  # its reply brings the level too
+        if retrieve._prominence() == "off":  # nothing was shown, so all of it is still due at another level
+            context = []
+            del held["start"]
+            core._clear_activation_token(home, args.client, root)
+    lines, level = [], _known_level(retrieve, core, home)
     if level and level != held.get("level"):
         held["level"] = level
         lines.append(retrieve.LEVEL_LINE.format(level=level))
-    if new and level != "off":
-        held["answered"] = held["message"]
+    if new and retrieve._prominence() != "off":
         lines.append(retrieve._deferred_capture_reminder(prompt))
         if level:
             with suppress(Exception):  # the other parts do not wait for it
                 lines.append(_old_plugin(retrieve, core, home, args.self_hosted))
-    core.write_nudge_file(path, json.dumps(held).encode())
+    keep()
     return [text for text in ("\n\n".join(filter(None, lines)), *context) if text]
 
 

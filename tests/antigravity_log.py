@@ -128,6 +128,8 @@ class Log:
             **fields,
         }
 
-    def stop(self, *, idle: bool = True, continuation: bool = False, last_input: str = "Compare the two lamps") -> dict:
-        ends = {"terminationReason": "NO_TOOL_CALL", "fullyIdle": idle, "continuationActive": continuation}
+    def stop(
+        self, *, idle: bool = True, continuation: bool = False, last_input: str = "Compare the two lamps", reason: str = "NO_TOOL_CALL"
+    ) -> dict:
+        ends = {"terminationReason": reason, "fullyIdle": idle, "continuationActive": continuation}
         return self.payload("Stop", last_input, executionNum=0, **ends)
