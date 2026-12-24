@@ -341,3 +341,18 @@ def test_the_core_is_asked_again_with_the_places_that_it_lacked(pages: int, plac
     assert len(asks) == asked
     assert {(token, asker) for token, _budget, asker in asks} == {("a token", confirm)}
     assert max(budget for _token, budget, _asker in asks) <= save_route.BUDGET_MS
+
+
+def test_a_governance_store_that_another_write_locks_sends_the_save_to_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a save that is refused before Python tried it, and a core that waits in its transaction for an answer
+    that never comes. The store tells of its lock with a cut, which is no `Exception`."""
+    def busy(*_: object, **__: object) -> str:
+        raise governance_store.GovernanceStoreBusy
+
+    route = SimpleNamespace(state=busy, client=SimpleNamespace(save=lambda *_, **__: save_protocol.SaveReply(
+        save_protocol.REFUSED, save_protocol.UNPLACED, unplaced=["Page.md"])))
+    assert save_route._ask(route, "add_observation", {}, "a token", {}, busy).reason == save_protocol.UNPLACED
+    assert save_protocol._confirmed({"op": "confirm", "fencing_token": 1}, busy)["holds"] is False
+    monkeypatch.setattr(save_route, "_request", busy)
+    with pytest.raises(save_route._Passed, match="^error$"):
+        save_route._save(SimpleNamespace(), Path(), "add_observation", {}, "a token", key="key", public_key=None)

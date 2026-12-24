@@ -42,6 +42,8 @@ ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in sa
 #: the core made one. Three points are no failures, but changes while the core holds the store for the save: with
 #: ``policy`` the owner adds a scope to the policy, with ``title`` another program brings a collection that is kept in
 #: files and has the title of one in the store, and with ``involvement`` the owner turns Evermatter down on this machine.
+#: With ``stuck`` the core stops there and does not run on. While the file ``unkillable`` is there, no process of the
+#: service can kill its core.
 #: A core that asks for the place of a page has not begun the save, so ``lost``, ``after`` and the changes wait for the
 #: question that brings it. A busy machine makes the core take a save back as too long in the store. Python then makes
 #: it, which is no fault that these tests are about, so the worker asks for it again. The file ``pauses`` holds how many
@@ -63,7 +65,23 @@ def ask(self, *arguments, **options):
             break
     return reply
 
-def change(point):
+unkillable = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("unkillable")
+
+def spared(kill, answer):
+    return lambda *arguments: answer if unkillable.exists() else kill(*arguments)
+
+os.killpg = spared(os.killpg, None)
+read_engine_client.ReadEngineClient._kill_engine = spared(read_engine_client.ReadEngineClient._kill_engine, False)
+
+def stop(engine):
+    os.kill(engine, signal.SIGSTOP)
+    while Path(f"/proc/{engine}/stat").read_text().rpartition(")")[2].split()[0] != "T":
+        pass
+
+def change(point, engine):
+    if point == "stuck":
+        stop(engine)
+        return
     if point == "involvement":
         prominence.write_prominence("off")
         return
@@ -85,11 +103,11 @@ def asking(self, *arguments, **options):
     engine = self._engine[0]
     if point == "before":
         os.kill(os.getpid(), signal.SIGKILL)
-    is_change, changed = point in ("policy", "title", "involvement"), []
+    is_change, changed = point in ("policy", "title", "involvement", "stuck"), []
     if is_change:
         confirm = options["confirm"]
         def changing(fencing_token):
-            change(point)
+            change(point, engine)
             changed.append(point)
             return confirm(fencing_token)
         options = {**options, "confirm": changing}
@@ -103,9 +121,7 @@ def asking(self, *arguments, **options):
         assert reply.status == save_protocol.SAVED, reply
         os.kill(os.getpid() if point == "after" else engine, signal.SIGKILL)
         return save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_exit")
-    os.kill(engine, signal.SIGSTOP)
-    while Path(f"/proc/{engine}/stat").read_text().rpartition(")")[2].split()[0] != "T":
-        pass
+    stop(engine)
     if point == "gone":
         threading.Timer(0.3, os.kill, (engine, signal.SIGKILL)).start()
     return ask(self, *arguments, **options)
@@ -401,6 +417,59 @@ def test_saves_stop_waiting_for_a_core_that_hangs(service: Service) -> None:
     assert 4 <= sum(now.values()) <= 4 + turns, (now, turns)
     # The manager may have replaced the core after its first time-out. After the second one no save waits for it.
     assert now["engine_timeout"] < 2 or now["engine_timeout"] == 2 and now["core_silent"], now
+
+
+#: What a commit moves in the store: how many the core has made, and the revision.
+MOVED = """
+import json, os, sqlite3
+from pathlib import Path
+from evermatter.collection_store import connection
+store = sqlite3.connect(connection.store_path(Path(os.environ["EVERMATTER_VAULT_PATH"])))
+print(json.dumps(store.execute("SELECT (SELECT value FROM store_meta WHERE key = 'core.commits'), revision FROM store_mode").fetchone()))
+"""
+
+
+def test_a_core_that_the_service_cannot_stop_saves_nothing_once_the_service_is_gone(service: Service) -> None:
+    """Catches a save that nobody follows, and whose caller was told that its outcome is not known. The core stands in
+    the middle of its transaction, the service can neither close nor kill it and shuts down, and then the core runs on."""
+    page, text, key = service.pages[0], "The invented pump met a core that nobody could stop.", "pump-unstoppable"
+    _on_core(service, page)
+    engine, unkillable = service.pid("engine"), service.root / "unkillable"
+    unkillable.touch()
+    (service.root / "fault").write_text("stuck")
+    try:
+        said = service.mcp("add_observation", {
+            "note": page, "category": "finding", "text": text, "unlinked_reason": "An invented remark stands alone.",
+        }, service.owner, key=key)
+        assert "error" in said, said
+
+        service.process.kill()  # the manager, which would start the worker again
+        service.process.wait()
+        for pid in service.left():
+            if pid != engine:
+                os.kill(pid, signal.SIGTERM)
+        ends = time.monotonic() + 120
+        while service.left() != [engine] and time.monotonic() < ends:
+            time.sleep(0.1)
+        assert service.left() == [engine], "the service did not end beside a core that it cannot stop"
+        logs = "".join(log.read_text(errors="replace") for log in (service.log, *(service.root / "logs").glob("*.log")))
+        assert "the save core could not be stopped" in logs, "control: the shutdown did not meet the core"
+
+        before = service.run(MOVED)
+        os.kill(engine, signal.SIGCONT)
+        ends = time.monotonic() + 30
+        while service.left() and time.monotonic() < ends:
+            time.sleep(0.1)
+        assert (service.left(), service.run(MOVED)) == ([], before), "the core outlives its service, or saved without it"
+    finally:
+        unkillable.unlink()
+        (service.root / "fault").unlink(missing_ok=True)
+        service.stop()
+    _on_core(service, page)
+    assert _times(service, page, text) == 0
+    _observe(service, page, text, key)
+    _until_none_waits(service)
+    assert _times(service, page, text) == 1
 
 
 def test_saves_while_the_core_is_restarted_are_each_made_once(service: Service) -> None:

@@ -35,6 +35,7 @@ mod recall;
 mod record;
 mod records;
 mod resident;
+mod review;
 mod rows;
 mod save;
 mod search;

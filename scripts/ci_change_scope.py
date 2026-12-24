@@ -84,6 +84,7 @@ NATIVE_PATHS = (
     "src/evermatter/collection_store/tokens.py", "src/evermatter/collection_store/writer.py",
     "src/evermatter/collection_store/connection.py", "src/evermatter/deferred_index.py",
     "src/evermatter/governance/principal.py", "src/evermatter/runtime_state.py", "src/evermatter/session_emission.py",
+    "src/evermatter/approvals_frame.py", "src/evermatter/procedure_approval.py", "src/evermatter/review_state.py",
     "src/evermatter/vocabulary/packs/core/note-types.yaml",
 )
 #: The one root Markdown file that is a package input (the sdist readme).

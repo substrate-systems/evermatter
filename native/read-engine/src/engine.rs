@@ -20,6 +20,7 @@ use crate::read;
 use crate::recall;
 use crate::records;
 use crate::resident::Resident;
+use crate::review::approvals;
 use crate::save::{Saves, CONFIRM};
 use crate::search;
 use crate::store::{Store, Window};
@@ -270,6 +271,7 @@ impl Engine {
 enum Admitted {
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
+    Reviews(Box<approvals::Admitted>),
     Search(search::Admitted),
     Recall(recall::Admitted),
 }
@@ -280,6 +282,7 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
     match request.op {
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
+        Op::Reviews => approvals::admit(request, deadline).map(|admitted| Admitted::Reviews(Box::new(admitted))),
         Op::Search => search::admit(request, resident).map(Admitted::Search),
         Op::Recall => recall::admit(request).map(Admitted::Recall),
     }
@@ -297,6 +300,7 @@ fn run(
     match admitted {
         Admitted::Read(admitted) => read::serve(request, admitted, window),
         Admitted::Records(admitted) => records::serve(request, admitted, window),
+        Admitted::Reviews(admitted) => approvals::serve(request, admitted, window),
         Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
         Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident, client),
     }

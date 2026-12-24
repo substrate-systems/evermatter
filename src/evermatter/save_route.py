@@ -294,7 +294,7 @@ class Route:
             self._stale.clear()
             try:
                 self.state(tuple({owner for command in commands() if is_on(command) for owner in _PORTED[command]}))
-            except Exception:  # noqa: BLE001 - the next save reads it itself, or passes
+            except save_protocol.FAILED:  # the next save reads it itself, or passes
                 logger.debug("the save core's state could not be read ahead", exc_info=True)
 
 
@@ -366,7 +366,7 @@ def _save(
         request = _request(manager, root, public, token, wire, key=key, public_key=public_key)
     except _Passed:
         raise
-    except Exception as error:  # noqa: BLE001 - the core knows nothing of this save yet, so it is served here
+    except save_protocol.FAILED as error:  # the core knows nothing of this save yet, so it is served here
         logger.warning("a save could not be put to the save core (%s)", type(error).__name__,
                        exc_info=logger.isEnabledFor(logging.DEBUG))
         raise _Passed("error") from None
@@ -407,7 +407,7 @@ def _ask(
         named.update(reply.unplaced)
         try:
             frame = {**frame, "state": _state(route, public, reply.unplaced, wire)}
-        except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
+        except save_protocol.FAILED as error:  # the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))
             break

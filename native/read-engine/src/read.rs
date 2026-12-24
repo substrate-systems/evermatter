@@ -483,6 +483,58 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     Ok(Admitted { state, name, page, part, loose, deadline })
 }
 
+/// The vault's configuration, for a list of pages that no surface decides: the decisions of `admit` that name no page.
+pub(crate) fn settled(request: &Request) -> Result<State, Reason> {
+    let state = request.state.get("read").cloned().and_then(|value| serde_json::from_value(value).ok());
+    let state: State = state.ok_or(Reason::BadFrame)?;
+    admit_vault(&state.vault)?;
+    if sha256::hex_digest(NOTE_TYPES_PACK.as_bytes()) != state.registry.note_types {
+        return Err(Reason::RegistrySkew);
+    }
+    governance_inert(&state.vault)?;
+    Ok(state)
+}
+
+/// Who holds an id: how many pages, and the first of them by path as it is stored.
+pub(crate) struct Held {
+    pub holders: usize,
+    pub page: Option<StoredPage>,
+}
+
+pub(crate) struct StoredPage {
+    pub path: String,
+    pub body: Vec<u8>,
+    pub revision: i64,
+}
+
+/// The holders of each id in the window's snapshot (`memory_refs.paths_for_ids_read_only`, then `get_page`). A page that
+/// a read by its path would refuse is refused here too.
+pub(crate) fn held(window: &mut Window, state: &State, ids: &[String]) -> Result<Vec<Held>, Reason> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let control = window.control();
+    custody_known(window, state, &control)?;
+    let reader = Reader { conn: window.read(Path::new(STORE_FILE))?, control: &control, state };
+    reader.parser_current()?;
+    reader.backlog_readable()?;
+    let stored = |path: String| {
+        if !served_path(&path, state) || reader.superseded(&path)? || !reader.stored_frontmatter_lacks(&path, &state.refuse_keys)? {
+            return Err(Reason::PageUnported);
+        }
+        no_symlinks(state, &path)?;
+        let row = "SELECT body, revision FROM store_pages WHERE path = ?";
+        let row = reader.conn.query_row(row, [&path], |row| Ok((row.get(0)?, row.get(1)?)));
+        let (body, revision) = row.map_err(reader.fail(Reason::PageUnported))?;
+        Ok(StoredPage { path, body, revision })
+    };
+    let one = |id: &String| {
+        let (owners, _) = reader.owners(id)?;
+        Ok(Held { holders: owners.len(), page: owners.into_iter().next().map(stored).transpose()? })
+    };
+    ids.iter().map(one).collect()
+}
+
 /// `read_page`'s arguments (`public_tools.ReadPage`): `page` with its text, with its units (`part`), for its frontmatter
 /// alone (`options.frontmatter_only`) or for one unit of it (`options.unit_ref`).
 /// `part: brief` stays with Python. A brief ranks the topic's pages with an index that the worker holds, and writes what
@@ -1239,8 +1291,16 @@ impl Reader<'_> {
     }
 
     /// The id that a waiting page's stored bytes hold, as the drain will derive it; a page the
-    /// port cannot parse refuses, since Python would count whatever it holds.
+    /// port cannot parse refuses, since Python would count whatever it holds. A page that the reference scan
+    /// skips holds none, whatever its bytes say (`memory_refs.is_scanned_page`).
     fn claimed(&self, path: &str) -> Result<Option<String>, Reason> {
+        // The scan also skips two kinds of scratch folder that the frame does not name; the store holds no page there.
+        let ScanSkip { names, prefixes } = &self.state.scan_skip;
+        let skipped = |part: &str| names.iter().any(|name| name == part) || prefixes.iter().any(|start| part.starts_with(start));
+        let page = path.starts_with(&self.state.vault.managed_prefix) && crate::derive::inputs::is_markdown(path);
+        if !page || path.split('/').any(skipped) {
+            return Ok(None);
+        }
         match self.page(path)? {
             None => Ok(None),
             Some(page) => match identity(&page.frontmatter, &self.state.names.identity_keys)? {

@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import time
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -24,12 +25,14 @@ from evermatter import (
     client_saves,
     commands,
     connected_sources,
+    foreground_priority,
     read_door,
     read_door_control,
     read_door_serve,
     read_engine_client,
     read_gate,
     recall_canary,
+    request_budget,
     runtime_state,
     server,
     source_corrections,
@@ -41,7 +44,9 @@ from evermatter import (
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
 from evermatter.governance import egress, principal, raw_protection, receipts
+from evermatter.governance import store as governance_store
 from evermatter.read_door_process import DOOR
+from evermatter.read_door_shadow import Read, Shadow
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
 
@@ -136,6 +141,35 @@ def test_a_reply_of_the_engine_leaves_scrubbed_and_receipted(door):
     way, reply, receipts = door()
     assert way == "served" and "# Deploy" in str(reply) and "abcdef0123456789" not in str(reply)
     assert len(receipts) == 1
+
+
+@pytest.mark.parametrize(("stop", "reason"), [
+    (request_budget.ReadBudgetExhausted, "deadline"), (governance_store.GovernanceStoreBusy, "deadline"),
+    (foreground_priority.BulkCancelled, "error"),
+], ids=["time", "lock", "other"])
+def test_a_read_that_is_stopped_in_the_door_is_listed_as_handed_back(ask, door, vault, monkeypatch, stop, reason):
+    """Catches a read that ran out of its time after the engine answered, and that the status then leaves out like a request
+    that never was a read of the door's: the door looks better than it is. None of these errors is an ``Exception``."""
+    def stops(*_what, **_how):
+        raise stop
+
+    def late():
+        monkeypatch.setattr(egress, "postfilter", stops)
+
+    if reason == "error":
+        with pytest.raises(stop):
+            door(OTHER, meanwhile=late)
+    else:
+        assert door(OTHER, meanwhile=late)[0] == reason
+    attempt = ask.attempts[-1]
+    assert (attempt.served, attempt.reason) == (False, reason)
+    never = read_door.Attempt()
+    assert never.reason == "not_dispatched", "control: a request that no tool dispatched keeps its own reason"
+    with closing(Shadow(vault)) as status:
+        for read in (attempt, never):
+            status.keep([Read("read_memory", reason=read.reason)], [])
+        assert [line["reason"] for line in status.handed_back()] == [reason]
+        assert status.summary()["read_memory"]["this_release"]["handed_back"] == {reason: {"count": 1, "share": 1.0}}
 
 
 def test_a_served_read_leaves_the_rows_of_the_workers_own(ask, door, vault, tmp_path, monkeypatch):

@@ -26,11 +26,15 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import __version__, read_engine_client
+from . import __version__, read_engine_client, request_budget
 from .governance.principal import effective_principal
 from .read_engine_client import EngineFailure
 
 logger = logging.getLogger(__name__)
+
+#: What a check or a read of a save raises when it fails. The governance store tells of another write's lock with a cut,
+#: which is no `Exception`, so that no read answers without the store.
+FAILED = (Exception, request_budget.ReadBudgetExhausted)
 
 #: The public commands that the core knows. Rust's ``save::Command`` holds the same set.
 COMMANDS = (  # nosemgrep: ep-word-set -- the wire's closed set of commands
@@ -268,7 +272,7 @@ def _confirmed(question: dict[str, Any], confirm: Callable[[int], str | None] | 
     if confirm is not None:
         try:
             governance, holds = confirm(question["fencing_token"]), True
-        except Exception as error:  # noqa: BLE001 - a lease that was taken over, and a coordinator that is not there
+        except FAILED as error:  # a lease that was taken over, and a coordinator that is not there
             logger.info("a save was not confirmed to the save core (%s)", type(error).__name__)
     return {**{name: question.get(name) for name in ("id", "op", "token")}, "holds": holds, "governance": governance}
 
