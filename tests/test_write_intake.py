@@ -731,7 +731,7 @@ def test_a_full_queue_denies_no_save_that_its_claim_may_hold(
         else:
             assert (refused.value.code, refused.value.details["cause"]) == ("WRITE_INTAKE_BUSY", "write_intake_full")
             assert "not known whether an earlier send" in refused.value.message
-            assert "This send saved nothing" in refused.value.remediation
+            assert "this send saved nothing, no copy of it is kept" in refused.value.message
         with request_scope(caller):
             write_intake_kept.keep_exit(vault, observe, _REMARK, refused.value)
         assert _kept_rows(vault) == [] and [item["ref"] for item in _queue_listing(vault)] == [ahead]
@@ -2600,11 +2600,12 @@ def test_another_sign_ins_identical_call_after_the_earlier_save_was_refused_runs
     assert ref not in _unsettled_refs(_send(remember, vault, _remember_kwargs(vault, 986), principal=later))
 
 
+@pytest.mark.parametrize("claim", ["free", "unread"])
 def test_another_sign_ins_identical_call_meets_a_queued_save_whose_login_ended_ends_it_and_runs_once(
-    vault: Path, managers, monkeypatch: pytest.MonkeyPatch
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch, claim: str
 ) -> None:
     """Defect: the later sign-in was told the save was queued, though its login had ended and it could never run
-    (task 3.2)."""
+    (task 3.2). The failure also denied a save whose claim nobody had read."""
     _writer, holder = managers
     ended: set[str] = set()
     sender, later = _sign_ins_of_one_client(monkeypatch, ended=ended)
@@ -2614,7 +2615,7 @@ def test_another_sign_ins_identical_call_meets_a_queued_save_whose_login_ended_e
     write_intake.start(vault)
     try:
         remember, arguments = _command("remember"), _remember_kwargs(vault, 987)
-        with _Hold(holder, vault):
+        with _Hold(holder, vault), _unread_claims(monkeypatch) if claim == "unread" else nullcontext():
             ref = _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"]
         ended.add("login-a")
 
@@ -2623,6 +2624,7 @@ def test_another_sign_ins_identical_call_meets_a_queued_save_whose_login_ended_e
         assert ref not in json.dumps(answer), answer
         refused = write_intake.read(vault, ref=ref)["queued_write"]
         assert (refused["state"], refused["error"]["code"]) == ("failed", "INTAKE_LOGIN_REVOKED")
+        assert refused["error"]["committed"] is (None if claim == "unread" else False), refused
     finally:
         write_intake.stop(vault)
     # The stopped drainer never recounted its queue, so the new save waits behind that count for a running drainer.

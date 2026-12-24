@@ -3442,6 +3442,16 @@ def test_a_claim_says_whether_its_save_is_free_open_settled_or_saved(
     assert said is writer_lease_module.ClaimState[expected]
 
 
+def _store_with_an_unknown_claim(tmp_path: Path):
+    """A claim store whose key `k` holds a first send of unknown outcome, and that row without its key and digest."""
+    store = LeaseManager(LeaseConfig(state_dir=tmp_path), clock=Clock(100_000.0)).idempotency
+    row = ("completed", writer_lease_module._OUTCOME_UNKNOWN_PAYLOAD, 90_000.0, None, "first", "token", b"secret")
+    with sqlite3.connect(store.path) as connection:
+        connection.execute("INSERT INTO mutations(key, digest, state, result, updated_at, owner, attempt_id, commit_token, "
+                           "commit_secret) VALUES ('k', 'same', ?, ?, ?, ?, ?, ?, ?)", row)
+    return store, row
+
+
 @pytest.mark.parametrize(("ends", "after"), [
     ("refused_before_it_ran", "UNKNOWN"), ("refused_by_the_leaf", "UNKNOWN"),
     ("refused_with_a_receipt", "FREE"),  # the receipt runs the call under this key
@@ -3450,12 +3460,8 @@ def test_a_claim_says_whether_its_save_is_free_open_settled_or_saved(
 def test_an_unknown_claim_stands_until_a_run_that_replaced_it_writes(tmp_path: Path, ends: str, after: str) -> None:
     """Defect: a call replaced the unknown claim of its first send, and a busy store then refused it. The key was free, so
     the next answer denied a save that may have landed."""
-    store = LeaseManager(LeaseConfig(state_dir=tmp_path), clock=Clock(100_000.0)).idempotency
+    store, stands = _store_with_an_unknown_claim(tmp_path)
     whole = committed_terminal({"path": "A page.md"}, request_id="r", receipt_id="c", idempotency_key=None)
-    stands = ("completed", writer_lease_module._OUTCOME_UNKNOWN_PAYLOAD, 90_000.0, None, "first", "token", b"secret")
-    with sqlite3.connect(store.path) as connection:
-        connection.execute("INSERT INTO mutations(key, digest, state, result, updated_at, owner, attempt_id, commit_token, "
-                           "commit_secret) VALUES ('k', 'same', ?, ?, ?, ?, ?, ?, ?)", stands)
 
     @contextmanager
     def guard():
@@ -3477,6 +3483,23 @@ def test_an_unknown_claim_stands_until_a_run_that_replaced_it_writes(tmp_path: P
         with sqlite3.connect(store.path) as connection:
             assert connection.execute("SELECT state, result, updated_at, owner, attempt_id, commit_token, commit_secret "
                                       "FROM mutations").fetchall() == [stands]
+
+
+def test_a_refused_run_puts_no_unknown_claim_over_a_newer_one(tmp_path: Path) -> None:
+    """Realistic failure: another process takes the key while this run is refused. With the unknown claim in place of
+    the newer one, the next call runs beside a save that still runs."""
+    store, _ = _store_with_an_unknown_claim(tmp_path)
+
+    def leaf():
+        with sqlite3.connect(store.path) as another_process:
+            assert another_process.execute("UPDATE mutations SET attempt_id = 'newer' WHERE state = 'executing'").rowcount
+        raise OpError("MUTATION_BUSY", "busy")
+
+    with pytest.raises(OpError, match="busy"):
+        store.run("k", "same", leaf, expires_after=600.0, operation_guard=nullcontext, commit_observed=lambda: False,
+                  unknown_hold=lambda: None)
+    with sqlite3.connect(store.path) as connection:
+        assert connection.execute("SELECT state, attempt_id FROM mutations").fetchall() == [("executing", "newer")]
 
 
 def test_identical_retry_never_replays_an_outcome_unknown_execution(

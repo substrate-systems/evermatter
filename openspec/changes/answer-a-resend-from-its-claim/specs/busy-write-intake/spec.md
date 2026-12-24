@@ -186,7 +186,7 @@ A busy refusal of an eligible save SHALL say `committed: false` only when the ke
 
 ### Requirement: A queue without room does not deny a save
 
-When the queue cannot take a call whose claim is unread or unknown, the call SHALL answer a retryable refusal with `committed: null`. This SHALL hold when the queue is full, has not counted yet what it holds, or already holds the most saves of a login that is not verified. The refusal SHALL say that it is not known whether an earlier send landed, and SHALL ask for the same call again.
+When the queue cannot take a call whose claim is unread or unknown, the call SHALL answer a retryable refusal with `committed: null`. This SHALL hold when the queue is full, has not counted yet what it holds, or already holds the most saves of a login that is not verified. The refusal SHALL say that this send saved nothing, that no copy of it is kept, and that it is not known whether an earlier send landed. It SHALL ask for the same call again.
 
 #### Scenario: A full queue and a claim that cannot be read
 

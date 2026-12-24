@@ -5897,8 +5897,9 @@ def _undenied(full: _IntakeCapacityRefusal) -> _IntakeCapacityRefusal:
     would write that save twice. The same call sent again is judged by its claim.
     """
     return type(full)(
-        full.code, f"{full.message}, and {_EARLIER_SEND_UNKNOWN}",
-        f"This send saved nothing. {str(full.remediation).rstrip('.')}, with the same idempotency key if it carried one.",
+        # In the message, because a reply that names a retry leaves out the remediation.
+        full.code, f"{full.message}; this send saved nothing, no copy of it is kept, and {_EARLIER_SEND_UNKNOWN}",
+        f"{str(full.remediation).rstrip('.')}, with the same idempotency key if it carried one.",
         details={**full.details, "committed": None},
     )
 

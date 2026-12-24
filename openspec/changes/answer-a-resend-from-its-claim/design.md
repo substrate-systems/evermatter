@@ -55,7 +55,7 @@ A claim that proves a commit answers the committed-uncertain error, and tells th
 
 ### 4. A full queue keeps no input of a call whose claim is unread or unknown
 
-The queue can refuse a call: it is full, or it holds the most saves of a login that is not verified yet. If the call's claim is unread or unknown, the refusal says `committed: null`, that this send saved nothing, and that the same call can be sent again. Nothing is kept. Within the retry window, the same call sent again is judged by its claim.
+The queue can refuse a call: it is full, or it holds the most saves of a login that is not verified yet. If the call's claim is unread or unknown, the refusal says `committed: null`, that this send saved nothing, that no copy of it is kept, and that the same call can be sent again. Within the retry window, the same call sent again is judged by its claim.
 
 Alternatives:
 
@@ -74,3 +74,5 @@ The call's own way deletes an expired claim before it compares arguments. The lo
 - [A refusal with an unknown outcome keeps no input] → The refusal says that this send saved nothing and asks for the same call again. A client that does not send it again loses the save if no earlier send landed. One that sends it again after the retry window of a landed save stores it twice.
 - [The queue gives up a save whose claim it never asked] → Its receipt and each answer about it say `committed: null`. By default the queue gives up after thirty minutes, and the claim of a save without a key of its own ends after ten. The same call sent again is then queued again, and if another save has removed the expired claim, the text is stored twice. The failure therefore says to read the target first. The later notice of failed saves still says that the save was not saved, and asks for it again.
 - [A refusal without a write lands just as the caller leaves with a receipt] → The unknown claim can stand again before the call is marked as receipted. The receipt then ends as not confirmed, and the call is not run again by itself.
+- [A send that is refused for good lies between an unknown save that had landed and its resend] → The text stands twice, and the reply does not name the second copy. This was so before.
+- [A queued resend of an unknown save is refused for good in its turn] → The key is free then, and the receipt says `committed: false`. Only the call's own way keeps the unknown claim. A later change can give the queue the same rule.
