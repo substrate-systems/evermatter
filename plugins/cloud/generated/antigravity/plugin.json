@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "evermatter",
   "displayName": "Evermatter",
-  "version": "0.259.0",
+  "version": "0.259.1",
   "description": "Living memory and knowledge for your AI assistants, grounded in the sources you saved. Recalls past work and saves decisions at the level you choose.",
   "logo": "assets/icon.png",
   "suggestedPrompts": [

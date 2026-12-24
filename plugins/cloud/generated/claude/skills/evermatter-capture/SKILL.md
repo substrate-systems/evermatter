@@ -2,7 +2,7 @@
 name: evermatter-capture
 description: 'Save what a conversation settled into Evermatter: a conclusion, a decision, a fact about a person or thing, a recurring item or measurement, or a proof file. Use when the user says save, remember, log or file this, or when the session lands on something durable that the engagement level allows you to capture.'
 metadata:
-  skill_contract: 0.259.0
+  skill_contract: 0.259.1
   version: "0.2.0"
 ---
 
@@ -36,7 +36,7 @@ is durable: save it when it is agreed, as `proactive_capture` allows.
 1. Find where it belongs before you write. Reuse the `recall_context` packet if the conversation holds one; otherwise call `recall_context(turn=<the request>)`. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and use it as the user's own saved preferences for what to capture and where it goes, within what they ask for now. Look at its `skills` for a Records collection that fits, and use `search_memory` for a named thing the packet does not cover.
 2. Split the material into objects that a later question would ask for separately, and give each one home:
    - a raw text or file the user shares: `save_source` (`content` or `files`, with `source_kind` and `domain`);
-   - a proof file (a receipt, label, invoice, warranty): `save_evidence(files=...)` in the turn it arrives, or `upload_files(lane="evidence", ...)` when you hold no file handle, and put the returned `cite` wikilink in the text you write about it. Keep identity, health and financial documents in full and name their classes in `sensitivity`; never keep an authenticator (a payment card number, a security code, a password or a live credential), and ask for a copy with it covered ([page types](../evermatter/references/page-types.md#sensitivity));
+   - a proof file (a receipt, label, invoice, warranty): `save_evidence(files=...)` in the turn it arrives, or [the route for a file with no handle](../evermatter/references/upload-block.md), and put the returned `cite` wikilink in the text you write about it. Keep identity, health and financial documents in full and name their classes in `sensitivity`; never keep an authenticator (a payment card number, a security code, a password or a live credential), and ask for a copy with it covered ([page types](../evermatter/references/page-types.md#sensitivity));
    - a fact that a shared picture or file clearly shows, such as a purchase, a thing the person owns or a booked event: capture that fact where steps 3 to 5 put it, beside the file, as if the person had said it; what it only suggests is saved as unsure or not at all;
    - a recurring named item or measurement: a Records row (step 3);
    - something the person reports as done, such as a file posted, sent or published: a dated Records row (step 3) that links the kept file;

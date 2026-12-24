@@ -8,13 +8,15 @@ chosen files, use the import rows in [tools](tools.md#intent-to-call) instead.
 
 ## Cloud prerequisites
 
-Call `observe_transfer(action="import_handoff")` first. Give the person the link in `open_import`. It opens their
-signed-in Home page, where they choose "Add files" and pick the files, a ZIP or an export. A folder goes as a ZIP.
+Call `observe_transfer(action="import_handoff")` first. In `routes`, take the `home_url` of the entry whose `kind` is
+`browser`. It opens the person's signed-in Home page, where they choose "Add files", or "Add", and pick files, a folder,
+a ZIP or an export. Skip the `cli` entry: it needs a program that this plugin does not ship. `open_import` shows an
+import that is not finished yet: read its progress first and agree with the person whether to continue it.
 Run no command for an import, install nothing, and never upload a folder's files yourself.
 
 ## Flow
 
-1. Give the person the Home link from `open_import`. They add the files there. When the page says that
+1. Give the person the `home_url` of the `browser` route. They add the files there. When the page says that
    the files do not fit, tell the person, and keep the source folder.
 2. Wait until the import, or its first window, reads `done`. On Cloud, poll `observe_transfer`.
    `inspect_memory(operation="imports.status")` lists each landed window's ID.
@@ -31,16 +33,15 @@ Run no command for an import, install nothing, and never upload a folder's files
      registers the stage under your login, which resumes one whose login ended, and files nothing
      in the call.
 
-   To file at once, call `manage_memory(operation="imports.file", arguments={"path": "<stage path>"})`, or
-   with an uploaded archive `arguments={"upload": "<token>"}`. Never pass both. Add `collection` when
+   To file at once, call `manage_memory(operation="imports.file", arguments={"path": "<stage path>"})`. Add `collection` when
    the person names one. While the reply says `filing: "working"`, call again with the same `path`
    and the reply's `continuation`. Stop at `done` or `stopped`. The server plans, applies and
    finishes each page itself, and retries a failed file once.
-   - A repeat with the same `upload` or `path` carries on the same import and unpacks nothing again.
+   - A repeat with the same `path` carries on the same import and unpacks nothing again.
    - When filing stops for space, tell the person. Call again with the `continuation` once space is
      free. An archive stays held unless the reply says it was not kept.
    - When filing stops for another reason, report the reason and the progress counts. Files already
-     filed stay filed. A refused archive must be fixed, packed and uploaded again.
+     filed stay filed. A refused archive must be fixed, packed and added again on the Home page.
    - The reply's `person` list names what only the person can do. Do none of it without asking.
 4. Use the step path when the folder has own-note rules or the person wants hidden files filed:
    `imports.file` applies neither. Call `imports.start` on the stage, then `imports.select`,

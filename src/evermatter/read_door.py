@@ -299,8 +299,8 @@ COLD_TITLES = "python_cold_titles"
 #: the Source that it was compiled from, to follow a replaced page to the current one, or to find the method that a
 #: collection names. Its leads may then be other ones than the engine's, or say less.
 COLD_LEADS = "python_cold_leads"
-#: What a worker marks when its own search was cut: it was still starting up, ran out of time, or one of its methods
-#: failed. It says so to its caller, and its hits are then no measure of the engine's.
+#: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, or one of its
+#: methods failed. Its hits or its leads are then no measure of the engine's.
 CUT_SEARCH = "python_cut_search"
 #: What a recall marks when it served the map of an earlier build. The engine reads the rows as they stand, so this reply
 #: is no measure of the engine's until the worker was asked once more without that map (``asked_anew``).

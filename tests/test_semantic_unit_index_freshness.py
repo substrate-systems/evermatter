@@ -744,3 +744,131 @@ def test_rebuild_and_writer_preflight_share_all_attached_project_scopes(
 
     assert [unit.category for unit in preflight.document.units] == ["config"]
     assert rebuilt.document == preflight.document
+
+
+def test_a_statistics_build_holds_one_batch_of_interpreted_parents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build over the whole corpus gives the figures of one batch, and holds no more than a batch meanwhile."""
+    import uuid
+
+    parents = set()
+    for index in range(30):
+        path = tmp_path / "Knowledge Base/Notes" / f"parent-{index:02d}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Every third parent has more units than one batch holds, so it continues into the next.
+        units = [f"- [fact] harbor tide {index} gauge {unit} ^u{unit}" for unit in range(7 if index % 3 == 0 else 2)]
+        path.write_text(
+            f"---\ntype: insight\nexomem_id: {uuid.uuid5(uuid.NAMESPACE_URL, str(index))}\n---\n# P\n\n"
+            + "\n".join(units) + "\n",
+            encoding="utf-8",
+        )
+        parents.add(path.relative_to(tmp_path).as_posix())
+    find_module.clear_cache()
+    lexstore.ensure_fresh(tmp_path)
+
+    interpret, held = semantic_index.Interpretations.parent, []
+
+    def counted(self, path, metadata):
+        selected = interpret(self, path, metadata)
+        held.append(len(self._parents))
+        return selected
+
+    monkeypatch.setattr(semantic_index.Interpretations, "parent", counted)
+
+    def build(batch: int) -> tuple:
+        monkeypatch.setattr(lexstore, "_OCCURRENCE_TRANSPORT_BATCH", batch)
+        held.clear()
+        connection = lexstore.get_store(tmp_path)._connect()
+        try:
+            connection.execute("BEGIN")
+            view = lexstore._SelectedUnits(tmp_path, connection, admitted=parents)
+            entry = lexstore.LexicalStore(tmp_path)._admitted_unit_statistics(connection, "kb", parents, view)
+            interpretations, most = len(held), max(held)
+            assert not view.interpretations._parents and not view.parents._parents and not view.parents._stored
+            # A released parent still answers, with the same unit and the same instance.
+            for rows in entry.occurrences.values():
+                for _rowid, path, key in rows[:1]:
+                    assert view.instance(path) == "public"
+                    assert view.unit(path, key) is not None
+        finally:
+            connection.close()
+        figures = entry.statistics
+        return (
+            interpretations, most, figures.pages, figures.average_length, dict(figures.document_frequency),
+            figures.idf_floor, dict(entry.representatives), dict(entry.occurrences), entry.fingerprint,
+        )
+
+    whole, batched = build(10_000), build(4)
+    assert whole[0] == batched[0] == len(parents)
+    assert whole[1] == len(parents)
+    assert batched[1] <= 4 + 1
+    assert whole[2:] == batched[2:]
+
+
+@pytest.mark.parametrize("budgeted", [False, True])
+def test_a_search_that_builds_the_statistics_interprets_each_parent_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budgeted: bool
+) -> None:
+    """The search keeps the units that it reads after the build, up to a fixed number, and no whole parent."""
+    import uuid
+
+    from evermatter import bm25, working_set_runtime
+
+    parents = set()
+    for index in range(24):
+        path = tmp_path / "Knowledge Base/Notes" / f"parent-{index:02d}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\ntype: insight\nexomem_id: {uuid.uuid5(uuid.NAMESPACE_URL, str(index))}\n---\n# P\n\n"
+            f"- [fact] {'harbor' if index % 2 else 'meadow'} tide {index} ^u0\n- [fact] plain gauge {index} ^u1\n",
+            encoding="utf-8",
+        )
+        parents.add(path.relative_to(tmp_path).as_posix())
+    find_module.clear_cache()
+    lexstore.ensure_fresh(tmp_path)
+    monkeypatch.setattr(lexstore, "_OCCURRENCE_TRANSPORT_BATCH", 4)
+
+    interpret, interpreted = semantic_index.Interpretations.parent, []
+    monkeypatch.setattr(
+        semantic_index.Interpretations, "parent",
+        lambda self, path, metadata: interpreted.append(path) or interpret(self, path, metadata),
+    )
+    views, view_type = [], lexstore._SelectedUnits
+
+    def viewed(*args, **kwargs):
+        views.append(view_type(*args, **kwargs))
+        return views[-1]
+
+    monkeypatch.setattr(lexstore, "_SelectedUnits", viewed)
+    store = lexstore.get_store(tmp_path)
+
+    def search(*, cold: bool) -> list:
+        if cold:
+            store._unit_bases.clear()
+            store._admitted_statistics.clear()
+        interpreted.clear()
+        views.clear()
+        query = {
+            "query_units": bm25.token_units("harbor", query=True),
+            "term_budget": working_set_runtime.material_term_budget(),
+        } if budgeted else {}
+        result = store.search_semantic_units_result(
+            [] if budgeted else bm25.tokenize("harbor", query=True), 50, ("fact",), (), "kb", None,
+            admitted_parent_paths=parents, **query,
+        )
+        assert result.readiness.complete
+        return list(result.value)
+
+    first = search(cold=True)
+    assert len(first) == len(parents) // 2
+    assert sorted(interpreted) == sorted(parents)
+    assert max(len(view.kept_units) for view in views) == len(first)
+
+    warm = search(cold=False)
+    assert warm == first and len(interpreted) == len(first)
+
+    monkeypatch.setattr(lexstore, "_KEPT_QUERY_UNITS", 3)
+    assert search(cold=True) == first
+    assert max(len(view.kept_units) for view in views) == 3
+    assert len(interpreted) == len(parents) + len(first) - 3

@@ -4,8 +4,7 @@ Calls ran past their budget while the request thread waited on cold reads on pat
 deadline: a ranking query, the catalogue row fill, the dataset value lane and the semantic-unit lane
 that starts after its deadline. Each test runs the service's managed recall, injects one slow
 read at that boundary and holds the call, on a short budget, to its budget plus the delivery reserve.
-A read that began before the deadline and is not a catalogue query, such as a cold unit matrix load,
-runs whole and is not tested here. Invented names only.
+The statement vector lane's own stops are in `test_vector_search_deadline.py`. Invented names only.
 """
 
 from __future__ import annotations
