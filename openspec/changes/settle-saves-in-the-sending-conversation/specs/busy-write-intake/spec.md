@@ -117,7 +117,7 @@ The `unsettled_writes` block of "Unsettled saves stay on every reply until their
 #### Scenario: The block names the save inside the window
 
 - **WHEN** a failed save is inside its window
-- **THEN** the reply's `unsettled_writes` lists it with its reference and title, as before
+- **THEN** the reply's `unsettled_writes` lists it with its reference and, outside a compact recall, its title, as before
 
 #### Scenario: Both channels agree
 
