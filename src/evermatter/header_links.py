@@ -15,6 +15,10 @@ from dataclasses import dataclass
 
 import yaml
 
+#: The scanner behind the loader that reads the page (`vault._YAML_SAFE_LOADER`), so both see the same values. The
+#: Python one takes a second for a few kilobytes of open brackets.
+_SCANNER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 
 def quoted_text(style: str, text: str) -> str | None:
     """What `text`, written inside a YAML scalar quoted with `style`, reads back as; None when it does not read.
@@ -103,7 +107,7 @@ class LinkQuoting:
     def _scan(self) -> list[Value]:
         base, stop = self._span
         try:
-            tokens = list(yaml.scan(self._text[base:stop]))
+            tokens = list(yaml.scan(self._text[base:stop], Loader=_SCANNER))
         except yaml.YAMLError:
             return []
         found: list[Value] = []

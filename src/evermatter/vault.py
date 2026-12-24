@@ -10065,8 +10065,10 @@ def _scan_wikilinks(text: str) -> list[tuple[int, str, str]]:
     quoting = header_links.LinkQuoting(scanned)
     at = 0
     for lineno, line in enumerate(scanned.splitlines(keepends=True), start=1):
+        context = None  # Taken once: a copy of the line for each link costs the square of a long line.
         for m in iter_wikilinks(_WIKILINK_PATTERN, line):
-            out.append((lineno, line.strip()[:240], quoting.read(at + m.start(), m.group(1)).strip()))
+            context = line.strip()[:240] if context is None else context
+            out.append((lineno, context, quoting.read(at + m.start(), m.group(1)).strip()))
         at += len(line)
     return out
 
