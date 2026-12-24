@@ -6483,6 +6483,18 @@ def intake_key_of(claim: str) -> str:
     return _intake_key(digest, key)
 
 
+def takes_claim(claim: str, command: Any, arguments: Mapping[str, Any]) -> bool:
+    """Whether a queued call, stored as it came, has the payload of this claim (`_claim_name`)."""
+    if command.name == "edit_memory":
+        from .edit_operations import normalize_edit_surface_arguments
+
+        try:
+            arguments = normalize_edit_surface_arguments(dict(arguments))
+        except ValueError:
+            return False  # an edit that the dispatcher refuses by name takes no claim
+    return _command_digest(command, _replay_route(command, dict(arguments)).kwargs) == claim.partition(":")[0]
+
+
 def replay_origin(
     command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
 ) -> ReplayOrigin | None:

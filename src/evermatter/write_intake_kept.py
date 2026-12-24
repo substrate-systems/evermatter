@@ -1737,18 +1737,30 @@ def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> str | 
 
 def _waits_in_queue(conn: sqlite3.Connection, intake_id: str) -> bool:
     """Whether the row's own call was sent again and is queued. A queued save takes its claim only when it runs."""
-    from . import write_intake
-    from .writer_lease import intake_key_of
+    from . import commands, write_intake, write_intake_access, writer_lease
+    from .command_surface import resolve_command
 
     claim = "resend_claim" if _names_resend_claims(conn) else "NULL"
-    row = conn.execute(f"SELECT origin, {claim} AS claim FROM intake WHERE id = ?", (intake_id,)).fetchone()
+    row = conn.execute(
+        f"SELECT origin, command, scope, {claim} AS claim FROM intake WHERE id = ?", (intake_id,)).fetchone()
     if row is None:
         return False
-    origin = row["origin"] or (intake_key_of(row["claim"]) if row["claim"] else None)
-    return origin is not None and conn.execute(
-        f"SELECT 1 FROM intake WHERE origin = ? AND state IN ('{write_intake.QUEUED}', '{write_intake.APPLYING}') "
-        "AND id != ?", (origin, intake_id),
-    ).fetchone() is not None
+    waiting = f"state IN ('{write_intake.QUEUED}', '{write_intake.APPLYING}') AND id != ?"
+    origin = row["origin"] or (writer_lease.intake_key_of(row["claim"]) if row["claim"] else None)
+    if origin is not None and conn.execute(
+        f"SELECT 1 FROM intake WHERE origin = ? AND {waiting}", (origin, intake_id)).fetchone() is not None:
+        return True
+    if row["claim"] is None:
+        return False
+    # The queue files an edit under the JSON that came, and its claim covers the normalised form, so compare payloads.
+    command = resolve_command(row["command"], commands.PRODUCT_COMMANDS)
+    return command is not None and any(
+        write_intake_access.recorded_scope(json.loads(queued["principal"])) == row["scope"]
+        and writer_lease.takes_claim(row["claim"], command, json.loads(queued["arguments"]))
+        for queued in conn.execute(
+            f"SELECT arguments, principal FROM intake WHERE command = ? AND arguments IS NOT NULL AND {waiting}",
+            (row["command"], intake_id))
+    )
 
 
 def files_sent(conn: sqlite3.Connection, intake_id: str) -> tuple[int, bool]:
