@@ -597,7 +597,7 @@ fn governance_inert(vault: &Vault) -> Result<(), Reason> {
 fn unapproved(vault: &Vault, id: &str) -> Result<(), Reason> {
     let root = Path::new(&vault.root);
     let ledgers = Path::new(&vault.approvals).strip_prefix(root).ok().and_then(Path::to_str).ok_or(Reason::Approval)?;
-    match Root::open(root).map_err(|_| Reason::Approval)?.file(&format!("{ledgers}/{id}"), libc::O_PATH) {
+    match Root::open(root).map_err(|_| Reason::Approval)?.look(&format!("{ledgers}/{id}")) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         _ => Err(Reason::Approval),
     }
@@ -1640,7 +1640,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         _ => None,
     };
     if let (Part::Unit(asked), Some(units)) = (&admitted.part, &units) {
-        let (mut fields, found) = units.one(asked, &page.frontmatter)?;
+        let (mut fields, found) = units.one(&reader, asked, &page.frontmatter)?;
         fields.extend(evidence_version(&page).filter(|_| raw && found));
         return Ok(served(request, &page, memory_ref, fields, Vec::new(), false, revision));
     }
@@ -1992,6 +1992,8 @@ fn missing_ref(request: &Request, id: &str, revision: Option<i64>) -> Reply {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// Catches an engine that refuses every read once the vault holds a receipt, a curation run or an access file, and
@@ -2040,6 +2042,41 @@ mod tests {
         assert_eq!(governance_inert(&vault), Err(Reason::Governance), "another file than the worker loaded");
         fs::remove_file(&tiers).unwrap();
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Catches an engine that answers for a unit whose links Python shows, or of which Python says that it cannot tell.
+    #[test]
+    fn a_unit_with_a_stored_link_is_left_to_python() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (state, control) = (state(), Control::new(Instant::now() + Duration::from_secs(60), None));
+        let reader = Reader { conn: &conn, control: &control, state: &state };
+        let source = units::Source { path: "Quay.md", sha256: "now", revision: 1, body: "", parent: String::new() };
+        let look = |name| units::unlinked(&reader, &source, name);
+        assert_eq!(look(None), Err(Reason::UnitLinks), "a store that keeps no links");
+        conn.execute_batch(
+            "CREATE TABLE store_unit_ids(id, parent_path, parent_ref, anchor);\
+             CREATE TABLE store_relationships(id, source_unit_id, retired_revision);\
+             CREATE TABLE graph_nodes(node_key, metadata);\
+             INSERT INTO store_unit_ids VALUES('1', 'Quay.md', NULL, 'linked'), ('2', 'Quay.md', NULL, 'retired');\
+             INSERT INTO store_unit_ids VALUES('3', 'Pier.md', NULL, 'free');\
+             INSERT INTO store_relationships VALUES('a', '1', NULL), ('b', '1', 4), ('c', '2', 4), ('d', '3', NULL);",
+        )
+        .unwrap();
+        assert_eq!(look(Some("retired")), Err(Reason::UnitLinks), "a page that the graph does not have");
+        for (hash, parser, complete, retired) in [
+            ("now", 17, true, Ok(())),
+            ("before", 17, true, Err(Reason::UnitLinks)),
+            ("now", 16, true, Err(Reason::UnitLinks)),
+            ("now", 17, false, Err(Reason::UnitLinks)),
+        ] {
+            let row = serde_json::json!({"structural": {
+                "parent_source_hash": hash, "parser_version": parser, "structural_complete": complete}});
+            conn.execute("DELETE FROM graph_nodes", []).unwrap();
+            conn.execute("INSERT INTO graph_nodes VALUES('file:Quay.md', ?)", [row.to_string()]).unwrap();
+            assert_eq!(look(Some("retired")), retired, "{row}");
+            assert_eq!(look(Some("linked")), Err(Reason::UnitLinks), "{row}");
+            assert_eq!((look(Some("free")), look(None)), (Ok(()), Ok(())), "{row}");
+        }
     }
 
     fn state() -> State {
