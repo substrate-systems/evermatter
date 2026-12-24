@@ -148,7 +148,7 @@ fn mentions(recall: &Recall, draft: &Draft, rules: &Rules) -> Result<Vec<(String
             if link.contains("<!--") {
                 return Err(Reason::PageUnported);
             }
-            if !link.trim().is_empty() && !links.contains(&link) {
+            if !link.trim_matches(fold::is_space).is_empty() && !links.contains(&link) {
                 links.push(link);
             }
         }

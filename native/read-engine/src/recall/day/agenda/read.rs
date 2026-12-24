@@ -297,7 +297,7 @@ fn statuses(reader: &Reader, id: &str) -> Result<Vec<String>, Reason> {
     found
 }
 
-/// `agenda._RECORDS_UPCOMING` for one collection: the rows that a date in the days ahead can name, each by a seek.
+/// The rows of one collection that a date in the days ahead can name, each by a seek (`agenda._RECORDS_UPCOMING`).
 static UPCOMING: LazyLock<String> = LazyLock::new(|| {
     let kinds = [("date", "d"), ("datetime", "t")];
     let mut seeks = Vec::new();

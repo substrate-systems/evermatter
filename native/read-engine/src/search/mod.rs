@@ -67,8 +67,9 @@ use values::Found;
 const RERANK_WORDS: usize = 5;
 /// `CandidateBundle.neutral_prefix`: the first places of the ranking without the type factors.
 const NEUTRAL: usize = 3;
-/// `page_citations.RECALL_CITATIONS` and `_HIT_ITEM`: how many citations a hit names, and what it says of each.
+/// `page_citations.RECALL_CITATIONS`: how many citations a hit names.
 const CITATIONS: usize = 3;
+/// `page_citations._HIT_ITEM`: what a hit says of each.
 const CITATION: [&str; 4] = ["ref", "label", "collection_title", "field"];
 
 /// The `search` part of a request's `state`, as `read_engine_search_state.search_frame_state` builds it.

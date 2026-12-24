@@ -317,31 +317,33 @@ impl<'a> Reasons<'a> {
     }
 
     /// `relation (direction): words`: the line of the page that holds the link, or else the first paragraph of the page
-    /// that the link leads to.
-    pub fn of(&mut self, lead: &str, connection: &Connection) -> Result<String, Reason> {
+    /// that the link leads to. Beside it the paths of the other pages that the words name: the reply shows them, so the
+    /// door decides their release too.
+    pub fn of(&mut self, lead: &str, connection: &Connection) -> Result<(String, Vec<String>), Reason> {
         let Connection { relation, direction, path, .. } = connection;
         let (author, other) = if *direction == "outbound" { (lead, path.as_str()) } else { (path.as_str(), lead) };
         let body = self.body(author)?;
-        let mut words = match self.line(&body, other)? {
+        let (mut words, mut named) = match self.line(&body, other)? {
             Some(line) => self.said(line, relation)?,
-            None => String::new(),
+            None => Default::default(),
         };
         if words.is_empty() {
             let body = self.body(path)?;
             words = lede(&body, self.basis.rules.lede);
             if words.contains("[[") {
-                words = if self.shows(&words)? { self.displayed(&words)? } else { String::new() };
+                (words, named) = if self.shows(&words)? { self.displayed(&words)? } else { Default::default() };
             }
             if words.contains("[[") {
                 words.clear();
             }
         }
         if words.is_empty() {
-            return Ok(format!("{relation} ({direction})"));
+            return Ok((format!("{relation} ({direction})"), Vec::new()));
         }
+        named.retain(|page| page != lead && page != path);
         let prefix = format!("{relation} ({direction}){}", self.basis.rules.separator);
         let room = self.basis.rules.most.checked_sub(prefix.chars().count()).ok_or(Reason::PageUnported)?;
-        Ok(prefix + cut(&words, room))
+        Ok((prefix + cut(&words, room), named))
     }
 
     fn body(&mut self, path: &str) -> Result<Rc<str>, Reason> {
@@ -390,22 +392,23 @@ impl<'a> Reasons<'a> {
         Ok(None)
     }
 
-    /// What a line says beside its links and its relation. Nothing when it says no more than they do.
-    fn said(&mut self, line: &str, relation: &str) -> Result<String, Reason> {
+    /// What a line says beside its links and its relation, and the pages that it names. Nothing when it says no more than
+    /// they do.
+    fn said(&mut self, line: &str, relation: &str) -> Result<(String, Vec<String>), Reason> {
         if bare(line) {
-            return Ok(String::new());
+            return Ok(Default::default());
         }
         let line = &line[marker(line)?..];
         let left = unlinked(line);
         if left.is_empty() || same(&left, relation)? {
-            return Ok(String::new());
+            return Ok(Default::default());
         }
-        let mut prose = self.displayed(line)?;
+        let (mut prose, named) = self.displayed(line)?;
         for mark in ['.', ',', ';', ':', '!', '?'] {
             prose = prose.replace(&format!(" {mark}"), &mark.to_string());
         }
         // A link in a code span keeps its target.
-        Ok(if prose.contains("[[") { String::new() } else { prose })
+        Ok(if prose.contains("[[") { Default::default() } else { (prose, named) })
     }
 
     /// `_links_released`: whether every link names a page that the catalogue holds, or none.
@@ -421,14 +424,18 @@ impl<'a> Reasons<'a> {
     }
 
     /// `link_display_prose` with its space collapsed: each link as the title of its page, or else the last part of its
-    /// target.
-    fn displayed(&mut self, text: &str) -> Result<String, Reason> {
+    /// target. Beside it the paths of those pages.
+    fn displayed(&mut self, text: &str) -> Result<(String, Vec<String>), Reason> {
         let mut shown = String::new();
+        let mut named = Vec::new();
         let mut past = 0;
         for (start, end, target) in links(&masked(text)) {
             shown.push_str(&text[past..start]);
             let title = match self.named(target)? {
-                Named::Page(page) => page.title.clone().filter(|title| !title.is_empty()),
+                Named::Page(page) => {
+                    named.push(page.path.clone());
+                    page.title.clone().filter(|title| !title.is_empty())
+                }
                 Named::Nothing => None,
                 Named::Unsure(_) => return Err(Reason::PageUnported),
             };
@@ -442,7 +449,7 @@ impl<'a> Reasons<'a> {
             past = end;
         }
         shown.push_str(&text[past..]);
-        Ok(collapsed(shown.split(space)))
+        Ok((collapsed(shown.split(space)), named))
     }
 
     fn named(&mut self, target: &str) -> Result<Named, Reason> {
