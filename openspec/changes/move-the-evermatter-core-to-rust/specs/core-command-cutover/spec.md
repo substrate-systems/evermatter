@@ -214,13 +214,27 @@ When the two replies differ and the store changed between the two reads, both SH
 
 ### Requirement: A recall that Python answered under other conditions is no measure of the core
 
-The shadow SHALL count a pair of recalls that differ as not compared, by a reason of its own, in two cases: Python's process just started and cannot yet quote from linked pages, or a reply was cut to its caller's size while only one of the two had to tell that caller something once. In the second case the shadow SHALL ask both again. A difference in what a caller may see SHALL count in both cases.
+The shadow SHALL count a pair of recalls that differ as not compared, by a reason of its own, in two cases: Python's process has no current list of the vault's titles, or a reply was cut to its caller's size while only one of the two had to hold something more, such as a part that the caller is told once or a notice. In the second case, and when Python had to choose its leads without that list, the shadow SHALL ask both again.
+
+Each reason SHALL excuse only the fields that it explains. Every other field of the two replies SHALL still be compared, and a difference there SHALL count. A difference in what a caller may see SHALL count under every reason.
 
 #### Scenario: Only one reply had to make room
 
 - **GIVEN** a recall whose reply is cut to its caller's size
 - **WHEN** Python's reply carries a new vocabulary entry and lost a block to it, and the core's reply kept that block
 - **THEN** the pair counts as not compared, and both are asked again without anything to tell
+
+#### Scenario: The core names a page too many
+
+- **GIVEN** any reason for which the shadow does not compare a part of two replies
+- **WHEN** the core's reply names a page that Python's reply does not name, and that reason does not explain it
+- **THEN** the pair counts as a difference in what a caller may see, on the first read and on the second one
+
+#### Scenario: Python cannot quote from a linked page
+
+- **GIVEN** a recall that Python answered while it had no current list of the vault's titles
+- **WHEN** the core's reply quotes a line behind a link that Python's reply only names, and another field differs too
+- **THEN** the quote is excused, and the other field counts as different
 
 #### Scenario: A short reply differs with nothing to tell
 
@@ -289,7 +303,7 @@ Each read command SHALL have its own bound on the wait for the core. The shadow'
 
 #### Scenario: A search that only Python can answer
 
-- **WHEN** the owner asks for a deep search while searches are `on`
+- **WHEN** the owner asks for a deep search with its graph neighbourhood while searches are `on`
 - **THEN** Python gets the request without a place in the core's queue and without a question to the core
 
 ### Requirement: The release of every page that a search names is decided
@@ -313,12 +327,17 @@ The core SHALL name each page and file that a search reply shows, a hit or besid
 
 ### Requirement: A search that Python cut short is no measure of the core
 
-When Python tells its caller that a search is incomplete, the shadow SHALL count that search as not compared, by a reason of its own. A difference in what a caller may see SHALL count in that case too.
+When Python tells its caller that a search is incomplete, the shadow SHALL count that search as not compared, by a reason of its own. What both replies say of a hit that both hold SHALL still be compared. A difference in what a caller may see SHALL count in that case too.
 
 #### Scenario: The service has just started
 
 - **WHEN** Python answers a search before its index is ready, and says so, and the core finds more
 - **THEN** the search counts as not compared, and neither as equal nor as different
+
+#### Scenario: A hit that both found has another status
+
+- **WHEN** Python cut its search short, and the core gives another status for a hit that both replies hold
+- **THEN** the search counts as different
 
 ### Requirement: A core that is late again and again rests
 

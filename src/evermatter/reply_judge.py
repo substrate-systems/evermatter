@@ -195,19 +195,31 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
-    """Every string under a path-bearing key, with its collapsed path: what the egress filter decides on."""
+def names_a_page(key: Any) -> bool:
+    """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, or the
+    reference by which a recall names each of its leads."""
     from .governance import egress  # the one definition of a path-bearing key
 
+    return key == "ref" or egress._is_identifier_key(key)
+
+
+def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
+    """Every string under a key that names a page, with its collapsed path."""
     if isinstance(value, dict):
         for key, item in value.items():
-            if egress._is_identifier_key(key):
+            if names_a_page(key):
                 yield from ((f"{path}.{key}", text) for text in _strings(item) if text)
             else:
                 yield from _identifiers(item, f"{path}.{key}")
     elif isinstance(value, list):
         for item in value:
             yield from _identifiers(item, f"{path}[]")
+
+
+def only_named(reply: Any, other: Any) -> list[str]:
+    """Each page, unit or path that ``reply`` names and ``other`` does not carry anywhere."""
+    carried = "\n".join(_strings(other))
+    return list(dict.fromkeys(name for _, name in _identifiers(reply) if name not in carried))
 
 
 def governance(

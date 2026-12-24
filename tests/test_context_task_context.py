@@ -1724,7 +1724,9 @@ def test_the_projection_loop_charges_the_measured_cost_of_method_backed_leads(
         assert {"role": "task_context", "reason": "budget"} in task["missing"]
 
 
-def _compile_one_cached_lead(monkeypatch: pytest.MonkeyPatch, vault: Path, clock: list[float], declared_method: bool):
+def _compile_one_cached_lead(
+    monkeypatch: pytest.MonkeyPatch, vault: Path, clock: list[float], declared_method: bool, cold: bool = False,
+):
     """Compile one already-projected lead with every later lane stubbed, returning the block and captured details."""
     from types import SimpleNamespace
 
@@ -1747,7 +1749,7 @@ def _compile_one_cached_lead(monkeypatch: pytest.MonkeyPatch, vault: Path, clock
     def declare_methods(root, caller, leads, sources, methods_by_source):
         if declared_method:
             methods_by_source["declared-method.md"] = [{"source_ref": "declared-method.md", "ref": "method"}]
-        return {}, False, False
+        return {}, False, cold
 
     remembered = {}
     remember = context_task._remember_sources
@@ -1787,6 +1789,24 @@ def test_the_revalidated_projection_cost_is_recorded_when_the_loop_hits_the_cach
 
     assert [item["source_ref"] for item in block["candidates"]] == ["alignment-visit-0.md"]
     assert remembered["projection_cost"] == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize("cold", [True, False])
+def test_a_method_that_only_the_missing_list_of_titles_would_find_leaves_a_mark(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, cold: bool,
+) -> None:
+    """Without the mark the read door's shadow blames the engine for a method that only it could look up."""
+    from evermatter import read_door
+
+    marks: list[str] = []
+    token = read_door._LEFT.set(marks)
+    try:
+        block, _remembered = _compile_one_cached_lead(
+            monkeypatch, vault, _clock_at(monkeypatch), declared_method=False, cold=cold)
+    finally:
+        read_door._LEFT.reset(token)
+    assert ({"role": "task_context", "reason": "lane_failed"} in block["missing"]) is cold
+    assert (read_door.mark({"kind": read_door.COLD_LEADS}) in marks) is cold
 
 
 def test_a_declared_method_raises_the_completion_reserve_by_its_own_cost(

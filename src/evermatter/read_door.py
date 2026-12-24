@@ -262,6 +262,10 @@ def mark(intent: Mapping[str, Any]) -> str:
 #: What a worker marks when it holds no current resolver of links: it then shows the stored text of a page's links, and
 #: says that it did not check them for pictures. The engine reads its rows, so it always does both.
 COLD_TITLES = "python_cold_titles"
+#: What a recall marks when it needed that resolver to choose or complete its leads and had none: to put a note ahead of
+#: the Source that it was compiled from, to follow a replaced page to the current one, or to find the method that a
+#: collection names. Its leads may then be other ones than the engine's, or say less.
+COLD_LEADS = "python_cold_leads"
 #: What a worker marks when its own search was cut: it was still starting up, ran out of time, or one of its methods
 #: failed. It says so to its caller, and its hits are then no measure of the engine's.
 CUT_SEARCH = "python_cut_search"
@@ -276,6 +280,11 @@ def left_to_record(kind: str, **intent: Any) -> bool:
     return asked_again()
 
 
+def marking() -> bool:
+    """Whether a shadow asked what this read leaves to record."""
+    return _LEFT.get() is not None
+
+
 def asked_again() -> bool:
     return _AGAIN.get()
 
@@ -283,6 +292,9 @@ def asked_again() -> bool:
 #: The marks of what a release kept back: a page of its reply, or a line that the filter took out of one. The shadow
 #: compares these with the door's own, apart from what the read leaves to record.
 WITHHELD, FILTERED = "withheld", "filtered"
+#: The marks of the pages that a cut to its caller's size took out of the worker's recall. The caller may see them, so an
+#: engine whose own reply was cut elsewhere shows nothing too much with one.
+CUT_OUT = "cut_out"
 #: What a reply says of its own size. A filter counts it again, and two processes may differ in it for another reason.
 SIZES = ("used_chars", "serialized_chars")  # nosemgrep: ep-word-set -- the reply's own field names
 
@@ -320,6 +332,15 @@ def left_filtered(before: Any, after: Any) -> None:
     marks = _LEFT.get()
     if marks is not None:
         marks.extend(filtered(before, after))
+
+
+def left_out(whole: Any, reply: Any) -> None:
+    """Mark each page that ``whole`` names and the worker's ``reply`` no longer does, when a shadow asked."""
+    marks = _LEFT.get()
+    if marks is not None:
+        from .reply_judge import only_named
+
+        marks.extend(mark({"kind": CUT_OUT, "name": name}) for name in only_named(whole, reply))
 
 
 def marks_of(copy: str) -> list[str] | None:

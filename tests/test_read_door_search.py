@@ -283,6 +283,23 @@ def test_a_search_that_the_worker_cut_short_is_no_measure_of_the_engines():
     assert reply_judge.GOVERNANCE in read_door_shadow.compare(ours, theirs, (cut, []), kept_back).classes
 
 
+@pytest.mark.parametrize(("engine", "verdict", "named"), [
+    ({"excerpt": "Another line.", "matched_units": [{"unit_ref": f"{OTHER}#a"}], "signals": {"vector_rank": 1}}, "worker_cut", None),
+    ({"status": "draft"}, "differs", "truth"),
+    ({"superseded_by": [OTHER]}, "differs", "truth"),
+    ({"ref": "evermatter://memory/00000000-0000-4000-8000-0000000000ff"}, "differs", "governance"),
+], ids=["how-it-was-found", "status", "successor", "ref"])
+def test_a_cut_search_explains_the_hits_and_not_what_a_hit_says(engine, verdict, named):
+    """Catches a wrong status, or a page too many, on a hit that both searches found while the worker still started."""
+    hit = {"path": PAGE, "ref": "evermatter://memory/00000000-0000-4000-8000-0000000000a1", "excerpt": "A line.", "status": "active",
+           "superseded_by": [], "matched_units": [], "signals": {"bm25_rank": 1}}
+    ours = mcp({"hits": [hit], "notice": "Still starting."})
+    theirs = mcp({"hits": [{"path": OTHER}, {**hit, **engine}], "referents": {"items": [{"path": OTHER}]}})
+    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
+    found = read_door_shadow.compare(ours, theirs, (cut, []))
+    assert found.verdict == verdict and (named is None or named in read_door_shadow.forbidding(verdict, found.classes))
+
+
 def test_the_worker_says_when_its_search_was_cut(vault, monkeypatch):
     """Catches a worker that tells its caller of a partial search and the shadow of a whole one."""
     (vault / PAGE).parent.mkdir(parents=True, exist_ok=True)

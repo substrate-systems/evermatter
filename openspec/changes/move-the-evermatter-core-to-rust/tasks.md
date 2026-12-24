@@ -18,7 +18,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 2.7 The ancillary commands.
 - [ ] 2.8 The protocol, with a setting that brings the Python listener and its filter back until 2.9.
 - [ ] 2.9 Retirement of Python's core paths, after an explicit approval.
-  - Before it: the core makes `relevant_due_refs` itself and asks the worker nothing during a recall (the exception in D1).
+  - Before it: the core computes the list of due items itself. Until then the worker computes it, and during a recall the engine asks the door's copy of it, never the worker (D1, D10).
 
 ## 3. Reads 1 (design D10)
 

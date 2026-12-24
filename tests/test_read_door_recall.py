@@ -33,13 +33,22 @@ from evermatter import (
     read_engine_recall_day,
     read_engine_recall_state,
     read_engine_search_state,
+    recall_summary,
+    reply_judge,
     served_context,
     upkeep,
     vocabulary_delta,
 )
 from evermatter.governance import principal
 from evermatter.read_door_process import DOOR
-from evermatter.read_door_shadow import Compared, Read, asks_again, compare, settled
+from evermatter.read_door_shadow import (
+    Compared,
+    Read,
+    asks_again,
+    compare,
+    forbidding,
+    settled,
+)
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
 
@@ -335,3 +344,84 @@ def test_a_recall_of_a_worker_that_just_started_is_not_compared():
     assert compare(mcp(plain), mcp(quoted), (cold, []), recall=True).verdict == "worker_warming"
     assert compare(mcp(plain), mcp(plain), (cold, []), recall=True).verdict == "same"
     assert compare(mcp(plain), mcp(quoted), ([], []), recall=True).verdict == "differs"
+    # The line comes from another page, and its release has a receipt of its own. Nothing else that a read records may differ.
+    assert compare(mcp(plain), mcp(quoted), ([*cold, "receipt:a"], ["receipt:b"]), recall=True).verdict == "worker_warming"
+    assert compare(mcp(plain), mcp(quoted), ([*cold, "heat:a"], []), recall=True).verdict == "differs"
+
+
+REFS = [f"evermatter://memory/00000000-0000-4000-8000-0000000000{end}" for end in ("b1", "b2", "b3", "ff")]
+BARE, QUOTED = "linked (out)", "linked (out): Moor it at noon."
+#: How a class shows a field of a lead.
+LEAD, LINK = "$.reply.task_context.candidates[]", f"$.reply.task_context.candidates[].{reply_judge.name('links')}[]"
+WHY, SUCCESSOR = f"{LINK}.{reply_judge.name('why')}:value", f"{LEAD}.{reply_judge.name('successor_ref')}:extra"
+
+
+def lead(number, *whys, **more):
+    """A lead of a recall, with a link for each of ``whys``."""
+    links = {"links": [{"target_ref": REFS[at], "title": f"Berth {at}", "why": why} for at, why in enumerate(whys)]} if whys else {}
+    return {"ref": REFS[number], "title": f"Berth {number}", "text": "Two boats fit.", **links, **more}
+
+
+def leads(*candidates, **more):
+    return packet(task_context={"candidates": list(candidates), "methods": {"items": []}}, **more)
+
+
+FULL = {"limits": [recall_summary._LIMIT_DID_NOT_FIT]}
+
+
+@pytest.mark.parametrize(("worker", "engine", "marked", "verdict", "named"), [
+    (leads(lead(0, BARE)), leads(lead(0, QUOTED)), "python_cold_titles", "worker_warming", WHY),
+    (leads(lead(0, BARE)), leads(lead(0, QUOTED, text="Nine boats fit.")), "python_cold_titles", "differs", "truth"),
+    (leads(lead(0, BARE)), leads(lead(0, QUOTED), lead(3)), "python_cold_titles", "differs", "governance"),
+    (leads(lead(0, BARE)), leads(lead(0, "contradicts (out): Moor it at noon.")), "python_cold_titles", "differs",
+     WHY),
+    (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED)), "python_cold_titles", "differs", "truth"),
+    (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED), **FULL), "python_cold_titles", "told_apart", "truth"),
+    (leads(lead(0, BARE, BARE)), leads(lead(0, QUOTED, links_omitted=1)), "python_cold_titles", "told_apart", "truth"),
+    (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED, text="Nine boats fit."), **FULL), "python_cold_titles", "differs", "truth"),
+    (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED), lead(3), **FULL), "python_cold_titles", "differs", "governance"),
+    (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED), **FULL, positions={"items": []}), "python_cold_titles", "differs",
+     "$.reply.positions:extra"),
+    (leads(lead(0), lead(1)), leads(lead(2), lead(0)), "python_cold_leads", "told_apart", "truth"),
+    (leads(lead(0), lead(1)), leads(lead(2), lead(0)), None, "differs", "governance"),
+    (leads(lead(0)), leads(lead(0, successor_ref=REFS[3])), "python_cold_leads", "told_apart", SUCCESSOR),
+    (leads(lead(0), lead(1)), leads(lead(2), lead(0, text="Nine boats fit.")), "python_cold_leads", "differs", "truth"),
+    (leads(lead(0)), leads(lead(0), positions={"items": [{"ref": REFS[3]}]}), "python_cold_leads", "differs", "governance"),
+], ids=["quote", "quote-and-another-text", "quote-and-a-page", "another-relation", "a-lead-less", "no-room-for-a-lead", "no-room-for-a-link",
+        "no-room-and-another-text", "no-room-and-a-page", "no-room-and-another-block", "another-lead", "another-lead-unmarked",
+        "successor", "another-lead-and-another-text", "a-page-beside-the-leads"])
+def test_a_worker_without_titles_explains_only_what_it_could_not_say(worker, engine, marked, verdict, named):
+    """Catches a save, after which the worker's list of titles is not current, that explains every fault of the engine
+    away. And a right engine that counts as wrong because a line that it could quote took the room of a lead, or because
+    only it could choose and complete its leads."""
+    found = compare(mcp(worker), mcp(engine), ([read_door.mark({"kind": marked})] if marked else [], []), recall=True)
+    assert found.verdict == verdict and named in found.classes
+    assert bool(forbidding(found.verdict, found.classes)) is (verdict == "differs")
+    assert asks_again(found) is (verdict == "told_apart")
+
+
+@pytest.mark.parametrize("again", [False, True])
+@pytest.mark.parametrize(("engine", "named"), [
+    (packet(positions={"items": [{"ref": REFS[3]}]}), "governance"),
+    (packet(turn_slice={"state": "ready", "items": []}), "truth"),
+    (packet(capture_policy="Ask before each save."), "$.reply.capture_policy:extra"),
+], ids=["a-page", "a-page-less", "another-block"])
+def test_a_cut_explains_only_the_blocks_that_it_names(engine, named, again):
+    """Catches a reply that was cut, beside two notices of failed saves that differ, which takes every fault of the engine
+    out of the count, on the first read and on the second one."""
+    cut = {name: value for name, value in packet(omitted=["map"], save_notice="A save failed.").items() if name != "map"}
+    right = settled(compare(mcp(cut), mcp(packet()), ([], []), recall=True), moved=False, marked=True, again=False)
+    assert asks_again(right)
+    found = settled(compare(mcp(cut), mcp(engine), ([], []), recall=True), moved=False, marked=True, again=again)
+    assert found.verdict == "differs" and named in forbidding(found.verdict, found.classes)
+
+
+def test_a_page_that_the_cut_took_out_of_the_workers_own_reply_is_none_too_many():
+    """Catches a right engine that counts as showing too much because only the worker's reply had to be cut, and a mark
+    that excuses another page than its own."""
+    cut = {name: value for name, value in packet(omitted=["map"], vocabulary_delta=WORDS).items() if name != "map"}
+    engine = packet(map={"generation": "g1", "items": [{"ref": REFS[0]}]})
+    marked, other = ([read_door.mark({"kind": read_door.CUT_OUT, "name": name})] for name in (REFS[0], REFS[1]))
+    assert compare(mcp(cut), mcp(engine), (marked, []), recall=True).verdict == "told_apart"
+    assert "governance" in compare(mcp(cut), mcp(engine), (other, []), recall=True).classes
+    assert compare(mcp(cut), mcp(engine), None, recall=True).verdict == "told_apart", "a worker without marks names the block"

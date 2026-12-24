@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from _vault_backend import _BACKEND, initialize_backend, prepare_vault
@@ -16,7 +17,16 @@ from test_vault_store_migration import _lease_environment
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import commands, find, lexstore, recall_summary, working_set
+from evermatter import (
+    commands,
+    context_task,
+    find,
+    lexstore,
+    lifecycle_statuses,
+    read_door,
+    recall_summary,
+    working_set,
+)
 from evermatter.governance import principal
 
 EP = "Knowledge Base/Sources/Episodes"
@@ -200,6 +210,28 @@ def test_a_successor_whose_file_is_not_written_yet_is_named(
     replaced = _lead(packet, older)
     assert replaced["current"] is False
     assert replaced["successor_ref"] == newer
+
+
+@pytest.mark.parametrize(("link", "found"), [("Tide fees 2026", False), (f"{INSIGHTS}/Tide fees 2026", True)])
+def test_a_successor_that_only_the_missing_list_of_titles_would_find_leaves_a_mark(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, link: str, found: bool,
+) -> None:
+    """Without the mark the read door's shadow blames the engine for a successor that only it could name."""
+    older, newer = f"{INSIGHTS}/Tide fees.md", f"{INSIGHTS}/Tide fees 2026.md"
+    pages = {
+        older: SimpleNamespace(rel_path=older, superseded_by=[f"[[{link}]]"], frontmatter={"status": "superseded"}),
+        newer: SimpleNamespace(rel_path=newer, superseded_by=None, frontmatter={"status": "active"}),
+    }
+    monkeypatch.setattr(context_task, "_source", lambda _root, path, _caller: pages.get(path))
+    monkeypatch.setattr(find, "borrow_query_resolver", lambda *_args, **_kwargs: None)
+    marks: list[str] = []
+    token = read_door._LEFT.set(marks)
+    try:
+        successor = context_task._current_successor(
+            vault, older, SimpleNamespace(visible=lambda _path: True), basis=lifecycle_statuses.Basis(vault))
+    finally:
+        read_door._LEFT.reset(token)
+    assert (successor, marks) == ((newer, []) if found else (None, [read_door.mark({"kind": read_door.COLD_LEADS})]))
 
 
 def _filed_and_unfiled(vault: Path) -> None:
