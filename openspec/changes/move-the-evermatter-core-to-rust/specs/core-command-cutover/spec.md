@@ -56,13 +56,7 @@ The key by which an index says how current it is covers the pages of the vault a
 
 ### Requirement: A recall says which state it answers from
 
-While the activation index or the catalogue has not followed the last saves, the core MAY serve a recall from the older rows. It MUST then find by the store's change log every page that changed since the older of the two was built, and MUST refuse the recall when one of them can touch it: when the page is or was the stance, the owner's page, a profile, a skill or a collection, when the caller's words say a word of its old or new names, when the recall reached it as a candidate or has it as a lead, or when the reply shows or quotes it. It MUST refuse as well when the log cannot name those pages, and when the index or the catalogue records a state that is newer than the store's.
-
-A row of a page, a collection or a plan item that the reply shows MUST be compared with the store. The core MUST NOT show one that has moved, also where Python would show it in its new form. Rows of topics and projects come from registries and are not compared.
-
-A reply from older rows MUST say so in both processes, in the same fields and words: `map.stale`, `generation.index_stale`, the state that the older rows were built from, and one sentence in `limits`. That sentence MUST say that entries may be old or missing. No other sentence and no cut to the caller's size may displace it.
-
-After such a reply from either process the worker MUST ask for the builds that would bring the rows forward, unless one of them runs or waits, or the rows have moved on since. No reply of the core waits for that, and a build that keeps failing MUST NOT run more often than its usual gap allows.
+A recall MAY be answered while the activation index or the catalogue has not followed the last saves. The reply MUST then say so in both processes, in the same fields and words: `map.stale`, `generation.index_stale`, the state that the older rows were built from, and one sentence in `limits`. That sentence MUST say that entries may be old or missing. No other sentence and no cut to the caller's size may displace it.
 
 #### Scenario: A note that has nothing to do with the turn was saved
 
@@ -71,11 +65,31 @@ After such a reply from either process the worker MUST ask for the builds that w
 - **THEN** the core serves the reply that Python builds from the same index and catalogue
 - **AND** the reply says that it is stale, and names the state that they were built from
 
+#### Scenario: Four other sentences apply
+
+- **GIVEN** a recall from older rows whose reply has four other limits to tell, or is cut to its short form
+- **WHEN** either process serves it
+- **THEN** `limits` still says that recent changes may be missing or shown as they were before
+
+### Requirement: The core leaves a recall that a later save can touch
+
+Before the core answers from older rows, it MUST find by the store's change log every page that changed since. It MUST refuse the recall when it cannot name them all, when the index or the catalogue records a state newer than the store's, or when one of them can touch the recall: a page that every recall reads, one whose old or new name has a word of the caller's, one that the recall reached or leads to, or one that the reply shows or quotes.
+
 #### Scenario: The turn names a page that was just saved
 
 - **GIVEN** a new page about a person, which neither the index nor the catalogue has
 - **WHEN** a recall names that person
 - **THEN** the core refuses it with `index_behind`, or with `catalogue_behind` once the index has the page
+
+#### Scenario: A page that every recall reads has changed
+
+- **GIVEN** a stance, the owner's page, a profile, a skill or a collection that was saved after the index and the catalogue were built
+- **WHEN** any recall comes before they follow
+- **THEN** the core refuses it, and Python answers
+
+### Requirement: The core shows no row that the store has moved past
+
+A row of a page, a collection or a plan item that the reply shows MUST be compared with the store. The core MUST NOT show one that has moved, also where Python would show it in its new form. Rows of topics and projects come from registries and are not compared.
 
 #### Scenario: A shown page is gone
 
@@ -83,18 +97,23 @@ After such a reply from either process the worker MUST ask for the builds that w
 - **WHEN** a recall comes before the catalogue follows
 - **THEN** no reply of the core names that page
 
+#### Scenario: A page was closed after the catalogue was built
+
+- **GIVEN** a reply of the core from older rows, and a rule of the owner's that closes a page between the read and the release
+- **WHEN** the reply is to leave
+- **THEN** the whole of it is kept back, and not only the entry of that page
+- **AND** the core refuses every later recall while the rule stands
+
+### Requirement: A recall from older rows asks for the missing build
+
+After a recall that was answered from older rows, by either process, the worker MUST ask for the builds that would bring them forward, unless one of those runs or waits, or the rows have moved on since. No reply of the core waits for that. A build that keeps failing MUST NOT run more often than its usual gap allows.
+
 #### Scenario: The build after a save failed
 
 - **GIVEN** a save whose index or catalogue build failed, and no later save
 - **WHEN** a recall is answered from the older rows
 - **THEN** the worker schedules the missing build
 - **AND** once it is done, the next recall no longer says that it is stale
-
-#### Scenario: Four other sentences apply
-
-- **GIVEN** a recall from older rows whose reply has four other limits to tell, or is cut to its short form
-- **WHEN** either process serves it
-- **THEN** `limits` still says that recent changes may be missing or shown as they were before
 
 ### Requirement: A caller is told once, whichever process answers
 
