@@ -103,7 +103,8 @@ LINKED = f"{NOTES}/link/hidden.md"
 #: A link that lies in the excluded folder of twin A and leads to an open page.
 ALIAS = f"{NOTES}/Closed/alias.md"
 SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", LINKED)
-_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\b\d{10}\.\d+|\badr-\d{8}-[0-9a-f]{8}\b")
+_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\b\d{10}\.\d+|\badr-\d{8}-[0-9a-f]{8}\b"
+                         r'|"freshness_key": "[^"]*"')
 #: The short id of a page. Two vaults give a new page two ids, so an answer is searched for a closed page's own id first.
 _SHORT_ID = re.compile(r"\b[a-z2-7]{7}\.[a-z2-7]{4}\b")
 
