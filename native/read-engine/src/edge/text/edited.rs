@@ -27,8 +27,8 @@ pub fn edited(stored: &str, body: &str, at: &str, tags: Option<&[String]>) -> Op
         header = format!("{}\n{}", without(&header, "tags:").trim_end_matches(is_space), list("tags", tags)?);
     }
     let page = format!("---\n{header}\n---\n{}\n", body.trim_end_matches(is_space));
-    if tags.is_some() {
-        let (before, _) = parse::strict_fields(stored).ok()??;
+    // A header that no strict reader takes has no fields to compare, and no save changes such a page (`page::check`).
+    if let (Some(_), Some((before, _))) = (tags, parse::strict_fields(stored).ok()?) {
         let (after, _) = parse::strict_fields(&page).ok()??;
         if others(&before, "tags") != others(&after, "tags") {
             return None;
