@@ -43,6 +43,10 @@ class Core(Protocol):
         """Kill the core, and return only once its process has exited."""
 
 
+#: How long the reply to a save waits for the names in its reminder, in seconds of wall time. The first save after a pause
+#: is no rare one, so what it waits for shows in how long saves take.
+NAMES_SECONDS = 0.2
+
 _LOCK = threading.Lock()
 _CORES: dict[Path, Core] = {}
 #: How many windows hold each root's store now: an export inside a create is one window to the core.
@@ -143,23 +147,22 @@ class _Advice:
             return blocks
         corpus = _corpus_at_hand(self.vault_root) if self.path else None
         state = None if corpus is None else corpus.pages.get(self.path)
-        if self._pause is not None:
+        if state is not None and self.named_before is not None:
+            # Of the page before the save the advice reads its links alone.
+            before = SimpleNamespace(body_wikilinks=[(name, 0) for name in self.named_before])
+            candidate = blocks["entity_candidate"] = semantic_writes._entity_candidate_block(
+                self.vault_root, state, corpus, previous_state=before)
+            if not write_advice.out_of_time():
+                blocks["undeclared_referents"] = semantic_writes._undeclared_referents_block(
+                    self.vault_root, state, corpus, previous_state=before, candidate=candidate)
+        if self._pause is not None:  # last, because the names above share their index of the Entities with it
             page: Any = state
             if page is None and self.path:
                 # Without a corpus the reminder lists no name without a page, but the page's domains still decide on it.
                 page = find_corpus.parse_page(self.vault_root / self.path, 0, self.vault_root)
             with call_spans.span("post_commit.capture_sweep"):
                 blocks["capture_sweep"] = capture_sweep.advisory(
-                    self.vault_root, self._pause, page_state=page, corpus=corpus)
-        if state is None or self.named_before is None or write_advice.out_of_time():
-            return blocks
-        # Of the page before the save the advice reads its links alone.
-        before = SimpleNamespace(body_wikilinks=[(name, 0) for name in self.named_before])
-        candidate = blocks["entity_candidate"] = semantic_writes._entity_candidate_block(
-            self.vault_root, state, corpus, previous_state=before)
-        if not write_advice.out_of_time():
-            blocks["undeclared_referents"] = semantic_writes._undeclared_referents_block(
-                self.vault_root, state, corpus, previous_state=before, candidate=candidate)
+                    self.vault_root, self._pause, page_state=page, corpus=corpus, names_seconds=NAMES_SECONDS)
         return blocks
 
     def due(self) -> dict[str, Any]:

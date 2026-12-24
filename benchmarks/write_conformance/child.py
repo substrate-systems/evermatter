@@ -384,10 +384,11 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
             view = Whole(camera)
         checked = Whole(Camera(places, store)) if arguments.check else None
         steps, missed, unasked, left, ended = [], [], [], None, None
-        from evermatter import capture_sweep
+        from evermatter import capture_sweep, save_door
 
         paused = 0
         capture_sweep._clock = lambda: float(paused * capture_sweep.QUIET_SECONDS)
+        save_door.NAMES_SECONDS = OPENING_SECONDS  # a busy machine must not leave names out of a reply that is compared
 
         async def turn(case: Case, number: int, step: Step, replies: list[Any]) -> bool:
             """Serve one step and record what it stored. False when an earlier reply lacks what it asks for."""
