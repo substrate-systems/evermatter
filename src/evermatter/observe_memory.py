@@ -3647,7 +3647,8 @@ def _dropped_relations_outcome(dropped: tuple[tuple[str, str], ...], *, compact:
     )
 
 
-#: The fields of an unchanged link reply that the agent's next call may take; the rest are diagnostics.
+#: The fields of an unchanged link reply that the agent's next call may take.
+#: The rest are diagnostics.
 _ALREADY_LINKED_FIELDS = ("path", "mutated", "unit_ref", "unit_id", "warnings")
 
 
@@ -3657,7 +3658,9 @@ def _already_linked_reply(result: dict[str, Any], *, links: int) -> dict[str, An
     return {
         "user_summary": f"{summary}; nothing changed.",
         **{key: result[key] for key in _ALREADY_LINKED_FIELDS if key in result},
-        "diagnostics": {key: value for key, value in result.items() if key not in _ALREADY_LINKED_FIELDS},
+        "diagnostics": {
+            key: value for key, value in result.items() if key not in _ALREADY_LINKED_FIELDS
+        },
     }
 
 
