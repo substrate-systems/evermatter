@@ -491,12 +491,13 @@ def pytest_runtest_makereport(item, call):  # noqa: ANN001, ANN201
 
 @pytest.fixture
 def lineage_read_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep general lineage correctness checks independent of _VERIFY_SECONDS."""
+    """Keep general lineage correctness checks independent of the save allowance."""
     from evermatter import image_lineage
 
     # The scheduled latency job runs the same workflow under the actual save allowance.
     if not os.environ.get("EVERMATTER_MEASURE_LINEAGE"):
-        monkeypatch.setattr(image_lineage, "_VERIFY_SECONDS", 5.0)
+        monkeypatch.setattr(image_lineage, "_READ_SECONDS", 5.0)
+        monkeypatch.setattr(image_lineage, "_RECHECK_SECONDS", 5.0)
 
 
 @pytest.fixture

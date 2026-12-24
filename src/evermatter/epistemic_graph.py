@@ -7694,13 +7694,7 @@ class EpistemicGraphIndex:
             with conn:
                 # A full rebuild starts a new proof; it must not retain invalid old rows.
                 graph_publication.withdraw(conn)
-                conn.execute("DELETE FROM graph_edges")
-                conn.execute("DELETE FROM graph_unit_links")
-                conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
-                conn.execute("DELETE FROM graph_nodes")
-                conn.execute("DELETE FROM graph_parent_refs")
-                conn.execute("DELETE FROM graph_dependencies")
-                conn.execute("DELETE FROM graph_dependency_coverage")
+                _delete_derived_rows(conn)
                 conn.execute("DELETE FROM graph_meta WHERE key = 'schema_version'")
                 conn.execute(
                     "DELETE FROM graph_meta WHERE key = ?",
@@ -14763,6 +14757,30 @@ def _bump_generation(conn: sqlite3.Connection) -> None:
     )
 
 
+def _delete_derived_rows(conn: sqlite3.Connection) -> None:
+    """Remove every row that the graph derives from pages; `graph_meta` keeps its own history."""
+    conn.execute("DELETE FROM graph_edges")
+    conn.execute("DELETE FROM graph_unit_links")
+    conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
+    conn.execute("DELETE FROM graph_nodes")
+    conn.execute("DELETE FROM graph_parent_refs")
+    conn.execute("DELETE FROM graph_dependencies")
+    conn.execute("DELETE FROM graph_dependency_coverage")
+
+
+def clear_derived_rows(conn: sqlite3.Connection) -> None:
+    """Empty the graph in the caller's transaction, for an owner that derives every page again.
+
+    That owner admits no reader before then. A unit link projection that was current stays current:
+    it is as empty as the graph that it projects.
+    """
+    current = unit_links_generation_current(conn)
+    _delete_derived_rows(conn)
+    _bump_generation(conn)
+    if current:
+        stamp_unit_links_generation(conn)
+
+
 def unit_links_generation_current(conn: sqlite3.Connection) -> bool:
     """An older writer can change graph rows without updating the unit link projection."""
     return conn.execute(
@@ -16871,8 +16889,12 @@ def _frontmatter_field_links(value: Any) -> list[FrontmatterLink]:
     return out
 
 
+_FRONTMATTER_WIKILINK = re.compile(r"\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]")
+
+
 def _links_from_string(value: str) -> list[FrontmatterLink]:
-    matches = re.findall(r"\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]", value)
+    found_links = vault_module.iter_wikilinks(_FRONTMATTER_WIKILINK, value)
+    matches = [found.group(1) for found in found_links]
     if matches:
         return [
             FrontmatterLink(m.split("#", 1)[0].strip(), True) for m in matches if m.strip()

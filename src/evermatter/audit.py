@@ -368,7 +368,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RELEVANCE_LOGS_DIR = logging_config.resolve_log_dir()
 _RELEVANCE_GOLDEN = _REPO_ROOT / "tests" / "golden" / "queries.yaml"
 
-# Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths.
+# Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths. Scan with
+# `vault.iter_wikilinks`, never `finditer`.
 WIKILINK_PATTERN = re.compile(r"\[\[([^\]\|\n]+?)(?:\|[^\]\n]*)?\]\]")
 
 # Counts row in index.md. Captures (label, optional-subcategory, count).
@@ -2949,7 +2950,7 @@ def _parse_all(
         # Checks read every stored page: a link to a replaced Source is not broken. Its own findings leave at the end.
         replaced=source_corrections.READS_REPLACED_PAGES,
     )
-    # One unit per page. A store-mode walk holds a pooled read snapshot here, which no request waits on.
+    # One unit per page. A bulk pass holds no snapshot of the store here (`find_corpus.corpus_sources`).
     for page in foreground_priority.yielding_in_bulk(corpus):
         # A hidden part page is its Source's own text, so no check counts or flags it as a memory.
         if page.part_of is None:
@@ -3536,7 +3537,7 @@ def _check_wikilinks(
         # `[[:space:]]` and similar regex/bash snippets aren't real links.
         request_budget.checkpoint()
         body_masked = _mask_code_spans(page.body)
-        for match in WIKILINK_PATTERN.finditer(body_masked):
+        for match in vault_module.iter_wikilinks(WIKILINK_PATTERN, body_masked):
             request_budget.checkpoint()
             target = match.group(1).strip()
             if target.endswith("/"):
@@ -3826,7 +3827,7 @@ def _extract_wikilinks_from_value(value) -> list[str]:
     """Pull `[[...]]` strings out of a frontmatter value (string / list / nested)."""
     out: list[str] = []
     if isinstance(value, str):
-        for m in WIKILINK_PATTERN.finditer(value):
+        for m in vault_module.iter_wikilinks(WIKILINK_PATTERN, value):
             out.append(m.group(1).strip())
     elif isinstance(value, list):
         for item in value:
@@ -6647,8 +6648,8 @@ def _link_targets_observation(
             continue
         if context_refs.stored(text) in aliases or _relevance_canon(text) in path_keys:
             return True
-        wikilinks = WIKILINK_PATTERN.findall(text)
-        if any(_relevance_canon(target) in path_keys for target in wikilinks):
+        wikilinks = vault_module.iter_wikilinks(WIKILINK_PATTERN, text)
+        if any(_relevance_canon(link.group(1)) in path_keys for link in wikilinks):
             return True
     return False
 
@@ -6715,16 +6716,10 @@ def _check_unreflected_observations(
         effective_now = effective_now.replace(tzinfo=dt.UTC)
     effective_now = effective_now.astimezone(dt.UTC)
     authorize = _release_filter(root)
-    claims_payload = {
-        "claims": due_state._recompute_claims(root, authorize_path=authorize)
-    }
-    targets = [
-        target
-        for target in due_state.routing_targets(
-            root, payload=claims_payload, authorize_path=authorize
-        )
-        if target.match
-    ]
+    released, manifests = due_state.released_targets(
+        root, due_state._recompute_claims(root, authorize_path=authorize), authorize_path=authorize
+    )
+    targets = [target for target in released if target.match]
     if not targets:
         return []
     corpus = collection_claims.RoutingCorpus.of(targets)
@@ -6748,15 +6743,13 @@ def _check_unreflected_observations(
     def collection_state(collection: str) -> tuple[Any, Any] | None:
         cached = collection_cache.get(collection)
         if cached is None:
-            manifest = due_state._load_manifest(root, collection)
+            manifest = manifests.get(collection) or due_state._load_manifest(root, collection)
             if manifest is None:
                 return None
             try:
-                snapshot = record_formats.load_adapter(
-                    root,
-                    manifest,
-                    authorize_path=None if retain_reflected else authorize,
-                ).read()
+                snapshot = record_formats.read_served_snapshot(
+                    root, manifest, authorize_path=None if retain_reflected else authorize
+                )
             except Exception:  # noqa: BLE001 -- incomplete collection cannot settle the signal
                 snapshot = None
             cached = collection_cache[collection] = (manifest, snapshot)
@@ -6787,7 +6780,7 @@ def _check_unreflected_observations(
     scans: dict[str, dict[str, Any]] = {}
     for target in targets:
         request_budget.checkpoint()
-        manifest = due_state._load_manifest(root, str(target.collection))
+        manifest = manifests.get(str(target.collection)) or due_state._load_manifest(root, str(target.collection))
         if manifest is None:
             continue
         signal = _claims_signal(manifest)
@@ -7114,16 +7107,10 @@ def _check_collection_candidate(
                     "text": unit.content,
                 }
             )
-    claims_payload = {
-        "claims": due_state._recompute_claims(root, authorize_path=authorize)
-    }
-    covered = {
-        term
-        for target in due_state.routing_targets(
-            root, payload=claims_payload, authorize_path=authorize
-        )
-        for term in target.claims
-    }
+    released, _manifests = due_state.released_targets(
+        root, due_state._recompute_claims(root, authorize_path=authorize), authorize_path=authorize
+    )
+    covered = {term for target in released for term in target.claims}
     projects = project_keys.load_project_registry(root).keys
     common = collection_candidate.common_terms(rows)
     candidates = collection_candidate.select(
@@ -8207,7 +8194,7 @@ def _inbound_degree(pages: list[find_module.ParsedPage]) -> dict[str, int]:
             continue
         self_key = _relevance_canon(page.rel_path)
         targets: set[str] = set()
-        for match in WIKILINK_PATTERN.finditer(page.body):
+        for match in vault_module.iter_wikilinks(WIKILINK_PATTERN, page.body):
             target = managed_relative(match.group(1).strip()).lstrip("/")
             if target:
                 targets.add(_relevance_canon(target))

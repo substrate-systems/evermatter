@@ -1,33 +1,43 @@
-"""Move the derived rows of a relayout without rereading unchanged pages."""
+"""Move the rows of a relayout that a derivation reads or keeps, and empty the graph that it writes again.
+
+The commit that moves the pages also owes the whole-vault pass (`rederive.record_overlay_change`), which derives
+every page again from its stored bytes before a reader returns. So no derived row is translated from one layout to
+the other here. A row moves because the pass reads it before it reaches its page, such as a title or an identity,
+or because no derivation can make it again, such as the record of a link that an earlier edit detached.
+"""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import PurePosixPath
 from sqlite3 import Connection
 
-from .. import (
-    epistemic_graph,
-    memory_refs,
-    relation_registry,
-    semantic_index,
-    semantic_language_registry,
-    vault,
-)
-from ..cli_ops import OpError
+from .. import context_refs, epistemic_graph, memory_refs, vault
 from ..kbdir import Managed
-from . import name_mention_pass
+from . import name_mention_pass, referrer_review, sensitivity_lineage
 
 
-def rekey(conn: Connection, paths: Mapping[str, str], destination: Managed) -> None:
-    """Move all declared path-bearing projections inside the canonical relayout commit."""
+def rekey(
+    conn: Connection, paths: Mapping[str, str], links: Iterable[tuple[str, str, str]],
+    source: Managed, destination: Managed,
+) -> None:
+    """Move every row that the coming whole-vault pass reads or keeps, inside the canonical relayout commit.
+
+    `links` holds each link whose text the move changes: its page's old path, the old text and the new text.
+    """
+    links = tuple(links)
     with path_map(conn, paths):
-        generations = rekey_catalogue(conn)
-        rekey_graph(conn, generations, destination)
+        rekey_catalogue(conn)
         rekey_admission(conn)
+        rekey_reviews(conn, links)
+        rekey_unit_aliases(conn)
         _update_path(conn, "store_derivation_queue", "path")
+        epistemic_graph.clear_derived_rows(conn)
+        sensitivity_lineage.move_items(
+            conn, paths, ((old, new) for _page, old, new in links), source=source, destination=destination,
+        )
 
 
 def record_projection_mtimes(conn: Connection, revision: int) -> None:
@@ -62,56 +72,23 @@ def _update_path(conn: Connection, table: str, column: str) -> None:
     )
 
 
-def rekey_catalogue(conn: Connection) -> dict[str, str]:
+def rekey_catalogue(conn: Connection) -> None:
     """Relocate catalogue and inbound rows, retaining their full-text row IDs."""
-    rows = conn.execute(
-        "SELECT move.old_path, move.new_path, page.title, page.structure_json "
-        "FROM relayout_paths move JOIN pages page ON page.path = move.old_path"
+    titles = conn.execute(
+        "SELECT move.old_path, move.new_path, page.title FROM relayout_paths move "
+        "JOIN pages page ON page.path = move.old_path"
+    ).fetchall()
+    conn.executemany(
+        "UPDATE wikilink_keys SET path = ?, path_key = ?, stem_key = ?, title_key = ? WHERE path = ?",
+        ((new, *vault.wikilink_keys(new, title), old) for old, new, title in titles),
     )
-    language = semantic_language_registry.core_registry()
-    relations = relation_registry.core_registry()
-    language_hash, relation_hash = semantic_index._registry_hashes(language, relations)
-    generations = {}
-
-    def updates():
-        for old, new, title, raw_structure in rows:
-            structure = json.loads(raw_structure) if raw_structure is not None else None
-            generation = None
-            if structure is not None and not structure["parent_ref"]:
-                # Identified pages keep their portable generation. Legacy generations include the path.
-                generation = semantic_index.parent_generation(
-                    parent_path=new, parent_ref=None, parent_source_hash=structure["parent_source_hash"],
-                    language_registry_hash=language_hash, relation_registry_hash=relation_hash,
-                    parser_version=structure["parser_version"],
-                )
-                generations[old] = generation
-                structure["parent_generation"] = generation
-                raw_structure = json.dumps(structure, sort_keys=True)
-            yield old, new, *vault.wikilink_keys(new, title), raw_structure, generation
-
+    # The generation of a page without a portable reference includes its path, so that page's summary goes, and a
+    # link into it lands from the stored bytes until the pass writes the summary again.
     conn.execute("""
-        CREATE TEMP TABLE relayout_catalogue(
-            old_path TEXT PRIMARY KEY, new_path TEXT NOT NULL, path_key TEXT NOT NULL, stem_key TEXT NOT NULL,
-            title_key TEXT, structure TEXT, generation TEXT
-        )
+        UPDATE pages SET path = move.new_path, structure_json =
+            CASE WHEN coalesce(structure_json ->> '$.parent_ref', '') = '' THEN NULL ELSE structure_json END
+        FROM relayout_paths move WHERE pages.path = move.old_path
     """)
-    try:
-        conn.executemany("INSERT INTO relayout_catalogue VALUES (?, ?, ?, ?, ?, ?, ?)", updates())
-        conn.execute("""
-            UPDATE pages SET path = moved.new_path, structure_json = moved.structure
-            FROM relayout_catalogue moved WHERE pages.path = moved.old_path
-        """)
-        conn.execute("""
-            UPDATE wikilink_keys SET path = moved.new_path, path_key = moved.path_key,
-                stem_key = moved.stem_key, title_key = moved.title_key
-            FROM relayout_catalogue moved WHERE wikilink_keys.path = moved.old_path
-        """)
-        conn.execute("""
-            UPDATE semantic_units SET parent_generation = moved.generation FROM relayout_catalogue moved
-            WHERE semantic_units.parent_path = moved.old_path AND moved.generation IS NOT NULL
-        """)
-    finally:
-        conn.execute("DROP TABLE temp.relayout_catalogue")
     _update_path(conn, "pages", "emitted_parent_path")
     _update_path(conn, "semantic_units", "parent_path")
     _update_path(conn, "unit_row_keys", "parent_path")
@@ -127,172 +104,44 @@ def rekey_catalogue(conn: Connection) -> dict[str, str]:
         "UPDATE inbound_sources SET path = ?, stem = ? WHERE path = ?",
         ((new, PurePosixPath(new).stem, old) for old, new in conn.execute("SELECT old_path, new_path FROM relayout_paths")),
     )
-    return generations
 
 
-def rekey_graph(conn: Connection, generations: Mapping[str, str], destination: Managed) -> None:
-    """Rekey graph nodes, edges and occurrences while keeping each target identity."""
-    conn.execute("""
-        CREATE TEMP TABLE relayout_nodes(old_key TEXT PRIMARY KEY, new_key TEXT NOT NULL, new_path TEXT, metadata TEXT)
-    """)
-    conn.execute("""
-        CREATE TEMP TABLE relayout_edges(
-            old_key TEXT PRIMARY KEY, new_key TEXT NOT NULL,
-            source_path TEXT NOT NULL, src_key TEXT NOT NULL, dst_key TEXT NOT NULL, dst_page_key TEXT NOT NULL,
-            metadata TEXT NOT NULL, review_evidence TEXT NOT NULL
-        )
-    """)
-    try:
-        paths = conn.execute("SELECT old_path, new_path FROM relayout_paths").fetchall()
-        conn.executemany(
-            "INSERT INTO relayout_nodes(old_key, new_key) VALUES (?, ?)",
-            ((epistemic_graph.file_node_key(old), epistemic_graph.file_node_key(new)) for old, new in paths),
-        )
-        _rekey_nodes(conn, generations)
-        _rekey_edges(conn, generations, dict(paths))
-        _update_path(conn, "graph_parent_refs", "path")
-        _update_path(conn, "graph_dependency_coverage", "source_path")
-        _update_path(conn, "graph_dependencies", "source_path")
-        _rekey_dependency_lookups(conn, destination)
-        _update_path(conn, "graph_unit_links", "source_path")
-        _update_path(conn, "graph_unit_links", "target_path")
-        conn.execute("""
-            UPDATE graph_unit_links AS link SET src_key = nodes.new_key FROM relayout_nodes nodes
-            WHERE link.src_key = nodes.old_key
-        """)
-        conn.execute("""
-            UPDATE graph_unit_links AS link SET dst_key = nodes.new_key FROM relayout_nodes nodes
-            WHERE link.dst_key = nodes.old_key
-        """)
-        _update_path(conn, "graph_unit_categories", "path")
-        conn.execute("""
-            UPDATE graph_unit_categories AS category SET node_key = nodes.new_key FROM relayout_nodes nodes
-            WHERE category.node_key = nodes.old_key
-        """)
-    finally:
-        conn.execute("DROP TABLE temp.relayout_edges")
-        conn.execute("DROP TABLE temp.relayout_nodes")
+def rekey_reviews(conn: Connection, links: Iterable[tuple[str, str, str]]) -> None:
+    """Keep each record of a link that an earlier edit detached: it names both pages and the link as written."""
+    conn.executemany(
+        f"UPDATE {referrer_review.TABLE} SET raw_target = ? WHERE source_path = ? AND raw_target = ?",
+        ((new.strip(), page, old.strip()) for page, old, new in links),
+    )
+    _update_path(conn, referrer_review.TABLE, "source_path")
+    _update_path(conn, referrer_review.TABLE, "target_path")
 
 
-def _rekey_dependency_lookups(conn: Connection, destination: Managed) -> None:
-    """Change the layout-dependent keys without rereading the pages that hold the targets."""
-    conn.execute("""
-        CREATE TEMP TABLE relayout_dependency_groups AS
-        SELECT source_path, raw_target, max(body_link) AS body_link, json_group_array(lookup_key) AS keys
-        FROM graph_dependencies GROUP BY source_path, raw_target
-    """)
-    conn.execute("""
-        CREATE TEMP TABLE relayout_dependency_edits(
-            source_path TEXT NOT NULL, raw_target TEXT NOT NULL, lookup_key TEXT NOT NULL,
-            body_link INTEGER NOT NULL, add_key INTEGER NOT NULL
-        )
-    """)
+def rekey_unit_aliases(conn: Connection) -> None:
+    """Let each earlier reference to a unit answer under its page's new path too.
 
-    def updates():
-        for path, target, body_link, encoded in conn.execute("SELECT * FROM relayout_dependency_groups"):
-            old = set(json.loads(encoded))
-            authored = {key for key in old if key and not epistemic_graph.is_name_mention_dependency(key, target)}
-            if not authored:
-                continue  # Local anchors and derived name mentions have no layout-dependent lookup key.
-            keys = epistemic_graph._dependency_lookup_keys(target, managed=destination)
-            yield from ((path, target, key, body_link, 0) for key in authored - keys)
-            yield from ((path, target, key, body_link, 1) for key in keys - old)
-
-    try:
-        conn.executemany("INSERT INTO relayout_dependency_edits VALUES (?, ?, ?, ?, ?)", updates())
-        conn.execute("""
-            DELETE FROM graph_dependencies WHERE (source_path, lookup_key, raw_target) IN (
-                SELECT source_path, lookup_key, raw_target FROM relayout_dependency_edits WHERE add_key = 0
-            )
-        """)
-        conn.execute("""
-            INSERT INTO graph_dependencies(source_path, lookup_key, raw_target, body_link)
-            SELECT source_path, lookup_key, raw_target, body_link FROM relayout_dependency_edits WHERE add_key = 1
-        """)
-        conn.execute("""
-            UPDATE graph_dependency_coverage AS covered SET expected_count = (
-                SELECT count(*) FROM graph_dependencies WHERE source_path = covered.source_path
-            ) WHERE source_path IN (SELECT source_path FROM relayout_dependency_edits)
-        """)
-    finally:
-        conn.execute("DROP TABLE temp.relayout_dependency_edits")
-        conn.execute("DROP TABLE temp.relayout_dependency_groups")
+    A page without an identity is referenced by its path, so a rewritten link asks for the new path. The old
+    reference stays for a link that still names it.
+    """
+    moved = moved_aliases(
+        conn.execute("SELECT old_ref, unit_id FROM store_unit_aliases"),
+        conn.execute("SELECT old_path, new_path FROM relayout_paths"),
+    )
+    conn.executemany(
+        # A reference that an earlier relayout left at the new path names what this page holds now.
+        "INSERT INTO store_unit_aliases(old_ref, unit_id) VALUES (?, ?) "
+        "ON CONFLICT(old_ref) DO UPDATE SET unit_id = excluded.unit_id",
+        moved.items(),
+    )
 
 
-def _rekey_nodes(conn: Connection, generations: Mapping[str, str]) -> None:
-    rows = conn.execute("""
-        SELECT node.node_key, node.kind, move.old_path, move.new_path, node.metadata
-        FROM relayout_paths move JOIN graph_nodes node ON node.path = move.old_path
-    """)
-
-    def updates():
-        for old_key, kind, old_path, new_path, raw in rows:
-            generation = generations.get(old_path)
-            metadata = json.loads(raw)
-            if kind == "file":
-                new_key = epistemic_graph.file_node_key(new_path)
-                structure = metadata.get(epistemic_graph.STRUCTURAL_METADATA)
-                if generation is not None and isinstance(structure, dict):
-                    structure["parent_generation"] = generation
-            elif kind == epistemic_graph.CANDIDATE_KIND:
-                new_key = epistemic_graph.unit_node_key(new_path, metadata["occurrence_key"], metadata["form"])
-                if generation is not None:
-                    metadata["parent_generation"] = generation
-            else:
-                raise OpError("RELAYOUT_GRAPH_ROW_UNKNOWN", f"The stored graph cannot relocate a {kind} node at {old_path}.")
-            yield old_key, new_key, new_path, json.dumps(metadata, sort_keys=True)
-
-    conn.executemany("""
-        INSERT INTO relayout_nodes VALUES (?, ?, ?, ?)
-        ON CONFLICT(old_key) DO UPDATE SET new_key = excluded.new_key, new_path = excluded.new_path, metadata = excluded.metadata
-    """, updates())
-    conn.execute("""
-        UPDATE graph_nodes SET path = moved.new_path, node_key = moved.new_key, metadata = moved.metadata,
-               text = CASE WHEN kind = 'file' AND coalesce(title, '') = '' THEN moved.new_path ELSE text END
-        FROM relayout_nodes moved WHERE graph_nodes.node_key = moved.old_key AND moved.new_path IS NOT NULL
-    """)
-
-
-def _rekey_edges(conn: Connection, generations: Mapping[str, str], paths: Mapping[str, str]) -> None:
-    rows = conn.execute("""
-        SELECT edge.edge_key, coalesce(path.new_path, edge.source_path),
-               coalesce(source.new_key, edge.src_key), coalesce(target.new_key, edge.dst_key),
-               coalesce(page.new_key, edge.dst_page_key), edge.raw_relation, edge.origin, edge.source_anchor,
-               edge.source_path, edge.metadata, edge.review_evidence
-        FROM graph_edges edge LEFT JOIN relayout_paths path ON edge.source_path = path.old_path
-        LEFT JOIN relayout_nodes source ON edge.src_key = source.old_key
-        LEFT JOIN relayout_nodes target ON edge.dst_key = target.old_key
-        LEFT JOIN relayout_nodes page ON edge.dst_page_key = page.old_key
-        WHERE path.old_path IS NOT NULL OR source.old_key IS NOT NULL
-           OR target.old_key IS NOT NULL OR page.old_key IS NOT NULL
-    """)
-    def updates():
-        for old_key, path, src, dst, page, relation, origin, anchor, old_path, metadata, evidence in rows:
-            generation = generations.get(old_path)
-            if generation is not None:
-                document = json.loads(metadata)
-                if "parent_generation" in document:
-                    document["parent_generation"] = generation
-                    metadata = json.dumps(document, sort_keys=True)
-            if origin == "wikilink":
-                document = json.loads(evidence)
-                if shown := document.get("evidence"):
-                    shown["source_path"] = path
-                if internal := document.get("internal"):
-                    target = internal.get("target_path")
-                    if target in paths:
-                        internal["target_path"] = paths[target]
-                evidence = json.dumps(document, ensure_ascii=False, sort_keys=True)
-            key = epistemic_graph._edge_key(src, dst, relation, origin, path, anchor)
-            yield old_key, key, path, src, dst, page, metadata, evidence
-
-    conn.executemany("INSERT INTO relayout_edges VALUES (?, ?, ?, ?, ?, ?, ?, ?)", updates())
-    conn.execute("""
-        UPDATE graph_edges SET edge_key = moved.new_key, source_path = moved.source_path,
-               src_key = moved.src_key, dst_key = moved.dst_key, dst_page_key = moved.dst_page_key,
-               metadata = moved.metadata, review_evidence = moved.review_evidence
-        FROM relayout_edges moved WHERE graph_edges.edge_key = moved.old_key
-    """)
+def moved_aliases(aliases: Iterable[tuple[str, str]], moves: Iterable[tuple[str, str]]) -> dict[str, str]:
+    """The reference under the new path of its page, with the unit, for each of `aliases` that names a page by path."""
+    pages = {
+        context_refs.stored(context_refs.vault_ref(old)): context_refs.stored(context_refs.vault_ref(new))
+        for old, new in moves
+    }
+    held = ((*reference.partition("#"), unit) for reference, unit in aliases)
+    return {pages[page] + mark + anchor: unit for page, mark, anchor, unit in held if page in pages}
 
 
 def rekey_admission(conn: Connection) -> None:

@@ -230,8 +230,8 @@ def test_each_repair_pass_is_listed_with_its_kind_cause_refusal_and_result():
 
 
 def test_memory_is_reported_by_kind_with_the_current_value_the_peak_and_the_limit():
-    rows = [{"memory_by_kind": {"anon": 5, "file": 9}, "memory_current": 14, "memory_peak": 20, "memory_limit": 50},
-            {"memory_by_kind": {"anon": 7, "file": 2}, "memory_current": 9, "memory_peak": 21, "memory_limit": 50}, {}]
+    rows = [{"memory_kinds": {"anon": 5, "file": 9}, "memory_current": 14, "memory_peak": 20, "memory_limit": 50},
+            {"memory_kinds": {"anon": 7, "file": 2}, "memory_current": 9, "memory_peak": 21, "memory_limit": 50}, {}]
 
     found = search.memory_by_kind(rows)
 
@@ -407,7 +407,8 @@ def test_the_sample_script_reads_the_memory_by_kind_and_leaves_a_missing_kind_un
 
     sample = json.loads(subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True, timeout=60).stdout)
 
-    assert sample["memory_by_kind"] == {"anon": 10, "file": 20, "kernel": 30, "slab": 40, "sock": None, "shmem": 60}
+    assert sample["memory_kinds"] == {"anon": 10, "file": 20, "kernel": 30, "slab": 40, "shmem": 60}
+    assert search.memory_by_kind([sample])["sock"] == {"current": None, "peak": None}
     assert sample["memory_anon"] == 10
 
 

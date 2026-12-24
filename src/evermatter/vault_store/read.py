@@ -896,6 +896,11 @@ def snapshot_active(view: StoreSnapshot | None) -> bool:
     return view is not None and any(active is view for active in _SNAPSHOTS.get())
 
 
+def snapshot_open() -> bool:
+    """Whether the current reader holds any snapshot of a store open."""
+    return bool(_SNAPSHOTS.get())
+
+
 def derived_registry(conn: Connection):
     """Generation records read once through the exact stored snapshot, never a writer's partial rows."""
     from . import rederive

@@ -211,7 +211,7 @@ def memory_by_kind(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int
     def newest(found: list[int]) -> int | None:
         return found[-1] if found else None
 
-    kinds = {kind: values(lambda row, kind=kind: (row.get("memory_by_kind") or {}).get(kind)) for kind in MEMORY_KINDS}
+    kinds = {kind: values(lambda row, kind=kind: (row.get("memory_kinds") or {}).get(kind)) for kind in MEMORY_KINDS}
     return {**{kind: {"current": newest(found), "peak": max(found, default=None)} for kind, found in kinds.items()},
             "total": {"current": newest(values(lambda row: row.get("memory_current"))),
                       "peak": max(values(lambda row: row.get("memory_peak")), default=None),

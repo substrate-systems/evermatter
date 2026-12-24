@@ -68,6 +68,7 @@ from . import (
     lifecycle_statuses,
     procedure_approval,
     request_budget,
+    source_corrections,
     view_lag,
     working_set,
     working_set_conversation,
@@ -724,6 +725,28 @@ def with_capture_policy(token: str | None, digest: str, key: str = "capture_poli
     payload[key] = str(digest)
     stamped = _pack(payload)
     return stamped if len(stamped) <= CONTINUITY_MAX_CHARS else text
+
+
+#: The token field that attests each block: its holder is not sent that block again while the field still matches.
+ATTESTED_BY_BLOCK = {  # nosemgrep: ep-word-dict -- closed wire fields of the activation reply and its token.
+    "map": "map_generation", "skills": "skills_generation", "stance": "stance_generation",
+    "domain_profiles": "profile_generations", "domain_registers": "register_generations",
+    "task_context": "method_versions", "capture_policy": "capture_policy", "capture_scopes": "capture_scopes",
+}
+
+
+def without_attestations(token: str | None, blocks: Iterable[str]) -> str | None:
+    """`token` without the fields that attest `blocks`, so that a later call serves those blocks again.
+
+    For a reply that delivered a block in part or not at all. The signed thread fields are untouched. A token that
+    this server did not write comes back unchanged: it attests nothing.
+    """
+    text = str(token or "").strip()
+    fields = {ATTESTED_BY_BLOCK[name] for name in blocks if name in ATTESTED_BY_BLOCK}
+    if not fields or decode_continuity(text) is None:
+        return token
+    payload = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("utf-8", "surrogatepass"))
+    return _pack({key: value for key, value in payload.items() if key not in fields})
 
 
 def decode_continuity(token: str | None) -> dict[str, Any] | None:
@@ -3310,6 +3333,7 @@ def serve(
     registry = context_roles.load_roles(root)
     conventions_registry = activation_conventions.load_conventions(root)
     stamp = _key_text(freshness_key)
+    from . import find_corpus
     from .governance import egress
 
     # `None` for the owner, whose flags stay vault-wide; a restricted reader's
@@ -3325,6 +3349,13 @@ def serve(
             visible=view,
         )
     index_stale = index_stale or stale
+    if state == READY and index is not None:
+        try:
+            if index_stale or find_corpus.store_serves(root):
+                index.follow_the_vault(view, collections=not index_stale)
+        except Exception as error:  # noqa: BLE001 - abstains, never raises: unchecked anchors may name pages that are gone
+            log.warning("the anchors could not be checked against the vault (%s); abstaining", type(error).__name__)
+            state = UNAVAILABLE
     if state != READY or index is None:
         return working_set.abstained_packet(
             reason=state,
@@ -3522,6 +3553,8 @@ def serve(
         working_set.band_audience_allowed(root),
         quote_access,
         leads_only,
+        # A correction can land without a change that any part above counts.
+        source_corrections.silence(root),
     )
     with _CACHE_LOCK:
         cached = _PACKET_CACHE.get(cache_identity) if cacheable else None
