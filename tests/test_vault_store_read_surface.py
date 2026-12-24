@@ -120,6 +120,9 @@ SAMPLES = {
         "operation": "assess", "path": LAMP, "unit": "oil", "verdict": "confirmed",
         "reason": "The cask count agrees.", "validate_only": True,
     },
+    "observe_memory:remove": {
+        "operation": "remove", "path": LAMP, "unit": "oil", "reason": "The keepers retired the lamp.", "validate_only": True,
+    },
     # A relocation previews with validate_only: the destination page and the home unit's reference.
     "observe_memory:move": {
         "operation": "move", "path": LAMP_SURVEY, "unit_ref": "$oil", "reason": "Keep the claim with the survey.",
