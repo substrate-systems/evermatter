@@ -2209,16 +2209,9 @@ def upsert_after_write_status(
 
 
 def _encode_chunks(
-    index: Any,
-    chunks: list[str] | None,
-    stored_chunks: dict[str, np.ndarray],
-    *,
-    reused_space: recall_space.SpaceIdentity | None = None,
+    index: Any, chunks: list[str] | None, stored_chunks: dict[str, np.ndarray]
 ) -> tuple[np.ndarray, recall_space.SpaceIdentity]:
-    """One parent's chunk vectors, reusing the stored vector of every text that did not change.
-
-    `reused_space` names the producer when nothing is encoded; without it that is the index's space.
-    """
+    """One parent's chunk vectors, reusing the stored vector of every text that did not change."""
     with recall_space.encoding_for(index):
         return _encode_prepared(
             lambda: (
@@ -2226,7 +2219,7 @@ def _encode_chunks(
                 if chunks
                 else np.zeros((0, recall_space.current_dim()), dtype=np.float32)
             ),
-            fallback=reused_space or getattr(index, "identity", None),
+            fallback=getattr(index, "identity", None),
         )
 
 
@@ -2236,8 +2229,6 @@ def _encode_units(
     producer: recall_space.SpaceIdentity,
     units: list[Any],
     stored_units: dict[str, np.ndarray],
-    *,
-    reused_space: recall_space.SpaceIdentity | None = None,
 ) -> tuple[np.ndarray, recall_space.SpaceIdentity]:
     """One parent's unit vectors, and the one producer that its chunk and unit vectors share."""
     with recall_space.encoding_for(index):
@@ -2247,7 +2238,7 @@ def _encode_units(
                 if units
                 else np.zeros((0, producer.dim), dtype=np.float32)
             ),
-            fallback=reused_space or getattr(index, "identity", None),
+            fallback=getattr(index, "identity", None),
         )
     if len(unit_vectors):
         if chunks and (
@@ -2589,15 +2580,8 @@ def _upsert_after_write_status(
         stored_chunks, stored_units = _stored_text_vectors(
             index, rel_path, max_bytes=preparation.reuse_allowance if preparation else None
         )
-        building = _BuildingVectors(
-            vault_root, index, rel_path, (stored_chunks, stored_units),
-            max_bytes=preparation.reuse_allowance if preparation else None,
-        )
         try:
-            vectors, producer = building.encode(
-                functools.partial(_encode_chunks, index, chunks),
-                chunks or [], stored_chunks, units=False,
-            )
+            vectors, producer = _encode_chunks(index, chunks, stored_chunks)
         except Exception as error:  # noqa: BLE001
             log.warning("embedding encode failed for %s: %s; sidecar left stale", rel_path, error)
             failure_code = failure_code or "embedding_encode_failed"
@@ -2605,9 +2589,8 @@ def _upsert_after_write_status(
         unit_replacement = None
         try:
             state = prepared_state or semantic_index.current_parent_index_state(vault_root, md)
-            unit_vectors, producer = building.encode(
-                functools.partial(_encode_units, index, chunks, producer, state.occurrences),
-                [unit.content for unit in state.occurrences], stored_units, units=True,
+            unit_vectors, producer = _encode_units(
+                index, chunks, producer, state.occurrences, stored_units
             )
             unit_replacement = (state, unit_vectors, mtime)
         except Exception as error:  # noqa: BLE001 - optional unit vectors soft-fail
@@ -2754,96 +2737,6 @@ def _stored_text_vectors(
         log.debug("stored vectors unavailable for reuse (%s)", type(e).__name__)
         return {}, {}
     return chunks, units
-
-
-def _reuse_bytes(vectors: dict[str, np.ndarray]) -> int:
-    """What these reused rows cost, by the charge `stored_text_vectors_with_space` makes for a row."""
-    return sum(2 * vector.nbytes + 4 * len(text.encode("utf-8")) + 512 for text, vector in vectors.items())
-
-
-class _BuildingVectors:
-    """One page's vectors in the sidecar a rebuild is filling, for the texts the serving one lacks.
-
-    The rebuild and the live queue encode the same pages with the same encoder, so whichever comes
-    second takes the first one's vectors. Opened only when a text is lacking, and read at most once.
-    Reuse is an economy, never a dependency: whatever goes wrong here costs an encode.
-    """
-
-    def __init__(
-        self,
-        vault_root: Path,
-        index: Any,
-        rel_path: str,
-        stored: tuple[dict[str, np.ndarray], dict[str, np.ndarray]],
-        *,
-        max_bytes: int | None,
-    ) -> None:
-        self._vault_root = vault_root
-        self._index = index
-        self._rel_path = rel_path
-        self._stored = stored
-        self._max_bytes = max_bytes
-        self._held: tuple[dict[str, np.ndarray], dict[str, np.ndarray]] | None = None
-        self._space: recall_space.SpaceIdentity | None = None
-
-    def encode(
-        self,
-        encode: Callable[..., tuple[np.ndarray, recall_space.SpaceIdentity]],
-        texts: list[str],
-        stored: dict[str, np.ndarray],
-        *,
-        units: bool,
-    ) -> tuple[np.ndarray, recall_space.SpaceIdentity]:
-        """`encode(stored)`, with the building sidecar's vectors for the texts `stored` lacks."""
-        lacking = [text for text in texts if text not in stored]
-        if lacking:
-            if self._held is None:
-                self._held = self._read()
-            held = self._held[1 if units else 0]
-            copied = {text: held[text] for text in lacking if text in held}
-            if copied:
-                try:
-                    vectors, producer = encode({**stored, **copied}, reused_space=self._space)
-                    if producer == self._space:
-                        return vectors, producer
-                except (ValueError, recall_space.VectorSpaceMismatch) as e:
-                    log.debug("building vectors do not fit this write (%s)", type(e).__name__)
-                # The encoder changed after the space check: vectors of two spaces must not mix.
-        return encode(stored)
-
-    def _read(self) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-        try:
-            from . import recall_migration
-
-            path = recall_migration.building_sidecar(self._vault_root)
-            if path is None:
-                return {}, {}
-            # The space this write encodes in and records: the resident encoder's. The serving
-            # sidecar may record none yet, which is the case of a first build.
-            model = recall_space.serving_model(self._index)
-            fingerprint = recall_space.resident_fingerprint(model)
-            if fingerprint is None:
-                return {}, {}  # An encoder that cannot be named exactly proves no equal space.
-            max_bytes = self._max_bytes
-            if max_bytes is not None:
-                # Both readings share one allowance: this one gets what the serving rows left.
-                max_bytes = max(0, max_bytes - sum(_reuse_bytes(rows) for rows in self._stored))
-            chunks, units, space = get_building_index(
-                self._vault_root, path
-            ).stored_text_vectors_with_space(self._rel_path, max_bytes=max_bytes)
-            if space is None:
-                return {}, {}
-            serving = getattr(self._index, "identity", None)
-            # A model of no declared width shows its width only by encoding. Its equal fingerprint
-            # stands for the width then, and `encode` checks the vectors made beside the copies.
-            dim = serving.dim if serving is not None else recall_space.DECLARED_DIMS.get(model, space.dim)
-            if space != recall_space.SpaceIdentity(model, fingerprint, dim):
-                return {}, {}
-        except Exception as e:  # noqa: BLE001 - fall back to encoding everything
-            log.debug("building vectors unavailable for reuse (%s)", type(e).__name__)
-            return {}, {}
-        self._space = space
-        return chunks, units
 
 
 #: Texts whose passage vectors an advisory sweep keeps for the next consumer.
