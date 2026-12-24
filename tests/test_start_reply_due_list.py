@@ -11,7 +11,7 @@ import json
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -57,30 +57,26 @@ def root(obligations_only: Path) -> Path:
     return obligations_only
 
 
-def _reply(
-    vault: Path, who=None, *, today: dt.date | None = None, seconds: float = 30.0, margin: float = 10.0
-) -> dict | None:
-    """The due list as a start reply reads it, for the owner unless `who` is given.
-
-    It has time enough for one build, and a slow machine may take `margin` longer for one than the last took.
-    """
+def _reply(vault: Path, who=None, *, today: dt.date | None = None, seconds: float = 30.0) -> dict | None:
+    """The due list as a start reply reads it, for the owner unless `who` is given."""
     who = who or local_owner_principal(surface="mcp")
-    with (
-        pytest.MonkeyPatch.context() as patched, request_scope(who), request_budget.bound_to(50),
-        request_budget.optional_read("due list", at_most=seconds),
-    ):
-        patched.setattr(due_state, "_START_WAIT_MARGIN_SECONDS", margin)
+    with request_scope(who), request_budget.bound_to(50), request_budget.optional_read("due list", at_most=seconds):
         reply = due_state.served(vault, principal=who, today=today, last_build=True)
         request_budget.checkpoint()  # As the start reply asks it before it takes the list.
         return reply
     raise AssertionError("the read of the list was cut")
 
 
-def _reply_with_limits(vault: Path, who) -> dict:
-    """The due list of a reader that something is withheld from. He never waits, so his first reply has none."""
-    with pytest.raises(due_state.ListBeingBuilt):
+def _ask(vault: Path, who=None) -> None:
+    """One start reply, whatever it says, and the end of the build that it asks for."""
+    with suppress(RuntimeError):
         _reply(vault, who)
     _settle()
+
+
+def _listed(vault: Path, who=None) -> dict | None:
+    """The reply after that: the list of the newest build."""
+    _ask(vault, who)
     return _reply(vault, who)
 
 
@@ -125,34 +121,36 @@ def test_a_start_reply_never_builds_and_names_the_time_of_an_older_list(
     _prediction(root, "one", check_by=LATE)
     due_state.reconcile(root)
     assert not due_state._SERVE_TIMERS and not builds, "the background builds for a reader that it knows"
+    with pytest.raises(due_state.ListBeingBuilt):
+        _reply(root)
+    _settle()
     first = _reply(root)
     assert first["total"] == 1 and "as_of" not in first
 
     _prediction(root, "two", check_by="2026-08-02")
     due_state.reconcile(root)
     now = dt.datetime.now(dt.UTC)
-    with _nothing_built(monkeypatch):
-        second = _reply(root)
+    with _build_held(monkeypatch):
+        second, took = _seconds(lambda: _reply(root))
+    assert took < 5, "the reply waited for the build that it asked for"
     assert second["top"] == first["top"], "the reply lost the list"
     named = dt.datetime.strptime(second["as_of"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=dt.UTC)
     assert now - dt.timedelta(minutes=5) < named <= now
 
     third = _reply(root)
-    assert third["total"] == 2 and "as_of" not in third, "a reply with time left waits for the new list"
+    assert third["total"] == 2 and "as_of" not in third, "the reply after the change did not ask for the new list"
     assert builds == [REFRESH, REFRESH], "a request built the list"
 
 
 def test_a_list_that_is_only_old_says_nothing_and_asks_for_the_next(
-    root: Path, builds: list[str], monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    root: Path, builds: list[str]  # noqa: F811
 ) -> None:
     """Defect: with no change for five minutes, every start reply said that later changes may be missing."""
     _prediction(root, "one", check_by=LATE)
     due_state.reconcile(root)
-    first = _reply(root)
-    _settle()
+    first = _listed(root)
     for build in due_state._SERVE_CACHE.values():
         build["built"] -= due_state._SERVE_CACHE_TTL_SECONDS
-    monkeypatch.setattr(due_state, "_await_build", lambda *_args, **_kwargs: pytest.fail("the reply waits"))
 
     assert _reply(root) == first
     _settle()
@@ -167,7 +165,7 @@ def test_an_item_that_was_finished_since_has_left_the_last_list(root: Path, monk
     _prediction(root, "open", check_by=LATE)
     _prediction(root, "finished", check_by="2026-07-01")
     due_state.reconcile(root)
-    assert _reply(root)["total"] == 2
+    assert _listed(root)["total"] == 2
 
     _prediction(root, "finished", check_by="2026-07-01", verdict="confirmed")
     due_state.reconcile(root)
@@ -208,7 +206,7 @@ def test_a_page_withheld_since_the_build_is_neither_listed_nor_counted(
     monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda vault: kept(vault) | frozenset(removed))
     try:
         due_state.reconcile(root)
-        before = _counts(_reply_with_limits(root, EXTERNAL))
+        before = _counts(_listed(root, EXTERNAL))
         if change == "its video is withheld":
             put = write.PagePut(VIDEO, _page(root, VIDEO, film + "tags: [secret]\n"))
             thread.run(lambda writing: write.commit(
@@ -218,14 +216,15 @@ def test_a_page_withheld_since_the_build_is_neither_listed_nor_counted(
             scope.write_text(scope.read_text().replace("tags: [secret]", 'paths: ["Evidence/**"]'))
         else:
             removed.add(FRAME)
-        with _nothing_built(monkeypatch), pytest.raises(due_state.ListBeingBuilt):
-            _reply(root, EXTERNAL)
-        after = _counts(_reply_with_limits(root, EXTERNAL))
+        with _nothing_built(monkeypatch):
+            at_once = _counts(_reply(root, EXTERNAL))
+        after = _counts(_listed(root, EXTERNAL))
     finally:
         _settle()
         thread.close()
 
-    assert (before, after) == ({"prediction_window": 1, "unprocessed_source": 1}, {"prediction_window": 1})
+    assert before == {"prediction_window": 1, "unprocessed_source": 1}
+    assert at_once == after == {"prediction_window": 1}
 
 
 def test_two_connectors_of_the_owner_never_share_a_list(
@@ -240,7 +239,7 @@ def test_two_connectors_of_the_owner_never_share_a_list(
     find_module.clear_cache()
     due_state.reconcile(root)
     full, limited = authenticate("full"), authenticate("limited")
-    lists = {"full": _reply(root, full), "limited": _reply_with_limits(root, limited)}
+    lists = {"full": _listed(root, full), "limited": _listed(root, limited)}
 
     assert (_counts(lists["full"]), _counts(lists["limited"])) == ({"prediction_window": 2}, {"prediction_window": 1})
     with _nothing_built(monkeypatch):
@@ -259,7 +258,7 @@ def test_a_caller_who_lost_the_owners_queues_gets_no_list_built_with_them(
     _prediction(root, "one", check_by=LATE)
     due_state.reconcile(root)
     owner = local_owner_principal(surface="mcp")
-    assert _reply(root)["total"] == 1
+    assert _listed(root)["total"] == 1
     monkeypatch.setattr(egress, "owner_only_aggregate", lambda *_args, **_kwargs: {"available": False})
 
     with _nothing_built(monkeypatch), request_scope(owner):
@@ -283,7 +282,7 @@ def test_a_reader_with_limits_learns_nothing_of_a_hidden_change(root: Path, monk
     restrict_external(root, "tags: [secret]")
     _prediction(root, "seen", check_by="2099-01-01")
     due_state.reconcile(root)
-    before = _reply_with_limits(root, EXTERNAL)
+    before = _listed(root, EXTERNAL)
     assert before == {"total": 0, "categories": {}, "top": [], "incomplete": due_state.MAY_LACK_CHANGES}
 
     _hide(root, _prediction(root, "hidden", check_by=LATE))
@@ -293,99 +292,302 @@ def test_a_reader_with_limits_learns_nothing_of_a_hidden_change(root: Path, monk
     assert json.dumps(after) == json.dumps(before)
     assert took < 5, "his reply took longer after the change"
     assert json.dumps(_reply(root, EXTERNAL)) == json.dumps(before), "the new build tells of it"
-    assert _reply(root)["total"] == 1, "the owner has the item"
+    assert _listed(root)["total"] == 1, "the owner has the item"
 
 
-@pytest.mark.parametrize("change", ["of the withheld record", "of the record that he sees"])
+def _store_findings(root: Path, findings: dict[str, list[tuple[str, str]]]) -> None:
+    """Store one finding for each item, about the records that are joined to it, as an audit would."""
+    today, stored = dt.datetime.now(dt.UTC).date(), {}
+    for number, (item, records) in enumerate(findings.items()):
+        finding = audit.unreflected_component(
+            {
+                "item_path": item, "item_key": f"crate-{number}", "item_title": f"Crate {number}",
+                "planning_collection_id": str(uuid.UUID(int=7)), "records_collection_id": str(uuid.UUID(int=8)),
+            },
+            records,
+        )
+        refs = {path: f"ref:{path}" for path in (item, *(path for path, _key in records))}
+        stored[item] = due_state._bucket([due_state._entry(root, finding, refs)], today)
+    payload = json.loads(due_state.state_path(root).read_text(encoding="utf-8"))
+    payload["categories"]["unreflected_outcomes"] = stored
+    due_state._replace_json(due_state.state_path(root), payload)
+
+
+@pytest.mark.parametrize(("change", "he_keeps", "owner_keeps"), [
+    ("the withheld record changes", True, False),
+    ("the record that he sees changes", False, False),
+    ("the withheld record is gone", True, False),
+    ("the record that he sees is gone", False, False),
+    ("the record that he sees is withheld", False, True),
+    ("the page of the item is gone", False, False),
+    ("the page of the item is withheld", False, True),
+])
 def test_a_finding_over_several_pages_changes_for_a_reader_only_with_what_he_sees(
-    root: Path, monkeypatch: pytest.MonkeyPatch, change: str
+    root: Path, monkeypatch: pytest.MonkeyPatch, change: str, he_keeps: bool, owner_keeps: bool
 ) -> None:
     """Defect: a new record that is withheld from him took the item off his older list."""
     restrict_external(root, "tags: [secret]")
     item, seen, hidden = (_prediction(root, name, check_by="2099-01-01") for name in ("item", "seen", "hidden"))
     _hide(root, hidden)
     due_state.reconcile(root)
-
-    def store(records: list[tuple[str, str]]) -> None:
-        finding = audit.unreflected_component(
-            {
-                "item_path": item, "item_key": "crate-seven", "item_title": "Crate seven",
-                "planning_collection_id": str(uuid.UUID(int=7)), "records_collection_id": str(uuid.UUID(int=8)),
-            },
-            records,
-        )
-        refs = {path: f"ref:{path}" for path in (item, seen, hidden)}
-        payload = json.loads(due_state.state_path(root).read_text(encoding="utf-8"))
-        payload["categories"]["unreflected_outcomes"] = {
-            item: due_state._bucket([due_state._entry(root, finding, refs)], dt.datetime.now(dt.UTC).date())
-        }
-        due_state._replace_json(due_state.state_path(root), payload)
-
     monkeypatch.setattr(review_state, "refs_for_paths", lambda _root, paths: {path: f"ref:{path}" for path in paths})
-    store([(seen, "one"), (hidden, "two")])
-    before = _reply_with_limits(root, EXTERNAL)
-    assert _counts(before) == {"unreflected_outcomes": 1}
+    records = [(seen, "one"), (hidden, "two")]
+    _store_findings(root, {item: records})
+    before, owners = _listed(root, EXTERNAL), _listed(root)
+    assert _counts(before) == _counts(owners) == {"unreflected_outcomes": 1}
 
-    if change == "of the withheld record":
-        store([(seen, "one"), (hidden, "two"), (hidden, "three")])
+    page = hidden if change.startswith("the withheld record") else item if change.startswith("the page") else seen
+    if change.endswith("changes"):
+        _store_findings(root, {item: [*records, (page, "three")]})
+    elif change.endswith("is gone"):
+        (root / page).unlink()
+        find_module.clear_cache()
     else:
-        store([(seen, "four"), (hidden, "two")])
+        _hide(root, page)
     with _nothing_built(monkeypatch):
-        after = _reply(root, EXTERNAL)
-    assert _counts(after) == (_counts(before) if change == "of the withheld record" else {})
+        after, owners_after = _reply(root, EXTERNAL), _reply(root)
+
+    if he_keeps:
+        assert json.dumps(after) == json.dumps(before)
+    else:
+        assert _counts(after) == {} and after["incomplete"] == due_state.MAY_LACK_CHANGES
+    if owner_keeps:
+        assert owners_after == owners
+    else:
+        assert _counts(owners_after) == {} and owners_after["as_of"], "the owner is not told of a known change"
 
 
-# ---- when a start reply waits
+class _Pages:
+    """A vault in one storage mode, and how its pages change there. No change goes to the projection by itself."""
 
-def test_a_reply_waits_only_for_a_build_that_fits_its_time(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Defect: a reply waited out its time for a build that never ends that soon, and had only the older list."""
-    _prediction(root, "one", check_by=LATE)
-    due_state.reconcile(root)
-    assert _reply(root)["total"] == 1
+    def __init__(self, root: Path, *, stored: bool) -> None:
+        self.root, self.stored, self.thread = root, stored, None
+
+    def begin(self, rule: str) -> None:
+        """Withhold what `rule` names from the external audience, and take the storage mode."""
+        restrict_external(self.root, rule)
+        if self.stored:
+            build_indexes(self.root)
+            assert migrate_apply(self.root) == 0
+            self.thread = StoreThread(self.root)
+
+    def _commit(self, **change) -> None:
+        self.thread.run(lambda writing: write.commit(
+            writing, write.StoreChange(write.Origin.GOVERNED, "test", **change)))
+
+    def due(self, slug: str, check_by: str) -> str:
+        """A page with an item that is due since `check_by`."""
+        rel = _prediction(self.root, slug, check_by=check_by)
+        if self.thread is not None:
+            body = (self.root / rel).read_bytes()
+            (self.root / rel).unlink()
+            self._commit(puts=(write.PagePut(rel, body),))
+        return rel
+
+    def withhold(self, rel: str) -> None:
+        """Give the page the tag that the rule names."""
+        if self.thread is None:
+            _hide(self.root, rel)
+            return
+        body = store_read.owned_bytes(self.root, rel)
+        assert b"type: insight\n" in body
+        self._commit(puts=(write.PagePut(rel, body.replace(b"type: insight\n", b"type: insight\ntags: [secret]\n")),))
+
+    def delete(self, rel: str) -> None:
+        if self.thread is None:
+            (self.root / rel).unlink()
+            find_module.clear_cache()
+        else:
+            self._commit(deletes=(write.PageDelete(rel),))
+
+    def move(self, rel: str, to: str) -> None:
+        if self.thread is None:
+            (self.root / to).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).rename(self.root / to)
+            find_module.clear_cache()
+        else:
+            self._commit(moves=(write.PageMove(rel, to),))
+
+
+@pytest.fixture(params=["files", "a store"])
+def pages(request: pytest.FixtureRequest):
+    stored = request.param == "a store"
+    made = _Pages(request.getfixturevalue("store_profile_vault" if stored else "root"), stored=stored)
+    yield made
     _settle()
-    for build in due_state._SERVE_CACHE.values():
-        build["took"] = 40.0
-    _prediction(root, "two", check_by="2026-08-02")
-    due_state.reconcile(root)
+    if made.thread is not None:
+        made.thread.close()
 
-    with _build_held(monkeypatch):
-        reply, took = _seconds(lambda: _reply(root))
-    assert reply["total"] == 1 and reply["as_of"] and took < 5
+
+CLOSED = "Knowledge Base/Notes/Closed"
+
+
+@pytest.mark.parametrize("projection", ["does not know it yet", "knows it"])
+@pytest.mark.parametrize("change", ["deleted", "moved", "moved into a closed folder", "withheld"])
+def test_a_page_that_a_reader_lost_takes_only_its_own_items_off_his_list(
+    pages: _Pages, monkeypatch: pytest.MonkeyPatch, change: str, projection: str
+) -> None:
+    """Defect: a page that was deleted or moved read as a changed release, so its reader, the owner too, had no list
+    until the next build. A guest gets one reply for a page that is gone, one that is withheld and one that never was."""
+    closed = change == "moved into a closed folder"
+    pages.begin(f'paths: ["{CLOSED}/**"]' if closed else "tags: [secret]")
+    pages.due("stays", "2026-08-02")
+    due_state.reconcile(pages.root)
+    never_there = _listed(pages.root, EXTERNAL)
+    leaves = pages.due("leaves", LATE)
+    due_state.reconcile(pages.root)
+    assert _listed(pages.root, EXTERNAL)["total"] == _listed(pages.root)["total"] == 2
+
+    if change == "deleted":
+        pages.delete(leaves)
+    elif change == "withheld":
+        pages.withhold(leaves)
+    else:
+        pages.move(leaves, f"{CLOSED}/leaves.md" if closed else leaves.replace("leaves.md", "elsewhere.md"))
+    if projection == "knows it":
+        due_state.reconcile(pages.root)
     with _nothing_built(monkeypatch):
-        assert _reply(root)["total"] == 2, "it asked for the build all the same"
+        guest, owner = _reply(pages.root, EXTERNAL), _reply(pages.root)
+
+    assert never_there["total"] == 1 and json.dumps(guest) == json.dumps(never_there)
+    if change == "withheld":
+        assert owner["total"] == 2, "nothing is withheld from the owner"
+        return
+    assert [row["due_since"] for row in owner["top"]] == ["2026-08-02"] and owner["as_of"]
+    # The reply asks for a new build, and that one is current.
+    after = _listed(pages.root)
+    due = 2 if change != "deleted" and projection == "knows it" else 1
+    assert _counts(after)["prediction_window"] == due and "as_of" not in after
+
+
+def test_a_withheld_page_that_is_deleted_changes_nothing_for_the_reader(
+    pages: _Pages, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages.begin("tags: [secret]")
+    pages.due("stays", "2026-08-02")
+    hidden = pages.due("hidden", LATE)
+    pages.withhold(hidden)
+    due_state.reconcile(pages.root)
+    before = _listed(pages.root, EXTERNAL)
+    assert before["total"] == 1
+
+    pages.delete(hidden)
+    with _nothing_built(monkeypatch):
+        at_once = _reply(pages.root, EXTERNAL)
+        due_state.reconcile(pages.root)
+        assert json.dumps(at_once) == json.dumps(_reply(pages.root, EXTERNAL)) == json.dumps(before)
+
+
+def test_a_page_that_becomes_readable_withholds_the_list_until_the_next_build(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kept list cannot say what is due on it."""
+    restrict_external(root, "tags: [secret]")
+    _prediction(root, "stays", check_by="2026-08-02")
+    page = root / _prediction(root, "opens", check_by=LATE)
+    _hide(root, page.relative_to(root).as_posix())
+    due_state.reconcile(root)
+    assert _listed(root, EXTERNAL)["total"] == 1
+
+    page.write_text(page.read_text(encoding="utf-8").replace("tags: [secret]\n", ""), encoding="utf-8")
+    find_module.clear_cache()
+    with _nothing_built(monkeypatch), pytest.raises(due_state.ListBeingBuilt):
+        _reply(root, EXTERNAL)
+    assert _listed(root, EXTERNAL)["total"] == 2
+
+
+def test_a_recomposition_is_about_the_changed_items_and_ends_with_the_time_of_the_read(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: one hidden change recomposed every finding of its category, and the read asked about all of their pages
+    after its time was over."""
+    restrict_external(root, "tags: [secret]")
+    item, other, hidden, *seen = (
+        _prediction(root, name, check_by="2099-01-01") for name in ("item", "other", "hidden", *"abcdefgh"))
+    _hide(root, hidden)
+    due_state.reconcile(root)
+    looked_up = []
+    monkeypatch.setattr(review_state, "refs_for_paths", lambda _root, paths: (
+        looked_up.extend(paths), {path: f"ref:{path}" for path in paths})[1])
+    findings = {
+        item: [*((page, "one") for page in seen[:6]), (hidden, "two")],
+        other: [(page, "one") for page in seen[6:]],
+    }
+    _store_findings(root, findings)
+    before = _listed(root, EXTERNAL)
+    assert _counts(before) == {"unreflected_outcomes": 2}
+
+    _store_findings(root, {**findings, item: [*findings[item], (hidden, "three")]})
+    composed, survivors, release, asked = [], due_state._survivors_only, egress.release_walk_filter, []
+
+    def composes(vault, entry, *rest):
+        composed.append(entry["path"])
+        return survivors(vault, entry, *rest)
+
+    def asks_of(*args, **kwargs):
+        keep = release(*args, **kwargs)
+        return lambda page: (asked.append(page), page != hidden)[1] if composed else keep(page)
+
+    monkeypatch.setattr(due_state, "_survivors_only", composes)
+    monkeypatch.setattr(egress, "release_walk_filter", asks_of)
+    looked_up.clear()
+    with _nothing_built(monkeypatch):
+        assert json.dumps(_reply(root, EXTERNAL)) == json.dumps(before)
+    assert composed == [item] and set(asked) <= {item, hidden, *seen[:6]}
+    assert looked_up and set(looked_up) <= {item, *seen[:6]}
+
+    look = request_budget.checkpoint
+
+    def over_after_the_first_page():
+        if asked:
+            raise request_budget.ReadBudgetExhausted("due list")
+        look()
+
+    composed.clear()
+    asked.clear()
+    monkeypatch.setattr(request_budget, "checkpoint", over_after_the_first_page)
+    with _nothing_built(monkeypatch), pytest.raises(AssertionError, match="was cut"):
+        _reply(root, EXTERNAL)
+    assert composed == [item] and len(asked) == 1
+    # The lookup of all references is the same loop for a read of the whole list.
+    asked.clear()
+    lookup = due_state._refs_resolver(
+        root, {"categories": {"prediction_window": {page: {} for page in seen}}},
+        lambda page: (asked.append(page), True)[1])
+    with pytest.raises(request_budget.ReadBudgetExhausted):
+        lookup([item])
+    assert len(asked) == 1
+
+
+# ---- when no build ends
 
 
 @pytest.mark.parametrize("before", ["a list", "no list"])
-def test_the_wait_ends_when_a_build_hangs_and_a_long_one_counts_as_failed(
+def test_a_build_that_does_not_end_in_ten_minutes_counts_as_failed(
     root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, before: str
 ) -> None:
     _prediction(root, "one", check_by=LATE)
     due_state.reconcile(root)
     if before == "a list":
-        _reply(root)
-        _settle()
+        _ask(root)
         _prediction(root, "two", check_by="2026-08-02")
         due_state.reconcile(root)
 
-    def ends(limit: float) -> None:
-        def reply():
-            if before == "a list":
-                return _reply(root, margin=0.2)
-            with pytest.raises(RuntimeError) as raised:
-                _reply(root, seconds=limit)
-            return raised.value
-        answer, took = _seconds(reply)
-        assert took < 5
+    def answers(kind: type[RuntimeError]) -> None:
         if before == "a list":
+            answer = _reply(root)
             assert answer["total"] == 1 and answer["as_of"]
-        else:
-            assert isinstance(answer, due_state.ListBeingBuilt) == (limit < 30)
+            return
+        with pytest.raises(RuntimeError) as raised:
+            _reply(root)
+        assert type(raised.value) is kind
 
     with _build_held(monkeypatch):
-        ends(1.0)
+        for _ in range(2):
+            answers(due_state.ListBeingBuilt)
         monkeypatch.setattr(due_state, "_SERVE_LATE_SECONDS", 0.0)
         for _ in range(2):
-            ends(30.0)
+            answers(RuntimeError)
         assert sum("longer than ten minutes" in record.getMessage() for record in caplog.records) == 1
     assert _reply(root)["total"] == (2 if before == "a list" else 1)
 
@@ -409,29 +611,6 @@ def test_a_reply_that_is_cut_before_its_first_read_asks_for_a_build(
         assert _reply(root)["total"] == 1
 
 
-def test_a_read_that_is_cut_after_the_wait_leaves_the_older_list(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Defect: the reply lost the list that it had before the wait."""
-    _prediction(root, "one", check_by=LATE)
-    due_state.reconcile(root)
-    _reply(root)
-    _settle()
-    _prediction(root, "two", check_by="2026-08-02")
-    due_state.reconcile(root)
-    newest, reads = due_state._newest_list, []
-
-    def second_never_ends(*args, **kwargs):
-        reads.append(True)
-        while len(reads) == 2:
-            request_budget.checkpoint()
-            time.sleep(0.005)
-        return newest(*args, **kwargs)
-
-    monkeypatch.setattr(due_state, "_newest_list", second_never_ends)
-    monkeypatch.setattr(due_state, "_START_REPLY_SECONDS", 1.0)
-    reply = _reply(root, seconds=5.0)
-    assert len(reads) == 2 and reply["total"] == 1 and reply["as_of"]
-
-
 # ---- when the background builds
 
 
@@ -439,8 +618,8 @@ def test_a_build_opens_the_store_once_and_not_for_each_page(
     store_profile_vault: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     """Defect: a request holds one view of the store, and the build that left the request held none."""
-    root, pages = store_profile_vault, 12
-    for number in range(pages):
+    root, count = store_profile_vault, 12
+    for number in range(count):
         _prediction(root, f"late-{number}", check_by=LATE)
     build_indexes(root)
     assert migrate_apply(root) == 0
@@ -456,12 +635,12 @@ def test_a_build_opens_the_store_once_and_not_for_each_page(
     monkeypatch.setattr(store_connection, "store_reader", counted)
     try:
         due_state.reconcile(root)
-        assert _reply(root)["total"] == pages
+        assert _listed(root)["total"] == count
     finally:
         _settle()
         thread.close()
 
-    assert 0 < len(opened) < pages
+    assert 0 < len(opened) < count
 
 
 def _next_day(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -480,8 +659,7 @@ def test_what_becomes_due_at_midnight_is_on_the_list_with_no_write(
     today = dt.datetime.now(dt.UTC).date()
     _prediction(root, "tomorrow", check_by=(today + dt.timedelta(days=1)).isoformat())
     due_state.reconcile(root)
-    assert _reply(root) is None, "nothing is due yet"
-    _settle()
+    assert _listed(root) is None, "nothing is due yet"
     due, timer = due_state._SERVE_TIMERS[due_state._serve_name(root)]
     assert 0 < due - time.monotonic() <= 24 * 3600 + due_state._SERVE_DAY_SPREAD_SECONDS + 1
 
@@ -494,7 +672,7 @@ def test_what_becomes_due_at_midnight_is_on_the_list_with_no_write(
         with _nothing_built(monkeypatch):
             reply = _reply(root)
     else:
-        reply = _reply(root)
+        reply = _listed(root)
 
     assert _counts(reply) == {"prediction_window": 1} and "as_of" not in reply
 
@@ -513,8 +691,7 @@ def test_the_vaults_of_a_host_do_not_all_build_at_midnight(monkeypatch: pytest.M
 def test_a_vault_that_closes_plans_no_more_builds(root: Path) -> None:
     _prediction(root, "one", check_by=LATE)
     due_state.reconcile(root)
-    _reply(root)
-    _settle()
+    _ask(root)
     name = due_state._serve_name(root)
     _due, timer = due_state._SERVE_TIMERS[name]
 
@@ -530,15 +707,14 @@ def _planned_soon(root: Path) -> bool:
 def test_a_change_of_the_review_state_is_on_the_list_before_the_next_conversation(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Defect: only a change of the projection planned a build, so the reply after a dismissal had to wait."""
+    """Defect: only a change of the projection planned a build, so the reply after a dismissal had an old list."""
     monkeypatch.setattr(due_state, "_SERVE_SETTLE_SECONDS", 3.0)
     monkeypatch.setattr(due_state, "_SERVE_PAUSE_FACTOR", 0)
     monkeypatch.setattr(due_state.random, "uniform", lambda _low, high: high)
     _prediction(root, "one", check_by=LATE)
     _prediction(root, "two", check_by="2026-08-02")
     due_state.reconcile(root)
-    row = _reply(root)["top"][0]
-    _settle()
+    row = _listed(root)["top"][0]
     signal = (review_state.parse_review_ref(row["ref"]), row["fingerprint"])
 
     review_state.record_surfaced(root, [signal], surface=review_state.SURFACES[0])
@@ -579,8 +755,7 @@ def test_a_build_that_settles_a_notice_is_current(
     settled, settle = [], promotions.settle
     monkeypatch.setattr(promotions, "settle", lambda *args: (settled.append(
         threading.current_thread().name), settle(*args)))
-    _reply(root)
-    _settle()
+    _ask(root)
 
     assert settled == [REFRESH] and builds == [REFRESH]
     with _nothing_built(monkeypatch):
@@ -604,8 +779,7 @@ def test_a_notice_written_during_the_proofs_is_on_the_list(
         return held
 
     monkeypatch.setattr(promotions, "holding_entries", one_more)
-    _reply(root)
-    _settle()
+    _ask(root)
     with _nothing_built(monkeypatch):
         reply = _reply(root)
     assert written and _counts(reply)[promotions.FAMILY] == 3
@@ -633,8 +807,7 @@ def test_each_notice_is_proved_in_a_view_of_its_own(
 
     monkeypatch.setattr(store_read, "request_snapshot", view)
     monkeypatch.setattr(promotions, "subject_holds", lambda *args: (proved.append(tuple(inside)), holds(*args))[1])
-    _reply(root)
-    _settle()
+    _ask(root)
     assert [len(within) for within in proved] == [1, 1] and proved[0] != proved[1]
 
 
@@ -645,8 +818,7 @@ def test_a_published_change_is_built_once_and_before_the_next_conversation(
     monkeypatch.setattr(due_state, "_SERVE_PAUSE_FACTOR", 0)
     _prediction(root, "one", check_by=LATE)
     due_state.reconcile(root)
-    assert _reply(root)["total"] == 1
-    _settle()
+    assert _listed(root)["total"] == 1
 
     for day in (2, 3, 4):
         _prediction(root, f"late-{day}", check_by=f"2026-08-0{day}")
@@ -663,7 +835,7 @@ def test_a_published_change_is_built_once_and_before_the_next_conversation(
     assert set(builds) == {REFRESH} and len(builds) <= 3, "each change took a build of its own"
 
 
-def test_the_background_pauses_after_a_build_and_a_reply_does_not_wait_for_that(
+def test_the_background_pauses_after_a_build_and_a_reply_ends_the_pause(
     root: Path, monkeypatch: pytest.MonkeyPatch, builds: list[str]  # noqa: F811
 ) -> None:
     """Defect: under steady saves the background built a long list again and again, with no conversation open."""
@@ -678,9 +850,8 @@ def test_the_background_pauses_after_a_build_and_a_reply_does_not_wait_for_that(
     name = due_state._serve_name(root)
     _prediction(root, "one", check_by=LATE)
     due_state.reconcile(root)
-    _reply(root)
-    _reply_with_limits(root, _principal())
-    _settle()
+    _ask(root)
+    _ask(root, _principal())
 
     _prediction(root, "two", check_by="2026-08-02")
     due_state.reconcile(root)
@@ -695,7 +866,7 @@ def test_the_background_pauses_after_a_build_and_a_reply_does_not_wait_for_that(
     time.sleep(1.5)
     assert builds == [REFRESH] * 4, "the background built in its pause"
     assert due_state._SERVE_TIMERS[name][0] >= due_state._SERVE_RESTS[name], "the change is built after the pause"
-    reply = _reply(root)
+    reply = _listed(root)
     assert reply["total"] == 3 and "as_of" not in reply and builds == [REFRESH] * 5
 
 
@@ -718,7 +889,7 @@ def test_a_failed_build_is_tried_once_more_with_no_reply_that_asks(
         return build(*args, **kwargs)
 
     monkeypatch.setattr(due_state, "_served_entries_uncached", fails)
-    with pytest.raises(RuntimeError, match="failed"):
+    with pytest.raises(due_state.ListBeingBuilt):
         _reply(root)
     deadline = time.monotonic() + 60
     while len(tries) < 2 and time.monotonic() < deadline:
@@ -751,7 +922,7 @@ def test_a_projection_whose_rebuild_fails_reads_as_failed_until_one_succeeds(
         deadline = time.monotonic() + 60
         while due_state._WARMING and time.monotonic() < deadline:
             time.sleep(0.02)
-        return _reply(root)
+        return _listed(root)
 
     with monkeypatch.context() as patched:
         patched.setattr(due_state, "recompute", fails)
@@ -769,8 +940,7 @@ def test_reads_that_stop_leave_one_request_for_a_build(
 ) -> None:
     _prediction(root, "one", check_by=LATE)
     due_state.reconcile(root)
-    _reply(root)
-    _settle()
+    _ask(root)
     _prediction(root, "two", check_by="2026-08-02")
     due_state.reconcile(root)
     builds.clear()
@@ -813,16 +983,19 @@ def test_a_build_that_failed_reads_as_failed_until_one_succeeds(root: Path, monk
 
     with monkeypatch.context() as patched:
         patched.setattr(due_state, "_served_entries_uncached", fails)
+        _ask(root)
         with pytest.raises(RuntimeError, match="failed") as raised:
             _reply(root)
         assert not isinstance(raised.value, due_state.ListBeingBuilt)
-    assert _reply(root)["total"] == 1
+        _settle()
+    assert _listed(root)["total"] == 1
 
     _prediction(root, "two", check_by="2026-08-02")
     due_state.reconcile(root)
     with monkeypatch.context() as patched:
         patched.setattr(due_state, "_served_entries_uncached", fails)
-        older = _reply(root)
+        older = _listed(root)
+        _settle()
     assert older["total"] == 1 and older["as_of"], "the last good list was lost with the failed build"
 
 
@@ -836,6 +1009,8 @@ def test_a_release_plane_that_cannot_decide_leaves_no_empty_list(root: Path, mon
 
     with monkeypatch.context() as patched:
         patched.setattr(egress, "release_walk_filter", undecided)
+        _ask(root)
         with pytest.raises(RuntimeError):
             _reply(root)
-    assert _reply(root)["total"] == 1
+        _settle()
+    assert _listed(root)["total"] == 1

@@ -421,7 +421,7 @@ def _write_covered(root: Path, points: Points | None, lost: bool) -> bool:
 def _start_check(root: Path) -> tuple[Points | None, bool]:
     """The covered points to keep, and whether a lost update waits, read before the store serves a write.
 
-    A missing projection needs no check: readers rebuild it, as before the change.
+    A missing projection needs no check: the drainer asks for its rebuild (``_drain``).
     """
     from . import due_state
     from .vault_store import read
@@ -606,6 +606,9 @@ class _Projection:
             due_state.build_after_start(self.root)
             if gap:
                 self._mark_lost()
+            elif payload is None and not _sync():
+                # Missing, unreadable or of an older version: no list can be built, and nobody may ask for it soon.
+                self.request_rebuild()
             delay = 0.05
             while True:
                 with self.lock:

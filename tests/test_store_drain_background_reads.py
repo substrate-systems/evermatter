@@ -74,12 +74,13 @@ def served(monkeypatch, stored):  # noqa: F811
     return stored
 
 
-def _rebuild_in_the_background(monkeypatch, root):
+def _rebuild_in_the_background(monkeypatch, root, passes=None):
     """Start the rebuild that a lost update asks for, on its own thread as the service runs it.
 
-    Returns the list that gets one entry for each pass, when the pass begins to build.
+    Returns the list that gets one entry for each pass, when the pass begins to build. A test whose fault depends on
+    the pass gives that list, so that the pass cannot come to the fault before the test has the list.
     """
-    recompute, passes = due_state.recompute, []
+    recompute, passes = due_state.recompute, passes if passes is not None else []
 
     def counted(*args, **kwargs):
         if threading.current_thread().name == REBUILD:
@@ -118,7 +119,13 @@ def _refuse_reads(monkeypatch, refused):
 
 
 def _rebuilt(root):
-    _until(lambda: not due_state_queue.lost(root), seconds=120)
+    """Wait until the rebuild's thread is at its end, with its last log line, and readers get what it built.
+
+    The mark of the lost update goes before both, so a test that waited for the mark alone could assert too early.
+    """
+    projection = due_state_queue._held(root)
+    _until(lambda: not projection.lost and str(projection.root) not in due_state._WARMING
+           and projection.current is projection.published, seconds=120)
 
 
 def _create_finished(root):
@@ -305,7 +312,7 @@ def test_a_rebuild_that_did_not_read_the_whole_store_starts_again(served, monkey
         _refuse_reads(monkeypatch, refused)
         monkeypatch.setattr(due_state_queue, "_stored_collections", importing)
         monkeypatch.setattr(due_state_queue._Projection, "_publish_build", publishing)
-        passes = _rebuild_in_the_background(monkeypatch, served)
+        _rebuild_in_the_background(monkeypatch, served, passes)
         _rebuilt(served)
 
     assert len(passes) > 1
@@ -434,7 +441,7 @@ def test_a_background_rebuild_that_a_read_bound_ends_starts_again(served, monkey
         claimed_work(served)
         monkeypatch.setattr(due_state, "recompute", ended)
         passes = _rebuild_in_the_background(monkeypatch, served)
-        _until(lambda: not due_state_queue.lost(served), seconds=60)
+        _rebuilt(served)
         projection = due_state_queue._held(served)
         kept = projection.keep, projection.keeping
 
@@ -487,7 +494,8 @@ def test_an_older_build_that_publishes_last_tells_readers_of_the_update_it_lacks
             assert built.wait(60)
             row = call(served, "record_memory", action="append", collection=work, item={"title": "A later finding"},
                        why="record a finding")["item_key"]
-            _until(lambda: projection.lost_count > counted and not projection.lost, seconds=60)
+            _until(lambda: projection.lost_count > counted, seconds=60)
+            _rebuilt(served)
             newer = row in _held(due_state.load(served))[0][work]
             publish.set()
             assert again.wait(60)
@@ -696,68 +704,94 @@ def test_a_rebuild_that_fails_again_waits_longer_and_reports_a_fault(served, mon
     assert len(warned) == (2 if cause == "a fault" else 0)
 
 
-def test_a_service_that_starts_builds_the_due_list_and_says_so_until_then(served, monkeypatch):
-    """Defect: after an upgrade the projection is unknown at first, and a list from an earlier process, built from
-    an unknown projection too, was called current."""
+@pytest.fixture
+def due_page(served, monkeypatch):
+    """The path of the stored projection after a process that built it, with one item that is due, has ended."""
     from test_due_state_stale_reuse import _prediction
-    from test_start_reply_due_list import _reply
 
     monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     monkeypatch.setattr(due_state, "_schedule_ownership_rotation", lambda *_args, **_kwargs: None)
-
-    def listed():
-        """The reply once the background has built the list after a start, with no conversation asking for it."""
-        _until(lambda: due_state._SERVE_RESTS and not due_state._SERVE_REFRESHING, seconds=60)
-        return _reply(served)
-
     due_state.reset_serve_cache()
-    try:
-        with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
-            _until(lambda: due_state_queue.serves(served) and not due_state_queue.lost(served), seconds=120)
-            due = _prediction(served, "one", check_by="2026-08-01")
-            body = (served / due).read_bytes()
-            (served / due).unlink()
-            commit(served, puts=(write.PagePut(due, body),))
-            due_state_queue._held(served).request_rebuild()
-            _until(lambda: ((due_state._load_shared(served) or {}).get("categories") or {}).get("prediction_window"),
-                   seconds=120)
-            before = listed()
-        assert before["categories"]["prediction_window"] == 1 and "as_of" not in before
+    with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
+        _until(lambda: due_state_queue.serves(served), seconds=60)
+        due = _prediction(served, "one", check_by="2026-08-01")
+        body = (served / due).read_bytes()
+        (served / due).unlink()
+        commit(served, puts=(write.PagePut(due, body),))
+        due_state_queue._held(served).request_rebuild()
+        _until(lambda: ((due_state.load(served) or {}).get("categories") or {}).get("prediction_window"), seconds=120)
+        _rebuilt(served)
+    # The next process has the files and none of the lists.
+    _until(lambda: not due_state._SERVE_REFRESHING, seconds=60)
+    due_state.reset_serve_cache()
+    yield due_state.state_path(served)
+    due_state.reset_serve_cache()
 
-        # The next process has the files and none of the lists, and its release reads another projection version.
-        due_state.reset_serve_cache()
-        path = due_state.state_path(served)
-        path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "version": 1}), encoding="utf-8")
-        breaks, go_on, rebuild = threading.Event(), threading.Event(), due_state_queue._Projection._rebuild
 
-        def damaged(self, *args, **kwargs):
-            """The first try fails once `breaks` is set. It holds no read of the store until then."""
-            if threading.current_thread().name == REBUILD and not breaks.is_set():
-                breaks.wait(120)
-                raise RuntimeError("the store's rows are damaged")
-            return rebuild(self, *args, **kwargs)
+def _of_an_older_version(path):
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "version": 1}), encoding="utf-8")
 
-        # Before the start, which asks for the rebuild at once.
-        monkeypatch.setattr(due_state_queue._Projection, "_rebuild", damaged)
-        _hold_the_rebuild(monkeypatch, lambda: go_on.wait(120))
-        with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
-            try:
-                _until(lambda: due_state_queue.serves(served), seconds=60)
-                for _ in range(2):
-                    with pytest.raises(due_state.ListBeingBuilt):
-                        _reply(served)
-                breaks.set()
-                _until(lambda: due_state._PROJECTION_FAILED, seconds=60)
-                with pytest.raises(RuntimeError, match="projection failed"):
+
+def _list_built(root):
+    """Wait until the background has built a list."""
+    _until(lambda: due_state._SERVE_RESTS and not due_state._SERVE_REFRESHING, seconds=120)
+
+
+@pytest.mark.parametrize("projection", ["usable", "missing", "unreadable", "of an older version"])
+def test_a_service_that_starts_builds_the_due_list_before_any_conversation(served, due_page, projection):
+    """Defect: a start whose projection was missing, unreadable or of an older version asked for no rebuild, so the
+    first conversation, however late, found no list."""
+    from test_start_reply_due_list import _reply
+
+    if projection == "missing":
+        due_page.unlink()
+    elif projection == "unreadable":
+        due_page.write_text("{", encoding="utf-8")
+    elif projection == "of an older version":
+        _of_an_older_version(due_page)
+    with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
+        _list_built(served)
+        first = _reply(served)
+    assert first["categories"]["prediction_window"] == 1
+
+
+def test_a_start_reply_says_that_the_list_is_built_or_that_the_rebuild_failed(served, due_page, monkeypatch):
+    """Defect: after an upgrade the projection is unknown at first, and a list from an earlier process, built from
+    an unknown projection too, was called current."""
+    from test_start_reply_due_list import _reply
+
+    _of_an_older_version(due_page)
+    asked, breaks, go_on = (threading.Event() for _ in range(3))
+    rebuild = due_state_queue._Projection._rebuild
+
+    def damaged(self, *args, **kwargs):
+        """The first try fails once `breaks` is set. It holds no read of the store until then."""
+        if threading.current_thread().name == REBUILD and not asked.is_set():
+            asked.set()
+            breaks.wait(120)
+            raise RuntimeError("the store's rows are damaged")
+        return rebuild(self, *args, **kwargs)
+
+    monkeypatch.setattr(due_state_queue._Projection, "_rebuild", damaged)
+    _hold_the_rebuild(monkeypatch, lambda: go_on.wait(120))
+    with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
+        try:
+            assert asked.wait(60), "the first try did not start"
+            for _ in range(2):
+                with pytest.raises(due_state.ListBeingBuilt):
                     _reply(served)
-            finally:
-                breaks.set()
-                go_on.set()
-            _rebuilt(served)
-            after = listed()
-        assert after == before and not due_state._PROJECTION_FAILED
-    finally:
-        due_state.reset_serve_cache()
+            breaks.set()
+            _until(lambda: due_state._PROJECTION_FAILED, seconds=60)
+            with pytest.raises(RuntimeError, match="projection failed"):
+                _reply(served)
+        finally:
+            breaks.set()
+            go_on.set()
+        _rebuilt(served)
+        _list_built(served)
+        after = _reply(served)
+    assert after["categories"]["prediction_window"] == 1 and "as_of" not in after
+    assert not due_state._PROJECTION_FAILED
 
 
 def test_a_whole_pass_tells_a_busy_store_from_a_collection_with_an_error(monkeypatch):

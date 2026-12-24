@@ -67,7 +67,7 @@ A bootstrap reply under a request budget SHALL take the due list from the last b
 
 ### Requirement: The background builds the due list before a conversation needs it
 
-The background SHALL build the due list of each recent reader of start replies after a change of the projection or the review state, and when time alone makes an item due. The vaults of a host SHALL NOT all build at midnight. In store mode it SHALL also build the list of the owner without connector limits after a start of the service. The first start reply of any other reader SHALL ask for the first build.
+The background SHALL build the due list of each recent reader of start replies after a change of the projection or the review state, and when time alone makes an item due. The vaults of a host SHALL NOT all build at midnight. In store mode it SHALL also build the list of the owner without connector limits after a start of the service, and first a projection that is missing or unusable. The first start reply of any other reader SHALL ask for the first build.
 
 #### Scenario: The projection changes while nobody asks
 
@@ -80,9 +80,14 @@ The background SHALL build the due list of each recent reader of start replies a
 - **WHEN** a person dismisses an item, and no conversation starts before the next background build ends
 - **THEN** the first reply after that build has the list without that item, and carries no `as_of`
 
+#### Scenario: The service starts without a usable projection
+
+- **WHEN** the service starts in store mode, and the stored projection is missing, unreadable or of an older version
+- **THEN** the background rebuilds the projection and then builds the owner's list, without a conversation
+
 ### Requirement: Background builds of the due list leave a processor core mostly free
 
-After its builds the background SHALL pause ten times as long as they took, and at least a minute. Changes in that time SHALL share one build. A start reply that knows of a change SHALL NOT wait for the end of the pause to ask for a build. The background SHALL try a failed build once more after five minutes, or after the pause when that is longer. A build that runs for longer than ten minutes SHALL be logged once and SHALL count as failed for the replies.
+After its builds the background SHALL pause ten times as long as they took, and at least a minute. Changes in that time SHALL share one build. A start reply that knows of a change SHALL NOT wait for the end of the pause to ask for a build. The background SHALL try a failed build once more after five minutes, or after the pause when that is longer. A build that runs longer than ten minutes SHALL count as failed for the replies, and SHALL be logged once, when the next request for a build comes.
 
 #### Scenario: Pages are saved all the time and no conversation starts
 
@@ -97,16 +102,16 @@ After its builds the background SHALL pause ten times as long as they took, and 
 #### Scenario: A build does not end
 
 - **WHEN** a build has run for longer than ten minutes, and the reader has no finished list
-- **THEN** a start reply says `read_failed`, and does not wait
+- **THEN** a start reply says `read_failed`
 
 ### Requirement: A start reply names the time of an older due list
 
-When the reply knows of a change after the build, or a read fails or is cut, it SHALL ask for a build. When it answers from the older list, a reader from whom nothing is withheld SHALL get `as_of`, the time of that list. A build that is only old SHALL be renewed without a wait and without `as_of`. An item that the current projection or review state no longer holds as due SHALL be left out at once.
+When the reply knows of a change after the build, or a read fails or is cut, it SHALL ask for a build and SHALL NOT wait for it. When it answers from the older list, a reader from whom nothing is withheld SHALL get `as_of`, the time of that list. A build that is only old SHALL be renewed without `as_of`. An item that the current projection or review state no longer holds as due SHALL be left out at once.
 
 #### Scenario: A page became due after the build
 
 - **WHEN** a second item becomes due after the last finished build and a conversation starts before the next build ends
-- **THEN** the reply carries the first item and `as_of`
+- **THEN** the reply carries the first item and `as_of` at once, however soon that build would end
 - **AND** a reply after that build carries both items without `as_of`
 
 #### Scenario: Nothing is known to have changed
@@ -119,23 +124,14 @@ When the reply knows of a change after the build, or a read fails or is cut, it 
 - **WHEN** three start replies in a row run out of time for the list while a build for the same state runs
 - **THEN** no second build of that state is made
 
-### Requirement: A start reply waits only for a build that fits its time
-
-A reply that knows of a change SHALL wait for the build that it asked for only when the last build took no longer than the time that is left, and SHALL NOT wait much longer than the last build took. A reply without any list SHALL wait no longer than its own allowance for the list. A read that is cut after the wait SHALL leave the reply the list that it had before.
-
-#### Scenario: The last build took longer than a reply has
-
-- **WHEN** a conversation starts after a change, and the last build took longer than the allowance of the reply
-- **THEN** the reply asks for a build and answers at once from the older list, with `as_of`
-
 ### Requirement: A start reply tells a restricted reader nothing of hidden changes
 
-A known change, the time of a build and the next due time are facts of the whole vault. A start reply to a reader that something is withheld from SHALL NOT carry them and SHALL NOT wait for a build. It SHALL say `incomplete: later_changes_may_be_missing` each time, also when nothing changed or is due. A finding over several pages SHALL leave the reader's older list only when it changed in what the reader may see.
+A known change, the time of a build and the next due time are facts of the whole vault. A start reply to a reader that something is withheld from SHALL NOT carry them. It SHALL say `incomplete: later_changes_may_be_missing` each time that it carries a list, also when nothing changed or is due. A finding over several pages SHALL leave the reader's older list only when it changed in what the reader may see.
 
 #### Scenario: A hidden page becomes due
 
 - **WHEN** a page that is withheld from the reader becomes due between two of his start replies
-- **THEN** both replies carry the same due list, byte for byte, and neither waits for a build
+- **THEN** both replies carry the same due list, byte for byte
 
 #### Scenario: A withheld record joins a finding
 
@@ -144,12 +140,28 @@ A known change, the time of a build and the next due time are facts of the whole
 
 ### Requirement: Each start reply releases the kept due list again
 
-Each reply SHALL ask the release plane again for every page that the build asked about. A list SHALL NOT be served once any of these answers, or the caller's right to the owner's queues, is different. A build SHALL be reused only for a reader with the same audience, purpose and denied scopes.
+Each reply SHALL ask the release plane again for every page of the build. A page that the reader can no longer read, gone or withheld alike, SHALL take the items that do not hold without it off the list, and no others. A list SHALL NOT be served when he can now read a page that was withheld from the build, or when his right to the owner's queues changed. A build SHALL be reused only for a reader with the same audience, purpose and denied scopes.
 
 #### Scenario: A page is withheld after the build
 
 - **WHEN** the caller may no longer see a page that the list was built with, also because another page that decides for it changed
-- **THEN** the reply carries no item and no count of that list
+- **THEN** the reply carries no item and no count that needs that page, and keeps the other items
+
+#### Scenario: A page of the list is deleted or moved
+
+- **WHEN** a page of the list is deleted, or moved, also into a folder that the reader may not see, and no build has ended since
+- **THEN** the reply keeps the items of the other pages
+- **AND** a reader from whom nothing is withheld gets `as_of`, and the reply asks for a build
+
+#### Scenario: A restricted reader cannot tell what became of a page
+
+- **WHEN** a page of a restricted reader's list is deleted, moved or withheld, and no build has ended since
+- **THEN** his reply is in each case, byte for byte, the reply to a list on which that page never was
+
+#### Scenario: A withheld page becomes readable
+
+- **WHEN** the reader can read a page that was withheld from the build
+- **THEN** the reply reports the list as `being_built` until the next build has ended
 
 #### Scenario: Two connectors of the owner have different limits
 

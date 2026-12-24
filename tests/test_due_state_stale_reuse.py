@@ -32,7 +32,7 @@ REFRESH = "exomem-due-state-serve-refresh"
 
 
 def _settle() -> None:
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while due_state._SERVE_REFRESHING and time.monotonic() < deadline:
         time.sleep(0.01)
     assert not due_state._SERVE_REFRESHING, "a due-state refresh did not finish"
@@ -221,7 +221,7 @@ def test_the_read_ends_at_the_next_page_once_its_time_is_over(
 
 
 def test_a_start_reply_still_carries_a_short_due_list(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The background builds the list within the reply's time; a loaded test machine gets more than the second.
+    # A loaded test machine gets more than the second.
     monkeypatch.setattr(request_budget, "DUE_LIST_MAX_SECONDS", 30.0)
     monkeypatch.setattr(due_state, "_schedule_ownership_rotation", lambda *_args, **_kwargs: None)
     _prediction(vault, "one", check_by="2026-08-01")
@@ -230,8 +230,11 @@ def test_a_start_reply_still_carries_a_short_due_list(vault: Path, monkeypatch: 
     unbounded = commands.op_bootstrap(vault, profile="full")
     due_state.reset_serve_cache()
     with request_budget.bound_to(50):
+        first = commands.op_bootstrap(vault, profile="full")
+        _settle()
         reply = commands.op_bootstrap(vault, profile="full")
 
+    assert "due_state" not in first and first["due_state_unavailable"] == "being_built"
     assert reply["due_state"]["total"] >= 1
     assert reply["due_state"] == unbounded["due_state"]
     assert "budget" not in reply and "due_state_unavailable" not in reply
