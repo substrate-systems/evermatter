@@ -12,6 +12,7 @@ use super::Refusal;
 use crate::derive::inputs::Inputs;
 use crate::edge::text::history::HistoryEntry;
 use crate::edge::text::prepared::Prepared;
+use crate::edge::text::registry::Kept;
 use crate::edge::text::{Body, Gain, SharedEdit};
 use crate::json::J;
 use crate::model::{HistoryId, Landing, PageRef, RelationChange};
@@ -53,6 +54,18 @@ pub enum Write {
     /// The page's prepared transition, which each save overwrites. It holds a digest of the log as this save leaves
     /// it, so the transaction renders it once every other write has its bytes. Its row keeps its place in `writes`.
     Prepared { page: PageRef, base: Option<Base>, record: Prepared },
+    /// One of the two pages that change a registry. The plan holds both or the commit refuses.
+    Registry(RegistryPage),
+}
+
+/// What a change of a registry stores: its overlay, and the version of the overlay that it replaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistryPage {
+    /// The new overlay. `base` is None for a vault that has none yet. `is_derived_from` says that derived rows may read
+    /// what changed (`rederive.changes_rows`), so Python derives every page again after the commit.
+    Overlay { page: PageRef, base: Option<Base>, body: Body, is_derived_from: bool },
+    /// The bytes that the store holds of the overlay until this save.
+    Kept(Kept),
 }
 
 impl Write {
@@ -65,7 +78,9 @@ impl Write {
             | Write::Anchors { page, .. }
             | Write::Superseded { page, .. }
             | Write::State { page, .. }
-            | Write::Prepared { page, .. } => page,
+            | Write::Prepared { page, .. }
+            | Write::Registry(RegistryPage::Overlay { page, .. }) => page,
+            Write::Registry(RegistryPage::Kept(kept)) => kept.page(),
         }
     }
 
@@ -73,8 +88,11 @@ impl Write {
     pub fn base(&self) -> Option<&Base> {
         match self {
             Write::Replace { base, .. } | Write::Anchors { base, .. } | Write::Superseded { base, .. } => Some(base),
-            Write::State { base, .. } | Write::Prepared { base, .. } => base.as_ref(),
+            Write::State { base, .. }
+            | Write::Prepared { base, .. }
+            | Write::Registry(RegistryPage::Overlay { base, .. }) => base.as_ref(),
             Write::Create { .. } | Write::History(_) | Write::Shared { .. } => None,
+            Write::Registry(RegistryPage::Kept(_)) => None,
         }
     }
 }

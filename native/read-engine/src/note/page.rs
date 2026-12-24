@@ -10,8 +10,8 @@ use rusqlite::{Connection, OptionalExtension};
 use super::entity::Kind;
 use super::rules::{Class, NoteType, Rules};
 use super::{back, require};
-use crate::derive::inputs::{Direction, Inputs};
-use crate::derive::interpret::recognised;
+use crate::derive::inputs::{Direction, Inputs, Place};
+use crate::derive::interpret::{number, recognised};
 use crate::derive::page::{Page, MEMORY, STORED_MEMORY};
 use crate::derive::text::{lines, Fence};
 use crate::derive::unicode::{casefold, nfkc, strip};
@@ -50,8 +50,17 @@ pub fn with<T>(
     read: impl FnOnce(&Page) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let place = inputs.place(store, path)?;
-    let reading = parse::read(text, inputs.grammar(place))?;
+    let reading = read_text(text, place, inputs)?;
     read(&Page::new(path, place, &reading, inputs)?)
+}
+
+/// Reads the text of a page, in which the last print of each unit without a name is its own.
+pub fn read_text(text: String, place: &Place, inputs: &Inputs) -> Result<parse::Reading, Refusal> {
+    let mut reading = parse::read(text, inputs.grammar(place))?;
+    if let Some(semantics) = &mut reading.semantics {
+        number(&mut semantics.units, &inputs.headings);
+    }
+    Ok(reading)
 }
 
 /// Whether the page's own text relates it or one of its units to another page.

@@ -6,10 +6,11 @@ use serde_json::{Map, Value};
 
 use super::row::{Before, Present};
 use super::{
-    chain, is_plain, is_reason, links, object, plan, revise, timeline, transition, values, Held, Named, Profile, Save, Target,
+    chain, is_plain, is_reason, object, plan, revise, timeline, transition, values, Held, Named, Profile, Save, Target,
     MAX_ROWS,
 };
 use crate::json::J;
+use crate::links::stored;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape};
 use crate::read;
@@ -208,7 +209,7 @@ fn is_equal(one: &J, other: &J) -> bool {
         _ => None,
     };
     match (one, other) {
-        (J::Str(one), J::Str(other)) => links::stored(one) == links::stored(other),
+        (J::Str(one), J::Str(other)) => stored(one) == stored(other),
         (J::Arr(one), J::Arr(other)) => one.len() == other.len() && one.iter().zip(other).all(|(one, other)| is_equal(one, other)),
         (J::Obj(entries), J::Obj(others)) => {
             let is_in_other = |(name, value): &(String, J)| other.get(name).is_some_and(|other| is_equal(value, other));

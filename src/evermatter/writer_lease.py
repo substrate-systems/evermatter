@@ -2518,7 +2518,7 @@ class LeaseConfig:
     url: str | None = None
     vault_id: str | None = None
     replica_id: str | None = None
-    token: str | None = None
+    token: str | None = field(default=None, repr=False)
     ttl_seconds: float = 30.0
     timeout_seconds: float = 3.0
     preferred_writer: bool = False
@@ -2584,7 +2584,7 @@ class LeaseConfig:
             url=url,
             vault_id=values.get("EVERMATTER_WRITER_LEASE_VAULT_ID", "").strip() or None,
             replica_id=values.get("EVERMATTER_WRITER_LEASE_REPLICA_ID", "").strip() or None,
-            token=values.get("EVERMATTER_WRITER_LEASE_TOKEN", "").strip() or None,
+            token=_credential(values, "EVERMATTER_WRITER_LEASE_TOKEN"),
             ttl_seconds=ttl_seconds,
             timeout_seconds=_positive_float(values, "EVERMATTER_WRITER_LEASE_TIMEOUT", 3.0),
             preferred_writer=_truthy(values.get("EVERMATTER_WRITER_LEASE_PREFERRED", "")),
@@ -2628,6 +2628,14 @@ class LeaseSettingsRefused(ValueError):
         super().__init__(f"{code}: {reason}")
         self.code = code
         self.reason = reason
+
+
+def _credential(values: Mapping[str, str], name: str) -> str | None:
+    """The bearer credential that a setting holds, or None. The refusal names the setting and never its value."""
+    credential = values.get(name, "").strip()
+    if any(unicodedata.category(character) == "Cc" for character in credential):
+        raise ValueError(f"WRITER_LEASE_CONFIG: {name} must hold no control character")
+    return credential or None
 
 
 def refuse_unsupported_settings() -> None:
@@ -3579,9 +3587,7 @@ def configured_schema_fence_operator_client(
     config = LeaseConfig.from_env(values)
     if not config.enabled:
         return None
-    operator_token = values.get(
-        "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", ""
-    ).strip()
+    operator_token = _credential(values, "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN")
     if not operator_token:
         raise OpError(
             "SCHEMA_FENCE_OPERATOR_UNAVAILABLE",
@@ -9103,7 +9109,7 @@ class LeaseManager:
                     )
                 )
 
-        from .commands import ProcessMediaOperation
+        from .commands import ProcessMediaOperation, is_registry_save
 
         media_operation = kwargs.get("operation", "process")
         narrow_media_commit = (
@@ -9142,6 +9148,14 @@ class LeaseManager:
             command.name == "schema_memory"
             and kwargs.get("subject", "contract") == "relations"
             and kwargs.get("operation") == "save-relations"
+            and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+        )
+        # The save and the restore of one registry (`_registry_schema_operation`): the leaf takes the
+        # boundary around the whole of either, so the native save core meets it free. Every other
+        # operation of the command still relies on this outer boundary.
+        narrow_registry_save = (
+            command.name == "schema_memory"
+            and is_registry_save(kwargs.get("operation"), kwargs.get("subject", "contract"))
             and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
         )
         # `maintain_memory(mode="tag-variants")` plans over the tag catalogue
@@ -9196,6 +9210,7 @@ class LeaseManager:
             or narrow_tier2_file_commit
             or narrow_source_artifact_commit
             or narrow_relation_registry_commit
+            or narrow_registry_save
             or narrow_tag_variant_commit
             or narrow_maintenance_job_cancel
             or narrow_maintenance_job

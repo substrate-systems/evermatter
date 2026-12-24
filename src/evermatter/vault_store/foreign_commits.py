@@ -72,6 +72,8 @@ class _Followed:
     txn: int = 0
     #: How many of the core's commits handed their paths on. The start check covers what an earlier run left.
     handed: int = 0
+    #: Whether the store thread still offers the due items of the last look (`offered`).
+    offering: bool = False
     #: Whether a core served at the last look, so one that is gone since may have left a commit.
     served: bool = False
     #: Held while one thread follows, so no other answers before the caches stand at the commit that it read.
@@ -182,7 +184,7 @@ def look(vault_root: Path) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]
 
     The paths whose after-reply work the caller hands on next, the rows whose due-state step it does, and the
     store's point pair at a snapshot whose commits they all come from, or None. A later pair would cover a commit
-    that is still owed.
+    that is still owed. The caller says when it offered their due items (`offered`).
     """
     from .. import due_state_queue, save_door
 
@@ -200,11 +202,18 @@ def look(vault_root: Path) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]
         followed.paths, followed.rows, followed.owes = {}, [], False
         if followed.seen is not None:
             followed.handed = followed.seen.commits
+        followed.offering = True
         return paths, rows, points
 
 
+def offered(vault_root: Path) -> None:
+    """On the store thread: the due items of the last look are in the queue."""
+    if (followed := _FOLLOWED.get(vault_root)) is not None:
+        followed.offering = False
+
+
 def unoffered(vault_root: Path, conn: Connection) -> bool:
-    """Whether ``conn`` reads a foreign commit whose paths nobody handed on yet.
+    """Whether ``conn`` reads a foreign commit whose paths nobody handed on yet, or whose due items are not all offered.
 
     A point pair read there covers that commit. A due-state item that took the pair would mark the commit's own
     item as held before anyone offered it, and a process that then stopped would lose it without a trace.
@@ -213,7 +222,7 @@ def unoffered(vault_root: Path, conn: Connection) -> bool:
     if followed is None:
         return False
     try:
-        return followed.owes or core_witness.counts(conn)[0] > followed.handed
+        return followed.owes or followed.offering or core_witness.counts(conn)[0] > followed.handed
     except core_witness.WitnessUnreadable:
         return True
 

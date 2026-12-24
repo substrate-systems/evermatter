@@ -11,7 +11,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{params_from_iter, Connection, OptionalExtension, ToSql};
 
 use super::canonical::exists;
-use super::{lineage, Refusal};
+use super::{lineage, names, Refusal};
 use crate::derive::graph::path_keys;
 use crate::derive::inputs::Inputs;
 use crate::derive::land::Catalogue;
@@ -51,9 +51,12 @@ impl Known {
 /// Derive every page that the commit at `revision` queued, and the pages whose links the save moves. The queue then
 /// holds nothing of this save.
 pub fn write(tx: &Connection, known: Known, revision: i64) -> Result<(), Refusal> {
-    let Known { inputs, entities } = known;
+    let Known { mut inputs, mut entities } = known;
+    settled(tx, &inputs)?;
+    if names::settle(tx, &mut inputs)? {
+        entities = Index::new(&inputs.entity_names);
+    }
     let inputs = &*inputs;
-    settled(tx, inputs)?;
     let written = queued(tx, revision)?;
     let texts = written.iter().map(|path| text(tx, path)?.ok_or(Reason::StoreError.into()));
     let texts = texts.collect::<Result<Vec<_>, Refusal>>()?;
@@ -80,7 +83,10 @@ pub fn write(tx: &Connection, known: Known, revision: i64) -> Result<(), Refusal
     for (page, derived) in pages.iter().zip(&mut derived) {
         derived.extend(graph(tx, page, &catalogue)?);
     }
-    for path in dependents(tx, &moves, inputs)? {
+    let mut others = dependents(tx, &moves, inputs)?;
+    let covered = written.iter().chain(&others).cloned();
+    others.extend(names::step(tx, &written, covered, &catalogue.entities, inputs)?);
+    for path in others {
         let text = text(tx, &path)?.ok_or(Reason::StoreError)?;
         let source = source(tx, &path, &text, inputs)?;
         graph(tx, &Derivation::new(&source, inputs)?, &catalogue)?;

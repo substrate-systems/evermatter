@@ -14,7 +14,7 @@ use super::{back, require};
 use crate::derive::inputs::Inputs;
 use crate::derive::unicode::{casefold, is_space, lower, nfkc, strip};
 use crate::derive::{carriers, text, units};
-use crate::protocol::Reason::{ArgsUnported, VaultLayout};
+use crate::protocol::Reason::{ArgsUnported, PageUnported, VaultLayout};
 use crate::save::Refusal;
 
 /// The public tool's arguments (`public_tools.AddObservation`). A field that this engine does not know gives the call
@@ -283,6 +283,16 @@ pub fn reason(written: Option<String>) -> Result<Option<String>, Refusal> {
     Ok(reason)
 }
 
+/// The units that an edit may drop (`retire_units`), and the text that it leaves. `Sides::keeps_names` gives back an
+/// edit that drops a unit which a relation or a stored link names, so Python has no broken link to report, except one
+/// that the new text itself holds (`unit_references.retired_links_report`).
+pub fn retires(units: Option<&[String]>, text: &str) -> Result<(), Refusal> {
+    let Some(units) = units.filter(|units| !units.is_empty()) else { return Ok(()) };
+    require(units.iter().all(|unit| !unit.is_empty()), ArgsUnported)?;
+    let has_part = |link: &str| link.split("]]").next().is_some_and(|target| target.contains('#'));
+    require(!text.split("[[").skip(1).any(has_part), PageUnported)
+}
+
 /// Whether Python stores the text as it is: it takes a secret out, and reads an origin comment as attribution.
 pub fn is_plain(text: &str, rules: &Rules) -> bool {
     !rules.may_hold_a_secret(text) && !carriers::may_carry(text)
@@ -369,4 +379,21 @@ pub fn links(written: Vec<WireLink>) -> Result<Vec<(String, String)>, Refusal> {
         links.push(link);
     }
     Ok(links)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches an edit whose own text links to a line that it drops, which Python tells the caller.
+    #[test]
+    fn a_text_that_links_to_a_part_of_a_page_retires_no_unit() {
+        let units = ["*".to_owned()];
+        for text in ["See [[#^one]].", "See [[Tide log#one|it]].", "[[Tide log]] and [[Tide log#^one"] {
+            assert!(retires(Some(&units), text).is_err(), "{text}");
+            assert!(retires(None, text).is_ok() && retires(Some(&[]), text).is_ok(), "{text}");
+        }
+        assert!(retires(Some(&units), "See [[Tide log]] #harbor").is_ok());
+        assert!(retires(Some(&[String::new()]), "No link").is_err());
+    }
 }

@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
-from functools import partial
+from functools import partial, reduce
+from operator import getitem
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -18,6 +19,8 @@ from read_conformance.fixtures import FOLDERS, LAYOUTS, NESTED
 
 SAVED = "saved"
 READ = "read"
+#: A step of a drawn case: whatever Python answers, the engine has to answer too.
+ANY = "any"
 OPEN, GOVERNED = "open", "governed"
 _ALONE = "Invented standalone page for the conformance cases."
 TIDE = _TIDE = "Harbor tide log"
@@ -221,7 +224,7 @@ def saves(file: Path) -> list[Case]:
     """The cases of a private JSONL file, for a run on a copy of a real store.
 
     A line is `{"id": "<command>/<name>", "steps": [{"tool", "arguments", "expect", "external"}]}`, where an argument
-    `{"$reply": [<step>, "<field>"]}` stands for a field of an earlier reply.
+    `{"$reply": [<step>, "<field>", ...]}` stands for a field of an earlier reply.
     """
     cases = []
     for number, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
@@ -245,8 +248,8 @@ def _filled(value: Any, replies: Replies) -> Any:
     if not isinstance(value, dict):
         return value
     if value.keys() == {"$reply"}:
-        step, field = value["$reply"]
-        return replies[step][field]
+        step, *path = value["$reply"]
+        return reduce(getitem, path, replies[step])
     return {name: _filled(item, replies) for name, item in value.items()}
 
 
@@ -423,7 +426,7 @@ CASES: tuple[Case, ...] = (
         _edit(_reply(-1, "id"), "replace_body", body="A rewritten memo.\n\n## Observations\n- [finding] Memo is rewritten #harbor\n",
               retire_units=["*"]),
         _read("Dockside memo"),
-    ), python=_PYTHONS),
+    )),
     Case("edit_note/stale_id", (
         _read(_TIDE), _observe(_TIDE, "The page moved on"),
         _edit(_reply(0, "id"), "replace_text", old_text="invented harbor", new_text="old harbor", expect="STALE_EDIT"),
@@ -479,6 +482,7 @@ CASES: tuple[Case, ...] = (
         _observe("Marlowe Tide Cooperative", "It owns six boats"),
         _observe("Marlowe Tide Cooperative", "It keeps the tide log", links=[{"relation": "supports", "page": _TIDE}]),
         _edit("Marlowe Tide Cooperative", "set_tags", tags=["harbor"]),
+        _edit("Marlowe Tide Cooperative", "set_fields", fields={"severity": "low"}, unlinked_reason=None),
         _read("Marlowe Tide Cooperative"), _read("Marlowe Tide Cooperative", "units"),
         _read("Marlowe Tide Cooperative", "history"), _read(_TIDE), _search("cooperative owns six boats"),
     )),
@@ -855,14 +859,17 @@ CASES: tuple[Case, ...] = (
 )
 
 # Below the helpers and the names above, which each file of further cases takes from here.
+from .cases_append import CASES as _APPENDED  # noqa: E402
 from .cases_changes import CASES as _CHANGES  # noqa: E402
 from .cases_create import CASES as _CREATES  # noqa: E402
 from .cases_entity_links import CASES as _ENTITY_LINKS  # noqa: E402
 from .cases_fields import CASES as _FIELDS  # noqa: E402
 from .cases_fields import FIRST as _FIRST  # noqa: E402
 from .cases_links import CASES as _LINKED  # noqa: E402
+from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
 from .cases_note_fields import CASES as _NOTE_FIELDS  # noqa: E402
 from .cases_revert import CASES as _REVERT  # noqa: E402
+from .cases_schema import CASES as _SCHEMA  # noqa: E402
 from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
 from .cases_small_edits import CASES as _SMALL_EDITS  # noqa: E402
 from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
@@ -870,5 +877,5 @@ from .cases_totals import CASES as _TOTALS  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
 CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
-         *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT)
+         *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_APPENDED, *_SCHEMA)
 BY_ID = {case.id: case for case in CASES}

@@ -179,7 +179,7 @@ pub fn trims<'a>(word: impl Iterator<Item = &'a char>) -> Vec<usize> {
     (0..first).chain(first.max(count.saturating_sub(MAX_EDGE))..count + 1).collect()
 }
 
-fn term(word: &str) -> String {
+pub(super) fn term(word: &str) -> String {
     if word.len() <= MAX_LITERAL_BYTES {
         return hex(word.as_bytes());
     }

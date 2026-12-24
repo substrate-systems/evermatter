@@ -24,7 +24,7 @@ from read_door_service import Service
 from test_read_door_service import created, store_mode_service
 from test_read_engine import built_engine  # noqa: F401
 
-from evermatter import save_route
+from evermatter import access, kbdir, save_route
 from evermatter.mutation_lock import VaultMutationCoordinator
 
 pytestmark = pytest.mark.timeout(900)
@@ -127,13 +127,18 @@ item_schema:
 """)
 
 
+def open_every_command(service: Service) -> None:
+    """Let the next worker send each ported command to the core, and take the faults."""
+    packages = next((service.root / "release").glob("lib/python*/site-packages"))
+    (packages / "save_faults.py").write_text(FAULTS)
+    (packages / "z_save_faults.pth").write_text(  # after the one that finds the package
+        "import os, sys; 'EVERMATTER_LOG_DIR' in os.environ and __import__('save_faults')\n")
+
+
 @pytest.fixture(scope="module")
 def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
     with store_mode_service(tmp_path_factory.mktemp("save"), built_engine) as found:
-        packages = next((found.root / "release").glob("lib/python*/site-packages"))
-        (packages / "save_faults.py").write_text(FAULTS)
-        (packages / "z_save_faults.pth").write_text(  # after the one that finds the package
-            "import os, sys; 'EVERMATTER_LOG_DIR' in os.environ and __import__('save_faults')\n")
+        open_every_command(found)
         found.running(**ON)
         found.owner, found.intake = found.token(), found.run(INTAKE)
         found.pages = [created(found, f"{name} care", f"The invented {name.lower()} is green.")["path"]
@@ -236,6 +241,36 @@ def test_a_policy_that_changes_in_a_save_gives_the_save_to_python(service: Servi
     assert _made(service) - before == {"conflict": 1}
     _on_core(service, page)
     assert _times(service, page, text) == 1
+
+
+def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(service: Service) -> None:
+    """Catches a core that still reads a link by the title of an excluded page: an edit then takes a guessed title for
+    the text of the link, and the caller learns that the guess is right."""
+    def edited(old: str, new: str) -> str:
+        return str(service.mcp("edit_note", {
+            "note": page, "action": "replace_text", "old_text": old, "new_text": new, "why": "An invented change.",
+            "unlinked_reason": "An invented remark stands alone.",
+        }, service.owner))
+
+    hidden = created(service, "Night rota", "The invented rota starts at dusk.")["path"]
+    page = created(service, "Open rota", "Signed as in [[Night rota]].")["path"]
+    _on_core(service, page)
+    before = _made(service, "edit_note")["core"]
+    assert "STRING_NOT_FOUND" not in edited("Signed as in [[Night rota]]", "Sealed as in [[Night rota]]")
+    assert _made(service, "edit_note")["core"] == before + 1, "control: the core reads the link by its title"
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    rules.write_text(f"excluded: [{hidden.removeprefix('Knowledge Base/')!r}]\n", encoding="utf-8")
+    try:
+        # On another page: a note that links to an excluded page goes back to Python, whatever the save changes in it.
+        _on_core(service, service.pages[0])
+        before = _made(service, "edit_note")
+        assert "STRING_NOT_FOUND" in edited("Sealed as in [[Night rota]]", "Sealed by nobody")
+        stamped = edited("Sealed as in", "Stamped as in")
+        assert "STRING_NOT_FOUND" not in stamped and "Night rota" not in stamped, stamped
+        now = _made(service, "edit_note") - before
+        assert now["page_unported"] and not now["core"], now
+    finally:
+        rules.unlink()
 
 
 def test_saves_stop_waiting_for_a_core_that_hangs(service: Service) -> None:

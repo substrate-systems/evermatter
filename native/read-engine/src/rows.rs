@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::cells::{self, Codec, Fault, Memo, MASK_BITS};
 use crate::json::J;
+use crate::operand::OPERAND;
 use crate::sha256;
 
 /// A stored layout descriptor. A key that this build does not know makes it another layout.
@@ -107,6 +108,43 @@ impl Stored {
             Stored::Document => document(row, first, max_bytes),
             Stored::Native(layout) => layout.row(conn, memo, row, first, max_bytes).map(J::Obj),
         }
+    }
+}
+
+/// What a statement over many rows reads of one field in the table that `Stored::table` names, as `q`.
+pub struct Cell {
+    pub value: String,
+    /// The test that a row lacks the field.
+    pub absent: String,
+    /// The sort key of a date or an instant, by the store's own function (`operand::register`).
+    pub key: Option<String>,
+}
+
+impl Stored {
+    /// The table that holds the current rows cell by cell, with its alias. None where rows are documents.
+    pub fn table(&self) -> Option<String> {
+        match self {
+            Stored::Document => None,
+            Stored::Native(layout) => Some(format!("{} q", layout.table)),
+        }
+    }
+
+    /// The cell of a field, or none where the layout has none for it.
+    pub fn cell(&self, name: &str) -> Option<Cell> {
+        let Stored::Native(layout) = self else {
+            return None;
+        };
+        let at = layout.fields.binary_search_by(|field| field.as_str().cmp(name)).ok()?;
+        let family = match layout.codecs[at] {
+            Codec::Date => Some(("date-delta-v1", "date")),
+            Codec::Instant => Some(("instant-delta-v1", "datetime")),
+            _ => None,
+        };
+        let (value, id, generation) = (format!("q.v{at}"), &layout.collection_id, layout.generation);
+        let key = family.map(|(codec, family)| {
+            format!("{OPERAND}('{codec}','{id}',{generation},{at},'{family}','[]','store',{value},q.values_bytes,'key')")
+        });
+        Some(Cell { absent: format!("((q.m{} & {}) != 0)", at / MASK_BITS, 1_i64 << (at % MASK_BITS)), value, key })
     }
 }
 

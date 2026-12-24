@@ -31,7 +31,6 @@ mod verify;
 mod views;
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
@@ -43,7 +42,7 @@ use crate::fold::Unicode;
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, BadFrame, CollectionShape, RegistrySkew};
-use crate::records::{header_value, Collection, Kept, State};
+use crate::records::{self, Collection, Kept, State};
 use crate::rows::{Layout, Stored};
 use crate::save::plan::{Plan, Stage, Turn};
 use crate::save::{terminal, Decision, Refusal, Request};
@@ -181,7 +180,7 @@ impl Named {
             state.file_titles.clone_from(&plans.file_titles);
             rules.plans = Some(plans);
         }
-        let control = Control::new(Instant::now() + Duration::from_millis(request.budget_ms), None);
+        let control = request.control();
         let (found, selector) = state.named(store, &control, collection, profile.name())?;
         // Python answers a call that was served before.
         let served = "SELECT EXISTS(SELECT 1 FROM txns WHERE request_id=?)";
@@ -189,7 +188,7 @@ impl Named {
         require(!is_served, ArgsUnported)?;
         let unicode = Unicode::named(&rules.unicode).ok_or_else(|| back(RegistrySkew))?;
         let links = links::Links::new(links, rules.vault.clone(), &rules.unicode)?;
-        Ok(Named { rules, links, target: Target::load(store, found, profile, unicode)?, selector })
+        Ok(Named { rules, links, target: Target::load(store, &control, found, profile, unicode)?, selector })
     }
 
     /// The fields that a call gives, laid over the part `name` of the refused row that it goes on from. No field may
@@ -208,6 +207,11 @@ impl Named {
         require(held.as_ref().is_none_or(|held| held.text("action") == Some(action)), ArgsUnported)?;
         Ok(held)
     }
+}
+
+/// The value of one top-level key of a manifest's header, if it has one.
+fn header_value(manifest: &str, name: &str, control: &Control) -> Result<Option<Y>, Refusal> {
+    records::header_value(manifest, name, control).ok_or_else(|| back(control.refusal(CollectionShape)))
 }
 
 /// `records._validate_why`, and no space at the ends.
@@ -235,7 +239,9 @@ fn is_kept_by_python(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
 }
 
 impl Target {
-    fn load(store: &Connection, found: Collection, profile: Profile, unicode: Unicode) -> Result<Target, Refusal> {
+    fn load(
+        store: &Connection, control: &Control, found: Collection, profile: Profile, unicode: Unicode,
+    ) -> Result<Target, Refusal> {
         require(found.kept == Kept::Summary && matches!(found.stored, Stored::Native(_)), CollectionShape)?;
         let (manifest_version, audit_head, governance, manifest): (i64, Option<String>, String, String) = store.query_row(
             "SELECT c.manifest_version,c.audit_head,m.governance_json,m.manifest_text FROM collections c \
@@ -245,12 +251,12 @@ impl Target {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
         require(!is_kept_by_python(store, &found.id)?, CollectionShape)?;
-        let Some(Some(Y::Int(schema_version))) = header_value(&manifest, "schema_version") else {
+        let Some(Y::Int(schema_version)) = header_value(&manifest, "schema_version", control)? else {
             return Err(back(CollectionShape));
         };
         Ok(Target {
-            pages: views::pages(store, &found.id, &found.source, &manifest)?,
-            dates: Dates::declared(&manifest, &found.fields, profile)?,
+            pages: views::pages(store, control, &found.id, &found.source, &manifest)?,
+            dates: Dates::declared(&manifest, control, &found.fields, profile)?,
             audit_head: audit_head.ok_or_else(|| back(CollectionShape))?,
             governance, profile, manifest_version, schema_version, unicode, found,
         })

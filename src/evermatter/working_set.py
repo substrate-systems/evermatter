@@ -49,6 +49,7 @@ from . import (
     entity_types,
     lifecycle_statuses,
     published_admission,
+    read_door,
     recap_folder,
     request_budget,
     semantic_units,
@@ -2291,6 +2292,9 @@ def read_connections(
     if quote_prose is None:
         quote_prose = egress.unrestricted_source_access(vault_root, purpose=purpose)
     resolver = find.borrow_query_resolver(Path(vault_root), visible) if quote_prose else None
+    if quote_prose and resolver is None:
+        # No line of a page is quoted then, which a read door's engine does.
+        read_door.left_to_record(read_door.COLD_TITLES)
     seed_paths = set(seeds)
 
     def _seen(rel: str) -> bool:

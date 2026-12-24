@@ -3,8 +3,8 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-use super::plan::{Base, Plan, Write};
-use super::{relations, Refusal};
+use super::plan::{Base, Plan, RegistryPage, Write};
+use super::{names, relations, Refusal};
 use crate::derive::unicode::{casefold, nfc, require_assigned, Version};
 use crate::edge::text::fields::{changed, claim, fields};
 use crate::edge::text::{shared, superseded, Body};
@@ -80,6 +80,8 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
         let body = match write {
             Write::Create { body, .. } | Write::Replace { body, .. } | Write::State { body, .. } => body.clone(),
             Write::History(entry) => entry.body().clone(),
+            Write::Registry(RegistryPage::Overlay { body, .. }) => body.clone(),
+            Write::Registry(RegistryPage::Kept(kept)) => kept.body().clone(),
             Write::Shared { edits, .. } => {
                 shared::apply(edits, &before.as_ref().ok_or(Refusal::Conflict)?.body, &mut trim)?
             }
@@ -96,12 +98,16 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
             }
         };
         let is_state = matches!(write, Write::State { .. } | Write::Prepared { .. });
-        if is_state != in_schema(page) {
+        let is_registry = matches!(write, Write::Registry(_));
+        if (is_state || is_registry) != in_schema(page) {
             // Python derives every page again after a change of a registry, and a `State` has no other place.
-            return Err(if is_state { Refusal::BytesUnkept } else { Refusal::PolicyChange });
+            return Err(if is_state || is_registry { Refusal::BytesUnkept } else { Refusal::PolicyChange });
         }
         if !matches!(write, Write::Shared { .. }) && !matches(before.as_ref(), write.base()) {
             return Err(Refusal::Conflict);
+        }
+        if let Write::Registry(registry) = write {
+            keeps_version(plan, registry, before.as_ref())?;
         }
         if let Some(before) = &before {
             kept(plan, write, before)?;
@@ -113,6 +119,29 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
 
 fn in_schema(page: &PageRef) -> bool {
     page.as_str().split('/').any(|part| part == SCHEMA_FOLDER)
+}
+
+/// Prove that a change of a registry stores the new overlay together with the bytes `before` that the store holds of it.
+fn keeps_version(plan: &Plan, registry: &RegistryPage, before: Option<&Stored>) -> Result<(), Refusal> {
+    let mut pages = plan.writes.iter().filter_map(|write| match write {
+        Write::Registry(page) => Some(page),
+        _ => None,
+    });
+    let is_whole = match (pages.next(), pages.next(), pages.next()) {
+        (Some(RegistryPage::Overlay { page, .. }), Some(RegistryPage::Kept(kept)), None) => {
+            let is_kept = match registry {
+                RegistryPage::Overlay { .. } => kept.holds(before.map(|held| held.body.as_slice())),
+                RegistryPage::Kept(_) => before.is_none(),
+            };
+            kept.of() == page && is_kept && !page.as_str().ends_with(".json")
+        }
+        _ => false,
+    };
+    if !is_whole {
+        return Err(Refusal::BytesUnkept);
+    }
+    // Python drops what it holds of the registries only after such a commit.
+    if plan.collection_free { Err(Refusal::PolicyChange) } else { Ok(()) }
 }
 
 /// Prove that the same commit keeps the bytes `before` that `write` replaces.
@@ -130,7 +159,9 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
         // The review state holds no text of a person, and the other two keep the text themselves.
         Write::State { page, .. } | Write::Prepared { page, .. } => page.as_str().ends_with(".json"),
         Write::Shared { .. } | Write::Anchors { .. } => true,
-        Write::Create { .. } | Write::History(_) => false,
+        // `keeps_version` proved it, for an overlay that the store does not hold too.
+        Write::Registry(RegistryPage::Overlay { .. }) => true,
+        Write::Create { .. } | Write::History(_) | Write::Registry(RegistryPage::Kept(_)) => false,
     };
     if proven { Ok(()) } else { Err(Refusal::BytesUnkept) }
 }
@@ -139,10 +170,8 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
 pub struct Stamp {
     pub revision: i64,
     pub at_ns: i64,
-    /// `write.timestamp()` of `at_ns`.
+    /// `write.timestamp()` of `at_ns`. The audit's rows have it too, also after a clock that once ran ahead.
     pub at: String,
-    /// The time of the audit's rows alone: `at`, or the time of the last row where a clock was set back since.
-    pub audited: String,
 }
 
 /// Write the rows of `images`. A plan that creates a page states the worker's Unicode version.
@@ -165,7 +194,9 @@ pub fn write(
             names_entities = true;
             let before = image.before.as_ref().and_then(|before| before.fields.as_deref());
             if image.before.is_none() || changed(before, held.json.as_deref()) {
-                return Err(Reason::PageUnported.into()); // pages that mention its new name then derive again
+                // The pages that mention its names derive again with the save (`super::derived`).
+                unicode.ok_or(Reason::PageUnported)?;
+                names::keep(tx, path, before)?;
             }
         }
         tx.execute(
@@ -178,7 +209,7 @@ pub fn write(
         tx.execute(
             "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at, from_path) \
              VALUES (?1, ?2, 'write', ?3, ?4, ?5, ?6, NULL)",
-            params![stamp.revision, path, ORIGIN, sha256, reason, stamp.audited],
+            params![stamp.revision, path, ORIGIN, sha256, reason, stamp.at],
         )?;
         // A page that is recorded as derived from another stays so: only its own columns move.
         tx.execute(
@@ -221,6 +252,18 @@ pub fn write(
              attempts = 0, failed_code = NULL, retry_at = NULL",
             params![path, stamp.revision, stamp.at, claim],
         )?;
+    }
+    let is_overlay = |write: &Write| {
+        matches!(write, Write::Registry(RegistryPage::Overlay { is_derived_from: true, .. }))
+    };
+    if plan.writes.iter().any(is_overlay) {
+        // `rederive.record_overlay_change`: Python's pass derives the pages again. The overlay may name the Entity types.
+        tx.execute(
+            "INSERT INTO store_meta(key, value) VALUES ('vault_store_overlay_revision', ?1) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [stamp.revision.to_string()],
+        )?;
+        names_entities = true;
     }
     if names_entities {
         tx.execute(
@@ -327,6 +370,7 @@ fn single_spelling(tx: &Connection, created: &[&PageRef], folders: &[&str]) -> R
 mod tests {
     use super::*;
     use crate::edge::text::history::{Change, HistoryEntry};
+    use crate::edge::text::registry::Kept;
     use crate::json::J;
     use crate::model::HistoryId;
 
@@ -362,6 +406,10 @@ mod tests {
     }
 
     fn planned(writes: Vec<Write>) -> Result<usize, Refusal> {
+        planned_as(true, writes)
+    }
+
+    fn planned_as(collection_free: bool, writes: Vec<Write>) -> Result<usize, Refusal> {
         let store = Connection::open_in_memory().unwrap();
         store.execute_batch("CREATE TABLE store_pages(path, revision, sha256, body, frontmatter_json)").unwrap();
         let bare = ["Notes/A.md", "Notes/B.md", "Notes/state.json", "_Schema/state.json", "_Schema/kinds.yaml"];
@@ -379,7 +427,7 @@ mod tests {
             meta: Vec::new(),
             records: None,
             derived: None,
-            collection_free: true,
+            collection_free,
             intents: Vec::new(),
             finish: Box::new(|_| J::Null),
         };
@@ -440,5 +488,43 @@ mod tests {
         assert_eq!(planned(vec![create("_Schema/new.yaml")]), Err(Refusal::PolicyChange));
         assert_eq!(planned(vec![create("Notes/A.md")]), Err(Refusal::Conflict));
         assert_eq!(planned(vec![create("Notes/C.md"), create("Notes/C.md")]), Err(Refusal::Conflict));
+    }
+
+    /// An overlay without its old bytes beside it could never be restored. A registry changes what a derived row means.
+    #[test]
+    fn a_registry_changes_only_beside_the_version_that_keeps_what_the_store_holds() {
+        const KINDS: &str = "_Schema/kinds.yaml";
+        const NEW: &str = "_Schema/new.yaml";
+        let overlay = |path: &str, read: Option<&str>| {
+            let (body, base) = (Body::whole("entries: {}\n"), read.map(base));
+            Write::Registry(RegistryPage::Overlay { page: page(path), base, body, is_derived_from: true })
+        };
+        let kept = |of: &str, text: Option<&str>| {
+            let at = page("_Schema/history/kinds/1.yaml");
+            Write::Registry(RegistryPage::Kept(Kept::keep(at, page(of), &J::Obj(Vec::new()), text)))
+        };
+        let changed = |writes: Vec<Write>| planned_as(false, writes);
+        assert_eq!(changed(vec![overlay(KINDS, Some(OLD)), kept(KINDS, Some(OLD))]), Ok(2));
+        assert_eq!(changed(vec![overlay(NEW, None), kept(NEW, None)]), Ok(2));
+        let whole = || vec![overlay(KINDS, Some(OLD)), kept(KINDS, Some(OLD))];
+        assert_eq!(planned(whole()), Err(Refusal::PolicyChange));
+        for wrong in [
+            vec![overlay(KINDS, Some(OLD))],
+            vec![kept(KINDS, Some(OLD))],
+            vec![overlay(KINDS, Some(OLD)), kept(KINDS, Some("# A\n\nanother\n"))],
+            vec![overlay(KINDS, Some(OLD)), kept(KINDS, None)],
+            vec![overlay(KINDS, Some(OLD)), kept(NEW, Some(OLD))],
+            vec![overlay(NEW, None), kept(NEW, Some(OLD))],
+            vec![overlay("_Schema/state.json", Some(OLD)), kept("_Schema/state.json", Some(OLD))],
+            vec![overlay("Notes/A.md", Some(OLD)), kept("Notes/A.md", Some(OLD))],
+            vec![overlay(KINDS, Some(OLD)), kept(KINDS, Some(OLD)), overlay(NEW, None)],
+        ] {
+            assert_eq!(changed(wrong.clone()), Err(Refusal::BytesUnkept), "{wrong:?}");
+        }
+        assert_eq!(changed(vec![overlay(KINDS, Some("moved")), kept(KINDS, Some("moved"))]), Err(Refusal::Conflict));
+        // Any other write of such a page stays refused, also beside a proven change of a registry.
+        let create = Write::Create { page: page("_Schema/other.yaml"), body: Body::whole("{}") };
+        let beside = whole().into_iter().chain([create]).collect();
+        assert_eq!(changed(beside), Err(Refusal::PolicyChange));
     }
 }

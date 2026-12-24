@@ -42,7 +42,7 @@ pub(crate) mod unicode_tables;
 pub(crate) mod units;
 pub(crate) mod value;
 pub(crate) mod work;
-mod yaml_dump;
+pub(crate) mod yaml_dump;
 
 use crate::sha256::hex_digest;
 

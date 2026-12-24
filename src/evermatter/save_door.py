@@ -258,6 +258,8 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         terminal = save_follow_create.follow(root, terminal, said["row_saved"], said["collection_made"])
     elif (collection := said.get("row_saved")) is not None:
         _follow_row(root, terminal["leaf_result"], collection, is_advised="advice_skipped" in said)
+    elif (registry := said.get("registry_saved")) is not None:
+        _follow_registry(root, registry)
     elif (trace := writer_lease.active_mutation_trace()) is not None:
         # Python logs a new page and an observation as a write, and an edit of a page's text or fields not.
         logged = said.get("logged") or ({"tool": trace[1], "cited_sources": []} if trace[1] == "observe_memory" else None)
@@ -269,6 +271,30 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         # The rows of the pages are in the commit, and the report says so of each path that has them.
         writer_lease.defer_until_terminal_persisted(lambda: batch._derived_report(root, wrote))
     return terminal
+
+
+def _follow_registry(root: Path, saved: Mapping[str, Any]) -> None:
+    """What `registry.commit` does after its own commit: the oldest kept versions go, in a commit of their own, and the
+    new keys are recorded as promotions. Both are best effort. The caches of the registry follow the commit itself.
+
+    The save took the vault's boundary in the core, so this process takes it here, on the thread that commits."""
+    from . import promotions, registry_history, writer_lease
+    from .collection_store import preview, runtime
+    from .vocabulary import registry_spec
+
+    def work() -> None:
+        spec = registry_spec(saved["name"])
+        with writer_lease.active_manager().mutation_guard(root, operation="schema_memory"):
+            registry_history._prune(root, spec.stem)  # noqa: SLF001
+        promotions.record_registry(root, spec, tuple(saved["added"]), saved["rendered"], version=saved["version"])
+
+    try:
+        if preview.bound_writer(root) is not None:
+            work()
+        elif (server := runtime._server(root)) is not None:  # noqa: SLF001
+            server.call(work)
+    except Exception:  # noqa: BLE001 - the save stands, and a later save prunes again
+        logger.debug("the work after a registry's save was not done", exc_info=True)
 
 
 @contextmanager

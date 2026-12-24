@@ -7,7 +7,7 @@ import os
 import pickle
 import re
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,8 @@ from .declared import not_read
 
 FILE = "file"
 LINE = "line"
+#: The table of `change_capture.note` in the store of a copy. It is no part of what a save stores.
+NOTED = "stored_rows_noted"
 #: A pickle by its first two bytes and its last one. A random identity in raw bytes can begin with the first of them too.
 _PICKLED = re.compile(rb"\x80[\x02-\x05].*\.", re.DOTALL)
 _SQLITE = b"SQLite format 3\x00"
@@ -45,9 +47,11 @@ class Camera:
         self._journal_end = 0
         self._journal: dict[str, int] = {}
 
-    def files(self) -> Iterator[tuple[str, Path]]:
-        """Every file that is read, by its name in the report."""
+    def files(self, places: Collection[str] | None = None) -> Iterator[tuple[str, Path]]:
+        """Every file that is read, by its name in the report. Only of these ``places``, if any are named."""
         for place, root in sorted(self._places.items()):
+            if places is not None and place not in places:
+                continue
             for directory, _, names in os.walk(root):
                 for name in sorted(names):
                     path = Path(directory) / name
@@ -60,9 +64,9 @@ class Camera:
         place, _, name = label.partition(":")
         return self._places[place] / name
 
-    def signs(self) -> dict[str, Signature]:
-        """What moves when a file is written, for each file by name."""
-        return {label: Signature.of(path) for label, path in self.files()}
+    def signs(self, places: Collection[str] | None = None) -> dict[str, Signature]:
+        """What moves when a file is written, for each file by name. Only of these ``places``, if any are named."""
+        return {label: Signature.of(path) for label, path in self.files(places)}
 
     def shoot(self) -> Rows:
         """Everything that is stored now."""
@@ -96,7 +100,8 @@ class Camera:
     def read(self, conn: sqlite3.Connection, sink: str, wanted: Mapping[str, Keys]) -> Rows:
         """The rows of the ``wanted`` tables that this connection sees: all of a table, or only the given keys."""
         journal = sink == STORE and change_journal() in wanted
-        rows, columns = stored_rows.read(conn, sink, {name: keys for name, keys in wanted.items() if name != change_journal()})
+        rows, columns = stored_rows.read(conn, sink, {
+            name: keys for name, keys in wanted.items() if name not in (change_journal(), NOTED)})
         self.columns.update(columns)
         if journal and change_journal() in tables(conn):
             self.columns[sink, change_journal()] = ("step",)

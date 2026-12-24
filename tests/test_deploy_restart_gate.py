@@ -589,8 +589,11 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
         if (-not $script:Registered) { return $null }
         return [pscustomobject]@{ Status = $script:ServiceStatus }
     }
+    $script:OtherDirectory = ""
+    $script:Prepared = 0
     function Get-EvermatterServiceAppDirectory {
         param([string]$ServiceName)
+        if ($script:OtherDirectory) { return $script:OtherDirectory }
         return $repoRoot
     }
     function Get-EvermatterServicePython {
@@ -621,6 +624,10 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
             return @($script:TargetWorkerPid)
         }
         return @()
+    }
+    function Initialize-ReleaseVenv {
+        $script:Prepared += 1
+        return @{}
     }
     function Install-ReleaseVenv { return "Invoke-FakeTargetPython" }
     function Get-EvermatterInstalledVersion {
@@ -710,6 +717,13 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
         Write-Host "NORMAL_RETRY=$normalRetry"
         Write-Host "NORMAL_RETRY_STATUS=$($script:ServiceStatus)"
     }
+
+    $script:Registered = $true
+    $script:OtherDirectory = Join-Path $TestRoot "elsewhere"
+    $script:Prepared = 0
+    $other = Invoke-InstallerMain -Resume $false -FailRemoteDoctor $false
+    Write-Host "OTHER_DIRECTORY=$other"
+    Write-Host "OTHER_DIRECTORY_PREPARED=$($script:Prepared)"
 """
 
 _TORCH_DRIVER = """
@@ -1505,6 +1519,9 @@ class TestInstallerLiveAcceptance:
         assert "FIRST_RECEIPT=False" in flat, flat
         assert "NORMAL_RETRY=completed" in flat, flat
         assert "NORMAL_RETRY_STATUS=Running" in flat, flat
+        # A service of another directory is refused before the installer creates or downloads anything for it.
+        assert "OTHER_DIRECTORY=Existing service 'exomem' uses a different AppDirectory" in flat, flat
+        assert "OTHER_DIRECTORY_PREPARED=0" in flat, flat
         assert "Could not prove the failed transition stopped" not in flat, flat
 
     def test_mcp_failure_cleanup_captures_a_replacement_writer_before_stopping(
@@ -1820,6 +1837,19 @@ class TestScriptsAreWired:
         start = body.index("sc.exe start", doctor)
         prove_new_pid = body.index("Assert-EvermatterServiceRestarted", start)
         assert stop < prove_gone < install < migrate < doctor < start < prove_new_pid
+
+    @pytest.mark.parametrize(("script", "fetch", "stop"), [
+        (DEPLOY, "Save-EvermatterServicePython -Python $servicePython", "sc.exe stop"),
+        (UPGRADE, "Save-EvermatterServicePython -Python $ServicePy", "sc.exe stop"),
+        (INSTALL_SERVICE, "$releaseVenv = Initialize-ReleaseVenv", "& $NssmPath stop"),
+    ])
+    def test_a_python_download_never_finds_the_service_stopped(self, script: Path, fetch: str, stop: str) -> None:
+        """A download can hang, and a stopped service answers nobody meanwhile."""
+        body = script.read_text(encoding="utf-8")
+        began = body.index("$script:StateRootTransitionBegan = $true")
+        fetched = body.index(fetch)
+        assert fetched < began and fetched < body.index(stop, body.index("STATE-ROOT MAIN TRANSITION:"))
+        assert "Update-EvermatterServicePython" not in body + COMMON.read_text(encoding="utf-8")
 
     def test_upgrade_disallows_skip_restart_before_any_install(self) -> None:
         body = UPGRADE.read_text(encoding="utf-8")

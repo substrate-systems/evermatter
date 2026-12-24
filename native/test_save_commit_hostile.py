@@ -246,13 +246,14 @@ def _entity(frame: dict[str, Any]) -> None:
     places = frame["save"]["inputs"]["places"]["paths"]
     frame["save"]["writes"].append({"kind": "create", "page": page, "text": text})
     places[page] = places[KELP]
+    del frame["save"]["inputs"]["entity_types"]
 
 
 @pytest.mark.parametrize(("edit", "refusal"), [
     (_entity, "page_unported"),
     (lambda frame: frame["save"]["inputs"]["places"].update(paths={}), "unplaced"),
     (lambda frame: frame["grant"].update(expires_ns=1), "no_lease"),
-], ids=["a new entity, whose name other pages mention", "a page whose place is guessed", "a lease that ended"])
+], ids=["a new entity, and no word of what names one", "a page whose place is guessed", "a lease that ended"])
 def test_a_plan_that_is_not_the_engines_to_commit_leaves_no_row(saves: dict[str, Planned], edit: Edit, refusal: str) -> None:
     """A person would miss the mentions of a new entity, or two computers would write one vault at once."""
     before = saves["note"].fresh()
@@ -312,7 +313,7 @@ def test_a_save_leaves_the_marks_that_other_processes_follow(saves: dict[str, Pl
 
 
 def test_a_save_keeps_what_the_rows_of_its_pages_said_before(saves: dict[str, Planned]) -> None:
-    """A person would see a copy given out as the original, a change dated before the one that it follows, or a file that
+    """A person would see a copy given out as the original, a change dated by a clock that once ran ahead, or a file that
     waits for ever while its queue says that it has just come."""
     note, unit = saves["note"], saves["unit"]
     note.fresh(("INSERT INTO store_projection_queue VALUES ('log.md', 3, 'write', NULL, ?)", LONG_AGO))
@@ -333,7 +334,8 @@ def test_a_save_keeps_what_the_rows_of_its_pages_said_before(saves: dict[str, Pl
     revision = unit.save(edit=lambda frame: frame["save"].update(landings=[landing]))["revision"]
     custody = "SELECT derivation, derived_from_sha256, revision FROM store_canonicity WHERE path = ?"
     assert unit.sql(custody, TIDE) == [("derived", "0" * 64, revision)]
-    assert unit.sql("SELECT DISTINCT at FROM store_audit WHERE revision = ?", revision) == [(late,)]
+    # As Python's `write.timestamp`: the time of this save, whatever the row before it says.
+    assert unit.sql("SELECT DISTINCT unixepoch(at) FROM store_audit WHERE revision = ?", revision) == [(TURN_NS // 10**9,)]
     assert len(unit.sql("SELECT 1 FROM store_unit_aliases")) == 1
     for table in ("sensitivity_owed", "store_unit_referrer_reviews", "store_unit_anchor_requests"):
         assert unit.sql(f"SELECT * FROM {table}") == [], table  # noqa: S608

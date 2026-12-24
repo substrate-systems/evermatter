@@ -63,7 +63,7 @@ STEPS[CREATE] = {
 STEPS[EDIT] = {
     "replace_text": {0: None},
     "replace_section": {0: None},
-    "replace_body": {1: "args_unported"},  # it says that it may drop lines that other pages link to
+    "replace_body": {1: None},
     "stale_id": {2: "name_unresolved"},  # the page moved on
     "set_tags": {0: None},
     "set_fields": {0: None},
@@ -606,6 +606,18 @@ CALLS[EDIT] = {
         reworded("Linked pier", f"Stands beside [[{TIDE}]].", "Stands alone.", "page_unported", unlinked_reason=None),
         reworded("Linked pier", "Stands beside", "Stood beside", unlinked_reason=None),
     ],
+    # No caller reads the title of a source that a correction replaced, so a link to it reads as it is stored.
+    "replaced_source": [
+        letter("First letter"),
+        note("Informed pier", "Seen from the pier, says [[First letter]]."),
+        reworded("Informed pier", "says [[First letter]]", "writes [[First letter]]"),
+        looked_at("First letter"),
+        ("save_source", {"title": "Better letter", "source_kind": "letter", "content": "The lamp is out.\n", "options": {
+            "correction": {"supersedes": shown(3, "ref"), "expected_hash": shown(3, "content_hash"), "reason": "It is out."},
+        }}, None),
+        reworded("Informed pier", "writes [[First letter]]", "writes nobody", "args_unported"),
+        reworded("Informed pier", "Seen from the pier, writes", "Heard on the pier, writes"),
+    ],
     # The reason of a note that stood alone lapses once a connection comes and goes, and holds as long as none comes.
     "lapsed": [
         note("Left pier", "Seen from the pier."),
@@ -683,6 +695,16 @@ CALLS[EDIT] = {
         claimed("Belled pier", None, "A bell", "name_unresolved", span="Seen from the pier"),
         claimed("Belled pier", "kept", "A bell", "args_unported", preview=True),
         reworded("Belled pier", "Seen from", "Heard from"),
+    ],
+    # Of equal lines only those without a name are counted, to tell one from another. The place of the last one changes
+    # when the one before it gets a name.
+    "equal_claims": [
+        note("Twin pier", "Seen from the pier.", f"{UNIT} ^one\n- [finding] One bell #harbor"),
+        ("read_page", {"page": "Twin pier", "part": "units"}, None),
+        claimed("Twin pier", shown(1, "unnamed_id"), "Two bells"),
+        reworded("Twin pier", "the pier.", "the pier.\n\n- [finding] One bell #harbor\n- [finding] One bell #harbor"),
+        ("read_page", {"page": "Twin pier", "part": "units"}, None),
+        claimed("Twin pier", shown(4, "unnamed_id"), "Three bells", "page_unported"),
     ],
     # A claim that takes another one's place names the source that it rests on, by any of its names.
     "sourced_claims": [

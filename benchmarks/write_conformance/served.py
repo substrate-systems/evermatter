@@ -42,7 +42,10 @@ if TYPE_CHECKING:
     from evermatter.writer_lease import LeaseManager
 
 BINARY = "EVERMATTER_READ_ENGINE_BINARY"
-_START_SECONDS = 20.0
+START_SECONDS = 20.0
+#: How often the state that the route keeps is held against one that is read anew: at each such ask. That reads much of a
+#: large store.
+RECHECK_EVERY = 1
 _BUDGET_MS = 60_000
 #: The engine takes back a save that held the store too long or waited too long for it, as a busy machine makes it do. The
 #: comparison is about what the engine writes, so it asks for that save this often before the save is Python's.
@@ -82,7 +85,7 @@ class Core:
         self._log = (self.private / "engine.log").open("wb")
         command = [os.environ[BINARY], "--socket", str(socket), "--memory-grant-bytes", "1", "--watch-stdin"]
         self._process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=self._log, stderr=self._log)
-        deadline = time.monotonic() + _START_SECONDS
+        deadline = time.monotonic() + START_SECONDS
         while not socket.exists():
             if self._process.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError(f"the engine did not start; see {self._log.name}")
@@ -263,7 +266,7 @@ class Served(Python):
         self._spare = map("{:032x}".format, count(1))
         self._ids = {tuple(step["at"]): stored_ids(step) for step in reference}
         self._at: At | None = None
-        self._derives = False
+        self._derives = self._prunes = False
         #: What another writer commits inside this step's save, until it did.
         self._edits: Sequence[Edit | Row] = ()
 
@@ -283,7 +286,7 @@ class Served(Python):
         from evermatter.collection_store import connection
 
         connection.wal_reset_fixed = lambda *_version: True  # as `planned.frame` says of it
-        core, vault, stated_now = self.core, self.vault, stated
+        core, vault, stated_now, asks = self.core, self.vault, stated, count()
 
         class Route(save_route.Route):
             def grant(self, manager: LeaseManager) -> dict[str, Any]:
@@ -295,6 +298,8 @@ class Served(Python):
             def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
                 """What the route states. A part that it kept too long is a fault of this run."""
                 held = super().state(owners, asked)
+                if next(asks) % RECHECK_EVERY:
+                    return held
                 paths = held["inputs"]["places"]["paths"]
                 now = stated_now(vault, save_state.Kept(vault), owners, paths)
                 stale = [name for owner in now for name in now[owner]
@@ -328,6 +333,7 @@ class Served(Python):
             if reply.status == save_protocol.SAVED:
                 self.timings.append(reply.timings)
                 self._derives = any(said.get("wrote") for said in reply.intents)
+                self._prunes = command == "schema_memory"
             elif reply.status != save_protocol.REFUSED:
                 raise RuntimeError(f"the engine left {command} {reply.status}: {reply.reason}")
             return reply
@@ -342,7 +348,7 @@ class Served(Python):
             """Python takes the save with its title index at hand, as its twin does (`child._titles_at_hand`)."""
             if token is not None and self._edits:
                 contextvars.Context().run(another())
-            if token is not None and find.await_query_resolver_build(vault, _START_SECONDS) is None:
+            if token is not None and find.await_query_resolver_build(vault, START_SECONDS) is None:
                 raise RuntimeError("Python's title index did not come up to the store for a save that the core handed back")
             return serving(token)
 
@@ -367,7 +373,7 @@ class Served(Python):
             raise RuntimeError(f"{at.case}#{at.step} never reached the engine, so no other writer came between")
         for by in self.made - made:
             self._by[at] = by
-        if self._by.get(at) == "core" and self._derives:
+        if self._by.get(at) == "core" and self._derives and not (self._prunes and self._pruned()):
             self._move_on()
         return outcome
 
@@ -379,3 +385,9 @@ class Served(Python):
     def _move_on(self) -> None:
         """Python derives in a commit of its own (`planned.Transaction._commit`)."""
         between.with_writer(self.vault, planned.move_on)
+
+    def _pruned(self) -> bool:
+        """Whether the oldest version of a registry went after the save. Python derives the rows of such a save and of the
+        prune in one commit. After a save of the core only the prune is left to derive, and this process has done that."""
+        with closing(sqlite3.connect(f"{self.core.store.as_uri()}?mode=ro", uri=True)) as conn:
+            return conn.execute("SELECT operation FROM store_audit ORDER BY seq DESC LIMIT 1").fetchone() == ("delete",)

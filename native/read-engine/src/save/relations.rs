@@ -166,7 +166,7 @@ mod tests {
 
     fn save(store: &Connection, change: &RelationChange, revision: i64) -> Result<Vec<String>, Refusal> {
         let at = "2026-03-10T09:00:00Z".to_owned();
-        let stamp = Stamp { revision, at_ns: 0, audited: at.clone(), at };
+        let stamp = Stamp { revision, at_ns: 0, at };
         apply(store, change, &stamp, "governed write: add_observation")
     }
 

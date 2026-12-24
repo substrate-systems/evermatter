@@ -170,22 +170,27 @@ def _rows(
     return tuple(columns), found
 
 
-def trigger_statements(conn: sqlite3.Connection) -> Iterator[str]:
-    """One TEMP trigger per table and operation, each of which reports the table and the row's key to `REPORT`.
+def reports(conn: sqlite3.Connection) -> Iterator[tuple[str, str, str, list[list[str]]]]:
+    """What a trigger needs to report each row that a statement touches: the table, the table that holds its rows, the
+    operation, and the SQL of the row's key for each image of the row, the old one and the new one.
 
-    The change journal has none: its rows say only that a page moved.
+    The change journal is left out: its rows say only that a page moved.
     """
-    for number, (table, kind) in enumerate(sorted(tables(conn).items())):
+    for table, kind in sorted(tables(conn).items()):
         if table == lexstore.CHANGE_JOURNAL:
             continue
         indexed = kind == _VIRTUAL
-        holder = f"{table}{_CONTENT}" if indexed else table
         key = ["id"] if indexed else [f'"{name}"' for name in key_columns(conn, table)[1]] or ["rowid"]
         for operation, images in (("INSERT", ("NEW",)), ("DELETE", ("OLD",)), ("UPDATE", ("OLD", "NEW"))):
-            reports = " ".join(
-                f"SELECT {REPORT}('{table}', {', '.join(f'{image}.{name}' for name in key)});" for image in images
-            )
-            yield f'CREATE TEMP TRIGGER stored_rows_{number}_{operation} AFTER {operation} ON main."{holder}" BEGIN {reports} END'
+            yield table, f"{table}{_CONTENT}" if indexed else table, operation, [
+                [f"{image}.{name}" for name in key] for image in images]
+
+
+def trigger_statements(conn: sqlite3.Connection) -> Iterator[str]:
+    """One TEMP trigger per table and operation, each of which reports the table and the row's key to `REPORT`."""
+    for number, (table, holder, operation, keys) in enumerate(reports(conn)):
+        told = " ".join(f"SELECT {REPORT}('{table}', {', '.join(key)});" for key in keys)
+        yield f'CREATE TEMP TRIGGER stored_rows_{number} AFTER {operation} ON main."{holder}" BEGIN {told} END'
 
 
 # --- what is not held equal -------------------------------------------------------------------

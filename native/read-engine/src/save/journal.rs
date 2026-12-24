@@ -136,6 +136,24 @@ mod tests {
         assert_eq!(lines[last + 1..].iter().map(|line| &line["path"]).collect::<Vec<_>>(), ["log.md"]);
     }
 
+    /// A token that comes twice is refused by its outcome, and the save that has it is the one whose old text stands here.
+    #[test]
+    fn a_second_attempt_under_a_token_drops_its_own_lines_and_no_others() {
+        let folder = std::env::temp_dir().join(format!("evermatter-journal-twice-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let token = Token::try_from("0123456789ab7000800000000000abcd".to_owned()).unwrap();
+        let begin = |title: &str| Journal::begin(&folder, &token, Command::SaveEpisode, &json!({"title": title})).unwrap();
+        let first = begin("Fog at the pier");
+        let read = || fs::read_to_string(&first.path).unwrap();
+        let written = read();
+        let second = begin("Rain at the pier");
+        assert_ne!(read(), written);
+        second.discard();
+        let left = read();
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, written);
+    }
+
     /// A file that stays is read as a save that may be lost, for a save that never began.
     #[cfg(target_os = "linux")]
     #[test]

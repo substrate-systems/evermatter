@@ -1,9 +1,9 @@
 //! The socket server: one thread per client connection, one frame at a time on each.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, BufReader};
-use std::os::unix::io::{AsRawFd, RawFd};
+use std::io;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,11 +12,15 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use crate::frame::{decode_object, read_frame, write_frame, FrameError, MAX_REQUEST_BYTES};
+use crate::ask::{self, Asked, Asks, Client};
+use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
+use crate::recall;
 use crate::records;
-use crate::save::Saves;
+use crate::resident::Resident;
+use crate::save::{Saves, CONFIRM};
+use crate::search;
 use crate::store::{Store, Window};
 
 /// The engine stops its own work this long before the client's budget runs out, so its reply arrives in time.
@@ -30,11 +34,13 @@ struct Counters {
     served: u64,
     not_served: BTreeMap<&'static str, u64>,
     error: BTreeMap<&'static str, u64>,
+    asks: Asks,
 }
 
 pub struct Engine {
     store: Arc<Store>,
     saves: Saves,
+    resident: Arc<Resident>,
     counters: Mutex<Counters>,
     connections: AtomicUsize,
     memory_grant_bytes: Option<u64>,
@@ -42,8 +48,10 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(memory_grant_bytes: Option<u64>) -> Arc<Engine> {
+        let store = Arc::new(Store::new());
         Arc::new(Engine {
-            store: Arc::new(Store::new()),
+            resident: Resident::new(store.clone(), memory_grant_bytes),
+            store,
             saves: Saves::default(),
             counters: Mutex::new(Counters::default()),
             connections: AtomicUsize::new(0),
@@ -65,38 +73,32 @@ impl Engine {
             let engine = self.clone();
             if engine.connections.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
                 engine.connections.fetch_sub(1, Ordering::AcqRel);
-                let mut stream = stream;
-                let _ = engine.write(&mut stream, &engine.refuse(None, Reason::Busy));
+                let _ = Line::new(stream).send(&json_bytes(&engine.refuse(None, Reason::Busy)));
                 continue;
             }
             std::thread::spawn(move || {
-                engine.connection(stream);
+                engine.connection(&Line::new(stream));
                 engine.connections.fetch_sub(1, Ordering::AcqRel);
             });
         }
         Ok(())
     }
 
-    fn connection(&self, stream: UnixStream) {
-        let Ok(read_half) = stream.try_clone() else {
-            return;
-        };
-        let mut reader = BufReader::new(read_half);
-        let mut writer = stream;
+    fn connection(&self, line: &Line) {
         let mut greeted = false;
         let session = self.saves.session();
         loop {
-            let body = match read_frame(&mut reader, MAX_REQUEST_BYTES) {
-                Ok(Some(body)) => body,
-                Ok(None) | Err(FrameError::Io(_)) => return,
+            let body = match line.next(MAX_REQUEST_BYTES, None) {
+                Ok(Next::Frame(body)) => body,
+                Ok(Next::Ended | Next::Late) | Err(FrameError::Io(_)) => return,
                 Err(_) => {
-                    let _ = self.write(&mut writer, &self.refuse(None, Reason::BadFrame));
+                    let _ = line.send(&json_bytes(&self.refuse(None, Reason::BadFrame)));
                     return;
                 }
             };
             let received = Instant::now();
             let Ok(frame) = decode_object(&body) else {
-                let _ = self.write(&mut writer, &self.refuse(None, Reason::BadFrame));
+                let _ = line.send(&json_bytes(&self.refuse(None, Reason::BadFrame)));
                 return;
             };
             let id = frame.get("id").and_then(Value::as_str).map(str::to_owned);
@@ -106,11 +108,12 @@ impl Engine {
                 .unwrap_or_default()
                 .to_owned();
             if !greeted && op != "hello" {
-                let _ = self.write(&mut writer, &self.refuse(id, Reason::HandshakeRequired));
+                let _ = line.send(&json_bytes(&self.refuse(id, Reason::HandshakeRequired)));
                 return;
             }
-            if op == "confirm" {
-                continue; // the answer to a question of a save that ended without it
+            if op == ask::ANSWER || op == CONFIRM {
+                // It came after its question's time. The request or the save has had its reply.
+                continue;
             }
             let (answer, keep) = match op.as_str() {
                 "hello" if frame.get("v").and_then(Value::as_u64) == Some(PROTOCOL_VERSION) => {
@@ -125,9 +128,9 @@ impl Engine {
                 },
                 "grant" => (json_bytes(&session.grant(id, frame)), true),
                 "save" => {
-                    let (reader, whole) = (RefCell::new(&mut reader), Cell::new(true));
+                    let whole = Cell::new(true);
                     let reply = session.save(id, frame, &self.store, received, &|question, until| {
-                        let answer = ask(&mut reader.borrow_mut(), question, until);
+                        let answer = confirmed(line, question, until);
                         whole.set(answer.is_ok());
                         answer.ok().flatten()
                     });
@@ -135,29 +138,24 @@ impl Engine {
                 }
                 // A reply goes straight to bytes: its `reply` keeps the field order the engine rendered.
                 _ => match Request::parse(frame) {
-                    Ok(request) => (
-                        json_bytes(&self.handle(request, received, writer.as_raw_fd())),
-                        true,
-                    ),
+                    Ok(request) => (json_bytes(&self.handle(request, received, line)), true),
                     Err(reason) => (json_bytes(&self.refuse(id, reason)), false),
                 },
             };
-            if write_frame(&mut writer, &answer).is_err() || !keep {
+            if line.send(&answer).is_err() || !keep {
                 return;
             }
         }
     }
 
-    fn write(&self, stream: &mut UnixStream, value: &Value) -> io::Result<()> {
-        let body = serde_json::to_vec(value).map_err(io::Error::other)?;
-        write_frame(stream, &body)
-    }
-
-    fn count(&self, reply: &Reply) {
+    fn count(&self, reply: &Reply, asked: Option<Asked>) {
         let mut counters = self
             .counters
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(asked) = asked {
+            counters.asks.add(asked);
+        }
         match reply.reason {
             None => counters.served += 1,
             Some(reason) if reply.status == Status::NotServed => {
@@ -169,7 +167,7 @@ impl Engine {
 
     fn refuse(&self, id: Option<String>, reason: Reason) -> Value {
         let reply = Reply::refused(id, reason, None);
-        self.count(&reply);
+        self.count(&reply, None);
         serde_json::to_value(reply).unwrap_or(Value::Null)
     }
 
@@ -200,9 +198,11 @@ impl Engine {
         json!({
             "id": id, "op": "status", "status": "ok",
             "store": self.store_state(),
+            "resident": self.resident.report(),
             "connections": self.connections.load(Ordering::Acquire),
             "saves": self.saves.status(),
             "counters": {"served": counters.served, "not_served": counters.not_served, "error": counters.error},
+            "asks": counters.asks.report(),
             "memory_grant_bytes": self.memory_grant_bytes,
         })
     }
@@ -219,84 +219,94 @@ impl Engine {
         json!({"id": id, "op": op, "status": "ok", "epoch": epoch, "store": self.store_state()})
     }
 
-    fn handle(&self, request: Request, received: Instant, door: RawFd) -> Reply {
+    fn handle(&self, request: Request, received: Instant, line: &Line) -> Reply {
         let cpu_started = thread_cpu_ms();
         let window_ms = request
             .budget_ms
             .saturating_sub(request.guard_reserve_ms)
             .saturating_sub(REPLY_GRACE_MS);
         let deadline = received + Duration::from_millis(window_ms);
-        let admitted = admit(&request, deadline);
+        let client = Client::new(line, &request, deadline);
         let mut reply = if window_ms == 0 {
             Reply::refused(Some(request.id.clone()), Reason::Deadline, None)
-        } else if let Err(reason) = admitted {
-            Reply::refused(Some(request.id.clone()), reason, None)
         } else {
-            match self.store.begin(&request.store, deadline, Some(door)) {
-                // The window drops at the end of this arm, before the reply is written.
-                Ok(mut window) => {
-                    let revision = window.commit_seq;
-                    let admitted = admitted.ok().flatten();
-                    match run(&request, admitted.as_ref(), &mut window) {
-                        Ok(reply) => reply,
-                        Err(reason) => Reply::refused(Some(request.id.clone()), reason, revision),
-                    }
-                }
-                Err(reason) => Reply::refused(Some(request.id.clone()), reason, None),
-            }
+            self.attempt(&request, deadline, &client, line)
         };
+        // The first request of an engine finds nothing in memory, and one that began beside a commit reads an older state
+        // than another already did. A second look in a window of its own answers both.
+        if reply.reason == Some(Reason::Warming) && self.resident.settled(deadline) {
+            reply = self.attempt(&request, deadline, &client, line);
+        }
         reply.timings = Timings {
             wall_ms: received.elapsed().as_secs_f64() * 1000.0,
             cpu_ms: (thread_cpu_ms() - cpu_started).max(0.0),
         };
-        self.count(&reply);
+        self.count(&reply, client.asked());
         reply
+    }
+
+    fn attempt(&self, request: &Request, deadline: Instant, client: &Client, line: &Line) -> Reply {
+        let refused = |reason, revision| Reply::refused(Some(request.id.clone()), reason, revision);
+        let admitted = match admit(request, deadline, &self.resident) {
+            Ok(admitted) => admitted,
+            Err(reason) => return refused(reason, None),
+        };
+        // The window drops here, before the reply is written.
+        match self.store.begin(&request.store, deadline, Some(line.fd())) {
+            Ok(mut window) => {
+                let revision = window.commit_seq;
+                run(request, &admitted, &mut window, &self.resident, client).unwrap_or_else(|reason| refused(reason, revision))
+            }
+            Err(reason) => refused(reason, None),
+        }
     }
 }
 
-/// What an operation decided before any store work.
+/// An operation whose decisions before any store work are taken.
 enum Admitted {
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
+    Search(search::Admitted),
+    Recall(recall::Admitted),
 }
 
-/// The decisions an operation takes before any store work: a read that is not the owner's, or not a
-/// shape the port renders, refuses here. An unported operation has none and refuses in its window.
-fn admit(request: &Request, deadline: Instant) -> Result<Option<Admitted>, Reason> {
+/// The decisions an operation takes before any store work: a request that is not the owner's, or not a
+/// shape the port renders, refuses here.
+fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
     match request.op {
-        Op::Read => read::admit(request, deadline).map(|admitted| Some(Admitted::Read(Box::new(admitted)))),
-        Op::Records => records::admit(request).map(|admitted| Some(Admitted::Records(Box::new(admitted)))),
-        Op::Recall | Op::Search => Ok(None),
+        Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
+        Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
+        Op::Search => search::admit(request, resident).map(Admitted::Search),
+        Op::Recall => recall::admit(request).map(Admitted::Recall),
     }
 }
 
-/// Serve one operation inside its window. An operation that is not ported refuses once its window is open.
-fn run(request: &Request, admitted: Option<&Admitted>, window: &mut Window) -> Result<Reply, Reason> {
+/// Serve one admitted operation inside its window.
+fn run(
+    request: &Request,
+    admitted: &Admitted,
+    window: &mut Window,
+    resident: &Arc<Resident>,
+    client: &Client,
+) -> Result<Reply, Reason> {
     window.check()?;
     match admitted {
-        Some(Admitted::Read(admitted)) => read::serve(request, admitted, window),
-        Some(Admitted::Records(admitted)) => records::serve(request, admitted, window),
-        None => Err(Reason::NotPorted),
+        Admitted::Read(admitted) => read::serve(request, admitted, window),
+        Admitted::Records(admitted) => records::serve(request, admitted, window),
+        Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
+        Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident, client),
     }
 }
 
-/// Ask the client one question in the middle of its request. None when no answer comes until `until`. An error leaves the
-/// stream inside a frame, or ended.
-fn ask(
-    reader: &mut BufReader<UnixStream>, question: &Value, until: Instant,
-) -> Result<Option<Map<String, Value>>, FrameError> {
-    write_frame(&mut reader.get_ref(), &json_bytes(question)).map_err(FrameError::Io)?;
-    let left = until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
-    reader.get_ref().set_read_timeout(Some(left)).map_err(FrameError::Io)?;
-    let answer = match reader.fill_buf() {
-        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(None),
-        _ => read_frame(reader, MAX_REQUEST_BYTES)
-            .and_then(|body| body.ok_or(FrameError::Truncated))
-            .and_then(|body| decode_object(&body))
-            .map(Some),
-    };
-    reader.get_ref().set_read_timeout(None).map_err(FrameError::Io)?;
-    answer
+/// Ask the worker to confirm a save that is inside its transaction. None when no answer comes until `until`. After an
+/// error the connection is of no more use.
+fn confirmed(line: &Line, question: &Value, until: Instant) -> Result<Option<Map<String, Value>>, FrameError> {
+    line.send(&json_bytes(question)).map_err(FrameError::Io)?;
+    match line.next(MAX_REQUEST_BYTES, Some(until))? {
+        Next::Frame(body) => decode_object(&body).map(Some),
+        Next::Ended => Err(FrameError::Truncated),
+        Next::Late => Ok(None),
+    }
 }
 
 /// A frame body. Serialising the engine's own values cannot fail; `null` keeps the connection's

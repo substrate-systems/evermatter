@@ -257,6 +257,23 @@ def test_a_kind_that_the_vault_adds_sends_its_next_save_to_python(door):
     assert not door.now()["is_sound"]
 
 
+def test_a_type_of_entities_that_the_vault_adds_is_known_to_the_next_save(door):
+    """Catches a page of a new type whose names the core takes for no Entity's, or a save that never tells the types."""
+    before = door.now("inputs")["entity_types"]
+    assert before["folders"] and "Burrow wardens" not in before["folders"]
+    assert door.now("inputs")["entity_types"] is before  # read once while nothing changes
+
+    reply = call(door.root, "schema_memory", operation="save-entity-types", why=WHY, proposal={
+        "schema_version": 1, "entity_types": {
+            "burrow-warden": {"folder": "Burrow wardens", "label": "Burrow warden", "aliases": ["den keeper"],
+                              "capture_guidance": "One page for each keeper of a burrow."}}})
+    assert not reply.get("findings"), reply
+
+    after = door.now("inputs")["entity_types"]
+    assert set(after["folders"]) - set(before["folders"]) == {"Burrow wardens"}
+    assert set(after["tokens"]) > set(before["tokens"])
+
+
 def test_the_index_pages_are_the_ones_that_the_last_save_left(door):
     """Catches a new note that is never planned, or counted from a number that another save already raised."""
     remember(door, "Quokka census", "[finding] The quokka population grew.")

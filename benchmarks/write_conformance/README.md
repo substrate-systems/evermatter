@@ -60,7 +60,7 @@ state that the route kept too long, a page with fifty remarks, a name that was u
 draws it from the seed: every ported command, saves that only Python makes, refusals, and a second writer who commits
 inside one save of eight and as often between two. A command that is newly ported gets an entry in its deck of kinds, and
 from then on each seed draws another history: compare runs of a seed only where the deck is the same. The generator keeps a small model of the vault, so each step says what
-Python must answer, and one that Python answers otherwise breaks the run. A shorter history is the beginning of a longer one.
+Python must answer, and the history ends, red, at the first step that a twin answers otherwise. A shorter history is the beginning of a longer one.
 
 Every save and its reply are judged as a step of a case is, by the same declared differences. After every tenth save both
 twins also answer a few reads and searches, and the report counts these ten saves as one comparison.
@@ -137,6 +137,12 @@ PYTHONPATH=benchmarks uv run python -m write_conformance --saves <cases.jsonl> \
   --vault <copy of the vault> --state-root <copy of the state root> --out <private dir>
 ```
 
+With `--candidate served` the second twin is the engine that `EVERMATTER_READ_ENGINE_BINARY` names. In place of
+`--saves`, `--draw <count>` runs saves with invented texts on pages and collections that `--seed` picks from the copy
+(`drawn.py`). With `--seconds` no save begins after that time: Python's twin gets half of it, and the engine gets the
+cases that Python came to. Such a run ends by itself when none of its first saves was the engine's, or when Python made
+ten in a row for one reason.
+
 `cases.saves` describes a line of the file. The run knows only the rows that it touches, so a case that repeats a save
 has to make the first one too. Give the run a copy that nothing else has open, and free space for a second
 copy of the vault and the state root without the store. The copy's vault has to stand at the path that its state
@@ -149,13 +155,16 @@ A real store is too large to read whole after each save. `change_capture.py` the
 writer connection, which report the key of each row that a save touches, and reads those rows from a reader opened
 before the save and from one opened after it. The saves stay in the write-ahead log: automatic checkpoints are off, and
 the parent process holds a reader on the settled store, which blocks the others. After each twin the log is dropped and
-every other file is put back, and at the end the main file's hash must be the one that the run began with.
+every other file is put back, and at the end the main file's hash must be the one that the run began with. The engine's
+connection holds no trigger of this process, so for it `change_capture.note` puts triggers into the copy's store, which
+note each key in a table there. A file on a read-only mount is neither copied nor put back, so mount large files that no
+save writes in that way.
 
-The report quotes private text, so it stays in `--out`, which may not be a place that a commit can reach. Only counts by
-class are printed.
+The report and the drawn cases quote private text, so they stay in `--out`, which may not be a place that a commit can
+reach. Only counts are printed, by command, by reason and by class.
 
 `--captured` runs the fixture cases in this way and also reads whole images, so a row that the capture missed fails the
-run.
+run. `--check` does the same for a small copy.
 
 ## Time the engine's saves beside Python's on a copy
 
@@ -173,8 +182,7 @@ run from then on. Where the copy has to stand is as above.
 
 - **A command that the engine takes on** needs no change here: `served` hands it each step whose command is in
   `save_protocol.COMMANDS`, with the step's clock and the ids that Python drew for the same save. The report's last
-  table lists, per command, the functions whose random values Python stores. An engine on a copy of a real store needs
-  `change_capture.trigger_statements` on its own connection, with a function named `change_capture.REPORT`.
+  table lists, per command, the functions whose random values Python stores.
 - **The run with the timers on** is a second mode of `child._stop_timers` and `order.Order`. It cannot compare rows,
   because the timing decides them, so it checks `score`'s proofs and `compare.unproved` only.
 - **The takeover drill** is a candidate that is killed inside a save, after which Python opens its store. The next

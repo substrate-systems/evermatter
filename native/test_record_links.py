@@ -140,7 +140,7 @@ CASES = [
     pilot("by_a_file_name", "Dunlin XII", home="Twin one", routes=["twin ONE", "QUAY"]),
     pilot("by_a_title_in_other_letters", "Dunlin XIII", home=" étude quai ", routes=["E\u0301tude Quai", "[[ ÉTUDE quai ]]"]),
     pilot("by_a_title_with_a_colon", "Dunlin XIV", home="Quay: the east side"),
-    pilot("by_a_path_to_nothing", "Dunlin XV", home="Notes/Insights/Gone", routes=["Elsewhere/Quay II", "[[Notes/Gone]]"]),
+    pilot("by_a_path_to_nothing", "Dunlin XLI", home="Notes/Insights/Gone", routes=["Elsewhere/Quay II", "[[Notes/Gone]]"]),
     # Python follows the end of a path for a link in a page, not for a link in a row.
     pilot("by_the_end_of_a_path", "Dunlin XVI", NAME, home="Insights/Quay"),
     pilot("by_a_page_without_an_id", "Dunlin XVII", SHAPE, home="Plain page"),

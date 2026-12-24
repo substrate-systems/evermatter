@@ -20,13 +20,13 @@ import threading
 import time
 import traceback
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 from pathlib import Path
 from typing import Any
 
 from . import histories
-from .cases import BY_ID, OUTSIDE, READ, SAVED, Case, Row, Step, plans, saves
+from .cases import ANY, BY_ID, OUTSIDE, READ, SAVED, Case, Row, Step, plans, saves
 from .order import Order
 from .sources import Mint, Sources
 
@@ -35,9 +35,29 @@ CALL_SECONDS = 120.0
 QUIET_SECONDS = 180.0
 # A server that starts on a copy of a real store first looks at every file of its record collections.
 OPENING_SECONDS = 900.0
+#: The lease of a run on a real store. A machine with other work may let a renewal come late.
+_LEASE_SECONDS = 600
 _LOOK_SECONDS = 0.1
 # Longer than the store thread's idle wait below, so work that a save left behind has started by then.
 _QUIET_LOOKS = 5
+#: The places whose files `_quiet` looks at, or None for all of them.
+_LOOKED_AT: Collection[str] | None = None
+#: A drawn run ends after this many saves in a row that Python made for one reason, and after its first few when none of
+#: them was the engine's: it would compare nothing.
+_IN_A_ROW, _FIRST = 10, 5
+
+
+def _allow_for_a_real_store() -> None:
+    """Take the limits that a store of any size needs on a machine with other work, where a long wait says nothing.
+
+    `_quiet` then looks past the vault, whose files may be too many to look at all the time: they move only by a save and
+    by the views that the store says it owes, and `Captured.look` still reads each one that moved.
+    """
+    from . import order, served
+
+    global CALL_SECONDS, QUIET_SECONDS, OPENING_SECONDS, _LOOKED_AT
+    CALL_SECONDS = QUIET_SECONDS = order.ADVICE_WAIT_SECONDS = served.START_SECONDS = 900.0
+    OPENING_SECONDS, _LOOKED_AT, served.RECHECK_EVERY = 3600.0, ("lease", "log", "state"), 5
 
 
 class NotQuiet(RuntimeError):
@@ -60,13 +80,15 @@ def _set_up(work: Path, state_root: Path | None, *, resident: bool) -> None:
 @asynccontextmanager
 async def _served(
     work: Path, vault: Path, state_root: Path | None, order: Order, *, build: bool, layout: str | None = None,
-    watch: Any = None, resident: bool = False,
+    watch: Any = None, resident: bool = False, lease_seconds: int | None = None,
 ) -> AsyncIterator[Any]:
     from read_conformance import coordinator, serve
 
     _set_up(work, state_root, resident=resident)
     async with AsyncExitStack() as stack:
         stack.enter_context(coordinator.store_mode(work))
+        if lease_seconds:
+            os.environ["EVERMATTER_WRITER_LEASE_TTL"] = str(lease_seconds)
         if not build:
             coordinator.stop_publishing()  # a built vault goes on publishing until `Door.warm`
         order.install()
@@ -133,12 +155,13 @@ def _owed(store: Path, vault: Path, order: Order) -> dict[str, int]:
     return {**coordinator.owed(store, vault), **recovery}
 
 
-async def _quiet(camera: Any, store: Path, vault: Path, order: Order, seconds: float = QUIET_SECONDS) -> None:
+async def _quiet(camera: Any, store: Path, vault: Path, order: Order, seconds: float | None = None) -> None:
+    seconds = QUIET_SECONDS if seconds is None else seconds
     deadline = time.monotonic() + seconds
     looks, last = 0, None
     while looks < _QUIET_LOOKS:
         owed = await asyncio.to_thread(_owed, store, vault, order)
-        seen = camera.signs()
+        seen = camera.signs(_LOOKED_AT)
         looks = looks + 1 if not owed and seen == last else 0
         if time.monotonic() > deadline:
             moved = [label for label, sign in seen.items() if (last or {}).get(label) != sign]
@@ -169,8 +192,9 @@ def _titles_at_hand(vault: Path, bring_up: bool = True, left: Any = None) -> tup
     return behind and state != left, None if bring_up else state
 
 
-def _proofs(store: Path) -> dict[str, Any]:
-    """What the store says about itself: SQLite's own check and Python's verifier over the record chain."""
+def _proofs(store: Path, whole: bool) -> dict[str, Any]:
+    """What the store says about itself: SQLite's own check, where the ``whole`` store may be read for it, and Python's
+    verifier over the record chain."""
     from evermatter.collection_store import chain
     from evermatter.collection_store.native_operands import FileRole, register_native_operands
     from evermatter.stored_rows import reader
@@ -179,7 +203,7 @@ def _proofs(store: Path) -> dict[str, Any]:
         # SQLite's check computes every index, and that of a collection's declared index calls this function.
         register_native_operands(conn, databases={FileRole.STORE: "main"})
         return {
-            "integrity": [row[0] for row in conn.execute("PRAGMA integrity_check")],
+            "integrity": [row[0] for row in conn.execute("PRAGMA integrity_check")] if whole else None,
             "chain": list(chain.verify_store_chain(conn)),
         }
 
@@ -191,8 +215,21 @@ def answered(step: Step, error: bool, reply: Any) -> str:
         return str(refusal.get("code"))
     if error or refusal:
         # Python gives some refusals as the text of an error, with the code in it.
-        return step.expect if repr(step.expect) in str(reply) else f"error: {str(reply)[:200]}"
+        return step.expect if repr(step.expect) in str(reply) else "error" if step.expect == ANY else f"error: {str(reply)[:200]}"
     return READ if step.expect == READ else SAVED
+
+
+def _compares_nothing(steps: Sequence[Mapping[str, Any]]) -> str | None:
+    """Why a run with the engine is not worth its time any more, going by the saves that it asked the engine for."""
+    from .score import READS
+
+    asked = [step for step in steps if step["python_made"] != READS]
+    if len(asked) >= _FIRST and not any(step["python_made"] is None and step["changed"] for step in asked):
+        return f"the engine made none of the first {_FIRST} saves"
+    last = {step["python_made"] for step in asked[-_IN_A_ROW:]}
+    if len(asked) >= _IN_A_ROW and len(last) == 1 and None not in last:
+        return f"Python made {_IN_A_ROW} saves in a row, each for the reason {last.pop()}"
+    return None
 
 
 def _stored_mints(mints: list[Mint], changed: dict[Any, Any]) -> list[Mint]:
@@ -275,7 +312,9 @@ async def _admit(arguments: argparse.Namespace) -> None:
     from .image import Camera
 
     work, vault, state_root = Path(arguments.work), Path(arguments.vault), Path(arguments.state_root)
-    _set_up(work, state_root, resident=False)
+    if arguments.real:
+        _allow_for_a_real_store()
+    _set_up(work, state_root, resident=arguments.real)
     with coordinator.store_mode(work):
         from evermatter import layout
         from evermatter.collection_store import admission
@@ -286,8 +325,10 @@ async def _admit(arguments: argparse.Namespace) -> None:
             preview = admission.adopt_local_route(vault)
             admission.adopt_local_route(vault, why="a copy for a comparison", preview_id=preview["preview_id"])
     order = Order()
-    async with _served(work, vault, state_root, order, build=False) as door:
-        print(json.dumps(await door.warm()))
+    async with _served(
+        work, vault, state_root, order, build=False, resident=arguments.real, lease_seconds=_LEASE_SECONDS if arguments.real else None,
+    ) as door:
+        print(json.dumps(await door.warm(QUIET_SECONDS)))
         places, store = _places(work, vault)
         await _quiet(Camera(places, store), store, vault, order, OPENING_SECONDS)
 
@@ -327,6 +368,8 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
     from .change_capture import Captured, Watch, kept_copy
     from .image import Camera, Whole
 
+    if arguments.real:
+        _allow_for_a_real_store()
     work = Path(arguments.work)
     vault = Path(arguments.vault or work / "vault")
     state_root = Path(arguments.state_root) if arguments.state_root else None
@@ -337,10 +380,16 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
         long = histories.history(arguments.history, arguments.steps)
         chosen = [long.case]
     order, watch = Order(), Watch()
+    recorded = pickle.loads(Path(arguments.reference).read_bytes()) if arguments.reference else None
+    if recorded and arguments.real:  # the first twin may have ended before its last case
+        chosen = [case for case in chosen if case.id in {step["at"][0] for step in recorded["steps"]}]
+    until = time.monotonic() + arguments.seconds if arguments.seconds else None
     async with _served(
         work, vault, state_root, order, build=False, watch=watch if arguments.keep else None,
+        # Without its pages in memory each of a real vault's saves would read them all again, for its advice.
+        resident=arguments.real, lease_seconds=_LEASE_SECONDS if arguments.real else None,
     ) as door:
-        print(json.dumps(await door.warm()))
+        print(json.dumps(await door.warm(QUIET_SECONDS)))
         _rebuild_reviews(vault)
         places, store = _places(work, vault)
         camera = Camera(places, store)
@@ -355,7 +404,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
         elif arguments.doctored:
             from .doctored import Doctored
 
-            candidate = Doctored(candidate, camera, vault, pickle.loads(Path(arguments.reference).read_bytes()))
+            candidate = Doctored(candidate, camera, vault, recorded)
         core: Any = None
         cores: Sequence[str] = ()  # the commands that the engine saves
         if arguments.served:
@@ -363,7 +412,8 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
 
             from .served import Served
 
-            candidate = core = Served(door, store, vault, pickle.loads(Path(arguments.reference).read_bytes())["steps"])
+            assert recorded is not None
+            candidate = core = Served(door, store, vault, recorded["steps"])
             core.install()
             cores = save_route.commands()
         if arguments.planned:
@@ -380,7 +430,8 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
         else:
             view = Whole(camera)
         checked = Whole(Camera(places, store)) if arguments.check else None
-        steps, missed, unasked, left, ended = [], [], [], None, None
+        steps: list[dict[str, Any]] = []
+        missed, unasked, left, ended, cut = [], [], None, None, False
 
         async def turn(case: Case, number: int, step: Step, replies: list[Any]) -> bool:
             """Serve one step and record what it stored. False when an earlier reply lacks what it asks for."""
@@ -422,7 +473,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
             removes = isinstance(sent, dict) and sent.get("operation") == "files.delete"
             says, minted = answered(step, outcome.error, outcome.reply), _in_turn(step, _stored_mints(sources.minted(), moved))
             steps.append({
-                "at": tuple(at), "tool": step.tool, "expect": step.expect, "says": says, "error": outcome.error,
+                "at": tuple(at), "tool": step.tool, "expect": says if step.expect == ANY else step.expect, "says": says, "error": outcome.error,
                 "reply": outcome.reply, "claims": says == SAVED and not removes, "changed": moved, "seconds": seconds,
                 "minted": sorted({mint.site.split("<")[0] for mint in minted}),
                 "mints": [(mint.site, mint.value.hex()) for mint in minted],
@@ -430,26 +481,39 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 "titles_moved": titles_moved,
                 "advice_left_out": sorted(left_out),
             })
+            if arguments.history is not None and says != step.expect:
+                # The later steps were drawn for a vault that this step was to make, so one of them would stop on it instead.
+                raise RuntimeError(f"it answered {says}, and the steps after it need {step.expect}")
             return True
 
         for case in chosen:
+            if cut := until is not None and time.monotonic() > until:
+                break
             replies: list[Any] = []
             for number, step in enumerate(case.steps):
                 try:
                     if not await turn(case, number, step, replies):
                         break
                 except Exception as error:  # noqa: BLE001 (recorded, and the run is red for it)
-                    if arguments.history is None:
+                    if arguments.history is None and not arguments.real:
                         raise
                     # What the saves before it showed stands, and the saves before it are worth keeping.
                     traceback.print_exc()
                     ended = f"{case.id}#{number} {step.tool}: {type(error).__name__}: {error}"
                     break
+            if arguments.real:
+                print(f"{len(steps)} steps, {case.id}", flush=True)
+                ended = ended or (_compares_nothing(steps) if arguments.served else None)
+                if ended:
+                    break
         return {
             "columns": camera.columns, "append_only": camera.append_only, "opening": view.opening, "steps": steps,
-            "missed": sorted(missed), "unasked": unasked, "ended": ended, "commits": dict(core.made) if core else {}, "timings": getattr(core, "timings", []),
-            "audit": _audited(vault, core.core.private / "journal") if arguments.served and not ended else None,
-            "proofs": _proofs(store), "threads": sorted({thread.name for thread in threading.enumerate()}),
+            # Python refused the step that a drawn one goes on from, which is an answer too.
+            "missed": sorted(missed), "unasked": [] if arguments.real else unasked, "ended": ended, "cut": cut, "real": arguments.real,
+            "commits": dict(core.made) if core else {}, "timings": getattr(core, "timings", []),
+            # The audit makes a copy of the store of its own, and finds in it what `change_capture.note` put there.
+            "audit": _audited(vault, core.core.private / "journal") if arguments.served and not ended and not arguments.keep else None,
+            "proofs": _proofs(store, whole=not arguments.real or arguments.check), "threads": sorted({thread.name for thread in threading.enumerate()}),
             "sqlite": sqlite3.sqlite_version,
         }
 
@@ -477,6 +541,8 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--served", action="store_true", help="have the engine run the commands that it ports")
     parser.add_argument("--unadvised", action="store_true",
                         help="answer with only the part of a save's advice that the engine gives, and name the rest")
+    parser.add_argument("--real", action="store_true", help="with --vault: a store of any size, on a machine with other work")
+    parser.add_argument("--seconds", type=float, help="with --real: begin no case after this time")
     arguments = parser.parse_args(argv)
     work = Path(arguments.work)
     if arguments.build:

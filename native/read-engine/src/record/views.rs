@@ -9,12 +9,12 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
-use super::Target;
+use super::{header_value, Target};
 use crate::note::{back, require};
 use crate::protocol::Reason::CollectionShape;
-use crate::records::header_value;
 use crate::save::Refusal;
 use crate::sha256;
+use crate::store::Control;
 use crate::yaml::Y;
 
 /// `summary.MAX_PAGES` and `vault.SLUG_MAX_LENGTH`.
@@ -25,9 +25,11 @@ const MAX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// `summary.page_paths`: the overview and a page for each saved view. The queue must hold exactly these pages: a view
 /// that Python does not render, or whose page it still has to retire, is Python's.
-pub fn pages(conn: &Connection, id: &str, source: &str, manifest: &str) -> Result<Vec<String>, Refusal> {
+pub fn pages(
+    conn: &Connection, control: &Control, id: &str, source: &str, manifest: &str,
+) -> Result<Vec<String>, Refusal> {
     let mut pages = vec![format!("{source}/_summary.md")];
-    match header_value(manifest, "views").ok_or_else(|| back(CollectionShape))? {
+    match header_value(manifest, "views", control)? {
         None | Some(Y::Null) => {}
         Some(Y::Map(views)) => {
             for (name, _) in &views {

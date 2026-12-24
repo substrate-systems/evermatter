@@ -352,6 +352,28 @@ impl<'s> Names<'s> {
         Ok(Destination { key, is_page })
     }
 
+    /// The one page that this name of a successor means (`_resolve_reference_wikilink_from_context` for a caller that
+    /// names no retired path). It is a rule of its own: a file name and a title count alike, and a name with a folder
+    /// is never taken for a whole path, but for a title and then for the end of a path.
+    pub fn successor(&self, target: &str) -> Derived<Option<String>> {
+        let cleaned = page_key(target);
+        if cleaned.is_empty() {
+            return Ok(None);
+        }
+        let mut found = self.titled(cleaned)?;
+        if !cleaned.contains('/') {
+            for path in self.stemmed(cleaned)? {
+                if !found.contains(&path) {
+                    found.push(path);
+                }
+            }
+        }
+        if found.is_empty() {
+            found = self.listed(cleaned)?;
+        }
+        Ok(if found.len() == 1 { found.pop() } else { None })
+    }
+
     /// The steps of `normalize_wikilink`, in order.
     pub fn find(&self, target: &str, layout: &Layout) -> Derived<Found> {
         let cleaned = page_key(target);
@@ -507,5 +529,42 @@ impl<'s> Names<'s> {
             found.extend(self.titled(cleaned)?);
         }
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A successor that leads elsewhere than Python's makes a replaced page connect a note, or leaves the note alone.
+    #[test]
+    fn a_successor_is_found_as_a_title_or_file_name_and_then_by_the_end_of_its_path() {
+        let store = Connection::open_in_memory().expect("a store");
+        let tables = "CREATE TABLE pages(path, in_vault); CREATE TABLE identities(path, status);
+             CREATE TABLE wikilink_keys(path, path_key, stem_key, title_key);
+             CREATE TABLE prior_paths(path, prior_path, prior_stem);";
+        store.execute_batch(tables).expect("the tables");
+        let layout = r#"{"prefix": "Knowledge Base/", "outside": [], "curated": []}"#;
+        let layout: Layout = serde_json::from_str(layout).expect("a layout");
+        let mut names = Names::over(&store).expect("the names");
+        let mut leads = |added: &[(&str, &str)], target: &str| {
+            added.iter().for_each(|(path, title)| names.add(path, title, &layout));
+            names.successor(target).expect("an answer")
+        };
+        let (deep, flat) = ("Knowledge Base/Notes/Insights/Awl care.md", "Knowledge Base/Insights/Awl care.md");
+        let (shelf, rasp, file) = ("Knowledge Base/Shelf.md", "Knowledge Base/Rasp.md", "Knowledge Base/File.md");
+
+        assert_eq!(leads(&[(deep, "Awl care")], "Insights/Awl care").as_deref(), Some(deep));
+        assert_eq!(leads(&[], "[[insights/awl care.md|the awl]]").as_deref(), Some(deep));
+        assert_eq!(leads(&[], "Awl care").as_deref(), Some(deep));
+        assert_eq!(leads(&[], "Tools/Awl care"), None);
+        assert_eq!(leads(&[], ""), None);
+        // The path is that of one page, and yet the end of two.
+        assert_eq!(leads(&[(flat, "Flat awl")], "Insights/Awl care"), None);
+        // A title with a slash comes before the end of a path.
+        assert_eq!(leads(&[(shelf, "Insights/Awl care")], "Insights/Awl care").as_deref(), Some(shelf));
+        // One page has the name as its title, and another as its file name.
+        assert_eq!(leads(&[(rasp, "File"), (file, "Rasps")], "File"), None);
+        assert_eq!(leads(&[], "Rasps").as_deref(), Some(file));
     }
 }

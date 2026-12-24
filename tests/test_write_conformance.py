@@ -18,8 +18,9 @@ from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
 from write_conformance import cli, compare, report
 from write_conformance import score as scoring
 from write_conformance.cases import CASES, SAVED, Case, CaseError, Edit, saves
-from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy
-from write_conformance.image import STORE, Address, Camera, Whole, taken_apart
+from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy, note
+from write_conformance.declared import entries
+from write_conformance.image import NOTED, STORE, Address, Camera, Whole, taken_apart
 from write_conformance.score import READS, Run, idle, misdeclared, score
 from write_conformance.served import advise_as_the_engine
 from write_conformance.served import made as made_so_far
@@ -290,6 +291,27 @@ def test_a_file_identity_may_come_a_turn_late_but_not_move_in_one_twin_alone(ear
     assert [diff.cls for diff in verdict.diffs] == found
 
 
+@pytest.mark.parametrize("candidate", ["python", "served"])
+@pytest.mark.parametrize(("moved", "found"), [
+    ({"ab.txt": b"33"}, []), ({}, ["lease.bytes:value"]), ({"ab.txt": b"33", "cd.txt": b"44"}, ["lease:extra"]),
+])
+def test_the_token_of_the_private_names_may_be_another_but_moves_in_both_twins(
+    candidate: str, moved: dict[str, bytes], found: list[str],
+) -> None:
+    # The token is random, and Python draws it once more where its view writer takes one more turn. A reader that keeps the
+    # private names asks whether it moved, so a save that leaves it alone hides the new names from that reader.
+    def at(name: str) -> Address:
+        return Address("lease", "file", (f"reserved-identity-generations/{name}",))
+
+    held = entries(candidate)
+    twins = [compare.Twin({("lease", "file"): ("bytes",)}, {}, declared=held) for _ in range(2)]
+    compare.opened(*twins, *({at("ab.txt"): (b"11",)} for _ in twins))
+    told = {"reply": {}, "error": False, "claims": False}
+    verdict = compare.judge(*twins, {**told, "changed": {at("ab.txt"): (b"22",)}},
+                            {**told, "changed": {at(name): (token,) for name, token in moved.items()}})
+    assert [diff.cls for diff in verdict.diffs] == found
+
+
 def test_an_earlier_page_that_no_history_entry_keeps_is_lost() -> None:
     entry, audit = _page(HISTORY, KEPT, 2)[0], _audit(HISTORY, KEPT, 2)[0]
     found = _judged(_without(entry, audit))
@@ -411,15 +433,22 @@ def _save(conn: sqlite3.Connection, vault: Path, state: Path) -> None:
         stream.write(b'{"n": 2}\n')
 
 
+@pytest.mark.parametrize("watched", [True, False])
 def test_the_capture_reads_what_a_whole_image_reads_and_the_undo_returns_every_byte(
-    copy: tuple[Path, Path, Path], tmp_path: Path,
+    copy: tuple[Path, Path, Path], tmp_path: Path, watched: bool,
 ) -> None:
+    """Also of a connection that nobody watches, as the engine's is: then the store itself notes the keys."""
     vault, state, store = copy
+    if not watched:
+        note(store)
     was = {path: path.read_bytes() for root in (vault, state) for path in root.rglob("*") if path.is_file()}
     keep, watch = tmp_path / "kept", Watch()
     undo = Undo([vault, state], store, keep)
     places = {"vault": vault, "state": state}
-    with undo.blocked(), closing(_writer(store, watch)) as conn:
+    with undo.blocked(), closing(_writer(store, watch)) as ours, closing(sqlite3.connect(store, isolation_level=None)) as theirs:
+        for pragma in ("wal_autocheckpoint=0", "recursive_triggers=ON"):
+            theirs.execute(f"PRAGMA {pragma}")
+        conn = ours if watched else theirs
         whole = Whole(Camera(places, store))
         captured = Captured(Camera(places, store), store, watch, kept_copy(keep, [vault, state]))
         captured.ready()
@@ -428,6 +457,7 @@ def test_the_capture_reads_what_a_whole_image_reads_and_the_undo_returns_every_b
         assert seen == whole.look()
         assert {address.table for address in seen} >= {"pages", "fts", "cells", "item_rows", "typed", "file", "line"}
         assert seen[Address(STORE, "cells", ("c/k2", "f"))] == ("c/k2", "f", "three")
+        assert bool(watch.keys()) == watched
         # The table that the last save made has no trigger yet.
         captured.ready()
         conn.execute("INSERT INTO typed VALUES ('made by the next save')")
@@ -438,6 +468,17 @@ def test_the_capture_reads_what_a_whole_image_reads_and_the_undo_returns_every_b
     undo.prove()
     assert {path: path.read_bytes() for root in (vault, state) for path in root.rglob("*") if path.is_file()} == was
     assert not (vault / "folder").exists()
+
+
+def test_the_store_notes_nothing_of_a_watched_connection(copy: tuple[Path, Path, Path]) -> None:
+    """The product counts the rows that its own connection changed, and a note is one more."""
+    vault, state, store = copy
+    note(store)
+    with closing(_writer(store, Watch())) as conn:
+        before = conn.total_changes
+        conn.execute("UPDATE pages SET title = 'Z' WHERE path = 'a.md'")
+        assert conn.total_changes == before + 1
+        assert conn.execute(f"SELECT count(*) FROM {NOTED}").fetchone() == (0,)
 
 
 def test_a_save_that_reached_the_main_file_spends_the_copy(copy: tuple[Path, Path, Path], tmp_path: Path) -> None:

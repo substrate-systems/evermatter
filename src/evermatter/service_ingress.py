@@ -616,14 +616,7 @@ class ServiceIngress:
         if self.door is not None and self.door.may_want(scope):
             if body is None:
                 body, receive = await held_body(receive)
-            if body is not None and self.door.wants(scope, body):
-                answer = await self.door.offer(scope, target, headers, body)
-                if isinstance(answer, DoorReply):
-                    await _send_whole(send, answer)
-                    return
-                # The door passed, so the worker answers. It receives this request for the first time.
-                headers.append(answer)
-            elif body is not None:
+            if body is not None:
                 async def ask_worker(
                     again: Copy, asked: tuple[tuple[bytes, bytes], ...] = tuple(headers), body: bytes = body,
                 ) -> None:
@@ -631,7 +624,20 @@ class ServiceIngress:
                         scope, receive, _to_nobody, client, url, [*asked, *again.headers], body, False,
                         _Admitted(time.monotonic(), scope), again)
 
-                copy = self.door.copy(scope, target, headers, body, ask_worker)
+                if not self.door.wants(scope, body):
+                    copy = self.door.copy(scope, target, headers, body, ask_worker)
+                else:
+                    answer = await self.door.offer(scope, target, headers, body)
+                    if isinstance(answer, DoorReply):
+                        try:
+                            await _send_whole(send, answer)
+                        finally:  # also for a caller who is gone, or no later reply would be compared
+                            if answer.sample is not None:
+                                self.door.compare_served(answer.sample, scope, target, headers, ask_worker)
+                        return
+                    # The door passed, so the worker answers. It receives this request for the first time.
+                    passed, copy = answer
+                    headers.append(passed)
         if copy is not None:
             headers.extend(copy.headers)
         try:

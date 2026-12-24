@@ -14,6 +14,7 @@ import datetime as dt
 import functools
 import itertools
 import json
+import logging
 import os
 import secrets
 import signal
@@ -23,7 +24,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,8 @@ SWITCH_ENV = "EVERMATTER_READ_ENGINE"
 SOCKET_ENV = "EVERMATTER_READ_ENGINE_SOCKET"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 BINARY_NAME = "evermatter-read"
+#: The file in an engine's folder that says why the installer left the engine out (``read_engine_install``).
+ABSENCE_NOTE = "absent"
 SOCKET_NAME = "read-engine.sock"
 #: Must equal the engine's ``PROTOCOL_VERSION``; a mismatch is refused at the handshake.
 PROTOCOL_VERSION = 1
@@ -45,6 +48,8 @@ REPLY_GRACE_MS = 500
 CLOSE_BOUND_SECONDS = 2.0
 MAX_REPLY_BYTES = 64 << 20
 _HEADER = struct.Struct(">I")
+
+log = logging.getLogger(__name__)
 
 
 class EngineFailure(Exception):
@@ -112,14 +117,28 @@ def engine_binary(python: str | os.PathLike[str] | None = None, version: str | N
     return directory / f"read-engine-{version or __version__}" / "bin" / BINARY_NAME
 
 
+def absence(binary: Path) -> str:
+    """Why a release has no engine: the installer's reason, or ``not_installed`` when it left none."""
+    try:
+        noted = (binary.parents[1] / ABSENCE_NOTE).read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        noted = ""
+    return noted if noted.isidentifier() else "not_installed"
+
+
 def availability(*, environ: Any = None, python: str | os.PathLike[str] | None = None, version: str | None = None,
                  policy: Any = None) -> Availability:
-    """Decide, without starting anything, whether an engine may run here and why not."""
+    """Decide, without starting anything, whether an engine runs here and why not."""
     if not sys.platform.startswith("linux"):  # no other platform has a build
         return Availability("absent", "platform")
     binary = engine_binary(python, version)
     if not os.access(binary, os.X_OK):
-        return Availability("absent", "not_installed")
+        return Availability("absent", absence(binary))
+    return permission(environ=environ, policy=policy)
+
+
+def permission(*, environ: Any = None, policy: Any = None) -> Availability:
+    """Whether the service's owner lets an engine run, apart from whether a release has one."""
     mode = switch(environ)
     if mode != "shadow" and mode != "on":
         return Availability("off", "switch" if mode == "off" else "switch_invalid")
@@ -130,6 +149,11 @@ def availability(*, environ: Any = None, python: str | os.PathLike[str] | None =
     if policy.read_engine_memory_bytes is None:
         return Availability("off", "no_memory_grant")
     return Availability(None)
+
+
+def awaited() -> bool:
+    """Whether the manager of this worker waits for an engine that the worker's release does not have."""
+    return bool(os.environ.get(SOCKET_ENV)) and availability().state == "absent"
 
 
 def file_identity(path: str | os.PathLike[str]) -> str:
@@ -214,16 +238,33 @@ class _Connection:
         self.started = _process_start(self.pid) if self.pid else None
         self.release = engine.get("version")
 
-    def call(self, frame: dict[str, Any], deadline: float, body: bytes | None = None) -> dict[str, Any]:
-        """The answer to ``frame``, whose ``body`` the caller encoded already where it must know what was sent."""
-        try:
-            _send(self.sock, _encoded(frame) if body is None else body)
-        except OSError as error:
-            raise EngineFailure("engine_exit") from error
-        reply = _receive(self.sock, deadline)
-        if reply.get("id") != frame.get("id"):
-            raise EngineFailure("engine_protocol")
-        return reply
+    def call(
+        self, frame: dict[str, Any], deadline: float, answer: Callable[[str, Any], Any] | None = None, *,
+        body: bytes | None = None,
+    ) -> dict[str, Any]:
+        """Send one request and return its reply. ``answer`` answers what the engine asks before that.
+
+        A caller that must know what was sent gives the encoded ``frame`` as ``body``.
+        """
+        said = _encoded(frame) if body is None else body
+        while True:
+            try:
+                _send(self.sock, said)
+            except OSError as error:
+                raise EngineFailure("engine_exit") from error
+            reply = _receive(self.sock, deadline)
+            if reply.get("id") != frame.get("id"):
+                raise EngineFailure("engine_protocol")
+            if answer is None or reply.get("op") != "ask":
+                return reply
+            started = time.monotonic()
+            try:
+                told = answer(str(reply.get("ask")), reply.get("about"))
+            except Exception:  # noqa: BLE001 -- an empty answer says that nobody could look, and the engine refuses
+                log.warning("the read engine's question had no answer", exc_info=True)
+                told = None
+            said = _encoded({"id": frame["id"], "op": "answer", "answer": told,
+                             "worked_ms": (time.monotonic() - started) * 1000})
 
     def close(self) -> None:
         try:
@@ -403,8 +444,13 @@ class ReadEngineClient:
         digests: dict[str, Any] | None = None,
         state: dict[str, Any] | None = None,
         wait_ms: int | None = None,
+        answer: Callable[[str, Any], Any] | None = None,
     ) -> EngineReply:
-        """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up."""
+        """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up.
+
+        ``answer`` takes a question that the engine asks before it replies, and what the question is about. None from
+        it, or an exception, says that nobody could look.
+        """
         wait_ms = budget_ms + self.hard_bound_ms if wait_ms is None else wait_ms
         deadline = time.monotonic() + wait_ms / 1000
         frame = {
@@ -418,16 +464,17 @@ class ReadEngineClient:
             "store": store,
             "digests": {"due_state": None, "governance": None, "access": None, "registry": None, **(digests or {})},
             "state": state or {},
+            "answers": answer is not None,
         }
         connection = None
         try:
             connection = self._checkout(deadline)
-            answer = connection.call(frame, deadline)
+            told = connection.call(frame, deadline, answer)
         except EngineFailure as failure:
             return self._fail(connection, failure.reason)
         except OSError:
             return self._fail(connection, "engine_exit")
-        status, reason = answer.get("status"), answer.get("reason")
+        status, reason = told.get("status"), told.get("reason")
         if status not in {"served", "not_served", "error"}:  # nosemgrep: ep-word-membership -- the wire's closed status set
             return self._fail(connection, "engine_protocol")
         self._checkin(connection)
@@ -436,11 +483,11 @@ class ReadEngineClient:
         return EngineReply(
             status=status,
             reason=reason,
-            reply=answer.get("reply"),
-            records=list(answer.get("records") or []),
-            intents=list(answer.get("intents") or []),
-            revision=answer.get("revision"),
-            timings=dict(answer.get("timings") or {}),
+            reply=told.get("reply"),
+            records=list(told.get("records") or []),
+            intents=list(told.get("intents") or []),
+            revision=told.get("revision"),
+            timings=dict(told.get("timings") or {}),
         )
 
     # -- the store grant ---------------------------------------------------------------------------------
@@ -593,15 +640,17 @@ def status() -> dict[str, Any]:
 # decides from them; none is the result of a read stage (plan D1). The engine refuses any value it does not
 # handle, so a new configuration reads as `not_served`, never as a wrong reply.
 
-#: Frontmatter keys whose presence makes a page read add fields or windows that the engine does not render:
-#: evidence and data files, governance companions, raw protection, binary artifacts and media, reading units,
-#: document containers (`document_containers._remembered_unclaimed` is a per-process cache), processing state
-#: (`ocr_text_available`) and a text that goes on in further pages (`extraction_parts.count_of`). The engine's
-#: port boundary, not vocabulary: a page that names one is refused.
+#: Frontmatter keys whose presence makes a page read add fields or windows that the engine does not render, or that
+#: decide whether the page may be read: raw protection, document containers
+#: (`document_containers._remembered_unclaimed` is a per-process cache) and a text that goes on in further pages
+#: (`extraction_parts.count_of`). The engine's port boundary, not vocabulary: a page that names one is refused.
 UNPORTED_FRONTMATTER_KEYS = (  # nosemgrep: ep-word-set -- the port's own closed refusal set, see above
-    "evidence_file", "data_file", "governance_companion", "raw_protection", "artifact_path", "binary_sha256",
-    "binary_size", "media_type", "reading_units", "ocr_confidence", "container_member", "processing_state",
-    "extraction_parts",
+    "raw_protection", "container_member", "extraction_parts",
+)
+
+#: Those of them that also change a read of the frontmatter alone: what decides whether the page may be read.
+UNPORTED_HEADER_KEYS = (  # nosemgrep: ep-word-set -- a part of the closed set above
+    "raw_protection", "container_member",
 )
 
 
@@ -676,11 +725,14 @@ def _access_frame(root: Path) -> dict[str, Any]:
     return {"file": str(access.access_config_path(root)), "harmless": list(stamp) if harmless else None}
 
 
-def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = "mcp") -> dict[str, Any]:
+def read_frame_state(
+    vault_root: str | os.PathLike[str], *, surface_kind: str = "mcp", units: bool = False,
+) -> dict[str, Any]:
     """The frame's ``state.read``: the configuration and constants a page read decides by.
 
     Each value comes from the function or constant the worker's own read uses, so the two cannot drift
-    apart; ``native/read-engine/src/read.rs`` names what it does with each.
+    apart; ``native/read-engine/src/read.rs`` names what it does with each. ``units`` adds the vocabulary of a
+    read that asks for the units of a page (``read_engine_unit_state.wanted``).
     """
     import hashlib
     from importlib import resources
@@ -689,22 +741,30 @@ def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = 
         capabilities,
         deferred_index,
         extraction_parts,
+        find_parts,
         kbdir,
+        media_readings,
         memory_refs,
         note_types,
+        ocr_facts,
         picture_pointers,
         picture_terms,
         preserve,
         procedure_approval,
+        read_engine_unit_state,
         reserved_paths,
+        scene_frames,
         semantic_index,
         sensing,
         session_emission,
+        skill_block,
+        skill_files,
         source_corrections,
         vault,
+        vault_skills,
     )
     from .collection_store import ownership
-    from .governance import authorization_custody, policy
+    from .governance import authorization_custody, policy, raw_protection
     from .vault_store import derivation, mode, rederive
 
     root = Path(vault_root)
@@ -739,6 +799,7 @@ def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = 
                 for name in (authorization_custody.KEYRING_FILE_ENV, authorization_custody.CONTROL_FILE_ENV)
             ),
             "held_fs": held_fs_available(root),
+            "append_only": list(vault.APPEND_ONLY_KB_SUBPATHS),
             "layer_roots": list(ownership.layer_folders()),
         },
         "store": {
@@ -762,13 +823,40 @@ def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = 
         },
         "sources": {
             "corrections": str(source_corrections.receipt_root(root)),
+            "parts": extraction_parts.FOLDER_SUFFIX,
+            "frames": scene_frames.FRAMES_DIR_SUFFIX,
+            "protected_prefix": raw_protection.PREFIX,
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
             "window": extraction_parts.WINDOW_CHARS,
+            "passage": find_parts.MAX_PASSAGE_CHARS,
+            "ends": [preserve.SIDECAR_PRESERVED_NOTES_SENTINEL, preserve.SIDECAR_ARTIFACT_SENTINEL],
+            "withheld": preserve.SIDECAR_LOW_CONFIDENCE_SENTINEL,
+            "readings": {
+                "open": media_readings._OPEN,  # noqa: SLF001
+                "close": media_readings._CLOSE,  # noqa: SLF001
+                "note": media_readings.LEFT_OUT,
+            },
+            "ocr_text": ocr_facts._OCR_TEXT_PREFIX,  # noqa: SLF001
+        },
+        "skills": {
+            "follow": skill_block.FOLLOW,
+            "mode": vault_skills.MODE_DEFAULT,
+            "mode_change": skill_block.MODE_CHANGE,
+            # A key that is there may give the skill another mode, whatever its value.
+            "mode_keys": [vault_skills.DISABLE_MODEL_INVOCATION, vault_skills.USER_INVOCABLE, vault_skills.STATUS],
+            "links": skill_block.MAX_LINKS,
+            "files": {
+                "listed": skill_files.BLOCK_FILES,
+                "scanned": skill_files.SCAN_MAX,
+                "sniffed": skill_files.SNIFF_BYTES,
+                "relations": reserved_paths.RELATIONS_FILE_SUFFIX,
+            },
         },
         "registry": {
             "note_types": hashlib.sha256(pack).hexdigest(),
         },
         "refuse_keys": list(UNPORTED_FRONTMATTER_KEYS),
+        "refuse_header_keys": list(UNPORTED_HEADER_KEYS),
         "reserved": {
             "exact": sorted({name.lower() for descriptor in descriptors for name in descriptor.exact}),
             "trees": sorted({name.lower() for descriptor in descriptors for name in descriptor.trees}),
@@ -777,6 +865,7 @@ def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = 
             "names": sorted(vault.VAULT_SCAN_SKIP_DIRS),
             "prefixes": list(vault.VAULT_SCAN_SKIP_DIR_PREFIXES),
         },
+        "units": read_engine_unit_state.state(root) if units else None,
     }
 
 

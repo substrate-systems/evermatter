@@ -262,6 +262,44 @@ def test_a_save_of_this_service_does_not_cover_a_core_commit_that_is_not_offered
         due_state_queue.stop(root)
 
 
+def test_what_is_due_covers_no_core_commit_whose_items_are_not_in(followed, writer, monkeypatch):  # noqa: F811
+    """A recall straight after a save of the core would say that nothing is due on the saved page, because the list that
+    it was given claims to know the save. It has to wait, or to name the older commit, and the engine then refuses."""
+    root, _dropped = followed
+    last = "SELECT max(seq) FROM store_audit"
+    monkeypatch.setattr(runtime, "between_turns", lambda _root: True)  # no store thread runs here
+    due_state.reconcile(root)
+    due_state_queue.start(root)
+    projection, during = due_state_queue._held(root), []
+    refresh = due_state.refresh_after_writes
+
+    def halfway(*arguments, **options):
+        during.append(due_state_queue.published(root))
+        refresh(*arguments, **options)
+
+    def covers() -> int | None:
+        held = due_state_queue.published(root)
+        return None if held is None else held[1].audit
+
+    try:
+        with projection.lock:
+            assert projection.lock.wait_for(lambda: projection.publishes and not projection.lost, timeout=60)
+        monkeypatch.setattr(due_state_queue, "SETTLE_SECONDS", 30.0)
+        [[before]] = rows(root, last)
+        assert covers() == before
+        with another_process(monkeypatch, marked=True):
+            write.commit(writer, put(PAGE.format("Tide table"), identified("Tide table")))
+        monkeypatch.setattr(due_state_queue, "SETTLE_SECONDS", 0.05)
+        assert covers() == before < rows(root, last)[0][0]
+        monkeypatch.setattr(due_state, "refresh_after_writes", halfway)
+        store_thread_looks(root)
+        assert [held[1].audit for held in during] == [before]
+        monkeypatch.setattr(due_state_queue, "SETTLE_SECONDS", 30.0)
+        assert covers() == rows(root, last)[0][0]
+    finally:
+        due_state_queue.stop(root)
+
+
 @pytest.mark.parametrize("created", [True, False])
 def test_a_page_that_the_core_created_has_its_question_whose_it_is_opened(followed, writer, monkeypatch, created):  # noqa: F811
     """The ledger is the only record that the question exists. Taken for advice and left out with it, the question

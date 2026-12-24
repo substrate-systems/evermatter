@@ -65,6 +65,7 @@ struct Wire {
     #[serde(rename = "action")]
     _action: String,
     revision: String,
+    retire_units: Option<Vec<String>>,
     unlinked_reason: Option<String>,
     review: Option<String>,
     preview: Option<bool>,
@@ -153,6 +154,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     // Python keeps no history of an edit that changes nothing but the time, and refuses one that changes nothing.
     let is_new = new.text.body != held.text.body || !names_of(&held.text.fields, &new.text.fields).is_empty();
     require(is_new, ArgsUnported)?;
+    asked(args::retires(wire.retire_units.as_deref(), &new.text.body))?;
 
     let (note, units) = (asked(Side::of(&after, rules))?, asked(units(&after))?);
     require(was.id == note.id, ArgsUnported)?;

@@ -88,6 +88,7 @@ fn write(write: &Write, store: &Connection, trim: &mut Option<String>) -> Result
             let body = record.render(|page| Some(page.as_str().to_owned())).expect("a record of its files");
             ("prepared", vec![("text", text(body.bytes()))])
         }
+        Write::Registry(_) => unreachable!("a note changes no registry"),
     };
     let page = J::str(write.page().as_str());
     let base = write.base().map_or(J::Null, base);

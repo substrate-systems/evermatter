@@ -48,13 +48,15 @@ _DECK: dict[str, int] = {
     "recap": 2, "later_recap": 5,
     "note": 1, "linked_note": 1, "taken_note": 1, "freed_note": 1, "replaced_page": 2,
     "replace_text": 1, "tags_or_section": 1, "claim": 1, "replaced_claim": 1, "removed_claim": 1, "revert": 1,
+    "appended_text": 1,
     "row": 2, "corrected_row": 1, "row_again": 1, "retracted_row": 1,
     "plan": 1, "replan": 1,
+    "registry_entry": 1,
     "source": 1, "removal_or_move": 1,
     "refusal": 2,
 }
 #: The command that a kind counts for where its call goes through the write door. Every other kind counts for the tool it calls.
-_AT_THE_DOOR = {"retracted_row": "change_records"}
+_AT_THE_DOOR = {"retracted_row": "change_records", "appended_text": "manage_memory_file", "registry_entry": "schema_memory"}
 #: What the second writer does inside a save, and between two.
 _INSIDE = ("same_page", "other_page", "linked_page", "same_name", "rename", "removal", "row")
 _BETWEEN = ("same_page", "other_page", "new_page", "rename", "removal", "row")
@@ -81,6 +83,7 @@ class _Page:
     #: that Python refuses the name once another hand has changed or renamed the page.
     anchored: set[str] = field(default_factory=set)
     links: bool = False  # it names another page
+    cites: bool = False  # it names a source, which names it back
     replaced: bool = False  # another page took its place, so Python refuses to change it
     #: The text and the claims before the last save, while nothing but that save has changed the page since.
     before: tuple[str | None, list[str]] | None = None
@@ -187,6 +190,11 @@ def _row_of(step: int, item: str) -> Callable[[Replies], str]:
     return found
 
 
+def _hash_of(step: int) -> Callable[[Replies], str]:
+    """The hash of the registry that ``step`` saved."""
+    return lambda replies: replies[step]["diagnostics"]["leaf_result"]["saved"]["content_hash"]
+
+
 class _Vault:
     """The model: what the history's saves and the second writer left behind."""
 
@@ -280,6 +288,8 @@ class _Writer:
         self._inside_due, self._other_kind = 0, ""
         self._turns: dict[str, int] = {}
         self._corrected: _Row | None = None
+        #: The step that saved the registry last, and the entry that it has from this history.
+        self._registry: tuple[int, str] | None = None
 
     # -- the course of a history
 
@@ -388,17 +398,19 @@ class _Writer:
 
     def _inside(
         self, page: _Page | None = None, link: _Page | None = None, title: str | None = None, *, may_go: bool = False,
+        by_path: bool = False,
     ) -> tuple[Edit | Row, ...]:
         """What the second writer commits inside the save that is drawn now: nothing, unless a commit is due.
 
         ``page`` is the page that the save changes, ``link`` one that it links to, and ``title`` a new page's.
+        ``by_path`` says that the call names the page by its path.
         The model takes the commit as made before the save, as it is in Python's twin.
         """
         if not self._inside_due:
             return ()
         vault = self.vault
         # A save that names its page by path would no longer mean this page once it has another file name.
-        by_title = page is not None and not page.fixed and vault.twins(page.title) == 1
+        by_title = page is not None and not page.fixed and not by_path and vault.twins(page.title) == 1
 
         def able(kind: str) -> bool:
             return {
@@ -534,7 +546,8 @@ class _Writer:
         if occupied:
             return True
         taken = vault.twins(title)
-        page = _Page(title, None if taken else title, step, type=kind, text=text, claims=[claim], links=link is not None or bool(more))
+        page = _Page(title, None if taken else title, step, type=kind, text=text, claims=[claim],
+                     links=link is not None or bool(more), cites="sources" in more)
         vault.freed = [each for each in vault.freed if each != title]
         vault.pages.append(page)
         return True
@@ -681,6 +694,21 @@ class _Writer:
         page.versions.clear()  # an id may name the page as it is again
         return True
 
+    def _appended_text(self) -> bool:
+        """A claim at the end of a page, under a heading of its own, so that no later save of another section takes it away."""
+        vault = self.vault
+        pages = vault.own()
+        if not pages:
+            return False
+        page = self.draw.choice(pages)
+        meanwhile = self._inside(page, by_path=True)
+        vault.keep(page)
+        claim = vault.sentence()
+        self._call("manage_memory", SAVED, meanwhile, operation="files.append", arguments={
+            "path": page.path(), "content": f"\n## Watch {vault.number()}\n\n- [finding] {claim} #harbor\n"})
+        page.claims.append(claim)
+        return True
+
     # -- rows and plan items
 
     def _add_row(self, row: _Row, expect: str = SAVED, meanwhile: Sequence[Edit | Row] = (), **more: Any) -> int:
@@ -755,6 +783,24 @@ class _Writer:
                                   plan_item=cases._reply(plan.version, "id"), why="An invented turn of the weather.", **change)
         return True
 
+    # -- a registry
+
+    def _registry_entry(self) -> bool:
+        """A new form of document, or one more name for the newest one."""
+        turn, word = self._turn("registry_entry", ("upsert", "alias")), self.vault.item()
+        if turn == "upsert" or self._registry is None:
+            key = word.replace(" ", "-")
+            proposal: dict[str, Any] = {"upsert": {key: {"label": word.capitalize(), "description": f"{self.vault.sentence()}."}}}
+        else:
+            key = self._registry[1]
+            proposal = {"alias": {key: [word]}}
+        after = _hash_of(self._registry[0]) if self._registry else "none"
+        # The reply names neither a row nor a page, which `SAVED` asks for. A refusal still ends the history.
+        step = self._call("manage_memory", READ, operation="schema.save", detail="full", arguments={
+            "subject": "document-forms", "why": "An invented form.", "proposal": proposal, "expected_hash": after})
+        self._registry = step, key
+        return True
+
     # -- saves that only Python makes
 
     def _source(self) -> bool:
@@ -776,6 +822,9 @@ class _Writer:
         else:
             page.file, page.before = vault.title(), None
             arguments = {"old_path": was, "new_path": page.path()}
+            if page.cites:  # the move changes the source too, which Python does only for who has seen the preview
+                preview = self._call("inspect_memory", READ, operation=operation, arguments={**arguments})
+                arguments["preview_digest"] = cases._reply(preview, "preview_digest")
         self._call("manage_memory", operation=operation, arguments=arguments)
         return True
 

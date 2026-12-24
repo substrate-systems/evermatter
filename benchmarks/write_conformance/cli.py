@@ -24,13 +24,16 @@ from recall_parity import private
 
 from . import change_capture, histories, report
 from .cases import BY_ID, CASES, CaseError, saves
-from .score import Run, idle, misdeclared, score
+from .score import OPENING, Run, idle, misdeclared, score
 from .sources import START
 
 PACKAGE = Path(__file__).resolve().parent
 CHILD_SECONDS = 1800
 #: What a twin of a history may take beyond that, for each of its saves.
 SAVE_SECONDS = 60
+#: What a twin on a real store may take when nothing says when the run has to end, and what it may take beyond the time
+#: after which it begins no save: for the one that it is at, and for its proofs.
+REAL_SECONDS, LAST_SECONDS = 12 * 3600, 1500
 COPY = "copy"
 PYTHON, DOCTORED, PLANNED, SERVED = "python", "doctored", "planned", "served"
 # The twins hash strings differently, so an order that leaks from a set shows up as a difference.
@@ -114,19 +117,25 @@ def _copy_store(vault: Path, state_root: Path) -> Path:
 
 def run_copy(
     selection: list[str], vault: Path, state_root: Path, out: Path, *, check: bool, layout: str = "as copied",
+    candidate: str = PYTHON, real: bool = False, ends: float | None = None,
 ) -> Run:
     """Serve the cases twice on one copy of a vault, reading only what each save changes, and undo each run.
 
     ``selection`` is the child's arguments that name the cases. ``check`` also reads whole images, which only a small
-    vault allows, and reports each row that the capture missed.
+    vault allows, and reports each row that the capture missed. A ``real`` store gets the time that its size needs. No
+    save begins after ``ends``, on the clock of `time.monotonic`: Python's twin gets half of the time until then, and
+    the candidate the cases that Python came to.
     """
     store = _copy_store(vault, state_root)
     keep, work, admitted = out / "kept", out / "run", out / "admitted"
     # Every step is later than everything in the store.
     first = int(time.time() - START.timestamp()) + 1
-    place = ["--work", str(work), "--vault", str(vault), "--state-root", str(state_root)]
-    _child([*place, "--admit", "--first", str(first)], out / f"{COPY}-admit.log", "0")
+    place = ["--work", str(work), "--vault", str(vault), "--state-root", str(state_root), *(["--real"] if real else [])]
+    most = REAL_SECONDS if real else CHILD_SECONDS
+    _child([*place, "--admit", "--first", str(first)], out / f"{COPY}-admit.log", "0", most)
     work.rename(admitted)
+    if candidate == SERVED:
+        change_capture.note(store)
     undo = change_capture.Undo([vault, state_root], store, keep)
     undo()
     recorded = {}
@@ -135,9 +144,17 @@ def run_copy(
         file = out / f"{COPY}-{role}.pickle"
         arguments = [*place, "--keep", str(keep), "--first", str(first + 1), "--out", str(file),
                      *(["--check"] if check else []), *selection]
+        if candidate == SERVED:
+            arguments += ["--unadvised"]
+            if role == "candidate":
+                arguments += ["--served", "--reference", str(out / f"{COPY}-reference.pickle")]
+        if ends is not None:
+            left = max((ends - time.monotonic()) * (0.5 if role == "reference" else 1), 1)
+            arguments += ["--seconds", str(left)]
+            most = int(left) + LAST_SECONDS
         try:
             with undo.blocked():
-                _child(arguments, out / f"{COPY}-{role}.log", seed)
+                _child(arguments, out / f"{COPY}-{role}.log", seed, most)
         finally:
             undo()
             shutil.rmtree(work, ignore_errors=True)
@@ -145,7 +162,7 @@ def run_copy(
     undo.prove()
     shutil.rmtree(keep)
     shutil.rmtree(admitted)
-    return score(COPY, recorded["reference"], recorded["candidate"], layout=layout)
+    return score(COPY, recorded["reference"], recorded["candidate"], candidate, layout)
 
 
 def _fixtures(args: argparse.Namespace, out: Path) -> list[Run]:
@@ -172,7 +189,8 @@ def _fixtures(args: argparse.Namespace, out: Path) -> list[Run]:
                     built = place / "built"
                     _child(["--work", str(built), "--build", fixture, "--layout", layout], place / "build.log", "0")
                     selection = [part for name in names for part in ("--case", name)]
-                    runs.append(run_copy(selection, built / "vault", built / "state", place, check=True, layout=layout))
+                    runs.append(run_copy(selection, built / "vault", built / "state", place, check=True, layout=layout,
+                                         candidate=args.candidate))
                 else:
                     runs.append(run_fixture(fixture, layout, names, args.candidate, place))
             except RunError as error:
@@ -194,7 +212,7 @@ def _fixtures(args: argparse.Namespace, out: Path) -> list[Run]:
 
 def _histories(args: argparse.Namespace, out: Path) -> int:
     """Run each history in each layout, print what each showed, and return the exit code."""
-    if args.case or args.command or args.saves or args.captured or args.candidate == PLANNED:
+    if args.case or args.command or args.saves or args.draw or args.captured or args.candidate == PLANNED:
         raise RunError("a history runs alone, and with the candidates python, served and doctored")
     made = {seed: histories.history(seed, args.steps) for seed in dict.fromkeys(args.history)}
     commands: list[str] = []
@@ -257,14 +275,20 @@ def main(argv: Sequence[str]) -> int:
                         help="read the changed rows by key, as on a real copy, and check them against whole images")
     parser.add_argument("--saves", type=Path, metavar="JSONL",
                         help="run these cases on a copy of a real store (needs --vault, --state-root, --out)")
+    parser.add_argument("--draw", type=int, metavar="COUNT",
+                        help="in place of --saves: run this many cases with invented texts, on pages and collections of the copy")
+    parser.add_argument("--seed", type=int, default=1, help="with --draw: which of them it picks (default: 1)")
+    parser.add_argument("--seconds", type=float, help="with --saves or --draw: begin no save after this time")
+    parser.add_argument("--check", action="store_true",
+                        help="with --saves or --draw: also read whole images, which only a small copy allows")
     parser.add_argument("--vault", type=Path, help="the copy's vault, never a live one")
     parser.add_argument("--state-root", type=Path, help="the copy's state root, which holds its store")
     parser.add_argument("--out", type=Path, help="a new directory for the report and the raw twins (default: a temporary one)")
     args = parser.parse_args(argv)
     try:
-        if (args.captured or args.saves) and args.candidate != PYTHON:
-            raise RunError("only Python itself runs on a copy; the others run on the fixture vaults, read whole")
-        if args.saves:
+        if (args.captured or args.saves or args.draw) and args.candidate not in (PYTHON, SERVED):
+            raise RunError("only Python itself and the engine run on a copy; the others run on the fixture vaults, read whole")
+        if args.saves or args.draw:
             if args.layout:
                 raise RunError("a copy keeps the layout that it has")
             return _private(args)
@@ -293,15 +317,30 @@ def main(argv: Sequence[str]) -> int:
 def _private(args: argparse.Namespace) -> int:
     """The run on a copy of a real store. Its report quotes private text, so it stays in ``--out`` and only counts print."""
     if not (args.vault and args.state_root and args.out):
-        raise RunError("--saves needs --vault, --state-root and --out")
+        raise RunError("--saves and --draw need --vault, --state-root and --out")
+    ends = time.monotonic() + args.seconds if args.seconds else None
     out = private.private_root(args.out)
     os.umask(0o077)
     out.mkdir(parents=True, exist_ok=True)
-    saves(args.saves)  # a fault in the file is worth more before the copy is made than after
-    run = run_copy(["--saves", str(args.saves.resolve())], args.vault.resolve(), args.state_root.resolve(), out, check=False)
+    vault, state_root = args.vault.resolve(), args.state_root.resolve()
+    file = args.saves.resolve() if args.saves else out / "cases.jsonl"
+    if args.draw:
+        from . import drawn
+
+        drawn.write(_copy_store(vault, state_root), args.seed, args.draw, file)
+    asked = len(saves(file))  # a fault in the file is worth more before the copy is made than after
+    run = run_copy(["--saves", str(file)], vault, state_root, out, check=args.check, candidate=args.candidate, real=True, ends=ends)
+    compared = {step.at.case for step in run.steps} - {OPENING.case}
+    if args.candidate == SERVED and not any(step.python_made is None for step in run.steps if step.at != OPENING):
+        run.broken.append("the engine made none of the saves that were compared")
     board = report.build([run], {"candidate": args.candidate, "fixtures": [run.fixture]})
     data, _ = report.write(board, out)
-    print(f"steps: {board['steps']}; different: {board['different']}; broken: {len(board['broken'])}")
+    print(f"cases: {len(compared)} of {asked}; steps: {board['steps']}; different: {board['different']}; "
+          f"broken: {len(board['broken'])}")
+    for command, row in board["commands"].items():
+        print(f"{command}: {row['matched']} equal, {row['different']} different, {row['uncompared']} made by Python in both")
+    for reason, names in board["uncompared_reasons"].items():
+        print(f"{reason}: {len(names)}")
     for cls, entry in board["classes"].items():
         print(f"{cls}: {entry['diffs']}")
     print(f"report: {data}")

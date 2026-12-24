@@ -1,6 +1,7 @@
 //! Page text: Markdown, frontmatter, the log and the index pages. Nothing outside this folder reads or builds it.
 //! A command that writes a page adds its renderer here, as a file of its own.
 
+pub mod append;
 pub mod edited;
 pub mod fields;
 pub mod history;
@@ -9,6 +10,7 @@ pub mod observation;
 pub mod patched;
 pub mod prepared;
 pub mod recap;
+pub mod registry;
 pub mod sensitivity;
 pub mod shared;
 pub mod superseded;

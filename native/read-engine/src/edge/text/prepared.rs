@@ -12,7 +12,7 @@ use crate::sha256::hex_digest;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prepared {
-    fields: Map<String, Value>,
+    pub(crate) fields: Map<String, Value>,
     covers: Vec<PageRef>,
 }
 

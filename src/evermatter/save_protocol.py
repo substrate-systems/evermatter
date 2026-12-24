@@ -194,7 +194,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
             self._fail(None, reason)
             return SaveReply(REFUSED, reason)
         try:
-            answer = connection.call(frame, deadline, body)
+            answer = connection.call(frame, deadline, body=body)
             if answer.get("op") == "confirm":
                 answer = connection.call(_confirmed(answer, confirm), deadline)
             reply = _read(answer, token)

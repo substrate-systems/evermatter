@@ -64,10 +64,15 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "add_plan_item": ("record", "plans"),
     "edit_plan_item": ("record", "plans"),
     "change_records": ("record",),
+    "manage_memory_file": ("inputs", "note"),
+    "schema_memory": ("inputs", "schema"),
 }
 #: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
 _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
     "records.retract": "change_records",
+    "files.append": "manage_memory_file",
+    "schema.save": "schema_memory",
+    "schema.restore": "schema_memory",
 }
 #: The ported commands whose saves may go to the core. Every other one stays off by name until a release adds it here.
 _OPEN: tuple[str, ...] = ("add_observation",)  # nosemgrep: ep-word-set -- the commands that this release may switch on
@@ -80,6 +85,8 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "episode_memory": ("save_episode",),
     "record_memory": ("add_record", "edit_record", "change_records"),
     "plan_memory": ("add_plan_item", "edit_plan_item"),
+    "manage_memory_file": ("manage_memory_file",),
+    "schema_memory": ("schema_memory",),
 }
 #: What the core may spend on a save. The client waits one second longer, and settling a silent core needs the rest of
 #: the five seconds within which this process has to save again.
@@ -311,7 +318,12 @@ def _state(
     """What the core plans this command's save from, with the places of the pages that it ``asked`` for.
 
     ``call`` is the save's own arguments, for the state that depends on them."""
-    if "record" not in (owners := _PORTED[public]):
+    owners = _PORTED[public]
+    if "schema" in owners:
+        from . import save_state_schema
+
+        return {**route.state(owners, asked), "schema": save_state_schema.state(route.root, call or {})}
+    if "record" not in owners:
         return route.state(owners, asked)
     from . import save_state_records
 

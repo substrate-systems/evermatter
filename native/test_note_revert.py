@@ -168,6 +168,15 @@ CALLS: dict[str, list[Step]] = {
         claimed("Replaced quay", "two", "Hemp holds"),
         revisions("Replaced quay"),
         back_to("Replaced quay", 7, 0, "args_unported"),
+        listed("Cited quay"),
+        back_to("Cited quay", 3, 0, "args_unported", retire_units=[shown(9, "named_unit_ref_2")]),  # Python names the citing page
+    ],
+    "reverted_retired": [
+        pier("Shed quay"),
+        add("Shed quay", "Three bells", anchor="three"),
+        listed("Shed quay"),
+        revisions("Shed quay"),
+        back_to("Shed quay", 3, retire_units=[shown(2, "named_unit_ref_2"), "*"]),
     ],
 }
 STEPS = {case: {at: back for at, (used, _, back) in enumerate(steps) if used == EDIT}

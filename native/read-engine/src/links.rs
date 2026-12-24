@@ -82,7 +82,16 @@ pub(crate) fn unschemed(text: &str) -> Option<&str> {
 
 /// `context_refs.emitted`.
 pub(crate) fn emitted(text: &str) -> String {
-    unschemed(text).map_or_else(|| text.to_owned(), |rest| format!("{}{rest}", SCHEMES[1]))
+    spelled(text, SCHEMES[1])
+}
+
+/// `context_refs.stored`: a reference as the store keeps it, and any other text as it is.
+pub(crate) fn stored(text: &str) -> String {
+    spelled(text, SCHEMES[0])
+}
+
+fn spelled(text: &str, scheme: &str) -> String {
+    unschemed(text).map_or_else(|| text.to_owned(), |rest| format!("{scheme}{rest}"))
 }
 
 impl Targets<'_> {
@@ -224,8 +233,8 @@ pub(crate) fn row_ref(profile: &str, collection: &str, key: &str) -> Option<Stri
     read::canonical_uuid(collection).then(|| format!("{}{namespace}{collection}/{}", SCHEMES[1], quoted(key)))
 }
 
-/// A row's key as its reference spells it (`urllib.parse.quote(key, safe="")`).
-fn quoted(key: &str) -> String {
+/// A row's key or a unit's name as its reference spells it (`urllib.parse.quote(key, safe="")`).
+pub(crate) fn quoted(key: &str) -> String {
     key.bytes()
         .map(|byte| match byte {
             b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'.' | b'-' | b'~' => char::from(byte).to_string(),

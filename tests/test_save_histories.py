@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from read_conformance.fixtures import NESTED, ROOT
 from write_conformance import child, cli, histories, report
-from write_conformance.cases import SAVED, Row, Step
+from write_conformance.cases import READ, SAVED, Row, Step
 from write_conformance.histories import ANOTHER, WINDOW, History, history
 from write_conformance.score import OPENING, READS, At, Run, Scored, _named, score, thin
 from write_conformance.sources import Mint
@@ -40,7 +40,8 @@ def _replies(count: int) -> list[Any]:
     return [{
         "path": f"Folder {step}/page.md", "id": f"id {step}", "episode": f"episode {step}",
         "units": [{"text": _Like(), "unit_ref": f"unit {step}"}], "rows": [{"item": _Like(), "id": f"row {step}"}],
-        "revision_history": {"revisions": [{"version": f"version {step}"}]},
+        "revision_history": {"revisions": [{"version": f"version {step}"}]}, "preview_digest": f"digest {step}",
+        "diagnostics": {"leaf_result": {"saved": {"content_hash": f"hash {step}"}}},
     } for step in range(count)]
 
 
@@ -91,7 +92,7 @@ def test_every_kind_occurs_in_each_history(seed: int) -> None:
     assert {"files.move", "files.delete"} <= {call[1].get("operation") for call in calls}
     # A second writer comes in one save of eight, and as often between two; one save of twenty is refused.
     assert len(made.between) == STEPS // 8 and sum(bool(save.other) for save in made.saves) >= STEPS // 8 - 1
-    assert STEPS // 25 <= sum(step.expect != SAVED for step in steps) <= STEPS // 10
+    assert STEPS // 25 <= sum(step.expect not in (SAVED, READ) for step in steps) <= STEPS // 10
 
 
 def _run(made: History, *, python: dict[int, str] | None = None, apart: int | None = None, reached: int | None = None) -> Run:
@@ -272,6 +273,28 @@ def test_no_later_step_names_a_page_that_another_one_replaced(seed: int, monkeyp
     name, named = histories._Vault.name, []
     monkeypatch.setattr(histories._Vault, "name", lambda vault, page: named.append(page.replaced) or name(vault, page))
     assert histories.kinds(history(seed, STEPS))["replaced_page"] and named and not any(named)
+
+
+@pytest.mark.parametrize("cites", [True, False])
+def test_a_page_that_a_source_names_is_moved_with_the_digest_of_its_preview(cites: bool) -> None:
+    # Python changes no source that the call does not name, so without the digest the page would keep its place, and each
+    # later step that names the new one would stop the run.
+    writer = histories._Writer(1)
+    writer._create("Copper winch ledger", **({"sources": ["[[Amber pulley notes letter]]"]} if cites else {}))
+    writer._turns["removal_or_move"] = 1
+    assert writer._removal_or_move()
+    [made, *preview, move] = writer.steps
+    where = move.arguments(_replies(2))["arguments"]
+    assert [step.tool for step in preview] == ["inspect_memory"] * cites
+    assert where.pop("preview_digest", None) == ("digest 1" if cites else None)
+    assert all(step.arguments(_replies(1)) == {"operation": "files.move", "arguments": where} for step in preview)
+    assert made.tool == "create_note" and where["new_path"] != where["old_path"] == "Folder 0/Copper winch ledger.md"
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_a_second_writer_comes_only_inside_a_save_that_the_engine_is_asked_for(seed: int) -> None:
+    # He comes once the engine has its plan. Inside any other save he would never come, which stops the run.
+    assert {save.command for save in history(seed, STEPS).saves if save.other} <= {*save_route.commands()}
 
 
 def test_a_page_in_the_place_of_another_is_found_when_another_hand_took_its_name() -> None:
