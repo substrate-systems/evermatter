@@ -473,7 +473,7 @@ def settle(
         paths = [
             row[0]
             for row in tx.execute(
-                f"{_page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, limit)
+                f"{page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, limit)
             )
         ]
         revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
@@ -517,13 +517,13 @@ def settle(
                 if cursor is None:
                     # Measure once. A concurrent write can invalidate the figures but must not force another scan.
                     done, total = tx.execute(
-                        f"SELECT SUM(path <= ?), COUNT(*) FROM ({_page_domain(tx)})",
+                        f"SELECT SUM(path <= ?), COUNT(*) FROM ({page_domain(tx)})",
                         (last,),
                     ).fetchone()
                 elif done is not None:
                     # A batch can drop its own unowned files. Check its bounded set after derivation.
                     remaining = tx.execute(
-                        f"SELECT COUNT(*) FROM ({_page_domain(tx, 'WHERE path IN (SELECT value FROM json_each(?1))')})",
+                        f"SELECT COUNT(*) FROM ({page_domain(tx, 'WHERE path IN (SELECT value FROM json_each(?1))')})",
                         (json.dumps(paths[:derived]),),
                     ).fetchone()[0]
                     done = done + remaining if remaining == derived else None
@@ -563,15 +563,16 @@ def next_page(conn: Connection, root: Path) -> str | None:
     """The page that the next batch starts with: after a batch of one page failed, the page that does not derive."""
     cursor = _resumed(conn, _due(conn, root)[1])
     row = conn.execute(
-        f"{_page_domain(conn, 'WHERE path > ?1')} ORDER BY path LIMIT 1", (cursor["after"] if cursor else "",)
+        f"{page_domain(conn, 'WHERE path > ?1')} ORDER BY path LIMIT 1", (cursor["after"] if cursor else "",)
     ).fetchone()
     return row[0] if row else None
 
 
-def _page_domain(conn: Connection, where: str = "") -> str:
+def page_domain(conn: Connection, where: str = "") -> str:
     """The pages a pass derives, as one statement over ``path`` for the walk and its count.
 
-    Published unowned rows need the same generation, and the importer still discovers unseen files.
+    Published unowned rows need the same generation, and the importer still discovers unseen files. A file of a
+    collection's folder has an identity row alone. Lineage derives these pages too (``sensitivity_lineage.rebuild``).
     ``where`` filters each source, so a batch reads only the paths after its cursor.
     """
     sources = ("store_pages", lexstore.lexical_source(conn, "pages"), "identities")

@@ -707,6 +707,35 @@ class RefusalFloorMiddleware(Middleware):
             return await call_next(context)
 
 
+class StoppedReadMiddleware(Middleware):
+    """Answer a stopped read that comes from a check around the tool.
+
+    The dispatcher (`writer_lease._answers_stopped_reads`) and the tool answer their own. `ReadBudgetExhausted` is no `Exception`:
+    past this point it ends the task group that every request of the endpoint shares.
+    """
+
+    #: The server's surface. The build sets it once the surface is known.
+    surface_descriptor: capabilities.ActiveSurfaceDescriptor | None = None
+
+    async def on_request(self, context, call_next):
+        from . import request_budget
+
+        try:
+            return await call_next(context)
+        except request_budget.ReadBudgetExhausted as stopped:
+            from .command_surface import mcp_read_refusal
+            from .writer_lease import stopped_answer
+
+            if context.method != "tools/call":
+                raise stopped_answer(stopped, write=False) from stopped
+            tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+            write = not (tool is not None and tool.annotations is not None and tool.annotations.read_only_hint)
+            return await mcp_read_refusal(
+                context, _extract_tool_args(context.message), stopped_answer(stopped, write=write),
+                self.surface_descriptor, write=write,
+            )
+
+
 @dataclass
 class _ExactReceiptTrace:
     arguments: dict
@@ -1421,6 +1450,8 @@ def build_server(
     # The SDK stamps this identity on every tool result; a flat query page leaves room for it.
     record_page.reserve_result_stamp(mcp._mcp_server.server_info_stamp)
     mcp.add_middleware(RefusalFloorMiddleware())
+    stopped_reads = StoppedReadMiddleware()
+    mcp.add_middleware(stopped_reads)
 
     upload_bridge = False
     if cloud:
@@ -1544,6 +1575,7 @@ def build_server(
             for exclusion in commands_module.cloud_surface_exclusions(upload_bridge=upload_bridge)
         ) if cloud else (),
     )
+    stopped_reads.surface_descriptor = surface_descriptor
     # Outside the name binding, so a refusal of the call's arguments before dispatch carries the reporting choice too.
     mcp.add_middleware(ReportingDetailMiddleware(runtime.vault_root))
     mcp.add_middleware(PublicCommandNameMiddleware(product_commands, runtime.vault_root))

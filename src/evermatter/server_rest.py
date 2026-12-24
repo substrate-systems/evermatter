@@ -483,6 +483,12 @@ def register_rest_facade(
 
             latency_watch.current().record_failure()
 
+    def stopped_response(command: commands_module.Command, stopped: request_budget.ReadBudgetExhausted) -> JSONResponse:
+        from .writer_lease import stopped_answer
+
+        error = cli_ops.error_dict(stopped_answer(stopped, write=not command.read_only))
+        return JSONResponse(cli_ops.envelope(False, error=error), status_code=cli_ops.http_status_for(error["code"]))
+
     def _register_rest(cmd: commands_module.Command, exposed_name: str) -> None:
         @mcp_app.custom_route(f"/api/{exposed_name}", methods=["POST"])
         async def _served(request: Request, _cmd: commands_module.Command = cmd) -> Response:
@@ -491,7 +497,11 @@ def register_rest_facade(
             # Everything the handler does with a restricted refusal happens inside its floor.
             with ExitStack() as receipt_scope, row.collecting() if row else nullcontext():
                 async with projection_timing.surface_refusal_floor():
-                    response = await _handler(request, _cmd, entered, receipt_scope, row)
+                    try:
+                        response = await _handler(request, _cmd, entered, receipt_scope, row)
+                    except request_budget.ReadBudgetExhausted as stopped:
+                        # The dispatcher answers its own; this one came from a check around it.
+                        response = stopped_response(_cmd, stopped)
                 if isinstance(response, _SignedRestResponse):
                     response.receipt_scope = receipt_scope.pop_all()
                 return response
@@ -932,9 +942,9 @@ def register_rest_facade(
                                 return await refuse(authorization_request.AuthorizationContextUnavailable(), "OP_ERROR")
                             response = RestJSONResponse(success_reply(write_intake.withhold_receipt_counts(result, delivery)))
                             return observe_after_send(response, log_success)
-                        except request_budget.ReadBudgetExhausted:
+                        except request_budget.ReadBudgetExhausted as stopped:
                             if check is None:
-                                raise
+                                return stopped_response(_cmd, stopped)
                             from .reclassify_source import preview_warming
 
                             return await refuse(preview_warming(), "OP_ERROR")

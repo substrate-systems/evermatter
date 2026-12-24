@@ -15,23 +15,27 @@ import sqlite3
 import threading
 import time
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 import test_deleted_pages_leave_recall as pages
 from test_changed_collections_leave_recall import Collections
 from test_deleted_pages_leave_recall import _freeze
-from test_governance_egress import _external, _reset_caches
+from test_governance_egress import EXTERNAL, RULE_ID, SCOPE_ID, _external, _reset_caches
 from test_plan_items_in_recall import (  # noqa: F401 - the vault fixture and what it depends on
     PLANS,
     _add,
     _change,
     _change_all,
     _listed,
+    _new_item,
     _new_plan,
     _path,
     _recall,
     _said_of,
+    bare,
     coordinator_url,
     kept,
     layout,
@@ -41,6 +45,7 @@ from test_relation_endpoints import _served
 from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
+    doctor,
     plan_row_release,
     planning,
     record_governance,
@@ -50,10 +55,14 @@ from evermatter import (
 from evermatter.collection_store import runtime
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.collection_store.preview import bound_writer
+from evermatter.governance.principal import request_scope
 from evermatter.structured_collections import CollectionError
+from evermatter.working_set_resolve import anchor_visible
 
 pytestmark = pytest.mark.timeout(300)  # a store with its whole service starts slowly on a busy machine
 nested = pytest.mark.parametrize("layout", ["nested"], indirect=True)
+#: The keys of items that a rule hides before they are there.
+KEYS = ("11111111-1111-4111-8111-111111111111", "33333333-3333-4333-8333-333333333333")
 #: Moves with every recall, whatever the recall says.
 OWN_NAME = "served_context_id"
 
@@ -100,14 +109,34 @@ def _hide(kept, strategy: str, title: str) -> None:
     _reset_caches()
 
 
+def _withhold_beforehand(kept, strategy: str, hidden: dict[str, str]) -> None:
+    """Withhold items of a plan that stays readable, by title and key, before they are there: by page and by key."""
+    pages_of_items = _path(kept, strategy).replace("_collection.md", "Items/")
+    paths = ", ".join(f'"{pages_of_items}{title}.md"' for title in hidden)
+    refs = ", ".join(f'"exomem://plan/{PLANS[strategy].ident}/{key}"' for key in hidden.values())
+    for name, text in (
+        ("scopes/patterns.yaml", f"id: {SCOPE_ID}\nname: Withheld\npaths: [{paths}]\nrefs: [{refs}]\n"),
+        ("rules/patterns-external.yaml",
+         f'id: {RULE_ID}\nscope_ids: ["{SCOPE_ID}"]\naudience: {EXTERNAL}\nceiling: 0\n'),
+    ):
+        file = kept.root / kept.base / "_Governance" / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+    _reset_caches()
+
+
+def _busy(*_args, **_named):
+    raise CollectionStoreError("COLLECTION_STORE_BUSY", "The store is busy.")
+
+
 class _Bound:
     """The store's writer for a request that the store is bound to: it decides its rows for that request's caller."""
 
     def __init__(self, root) -> None:
-        self.root = root
+        self.root, self.read_served = root, runtime.read_served
 
     def released_item_keys(self, collection_id: str, keys: frozenset[str]) -> frozenset[str]:
-        return runtime.read_served(
+        return self.read_served(
             self.root, lambda: bound_writer(self.root).released_item_keys(collection_id, keys), queue=True)
 
 
@@ -120,6 +149,54 @@ def _rests(kept, monkeypatch) -> bool:
         time.sleep(0.05)
     _freeze(monkeypatch)  # or the end of the test would wait for it without end
     return False
+
+
+def _forget_what_was_read(kept) -> None:
+    """Take from the index the record of what its last build read of each plan."""
+    with closing(sqlite3.connect(working_set_index.WorkingSetIndex(kept.root).path)) as sidecar:
+        sidecar.execute("DELETE FROM index_meta WHERE key = 'plan_heads'")
+        sidecar.commit()
+
+
+def _add_as(kept, strategy: str, title: str, key: str) -> None:
+    kept.run("plan_memory", action="add", why="Agreed.", plan_id=key, **_new_item(kept, strategy, title))
+
+
+def _change_state(kept, strategy: str, title: str, status: str) -> None:
+    _change(kept, strategy, title, status=status)
+
+
+def _said(packet: dict) -> dict:
+    """A reply without what names it or the state of the vault. A save moves that, whoever may read what it saved."""
+    said = _without_name(packet)
+    said.pop("continuity", None)
+    for name in ("freshness_key", "index_generation"):
+        said.get("generation", {}).pop(name, None)
+    return said
+
+
+@contextmanager
+def _without_the_store(kept, monkeypatch):
+    """A process whose writer is not admitted: each build in it, and one runs at once, misses the store's collections."""
+    with monkeypatch.context() as held:
+        held.setattr(runtime, "read_served", _busy)
+        held.setattr(runtime, "writer_admitted", lambda _root: False)
+        _pass(kept)
+        with closing(working_set_index.WorkingSetIndex(kept.root)) as index:
+            assert index.plan_heads() is None and index.store_unread(), "control"
+        yield
+
+
+def _asked(kept, monkeypatch, store: _Bound | None) -> dict:
+    """What the restricted caller is told once the builds that his recalls ask for are through, in a request that is
+    bound to this store or to none."""
+    with monkeypatch.context() as held:
+        if store is not None:
+            held.setattr(plan_row_release, "bound_writer", lambda _root: store)
+        for _turn in range(4):
+            packet = _recall(kept.root, "", _external())
+            assert _rests(kept, monkeypatch), "the slot asks for its own next build"
+    return _said(packet)
 
 
 def _behind(kept) -> frozenset[str]:
@@ -166,6 +243,147 @@ def test_a_change_of_a_hidden_item_in_a_plan_that_is_shown_is_not_told(kept, mon
         assert later == before
 
 
+@pytest.mark.parametrize("built", [False, True], ids=["before-the-first-build", "after-it"])
+@pytest.mark.parametrize(("strategy", "bound", "opened"), [
+    ("markdown-items", False, False), ("markdown-items", False, True),
+    ("sqlite", False, False), ("sqlite", True, False), ("sqlite", True, True)])
+def test_hidden_items_change_nothing_in_the_reply_to_a_caller_who_may_read_their_plan(
+        bare, monkeypatch, strategy, bound, opened, built):
+    """A plan holds nothing, or one open item. It gets a hidden item, then one more, and that one gets a long history.
+    Catches a reply to the caller that differs then by a word or by a missing part: a lag that is told, or no map.
+
+    Before the first build nothing records what the index has of a plan, and the owner is told of each one that holds
+    an item. After it the caller asks twice: before the next build has read the change, and when it has."""
+    plan, path = PLANS[strategy], _path(bare, strategy)
+    hidden = dict(zip((plan.finished, plan.added), KEYS, strict=True))
+    _withhold_beforehand(bare, strategy, hidden)
+    bare.warm()
+    if not built:
+        _forget_what_was_read(bare)
+    store = _Bound(bare.root)
+
+    def after(*saves) -> list[dict]:
+        """What the caller is told after these saves, whole. What the owner is told is checked here."""
+        told = []
+        with monkeypatch.context() as held:
+            _freeze(held)  # the recalls ask for the builds, not the saves
+            for save, *named in saves:
+                save(bare, strategy, *named)
+            titles = _open_titles(bare, strategy)
+            if built:
+                assert _behind(bare) == ({path} if saves else set()), "control"
+                told.append(_asked(bare, monkeypatch, store if bound else None))
+            bare.write_files()
+        if built:
+            assert _listed(bare.warm(), bare, strategy).keys() == titles and not _behind(bare)
+            return [*told, _asked(bare, monkeypatch, store if bound else None)]
+        with _without_the_store(bare, monkeypatch):
+            assert _behind(bare) == ({path} if titles else set())
+            assert not titles or _recall(bare.root, "")["map"]["stale"] is True
+            return [_asked(bare, monkeypatch, store if bound else None)]
+
+    *_earlier, before = after(*([(_add, plan.kept)] if opened else []))
+    if built or not opened:
+        assert "map" in before, before["abstention"]
+        assert _listed(before, bare, strategy).keys() == ({plan.kept} if opened else set()), "control"
+        assert before["map"]["stale"] is False, "control"
+    else:
+        assert "map" not in before or before["map"]["stale"] is True, "an item that the caller may read is missing"
+
+    first, second = hidden.items()
+    history = [(_change_state, second[0], status) for status in ("completed", "planned") * 9]
+    for saves in ([(_add_as, *first)], [(_add_as, *second)], history):
+        for told in after(*saves):
+            assert ("map" in told) == ("map" in before), told.get("abstention")
+            assert told == before
+
+
+@nested
+@pytest.mark.parametrize("strategy", [*PLANS])
+def test_an_index_without_a_record_is_behind_for_a_caller_only_in_what_he_may_read(kept, monkeypatch, strategy):
+    """The index has the items of each plan, from before anything recorded what it read, and its next build misses the
+    store. Catches a caller who loses his map though the index has all that he may read as it is now, and one who is
+    not told of a change that he may read."""
+    plan, store = PLANS[strategy], _Bound(kept.root)
+    _hide(kept, strategy, plan.finished)
+    _change(kept, strategy, plan.archived, status="completed", lifecycle="archived")
+    kept.write_files()
+    kept.warm()
+    _forget_what_was_read(kept)
+    with _without_the_store(kept, monkeypatch):
+        before = _asked(kept, monkeypatch, store)
+    assert "map" in before, before["abstention"]
+    assert _listed(before, kept, strategy).keys() == {plan.renamed, plan.kept}, "control"
+
+    for title, shown in ((plan.finished, False), (plan.renamed, True)):
+        with monkeypatch.context() as held:
+            _freeze(held)
+            _change(kept, strategy, title, status="completed")
+            for files in kept.states_of_files():
+                told = _asked(kept, monkeypatch, store)
+                assert shown or told == before, files
+    # An item with a page of its own is told of once that page is written: until then it is released to nobody.
+    assert "map" not in told or told["map"]["stale"] is True
+
+
+@nested
+def test_the_owner_sees_which_plan_recall_waits_for_and_since_when(kept, monkeypatch):
+    """The page of an item does not arrive, so its plan stays behind, and no reply says which plan that is. Catches a
+    doctor that does not name it, that counts from the latest build, or that still names it once the page is there."""
+    plan, path = PLANS["markdown-items"], _path(kept, "markdown-items")
+    kept.warm()
+    _freeze(monkeypatch)
+    assert doctor._check_plans_behind(kept.root) is None, "control"
+
+    _add(kept, "markdown-items", plan.added)  # nothing writes its page yet
+    first = datetime(2099, 1, 1, tzinfo=UTC)
+    with monkeypatch.context() as held:
+        held.setattr(working_set_index, "datetime", SimpleNamespace(now=lambda _zone: first))
+        _pass(kept)
+    _pass(kept)
+
+    assert _behind(kept) == {path}, "control"
+    check = doctor._check_plans_behind(kept.root)
+    assert check.status == "warn" and f"{path}, since {first.isoformat()}" in check.message
+    for caller in ((), (_external(),)):
+        assert "2099-01-01" not in json.dumps(_recall(kept.root, "", *caller), default=str), "the doctor alone says it"
+
+    kept.write_files()
+    _pass(kept)
+    assert not _behind(kept) and doctor._check_plans_behind(kept.root) is None
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_an_item_that_a_build_adds_during_a_recall_is_decided_by_the_store(kept, monkeypatch, hidden):
+    """A recall has read which items its caller may see, and then a build adds one. Catches an item that is missing from
+    what was read taken for one that its plan's page admits: a hidden title would reach what a turn can name. Catches
+    too an item that is kept from a caller who may read it."""
+    plan, path, who = PLANS["sqlite"], _path(kept, "sqlite"), _external()
+    if hidden:
+        _withhold_beforehand(kept, "sqlite", {plan.added: KEYS[0]})
+    kept.warm()
+    _freeze(monkeypatch)
+    store = _Bound(kept.root)
+    monkeypatch.setattr(plan_row_release, "bound_writer", lambda _root: store)
+    caller = plan_row_release.PagesWithPlanRows(lambda _page: True, plan_row_release.PlanRowRelease(kept.root, who))
+
+    def seen() -> dict[str, tuple]:
+        with closing(working_set_index.WorkingSetIndex(kept.root)) as index, request_scope(who):
+            return {row.title: (row, anchor_visible(row, caller)) for row in index.anchors()
+                    if row.anchor_id.startswith(working_set_index.plan_anchor_id(path, ""))}
+
+    assert {title: shown for title, (_row, shown) in seen().items()} == dict.fromkeys(plan[2:6], True), "control"
+    _add_as(kept, "sqlite", plan.added, KEYS[0])
+    _pass(kept)
+
+    row, shown = seen()[plan.added]
+    assert shown is not hidden
+    with request_scope(who):
+        for ref in (None, f"evermatter://plan/{plan.ident}/{KEYS[1]}"):
+            unknown = dataclasses.replace(row, anchor_id=working_set_index.plan_anchor_id(path, KEYS[1]), ref=ref)
+            assert not anchor_visible(unknown, caller), "no index has it, and it has no page of its own"
+
+
 @nested
 def test_a_new_item_in_a_hidden_place_is_not_told_before_its_page_is_there(kept, monkeypatch):
     """Catches a page that the vault does not hold yet taken for one that the caller may see: his recall would lose
@@ -196,9 +414,9 @@ def test_a_restricted_recall_reads_the_history_of_a_plan_only_while_the_plan_is_
     kept.warm()
     changes, asked = record_governance.stored_plan_changes, []
 
-    def noted(root, manifest, since, most):
+    def noted(root, manifest, since):
         asked.append(manifest)
-        return changes(root, manifest, since, most)
+        return changes(root, manifest, since)
 
     monkeypatch.setattr(record_governance, "stored_plan_changes", noted)
     _recall(kept.root, "", _external())
@@ -261,16 +479,11 @@ def test_the_first_index_after_the_upgrade_does_not_show_old_items_when_its_buil
     as they were, though it can read the store itself."""
     kept.warm()
     plan = PLANS["sqlite"]
-    with closing(sqlite3.connect(working_set_index.WorkingSetIndex(kept.root).path)) as sidecar:
-        sidecar.execute("DELETE FROM index_meta WHERE key = 'plan_heads'")  # an index from before the record
-        sidecar.commit()
-
-    def busy(*_args, **_named):
-        raise CollectionStoreError("COLLECTION_STORE_BUSY", "The store is busy.")
+    _forget_what_was_read(kept)  # an index from before the record
 
     _freeze(monkeypatch)
     with monkeypatch.context() as held:
-        held.setattr(runtime, "read_served", busy)
+        held.setattr(runtime, "read_served", _busy)
         _pass(kept)
     _change_all(kept, "sqlite")
     kept.write_files()
@@ -470,11 +683,8 @@ def test_a_pass_that_missed_the_store_leaves_a_changed_plan_behind(kept, monkeyp
     _change_all(kept, "sqlite")
     kept.write_files()
 
-    def busy(*_args, **_named):
-        raise CollectionStoreError("COLLECTION_STORE_BUSY", "The store is busy.")
-
     with monkeypatch.context() as held:
-        held.setattr(runtime, "read_served", busy)
+        held.setattr(runtime, "read_served", _busy)
         _pass(kept)
 
     assert _behind(kept) == {_path(kept, "sqlite")}
@@ -492,11 +702,8 @@ def test_a_process_that_cannot_reach_the_plans_says_so_and_asks_for_no_pass(kept
     _change_all(kept, "sqlite")
     kept.write_files()
 
-    def busy(*_args, **_named):
-        raise CollectionStoreError("COLLECTION_STORE_BUSY", "The store is busy.")
-
     with monkeypatch.context() as held:
-        held.setattr(runtime, "read_served", busy)
+        held.setattr(runtime, "read_served", _busy)
         _pass(kept)
     monkeypatch.setattr(runtime, "writer_admitted", lambda _root: False)
     asked: list[object] = []

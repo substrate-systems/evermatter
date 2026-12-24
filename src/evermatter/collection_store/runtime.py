@@ -3184,12 +3184,8 @@ class StoreServer:
                 fields["refused"] = 1
                 from ..governance import store as governance_store
 
-                if isinstance(error, governance_store.LineageUnsettled):
-                    raise connection.readers_busy(
-                        "the store is still deciding which items inherit a sensitivity class "
-                        f"({error.reason}); send the same read again in a moment") from None
                 if isinstance(error, governance_store.GovernanceStoreBusy):
-                    raise connection.governance_store_busy() from None
+                    raise connection.stopped_read(error) from None
                 if sql_profile:
                     from ..query_engine import route, sql_copy
 

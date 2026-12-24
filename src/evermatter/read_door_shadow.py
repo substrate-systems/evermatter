@@ -976,6 +976,9 @@ class Shadow:
         kinds = [cls for cls in (*reply_judge.BLOCKING, NOTICE) if cls in found]
         others = sorted(found.difference(kinds))
         why = ", ".join(f"{verdict} {count}" for verdict, count in uncompared.most_common())
+        # A page too many beside a change waits for a second read. Where none decided, nothing here forbids a switch, so
+        # a person has to look at those reads first.
+        undecided = sum(seen[reply_judge.GOVERNANCE] for verdict, seen in classes.items() if verdict not in JUDGED)
         more = []
         if verdicts["same"] * 1000 < judged * EQUAL_IN_A_THOUSAND:
             more.append(f"equal replies: {verdicts['same']} of {judged}, and a switch needs {EQUAL_IN_A_THOUSAND / 10}%")
@@ -997,6 +1000,9 @@ class Shadow:
                 f"{verdicts['same']} of {judged} compared replies are the same"
                 + (f", and {cold} more but for link titles that the worker did not have yet" if cold else "")
                 + f"; {uncompared.total()} were not compared" + (f" ({why})" if why else "")
+                + (f"; in {undecided} of them the engine may have sent what the caller may not see"
+                   f" ({reply_judge.GOVERNANCE}), and no second read decided it: look at them before a switch"
+                   if undecided else "")
                 + (f"; what forbids a switch: {'; '.join(said)}" if said else "; nothing here forbids a switch")),
             "since": None if since is None else datetime.fromtimestamp(since, UTC).isoformat(timespec="seconds"),
             "reads": reads,
