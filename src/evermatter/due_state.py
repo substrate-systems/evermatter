@@ -102,6 +102,7 @@ from . import (
     owner_relation_review,
     page_ids,
     published_admission,
+    request_budget,
     session_emission,
     source_corrections,
 )
@@ -1587,7 +1588,7 @@ def released_targets(
     outside a read of the store. It takes one slice for each such collection (`runtime.read_slice`), so no borrow of
     the store lasts for all of them. A collection that the store does not answer for has no target here.
     """
-    from . import record_formats, request_budget
+    from . import record_formats
     from . import structured_collections as collections_module
     from .collection_store import ownership
     from .collection_store import runtime as store_runtime
@@ -4516,7 +4517,7 @@ def for_activation(
     leads = _resolved_leads(packet)
     if not leads:
         return
-    from . import request_budget, working_set
+    from . import working_set
 
     # Optional advice must not start source IO without the activation stage reserve.
     if working_set.budget_exhausted("working_set.relevant_due"):
@@ -4591,6 +4592,8 @@ def served_entries(
         vault_root, today=today, now=now, principal=principal, purpose=purpose,
         paths=paths, recover=recover, payload=payload,
     )
+    if paths is None:
+        request_budget.checkpoint()
     # The projection may still hold an item on a Source that a correction replaced since it was written.
     if replaced := source_corrections.silence(vault_root):
         rows = [row for row in rows if not replaced.covers(str(row.get("path") or ""))]
@@ -4735,7 +4738,9 @@ def _served_rows(
             # Naming the pages lets the store decide every store-owned one in one request, not one per page.
             # Only a page under a collection placement can be store-owned, and routing each other page costs time.
             with published_admission.deciding(path for path in hit["asked"] if ownership.relevant(path)):
-                unchanged = all(keep(path) == verdict for path, verdict in hit["asked"].items())
+                unchanged = all(
+                    keep(path) == verdict for path, verdict in _while_time_is_left(hit["asked"].items())
+                )
         if unchanged and hit["role_token"] is not None:
             with call_spans.span("recall.due_state.role", {}):
                 role_state = _read_role_state(vault_root, keep)
@@ -4754,7 +4759,7 @@ def _served_rows(
                 read.prime_page_metadata(vault_root, (row["path"] for row in held if row.get("path")))
                 rows = [
                     dict(row)
-                    for row in held
+                    for row in _while_time_is_left(held)
                     if not row.get("path") or _page_exists(vault_root, row["path"])
                 ]
             if borrowed or horizon_passed or age >= _SERVE_CACHE_TTL_SECONDS:
@@ -4777,6 +4782,16 @@ def _serve_slot(key: tuple[Any, ...]) -> tuple[Any, ...]:
     release plane every verdict the build asked, as the requesting principal.
     """
     return key[0], key[1], key[3], key[4]
+
+
+def _while_time_is_left(items: Iterable[Any]) -> Iterator[Any]:
+    """`items`, stopped before the next one once the time of the caller's read is over.
+
+    A caller without a read checkpoint, such as the background refresh, gets them all.
+    """
+    for item in items:
+        request_budget.checkpoint()
+        yield item
 
 
 def _newest_served_build(key: tuple[Any, ...]) -> dict[str, Any] | None:
@@ -4820,7 +4835,7 @@ def _rows_still_due(
         )
 
     kept = []
-    for row in build["rows"]:
+    for row in _while_time_is_left(build["rows"]):
         category = row["category"]
         origins = build["sources"].get((category, row["ref"], row["fingerprint"]))
         if category in excluded or origins is None:
@@ -4845,8 +4860,11 @@ def _served_identity(
     vault_root: Path,
 ) -> tuple[str | None, dict[str, Any] | None, str | None]:
     """The projection token, its payload and the review token a served key binds."""
+    # Each step parses or hashes a whole file and cannot stop inside it, so the caller's time is asked between them.
     projection_token = _served_content_token(vault_root)
+    request_budget.checkpoint()
     payload = _load_shared(vault_root) if projection_token is not None else None
+    request_budget.checkpoint()
     review_token = (
         _review_content_token(vault_root)
         if payload is not None and not _owes_nothing(payload) else None
@@ -5253,6 +5271,10 @@ def _served_entries_uncached(
     decide = keep
 
     def keep(path: str) -> bool:
+        if paths is None:
+            # Every step of a whole build asks here for each page, so a caller whose time is over leaves here.
+            # The advice of one write reads only that write's pages, and it finishes.
+            request_budget.checkpoint()
         verdict = asked.get(path)
         if verdict is None:
             verdict = asked[path] = True if decide is None else bool(decide(path))
@@ -5765,6 +5787,7 @@ def served(
     rows = served_entries(
         vault_root, today=today, principal=principal, purpose=purpose, include_triaged=True
     )
+    request_budget.checkpoint()
     with call_spans.span("recall.due_state.promotions", {}):
         promoted = promotions_module.served_rows(
             vault_root, principal=principal, purpose=purpose, today=today

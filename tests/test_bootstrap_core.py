@@ -138,14 +138,40 @@ def test_bootstrap_keeps_its_instructions_when_the_due_read_stops_on_a_busy_stor
     assert limited["budget"]["truncated"] == ["bootstrap.due_state"]
 
 
-@pytest.mark.parametrize("after_the_deadline", [False, True])
-def test_bootstrap_says_the_due_list_is_unavailable_when_its_read_fails(monkeypatch, after_the_deadline) -> None:
+def test_the_due_list_gets_at_most_one_second_of_a_start_reply(monkeypatch) -> None:
+    """A long due list held the whole reply until the call's own time was over, and was then left out anyway."""
+    from evermatter import due_state
+
+    given: list[float] = []
+
+    def slow(*_args, **_kwargs):
+        check = request_budget.current_checkpoint()
+        given.append(check.remaining())
+        # The second is over while the list is still being built; the call itself has plenty of time left.
+        check.budget.deadline -= given[-1]
+        request_budget.checkpoint()
+        raise AssertionError("the list went on after its time was over")
+
+    complete = _bootstrap(monkeypatch, "balanced", None)
+    monkeypatch.setattr(due_state, "served", slow)
+    with request_budget.bound_to(50) as budget:
+        limited = _bootstrap(monkeypatch, "balanced", None)
+
+    assert len(given) == 1 and 0 < given[0] <= 1.0
+    assert budget.remaining() > 5
+    assert limited["workflow"] == complete["workflow"]
+    assert "due_state" not in limited
+    assert limited["budget"]["truncated"] == ["bootstrap.due_state"]
+
+
+@pytest.mark.parametrize("over", ["nothing", "the list's second", "the call's time"])
+def test_bootstrap_says_the_due_list_is_unavailable_when_its_read_fails(monkeypatch, over) -> None:
     """A due list lost to a failed read looked exactly like a vault with nothing due."""
     from evermatter import due_state
 
     def broken(*_args, **_kwargs):
-        if after_the_deadline:
-            budget.deadline = 0.0
+        if over != "nothing":
+            (budget if over == "the call's time" else request_budget.current()).deadline = 0.0
         raise OSError("due-state store unreadable")
 
     monkeypatch.setattr(due_state, "served", broken)
@@ -155,7 +181,7 @@ def test_bootstrap_says_the_due_list_is_unavailable_when_its_read_fails(monkeypa
     assert "due_state" not in limited
     assert limited["due_state_unavailable"] == "read_failed"
     truncated = limited.get("budget", {}).get("truncated", [])
-    assert ("bootstrap.due_state" in truncated) == after_the_deadline
+    assert ("bootstrap.due_state" in truncated) == (over != "nothing")
 
 
 def _root() -> pathlib.Path:

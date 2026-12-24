@@ -2593,13 +2593,15 @@ def op_bootstrap(
     due_stage = "bootstrap.due_state"
     due_block: dict | None = None
     due_unavailable = False
-    budget = request_budget_module.current()
+    budget = allowance = request_budget_module.current()
     try:
         from . import due_state as due_state_module
 
         with request_budget_module.optional_read(
             due_stage, reserve=request_budget_module.DELIVERY_RESERVE_SECONDS,
+            at_most=request_budget_module.DUE_LIST_MAX_SECONDS,
         ) as run:
+            allowance = request_budget_module.current()
             if run:
                 with egress_module.disclosure_boundary(vault_root, "bootstrap"):
                     pending_due = due_state_module.served(vault_root)
@@ -2613,8 +2615,9 @@ def op_bootstrap(
             payload["due_state"] = due_block
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
-        if budget is not None and budget.remaining() <= 0:
-            budget.note_truncated(due_stage)
+        # The call's own time, or the shorter time that the list had.
+        if any(time_left is not None and time_left.remaining() <= 0 for time_left in (budget, allowance)):
+            request_budget_module.note_truncated(due_stage)
         # Said, so a lost list never reads as a vault with nothing due.
         due_unavailable = True
     try:
