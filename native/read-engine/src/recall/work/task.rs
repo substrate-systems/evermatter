@@ -185,7 +185,6 @@ impl Part for Task {
         let recordings = Recordings {
             recall,
             rules: &rules.recordings,
-            types: &rules.notes,
             sliced: &covered,
             limit: rules.most,
             depth: search.ranking.depth(rules.most),
