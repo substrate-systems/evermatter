@@ -86,6 +86,7 @@ def state(vault_root: Path) -> dict[str, Any]:
         "label": label,
         "tag": label.lower(),
         "kind": preserve._sidecar_kind(None),
+        "plain_kinds": sorted(name for name, found in taxonomy.kinds.items() if not found.sensitivity),
         "title_mark": [evidence_title.MARKER_FIELD, evidence_title.MARKER_VALUE],
         "endings": endings(),
         "domains": [

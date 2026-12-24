@@ -2713,10 +2713,10 @@ def preserve_artifacts(
     outcomes: list[dict | None] = [None] * len(files)
     from .write_intake_inputs import BorrowedSource, current_source_attempt
 
-    if isinstance(borrowed := current_source_attempt(vault_root), BorrowedSource):
+    if is_claimed := isinstance(borrowed := current_source_attempt(vault_root), BorrowedSource):
         # The save core's door claimed the upload before it asked the core (`save_state_files.hold_evidence`).
-        staged, outcomes, files = {**borrowed.files}, borrowed.refusals, []
-    for index, file in enumerate(files):
+        staged, outcomes = {**borrowed.files}, borrowed.refusals
+    for index, file in enumerate([] if is_claimed else files):
         if not isinstance(file, Mapping):
             outcomes[index] = _failed("", SafeFetchError("INVALID_FILE", "file handle is invalid"))
             continue

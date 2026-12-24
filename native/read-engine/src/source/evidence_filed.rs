@@ -100,6 +100,8 @@ fn read(args: &Value, upload: &Upload, secrets: &Secrets, tree: &Tree) -> Result
     let is_said = ["name", "text"].iter().any(|field| fields.get(*field).is_some_and(|value| !value.is_null()));
     let ending = ending(&upload.name);
     require(!is_said && !matches!(ending.as_str(), "" | PAGE) && upload.size <= MAX_SIZE, ArgsUnported)?;
+    // The door looked at the file before it read the registries, so it says the kind and they say its class.
+    require(tree.plain_kinds.contains(&upload.kind), ArgsUnported)?;
     // Python shows a part of the file on the page. Unlike the caption, it stands there with all that it says.
     let found = upload.inspected.as_ref().map(|inspected| inspected.body.as_str());
     let is_shown = |text: &str| is_plain(text) && !secrets.may_be_in(text);
@@ -120,7 +122,7 @@ mod tests {
         let tree: Tree = serde_json::from_value(json!({
             "is_sound": true, "vault": "/none", "stage": "/none", "floor": null, "credits": "/none/credits", "tree": "Kept",
             "tree_name": "Kept", "label": "Kept", "tag": "kept", "kind": "other", "title_mark": ["a", "b"], "endings": {},
-            "domains": ["tides"], "devices": ["con"], "basis": "none", "disclosure": [],
+            "domains": ["tides"], "plain_kinds": ["other"], "devices": ["con"], "basis": "none", "disclosure": [],
         }))
         .unwrap();
         let mut args = json!({"scope": "Harbor watch", "category": "Lamp logs", "files": [handle()]});
@@ -177,6 +179,7 @@ mod tests {
             json!({"name": "[[buoys]].csv"}),
             json!({"name": "buoys\u{2028}.csv"}),
             json!({"size": MAX_SIZE + 1}),
+            json!({"kind": "counted"}),
             shown("wick: 1\r\nbell: 2"),
             shown("[[wick]]\nn = 1"),
             shown("wick: a\u{2028}b"),
