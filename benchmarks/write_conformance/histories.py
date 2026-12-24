@@ -779,7 +779,7 @@ class _Writer:
 
     def _source(self) -> bool:
         title = f"{self.vault.title()} letter"
-        self._call("save_source", title=title, source_kind="letter", content=f"Dear harbor,\n\n{self.vault.sentence()}.\n")
+        self._call("save_source", title=title, source_kind="correspondence", content=f"Dear harbor,\n\n{self.vault.sentence()}.\n")
         self.vault.sources.append(title)
         return True
 
