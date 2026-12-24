@@ -133,6 +133,9 @@ def create_file(
     except ValueError as error:
         raise CreateFileError(code="WRITE_REFUSED", reason="target is unavailable") from error
 
+    # Before the probe below, whose refusal tells what stands at the path.
+    if (protected := access.writable_reason(vault_root, rel_path)) is not None:
+        raise CreateFileError(code="READONLY_PROTECTED", reason=protected)
     kept: str | None = None
     try:
         inspect_generic_path(vault_root, rel_path)

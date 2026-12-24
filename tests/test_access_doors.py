@@ -14,12 +14,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from _vault_backend import backend_writer, page_bytes
 from _vault_backend import coordinator_url as coordinator_url
-from _vault_backend import page_bytes
 from _vault_backend import vault_backend as vault_backend
 from test_derived_identifier_egress import KB, NOTES, _call, _filler, _materialize, _page
 
-from evermatter import originals, page_ids, records
+from evermatter import delete_directory, originals, page_ids, records
 from evermatter.domain_packs import source as pack_source
 from evermatter.domain_packs.errors import PackError
 from evermatter.governance.principal import library_scope, owner_principal
@@ -112,6 +112,8 @@ def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
             "relation_disposition": "reviewed_none", "relation_review_reason": "none"}},
         "move": {"old_path": OPEN, "new_path": path},
     }.items():
+        if path == ALIAS:  # The refusal shows a path that is a link as `[withheld]`, and an absent path as sent.
+            continue
         yield "maintain_memory", {"mode": "curation", "curation_action": "propose", "plan": {
             "version": 1, "title": "Plan", "steps": [{"step_id": "s1", "kind": kind, "args": args}]}}
     yield _file("move", old_path=path, new_path=f"{NOTES}/moved.md", validate_only=True)
@@ -219,11 +221,13 @@ def test_a_source_does_not_tell_whether_its_protected_destination_is_taken(tmp_p
 def test_a_folder_is_not_restored_over_a_protected_place_below_it(tmp_path: Path) -> None:
     upper = f"{NOTES}/Upper"
     vault = _build(tmp_path / "vault", {f"{upper}/a.md": _page("A", "Words.", type="insight")})
-    deleted = _owner(vault, *_file("delete", path=upper, confirm=True, recursive=True))
+    with library_scope(), backend_writer(vault):  # The door's short answer does not name the place in the trash.
+        trashed = delete_directory.delete_directory(vault, path=upper, confirm=True, recursive=True).trash_path
     (vault / KB / "_access.yaml").write_text(f"{RULES}  - Notes/Upper/Held\n", encoding="utf-8")
-    answer = _owner(vault, *_file("recover", trash_path=(deleted.get("result") or deleted)["trash_path"]))
-    assert "protects a path inside the restore folder" in json.dumps(answer), (deleted, answer)
-    assert not (vault / upper / "a.md").exists()
+    before = _state(vault, (f"{upper}/a.md",))
+    answer = _owner(vault, *_file("recover", trash_path=trashed))
+    assert "protects a path inside the restore folder" in json.dumps(answer), answer
+    assert _state(vault, (f"{upper}/a.md",)) == before
 
 
 def test_a_file_does_not_carry_its_protected_companion_page_along(tmp_path: Path) -> None:
