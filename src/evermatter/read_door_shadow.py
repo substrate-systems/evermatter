@@ -115,13 +115,16 @@ _ENTRY = ("unit_ref", "path", "ref", "target_ref")  # nosemgrep: ep-word-set -- 
 TOLD_APART = "told_apart"
 #: Those of them after which both read once more.
 _ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, TOLD_APART)
-#: The verdict on a read whose worker could not count yet what cites the page, and on a recall whose worker had no
-#: current list of titles and so quoted no line of a linked page: no fault of the engine, and no comparison either.
+#: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files, and on a recall
+#: whose worker had no current list of titles and so quoted no line of a linked page: no fault of the engine, and no
+#: comparison either.
 WORKER_WARMING = "worker_warming"
 #: The classes that name an excuse beside a difference that it does not explain. None forbids a switch by itself.
 _EXCUSES = (read_door.COLD_TITLES, WORKER_WARMING, TOLD_APART, WORKER_CUT)
 #: What such a worker says in place of the list. No other key stands beside the state.
 _NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
+#: The fields of a skill's block that such a worker has no answer for.
+_FILES = ("files", "files_omitted", "files_omitted_exact", "files_unchecked")  # nosemgrep: ep-word-set -- the block's own fields
 #: Stands in the place of a reason in the row of a reply that the door served. No share of the answered reads counts it.
 SAMPLED = read_door.SERVED.decode("ascii")
 #: The class of two replies that tell of failed saves differently, also when both are asked twice.
@@ -254,6 +257,14 @@ def _uncounted(mine: Any, its: Any) -> bool:
     if not isinstance(mine, dict) or not isinstance(its, dict) or mine.get("cited_by") not in _NOT_COUNTED:
         return False
     return isinstance(block := its.get("cited_by"), dict) and block.get("state") == "ready"
+
+
+def _unlisted(mine: Any, its: Any) -> bool:
+    """Whether only the engine could list the files of the skill that the page is. An engine that says the same of itself
+    is not excused, and neither is one without a block."""
+    ours, theirs = (reply.get("skill") if isinstance(reply, dict) else None for reply in (mine, its))
+    return (isinstance(ours, dict) and isinstance(theirs, dict)
+            and "files_unchecked" in ours and "files_unchecked" not in theirs)
 
 
 def _once(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], list[str], bool, list[Any]]:
@@ -442,8 +453,14 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     apart, uneven, more = [], False, []
     if both and recall:
         mine, its, apart, uneven, more = _once(mine, its)
-    if uncounted := _uncounted(mine, its):
+    warming = []
+    if _uncounted(mine, its):
+        warming.append("$.reply.cited_by")
         mine, its = ({name: value for name, value in reply.items() if name != "cited_by"} for reply in (mine, its))
+    if _unlisted(mine, its):
+        warming.append("$.reply.skill.files")
+        mine, its = ({**reply, "skill": {name: value for name, value in reply["skill"].items() if name not in _FILES}}
+                     for reply in (mine, its))
 
     # Judged before any excuse: ``beside`` holds the fields whose pages only the engine could name for the reason it has.
     beside = _FOUND if short else _LEADS if led and recall else ()
@@ -453,7 +470,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     alone = _alone(kept_back or {}, known)
     beyond = bool(alone) or _beyond([its, *more], [ours.result, *(its[name] for name in beside if name in its)], known)
 
-    excused: dict[str, list[str]] = {WORKER_WARMING: ["$.reply.cited_by"]} if uncounted else {}
+    excused: dict[str, list[str]] = {WORKER_WARMING: warming} if warming else {}
     quotes: list[str] = []
     if short:
         mine, its = ({"hits": hits} for hits in _said_of_hits(mine.get("hits"), its.get("hits")))
