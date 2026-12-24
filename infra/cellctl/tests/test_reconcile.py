@@ -11,6 +11,7 @@ import dataclasses
 import json
 import logging
 import time
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 import asyncpg
@@ -23,7 +24,13 @@ from cellctl.capacity import CapacityObservation, LocalCapacityObservation
 from cellctl.decide import _identity_conflict
 from cellctl.exports import ExportJob
 from cellctl.imports import StagedObjects
-from cellctl.manifests import STORAGE_CLASS, ResourceSettings, memory_mib, namespace_name
+from cellctl.manifests import (
+    LIVENESS_TIMING,
+    STORAGE_CLASS,
+    ResourceSettings,
+    memory_mib,
+    namespace_name,
+)
 from cellctl.reconcile import _augment_deletion_observation
 from cellctl.secrets import wrap_secret
 from cellctl.state import CellRow, ClusterObservation, RolloutRow
@@ -1353,6 +1360,7 @@ def _observed_from_applied(cluster: FakeClusterGateway, cell_id: str, **override
         if BACKUP_RETRY_MINUTES_ANNOTATION in annotations
         else None,
         statefulset_render_digest=annotations.get(RENDER_DIGEST_ANNOTATION),
+        statefulset_liveness_timing=_liveness_timing(statefulset),
         statefulset_render_digest_applied_at=_parse_timestamp(annotations.get(RENDER_DIGEST_APPLIED_AT_ANNOTATION)),
         statefulset_row_generation=int(annotations[ROW_GENERATION_ANNOTATION])
         if ROW_GENERATION_ANNOTATION in annotations
@@ -1380,6 +1388,22 @@ def _observed_from_applied(cluster: FakeClusterGateway, cell_id: str, **override
     )
     fields.update(overrides)
     return ClusterObservation(**fields)
+
+
+def _liveness_timing(statefulset: dict) -> dict[str, int]:
+    probe = statefulset["spec"]["template"]["spec"]["containers"][0]["livenessProbe"]
+    return {key: probe[key] for key in LIVENESS_TIMING}
+
+
+# A timing that an earlier cellctl rendered: the live object of a cell that has not restarted since.
+EARLIER_LIVENESS_TIMING = {"periodSeconds": 10, "timeoutSeconds": 2, "failureThreshold": 3}
+
+
+def _render_earlier_liveness(cluster: FakeClusterGateway, cell_id: str) -> dict:
+    """Put the earlier timing on the applied StatefulSet and return a copy of its pod template."""
+    template = cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]["spec"]["template"]
+    template["spec"]["containers"][0]["livenessProbe"].update(EARLIER_LIVENESS_TIMING)
+    return deepcopy(template)
 
 
 async def _converge(connection, cluster: FakeClusterGateway, cell_id: str, now: datetime) -> None:
@@ -2576,7 +2600,7 @@ def _statefulset(cluster: FakeClusterGateway, cell_id: str) -> dict:
 
 
 async def _keep_reading(connection, cluster: FakeClusterGateway, cell_id: str, start: datetime, end: datetime,
-                        step: timedelta = timedelta(minutes=1)) -> None:
+                        step: timedelta = timedelta(minutes=1), **observed) -> None:
     """Passes from `start` to `end`, each reading back what the last applied, the target still not ready."""
     at = start
     while at <= end:
@@ -2584,7 +2608,7 @@ async def _keep_reading(connection, cluster: FakeClusterGateway, cell_id: str, s
         if _statefulset(cluster, cell_id)["metadata"]["annotations"].get("exomem.io/hold") != "upgrade":
             return
         cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, pod_ready=False,
-                                                               ready_pod_image=None)
+                                                               ready_pod_image=None, **observed)
         at += step
 
 
@@ -2614,6 +2638,96 @@ async def test_a_target_rebuilding_its_catalogue_keeps_waiting_past_the_readines
         await _pass(connection, cluster, applied + 2 * deadline + timedelta(minutes=1))
         assert "exomem.io/hold" not in _statefulset(cluster, cell_id)["metadata"]["annotations"]
         assert (await db.read_rollout(connection)).last_good_image == IMAGE_B
+    finally:
+        await connection.close()
+
+
+async def test_a_target_restarted_during_its_rebuild_still_completes_the_upgrade(cell_db: CellDatabase) -> None:
+    # automate-cloud-releases D10: the restarted process answers nothing for a while and then rebuilds from nothing.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    minute = timedelta(minutes=1)
+    try:
+        applied = await _waiting_target(cell_db, connection, cluster, cell_id, now)
+        cluster.target_readiness[cell_id] = _rebuild_answer("building")
+        restarted = applied + reconcile.DEFAULT_RECONCILE_CONFIG.upgrade_ready_deadline + 5 * minute
+        await _keep_reading(connection, cluster, cell_id, applied + minute, restarted)
+
+        del cluster.target_readiness[cell_id]
+        silent_until = restarted + decide_module.REBUILD_PROGRESS_TOLERANCE - 2 * minute
+        await _keep_reading(connection, cluster, cell_id, restarted + minute, silent_until, target_pod_restarts=1)
+        cluster.target_readiness[cell_id] = _rebuild_answer("building")
+        await _keep_reading(connection, cluster, cell_id, silent_until + minute, silent_until + 60 * minute,
+                            target_pod_restarts=1)
+        assert _statefulset(cluster, cell_id)["metadata"]["annotations"]["exomem.io/hold"] == "upgrade"
+
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, target_pod_restarts=1)
+        await _pass(connection, cluster, silent_until + 61 * minute)
+        assert "exomem.io/hold" not in _statefulset(cluster, cell_id)["metadata"]["annotations"]
+        rollout = await db.read_rollout(connection)
+        assert (rollout.paused, rollout.last_good_image) == (False, IMAGE_B)
+    finally:
+        await connection.close()
+
+
+async def test_an_upgrade_brings_the_current_liveness_timing_and_a_routine_apply_does_not(cell_db: CellDatabase) -> None:
+    # automate-cloud-releases D10: the timing alone never replaces a pod. A target that an earlier cellctl applied
+    # keeps the pod that is rebuilding, and the next target gets the current timing.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        assert _liveness_timing(_statefulset(cluster, cell_id)) == LIVENESS_TIMING
+        _render_earlier_liveness(cluster, cell_id)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+        await _set_cell_image(cell_db, IMAGE_B)
+        applied = await _drive_to_first_target_apply(connection, cluster, cell_id, now)
+        await _pass(connection, cluster, applied)
+        assert _statefulset(cluster, cell_id)["spec"]["template"]["spec"]["containers"][0]["image"] == IMAGE_B
+        assert _liveness_timing(_statefulset(cluster, cell_id)) == LIVENESS_TIMING
+
+        waiting = _render_earlier_liveness(cluster, cell_id)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, pod_ready=False, ready_pod_image=None)
+        await _pass(connection, cluster, applied + timedelta(minutes=1))
+        assert _statefulset(cluster, cell_id)["spec"]["template"] == waiting
+    finally:
+        await connection.close()
+
+
+async def test_a_storage_raise_replaces_the_pod_by_its_digest_and_a_pass_without_one_keeps_it(
+    cell_db: CellDatabase,
+) -> None:
+    # automate-cloud-releases D10: an unchanged cell keeps the earlier timing for every pass. A raise re-applies the
+    # cell as a digest change, which waits for the cell's window and replaces its pod with either timing.
+    from cellctl.manifests import RENDER_DIGEST_ANNOTATION
+
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        serving = _render_earlier_liveness(cluster, cell_id)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+        await _pass(connection, cluster, now)
+        assert _statefulset(cluster, cell_id)["spec"]["template"] == serving
+
+        await _set_storage(cell_db, cell_id, 20)
+        await _pass(connection, cluster, now + timedelta(minutes=1))
+        raised = deepcopy(_statefulset(cluster, cell_id)["spec"]["template"])
+        assert _liveness_timing(_statefulset(cluster, cell_id)) == LIVENESS_TIMING
+        raised["spec"]["containers"][0]["livenessProbe"].update(EARLIER_LIVENESS_TIMING)
+        assert raised != serving  # the earlier timing would not have kept this pod
+        digest = raised["metadata"]["annotations"].pop(RENDER_DIGEST_ANNOTATION)
+        assert digest != serving["metadata"]["annotations"].pop(RENDER_DIGEST_ANNOTATION)
+        assert raised == serving
     finally:
         await connection.close()
 
@@ -2665,7 +2779,7 @@ async def test_a_failed_batch_read_leaves_the_pass_running(cell_db: CellDatabase
         await connection.close()
 
 
-@pytest.mark.parametrize("ending", ["failed-repair", "restart", "quiet", "published-not-ready", "repair-after-publish", "cap"])
+@pytest.mark.parametrize("ending", ["failed-repair", "restarts", "quiet", "published-not-ready", "repair-after-publish", "cap"])
 async def test_a_rebuild_wait_ends_on_failure_evidence_or_at_the_cap(cell_db: CellDatabase, ending: str) -> None:
     # automate-cloud-releases D10: only positive evidence ends the wait early; the cap bounds it whatever the answers.
     cell_id = "aaaaaaaaaaaaaaaa"
@@ -2684,9 +2798,10 @@ async def test_a_rebuild_wait_ends_on_failure_evidence_or_at_the_cap(cell_db: Ce
         end = past_deadline + timedelta(minutes=1)
         if ending == "failed-repair":
             cluster.target_readiness[cell_id] = _rebuild_answer("idle", "error")
-        elif ending == "restart":
+        elif ending == "restarts":
             cluster.observations[cell_id] = _observed_from_applied(
-                cluster, cell_id, pod_ready=False, ready_pod_image=None, target_pod_restarts=1)
+                cluster, cell_id, pod_ready=False, ready_pod_image=None,
+                target_pod_restarts=decide_module.REBUILD_RESTARTS_TOLERATED + 1)
         elif ending in ("quiet", "published-not-ready", "repair-after-publish"):
             # A target whose catalogue published but stays not ready for another reason is a failed release, even
             # while a targeted repair runs over its ready catalogue.
