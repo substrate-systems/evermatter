@@ -2023,7 +2023,7 @@ def _extract_pdf(path: Path, *, start: ReadingStart | None = None) -> ExtractRes
     if refused_pages:
         warnings.append(f"OCR refused scanned page(s) {', '.join(map(str, refused_pages))}; they are not in the text")
     if stopped_pages:
-        warnings.append(f"the reading of page {', '.join(map(str, stopped_pages))} was stopped at its time limit")
+        warnings.append(f"the reading of page {', '.join(map(str, stopped_pages))} was stopped before its end")
     engine = "pdfium+tesseract" if ocr_pages or stopped_pages else "pdfium"
     text = "\n\n".join(parts).strip()
     if stopped_pages:

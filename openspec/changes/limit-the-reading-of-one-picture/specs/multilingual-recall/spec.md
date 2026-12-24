@@ -39,12 +39,22 @@ When a personal install configures an always-read OCR model list, OCR of a pictu
 
 ### Requirement: A Picture Is Read By Script When The Combined Pass Is Ruled Out
 
-When a limit or repeated restarts rule the combined pass out, OCR SHALL read the picture by its detected script. It SHALL use the listed models that read that script, and other installed models only when no listed model reads it. Without a detected script it SHALL read with the first listed model, never with one that the list leaves out.
+When a stop or repeated restarts rule the combined pass out, OCR SHALL read the picture by its detected script: with the listed models that read it, or the installed ones when none does, and with the installed vertical models of that script beside them. Without a detected script or an installed model for it, the first listed model SHALL read. When that would repeat a stopped combined pass, with or without vertical models beside it, OCR SHALL NOT read again.
 
 #### Scenario: The combined pass is stopped
 
 - **WHEN** the combined pass reaches its limit and the photo's detected script is Arabic, which a listed model reads
 - **THEN** OCR reads the photo with the listed Arabic models and marks the text as incomplete
+
+#### Scenario: The script has vertical models
+
+- **WHEN** the list names English and a Japanese model, the combined pass reaches its limit, the detected script is Japanese and vertical Japanese models are installed
+- **THEN** OCR reads the photo with the listed Japanese model and with the vertical models, and keeps the better reading
+
+#### Scenario: The list holds only the models of the script
+
+- **WHEN** the list names one Japanese model, its pass reaches its limit and the detected script is Japanese
+- **THEN** OCR reads the photo with no model again, the vertical ones included
 
 #### Scenario: No listed model reads the script of a stopped picture
 

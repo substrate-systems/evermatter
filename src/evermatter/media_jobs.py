@@ -153,6 +153,7 @@ CHILD_CRASHED_REPROCESS_ACTION = _CHILD_CRASHED_RETURN + "reprocess the file aga
 #: others). It waits for a person: a retry, or a new request for a reprocess row, reads it again.
 READING_LIMIT = "reading_limit"
 READING_LIMIT_ERROR = "ReadingStopped: no reading of this file ended within its time limits"
+READING_HUNG_ERROR = "ReadingStopped: the reading of this file stopped working and was ended"
 READING_KEPT_ERROR = "ReadingStopped: the new reading was not complete, so the earlier, complete text stays"
 #: A reading that a person asked for has this many times the usual limits: one reading for each request.
 REQUESTED_TIME = 4
@@ -756,12 +757,14 @@ def reading_limit_action(cause: str | None, *, media_type: str, reprocess: bool)
     """What can read a file whose reading `cause` cut; the larger limit only when no reading had it yet."""
     from . import ocr_models
 
+    again = "reprocess the file again" if reprocess else "retry it"
+    if cause == ocr_facts.HANG:
+        return f"check that the file opens and shows text; its reading stopped working before its time was used. To read it again, {again}"
     smaller = ocr_facts.what_reads_the_rest(
         cause, document=media_type != "image", listed=ocr_models.reads_with_a_list()
     )
     if smaller is not None:
-        return f"check that the file opens and shows text; more time does not help. {smaller}"
-    again = "reprocess the file again" if reprocess else "retry it"
+        return f"check that the file opens and shows text. {smaller}"
     return f"check that the file opens and shows text; to read it with four times the usual time, {again}"
 
 

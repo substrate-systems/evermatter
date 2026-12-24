@@ -2,12 +2,12 @@
 
 ### Requirement: Reading One Picture Has A Limit
 
-Each OCR pass SHALL have one fixed limit in processor time, 1,800 seconds, whatever its models and its picture. Script detection SHALL have 300 seconds, and with all passes of one picture the time of two passes. A pass that reaches its limit or hangs SHALL be ended together with every process that it started. A pass hangs when its processor time does not grow over ten minutes of looks; the looks are counted, not the clock. A look that cannot measure SHALL NOT count as one without work.
+Each OCR pass SHALL have one fixed limit in processor time, 1,800 seconds, whatever its models and its picture; script detection SHALL have 300. All passes of a picture, detection included, SHALL have the time of two passes. A pass that reaches its limit or hangs SHALL be ended with its child processes. A pass hangs when its processor time does not grow over ten minutes of looks; the looks are counted, not the clock. A look that cannot measure SHALL NOT count as one without work.
 
 #### Scenario: A healthy pass
 
 - **WHEN** a pass ends within its limits
-- **THEN** its text is what it was without limits
+- **THEN** the picture is read by the same passes with the same arguments as without limits
 
 #### Scenario: A pass works without an end
 
@@ -38,7 +38,7 @@ Each OCR pass SHALL have one fixed limit in processor time, 1,800 seconds, whate
 #### Scenario: A watchdog ends jobs by the clock
 
 - **WHEN** the supervisor's watchdog bounds the time of a job and the OCR of a picture is still working after three quarters of it
-- **THEN** the OCR ends by itself, and what finished passes read is stored before the watchdog acts
+- **THEN** the OCR ends by itself, and the text of its finished passes is stored
 
 #### Scenario: The time of a job ends before anything is read
 
@@ -47,7 +47,7 @@ Each OCR pass SHALL have one fixed limit in processor time, 1,800 seconds, whate
 
 ### Requirement: OCR Yields To Other Work
 
-Tesseract SHALL run on one thread and at a low priority on every platform that supports it. A reading whose caller already runs at that priority or a lower one SHALL NOT be lowered again.
+Tesseract SHALL run on one thread and at a low priority. A pass whose caller already runs at that priority or a lower one SHALL NOT be lowered again.
 
 #### Scenario: The media process already runs at a low priority
 
@@ -56,7 +56,7 @@ Tesseract SHALL run on one thread and at a low priority on every platform that s
 
 ### Requirement: A Stopped Picture Is Read The Short Way
 
-When the pass with all listed models reaches its limit, the picture SHALL be read once more with the models of its detected script only, inside what is left of the picture's limit. When one pass is stopped and another finished, the finished one SHALL be kept. Its text is an incomplete reading. An incomplete reading SHALL get no second OCR reader, because that reader's thresholds were set on whole readings. A pass that reached its limit SHALL NOT be repeated as the short way.
+When the pass with all listed models is stopped, the picture SHALL be read by its detected script, as `multilingual-recall` says, inside what is left of its limit. When that reading would only repeat the stopped pass, there SHALL be none. When one pass is stopped and others finish, the best finished one SHALL be stored, as an incomplete reading. An incomplete reading SHALL get no second OCR reader, because that reader's thresholds were set on whole readings.
 
 #### Scenario: The pass with all models is stopped
 
@@ -64,9 +64,14 @@ When the pass with all listed models reaches its limit, the picture SHALL be rea
 - **THEN** the page holds the text of the second pass, marked as incomplete
 - **AND** the second OCR reader does not run for that picture
 
+#### Scenario: Only one model is listed
+
+- **WHEN** the only listed model reads the detected script and its pass is stopped
+- **THEN** the picture is not read with that model or with a vertical model again, and its job is blocked when it used the time of a whole pass
+
 ### Requirement: An Incomplete Reading Says So
 
-The page of an incomplete reading SHALL open its extracted text with a line that says that the text is incomplete, what cut the reading and what can read the rest. It SHALL offer more time only when the larger limit was not used yet. Its engine label SHALL carry the part `incomplete`. The media status and the label of a search result, governed ones with the full text included, SHALL say that the text is incomplete. No search SHALL read the line.
+The page of an incomplete reading SHALL open its extracted text with a line that says that the text is incomplete, that the reading was stopped or cut short, and what can read the rest. It SHALL offer more time only when the larger limit was not used yet. Its engine label SHALL carry the part `incomplete`. The media status and the label of a search result, governed ones with the full text included, SHALL say that the text is incomplete. A search SHALL NOT find a page by that line.
 
 #### Scenario: A person or an agent meets the text
 
@@ -96,12 +101,12 @@ The page of an incomplete reading SHALL open its extracted text with a line that
 
 ### Requirement: A Stopped Page Of A Document Is Never Silent
 
-A scanned page that loses a pass to a limit SHALL keep the text of its finished passes. The document SHALL be an incomplete reading: its opening line names the stopped pages, and the place of each such page says that its reading was stopped. A document of which no page could be read SHALL NOT be stored as completed.
+A scanned page that loses a pass to a limit SHALL keep the text of its best finished pass. The document SHALL be an incomplete reading: its opening line names the first 20 stopped pages and the number of the others, and the place of each stopped page says that its reading was stopped. A document of which no page could be read SHALL NOT be stored as completed.
 
 #### Scenario: One page loses a pass
 
 - **WHEN** script detection on one page of a scanned document is stopped and the pass over the page finishes
-- **THEN** the page's text is stored, and the document names the page as stopped at its time limit
+- **THEN** the page's text is stored, and the document names the page as stopped
 
 #### Scenario: One page is not read at all
 
@@ -115,7 +120,7 @@ A scanned page that loses a pass to a limit SHALL keep the text of its finished 
 
 ### Requirement: A Picture That Cannot Be Read Within Its Limits Waits For A Person
 
-A picture whose reading used the time of a whole pass and gave no text SHALL be blocked at once as `reading_limit`, with its reason and the action that starts it again. One whose passes ended before that, by a hang or the end of the job's time, SHALL be read once more, the short way, and then blocked. A media ledger that another process holds SHALL defer the job at any of its writes and SHALL NOT fail it.
+A picture that used the time of a whole pass and gave no text SHALL be blocked at once as `reading_limit`, with its reason and next action, unless the end of its job's time ended the reading. Then, and when its passes hung before that, it SHALL be tried once more, if no person asked for the reading, without the pass with all listed models, and then blocked. The reason SHALL name what was seen: after a hang it SHALL say that the reading stopped working and SHALL NOT blame the time.
 
 #### Scenario: A picture uses its whole time
 
@@ -126,23 +131,22 @@ A picture whose reading used the time of a whole pass and gave no text SHALL be 
 #### Scenario: Two tries read nothing
 
 - **WHEN** every pass over a picture hangs in two tries
-- **THEN** the job and the page are blocked, name the limit as the reason and tell the person how to read the file again
+- **THEN** the job and the page are blocked, name the hang as the reason and tell the person how to read the file again
 - **AND** the picture is not read again by itself
 
-#### Scenario: Another process holds the ledger
+#### Scenario: The ledger is busy when a reading starts
 
-- **WHEN** a picture was read and the ledger is busy when its result is recorded
-- **THEN** the media process waits for the ledger for a while and records the result
-- **AND** when the ledger stays busy, the job returns to the queue without an error
+- **WHEN** another process holds the media ledger when the reading of a picture or a document starts, and lets it go
+- **THEN** the job returns to the queue unread and without an error
 
-#### Scenario: The ledger is held after the text was stored
+#### Scenario: The ledger is busy when a result is recorded
 
-- **WHEN** the text is on the page and the ledger is busy when the job ends
-- **THEN** the next try ends the job without another reading
+- **WHEN** another process holds the media ledger when the result of a picture or a document is recorded
+- **THEN** that write waits for the ledger longer than other writes do
 
 ### Requirement: A Reading That A Person Asks For Has More Time
 
-A retry or a reprocess request SHALL read the file the full way with four times the usual limits. A try that comes by itself SHALL NOT have the larger limits. When the file already has a complete text and the new reading is stopped, the complete text SHALL stay and the job SHALL say that the new reading was stopped.
+A retry or a reprocess request SHALL read the file the full way with four times the usual limits, once. When that reading is stopped and gave no text, its job SHALL be blocked without another try. When the file already has a complete text and the new reading is stopped, the complete text SHALL stay and the job SHALL be blocked with its reason.
 
 #### Scenario: A person retries
 
@@ -156,9 +160,9 @@ A retry or a reprocess request SHALL read the file the full way with four times 
 
 #### Scenario: A new reading of a complete text is stopped
 
-- **WHEN** a person reprocesses a picture with a complete text and the new reading is incomplete or reads nothing
+- **WHEN** a person reprocesses a picture with a complete text and the new reading is incomplete or reads nothing within its limits
 - **THEN** the page is unchanged
-- **AND** the job is blocked and says that the new reading was stopped
+- **AND** the job is blocked and says that the new reading was not complete
 
 #### Scenario: One request buys one larger reading
 
@@ -168,7 +172,7 @@ A retry or a reprocess request SHALL read the file the full way with four times 
 
 ### Requirement: Restarts That Cut A Reading Hold No Other File Up
 
-A restart that cuts a reading SHALL be counted on its job and SHALL NOT count as a try. Among jobs of the same rank the queue SHALL take those with fewer cuts first. From the third cut a picture SHALL take the short way. No number of restarts SHALL block it. Only a finished reading or a person's request SHALL clear the count, and the media status SHALL name it while it is not 0.
+A restart that cuts a reading SHALL be counted on its job. Among jobs of the same rank the queue SHALL take those with fewer cuts first. From the third cut a picture SHALL be read by its detected script. No number of restarts SHALL block it. Only a finished reading or a person's request SHALL clear the count, and the media status SHALL name it while it is not 0.
 
 #### Scenario: A restart cuts a reading
 
@@ -178,7 +182,7 @@ A restart that cuts a reading SHALL be counted on its job and SHALL NOT count as
 #### Scenario: Restarts cut a reading three times
 
 - **WHEN** a third restart cut the reading of a picture
-- **THEN** its next reading takes the short way, and the page names the restarts when the text is incomplete
+- **THEN** it is read by its detected script, and the page names the restarts when the text is incomplete
 
 #### Scenario: Upgrades cut a reading
 

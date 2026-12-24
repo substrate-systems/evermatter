@@ -5,6 +5,7 @@ Processor time is injected (`Clockwork`), so a crowded machine makes these tests
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import signal
@@ -117,13 +118,14 @@ def test_only_the_clock_ends_a_program_that_nothing_measures(monkeypatch: pytest
     looks: list[int] = []
     clockwork = Clockwork(monkeypatch, lambda _process, look: looks.append(look))
     monkeypatch.setattr(ocr_process, "_IDLE_LOOKS", 1)
-    began = time.monotonic()
+    # A minute passes with each look, however long the machine takes for it.
+    monkeypatch.setattr(ocr_process, "time", SimpleNamespace(monotonic=lambda: 60.0 * len(looks)))
 
     with pytest.raises(ocr_process.Stopped, match="nothing measured its work") as stopped:
-        ocr_process.run(_WAITS, ocr_process.Limit(0.1))
+        ocr_process.run(_WAITS, ocr_process.Limit(1800))
 
-    assert len(looks) > 1 and time.monotonic() - began >= 4 * 0.1
-    assert stopped.value.processor == 0.1  # it counts as the whole limit, so a picture ends after two such passes
+    assert len(looks) == 4 * 1800 / 60
+    assert stopped.value.processor == 1800  # it counts as the whole limit, so a picture ends after two such passes
     assert _gone(clockwork.pids[0])
 
 
@@ -440,6 +442,32 @@ def test_with_one_listed_model_the_short_way_never_repeats_its_pass(
     assert (install.calls, reading.incomplete) == (["osd", "eng"], None)
 
 
+@posix
+def test_the_vertical_models_read_beside_the_listed_ones_and_never_alone(
+    install: Install, image: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models = tuple(
+        ocr_models.Model(name, "Latin" if name == "eng" else "Hiragana", name.startswith("J"), vertical="_vert" in name)
+        for name in ("eng", "jpn", "jpn_vert", "Japanese", "Japanese_vert")
+    )
+    monkeypatch.setattr(ocr_models, "installed_models", lambda _command: models)
+    monkeypatch.setattr(ocr_models, "_detect_script", lambda *_args: "Japanese")
+    assert ocr_models.passes_for(models, "Japanese")[1] == ("Japanese_vert+jpn_vert", "5")
+
+    monkeypatch.setenv(ocr_models.ALWAYS_LANGS_ENV, "eng+jpn")
+    install.passes("eng+jpn works")
+    assert ocr_models.read_image(install.command, image).incomplete == "limit"
+    assert install.calls == ["eng+jpn", "jpn", "Japanese_vert+jpn_vert"]
+
+    # The pass that was stopped is the horizontal one of the short way, now or in the try before this one.
+    monkeypatch.setenv(ocr_models.ALWAYS_LANGS_ENV, "Japanese")
+    for start, called in ((None, ["Japanese"]), (ocr_models.ReadingStart(ocr_facts.LIMIT), [])):
+        install.passes("Japanese works")
+        with pytest.raises(ocr_models.OcrStopped):
+            ocr_models.read_image(install.command, image, start=start)
+        assert install.calls == called
+
+
 def test_a_listed_model_of_another_script_never_stands_in_for_an_installed_one_that_reads_the_page() -> None:
     models = tuple(
         ocr_models.Model(name, script, own, vertical=False)
@@ -449,6 +477,7 @@ def test_a_listed_model_of_another_script_never_stands_in_for_an_installed_one_t
     assert ocr_models._short_passes(models, ("eng", "Hangul"), "Han") == [("HanS+jpn", "3")]
     assert ocr_models._short_passes(models, ("eng", "Hangul", "jpn"), "Han") == [("jpn", "3")]
     assert ocr_models._short_passes(models, ("eng", "Hangul"), "Hangul") == [("Hangul", "3")]
+    assert ocr_models._short_passes(models, ("eng", "Hangul"), "Thai") == [("eng", "3")]
 
 
 @posix
@@ -479,7 +508,7 @@ def test_an_incomplete_picture_gets_no_second_reader(install: Install, monkeypat
 # --- A scanned document --------------------------------------------------------------------------
 
 _LAYER = "The second page has a text layer that is read."
-_STOPPED_PAGE = "[The reading of this page was stopped at its time limit, so some or all of its text is missing.]"
+_STOPPED_PAGE = "[The reading of this page was stopped before its end, so some or all of its text is missing.]"
 
 
 @posix
@@ -495,11 +524,11 @@ def test_a_stopped_page_keeps_what_was_read_and_the_document_says_so(
     result = extract.extract_text(pdf)
 
     assert result.text == (
-        "[This text is incomplete: the reading of page 1 was stopped at its time limit. "
+        "[This text is incomplete: the reading of page 1 was stopped before its end. "
         "To read it again with more time, reprocess the file.]\n\n"
         f"[page 1]\n{_STOPPED_PAGE}{kept}\n\n[page 2]\n{_LAYER}"
     )
-    assert "the reading of page 1 was stopped at its time limit" in result.warnings
+    assert "the reading of page 1 was stopped before its end" in result.warnings
     assert result.engine == "pdfium+tesseract+incomplete"
     # Whoever reads the pages back gets the words of the document only.
     assert extract.leading_pages(result.text, 2) == (kept.strip(), _LAYER)
@@ -512,6 +541,20 @@ def test_a_document_of_which_no_page_could_be_read_is_not_an_empty_text(install:
     install.passes(*(f"{models} works" for models in _PAGE))
 
     with pytest.raises(ocr_models.OcrStopped):
+        extract.extract_text(make_pdf(tmp_path / "scan.pdf", ["", ""]))
+
+
+def test_a_document_whose_every_page_tesseract_refuses_is_not_an_empty_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("pypdfium2")
+
+    def refuse(_page) -> tuple[str, bool]:
+        raise ocr_models.OcrFailed("Tesseract exited 1")
+
+    monkeypatch.setattr(extract, "_ocr_pdf_page", refuse)
+
+    with pytest.raises(ocr_models.OcrFailed, match="Tesseract exited 1"):
         extract.extract_text(make_pdf(tmp_path / "scan.pdf", ["", ""]))
 
 
@@ -555,7 +598,7 @@ def test_the_page_the_status_and_the_search_result_say_that_a_text_is_incomplete
 
     page = commands.op_read_memory(vault, path=sidecar.relative_to(vault).as_posix())
     reason = (
-        "the reading of this picture was stopped at its time limit. "
+        "the reading of this picture was stopped before its end. "
         "To read it again with more time, reprocess the file."
     )
     text = f"[This text is incomplete: {reason}]\n\nharbour lantern" if stopped else "harbour lantern"
@@ -585,7 +628,7 @@ def test_a_document_with_a_stopped_page_says_so_in_its_status_and_its_search_res
     _read(vault, store)
 
     status = media_jobs.tool_status(vault, path=job.binary_path.relative_to(vault).as_posix())
-    assert status["processing"]["incomplete"].startswith("the reading of page 1 was stopped at its time limit. To read")
+    assert status["processing"]["incomplete"].startswith("the reading of page 1 was stopped before its end. To read")
     [hit] = find(vault, query="layer", mode="keyword")
     assert (hit.path, hit.label) == (sidecar.relative_to(vault).as_posix(), "text incomplete, reading was stopped")
     assert hit.path not in [other.path for other in find(vault, query="incomplete", mode="keyword")]
@@ -904,6 +947,37 @@ def test_a_picture_that_uses_its_whole_time_is_read_once_whatever_starts_after_i
     assert sidecar.read_text(encoding="utf-8") == page
 
 
+def test_a_picture_that_reached_its_limit_leaves_the_queue_to_the_next_one(vault, readings) -> None:
+    store, stopped, _sidecar = _stored_picture(vault)
+    _store, _behind, sidecar = _stored(vault, "other.png", b"another picture", "image")
+
+    _start(vault, store, readings, "used up", "harbour")
+
+    assert _text(sidecar) == "harbour"
+    assert [(row["path"], row["state"]) for row in media_jobs.status(vault)["jobs"]] == [
+        (stopped.binary_path.relative_to(vault).as_posix(), media_jobs.BLOCKED)
+    ]
+
+
+#: The error and the start of the next step of a file whose reading hung.
+_HUNG = (
+    "ReadingStopped: the reading of this file stopped working and was ended",
+    "check that the file opens and shows text; its reading stopped working before its time was used. To read it again, ",
+)
+
+
+def test_a_requested_reading_that_hangs_is_not_tried_again_and_names_the_hang(vault, readings) -> None:
+    store, _job, _sidecar = _stored_picture(vault)
+    _start(vault, store, readings, "used up")
+    assert _row(vault)["next_action"].endswith("to read it with four times the usual time, retry it")
+    assert store.retry() == 1
+
+    assert _start(vault, store, readings, "unread") == (None, 4)
+
+    row = _row(vault)
+    assert (row["state"], row["error"], row["next_action"]) == (media_jobs.BLOCKED, _HUNG[0], _HUNG[1] + "retry it")
+
+
 def test_a_picture_that_two_tries_could_not_read_waits_for_a_person_whose_retry_has_more_time(vault, readings) -> None:
     store, _job, sidecar = _stored_picture(vault)
 
@@ -913,10 +987,7 @@ def test_a_picture_that_two_tries_could_not_read_waits_for_a_person_whose_retry_
 
     [row] = media_jobs.status(vault)["jobs"]
     assert (row["state"], row["retryable"]) == (media_jobs.BLOCKED, True)
-    assert row["error"] == "ReadingStopped: no reading of this file ended within its time limits"
-    assert row["next_action"] == (
-        "check that the file opens and shows text; to read it with four times the usual time, retry it"
-    )
+    assert (row["error"], row["next_action"]) == (_HUNG[0], _HUNG[1] + "retry it")
     fields = parse_frontmatter(sidecar.read_text(encoding="utf-8"))[0]
     assert (fields["processing_state"], fields["processing_next_action"]) == ("blocked", row["next_action"])
 
@@ -935,12 +1006,14 @@ def test_a_requested_reading_that_reads_nothing_asks_the_person_and_offers_no_mo
         _start(vault, store, readings, "unread")
     assert store.retry() == 1
 
-    assert _start(vault, store, readings, "unread") == (None, 4)
+    assert _start(vault, store, readings, "used up") == (None, 4)
 
     row = _row(vault)
-    assert row["state"] == media_jobs.BLOCKED
+    assert (row["state"], row["error"]) == (
+        media_jobs.BLOCKED, "ReadingStopped: no reading of this file ended within its time limits"
+    )
     assert row["next_action"] == (
-        "check that the file opens and shows text; more time does not help. "
+        "check that the file opens and shows text. "
         + ("Fewer listed OCR models, or a" if listed else "A") + " smaller or cut picture"
         + ("," if listed else "") + " can be read in less time."
     )
@@ -984,7 +1057,20 @@ def test_a_complete_text_is_never_replaced_by_an_incomplete_one(vault, readings,
     assert row["error"] == (
         "ReadingStopped: the new reading was not complete, so the earlier, complete text stays"
     )
-    assert "more time does not help" in row["next_action"]
+    assert row["next_action"] == (
+        _HUNG[1] + "reprocess the file again" if again == "unread"
+        else "check that the file opens and shows text. A smaller or cut picture can be read in less time."
+    )
+
+
+@pytest.mark.parametrize(("reading", "error"), [("used up", media_jobs.READING_LIMIT_ERROR), ("unread", _HUNG[0])])
+def test_a_document_of_which_no_page_was_read_is_blocked_at_once(vault, readings, reading: str, error: str) -> None:
+    store, _job, _sidecar = _stored(vault, "scan.pdf", b"%PDF-1.4", "pdf")
+
+    assert _start(vault, store, readings, reading) == (None, 1)
+
+    row = _row(vault)
+    assert (row["state"], row["error"]) == (media_jobs.BLOCKED, error)
 
 
 def test_a_reprocess_replaces_an_incomplete_text(vault, readings) -> None:
@@ -1048,61 +1134,48 @@ def test_a_ledger_that_another_process_holds_never_fails_a_healthy_picture(
     assert (_text(sidecar), len(readings.starts)) == ("harbour", 1)
 
 
-@pytest.mark.parametrize("kept", [False, True], ids=["free after the refusal", "held until the process ends"])
-@pytest.mark.parametrize(
-    ("write", "behaviours"),
-    [
-        ("begin_reading", []), ("record_result", ["harbour"]), ("record_result", ["unread", "unread"]),
-        ("return_for_retry", ["unread"]), ("mark", ["unread"]), ("complete", []),
-    ],
-    ids=["start", "text", "blocked", "second try", "kept text", "text on the page"],
-)
-def test_no_write_of_a_job_fails_it_when_the_ledger_stays_locked(
-    vault, readings, monkeypatch: pytest.MonkeyPatch, write: str, behaviours: list[str], kept: bool
+@pytest.mark.parametrize("kind", ["image", "pdf"])
+def test_a_ledger_that_is_busy_when_a_reading_starts_returns_the_job_unread(
+    vault, readings, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    store, job, sidecar = _stored_picture(vault)
-    if write in ("mark", "complete"):
-        _start(vault, store, readings, "harbour")
-        if write == "mark":
-            media_processing.reprocess_media(vault, job.binary_path)
-        else:
-            store.enqueue(job)
-    for behaviour in behaviours[:-1]:
-        _start(vault, store, readings, behaviour)
-    _edit(store, "UPDATE jobs SET retry_at = NULL")
-    real, refused, locks = getattr(media_jobs.MediaJobStore, write), [], []
-    monkeypatch.setitem(media_jobs.MediaJobStore._connect.__kwdefaults__, "timeout", 0.05)
-    monkeypatch.setattr(media_worker, "_RESULT_WAITS_SECONDS", ())
+    store, _job, sidecar = _stored_picture(vault) if kind == "image" else _stored(vault, "scan.pdf", b"%PDF-1.4", kind)
+    begin = media_jobs.MediaJobStore.begin_reading
 
-    def locked(ledger, *args, **options):
-        monkeypatch.setattr(media_jobs.MediaJobStore, write, real)
-        locks.append(sqlite3.connect(ledger.path, isolation_level=None))
-        locks[0].execute("BEGIN IMMEDIATE")
-        try:
-            return real(ledger, *args, **options)
-        except sqlite3.OperationalError as error:
-            refused.append(str(error))
-            raise
-        finally:
-            if not kept:
-                locks[0].close()
+    def locked(ledger, job):
+        monkeypatch.setattr(media_jobs.MediaJobStore, "begin_reading", begin)
+        with contextlib.closing(sqlite3.connect(ledger.path, isolation_level=None)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            return begin(ledger, job)
 
-    monkeypatch.setattr(media_jobs.MediaJobStore, write, locked)
-    readings.next[:] = behaviours[-1:]
-    media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.01)
-    locks[0].close()
-    store.recover_interrupted()  # what the supervisor does once the process has ended
-
-    assert refused == ["database is locked"]
-    row, read = _row(vault), len(readings.starts)
-    assert (row["state"], row["error"]) == (media_jobs.PENDING, None)
-    if write == "complete":
-        # The text is on the page, so the next try sees it and reads nothing.
+    with monkeypatch.context() as held:
+        held.setitem(media_jobs.MediaJobStore._connect.__kwdefaults__, "timeout", 0.05)
+        monkeypatch.setattr(media_jobs.MediaJobStore, "begin_reading", locked)
         media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.01)
-        assert (store.get_by_binary(job.binary_path), len(readings.starts)) == (None, read)
-        return
-    _start(vault, store, readings, "harbour lantern")
-    assert _text(sidecar) == "harbour lantern"
+
+    row = _row(vault)
+    assert (row["state"], row["error"], readings.starts) == (media_jobs.PENDING, None, [])
+    _start(vault, store, readings, "harbour")
+    assert _text(sidecar) == "harbour"
+
+
+@pytest.mark.parametrize(("kind", "tries"), [("image", 7), ("pdf", 7), ("audio", 1)])
+def test_only_the_result_of_a_picture_or_a_document_waits_longer_for_the_ledger(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str, tries: int
+) -> None:
+    asked, waits = [], []
+
+    def busy(_job, **_result):
+        asked.append(1)
+        raise sqlite3.OperationalError("database is locked")
+
+    worker = SimpleNamespace(_store=SimpleNamespace(record_result=busy))
+    monkeypatch.setattr(media_worker.time, "sleep", waits.append)
+    job = media_jobs.MediaJob(binary_path=tmp_path / "a", sidecar_path=tmp_path / "a.md", media_type=kind)
+
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        media_worker.MediaWorker._record_result(worker, job, kind="extraction")
+
+    assert (len(asked), sum(waits)) == (tries, 63 if tries > 1 else 0)
 
 
 @pytest.mark.parametrize("watched", [True, False])

@@ -7,7 +7,7 @@
 
 ## 2. What a stopped reading keeps
 
-- [x] 2.1 Read with the models of the detected script after a stopped pass with all listed models, and keep what a finished pass read.
+- [x] 2.1 Read with the listed models of the detected script and its vertical ones after a stopped pass with all listed models, unless that repeats the stopped pass, and keep what a finished pass read.
 - [x] 2.2 Say on the page, in the engine label, in the status and in the search result that the text is incomplete, and what reads it again. Keep that line out of search.
 - [x] 2.3 Name the stopped pages of a document, and do not complete a document of which no page could be read.
 - [x] 2.4 Keep a complete text when a new reading of the file is stopped.
@@ -15,10 +15,9 @@
 ## 3. The next try
 
 - [x] 3.1 Block a picture at once that used the time of a whole pass and gave no text, with its reason and the action that starts it again.
-- [x] 3.2 Read a picture whose passes hung once more, the short way, and then block it.
+- [x] 3.2 Try a picture whose passes hung once more, and then block it with a reason that names the hang.
 - [x] 3.3 Give a reading that a person asked for four times the limit, once.
-- [x] 3.4 Defer a job whose ledger another process holds, at each of its writes; never fail it.
-
+- [x] 3.4 Return the job when the ledger is busy at the start of a reading, and let the result of a picture or a document wait longer for it.
 - [x] 3.5 Count the restarts that cut a reading, take such a row behind the others, and give it the short way from the third cut without ever blocking it. Only a finished reading or a person's request clears the count.
 - [x] 3.6 End the right to the larger limit when its reading starts.
 - [x] 3.7 Label an incomplete text in a governed search, and list incomplete texts in `doctor`.

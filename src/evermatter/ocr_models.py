@@ -315,6 +315,18 @@ def installed_models(cmd: str) -> tuple[Model, ...] | None:
     return _inventory(cmd)
 
 
+def _models_of(models: tuple[Model, ...], detected: str | None) -> list[Model]:
+    """The models that read `detected`, as `passes_for` groups them; empty when none is known to."""
+    if not detected:
+        return []
+    own = [m for m in models if m.is_script_model and m.base.startswith(detected)]
+    # A name prefix also catches another script's model (`Han` -> `Hangul`); where
+    # some models' own letters are the detected script, those are its models.
+    own = [m for m in own if m.script == detected] or own
+    scripts = {m.script for m in own if m.script} or {detected}
+    return own + [m for m in models if not m.is_script_model and m.script in scripts]
+
+
 def passes_for(models: tuple[Model, ...], detected: str | None) -> list[tuple[str | None, str]]:
     """The (languages, page segmentation mode) passes that read a page of `detected`.
 
@@ -323,14 +335,7 @@ def passes_for(models: tuple[Model, ...], detected: str | None) -> list[tuple[st
     the script those models read, so kanji-only text that OSD calls Han is read
     with the Japanese packs, and a Latin page never loads them.
     """
-    chosen: list[Model] = []
-    if detected:
-        own = [m for m in models if m.is_script_model and m.base.startswith(detected)]
-        # A name prefix also catches another script's model (`Han` -> `Hangul`); where
-        # some models' own letters are the detected script, those are its models.
-        own = [m for m in own if m.script == detected] or own
-        scripts = {m.script for m in own if m.script} or {detected}
-        chosen = own + [m for m in models if not m.is_script_model and m.script in scripts]
+    chosen = _models_of(models, detected)
     if not chosen:
         # No script, or none installed for it: the deployment's default packs, or
         # Tesseract's own default when the deployment names none.
@@ -338,6 +343,10 @@ def passes_for(models: tuple[Model, ...], detected: str | None) -> list[tuple[st
         chosen = [m for m in models if m.name in named]
     if not chosen:
         return [(None, _PSM_AUTO)]
+    return _passes(chosen)
+
+
+def _passes(chosen: Sequence[Model]) -> list[tuple[str | None, str]]:
     plans: list[tuple[str | None, str]] = []
     horizontal = [m.name for m in chosen if not m.vertical]
     vertical = [m.name for m in chosen if m.vertical]
@@ -593,21 +602,20 @@ def _short_passes(
 ) -> list[tuple[str | None, str]]:
     """The passes of the short way: the listed models of the detected script, else the installed ones of that script.
 
-    A vertical model is never part of the list, and the page may be vertical, so those stay. Without a script that
-    any installed model reads, the first listed model reads the picture.
+    The vertical models of the script read beside them, as they do without a list, which never holds one. Without
+    a script that an installed model is known to read, the first listed model reads the picture.
     """
-
-    def reads(model: Model) -> bool:
-        # By name too, as `passes_for` groups: `HanS` reads `Han`, and `Hangul`, another word, does not.
-        named = detected is not None and model.base.startswith(detected) and not model.base[len(detected):][:1].islower()
-        return detected is not None and (model.script == detected or named)
-
-    # `passes_for` would take another script's model by the start of its name when none of the script's own is there.
-    models = tuple(m for m in models if reads(m) or not (detected and m.base.startswith(detected)))
-    kept = tuple(m for m in models if m.name in listed or m.vertical)
-    if any(reads(m) and not m.vertical for m in kept):
-        return passes_for(kept, detected)
-    return passes_for(models, detected) if any(map(reads, models)) else [(listed[0], _PSM_AUTO)]
+    # `Hangul` starts with `Han` and is another script's name; `HanS` is a name of `Han`.
+    others = {
+        m.name for m in models
+        if detected and m.base.startswith(detected) and m.script != detected and m.base[len(detected):][:1].islower()
+    }
+    chosen = _models_of(tuple(m for m in models if m.name not in others), detected)
+    horizontal = [m for m in chosen if not m.vertical]
+    if not horizontal:
+        return [(listed[0], _PSM_AUTO)]
+    kept = [m for m in horizontal if m.name in listed] or horizontal
+    return _passes([*kept, *(m for m in chosen if m.vertical)])
 
 
 def _same_pass(plan: tuple[str | None, str], listed: Sequence[str]) -> bool:
@@ -650,8 +658,8 @@ def read_image(
         else:
             detected = _detect_script(cmd, image, budget)
             plans = _short_passes(models, always, detected) if always else passes_for(models, detected)
-        if always and (stopped is not None or start.short in (LIMIT, JOB_TIME)):
-            plans = [plan for plan in plans if not _same_pass(plan, always)]
+        if always and (stopped is not None or start.short in (LIMIT, JOB_TIME)) and _same_pass(plans[0], always):
+            plans = []  # the short way would repeat the stopped pass, and a vertical pass alone is no reading of the page
         for lang, psm in plans:
             try:
                 readings.append(_read(cmd, image, lang, psm, Path(tmp), budget))

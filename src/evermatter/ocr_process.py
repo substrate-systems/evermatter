@@ -1,10 +1,10 @@
-"""Run one external reading program inside limits, at a low priority, and end it with every child of its own.
+"""Run one external reading program inside limits, at a low priority, and end it with its child processes.
 
 The limit that decides is processor time, so a busy machine does not stop a program that works. A program that
-hangs is one whose processor time did not grow over many looks in a row. Looks are counted and not the clock, so
-neither a crowded machine nor one that slept ends a healthy program. A look that cannot measure counts for nothing;
-while none can, the clock ends the program instead. The program stays in the process group of its caller, so whoever
-stops the media process and its tools as a group still reaches it.
+hangs is one whose processor time did not grow over many looks in a row. Looks are counted and not the clock, so the
+time that a machine sleeps does not count, and a program that gets little of a crowded machine goes on. A look that
+cannot measure counts for nothing; while none can, the clock ends the program instead. The program stays in the
+process group of its caller, so whoever stops the media process and its tools as a group still reaches it.
 
 Each platform measures, lowers and ends a process its own way; `_Posix` and `_Windows` hold those parts.
 """
@@ -76,7 +76,7 @@ class _Platform(Protocol):
         """Processor time so far, or None when the platform does not say."""
 
     def end(self, process: subprocess.Popen[bytes]) -> None:
-        """End the process and every child of its own."""
+        """End the process and its child processes."""
 
 
 class _Posix:

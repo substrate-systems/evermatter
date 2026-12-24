@@ -29,19 +29,21 @@ _INCOMPLETE_PART = "incomplete"
 #: What made a reading incomplete: the usual limit, the larger limit of a reading that a person asked for, restarts
 #: that cut its full readings, or the end of the time that the media process gives one job.
 LIMIT, LARGER_LIMIT, RESTARTS, JOB_TIME = "limit", "larger-limit", "restarts", "job-time"
+#: Why a file was not read at all: its passes stopped working before their time was used.
+HANG = "hang"
 # An incomplete text opens with one line: these two ends, and between them what cut the reading and what can read the
 # rest (`incomplete_reason`). Any wording between the ends is a notice, those of other releases too.
 _NOTICE_OPENING = "[This text is incomplete: "
 _NOTICE_END = "]"
 _PICTURE_STOPPED = {
-    LIMIT: "the reading of this picture was stopped at its time limit",
-    LARGER_LIMIT: "the reading of this picture was stopped at its time limit, with four times the usual time as well",
+    LIMIT: "the reading of this picture was stopped before its end",
+    LARGER_LIMIT: "the reading of this picture was stopped before its end, with four times the usual time as well",
     RESTARTS: "restarts cut the reading of this picture short repeatedly",
     JOB_TIME: "the reading of this picture did not end in the time for one file",
 }
 _MORE_TIME = "To read it again with more time, reprocess the file."
 #: What a document's text says in the place of a page that was stopped, before what was read of the page.
-PAGE_NOTICE = "[The reading of this page was stopped at its time limit, so some or all of its text is missing.]"
+PAGE_NOTICE = "[The reading of this page was stopped before its end, so some or all of its text is missing.]"
 # The pages one notice names; the text says the rest at each page.
 _NAMED_PAGES = 20
 #: What a search hit's label says about such a file.
@@ -230,7 +232,7 @@ def with_incomplete_notice(text: str, cause: str, pages: Sequence[int] = (), *, 
     named = ", ".join(map(str, pages[:_NAMED_PAGES]))
     more = f" and {len(pages) - _NAMED_PAGES} more" if len(pages) > _NAMED_PAGES else ""
     if pages:
-        stopped = f"the reading of page {named}{more} was stopped at its time limit"
+        stopped = f"the reading of page {named}{more} was stopped before its end"
         stopped += ", with four times the usual time as well" if cause == LARGER_LIMIT else ""
     else:
         stopped = _PICTURE_STOPPED[cause]
