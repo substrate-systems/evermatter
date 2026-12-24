@@ -11,7 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -38,21 +38,35 @@ pub struct Control {
     cancelled: AtomicBool,
     /// The request's connection: a peer that hung up reads no reply.
     door: Option<RawFd>,
+    /// A test's own clock: how many looks at it are left before the deadline. A release build never has one.
+    looks: Option<AtomicI64>,
 }
+
+/// The number in the file that this variable names is a test's own clock, so the machine's speed decides nothing.
+const LOOKS: &str = "EVERMATTER_READ_ENGINE_LOOKS";
 
 impl Control {
     pub fn new(deadline: Instant, door: Option<RawFd>) -> Control {
+        let given = std::env::var_os(LOOKS).filter(|_| cfg!(debug_assertions));
+        let looks = given.and_then(|file| std::fs::read_to_string(file).ok()?.trim().parse().ok());
         Control {
             deadline,
             cancelled: AtomicBool::new(false),
             door,
+            looks: looks.map(AtomicI64::new),
         }
     }
 
     /// Whether the deadline is over: the check between rows, whose short statements end before SQLite calls the
     /// progress handler. Work that stops here refuses, for Python knows no answer from a part.
     pub fn late(&self) -> bool {
-        Instant::now() >= self.deadline
+        let over = |looks: &AtomicI64| looks.fetch_sub(1, Ordering::Relaxed) <= 0;
+        self.looks.as_ref().is_some_and(over) || Instant::now() >= self.deadline
+    }
+
+    /// The reason for a reading that gave no answer: the one to stop now, or `otherwise` while there is time.
+    pub fn refusal(&self, otherwise: Reason) -> Reason {
+        self.stop_reason().unwrap_or(otherwise)
     }
 
     /// The reason to stop now, if any. A cancellation wins: the worker is waiting on it.

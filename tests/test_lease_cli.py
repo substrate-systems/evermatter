@@ -16,6 +16,8 @@ from evermatter.__main__ import main
 from evermatter.cli_ops import OpError
 from evermatter.writer_lease import LeaseRecord, SchemaAdmission
 
+REAL_CLIENT = writer_lease.LeaseCoordinatorClient
+
 
 class FakeCoordinatorClient:
     def __init__(self, config) -> None:  # noqa: ANN001
@@ -178,6 +180,22 @@ def test_lease_schema_admission_is_an_exit_code_gate_for_deployment(
     assert main(["lease", "schema-admission", "--schema-version", "4", "--json"]) == 0
     admitted = json.loads(capsys.readouterr().out)
     assert admitted["admitted"] is True
+
+
+@pytest.mark.parametrize("output", [[], ["--json"]])
+def test_an_operator_token_of_two_lines_is_refused_and_not_printed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], output: list[str],
+) -> None:
+    """The HTTP client puts a header that it refuses into its error, so the token must not get that far."""
+    first, second = "invented" + "-first", "invented" + "-second"
+    monkeypatch.setattr(writer_lease, "LeaseCoordinatorClient", REAL_CLIENT)
+    monkeypatch.setenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", f"{first}\n{second}")
+
+    assert main(["lease", "schema-admission", "--schema-version", "4", *output]) == 1
+
+    said = "".join(capsys.readouterr())
+    assert first not in said and second not in said
+    assert "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN must hold no control character" in said
 
 
 def test_a_command_refused_for_its_lease_settings_prints_only_its_refusal(

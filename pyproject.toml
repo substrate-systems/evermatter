@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.259.1" # x-release-please-version
+version = "0.260.0" # x-release-please-version
 description = "Memory and knowledge for AI assistants, over owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"

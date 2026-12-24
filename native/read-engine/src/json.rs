@@ -62,34 +62,31 @@ impl Serialize for J {
     }
 }
 
-/// `repr(float)` for a finite float: the shortest digits that read back, with Python's exponent rule.
+/// `repr(float)`: the shortest digits that read back, in exponent form below 1e-4 and from 1e16.
 fn float_repr(value: f64) -> String {
-    let shortest = format!("{value:e}");
-    let (mantissa, exponent) = shortest
-        .split_once('e')
-        .expect("LowerExp writes an exponent");
-    let exponent: i32 = exponent.parse().expect("LowerExp writes a whole exponent");
-    if (-4..16).contains(&exponent) {
-        let plain = value.to_string();
-        return if plain.contains('.') {
-            plain
-        } else {
-            plain + ".0"
-        };
+    if value.is_nan() {
+        return "nan".into();
     }
-    let sign = if exponent < 0 { '-' } else { '+' };
-    format!("{mantissa}e{sign}{:02}", exponent.abs())
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    let text = pydantic_float(value);
+    if let Some((digits, exponent)) = text.split_once("e-") {
+        return format!("{digits}e-{exponent:0>2}");
+    }
+    if value == 0.0 || value.abs() >= 1e-4 {
+        return text;
+    }
+    let (first, rest) = text.trim_start_matches(['-', '0', '.']).split_at(1);
+    let (sign, point) = (if value < 0.0 { "-" } else { "" }, if rest.is_empty() { "" } else { "." });
+    format!("{sign}{first}{point}{rest}e-05")
 }
 
-/// A finite float as pydantic-core writes it: `repr`, but with no zero before a one-digit negative exponent, and
-/// no exponent at all for the first one that `repr` uses.
+/// A float as pydantic-core and serde_json write it: `repr`, but with no zero before a one-digit negative exponent, and
+/// no exponent at all for the first one that `repr` uses. Of two shortest texts that are equally near they take the even
+/// one, as Python does. Rust's own `{}` takes the greater one.
 fn pydantic_float(value: f64) -> String {
-    let text = float_repr(value);
-    match text.split_once("e-0") {
-        Some((_, "5")) => value.to_string(),
-        Some((mantissa, exponent)) => format!("{mantissa}e-{exponent}"),
-        None => text,
-    }
+    serde_json::Value::from(value).to_string()
 }
 
 /// Python stops at this many digits when it converts a whole number (`sys.get_int_max_str_digits`).
@@ -333,6 +330,32 @@ mod tests {
             (-0.0, "-0.0"),
         ] {
             assert_eq!(J::Float(value).mcp_text(), text);
+        }
+    }
+
+    /// Catches another last digit for a number that lies halfway between two texts. Python then finds another hash of the
+    /// row than the engine, and saves nothing more in that collection.
+    #[test]
+    fn a_float_has_the_text_that_python_gives_it() {
+        for (value, text) in [
+            (8_800_000_001.0 / 1024.0, "8593750.000976562"),
+            (65_537.0 / 131_072.0, "0.5000076293945312"),
+            (-129.0 / 2_097_152.0, "-6.151199340820312e-05"),
+            (2f64.powi(-25), "2.9802322387695312e-08"),
+            (2f64.powi(-24), "5.960464477539063e-08"),
+            (2f64.powi(-44), "5.684341886080802e-14"),
+            (2f64.powi(60), "1.152921504606847e+18"),
+            (1e-5, "1e-05"),
+            (0.0001, "0.0001"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (1e23, "1e+23"),
+            (5e-324, "5e-324"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (0.0, "0.0"),
+            (f64::NEG_INFINITY, "-inf"),
+        ] {
+            assert_eq!(float_repr(value), text);
         }
     }
 

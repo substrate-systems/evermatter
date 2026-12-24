@@ -932,6 +932,34 @@ def test_single_host_coordination_refuses_origins_that_cannot_prove_locality(url
         })
 
 
+_CREDENTIALS = ("EVERMATTER_WRITER_LEASE_TOKEN", "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN")
+
+
+@pytest.mark.parametrize("setting", _CREDENTIALS)
+@pytest.mark.parametrize("control", ["\r", "\n", "\t", "\0", "\x7f", "\x85"])
+def test_a_lease_credential_with_a_control_character_is_refused_by_the_name_of_its_setting(setting, control) -> None:
+    from evermatter.writer_lease import configured_schema_fence_operator_client
+
+    given = {
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
+        **{name: f"{name[-14:]}-first second" for name in _CREDENTIALS},
+    }
+    assert configured_schema_fence_operator_client(given) is not None
+    given[setting] = given[setting].replace(" ", control)
+    with pytest.raises(ValueError) as refused:
+        configured_schema_fence_operator_client(given)
+    assert str(refused.value) == f"WRITER_LEASE_CONFIG: {setting} must hold no control character"
+
+
+def test_a_lease_configuration_shows_no_credential() -> None:
+    config = LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_TOKEN": " invented\n"})
+    assert config.token == "invented"
+    assert "invented" not in repr(config) and "token" not in repr(config)
+
+
 def test_collection_recovery_explains_a_retired_lease_instead_of_raising(tmp_path, monkeypatch, capsys):
     from evermatter import __main__
 

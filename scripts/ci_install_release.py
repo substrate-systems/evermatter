@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -25,20 +26,25 @@ import urllib.request
 from pathlib import Path
 
 
+# Seconds before each new try. Every shard of a run asks the same host in the same minute, so a rate limit outlasts
+# a few seconds, and up to half of each wait is added at random so that the shards do not ask together again.
+RETRY_WAITS = (15, 30, 60)
+
+
 def _download(url: str, target: Path) -> None:
-    for attempt in range(4):
+    for attempt in range(len(RETRY_WAITS) + 1):
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
                 target.write_bytes(response.read())
             return
         except urllib.error.HTTPError as error:
             # A missing release or tag is final; only server and rate-limit errors are transient.
-            if attempt == 3 or (error.code < 500 and error.code != 429):
+            if attempt == len(RETRY_WAITS) or (error.code < 500 and error.code != 429):
                 raise
         except OSError:
-            if attempt == 3:
+            if attempt == len(RETRY_WAITS):
                 raise
-        time.sleep(2**attempt)
+        time.sleep(RETRY_WAITS[attempt] * random.uniform(1, 1.5))
 
 
 def main(version: str, venv: str, sha: str, env_name: str) -> None:

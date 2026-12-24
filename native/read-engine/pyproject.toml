@@ -6,7 +6,7 @@ build-backend = "maturin"
 
 [project]
 name = "evermatter-core"
-version = "0.259.1" # x-release-please-version
+version = "0.260.0" # x-release-please-version
 description = "Optional native read engine for the Evermatter service of the same version"
 requires-python = ">=3.11"
 license = "FSL-1.1-ALv2 AND Apache-2.0"
