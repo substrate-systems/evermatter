@@ -6,8 +6,8 @@ The same reply also cuts the list of the person's own skills down to a count. Th
 
 ## What Changes
 
-- A default connector recall asks the engine for whole profiles, through a budget of its own.
-- The profiles stand beside the size that the caller asked for, and the fit no longer takes them away.
+- A connector recall of the default size or more asks the engine for whole profiles, through a budget of its own.
+- The profiles stand beside the size that the caller asked for, last in the reply, and the fit no longer takes them away.
 - A profile that is still cut says how many lines are missing.
 - When the skills' descriptions do not fit, the reply names the skills.
 
@@ -15,7 +15,7 @@ The same reply also cuts the list of the person's own skills down to a count. Th
 
 ### Modified Capabilities
 
-- `domain-profiles`: a default connector recall has its own profile budget.
+- `domain-profiles`: a connector recall of the default size or more has its own profile budget.
 - `context-activation`: profiles and skill names stand beside the caller's size.
 - `vault-skills`: a short reply names the skills that it does not describe.
 

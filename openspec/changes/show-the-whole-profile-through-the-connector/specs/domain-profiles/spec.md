@@ -25,7 +25,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **THEN** Each profile SHALL fit whole lines within the vault's `budgets.domain_profile_max_chars`.
 - **AND** All domain profiles together SHALL fit within `budgets.profiles_max_chars`.
 - **AND** Both are vault-owned activation conventions, with shipped defaults of 1200 and 2400. Each accepts a whole number in 0..8000.
-- **AND** For a default connector recall of at least the default size, the vault's `budgets.connector_profiles_max_chars` SHALL take the place of both when it is larger and neither is 0. Its shipped default is 12000 and it accepts a whole number in 0..16000.
+- **AND** For a compact connector recall of at least the default size, `budgets.connector_profiles_max_chars` SHALL take the place of each of the two budgets that is smaller, unless one of them is 0. Its shipped default is 12000 and it accepts a whole number in 0..16000.
 - **AND** The block SHALL have its own bound. It SHALL neither reduce the request's `max_chars` nor count in `budget.used_chars`.
 
 #### Scenario: The profile block applies the fitting and release rules
@@ -146,7 +146,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 
 ### Requirement: A connector recall brings the whole profile of the product
 
-A default connector recall SHALL bring every line of a touched profile that the caller may see, while the budget for connector recalls holds it. A profile without room SHALL be named and SHALL NOT count as delivered. A profile that is cut SHALL say how many lines are missing.
+A compact connector recall of at least the default size SHALL bring every line of a touched profile that the caller may see, while the budget for connector recalls holds it. A profile without room SHALL be named and SHALL NOT count as delivered. Each profile SHALL state its number of lines before the lines, and a cut one how many are missing.
 
 #### Scenario: A goal past the ordinary budget
 - **WHEN** an assistant without hooks recalls for the first time about a product whose profile is longer than the ordinary budget
@@ -157,7 +157,7 @@ A default connector recall SHALL bring every line of a touched profile that the 
 - **THEN** the second reply holds every line of the second profile
 
 #### Scenario: The last goal was edited
-- **WHEN** the last line of a delivered profile changes and the next message is about the same product
+- **WHEN** the last line of a delivered profile that fits the budget changes and the next message is about the same product
 - **THEN** the reply holds the whole profile with the new line
 
 #### Scenario: A small recall came first
