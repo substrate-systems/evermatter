@@ -18,9 +18,10 @@ import os
 import random
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -409,19 +410,78 @@ def test_a_call_that_is_wrong_waits_for_no_lock_and_a_right_one_does(binary, tmp
     assert [answer["refused"] for answer in said] == ["action", "snooze_date", "clock", "action", "reason", "clock", "state_busy", "state_busy"]
 
 
-def test_a_stamp_that_comes_while_the_engine_waits_is_the_newest(binary, tmp_path):  # noqa: F811
-    """Catches a fingerprint, or a disposition, that was looked up before the lock."""
-    store = new_vault(tmp_path / "vault", stored(state(surfaced=shown((ITEM, FIRST, "2026-07-01T10:00:00Z")))))
+def while_it_waits(program: str, folder: Path, raw: bytes | None, change: Callable[[Path], object]) -> list[tuple[str | None, bytes | None]]:
+    """The reply and the file of Python, then of the engine, when `change` replaces the state while a dismissal waits for its lock."""
+    ended = []
+    for side in ("python", "engine"):
+        store, asked, said = new_vault(folder / side, raw), advisory(), []
+        with store.locked():
+            if side == "engine":
+                waiting = Engine(program, folder / "asked", [("0", store, asked)]).begun()
+            else:
+                thread = threading.Thread(target=lambda store=store, asked=asked, said=said: said.append(python(store, asked)[0]))
+                thread.start()
+            time.sleep(1)  # the call has read the state, and has only the lock left to wait for
+            change(store.path)
+        if side == "engine":
+            said = [answer.get("reply") for answer in waiting.ended()]
+        else:
+            thread.join()
+        ended.append((said[0], content(store)))
+    return ended
+
+
+SHOWN_AT = "2026-07-01T10:00:00Z"
+SEEN = stored(state(surfaced=shown((ITEM, FIRST, SHOWN_AT))))
+#: What the state is before a dismissal waits, what another writer makes of it meanwhile, and the records that then stand.
+MEANWHILE: dict[str, tuple[bytes | None, bytes | None, list[str] | None]] = {
+    "a_newer_stamp": (SEEN, stored(state(surfaced=shown((ITEM, FIRST, SHOWN_AT), (ITEM, SECOND, "2026-07-01T10:00:01Z")))), [f"{ITEM}:{FIRST}"]),
+    "an_equal_stamp_in_its_place": (SEEN, stored(state(surfaced=shown((ITEM, SECOND, SHOWN_AT)))), [f"{ITEM}:{FIRST}"]),
+    "an_equal_stamp_beside_it": (SEEN, stored(state(surfaced=shown((ITEM, FIRST, SHOWN_AT), (ITEM, SECOND, SHOWN_AT)))), [f"{ITEM}:{FIRST}"]),
+    "another_family_in_the_stamp": (SEEN, stored(state(surfaced=shown((ITEM, FIRST, SHOWN_AT), family="near-duplicate"))), [f"{ITEM}:{FIRST}"]),
+    "another_decision": (SEEN, stored(state(records={f"{NEXT}:{SECOND}": record("dismiss")})), [f"{ITEM}:{FIRST}", f"{NEXT}:{SECOND}"]),
+    "a_file_that_vanishes": (SEEN, None, [f"{ITEM}:{FIRST}"]),
+    "a_file_that_appears": (None, SEEN, []),
+    "a_file_that_breaks": (SEEN, b"{", None),
+}
+
+
+@pytest.mark.parametrize("case", MEANWHILE)
+def test_a_dismissal_is_of_the_stamp_that_was_the_newest_before_the_wait(binary, tmp_path, case):  # noqa: F811
+    """Catches a stamp or its family that is read inside the lock, and a state that is not read again there."""
+    before, meanwhile, standing = MEANWHILE[case]
+    theirs, ours = while_it_waits(binary, tmp_path, before, lambda path: path.unlink() if meanwhile is None else path.write_bytes(meanwhile))
+    assert theirs[1] is not None and ours == theirs
+    if standing is not None:
+        assert sorted(json.loads(theirs[1])["records"]) == standing
+
+
+def test_two_dismissals_at_once_are_of_what_both_were_shown(binary, tmp_path):  # noqa: F811
+    store = new_vault(tmp_path / "vault", SEEN)
     with store.locked():
-        waiting = Engine(binary, tmp_path / "asked", [("0", store, advisory()), ("1", store, family())]).begun()
-        time.sleep(0.4)
+        both = [Engine(binary, tmp_path / name, [(name, store, advisory(why=f"handled: {name}"))]).begun() for name in ("one", "two")]
+        time.sleep(1)
         payload = store.load()
         payload["surfaced"].update(shown((ITEM, SECOND, "2026-07-01T10:00:01Z")))
+        store._write(payload)
+    said = [json.loads(answer["reply"]) for each in both for answer in each.ended()]
+    assert [each["fingerprint"] for each in said] == [FIRST] * 2
+    held = store.load()
+    assert list(held["records"]) == [f"{ITEM}:{FIRST}"] and set(held["surfaced"]) == {f"{ITEM}:{FIRST}", f"{ITEM}:{SECOND}"}
+    assert held["records"][f"{ITEM}:{FIRST}"] in [each["decision"] for each in said]
+
+
+def test_a_family_is_quieted_as_the_state_is_after_the_wait(binary, tmp_path):  # noqa: F811
+    """Catches a disposition that was looked up before the lock."""
+    store = new_vault(tmp_path / "vault", SEEN)
+    with store.locked():
+        waiting = Engine(binary, tmp_path / "asked", [("0", store, family())]).begun()
+        time.sleep(0.4)
+        payload = store.load()
         payload["dispositions"][PLAIN] = {"disposition": "normal", "quiet_offered_at": "2026-07-01T10:00:01Z"}
         store._write(payload)
-    said, quieted = (json.loads(answer["reply"]) for answer in waiting.ended())
-    assert said["fingerprint"] == SECOND and quieted["quiet_offered_at"] == "2026-07-01T10:00:01Z"
-    assert list(store.load()["records"]) == [f"{ITEM}:{SECOND}"]
+    [quieted] = waiting.ended()
+    assert json.loads(quieted["reply"])["quiet_offered_at"] == "2026-07-01T10:00:01Z"
 
 
 def test_another_writer_between_two_decisions_keeps_its_own(binary, tmp_path):  # noqa: F811
