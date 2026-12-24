@@ -215,11 +215,14 @@ def test_an_invalid_document_form_is_refused_before_issuing_a_ticket(upload_env,
 
 
 @pytest.mark.parametrize("sent", [{"upload": {"path": "/data/recording.wav"}}, {"content": "The harbor light was out.\n"}])
-def test_a_project_key_that_no_save_takes_is_refused_by_name_before_any_ticket(upload_env, source_schema, sent):  # noqa: F811
+@pytest.mark.parametrize(("key", "says"), [
+    ("Harbor Light", "is not a valid slug .*Use 'harbor-light'"), ("project-alhpa", "a typo of existing key 'project-alpha'")])
+def test_a_project_key_that_no_save_takes_is_refused_by_name_before_any_ticket(  # noqa: F811
+    upload_env, source_schema, key, says, sent,  # noqa: F811
+):
     """The file arrived first, and the save then failed without a word about the project."""
-    refusal = r"INVALID_SOURCE: project key 'Harbor Light' is not a valid slug .*Use 'harbor-light'"
-    with pytest.raises(ValueError, match=refusal):
-        _save_source(upload_env, source_schema, projects=["Harbor Light"], **sent)
+    with pytest.raises(ValueError, match=f"INVALID_SOURCE: project key '{key}' .*{says}"):
+        _save_source(upload_env, source_schema, projects=[key], **sent)
 
 
 def test_a_compound_source_with_an_import_id_gets_no_ticket(upload_env, source_schema, monkeypatch):  # noqa: F811
