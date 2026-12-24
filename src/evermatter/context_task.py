@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from . import (
+    access,
     activation_conventions,
     context_roles,
     find_corpus,
@@ -177,6 +178,9 @@ def _admission_leg(root: Path, source_ref: str, caller: Any) -> str | None:
     path = (root / source_ref).resolve()
     if not path.is_relative_to(root.resolve()) or path.relative_to(root.resolve()).as_posix() != source_ref:
         return "confinement"
+    # The owner's own rules hide a page from the owner's agents too, and the catalogue may be older than they are.
+    if not access.is_indexable(root, source_ref):
+        return "excluded"
     if not caller.sees(source_ref):
         return "caller"
     visibility = egress.page_visibility(root, source_ref, purpose=caller.purpose)

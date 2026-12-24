@@ -229,6 +229,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             owners.finish()
             if attempt.shadow or attempt.sampled:
                 attempt.kept_back = read_door.filtered(reply, result)
+                attempt.lets_go = read_door_recall.let_go(answer) if recall else None
             if not isinstance(result, dict) or "error" in result:
                 # A refusal is worded, logged and timed by the worker.
                 raise Pass("refused")
