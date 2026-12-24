@@ -2933,7 +2933,7 @@ def _parse_all(
     append_only: bool = False,
     select: Callable[[str, bytes | None], bool] | None = None,
 ) -> audit_pages.HeldPages:
-    """Parse the admitted Markdown pages in the knowledge base.
+    """Parse the admitted Markdown pages in the knowledge base. A page in an `excluded` folder is none, for any caller.
 
     `select` runs before authorization: an unselected page is never admitted
     or parsed, so a check whose findings can come only from marked pages pays
@@ -2946,6 +2946,7 @@ def _parse_all(
     admitted = (
         egress.restricted_release_filter(vault_root) if keep is _AUDIT_RELEASE_DEFAULT else keep
     )
+    admitted = access.outside_excluded(vault_root, admitted)
     from . import find_corpus, semantic_contract
 
     pages = audit_pages.HeldPages()
@@ -8978,11 +8979,14 @@ def _entity_recurrence_resolution_entries(
     # enumerated rather than because of what the vault holds.
     from . import find_corpus
 
+    indexable = access.indexable_filter(vault_root)[1]
     for md_path in _walk_vault_md(vault_root):
         try:
-            entries[find_corpus.page_relative_path(md_path, vault_root)] = None
+            rel_path = find_corpus.page_relative_path(md_path, vault_root)
         except (OSError, ValueError):
             continue
+        if indexable is None or indexable(rel_path):
+            entries[rel_path] = None
     for rel_path, title in titles:
         entries[str(rel_path)] = title
     return entries
