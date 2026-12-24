@@ -37,6 +37,8 @@ The rule therefore also covers `waiting`, `cancelled` and a vault's own statuses
 
 Three refusal texts become too strict: "candidate plans must be active, uncommitted, and inbox", "active, blocked, and completed plans require committed non-inbox intent", and the hint "once committed, … takes an active parent". An assistant that follows one of them still writes a valid item. They are served texts, so release B corrects them.
 
+One reply changes with the rule itself. A refusal names what the item still lacks. An uncommitted inbox item that is set to `completed` now lacks only the commitment, so the refusal no longer names a horizon.
+
 Alternatives:
 
 - **A new commitment value for "said by the person", with `agreed: true`** (runner-up). It reaches the same part of the agenda, and the parent rule does not see it. But it still needs the relaxed candidate rule, and a registry entry. It gives a promise two names, and triage must change it to `committed` before the item can be planned.

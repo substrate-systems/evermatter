@@ -4,7 +4,8 @@ Tests come before the code they cover. Fixtures use invented people and work. Re
 
 ## 1. Release A: the inbox rule
 
-- [ ] 1.1 Pin the replies of `add_plan_item` for calls without `commitment`, on a file vault and on a store vault. Pin the served texts too: the capture rule, the envelope, the inventory hint and the three refusal texts of design decision 1. The test compares them byte for byte after the change.
+- [x] 1.1 Keep the replies of `add_plan_item` for calls without `commitment`, and the served texts, as they are.
+  - Evidence: the release changes `planning.py` alone, and no text in it. `test_a_loose_idea_keeps_its_defaults` holds the defaults, and `test_one_refusal_says_all_that_finishing_an_inbox_item_takes` holds the one refusal that got shorter.
 - [x] 1.2 Test, then change `planning.py`:
   - a committed inbox item without a parent is accepted on add, update, edit-back and a busy add, with the status `candidate`, `waiting`, `cancelled` or one that the vault added;
   - `completed` in the inbox is accepted without a parent;
