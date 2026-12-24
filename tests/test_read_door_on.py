@@ -8,6 +8,7 @@ engine and for the worker. ``native/test_read_door_service.py`` runs all of it i
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -61,7 +62,7 @@ def mcp(structured: dict) -> bytes:
 
 class Service:
     """The ingress with a door that is on and a worker behind it. ``engine`` answers in the door, ``worker`` in the
-    worker; each returns the reply, or for the engine None after it named a reason."""
+    worker; each returns the reply, or the status of a refusal, or for the engine None after it named a reason."""
 
     def __init__(self, root):
         self.engine = lambda attempt: mcp(REPLY)
@@ -98,7 +99,8 @@ class Service:
         body = found(*of)
         if asyncio.iscoroutine(body):
             body = await body
-        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+        status, body = (body, None) if isinstance(body, int) else (200, body)
+        await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"application/json")]})
         await send({"type": "http.response.body", "body": body or b""})
         return body is not None
 
@@ -941,6 +943,66 @@ def test_a_page_that_the_door_did_not_let_go_counts_at_once_whatever_map_the_wor
     """Catches a hidden page that goes on being served for as long as the worker is behind."""
     assert recalls(LATER, EARLIER, second, lets_go=(MOORINGS,)) == {"same": 0, "differs": 1}
     assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["activate_context"]["classes"]
+
+
+def test_a_page_that_the_door_did_not_let_go_takes_the_recall_from_it_whatever_the_store_did(on, recalls, monkeypatch):
+    """Catches a busy store that keeps a recall which shows what this door's own release check never let go."""
+    commits = itertools.count()
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits)),))
+    now = mapped(MOORINGS)
+    assert recalls(LATER, now, now, lets_go=(MOORINGS,)) == {"same": 0, "differs": 1}
+    assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["activate_context"]["classes"]
+
+
+def test_a_page_that_the_door_wrongly_let_go_takes_the_recall_from_it_at_the_first_still_second_read(on, recalls, monkeypatch):
+    """Catches a door whose own release check is wrong, and that shows a hidden page for as long as nobody can say that it
+    did not just go. Beside a commit it may have, so the reads count and the recall stays. A still store explains nothing."""
+    commits, still = itertools.count(), []
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: () if still else (("store", 0, next(commits)),))
+    now = mapped(MOORINGS)
+
+    def in_door(attempt):
+        attempt.command, attempt.lets_go = read_door.RECALL, {MOORINGS, FOG}.__contains__
+        return mcp(LATER)
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = in_door, lambda: mcp(now)
+            for reads in (1, 2):
+                assert await on.read("recall_context", gets=LATER) == "served"
+                found = await on.compared(read_door.RECALL)
+                assert found["differs"]["count"] == reads and DOOR.status()["withdrawn"] == {}
+            still.append(True)
+            assert await on.read("recall_context", gets=LATER) == "served"
+            await on.compared(read_door.RECALL)
+            assert await on.read("recall_context", gets=now) == "withdrawn"
+
+    asyncio.run(scenario())
+    assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["activate_context"]["classes"]
+
+
+@pytest.mark.parametrize(("then", "counts", "withdrawn"), [
+    (401, {"login_ended": 1}, []), (REPLY, {"differs": 1}, ["read_memory"]), (None, {"differs": 1}, []),
+], ids=["the door refuses it then as well", "the door lets it in again", "the door does not say"])
+def test_a_login_that_ends_between_the_two_reads_is_no_fault_of_the_door(on, then, counts, withdrawn):
+    """Catches a right door that counts as one which let a stranger in, because a login ended after its reply and before the
+    worker's, and a door that does let a refused login in and is excused by that."""
+    def in_door(attempt):
+        reply = REPLY if len(on.in_door) == 1 else then
+        attempt.owners = isinstance(reply, dict)
+        return mcp(reply) if attempt.owners else reply
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = in_door, lambda: 401
+            assert await on.read() == "served"
+            return await on.compared()
+
+    found = asyncio.run(scenario())
+    got = {**found["not_compared"], **{verdict: found[verdict]["count"] for verdict in ("same", "differs")}}
+    assert {verdict: count for verdict, count in got.items() if count} == counts and found["sampled"] == 1, found
+    assert ("what the caller may not see" in found["summary"]) is False and list(DOOR.status()["withdrawn"]) == withdrawn
+    assert len(on.in_door) == len(on.in_worker) == 2
 
 
 def test_a_recall_that_the_worker_cannot_answer_without_its_earlier_map_is_not_compared(on, recalls):

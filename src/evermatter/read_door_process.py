@@ -519,8 +519,12 @@ class Gate:
         release's door serves the command no longer. If not, the first result stands: the caller got that reply. The row
         of the first copy says that it was wrong, so a door that has started again since knows it as well. A
         commit excuses no reply that shows what the caller may not see, so one of those confirms a first wrong reply at
-        any store. Beside an earlier map that is a page which this door's own release step did not let go. One that it
-        let go may be newer than the map, so there a commit leaves the pair not compared.
+        any store. In a recall that is a page which this door's own release step did not let go. One that it let go may be
+        newer than the worker's earlier map, and there a commit leaves the pair not compared. Or it went before the worker
+        read. Then the first row stays, and only a second read at a store that stood still confirms it.
+
+        A login may end between the two reads of a served reply. When both sides refuse it in the second read, the first
+        one counts as not compared (``read_door_shadow.LOGIN_ENDED``). A door that lets it in again was wrong.
 
         A recall that the worker answered from an earlier map is no wrong reply yet. The worker answers that one again,
         without the map, and the engine's first reply is judged by it: an engine that has caught up meanwhile cannot
@@ -567,7 +571,8 @@ class Gate:
         def settle() -> bool:
             """Keep the result. True when both are to read once more."""
             compared, marks, canary, behind, uneven = None, None, read_door.is_canary(body), False, False
-            let_in = worker is not None and worker.status is not None and worker.status not in read_door.NOT_LET_IN
+            refused = worker is not None and worker.status in read_door.NOT_LET_IN
+            let_in = worker is not None and worker.status is not None and not refused
             reads: list[read_door_shadow.Read] = []
             tallies = [read_door_shadow.Tally(told, why, count)
                        for told, why, count in (() if worker is None else worker.unasked)]
@@ -594,23 +599,28 @@ class Gate:
             earlier = None if first is None else DOOR.shadow.compared(first)
             doubted = sampled and earlier is not None and bool(
                 read_door_shadow.forbidding(earlier.verdict, earlier.classes))
-            if doubted and not confirmed and attempt.served and reply_judge.GOVERNANCE in wrong:
+            if doubted and not confirmed and attempt.served and reply_judge.GOVERNANCE in wrong and not compared.let_go:
                 confirmed = True
                 DOOR.withdraw(command, wrong)
             gone = (earlier is not None and held is None and compared is not None and compared.verdict == "same"
                     and read_door_shadow.WORKER_BEHIND in (earlier.verdict, *earlier.classes))
             if gone:
                 compared = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
+            login = f"$.status.{worker.status}:value" if refused else None
+            ended = (earlier is not None and login in earlier.classes
+                     and bool(newer) and newer[0].get("status") in read_door.NOT_LET_IN)
+            if ended:
+                compared = read_door_shadow.Compared(read_door_shadow.LOGIN_ENDED, (login,))
             # When the first copy's row stands, it says that the read was not compared, or that the served reply was wrong.
-            stands = first is not None and not gone and (
+            stands = first is not None and not gone and not ended and (
                 compared is None or compared.verdict not in read_door_shadow.JUDGED or doubted and not confirmed)
             if stands:
                 pass
-            elif attempt.served or attempt.owners and (let_in or worker is None):
+            elif attempt.served or ended or attempt.owners and (let_in or worker is None):
                 asked_for, digest = read_door_shadow.named(command, arguments)
                 answered = read_door_shadow.SAMPLED if sampled else None
                 reads.append(read_door_shadow.Read(
-                    command, copy=copy, reason=answered if attempt.served else attempt.reason, compared=compared,
+                    command, copy=copy, reason=answered if attempt.served or ended else attempt.reason, compared=compared,
                     canary=canary, moved=moved,
                     request=asked_for if compared is not None and read_door_shadow.worth_repeating(compared) else None,
                     input=digest,

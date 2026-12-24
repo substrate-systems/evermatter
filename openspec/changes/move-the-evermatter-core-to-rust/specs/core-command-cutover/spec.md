@@ -202,7 +202,7 @@ While a read command is `on`, the service SHALL compare a sample of the replies 
 
 ### Requirement: A command goes back to Python once a served reply is proven wrong
 
-When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if the first pair differed without a move to explain it and the second one differs in what a caller may see. A move explains no difference in what a caller may see. No other result SHALL do so.
+When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if the first pair differed without a move to explain it and the second one differs in what a caller may see. A move explains no such difference, except a page of a recall that the core's own release check let go. No other result SHALL do so.
 
 #### Scenario: A second read confirms the difference
 
@@ -218,8 +218,24 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 
 #### Scenario: The core shows twice what a caller may not see
 
-- **WHEN** the served reply and the core's second reply both hold a page that Python's hide from the caller, and the store moves during both reads
+- **WHEN** the served reply and the core's second reply both hold a page that Python's hide from the caller and that the core's release check did not let go, and the store moves during both reads
 - **THEN** Python answers every later read of that command
+
+#### Scenario: Pages of a recall go one after the other
+
+- **WHEN** a page that the core's reply to a recall names is deleted before Python reads, and another one during the second read
+- **THEN** the core goes on to serve recalls, and the difference that was found once still counts
+
+#### Scenario: The core's release check is wrong
+
+- **WHEN** the core's recalls name a page that its release check wrongly let go, while the store moves during each read
+- **THEN** Python answers every later recall after the first second read during which the store stood still
+
+#### Scenario: A login ends between the two replies
+
+- **WHEN** the core has served a reply, Python refuses the login when it reads, and both refuse it in the second read
+- **THEN** the pair counts as not compared
+- **AND** Python answers every later read of that command when the core lets that login in again
 
 ### Requirement: Only clean comparisons of another release or the owner bring a withdrawn command back
 

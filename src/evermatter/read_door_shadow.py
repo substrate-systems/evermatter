@@ -45,7 +45,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -128,6 +128,9 @@ WORKER_BEHIND = "worker_behind"
 #: The verdict on such a recall when the second replies are equal and nobody judged the first one: a new process of the
 #: door no longer has it, or a commit came since. The engine that gave the first may have been wrong and be right by now.
 FIRST_REPLY_GONE = "first_reply_gone"
+#: The verdict on a read that the door answered and whose caller the worker did not let in, when the door does not let that
+#: login in either once both are asked again: it ended between the two reads.
+LOGIN_ENDED = "login_ended"
 #: Those of them after which a second read decides.
 _ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, TOLD_APART, WORKER_BEHIND)
 #: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files, and on a recall
@@ -447,6 +450,9 @@ class Compared:
     classes: tuple[str, ...] = ()
     #: How the two replies tell of failed saves differently, if they do: ``NOTICE_DIFFERED`` or ``NOTICE_UNKNOWN``.
     notice: str | None = None
+    #: Whether every page that only the engine named is one that the door's own release check had let go. Such a page may
+    #: be gone, or closed to the caller, since the door read. No row keeps this.
+    let_go: bool = field(default=False, compare=False)
 
 
 def _unavailable(ours: Answer) -> Compared | None:
@@ -634,7 +640,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         if gaps - same or not same:
             return Compared(WORKER_CUT, tuple(dict.fromkeys([*found, *excused, *apart])), notice)
     if classes := [*([reply_judge.GOVERNANCE] if beyond or alone or leaked else ()), *found, *alone]:
-        return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *([WORKER_CUT] if cut else ()), *apart])), notice)
+        return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *([WORKER_CUT] if cut else ()), *apart])), notice,
+                        let_go=bool(beyond) and harmless)
     explained = [cls for classes in excused.values() for cls in classes]
     return Compared(next(iter(excused), "same"), tuple(dict.fromkeys([*explained, *apart])), notice)
 
