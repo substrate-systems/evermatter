@@ -225,7 +225,7 @@ def _message(text: str) -> dict[str, Any]:
 def _same_or_text(text: str, structured: Any) -> Any:
     """The text of a reply that repeats its structured result, as a mark that it does; any other text as it is."""
     try:
-        return {"repeats": True} if json.loads(text) == structured else text
+        return {"repeats": True} if reply_judge.same(json.loads(text), structured) else text
     except ValueError:
         return text
 
