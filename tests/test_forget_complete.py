@@ -396,7 +396,7 @@ def test_deleted_rows_are_named_only_when_a_database_was_read_and_no_answer_deni
     database(store(home), "a row")
     after = search()
     assert after["notes"].count(reply.DELETED_ROWS) == 1
-    assert "but for what the notes say can still be there" in after["strongest_answer"]
+    assert "What the notes name can still be there" in after["strongest_answer"]
 
 
 # No stored file ends the search.

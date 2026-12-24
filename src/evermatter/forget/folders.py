@@ -23,6 +23,8 @@ UNVOUCHED = "a file of this kind can hold a key or a sign-in, so its text is not
 SECRET = "the words stand in a key or a token, which is not shown"  # noqa: S105 - a sentence for the reply
 CLOSED = "this folder is closed to assistants, so its text is not shown"
 HOMELESS = "a folder is closed to assistants and nothing says to which page this text belongs, so it is not shown"
+#: The reasons that go when the owner opens the folder.
+OF_A_CLOSED_FOLDER = (CLOSED, HOMELESS)
 SHARED_ENTRY = "several memories share this place and the entry does not say whose it is, so its text is not shown"
 OTHER_MEMORY = "the entry belongs to another memory, so its text is not shown"
 ON_ITS_PAGE = "a picture, a recording or a PDF is judged by the text on its own page"
@@ -194,11 +196,11 @@ class Places:
 
     def hidden(self, file: File) -> str:
         """Why the file is listed without its text; empty when it is shown."""
-        if file.folder.role != MEMORY:
-            return "" if self.words(file) is not None else UNVOUCHED
-        if self.closed(file.rel):
-            return CLOSED
-        if _family(file) is not None:
+        return CLOSED if file.folder.role == MEMORY and self.closed(file.rel) else self.unvouched(file)
+
+    def unvouched(self, file: File) -> str:
+        """Why no reply shows the text of the file, whatever folder is open; empty when only a closed folder can hide it."""
+        if file.folder.role != MEMORY or _family(file) is not None:
             return "" if self.words(file) is not None else UNVOUCHED
         dotted = any(part.startswith(".") for part in file.rel.split("/"))
         return UNVOUCHED if dotted and not file.rel.lower().endswith(".md") else ""

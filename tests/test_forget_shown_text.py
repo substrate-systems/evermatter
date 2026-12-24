@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import pickle
+import re
 import shutil
 import sqlite3
 from contextlib import closing
@@ -168,23 +169,23 @@ def test_a_text_in_two_bytes_without_a_mark_is_not_checked(home, encoding):  # n
 # Keys and tokens.
 
 
-def plant_secrets(root, tmp_path):
+def plant_secrets(root, tmp_path, key=KEY):
     """One invented secret in each store that keeps one, beside the word `created`."""
     base = state_paths.state_store_root()
     planted = {
-        write(base, "cli-sign-in/0f/tokens.json", json.dumps({"access": f"created {KEY}"})),
-        write(base, "cloud-export-keys/end-1.age-key", f"# created 2026\nAGE-SECRET-KEY-{KEY}\n"),
+        write(base, "cli-sign-in/0f/tokens.json", json.dumps({"access": f"created {key}"})),
+        write(base, "cloud-export-keys/end-1.age-key", f"# created 2026\nAGE-SECRET-KEY-{key}\n"),
     }
     helpers = tmp_path / "helpers"
     from evermatter._hooks import evermatter_continuation_checkpoint as checkpoint
 
     token = checkpoint.client_state_root(helpers, "claude") / ".activation" / "session-1.token"
-    write(token.parent, token.name, f"created {KEY}")
+    write(token.parent, token.name, f"created {key}")
     planted.add(".activation/session-1.token")
     folder = root / ".git"
-    write(folder, "config", f'[remote "created"]\n url = https://me:{KEY}@example.org/x.git\n')
-    write(root, ".env", f"created={KEY}\n")
-    write(root, ".obsidian/plugins/sync/data.json", json.dumps({"created": KEY}))
+    write(folder, "config", f'[remote "created"]\n url = https://me:{key}@example.org/x.git\n')
+    write(root, ".env", f"created={key}\n")
+    write(root, ".obsidian/plugins/sync/data.json", json.dumps({"created": key}))
     return planted | {".git/config", ".env", ".obsidian/plugins/sync/data.json"}
 
 
@@ -200,13 +201,15 @@ def test_a_secret_is_named_and_never_shown_also_when_the_call_names_its_file(hom
         assert KEY not in json.dumps(replies)
 
 
-def test_a_word_inside_a_key_finds_the_place_and_does_not_show_the_key(home, tmp_path):  # noqa: F811
+def test_a_whole_key_finds_the_place_and_is_not_shown_and_a_part_of_it_finds_nothing(home, tmp_path):  # noqa: F811
     planted = plant_secrets(home, tmp_path)
 
-    replies = parts(home, KEY[:8])
+    replies = parts(home, KEY)
 
     assert planted <= set().union(*map(found, replies))
     assert KEY not in json.dumps(replies)
+    for part in (KEY[:8], KEY[:-1], KEY[1:], KEY[4:9]):
+        assert not set().union(*map(found, parts(home, part)))
 
 
 def test_the_secret_of_the_catalogue_is_compared_and_hidden(home):  # noqa: F811
@@ -214,10 +217,15 @@ def test_the_secret_of_the_catalogue_is_compared_and_hidden(home):  # noqa: F811
     secret = catalogue.secret().decode()
     assert secret
 
-    replies = parts(home, secret[:12])
+    replies = parts(home, secret)
 
     assert ".context-catalogue.sqlite" in set().union(*map(found, replies)) and secret not in json.dumps(replies)
+    assert ".context-catalogue.sqlite" not in set().union(*map(found, parts(home, within_a_word(secret))))
 
+
+def within_a_word(secret):
+    """The longest run of letters and digits in a key, without its last sign, so that it is no whole word."""
+    return max(re.findall(r"[^\W_]+", secret), key=len)[:-1]
 
 
 def test_the_token_of_a_stored_reply_stays_hidden_beside_its_result(home):  # noqa: F811
@@ -233,8 +241,9 @@ def test_the_token_of_a_stored_reply_stays_hidden_beside_its_result(home):  # no
     assert any("Swimming" in entry["text"] or "swimming" in entry["text"] for entry in shown)
     for secret in secrets:
         assert secret not in json.dumps(replies)
-        hidden = parts(home, secret[:12])
+        hidden = parts(home, secret)
         assert store.name in set().union(*map(found, hidden)) and secret not in json.dumps(hidden)
+        assert store.name not in set().union(*map(found, parts(home, within_a_word(secret))))
 
 
 def tokens_in(store):

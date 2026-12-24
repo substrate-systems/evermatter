@@ -187,7 +187,8 @@ def _answer(
             len(run.places), len(run.ties.items), sum((unread + left).values()),
             elsewhere=not places.helpers_here, complete=complete,
         ),
-        "next_steps": reply.steps(more=True),
+        # With room for the longest steps; the right ones follow when the places are listed.
+        "next_steps": reply.steps(more=True, closed=len(run.places) if scan.homes.closed else 0),
         "strongest_answer": reply.STRONGEST_ANSWER,
         "notes": _notes(words, known, run, complete=complete, counted=counted),
         "found": [], "found_not_shown": len(run.places),
@@ -217,10 +218,9 @@ def _answer(
         listed["not_read"] = len(run.ties.items) - after.item + sum(number < after.item for number in run.withheld)
         if run.withheld:
             answer["notes"].append(reply.KEPT_BACK)
-    if not complete or answer["found_not_shown"] or after.item < len(run.ties.items):
+    if more := not complete or answer["found_not_shown"] > 0 or after.item < len(run.ties.items):
         listed["next"] = f"{run.name}:{after.place}:{after.item}:{after.offset}:{part.going_on[:16] or _check(run, after)}"
-    elif not any("full" in entry for entry in part.found):
-        answer["next_steps"] = reply.steps(more=False)
+    answer["next_steps"] = reply.steps(more=more or any("full" in entry for entry in part.found), closed=len(run.closed))
     try:
         answer["diagnostics"]["not_checked_paths"] = part.paths(list(run.unread))
     except Stopped:
@@ -233,6 +233,7 @@ def _in_full(part: Part, run: Run, at: Position, check: str, answer: dict[str, A
     if at.place >= len(run.places):
         raise _start_again("The lists have changed since their last part.")
     left = part.whole(at.place, at.offset, check)
+    answer["next_steps"] = reply.steps(more=True, closed=len(run.closed))
     answer["found"], answer["found_not_shown"] = part.found, 0
     answer["summary"] = f"Here is found place {at.place + 1} in full{', with more to come' if left is not None else ''}. Nothing was removed."
     if left is not None:
@@ -261,7 +262,7 @@ def _notes(words: Wordings, known: tuple[str, ...], run: Run, *, complete: bool,
             "still be missing. Call again with `next` from to_read: the search goes on from the last place read."
         )
         return notes
-    notes += [reply.LAST_LOOK, reply.UNKNOWN_FORMS]
+    notes += [reply.LAST_LOOK, reply.UNKNOWN_FORMS, reply.WHOLE_WORDS]
     if missing := [number for number in range(1, len(known) + 1) if number not in run.ties.met]:
         notes.append(f"Known page {reply.numbers(missing)} was not found. Check its reference or path.")
     return notes

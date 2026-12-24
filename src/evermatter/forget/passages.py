@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import itertools
 import re
 import unicodedata
 from bisect import bisect_right
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field, replace
+from operator import itemgetter
+from typing import Any
 
+from ..governance import scrubber
 from . import unpack
 from .databases import Row
 from .folders import SECRET, UNKNOWN, Address, File
@@ -21,6 +26,10 @@ ENTRY_CHARS = 4000
 _ENTRY_FIELDS = 100
 _AROUND_CHARS = 400
 _MAX_AROUND = 20
+#: No key is longer than this. One can stand on many lines.
+_KEY_CHARS = 20_000
+#: How much of a long text is looked through for keys before the clock is looked at.
+_STEP_CHARS = 256 * 1024
 #: Shorter words stand in random bytes by chance.
 _LEAST_LETTERS_IN_BYTES = 4
 _NAMED_CHARS = 400
@@ -112,30 +121,154 @@ def identities(header: str) -> set[str]:
     return {identity for value in named if (identity := memory_refs.normalize_id(value)) is not None}
 
 
-def spans(piece: Piece, wordings: Wordings, over: int = 0) -> set[tuple[int, int]]:
+def presentable(text: str) -> str:
+    """A text as the filter that every reply passes leaves it, written so that it replaces a key alone.
+
+    It drops a whole text that can be read as an address or that holds an escaped key.
+    """
+    def dropped(text: str) -> bool:
+        return text != scrubber.NOTICE and scrubber.scrub_text(text)[0] == scrubber.NOTICE
+
+    def narrowed(text: str, signs: str) -> str:
+        """The text without its smallest part between those signs that the filter drops."""
+        if not dropped(labelled("text", text)):
+            return text
+        text = signs[:1].join(narrowed(part, signs[1:]) for part in text.split(signs[0])) if signs else scrubber.NOTICE
+        return scrubber.NOTICE if dropped(labelled("text", text)) else text
+
+    text = scrubber.scrub_labelled(text)[0]
+    if dropped(text):
+        text = labelled("text", text)
+    return scrubber.scrub_text(narrowed(text, "\n ") if dropped(text) else text)[0]
+
+
+def without_keys(shown: str) -> str:
+    """A presentable text of the same length without the words that stand in the place of a key."""
+    return shown.replace(scrubber.NOTICE, "\ufffd" * len(scrubber.NOTICE))
+
+
+def _as_shown(text: str) -> str:
+    """Line for line what a reply shows of a text, with no letter of a key in it."""
+    lines, shown = text.split("\n"), without_keys(presentable(text)).split("\n")
+    if len(lines) == len(shown):
+        return "\n".join(shown)
+    # A key of several lines became one. What is not the same before and after it is taken for a part of it.
+    least = min(len(lines), len(shown))
+    before = next((number for number in range(least) if lines[number] != shown[number]), least)
+    after = next((number for number in range(least - before) if lines[-1 - number] != shown[-1 - number]), least - before)
+    return "\n".join([*lines[:before], *["\ufffd"] * (len(lines) - before - after), *lines[len(lines) - after :]])
+
+
+class _Lines:
+    """The lines of a text with their places, so that keys are looked for only near the words."""
+
+    def __init__(self, text: str) -> None:
+        self.lines = text.split("\n")
+        self._ends = list(itertools.accumulate(len(line) + 1 for line in self.lines))
+
+    def around(self, first: int, last: int) -> tuple[int, int]:
+        """Which lines hold these ones and every key that reaches into them."""
+        begin = self._ends[first - 1] - len(self.lines[first - 1]) - 1
+        return bisect_right(self._ends, begin - _KEY_CHARS), min(len(self.lines), bisect_right(self._ends, self._ends[last - 1] + _KEY_CHARS) + 1)
+
+    def groups(self, spans: list[tuple[int, int]]) -> Iterator[list[tuple[int, int]]]:
+        """The spans in the parts of the text in which they are looked at."""
+        for _part, group in itertools.groupby(spans, lambda span: self._ends[span[0] - 1] // _STEP_CHARS):
+            yield list(group)
+
+
+def by_letters(wordings: Wordings, text: str, **how: Any) -> set[tuple[int, int]]:
+    """The lines of each wording in a text that a reply shows. In a key, which it does not show, whole words alone count."""
+    if not (found := wordings.spans(text, **how)):
+        return found
+    counted, lines = by_words(wordings, text, **how), _Lines(text)
+    for group in lines.groups(sorted(found - counted)):
+        begin, end = lines.around(group[0][0], max(last for _first, last in group))
+        wordings.look()
+        shown = wordings.spans(_as_shown("\n".join(lines.lines[begin:end])), **how)
+        counted |= {span for span in group if (span[0] - begin, span[1] - begin) in shown}
+    return counted
+
+
+def by_words(wordings: Wordings, text: str, **how: Any) -> set[tuple[int, int]]:
+    """The lines of each wording that stands as whole words, which is all that may be told of a text that no reply shows.
+
+    Else a key could be guessed letter by letter, each guess answered by whether its place is found.
+    """
+    return wordings.spans(text, whole=True, **how)
+
+
+def hold_a_key(pieces: Iterable[Piece], look: Callable[[], object]) -> bool:
+    """Whether a key stands in a field of its own or in a field of a packed or written form.
+
+    There a line break or a quote is written as an escape, and the filter takes the key for a part of a longer word.
+    """
+    form: int | None = None
+    for piece in pieces:
+        if form is not None and piece.depth <= form:
+            form = None
+        if piece.secret or (
+            form is not None and not (piece.opened or piece.binary or piece.variant) and _holds_a_key(piece.text, look)):
+            return True
+        if piece.opened and form is None:
+            form = piece.depth
+    return False
+
+
+def _holds_a_key(text: str, look: Callable[[], object]) -> bool:
+    look()
+    if len(text) <= _STEP_CHARS:
+        return scrubber.NOTICE in presentable(text)
+    return any(_holds_a_key(text[max(0, start - _KEY_CHARS) : start + _STEP_CHARS - _KEY_CHARS], look)
+               for start in range(0, len(text), _STEP_CHARS - 2 * _KEY_CHARS))
+
+
+def in_name(name: str, wordings: Wordings, *, never: bool = False) -> bool:
+    """Whether a wording stands in a name or path. With `never` no reply says it."""
+    return bool((by_words if never else by_letters)(wordings, name, names=True))
+
+
+def spans(
+    piece: Piece, wordings: Wordings, over: int = 0, *, by: Callable[..., set[tuple[int, int]]] = Wordings.spans,
+) -> set[tuple[int, int]]:
     """The lines of each wording in a text, without what ends in the first `over` lines: the part before has those."""
     if piece.where is not None and piece.line is not None and piece.line <= over:
         return set()
-    found = wordings.spans(piece.text, least_letters=_LEAST_LETTERS_IN_BYTES if piece.binary else 0)
+    found = by(wordings, piece.text, least_letters=_LEAST_LETTERS_IN_BYTES if piece.binary else 0)
     return {span for span in found if span[1] > over} if over and piece.where is None else found
 
 
-def hits(pieces: Iterable[Piece], wordings: Wordings, over: int = 0) -> Hits:
-    """The texts that hold a wording, with the lines. What was opened stands for its packed or written form."""
+def hits(pieces: Iterable[Piece], wordings: Wordings, over: int = 0, *, never: bool = False, secrets: bool = False) -> Hits:
+    """The texts that hold a wording, with the lines. What was opened stands for its packed or written form.
+
+    `never` and `secrets` say that no reply ever shows the text, or that a key can stand in it beside its own field.
+    """
     found: list[tuple[Piece, list[tuple[int, int]]]] = []
     around: list[int] = []
     superseded: set[int] = set()
-    for piece in pieces:
+    pieces = list(pieces)
+
+    def written_with_a_key(number: int) -> bool:
+        piece = pieces[number]
+        inside = itertools.takewhile(lambda inner: inner.depth > piece.depth, itertools.islice(pieces, number + 1, None))
+        return piece.opened and hold_a_key(itertools.chain((piece,), inside), wordings.look)
+
+    for number, piece in enumerate(pieces):
         while around and found[around[-1]][0].depth >= piece.depth:
             around.pop()
-        lines = spans(piece, wordings, over)
+        whole = never or not _showable(piece, secrets)
+        lines = spans(piece, wordings, over, by=by_words if whole else by_letters)
+        if lines and not whole and lines != (words := spans(piece, wordings, over, by=by_words)) and written_with_a_key(number):
+            lines = words
         if piece.variant and around:
             lines -= set(found[around[-1]][1])
         if lines:
             superseded.update(number for number in around if found[number][0].opened)
         around.append(len(found))
         found.append((piece, sorted(lines)))
-    return [hit for number, hit in enumerate(found) if hit[1] and number not in superseded]
+    return [
+        (replace(piece, secret=True) if written_with_a_key(number) else piece, lines)
+        for number, (piece, lines) in enumerate(found) if lines and number not in superseded]
 
 
 def view(unit: Unit, wordings: Wordings, found: Hits, *, secrets: bool, full: bool = False) -> View:
@@ -144,14 +277,14 @@ def view(unit: Unit, wordings: Wordings, found: Hits, *, secrets: bool, full: bo
     for piece, lines in found:
         shown.where.extend(_labels(unit, piece, lines))
     shown.where = list(dict.fromkeys(shown.where))
-    if secrets and (kept := [hit for hit in found if _showable(hit[0], secrets)]) != found:
+    if (kept := [hit for hit in found if _showable(hit[0], secrets)]) != found:
         found = kept
         if not found:
             return View(hidden=SECRET)
     if unit.page:
         shown.parts = [("", unit.whole)]
         found = [hit for hit in found if hit[0] is not unit.pieces[0]]
-        if spans(unit.pieces[0], wordings):
+        if spans(unit.pieces[0], wordings, by=by_letters):
             return shown
     texts = [piece for piece in unit.pieces if _says(piece, secrets)]
     small = unit.export and found and len(texts) <= _ENTRY_FIELDS and sum(
@@ -163,7 +296,8 @@ def view(unit: Unit, wordings: Wordings, found: Hits, *, secrets: bool, full: bo
         found = [hit for hit in found if id(hit[0]) not in texts_shown]
     for piece, lines in found:
         _passages(piece, lines, wordings, shown)
-    return shown
+    # A long text is shown by what stands around the words, and nothing is shown around a key.
+    return View(hidden=SECRET) if found and not shown.parts else shown
 
 
 def _says(piece: Piece, secrets: bool) -> bool:
@@ -222,11 +356,18 @@ def _passages(piece: Piece, lines: list[tuple[int, int]], wordings: Wordings, sh
 def around(text: str, wordings: Wordings) -> list[str]:
     """What stands beside each wording in a text that is too long or too mixed to show."""
     # In the form that is compared, or an accent on its own and a wide gap make the words longer than is looked at.
+    # Its keys are taken out first, or half a key could stand at the end of what is shown.
     text = _WIDE_RE.sub(lambda gap: "\n" if "\n" in gap[0] else " ", unicodedata.normalize("NFC", text))
+    if len(text) > _STEP_CHARS:
+        lines = _Lines(text)
+        near_words = {number for span in sorted(by_letters(wordings, text))[:_MAX_AROUND] for number in range(*lines.around(*span))}
+        text = "\n".join(lines.lines[number] for number in sorted(near_words))
+    text = presentable(text)
+    compared = without_keys(text)
     beside = wordings.longest + 80
 
     def near(start: int, reach: int) -> str:
-        return text[max(0, start - reach) : start + _AROUND_CHARS + reach]
+        return compared[max(0, start - reach) : start + _AROUND_CHARS + reach]
 
     ranges: list[list[int]] = []
     for count, start in enumerate(
@@ -288,25 +429,45 @@ def sayings(unit: Unit, *, secrets: bool) -> Iterator[tuple[Piece, str]]:
 # Files of many entries.
 
 
-def lines_with(unit: Unit, wordings: Wordings) -> set[int]:
-    """The lines of a file of many entries that hold a wording, counted from the first of this part."""
-    numbers: set[int] = set()
+def lines_with(unit: Unit, wordings: Wordings, letters_count: Callable[[str, bool], bool] | None) -> set[int]:
+    """The lines of a file of many entries that hold a wording, counted from the first of this part.
+
+    Whole words always count. `letters_count` says of an entry whether letters in it do too, and whether they stand in
+    this entry alone; it is None when no entry is ever shown.
+    """
     lines, over = unit.whole.split("\n"), unit.at.over
     # A packed part that goes on beyond those lines was seen by the part before only to its end.
     wrapped = over
     while wrapped and _WRAPPED_RE.fullmatch(lines[wrapped - 1]):
         wrapped -= 1
-    for piece in unit.pieces:
-        for start, end in spans(piece, wordings, over if piece.line is None else wrapped):
-            inside = piece.where is not None and piece.line is None
-            numbers.update((1,) if inside else range(start, end + 1) if piece.line is None else (piece.line,))
-    return numbers
+    keys = any(piece.secret for piece in unit.pieces)
+
+    def found(*, whole: bool) -> set[tuple[int, int]]:
+        listed: set[tuple[int, int]] = set()
+        for piece in unit.pieces:
+            of_one_line = (1, 1) if piece.where is not None and piece.line is None else piece.line and (piece.line, piece.line)
+            listed.update(of_one_line or span for span in spans(
+                piece, wordings, over if piece.line is None else wrapped, by=by_words if whole or not _showable(piece, keys) else by_letters))
+        return listed
+
+    words = found(whole=True)
+    if letters_count is not None:
+        letters = found(whole=False) - words
+        touched = list(entries(unit, {line for first, last in letters for line in range(first, last + 1)}))
+        begins, judged = [line for line, _entry in touched], functools.cache(lambda number, alone: letters_count(touched[number][1], alone))
+        for first, last in letters:
+            among = range(bisect_right(begins, first) - 1, bisect_right(begins, last))
+            if all(judged(number, len(among) == 1) for number in among):
+                words.add((first, last))
+    return {number for first, last in words for number in range(first, last + 1)}
 
 
 def entries(unit: Unit, numbers: Iterable[int]) -> Iterator[tuple[int, str]]:
-    """The first line and the text of each entry that one of the lines belongs to. In an activity log it has several lines."""
+    """The first line and the text of each entry that one of the lines belongs to. It has several lines in an activity
+    log, and where a text is packed over several, which no line of them gives back alone."""
     lines = unit.whole.split("\n")
     starts = [number for number, line in enumerate(lines, 1) if line.startswith("## [")]
+    packed = list(unpack.packed_lines(unit.whole))
     kept = 0
     for number in sorted(numbers):
         if number <= kept:
@@ -315,19 +476,21 @@ def entries(unit: Unit, numbers: Iterable[int]) -> Iterator[tuple[int, str]]:
         if (entry := bisect_right(starts, number)):
             start = starts[entry - 1]
             kept = starts[entry] - 1 if entry < len(starts) else len(lines)
+        elif (block := bisect_right(packed, number, key=itemgetter(0))) and number <= packed[block - 1][1]:
+            start, kept = packed[block - 1]
         yield start, "\n".join(lines[start - 1 : kept]).rstrip()
 
 
 def readable(text: str, pieces: list[Piece], wordings: Wordings, *, full: bool) -> str:
     """One entry as a person reads it, its fields by name, without its keys."""
-    kept = any(piece.secret for piece in pieces)
+    kept = hold_a_key(pieces, wordings.look)
     if pieces[0].opened:
         text = "\n".join(labelled(piece.where, piece.text) for piece in pieces if _says(piece, False)) or ("" if kept else text)
-    if not wordings.lines(text) and (found := hits([piece for piece in pieces if _showable(piece, kept)], wordings)):
+    if not by_letters(wordings, text) and (found := hits([piece for piece in pieces if _showable(piece, kept)], wordings)):
         text = found[0][0].text
     if full or len(text) <= ENTRY_CHARS:
         return text
-    return "\n[…]\n".join(around(text, wordings)) or text[:ENTRY_CHARS]
+    return "\n[…]\n".join(around(text, wordings)) or presentable(text)[:ENTRY_CHARS]
 
 
 def check_of(*parts: object) -> str:

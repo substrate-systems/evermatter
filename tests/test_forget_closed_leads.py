@@ -6,15 +6,17 @@ of place, and ask that whatever does not lead to an open page is kept back.
 
 from __future__ import annotations
 
+import base64
 import json
 import pickle
+import re
 import shutil
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
 
 import pytest
-from forget_world import KB, NOTES, page, state, write
+from forget_world import KB, NOTES, database, page, state, write
 from test_collection_store_writer import manifest_text
 from test_forget_closed_folder import (
     BEFORE,
@@ -32,13 +34,15 @@ from test_forget_closed_folder import (
     world,  # noqa: F401 - a fixture
 )
 from test_forget_find import find, home  # noqa: F401 - home is a fixture
+from test_forget_shown_text import plant_secrets, version_of
 
-from evermatter import commands, memory_refs, stored_words
+from evermatter import commands, memory_refs, query_log, stored_words
 from evermatter.collection_store import connection
 from evermatter.forget import folders
 from evermatter.forget.homes import Homes
 from evermatter.forget.unpack import Field, Piece
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.init import init_vault
 from evermatter.writer_lease import invoke_command
 
 OPEN_ID = "0a1b2c3d-0000-4000-8000-00000000aaaa"
@@ -328,3 +332,112 @@ def test_a_wording_and_a_text_of_a_closed_folder_are_in_no_stored_file(places, t
     ask_everything(places, "Mira swims")
 
     assert not [path for path in (tmp_path, state(places)) for path in path.rglob("*.log*") if b"Mira swims" in path.read_bytes()]
+
+
+# A key cannot be guessed letter by letter.
+
+TOKEN = "zq81Nv7" + "TfKe20LxMw4"
+BESIDE = "a word beside it"
+
+
+def told(root, *wordings):
+    """All that a search says, without the marks that each run makes anew and what only its time decides."""
+    replies = ask_everything(root, *wordings)
+    for reply in replies:
+        reply["diagnostics"] |= {"seconds": 0, "files_read": 0}
+        for place in reply["diagnostics"]["places"]:
+            place["check"] = ""
+    return re.sub(r'"(next|full)": "[^"]*"', r'"\1": ""', json.dumps(replies, sort_keys=True))
+
+
+def in_a_table(path, row):
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(f"CREATE TABLE kept({', '.join(row)})")
+        conn.execute(f"INSERT INTO kept VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+        conn.commit()
+
+
+#: Every form in which a document can hold a field that an owner calls secret.
+FORMS = {
+    "a.sqlite": in_a_table,
+    "a.json": lambda path, row: path.write_text(json.dumps(row), encoding="utf-8"),
+    "many.json": lambda path, row: path.write_text(json.dumps([row, {"note": BESIDE}], indent=1), encoding="utf-8"),
+    "a.bin": lambda path, row: path.write_bytes(pickle.dumps(row)),
+    "a.txt": lambda path, row: path.write_text(f"{BESIDE}\n{row}\n", encoding="utf-8"),
+    "packed.txt": lambda path, row: path.write_text(base64.b64encode(json.dumps(row).encode()).decode(), encoding="utf-8"),
+    "a.csv": lambda path, row: path.write_text(f"{','.join(row)}\n{','.join(row.values())}\n", encoding="utf-8"),
+    "a.jsonl": lambda path, row: path.write_text(f"{json.dumps(row)}\n{json.dumps({'note': BESIDE})}\n", encoding="utf-8"),
+}
+
+
+def plant_never_shown(root, tmp_path):
+    """The invented key in every place whose text no reply shows, and in texts that are shown without it."""
+    planted = plant_secrets(root, tmp_path, TOKEN) | {CLOSED}
+    write(root, f"{CLOSED}/.env", f"created={TOKEN}\n")
+    for field in sorted(stored_words.secret_names()):
+        for name, keep in FORMS.items():
+            path = root / KB / "backup" / field / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            keep(path, {field: TOKEN, "note": BESIDE})
+            planted.add(path.relative_to(root).as_posix())
+    other = tmp_path / "second"
+    init_vault(other)
+    for folder in (state(root), state(other)):
+        folder.mkdir(parents=True, exist_ok=True)
+    database(state(root) / "new-store.sqlite", f"created {TOKEN}")
+    database(state(root) / ".lexical.sqlite", f"created {TOKEN}")
+    for name, line in {
+        "other": {"query": TOKEN, "vault_hash": query_log._vault_hash(other)}, "nobody": {"query": TOKEN},
+        "own": {"query": BESIDE, "commit_token": TOKEN, "vault_hash": query_log._vault_hash(root)},
+    }.items():
+        write(tmp_path / "logs elsewhere", f"{name}.jsonl", json.dumps(line) + "\n")
+    labelled = f"password: {TOKEN}"
+    rain, snow = "Rain fell. " * 900, "Snow fell. " * 900
+    # Written as an escape, the line break hides from the filter that a key follows.
+    shed = json.dumps({"text": f"The shed:\n{labelled}"})
+    # Packed over several lines, of which no line alone tells that a key stands in it.
+    begin, end = (f"-----{word} PRIVATE KEY-----" for word in ("BEGIN", "END"))
+    wrapped = base64.encodebytes(f"[[Pool]] - {begin}\n{TOKEN}\n{'ab12' * 15}\n{end}\n".encode()).decode()
+    return planted | {
+        "new-store.sqlite", ".lexical.sqlite", "other.jsonl", "nobody.jsonl", "own.jsonl",
+        write(root, f"{NOTES}/pool.md", page("Pool", f"Mira swims.\n\nThe door has {labelled}\n\nThe end.", IDENTITY)),
+        write(root, f"{NOTES}/long.md", page("Long", f"{rain}\n\nThe door has {labelled} today.\n\n{snow}")),
+        # Both name the found page, so they are given to read.
+        write(root, f"{NOTES}/week.md", page("Week", f"See [[Pool]].\n\nThe gate has {labelled}")),
+        write(root, f"{KB}/exports/lines.log", f"[[Pool]] was read, {labelled}\n[[Pool]] was closed\n"),
+        write(root, f"{KB}/exports/wrapped.log", f"The cellar\n{wrapped}the end\n"),
+        write(root, f"{KB}/exports/shed.json", shed),
+        write(root, f"{KB}/exports/shed.jsonl", f"{shed}\n{json.dumps({'text': BESIDE})}\n"),
+        version_of(root, f"{NOTES}/pool.md", f"The old door had {labelled}\n\nThe old gate:\n\n{labelled}"),
+    }
+
+
+def test_no_guess_at_the_next_letter_of_a_key_is_answered(home, tmp_path):  # noqa: F811
+    """Defect: each right letter finds the place of the key once more, so a key is read out in a few dozen searches."""
+    planted = plant_never_shown(home, tmp_path)
+    close(home)
+
+    # Fewer letters than three stand in other texts too.
+    guesses = [(TOKEN[:end], TOKEN[: end - 1] + "j") for end in range(3, len(TOKEN))]
+    # Also from its end, from its middle, and with what is written before it.
+    guesses += [(TOKEN[-5:], "j" + TOKEN[-4:]), (TOKEN[4:9], TOKEN[4:8] + "j")]
+    guesses += [(before + TOKEN[:2], f"{before}zj") for before in ("password: ", "created=", '": "', "', '", "\n")]
+    for right, wrong in guesses:
+        for beside in ((), ("Mira swims",)):
+            is_told = told(home, *beside, right) != told(home, *beside, wrong)
+            assert not is_told, (*beside, right)
+
+    replies = ask_everything(home, TOKEN)
+    assert planted <= {entry.get("path", entry.get("inside")) for entry in listed(replies)}
+    assert TOKEN not in json.dumps([*replies, *ask_everything(home, "Mira swims", BESIDE)])
+
+
+def test_a_text_that_is_shown_beside_a_key_is_compared_by_letters(home, tmp_path):  # noqa: F811
+    """Whole words count only where nothing is shown, so an ending in a shown field is still found."""
+    plant_never_shown(home, tmp_path)
+
+    paths = {entry["path"] for entry in listed(ask_everything(home, BESIDE[:-3]))}
+
+    field = sorted(stored_words.secret_names())[0]
+    assert {f"{KB}/backup/{field}/{name}" for name in ("a.sqlite", "a.json", "many.json", "a.jsonl")} <= paths
+    assert f"{NOTES}/pool.md" in {entry["path"] for entry in listed(ask_everything(home, "Mira swi", "The do"))}

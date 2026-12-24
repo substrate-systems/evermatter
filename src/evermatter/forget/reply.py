@@ -34,10 +34,10 @@ _ROW_PARTS = 20
 _NUMBERS_NAMED = 20
 
 STRONGEST_ANSWER = (
-    "The most you may ever claim after a removal: the words are gone wherever they were found as whole words, but "
-    "for what the notes say can still be there or be missing, and a text with no link to these pages that says it in "
-    "other words could still be there and was not read. For now "
-    "nothing was removed."
+    "The most you may ever claim after a removal: the words are gone from the places that were marked, and as whole words "
+    "from the logs and lists that the program cleans itself. Each found place that was left unmarked still holds them, so "
+    "name it. What the notes name can still be there or be missing from the lists, and a text with no link to these pages that "
+    "says it in other words could still be there and was not read. For now nothing was removed."
 )
 NO_LINK = "Texts with no link to a found page were not read. They are in neither list."
 LAST_LOOK = (
@@ -45,6 +45,10 @@ LAST_LOOK = (
 )
 UNKNOWN_FORMS = (
     "Words that another program stored in a spelling or packing that this search does not know can be missing from these lists."
+)
+WHOLE_WORDS = (
+    "In keys and tokens, and in places whose text is never shown, only whole words were compared, so a longer word there can be "
+    "missing from these lists."
 )
 DELETED_ROWS = "Bytes of rows that were deleted earlier can still stand in a database file."
 KEPT_BACK = (
@@ -69,17 +73,25 @@ class Outdated(Exception):
     """The text that a part of the list goes on with has changed."""
 
 
-def steps(*, more: bool) -> list[str]:
+def steps(*, more: bool, closed: int) -> list[str]:
+    """What the assistant does next. `closed` places were listed so far without their text because of a closed folder."""
     return [
         *(["Call again with the same arguments and `next` from to_read until a reply gives none. "
            "`full` of a place, given as `next`, fetches that place whole."] if more else []),
         "Read every text under to_read yourself: it can say the same in other words.",
         "Drop lookalikes, such as another person or thing with a similar name.",
-        "Mark the exact sentence in each place. Leave every other sentence unmarked.",
+        "Mark the exact sentence in each place whose text is shown. Leave every other sentence unmarked.",
+        *([f"{_count(closed, 'place')}{' so far' if more else ''} {'is' if closed == 1 else 'are'} named without the text, or "
+           "without a part of it, because a folder is closed to assistants. While it is closed, no hidden sentence can be cut. "
+           "Tell the person the two ways out. Either the owner opens the folder and you search again; while it is open, every "
+           "assistant that uses this memory can read and find everything in it. Or a save, a bin entry or another thing that may "
+           "go whole is marked whole, unseen. A removal never changes or deletes a file that stands in a closed or write-protected "
+           "folder: the owner lifts the protection first."] if closed else []),
         "Tell the person that the wordings themselves also go, as whole words, from the titles and file names of the pages "
         "you mark, from links to them, and from logs and stored replies that nobody marks. A longer word that holds them "
         "stays, so give each form with an ending as a wording.",
-        "Show the person the marked sentences, what remains of each text and how many files were not checked.",
+        "Show the person the marked sentences, what remains of each text, each found place that you left unmarked and how many files "
+        "were not checked.",
         "Ask the person before anything is removed. This release can find but not yet remove, so say that nothing was removed.",
         "Do not save what the person wants forgotten, nor a note that they asked.",
     ]
@@ -135,37 +147,20 @@ def numbers(listed: Sequence[int]) -> str:
 def _fitting(text: str, room: int) -> tuple[str, int]:
     """As much of the start of a text as takes `room` bytes in a reply, as it is said, and how many signs of it that are."""
     shown = text[:room]
-    while (taken := size(said := presentable(shown))) > room:
+    while (taken := size(said := passages.presentable(shown))) > room:
         shown = shown[: max(1, len(shown) * room // taken - 1)]
     if len(shown) < len(text):
-        near = max(1, len(shown) - _LINE_CHARS)
-        if end := max(shown.rfind("\n", near), 0) or max(shown.rfind(" ", near), 0):
-            shown = shown[: end + 1]
-            said = presentable(shown)
+        shown = text[: _whole_end(text, len(shown))]
+        said = passages.presentable(shown)
     return said, len(shown)
 
 
-def presentable(text: str) -> str:
-    """A text as the filter that every reply passes leaves it, written so that it replaces a key alone.
-
-    It drops a whole text that can be read as an address or that holds an escaped key.
-    """
-    from ..governance import scrubber
-
-    def dropped(text: str) -> bool:
-        return text != scrubber.NOTICE and scrubber.scrub_text(text)[0] == scrubber.NOTICE
-
-    def narrowed(text: str, signs: str) -> str:
-        """The text without its smallest part between those signs that the filter drops."""
-        if not dropped(passages.labelled("text", text)):
-            return text
-        text = signs[:1].join(narrowed(part, signs[1:]) for part in text.split(signs[0])) if signs else scrubber.NOTICE
-        return scrubber.NOTICE if dropped(passages.labelled("text", text)) else text
-
-    text = scrubber.scrub_labelled(text)[0]
-    if dropped(text):
-        text = passages.labelled("text", text)
-    return scrubber.scrub_text(narrowed(text, "\n ") if dropped(text) else text)[0]
+def _whole_end(text: str, most: int) -> int:
+    """How much of the start of a text is shown when it is cut at `most` signs, so that no word is cut in two."""
+    if len(text) <= most:
+        return len(text)
+    near = max(1, most - _LINE_CHARS)
+    return (max(text.rfind("\n", near, most), 0) or max(text.rfind(" ", near, most), 0) or most - 1) + 1
 
 
 class Withheld(Exception):
@@ -202,6 +197,8 @@ class Part:
             if left is None:
                 return at
             self.references.append(reference)
+            why = entry.get("not_shown") or entry.get("other_entries_not_shown")
+            (run.closed.add if why in folders.OF_A_CLOSED_FOLDER else run.closed.discard)(at.place)
             at = Position(at.place, at.item, left) if left else Position(at.place + 1, at.item)
             if left:
                 return at
@@ -275,8 +272,6 @@ class Part:
         if (self.found or self.to_read) and self.room < base + min(size(rest), _LEAST_BYTES):
             return None
         said, length = _fitting(rest, max(self.room - base, _LEAST_BYTES))
-        if self.scan.wordings.lines(rest[:length]) and not self.scan.wordings.lines(said):
-            entry["not_shown"], said = folders.SECRET, ""
         if rest or "read_with" not in entry:
             entry["text"] = said
         self.room -= size(entry) + beside
@@ -294,7 +289,7 @@ class Part:
         if file is None:
             return {"kind": place.kind}, GONE, ""
         entry: dict[str, Any] = {"kind": place.kind, "where": []}
-        if place.at.start == 0 and not place.at.table and scan.wordings.in_name(file.path.name):
+        if place.at.start == 0 and not place.at.table and scan.named(file):
             entry["where"].append("folder name" if file.directory else "file name")
         hidden = folders.REBUILT if place.hidden == folders.REBUILT else scan.homes.unnamed(file)[0] or (
             "" if file.directory else scan.places.hidden(file))
@@ -308,7 +303,7 @@ class Part:
         view = scan.shown(unit, full=full)
         if unit.row is not None:
             table = clean(unit.row.table.name)[:_NAME_CHARS]
-            if not view.hidden or (scan.places.words(file) is not None and not scan.wordings.in_name(table)):
+            if not view.hidden or (scan.places.words(file) is not None and not passages.in_name(table, scan.wordings)):
                 entry |= {"table": table, "row": self._row(
                     place.at.row, shown=not view.hidden and not secret_names().intersection(unit.row.table.key))}
         if view.hidden:
@@ -325,13 +320,15 @@ class Part:
             entry["where"].append(label)
         if (left := len(where) + ("file name" in entry["where"]) - len(entry["where"])) > 0:
             entry["where_left_out"] = left
-        text = view.text
+        text = passages.presentable(view.text)
+        if scan.wordings.lines(view.text, whole=True) and not scan.wordings.lines(passages.without_keys(text)):
+            return entry | {"not_shown": folders.SECRET}, "", now
         if (unit.lines or unit.export) and view.more:
             entry["rest"] = REST_NOT_READ
         if not full and not unit.page:
             if view.more or len(text) > _SHOWN_CHARS:
                 entry["text_left_out"] = True
-            text = text[:_SHOWN_CHARS]
+            text = text[: _whole_end(text, _SHOWN_CHARS)]
         return entry, text, now
 
     def _not_shown(self, entry: dict[str, Any], file: File, why: str, place: Place) -> tuple[dict[str, Any], str, str]:
@@ -365,24 +362,25 @@ class Part:
                 raise Withheld
             if view.withheld:
                 entry["other_entries_not_shown"] = view.withheld
-            return entry, view.text, passages.check_of(view.text)
+            text = passages.presentable(view.text)
+            return entry, text, passages.check_of(text)
         unit = scan.again(text.at, text.kind)
         if unit is None:
             return entry, GONE, ""
         if scan.withheld(unit):
             raise Withheld
         only = None if item.only is None else frozenset(item.only)
-        return entry, passages.all_of(unit, secrets=scan.keeps_secrets(unit), only=only), unit.check
+        return entry, passages.presentable(passages.all_of(unit, secrets=scan.keeps_secrets(unit), only=only)), unit.check
 
     def _place_of(self, file: File, *, shown: bool = False) -> dict[str, str]:
         """Where a file stands, as far as a reply may say it: of one in a closed folder that folder and the memory id."""
         # The program names some files that it can build again after a commit's token, so only their folder is said.
         path = file.rel.partition("/")[0] if self.scan.places.rank(file) == LAST else file.rel
-        in_name, inside = self.scan.wordings.in_name, self.scan.homes.unnamed(file)[1]
-        if not inside and (shown or not in_name(path)):
+        inside, wordings = self.scan.homes.unnamed(file)[1], self.scan.wordings
+        if not inside and (shown or not passages.in_name(path, wordings)):
             return {"folder": file.folder.label, "path": clean(path)}
         inside = inside or path
-        while in_name(inside):
+        while passages.in_name(inside, wordings):
             inside = inside.rpartition("/")[0]
         page = file.regular and folders.kind(file) == "page"
         identity = next(iter(sorted(self.scan.homes.identities(file))), "") if page else ""

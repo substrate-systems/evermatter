@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import uuid
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from forget_world import KB, NOTES, page, state, write
@@ -30,6 +31,8 @@ RECORDS = f"{KB}/Records/Private/Work"
 BEFORE = f"{NOTES}/before.md"
 #: No reply may hold this word while the folder is closed.
 QUIET = "lanternfish"
+#: The guide that every assistant gets.
+SCHEMA = Path(find_module.__file__).parents[1] / "_scaffold" / "_Schema"
 #: One text with the words, and one that only names a page with the words.
 TEXTS = (f"Mira swims, {QUIET} one", f"She was wet in [[pool]], {QUIET} two")
 
@@ -342,6 +345,64 @@ def test_a_linked_page_in_a_closed_folder_is_counted_as_not_read_and_not_named(h
     assert to_read(reply) == {f"{NOTES}/open.md"}
     assert reply["to_read"]["not_read"] == 2
     assert "letter.md" not in json.dumps(reply) and "bag.md" not in json.dumps(reply)
+
+
+def steps_of(reply):
+    return " ".join(reply["next_steps"])
+
+
+def test_the_reply_says_what_to_do_about_the_places_that_a_closed_folder_hides(home):  # noqa: F811
+    """Defect: the steps ask to mark a sentence in each place, and nobody can read it in a hidden one."""
+    write(home, f"{NOTES}/pool.md", page("Pool", "Mira swims."))
+    write(home, ".env", "created=Mira swims\n")
+    write(home, f"{CLOSED}/walk.md", page("Walk", "Nothing."))
+    close(home)
+    # The key file is hidden as well, and no folder that the owner opens would show it.
+    [reply] = parts(home, "Mira swims")
+    assert len(reply["found"]) == 2 and "closed" not in steps_of(reply)
+
+    for name in ("a", "b"):
+        write(home, f"{CLOSED}/{name}.md", page("Letter", f"Mira swims, {name}."))
+    [reply] = parts(home, "Mira swims")
+
+    said = steps_of(reply)
+    assert "in each place whose text is shown" in said and "in each place." not in said
+    assert "2 places are named without the text" in said and "no hidden sentence can be cut" in said
+    assert "the owner opens the folder and you search again" in said and "every assistant that uses this memory can read" in said
+    assert "marked whole, unseen" in said
+    assert "never changes or deletes a file that stands in a closed or write-protected folder" in said
+
+    (home / KB / "_access.yaml").unlink()
+    [reply] = parts(home, "Mira swims")
+    assert len(reply["found"]) == 4 and "closed" not in steps_of(reply)
+
+
+def test_the_hidden_places_are_counted_over_all_parts_of_the_list(home):  # noqa: F811
+    for number in range(500):
+        write(home, f"{CLOSED if number % 2 else NOTES}/{number}.md", page("Letter", "Mira swims."))
+    close(home)
+
+    replies, hidden = parts(home, "Mira swims"), 0
+
+    assert len(replies) > 1
+    for reply in replies:
+        hidden += sum("not_shown" in entry for entry in reply["found"])
+        assert not hidden or f"{hidden} places {'so far ' if reply is not replies[-1] else ''}are named without the text" in steps_of(reply)
+    assert hidden == 250
+
+
+def test_the_strongest_answer_names_what_was_left_unmarked_and_the_guide_says_the_same(home):  # noqa: F811
+    """Defect: a place that nobody marked still holds the words, and the answer says that they are gone wherever they were found."""
+    answer = find(home, "Mira swims")["strongest_answer"]
+    guide = " ".join((SCHEMA / "references" / "vault-care.md").read_text(encoding="utf-8").split())
+
+    for said in ("the words are gone from the places that were marked, and as whole words from the logs and lists that the program "
+                 "cleans itself.", "Each found place that was left unmarked still holds them, so name it.",
+                 "could still be there and was not read."):
+        assert said in answer and said in guide
+    assert "wherever they were found" not in answer + guide
+    assert "each found place that you left unmarked" in steps_of(find(home, "Mira swims"))
+    assert "no sentence can be cut in a place that is named without its text" in guide.lower()
 
 
 def test_the_check_number_of_a_text_that_is_not_shown_says_nothing_about_it(home):  # noqa: F811

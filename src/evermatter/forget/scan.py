@@ -87,6 +87,8 @@ class Run:
     handed: int = 0
     #: Texts to read that stand in a closed folder, by their number in the list.
     withheld: set[int] = field(default_factory=set)
+    #: Places that were listed without their text, or a part of it, because of a closed folder, by their number in the list.
+    closed: set[int] = field(default_factory=set)
     #: Whether a database was read.
     databases: bool = False
     read: bool = False
@@ -185,7 +187,7 @@ class Scan:
         self._look()
         kind = "folder" if file.directory else folders.kind(file)
         at = Address(address)
-        named = self.wordings.in_name(file.path.name)
+        named = self.named(file)
         if file.directory:
             # The folder's own number marks that all in it was read.
             if (own := mark(f"name {key}")) not in run.done:
@@ -214,6 +216,11 @@ class Scan:
             run.looks[key] = address, run.began
         run.done.add(key)
         run.inside = None
+
+    def named(self, file: File) -> bool:
+        """Whether a wording stands in the name of a file. Some that the program builds again are named after a token."""
+        name = file.path.name
+        return self.wordings.in_name(name) and passages.in_name(name, self.wordings, never=self.places.rank(file) == folders.LAST)
 
     def _look_again(self, file: File) -> None:
         """Read a file that is new or was written since it was read. What the program builds again changes all the time."""
@@ -312,18 +319,18 @@ class Scan:
         """Remember what the search found in one text."""
         run, file = self.run, unit.file
         if run.rank == folders.LAST:
-            if any(passages.spans(piece, self.wordings) for piece in unit.pieces):
+            if any(passages.spans(piece, self.wordings, by=passages.by_words) for piece in unit.pieces):
                 self._list(Place(Address(file.address), unit.kind, unit.check, folders.REBUILT))
             return
         text, place = self._text(unit), None
         if unit.lines:
-            if numbers := passages.lines_with(unit, self.wordings):
+            if numbers := self._lines(unit) if self._holds_letters(unit) else set():
                 shown = self.shown(unit, numbers, reading=True)
                 check = passages.check_of(*(entry for _line, entry in passages.entries(unit, numbers)))
                 place = Place(unit.at, unit.kind, check, shown.hidden)
                 text.found = True
         else:
-            if passages.hits(unit.pieces, self.wordings, unit.at.over) or named:
+            if self._hits(unit) or named:
                 shown = self.shown(unit, reading=True)
                 place = Place(unit.at, unit.kind, unit.check, shown.hidden)
                 text.found = True
@@ -350,6 +357,31 @@ class Scan:
         if place is not None and not (self.places.hidden(file) and run.places and run.places[-1].at.file == unit.at.file):
             self._list(place)
         run.ties.add(text)
+
+    # Which words count. What no reply shows whatever folder is open may hold a key, and tells of whole words alone.
+
+    def _holds_letters(self, unit: Unit) -> bool:
+        """Whether a wording stands in the text at all. Most texts hold none, and nothing more is asked of them."""
+        return any(passages.spans(piece, self.wordings, unit.at.over) for piece in unit.pieces)
+
+    def _hits(self, unit: Unit) -> passages.Hits:
+        return passages.hits(
+            unit.pieces, self.wordings, unit.at.over, never=bool(self._never(unit)), secrets=self.keeps_secrets(unit),
+        ) if self._holds_letters(unit) else []
+
+    def _lines(self, unit: Unit) -> set[int]:
+        """The lines of a file of many entries that hold a wording."""
+        def letters_count(entry: str, alone: bool) -> bool:
+            pieces = self._pieces(entry)
+            if self._entry_withheld(unit, entry, pieces, reading=True):
+                return False
+            # Beside a key only the fields that are shown are compared by letters, and not the line as it is written.
+            return not passages.hold_a_key(pieces, self.wordings.look) or (alone and bool(passages.hits(pieces, self.wordings, secrets=True)))
+
+        return passages.lines_with(unit, self.wordings, None if self._never(unit) else letters_count)
+
+    def _pieces(self, entry: str) -> list[Piece]:
+        return list(unpack.texts(entry, unpack.Allowance(stop=self.clock)))
 
     def withheld(self, unit: Unit) -> str:
         """Why the access rule keeps a text back, as the folders stand now."""
@@ -396,15 +428,13 @@ class Scan:
         if hidden:
             return passages.View(hidden=hidden)
         if not unit.lines:
-            return passages.view(
-                unit, self.wordings, passages.hits(unit.pieces, self.wordings, unit.at.over), secrets=self.keeps_secrets(unit), full=full)
+            return passages.view(unit, self.wordings, self._hits(unit), secrets=self.keeps_secrets(unit), full=full)
         view, checks = passages.View(more=True), []
-        numbers = passages.lines_with(unit, self.wordings) if numbers is None else numbers
+        numbers = self._lines(unit) if numbers is None else numbers
         first = unit.at.line - 1
         reasons = set()
         for line, entry in passages.entries(unit, numbers):
-            pieces = list(unpack.texts(entry, unpack.Allowance(stop=self.clock)))
-            text = ""
+            pieces, text = self._pieces(entry), ""
             if not (reason := self._entry_withheld(unit, entry, pieces, reading=reading)):
                 text = passages.readable(entry, pieces, self.wordings, full=full)
             if not text:
@@ -416,14 +446,22 @@ class Scan:
         # Of the entries that are shown alone, or a guess at the others could be tried on the number.
         view.check = passages.check_of(*checks)
         if reasons:
-            view.hidden, view.withheld = ("", min(reasons)) if view.parts else (min(reasons), "")
+            # The reason that the owner can lift is said first.
+            why = min(reasons, key=lambda reason: (reason not in folders.OF_A_CLOSED_FOLDER, reason))
+            view.hidden, view.withheld = ("", why) if view.parts else (why, "")
         return view
 
     def _hidden(self, unit: Unit) -> str:
-        """Why a text is not shown whatever folder is closed: a key, another memory, a file that nobody vouches for."""
+        """Why a text is not shown, as far as its file and the text itself say it."""
+        return self.places.hidden(unit.file) or self._kept(unit)
+
+    def _never(self, unit: Unit) -> str:
+        """Why no reply shows a text whatever folder is open."""
+        return self.places.unvouched(unit.file) or self._kept(unit)
+
+    def _kept(self, unit: Unit) -> str:
+        """Why the text itself is never shown: a key stands in it, or it belongs to another memory."""
         file, words = unit.file, self.places.words(unit.file)
-        if hidden := self.places.hidden(file):
-            return hidden
         cells = unit.row.cells.values() if unit.row is not None else ()
         if any(value in secret_names() for value in cells if isinstance(value, str)):
             return folders.SECRET
@@ -691,12 +729,10 @@ class Scan:
         view = passages.View()
         if unit is None or not unit.lines:
             return view
-        first = unit.at.line - 1
+        first, found = unit.at.line - 1, self._lines(unit)
         for line, entry in passages.entries(unit, self._lines_that_tie(unit)):
-            pieces = list(unpack.texts(entry, unpack.Allowance(stop=self.clock)))
-            if any(passages.spans(piece, self.wordings) for piece in pieces) or self._entry_withheld(
-                unit, entry, pieces, reading=True
-            ):
+            pieces = self._pieces(entry)
+            if not found.isdisjoint(range(line, line + entry.count("\n") + 1)) or self._entry_withheld(unit, entry, pieces, reading=True):
                 continue
             if reason := self._entry_withheld(unit, entry, pieces):
                 view.withheld = reason

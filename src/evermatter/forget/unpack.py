@@ -436,13 +436,28 @@ def _base64_parts(
                 allowance.opaque = opaque
 
 
+def packed_lines(text: str) -> Iterator[tuple[int, int]]:
+    """The first and the last line of each text that is packed over several lines."""
+    line, position = 1, 0
+    for start, end, rows in _packed_rows(text):
+        begun = _begun(text, position, start)
+        if _rows_parts(begun, rows):
+            first = line + text.count("\n", position, start)
+            line, position = first + text.count("\n", start, end), end
+            yield first - bool(begun), line
+
+
+def _begun(text: str, position: int, start: int) -> str:
+    """The first letters of a packed text can stand behind the name of a field, on a line that is thereby shorter."""
+    before = text[position : max(position, start - 1)].rpartition("\n")[2].rstrip(" \t\r\"\',\\")
+    return before[len(before.rstrip(_BASE64_LETTERS)) :]
+
+
 def _base64_runs(text: str) -> Iterator[tuple[int, list[bytes]]]:
     """What each run of base64 letters holds, and where it starts: over several lines first, then inside one line."""
     position = 0
     for start, end, rows in _packed_rows(text):
-        # The first letters can stand behind the name of a field, on a line that is thereby shorter.
-        before = text[position : max(position, start - 1)].rpartition("\n")[2].rstrip(" \t\r\"\',\\")
-        begun = before[len(before.rstrip(_BASE64_LETTERS)) :]
+        begun = _begun(text, position, start)
         yield from _single_runs(text, position, start - len(begun) if begun else start)
         yield start, _rows_parts(begun, rows)
         position = end
