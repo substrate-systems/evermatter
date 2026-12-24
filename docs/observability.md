@@ -434,8 +434,8 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `embeddings.disk_score.hydrate` | Build results and, for searches that return text, read winning chunks from the scoring snapshot. |
 | `embeddings.disk_score.release` | Roll back the read transaction and close the connection. |
 | `embeddings.matrix_catch_up` | The bounded alternative to that full load. |
-| `embeddings.unit_matrix_load` | A query loads all unit vectors on first use, after eviction or when a bounded update cannot prove the current rows. A new vector width, epoch or sidecar instance requires a full load. So does a generation rollback, a gap in the change log, a refused update or a change beyond `CATCHUP_MAX_GENERATIONS` or `CATCHUP_MAX_PATHS`. The log reports the number of loaded rows. |
-| `embeddings.unit_matrix_catch_up` | A query updates blocks that contain changed parents and appends the new vectors. The log reports changed paths and total rows. A refused attempt can precede a full load. |
+| `embeddings.unit_matrix_load` | A background thread loads all unit vectors once for every query that waits, on first use, after eviction or when a bounded update cannot prove the current rows. A new vector width, epoch or sidecar instance requires a full load. So does a generation rollback, a gap in the change log, a refused update or a change beyond `CATCHUP_MAX_GENERATIONS` or `UNIT_CATCHUP_MAX_PATHS`; what was saved during the load itself is caught up without these bounds. The log reports the number of loaded rows. |
+| `embeddings.unit_matrix_catch_up` | The same thread updates blocks that contain changed parents and appends the new vectors. Both spans belong to the call that asked first, which can end at its deadline before them. The log reports changed paths and total rows. A refused attempt can precede a full load. |
 | `delivery.vocabulary_after_commit` | Vocabulary delivery after the commit. |
 | `derived.advisory_execute`, `derived.component_dispatch`, `derived.component_completion` | The derived drain. |
 | `recall.*` | Retrieval phases, named by `find`'s own timings. |
@@ -868,10 +868,10 @@ fits is shown:
 |---|---|
 | `slow` | One kind has a confirmed miss that nothing has closed. |
 | `slow in bursts` | The running block of one kind, or its last ended one, has the slow calls of a miss, but they came within ten minutes. |
-| `met` | The last ended block passed, outside the time just after a start. It is a block of the kind that served most of the name's last 60 calls. |
 | `just under the mark` | The last ended block of one kind is full and has 4 to 7 slow calls, so its p95 is over the limit. |
 | `late at the hook` | Only for the hook's fetches: the service was fast enough, and too many chats or prompts got no context before the hook gave up. |
 | `recovering` | Only for the hook's fetches: the last ended block passed, and the share of the last 14 days is still under the mark. |
+| `met` | The last ended block passed, outside the time just after a start. It is a block of the kind that served most of the name's last 60 calls. |
 | `not known yet` | Anything else, so also a name with few calls or none. |
 
 An open item holds the state until it closes. A burst, a block just under the mark, or a

@@ -114,8 +114,11 @@ struct Parser<'a> {
     live: &'a dyn Fn() -> bool,
 }
 
-/// What ends a line for libyaml beside a line feed.
-const LINE_ENDS: [char; 4] = ['\r', '\u{85}', '\u{2028}', '\u{2029}'];
+/// What no header may hold here, beside its line feeds: a tab, what ends a line for libyaml, and the characters that
+/// libyaml refuses, for which Python says that the page has no header.
+fn refused(c: char) -> bool {
+    (c.is_control() && c != '\n') || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}')
+}
 
 /// The lines of a header for a reader of single keys, which knows a key by its place at the first column. None where it
 /// could miss one: another character ends a line, a tab stands beside a key, or the first line that is neither blank
@@ -126,7 +129,7 @@ pub fn lines(header: &str) -> Option<std::str::Lines<'_>> {
     let first = texts.find(|(_, text)| !text.is_empty() && !text.starts_with('#'));
     // A header without any key, as of a page that has none, hides none.
     let sure = first.is_none_or(|(first, _)| !first.starts_with([' ', '-', '.', '%', '{']));
-    (sure && !header.contains('\t') && !header.contains(LINE_ENDS)).then(|| header.lines())
+    (sure && !header.contains(refused)).then(|| header.lines())
 }
 
 /// Load `text` as one block mapping.
@@ -138,8 +141,8 @@ pub fn parse(text: &str, mode: Mode) -> Parsed<Y> {
 pub fn parse_while(text: &str, mode: Mode, live: &dyn Fn() -> bool) -> Parsed<Y> {
     let mut lines = Vec::new();
     for raw in text.split('\n') {
-        if raw.contains('\t') || raw.contains(LINE_ENDS) {
-            return Err(Outside("tab or unusual line end"));
+        if raw.contains(refused) {
+            return Err(Outside("tab, unusual line end or a character that is no text"));
         }
         if raw.starts_with("---") || raw.starts_with("...") || raw.starts_with('%') {
             return Err(Outside("document marker or directive"));
@@ -1100,6 +1103,16 @@ mod tests {
         for text in [format!("a: {}\n", long(3000)), format!("list:\n- {}\nb: [{}]\n", long(3000), long(3000))] {
             assert!(parse(&text, Mode::Frontmatter).is_ok());
         }
+    }
+
+    /// Python gives such a page no header, so a title that is read from it is not the page's title.
+    #[test]
+    fn a_character_that_libyaml_refuses_is_refused() {
+        for c in ['\0', '\u{7}', '\u{b}', '\u{1b}', '\u{7f}', '\u{80}', '\u{9f}', '\u{feff}', '\u{fffe}', '\u{ffff}'] {
+            let text = format!("title: Tide{c}log\n");
+            assert!(parse(&text, Mode::Frontmatter).is_err() && lines(&text).is_none(), "{c:?}");
+        }
+        assert_eq!(load("title: Tide\u{a0}\u{fffd}\u{1f30a}log\n"), load("title: \"Tide\u{a0}\u{fffd}\u{1f30a}log\"\n"));
     }
 
     #[test]

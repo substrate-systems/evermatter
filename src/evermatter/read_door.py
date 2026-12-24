@@ -77,7 +77,9 @@ OWNER = "owner"
 BUDGET_MS = 1000
 #: The commands with a budget of their own: what a caller may wait for, and what a copy may take. A copy keeps nobody
 #: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
-BUDGETS_MS = {"ask_memory": (1000, 5000), RECALL: (1000, 5000), RECALL_REST: (300, 5000)}
+#: A late engine costs its limit and the worker's time, so a search and a recall get a limit well past the engine's own
+#: slow tail. The hook's recall gets the little that its caller can wait for.
+BUDGETS_MS = {"ask_memory": (2000, 5000), RECALL: (2000, 5000), RECALL_REST: (300, 5000)}
 SILENCE_MS = 200
 #: The names with a shorter one. The hook of a coding agent waits 800 ms in all for its context
 #: (``SESSION_CONTEXT_BUDGET_SECONDS``), so a door that passes its recall leaves the worker half of that.
@@ -321,8 +323,8 @@ COLD_TITLES = "python_cold_titles"
 #: the Source that it was compiled from, to follow a replaced page to the current one, or to find the method that a
 #: collection names. Its leads may then be other ones than the engine's, or say less.
 COLD_LEADS = "python_cold_leads"
-#: What a worker marks when its own search was cut: it was still starting up, ran out of time, or one of its methods
-#: failed. It says so to its caller, and its hits are then no measure of the engine's.
+#: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, or one of its
+#: methods failed. Its hits or its leads are then no measure of the engine's.
 CUT_SEARCH = "python_cut_search"
 #: What a recall marks when it served the map of an earlier build. The engine reads the rows as they stand, so this reply
 #: is no measure of the engine's until the worker was asked once more without that map (``asked_anew``).

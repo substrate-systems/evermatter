@@ -5,7 +5,7 @@ Tests cannot show every slow command. How long a call waits depends on the vault
 ## What Changes
 
 - **Every sub-second command gets a live bar**, whether Python or the core serves it. The service judges its real calls from the call ledger, which survives a restart.
-- **Each name has one state**: `met`, `just under the mark`, `slow`, `slow in bursts` or `not known yet`. Each state comes with its counts. `met` needs a full block of calls whose p95 is within the bar, so a command without evidence never reads as met. The doctor also counts every slow call of the last 14 days, so no state hides one.
+- **Each name has one state**: `met`, `just under the mark`, `slow`, `slow in bursts` or `not known yet`. The fetches of the hook can also read `late at the hook` or `recovering`. Each state comes with its counts. `met` needs a full block of calls whose p95 is within the bar, so a command without evidence never reads as met. The doctor also counts every slow call of the last 14 days, so no state hides one.
 - **Python and the core are judged apart under one name.** The calls of one neither reset nor cover the evidence of the other. Calls that the core refused and Python served are a third kind.
 - **A confirmed miss opens one item.** The doctor check fails while it is open, and the client's bootstrap names it. It says which implementation is slow, since when, and which release last met the bar.
 - **The recalls that the retrieve hook makes are judged too.** They come over REST, so they had no ledger row. The hook tells with its next fetch whether the last one arrived in time. The service judges that share for the start of a chat and for prompts, beside its own time. The share for prompts opens no item yet.

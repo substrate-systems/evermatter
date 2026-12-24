@@ -745,6 +745,24 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
     return checks
 
 
+def _check_access_file(vault_root: Path | None) -> list[DoctorCheck]:
+    """Say when `_access.yaml` is not the rules in force: a folder that it should hide may be open."""
+    from . import access
+    from .layout import LayoutError
+
+    if vault_root is None:
+        return []
+    try:
+        fault = access.unread_rules(vault_root)
+    except LayoutError:
+        return []  # `vault.layout` reports it; without a layout nothing says where the file is.
+    if fault is None:
+        return []
+    # The rules in force go on while the service runs, and only a running service can tell the owner.
+    return [_check("vault.access_file", "fail", fault, f"Correct `{access.ACCESS_FILENAME}` in the managed folder.",
+                   blocks_start=False)]
+
+
 def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
     """Report the filename style new pages are named in, and where that choice came from.
 
@@ -1525,6 +1543,23 @@ def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
         figure["fix"],
         details=figure,
     )
+
+
+def _check_plans_behind(vault_root: Path | None) -> DoctorCheck | None:
+    """Name each plan that recall cannot follow, and since when; None when there is none. No reply may say it."""
+    from . import working_set_index
+
+    try:
+        behind = {} if vault_root is None else working_set_index.plans_behind_since(vault_root)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        behind = {f"not known, the recall index could not be read ({type(error).__name__})": "unknown"}
+    shown = "; ".join(f"{path}, since {since}" for path, since in behind.items())
+    return _check(
+        "recall.plans_behind", "warn", "Recall cannot read these plans whole, so each recall says that it may be out of "
+        f"date and the read engine answers none: {shown}.", "This ends by itself when a save is still writing an item's "
+        "page. If it stays, an active item of the plan has no page in the vault, so save that item again or archive it, "
+        "or the plan could not be read, and the service's log says why.",
+        details={"plans": behind}) if behind else None
 
 
 def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
@@ -4940,6 +4975,7 @@ def _doctor_report(
         *_check_schema_files(vault_root),
         *_check_vault_layout(vault_root, vault_check),
         *_check_filename_style(vault_root),
+        *_check_access_file(vault_root),
         _check_repo_env(),
         _check_registry(),
         _check_resource_posture(profile),
@@ -4969,6 +5005,9 @@ def _doctor_report(
     store_case_twins = _check_store_case_twins(vault_root)
     if store_case_twins is not None:
         checks.append(store_case_twins)
+    plans_behind = _check_plans_behind(vault_root)
+    if plans_behind is not None:
+        checks.append(plans_behind)
     sensitivity_lineage = _check_sensitivity_lineage(vault_root)
     if sensitivity_lineage is not None:
         checks.append(sensitivity_lineage)

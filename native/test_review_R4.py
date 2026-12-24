@@ -9,8 +9,10 @@ another page replaced, and notes that a newer note replaced.
 from __future__ import annotations
 
 import asyncio
+import functools
 import io
 import json
+import operator
 import random
 import re
 import sqlite3
@@ -55,6 +57,7 @@ from test_search_parity import (  # noqa: E402
     PAGES,
     SIGHTINGS,
     engine_search,
+    extracted,
     file_page,
     filed,
     linked,
@@ -68,6 +71,7 @@ from test_vector_search_parity import embedded, install_encoder, warmed  # noqa:
 
 from evermatter import (  # noqa: E402
     commands,
+    dataset_values,
     find,
     index_paths,
     preserve,
@@ -402,6 +406,37 @@ def test_a_replaced_film_stops_no_search_with_a_filter(side):  # noqa: F811
     asyncio.run(run())
 
 
+@BOTH
+def test_a_film_shows_no_scene_that_was_replaced(side):  # noqa: F811
+    """A line spoken at one second finds a film, and the hit shows the kept scene nearest to that moment. A person then
+    replaces the page of that scene. The hit must go on to the nearest scene that is left, and to none after the last."""
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            film = under(side, "Evidence/harbor/tides.mp4")
+            scenes = [f"{film}.frames/scene-{at:03d}-t{at * at}000ms.jpg" for at in (1, 3)]
+            await side.write({
+                f"{film}.md": file_page(21, "Tide film", extracted("[00:01] The yawl capsizes.\n[00:20] Applause."),
+                                        media_type="video", evidence_file=film),
+                **{f"{scene}.md": file_page(at, f"Tide scene {at}", extracted("Spray."), media_type="image", parent_media=film,
+                                            evidence_file=scene) for at, scene in enumerate(scenes, 22)}})
+            for scene in scenes:
+                (side.root / scene).write_bytes(b"")
+            folder = source_corrections.receipt_root(side.root)
+            folder.mkdir(parents=True, exist_ok=True)
+            for replaced, shown in enumerate([*scenes, None]):
+                if replaced:
+                    (folder / f"00000000-0000-4000-8000-{21 + replaced:012d}.json").write_text("{}", encoding="utf-8")
+                served, oracle, logged = await side.ask(client, {"query": "yawl capsizes"})
+                assert [hit.get("scene_frame") for hit in oracle["hits"]] == [shown], "control: what Python shows"
+                assert served.status == "served", (replaced, served)
+                assert not difference(served, oracle, logged)
+                released = {record["path"] for record in served.records}
+                assert not released & {f"{scene}.md" for scene in scenes[:replaced]}, "no old scene is released"
+
+    asyncio.run(run())
+
+
 def test_a_change_of_the_captured_types_changes_which_tables_are_searched(side):  # noqa: F811
     """The owner changes which types of page are captured Sources. No page changes with it. An engine that keeps its list
     of tables goes on to answer by the types as they were, and leaves a table out or shows one that is none."""
@@ -416,6 +451,36 @@ def test_a_change_of_the_captured_types_changes_which_tables_are_searched(side):
                 assert titles(served.reply) == found, captured
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("older", [False, True], ids=["own-sum", "older-sum"])
+def test_half_the_words_of_a_search_are_as_much_as_pythons_sum_says(side, older, monkeypatch):  # noqa: F811
+    """Each of two tables holds three of the six words of a search. The words weigh the same, so that is half of the search
+    and enough for a hit. Python before 3.12 adds the three up to a little less than half and shows no table. An engine
+    with one way to add shows two tables that a Python of the other age does not."""
+    def plain(values, start=0):
+        return functools.reduce(operator.add, values, start)
+
+    if older:
+        for module in (dataset_values, read_engine_search_state):
+            monkeypatch.setattr(module, "sum", plain, raising=False)
+    read_engine_search_state._constants.cache_clear()
+    halves = [] if older or sum([0.1] * 10) != 1.0 else ["Evidence: one.json", "Evidence: two.json"]
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            for name, held in {"one": "heron lantern winch", "two": "barrel copper anchor", "three": "zebra", "four": "yak"}.items():
+                await file_dataset(side, client, f"{name}.json", [{"name": held}])
+            served, oracle, logged = await side.ask(client, {"query": "heron lantern winch barrel copper anchor"})
+            assert sorted(titles(oracle)) == halves, "control: what Python shows"
+            assert served.status == "served", served
+            assert not difference(served, oracle, logged)
+
+    try:
+        asyncio.run(run())
+    finally:
+        read_engine_search_state._constants.cache_clear()
 
 
 def test_a_value_in_a_few_of_many_tables_is_found_and_a_common_one_is_not(side):  # noqa: F811

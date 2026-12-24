@@ -1,0 +1,59 @@
+# access-file Specification
+
+## Purpose
+
+How `_access.yaml`, the file in which an owner hides folders from their assistant or protects them from writes, is read. An owner edits it by hand, so a slip in it must neither open a folder that was closed nor pass without a word to the owner.
+
+## Requirements
+
+### Requirement: An access file entry means what its author wrote
+The system SHALL read each entry of `readonly` and `excluded` in `_access.yaml` as the text of a folder path below the managed root. An entry SHALL mean the same with and without the managed folder's name in front, in any letter case. One name in place of a list SHALL be a list of one, the names in a mapping SHALL count like list entries, and a tier that is written twice SHALL hold the entries of both.
+
+#### Scenario: An entry starts with the managed folder's name
+- **WHEN** the file says `excluded: [Knowledge Base/Diary]`
+- **THEN** every page below `Knowledge Base/Diary/` is excluded, as with `excluded: [Diary]`
+
+#### Scenario: A folder name looks like another type
+- **WHEN** an entry is a folder called `No`, `1.10` or `2024-31-12`, without quotes
+- **THEN** the pages of that folder are excluded
+
+#### Scenario: The same bytes now hide more
+- **WHEN** a file hides pages that an earlier release left open
+- **THEN** its identity differs from the one that the earlier release gave it, so no index of that release counts as current
+
+### Requirement: A fault in the access file opens nothing that was closed
+Whatever `_access.yaml` says beyond entries of `readonly` and `excluded` SHALL be a fault, an unknown key and an entry that names no folder included. While the file has a fault, the system SHALL keep closed each folder that either the rules in force before or a readable entry of the file closes, also after a restart. With no earlier rules, the readable entries SHALL apply alone.
+
+#### Scenario: A slip while editing
+- **WHEN** a file that hides a folder is saved with YAML that does not parse, or with `exclude:` in place of `excluded:`
+- **THEN** the folder stays hidden, before and after a restart of the service
+
+#### Scenario: One slip after another
+- **WHEN** a file with an unknown key hides a folder, and is then saved with YAML that does not parse
+- **THEN** the folder stays hidden
+
+#### Scenario: One bad entry beside good ones
+- **WHEN** a vault with no earlier rules has a file with one entry that cannot be read
+- **THEN** the other entries of both tiers apply
+
+#### Scenario: The file is corrected
+- **WHEN** the file has no fault again
+- **THEN** its rules alone apply on the next call
+
+### Requirement: An access file that cannot be opened hides pages, not rules
+A file that exists and cannot be opened, a link whose target is gone included, SHALL leave the rules in force before in force. With no earlier rules it SHALL hide every page.
+
+#### Scenario: The file's permissions are lost
+- **WHEN** the file cannot be opened and there are no earlier rules
+- **THEN** every page is excluded, and the owner's refusals say why
+
+### Requirement: The owner hears that the access file has a fault
+While `_access.yaml` has a fault or cannot be opened, each result object and each refusal that the owner's assistant receives over MCP, a media reply excepted, and each successful REST result object, SHALL have an `access_warning` that names the fault and the rules that apply, and `evermatter doctor` SHALL report the same text as a failure that stops no upgrade or restart. The text SHALL quote nothing from the file. No other caller SHALL receive the field.
+
+#### Scenario: The owner searches beside a file with a fault
+- **WHEN** the owner's assistant searches while the file does not parse
+- **THEN** the result has an `access_warning` that names the line and says which rules apply
+
+#### Scenario: A guest searches beside a file with a fault
+- **WHEN** another caller searches at the same time
+- **THEN** the result has no `access_warning`

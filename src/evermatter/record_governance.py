@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import re
+import sqlite3
 import stat
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -2923,6 +2925,62 @@ def stored_plan_heads(vault_root: Path) -> Mapping[str, str] | None:
                 "SELECT manifest_path, COALESCE(audit_head, '') FROM collections WHERE type_name = 'planning'"
             ).fetchall())
         return view.memo["plan_heads"]
+
+
+#: How far back the history of a plan is read for what changed. All its items are looked at when more entries follow: that
+#: finds the same changes, for more work.
+_PLAN_ENTRIES_READ = 256
+
+
+def stored_plans_with_items(vault_root: Path) -> frozenset[str]:
+    """The manifests of the Planning collections of the store that hold any item."""
+    from .vault_store import read
+
+    with read.snapshot(Path(vault_root)) as view:
+        return frozenset(path for (path,) in view.connection.execute(
+            "SELECT c.manifest_path FROM collections c WHERE c.type_name = 'planning' "
+            "AND EXISTS (SELECT 1 FROM items i WHERE i.collection_id = c.collection_id)"
+        ))
+
+
+def stored_plan_changes(
+    vault_root: Path, path: str, since: str | None,
+) -> tuple[str, Mapping[str, str | None]] | None:
+    """The items of a stored Planning collection that can have changed after its history entry `since`: the collection's
+    id, and by each item's key the path of the page that it has for its own, or None. None when the store has no such
+    collection.
+
+    They are all the items that it holds when `since` is None or none of its last entries. An entry that names no item
+    changed none.
+    """
+    from .vault_store import read
+
+    with read.snapshot(Path(vault_root)) as view:
+        asked = ("plan_changes", path, since)
+        if asked not in view.memo:
+            view.memo[asked] = _plan_changes(view.connection, path, since)
+        return view.memo[asked]
+
+
+def _plan_changes(
+    conn: sqlite3.Connection, path: str, since: str | None,
+) -> tuple[str, Mapping[str, str | None]] | None:
+    held = conn.execute("SELECT collection_id FROM collections WHERE manifest_path = ?", (path,)).fetchone()
+    if held is None:
+        return None
+    entries = [] if since is None else conn.execute(
+        "SELECT txn_id, event_hash FROM txns WHERE collection_id = ? ORDER BY txn_id DESC LIMIT ?",
+        (*held, _PLAN_ENTRIES_READ),
+    ).fetchall()
+    later = [entry for entry, _head in itertools.takewhile(lambda entry: entry[1] != since, entries)]
+    if len(later) == len(entries):
+        return held[0], dict(conn.execute("SELECT item_key, view_path FROM items WHERE collection_id = ?", held).fetchall())
+    return held[0], dict(conn.execute(
+        "SELECT e.item_key, i.view_path FROM audit_effects e "
+        "LEFT JOIN items i ON i.collection_id = ? AND i.item_key = e.item_key "
+        "WHERE e.item_key IS NOT NULL AND e.txn_id IN (SELECT value FROM json_each(?))",
+        (*held, json.dumps(later)),
+    ).fetchall())
 
 
 def stored_plan_items(

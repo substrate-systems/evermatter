@@ -74,20 +74,30 @@ def layout(request) -> str:
 
 @pytest.fixture
 def kept(layout, vault_root, monkeypatch, caplog):  # noqa: F811
-    """A store vault of the layout with its service: two plans of four items and a ledger.
+    """A store vault of the layout with its service: two plans of four items and a ledger."""
+    yield from _with_plans(layout, vault_root, monkeypatch, caplog, items=slice(2, 6))
+
+
+@pytest.fixture
+def bare(layout, vault_root, monkeypatch, caplog):  # noqa: F811
+    """The same vault, and no plan holds an item yet."""
+    yield from _with_plans(layout, vault_root, monkeypatch, caplog, items=slice(0))
+
+
+def _with_plans(layout: str, root, monkeypatch, caplog, items: slice):
+    """Serve a store vault with the two plans, and with these of their named items.
 
     A store creates no plan that lives in files, and still has each one that the vault had before it became a store. So
     that plan is made here in a vault of files, which the default migration then moves, as an upgrade does.
     """
     # A pass that cannot read a plan leaves its items out and says why only here.
     caplog.set_level(logging.DEBUG, logger=working_set_index.__name__)
-    root = vault_root
     init_vault(root, vault_layout=layout)
     vault.resolve_vault()
     kept = Collections(root)
     kept.base = BASES[layout]
     plan_memory(root, "create", why="New.", **_new_plan(kept, "markdown-items"))
-    for title in PLANS["markdown-items"][2:6]:
+    for title in PLANS["markdown-items"][items]:
         plan_memory(root, "add", why="Agreed.", **_new_item(kept, "markdown-items", title))
     stop_writer()
     _recording_backup(monkeypatch, [])
@@ -99,7 +109,7 @@ def kept(layout, vault_root, monkeypatch, caplog):  # noqa: F811
     monkeypatch.setattr(runtime.StoreServer, "_views_tick", lambda _server: 3600.0)
     with store_thread(root):
         kept.run("plan_memory", action="create", why="New.", **_new_plan(kept, "sqlite"))
-        for title in PLANS["sqlite"][2:6]:
+        for title in PLANS["sqlite"][items]:
             _add(kept, "sqlite", title)
         kept.run("record_memory", action="create", manifest_path=_ledger(kept), why="New.",
                  manifest_text=_manifest("sqlite", "Crane log", "Lifts by the harbour crane."))

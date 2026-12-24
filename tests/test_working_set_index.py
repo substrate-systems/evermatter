@@ -560,7 +560,8 @@ Draft may not exceed 3 metres at neap tide.
     )
 
 
-def test_schema_mismatch_wipes_and_rebuilds(seeded: Path) -> None:
+@pytest.mark.parametrize("stored", [16, working_set_index.SCHEMA_VERSION + 99], ids=["plans-named-by-title", "newer"])
+def test_schema_mismatch_wipes_and_rebuilds(seeded: Path, stored: int) -> None:
     index = working_set_index.WorkingSetIndex(seeded)
     index.rebuild()
     expected = len(index.anchors())
@@ -572,7 +573,7 @@ def test_schema_mismatch_wipes_and_rebuilds(seeded: Path) -> None:
     try:
         conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
-            (working_set_index.SCHEMA_VERSION + 99,),
+            (stored,),
         )
         conn.commit()
     finally:

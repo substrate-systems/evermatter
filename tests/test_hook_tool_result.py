@@ -299,8 +299,13 @@ def test_a_record_leaves_a_record_mark(state: Path) -> None:
         (CODEX_TOOL.format("save_episode"), _blocks({"error": {"code": "EPISODE_INVALID"}}), {}),
         (CODEX_TOOL.format("recall_context"), _blocks({"success": True}), {"turn": "q"}),
         ("exec", {"output": "Saved -> Knowledge Base/Notes/x.md"}, {}),
+        (
+            CODEX_TOOL.format("save_source"),
+            _blocks({"send": {}, "diagnostics": {"status": "upload-0123456789abcdef", "handoff_status": "handoff_prepared"}}),
+            {"title": "a", "upload": {"path": "/work/a.md"}},
+        ),
     ],
-    ids=["refused write", "errored write", "preview", "refused record", "read", "printed save"],
+    ids=["refused write", "errored write", "preview", "refused record", "read", "printed save", "upload ticket"],
 )
 def test_only_a_successful_evermatter_write_leaves_a_mark(
     state: Path, tool: str, response: object, tool_input: dict

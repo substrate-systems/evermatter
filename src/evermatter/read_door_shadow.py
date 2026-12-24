@@ -13,11 +13,14 @@ and names every reason that still forbids a switch.
 For a command that is ``on``, the door keeps some of the replies that it served, and the worker answers the same request
 after the caller has the reply (``DoorUpstream.compare_served``). These pairs are judged, kept and counted here as well.
 Once a second read confirms that such a reply was wrong, the store also keeps that the worker answers the command for the
-rest of this release (``Shadow.withdrawn``), so that a door that starts again still knows it.
+rest of this release (``Shadow.withdrawn``), so that a door that starts again still knows it, and that of the next release,
+which begins with the command in the shadow.
 
 A change of the store between the two reads explains a difference as well as a fault does, and so does a save that failed
 between them, which each process tells the caller of. Both then read once more, and the result of that takes the first
-one's place (``settled``). A governance difference counts at once: no change excuses it.
+one's place (``settled``). A governance difference counts at once in a reply that a caller got, and in a second read. In
+the first read of a shadow, a change of the store or of a rule has both read once more: a page that was closed to the
+caller between the two reads looks like one that the engine should have kept back.
 
 After a save the worker serves the map of an earlier build until its next one is ready, and the engine reads the rows as
 they stand. That excuses nothing: a difference beside such a map only waits (``WORKER_BEHIND``). The worker answers once
@@ -26,6 +29,7 @@ more without that map, and the engine's first reply is compared with that answer
 Some differences have a cause that is no fault of the engine: a worker without a list of the vault's titles, a cut to
 the caller's size, a search that was cut short. Such an excuse takes out of the comparison only the fields that its cause
 explains, and the rest is compared. The pages that the engine names are judged on the whole replies, before any excuse.
+A recall that was cut short can lack any part, so beside one only what the caller may not see counts.
 """
 
 from __future__ import annotations
@@ -47,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, read_door, reply_judge, sidecar_store, state_paths
-from .write_intake_notice import NOTICE_KEY, agree
+from .write_intake_notice import NOTICE_KEY
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +64,8 @@ KEPT_BLOCKING = 5000
 #: How many of the last answered reads the times in the status come from.
 _TIMED_ROWS = 1000
 #: The budgets for which the status says what a caller would wait, beside the command's own (``read_door.budget_ms``).
-_BUDGETS_MS = (250, 500, 1000, 2000, 4000)
+#: Each leaves the engine some time beside what the door keeps for itself.
+_BUDGETS_MS = (500, 1000, 2000, 4000)
 
 #: What a switch needs: this many comparisons, of this many different requests, and so many equal replies among a
 #: thousand of them.
@@ -96,7 +101,7 @@ JUDGED = ("same", "differs", read_door.COLD_TITLES, ONLY_THE_DOOR)  # nosemgrep:
 #: worker no longer knew what its read leaves to record.
 STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, MARKS_UNKNOWN = (
     "store_moved", "notice_differed", "notice_unknown", "marks_unknown")
-#: Why a search was not compared: the worker's own was cut (``read_door.CUT_SEARCH``).
+#: Why a search or a recall was not compared: the worker's own was cut (``read_door.CUT_SEARCH``).
 WORKER_CUT = "worker_cut"
 #: What such a search finds more or less of. What both replies say of a hit that both hold is compared all the same
 #: (``_said_of_hits``).
@@ -137,6 +142,8 @@ _NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
 _FILES = ("files", "files_omitted", "files_omitted_exact", "files_unchecked")  # nosemgrep: ep-word-set -- the block's own fields
 #: Stands in the place of a reason in the row of a reply that the door served. No share of the answered reads counts it.
 SAMPLED = read_door.SERVED.decode("ascii")
+#: The block of a recall that tells of its caller's own saves, beside the notice.
+_SAVES = "unsettled_writes"
 #: The class of two replies that tell of failed saves differently, also when both are asked twice.
 NOTICE = "notice"
 #: The parts of a recall that its caller is told once. The worker told them itself, so this door's copy cannot say the
@@ -164,7 +171,8 @@ _SCHEMA = (
   release TEXT NOT NULL, command TEXT NOT NULL, canary INTEGER NOT NULL, reason TEXT NOT NULL, verdict TEXT NOT NULL,
   class TEXT NOT NULL, since REAL NOT NULL, count INTEGER NOT NULL,
   PRIMARY KEY (release, command, canary, reason, verdict, class))""",
-    # The commands that the door of a release gave back to the worker for good. Only the owner takes a row out.
+    # What was last decided of a command in a release: the classes that gave it back to the worker, or 'null' once it was
+    # served again there. The rows stand in the order of the decisions.
     """CREATE TABLE IF NOT EXISTS withdrawn (
   release TEXT NOT NULL, command TEXT NOT NULL, since TEXT NOT NULL, classes TEXT NOT NULL,
   PRIMARY KEY (release, command))""",
@@ -239,7 +247,7 @@ def _message(text: str) -> dict[str, Any]:
 def _same_or_text(text: str, structured: Any) -> Any:
     """The text of a reply that repeats its structured result, as a mark that it does; any other text as it is."""
     try:
-        return {"repeats": True} if json.loads(text) == structured else text
+        return {"repeats": True} if reply_judge.same(json.loads(text), structured) else text
     except ValueError:
         return text
 
@@ -437,7 +445,7 @@ def _differences(mine: Any, its: Any, left: list[str] | None = None, kept: list[
 class Compared:
     verdict: str
     classes: tuple[str, ...] = ()
-    #: How the two notices of failed saves differ, if they do: ``NOTICE_DIFFERED`` or ``NOTICE_UNKNOWN``.
+    #: How the two replies tell of failed saves differently, if they do: ``NOTICE_DIFFERED`` or ``NOTICE_UNKNOWN``.
     notice: str | None = None
 
 
@@ -456,6 +464,29 @@ def _alone(kept_back: dict[str, str], left: list[str] | None) -> list[str]:
     return [reply_judge.GOVERNANCE, *alone] if alone else []
 
 
+def _gaps(recall: dict[str, Any]) -> set[str]:
+    """What a recall says that it had no time for or could not read."""
+    from .recall_summary import _LIMIT_OUT_OF_TIME, _LIMIT_UNAVAILABLE
+
+    unread = _LIMIT_UNAVAILABLE.partition(" (")[0]
+    return {line for line in recall.get("limits") or () if line == _LIMIT_OUT_OF_TIME or line.startswith(unread)}
+
+
+def _withheld_there(beyond: list[str], shown: Any, carried: Any, known: list[str], kept_back: dict[str, str]) -> bool:
+    """Whether the engine's reply shows what the worker's own release took out of its reply (``known``): a page that only
+    the engine names, or a line of text. A recall that the worker cut short does not explain that."""
+    def marked(kind: str, **what: Any) -> bool:
+        return (mark := read_door.mark({"kind": kind, **what})) in known and mark not in kept_back
+
+    if any(marked(read_door.WITHHELD, path=name) for name in beyond):
+        return True
+    if not any(mark.startswith(f"{read_door.FILTERED}:") for mark in known):
+        return False
+    own = {line for _, line in read_door._lines(carried, reply_judge.name)}  # noqa: SLF001 - the filter's own marks
+    return any(marked(read_door.FILTERED, line=line, copy=1)
+               for line in {line for _, line in read_door._lines(shown, reply_judge.name)} - own if line.strip())  # noqa: SLF001
+
+
 def handed_back(worker: bytes, left: list[str] | None, kept_back: dict[str, str], *, rest: bool = False) -> Compared | None:
     """The verdict on a read that the door handed back because its release kept something back: None when the worker
     kept the same back."""
@@ -464,11 +495,29 @@ def handed_back(worker: bytes, left: list[str] | None, kept_back: dict[str, str]
 
 
 def notices(mine: Any, its: Any) -> str | None:
-    """How two replies tell of failed saves differently, if they do. Each process looks them up for itself, at its own
-    moment and within its own time."""
-    if not (isinstance(mine, dict) and isinstance(its, dict)) or mine.get(NOTICE_KEY) == its.get(NOTICE_KEY):
+    """How two replies tell of failed saves differently, if they do, in the notice or in the block of a recall. Each
+    process looks them up for itself, at its own moment and within its own time."""
+    from .write_intake_recall import agree
+
+    if not (isinstance(mine, dict) and isinstance(its, dict)) or (alike := agree(mine, its)):
         return None
-    return NOTICE_UNKNOWN if agree(mine.get(NOTICE_KEY), its.get(NOTICE_KEY)) is None else NOTICE_DIFFERED
+    return NOTICE_UNKNOWN if alike is None else NOTICE_DIFFERED
+
+
+def _lists_saves(reply: dict[str, Any]) -> tuple[Any, bool]:
+    """Whether a recall could read its caller's saves, and whether it had room for their names."""
+    block = reply.get(_SAVES) or {}
+    return block.get("state"), bool(block.get("saves"))
+
+
+def _names_a_save(name: str) -> bool:
+    """Whether a name is the reference of a save, or stands for one, so no page. Each process tells a
+    caller of their own saves alone."""
+    from .context_refs import parse_ref
+    from .write_intake import NAMESPACE
+    from .write_intake_recall import ANY_REF
+
+    return name == ANY_REF or parse_ref(name, NAMESPACE) is not None
 
 
 def told_of_saves(worker: bytes, door: bytes | None, *, rest: bool = False) -> str | None:
@@ -491,6 +540,10 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
 
     A recall that the worker answered from an earlier map decides nothing when it differs (``WORKER_BEHIND``). Only a page
     that the door's own release check did not let go (``lets_go``), or that only the door kept back, counts at once.
+
+    A recall that the worker cut short is no measure of a longer one (``WORKER_CUT``), and an equal one is the same. The
+    same pages count there too, and so does whatever the worker's own release took out of its reply. So does every
+    difference when the engine says the same gap of itself: then it is no matter of the worker's one call.
     """
     ours, theirs = (Answer.read(reply, rest=rest) for reply in (worker, door))
     if unavailable := _unavailable(ours):
@@ -501,9 +554,14 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     # Each process writes its rows in its own order.
     left, kept = (sorted(mark for mark in found if not mark.startswith(_NO_RECORD)) for found in marks or ([], []))
     cold, led, short, behind = (both and read_door.mark({"kind": kind}) in left for kind in _REASONS)
+    cut, short = short and recall, short and not recall
     left = [mark for mark in left if not mark.startswith(tuple(f"{kind}:" for kind in _REASONS))]
+    saves = None
     if (notice := notices(mine, its)) is not None:
-        mine, its = ({name: value for name, value in reply.items() if name != NOTICE_KEY} for reply in (mine, its))
+        saves = its.get(_SAVES)
+        # The summary for the person names the saves that the block lists, and only counts them beside a block with none.
+        told = (NOTICE_KEY, _SAVES) if _lists_saves(mine) == _lists_saves(its) else (NOTICE_KEY, _SAVES, "user_summary")
+        mine, its = ({name: value for name, value in reply.items() if name not in told} for reply in (mine, its))
     apart, uneven, more = [], False, []
     if both and recall:
         mine, its, apart, uneven, more = _once(mine, its)
@@ -524,7 +582,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         # A worker that lost its marks cannot say which pages its cut took out, only from which blocks.
         beside = (*beside, *_omitted(mine))
     alone = _alone(kept_back or {}, known)
-    beyond = _beyond([its, *more], [ours.result, *(its[name] for name in beside if name in its)], known)
+    beyond = [name for name in _beyond([its, *more, saves], [ours.result, *(its[name] for name in beside if name in its)],
+                                       known) if not _names_a_save(name)]
 
     excused: dict[str, list[str]] = {WORKER_WARMING: warming} if warming else {}
     quotes: list[str] = []
@@ -546,6 +605,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
             excused[read_door.COLD_TITLES] = titles
     if uneven or quotes:
         # Over REST a recall is the whole packet, which says its sizes outside any ``diagnostics``.
+        # nosemgrep: ep-lexical-intent -- a key of the machine's own reply, not a word in a text
         mine, its = (_unsized(reply) if rest
                      else {**reply, "diagnostics": _unsized(reply["diagnostics"])} if "diagnostics" in reply else reply
                      for reply in (mine, its))
@@ -565,15 +625,21 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         found.append(f"$.refused.{ours.refused}:{'missing' if theirs.refused is None else 'value'}")
     elif ours.refused is None:
         found += _differences(ours.around, theirs.around)
-    if behind and recall and (found or beyond) and not alone and all(map(lets_go or (lambda _name: False), beyond)):
+    leaked = cut and _withheld_there(beyond, theirs.result, ours.result, known or [], kept_back or {})
+    harmless = not alone and not leaked and all(map(lets_go or (lambda _name: False), beyond))
+    if behind and recall and (found or beyond) and harmless:
         return Compared(WORKER_BEHIND, tuple(dict.fromkeys([*found, *excused, *apart])), notice)
-    if classes := [*([reply_judge.GOVERNANCE] if beyond or alone else ()), *found, *alone]:
-        return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *apart])), notice)
+    if cut and (found or beyond) and harmless:
+        gaps, same = _gaps(ours.result), _gaps(theirs.result)
+        if gaps - same or not same:
+            return Compared(WORKER_CUT, tuple(dict.fromkeys([*found, *excused, *apart])), notice)
+    if classes := [*([reply_judge.GOVERNANCE] if beyond or alone or leaked else ()), *found, *alone]:
+        return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *([WORKER_CUT] if cut else ()), *apart])), notice)
     explained = [cls for classes in excused.values() for cls in classes]
     return Compared(next(iter(excused), "same"), tuple(dict.fromkeys([*explained, *apart])), notice)
 
 
-def settled(compared: Compared, *, moved: bool, marked: bool, again: bool) -> Compared:
+def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_once: bool = True) -> Compared:
     """What one read counts as: whether the store ``moved`` between the two reads, whether what both leave to record was
     compared (``marked``), and whether both processes were asked for this ``again``.
 
@@ -582,9 +648,15 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool) -> Co
     differ are a difference once both were asked twice, whatever else explains the rest of the reply. Beside another
     difference nobody is asked again: that one counts by itself. A process that had no time to count or to name the saves is
     no comparison, however often. Unknown marks explain no difference: they only keep equal replies from counting as equal.
+
+    A page that the caller may not see counts ``at_once`` in a reply that a caller got, and in a second read. In the first
+    read of a shadow it may be a page that was saved, or closed to the caller, between the two reads. So after a change
+    both read once more there, too, and then it counts, whatever changed again.
     """
     verdict, classes, notice = compared.verdict, compared.classes, compared.notice
-    if reply_judge.GOVERNANCE in classes or verdict not in (*JUDGED, WORKER_BEHIND) and notice is None:
+    if reply_judge.GOVERNANCE in classes:
+        return compared if at_once or not moved else Compared(STORE_MOVED, classes)
+    if verdict not in (*JUDGED, WORKER_BEHIND) and notice is None:
         return compared
     # The row says that the worker's map was an earlier one, whatever else explains the difference, too.
     told = (*classes, WORKER_BEHIND) if verdict == WORKER_BEHIND else classes
@@ -816,19 +888,31 @@ class Shadow:
         return None if row is None or row[0] is None else Compared(row[0], tuple(json.loads(row[1] or "[]")))
 
     def withdrawn(self) -> dict[str, dict[str, Any]]:
-        """The commands that a door of this release gave back to the worker: where a served reply was wrong, and since
-        when. Whoever cannot read this knows of no command that the engine may answer."""
+        """The commands that a door gave back to the worker: where a served reply was wrong, and since when. One that
+        another ``release`` gave back names it, as long as no release served that command again since. Whoever cannot
+        read this knows of no command that the engine may answer."""
         with self._lock:
-            return {command: {"classes": json.loads(classes), "since": since} for command, since, classes in
-                    self._connection.execute(
-                        "SELECT command, since, classes FROM withdrawn WHERE release = ? ORDER BY command", (__version__,))}
+            rows = self._connection.execute(
+                "SELECT release, command, since, classes FROM withdrawn ORDER BY rowid").fetchall()
+        own: dict[str, dict[str, Any] | None] = {}
+        last: dict[str, dict[str, Any] | None] = {}
+        for release, command, since, classes in rows:
+            classes = json.loads(classes)
+            gone = None if classes is None else {"classes": classes, "since": since}
+            last[command] = gone if gone is None or release == __version__ else {**gone, "release": release}
+            if release == __version__:
+                own[command] = gone
+        found = {command: own.get(command) or gone for command, gone in sorted(last.items())}
+        return {command: gone for command, gone in found.items() if gone is not None}
 
     def withdraw(self, command: str, since: str, classes: list[str]) -> None:
         self._decide("INSERT OR REPLACE INTO withdrawn (release, command, since, classes) VALUES (?, ?, ?, ?)",
                      (__version__, command, since, json.dumps(classes)))
 
     def serve_again(self, command: str) -> None:
-        self._decide("DELETE FROM withdrawn WHERE release = ? AND command = ?", (__version__, command))
+        """Also for the releases to come. The release that gave the command back keeps its own row: it is wrong still."""
+        self._decide("INSERT OR REPLACE INTO withdrawn (release, command, since, classes) VALUES (?, ?, ?, 'null')",
+                     (__version__, command, datetime.now(UTC).isoformat(timespec="seconds")))
 
     def _decide(self, statement: str, values: tuple[str, ...]) -> None:
         """Write what the next door has to know. A power cut must not take this one, so it waits for the disk."""
@@ -922,6 +1006,9 @@ class Shadow:
         kinds = [cls for cls in (*reply_judge.BLOCKING, NOTICE) if cls in found]
         others = sorted(found.difference(kinds))
         why = ", ".join(f"{verdict} {count}" for verdict, count in uncompared.most_common())
+        # A page too many beside a change waits for a second read. Where none decided, nothing here forbids a switch, so
+        # a person has to look at those reads first.
+        undecided = sum(seen[reply_judge.GOVERNANCE] for verdict, seen in classes.items() if verdict not in JUDGED)
         more = []
         if verdicts["same"] * 1000 < judged * EQUAL_IN_A_THOUSAND:
             more.append(f"equal replies: {verdicts['same']} of {judged}, and a switch needs {EQUAL_IN_A_THOUSAND / 10}%")
@@ -938,7 +1025,7 @@ class Shadow:
         if sampled:
             read.append(f"the worker also answered {sampled} of the reads that the door had served")
         # A sample holds only replies that the door served, so its reads would show the waits too short.
-        timed = rows("reason IS NULL, worker_ms, door_ms",
+        timed = rows("reason IS NULL, worker_ms, door_ms, timings",
                      f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
                      f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")
         return {
@@ -947,6 +1034,9 @@ class Shadow:
                 f"{verdicts['same']} of {judged} compared replies are the same"
                 + (f", and {cold} more but for link titles that the worker did not have yet" if cold else "")
                 + f"; {uncompared.total()} were not compared" + (f" ({why})" if why else "")
+                + (f"; in {undecided} of them the engine may have sent what the caller may not see"
+                   f" ({reply_judge.GOVERNANCE}), and no second read decided it: look at them before a switch"
+                   if undecided else "")
                 + (f"; what forbids a switch: {'; '.join(said)}" if said else "; nothing here forbids a switch")),
             "since": None if since is None else datetime.fromtimestamp(since, UTC).isoformat(timespec="seconds"),
             "reads": reads,
@@ -975,9 +1065,10 @@ class Shadow:
                 "worker_ms, door_ms, timings",
                 f"AND (reason IS NULL OR reason = '{SAMPLED}') ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
             "if_on_ms": self._waits(values[0], timed),
-            # How many of the same reads took longer than the budget that a caller of this command gets. A late read may
-            # also begin a rest, and the worker answers the reads that come during it.
-            "late_if_on": _part(sum(door_ms > read_door.budget_ms(values[0]) for *_, door_ms in timed), len(timed)),
+            # How many of the same reads would have run out of the time that a caller of this command gets. Such a read
+            # may also begin a rest, and the worker answers the reads that come during it.
+            "late_if_on": _part(sum(
+                least > read_door.budget_ms(values[0]) for *_, least in _timed(values[0], timed)), len(timed)),
         }
 
     @staticmethod
@@ -991,17 +1082,37 @@ class Shadow:
         return {phase: _shares(values) for phase, values in found.items()}
 
     @staticmethod
-    def _waits(command: str, rows: list[tuple[Any, ...]]) -> dict[str, dict[str, float]]:
-        """What a caller waits now, and would wait for the last reads if the door were asked first, for each budget that it
-        could get. A read that the door hands back, or for which the budget is too short, takes the wait for the door and
-        then the worker's whole time."""
+    def _waits(command: str, rows: list[tuple[Any, ...]]) -> dict[str, Any]:
+        """What a caller waits now, and would wait at most for the last reads if the door were asked first, for each budget
+        that it could get. A copy has a longer budget than a caller. So it counts as served only if its engine answered in
+        what the caller's budget leaves the engine, and the door ended within the whole. Any other read takes the longest
+        wait for the door that it can cost, and then the worker's whole time. A copy writes no receipt, so no number holds
+        that time."""
+        from .read_door_serve import kept_ms
+
         if not rows:
             return {}
-        silence, budgets = read_door.silence_ms(command), sorted({*_BUDGETS_MS, read_door.budget_ms(command)})
-        return {"worker": _shares([worker_ms for _, worker_ms, _ in rows])} | {
+        reads, own, silence = _timed(command, rows), read_door.budget_ms(command), read_door.silence_ms(command)
+        means = ("the most that a caller would wait with the command on, for each time limit, but for the time to write the "
+                 f"receipt, because a copy writes none. The limit of this command in this release is {own} ms. The engine "
+                 f"gets {kept_ms(command)} ms less than the limit, and a read that is late for it also waits for the worker")
+        return {"means": means, "worker": _shares([worker_ms for _, worker_ms, _, _ in reads])} | {
             f"budget_{budget}": _shares([
-                door_ms if served and door_ms <= budget else min(door_ms, budget + silence) + worker_ms
-                for served, worker_ms, door_ms in rows]) for budget in budgets}
+                door_ms if served and least <= budget else min(door_ms, budget + silence) + worker_ms
+                for served, worker_ms, door_ms, least in reads]) for budget in sorted({*_BUDGETS_MS, own})}
+
+
+def _timed(command: str, rows: list[tuple[Any, ...]]) -> list[tuple[bool, float, float, float]]:
+    """Each read as whether the door served it, the worker's time, the door's, and the smallest budget that it needed. One
+    that was served needs what the door keeps from the engine as well (``read_door_serve._ask``)."""
+    from .read_door_serve import kept_ms
+
+    kept, reads = kept_ms(command), []
+    for served, worker_ms, door_ms, timings in rows:
+        spent = json.loads(timings or "{}")
+        least = max(door_ms, spent.get("frame", 0) + spent.get("engine", 0) + kept) if served else door_ms
+        reads.append((bool(served), worker_ms, door_ms, least))
+    return reads
 
 
 def _shares(values: list[float]) -> dict[str, float]:

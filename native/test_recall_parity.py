@@ -150,6 +150,14 @@ def compact(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def places(value: object, text: str, at: str = "") -> list[str]:
+    """Where a reply holds this text, each place by its keys."""
+    if isinstance(value, dict | list | tuple):
+        cells = value.items() if isinstance(value, dict) else enumerate(value)
+        return [place for key, cell in cells for place in places(cell, text, f"{at}.{key}")]
+    return [at] if text in str(value) else []
+
+
 @functools.cache
 def prepared(base: Path) -> Path:
     """A vault at rest with the fixture's pages. Every case starts from a copy, since deriving them takes longer than
@@ -562,7 +570,8 @@ def same_parts(
                 if found := difference(packet, at_one_time(packet, served.reply)):
                     wrong.append(f"{turn!r} {read or ''}\n{found}")
             assert not wrong, "\n".join(wrong)[:9000]
-            expected = carried if isinstance(carried, dict) else dict.fromkeys(carried, "not_ported")
+            expected = carried(refused) if callable(carried) else carried
+            expected = expected if isinstance(expected, dict) else dict.fromkeys(expected, "not_ported")
             assert refused == expected, [(turn[:40], why) for turn, why in refused.items()]
             assert reached or len(refused) == len(turns), [packet.get("turn_slice") for packet in compared]
 
@@ -590,6 +599,33 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
         monkeypatch.setattr(ranking_config, "DEFAULT_RANKING", few)
     served = same_parts(vault_root, engine, tmp_path, packets, {**LOOSE, **SHUTTERS}, TURNS, CARRIED, bool(meaning))
     assert not meaning or f'"semantic_evidence":"{meaning}"' in compact(served), served[0]
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_each_mark_that_ends_a_sentence_parts_two_rare_words(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Two rare words that a turn says together bring the page that holds both, and a sentence that ends between them
+    keeps it away. The marks are Python's own, read from its pattern, and the engine holds a list of its own.
+
+    The engine leaves a turn with a character of some scripts to Python, whatever else the turn says. A second turn with
+    the mark alone tells for which marks that is so."""
+    ends = [mark for mark in map(chr, range(sys.maxunicode + 1)) if working_set_runtime._SENTENCE_BREAK.fullmatch(mark)]
+    # A space and a mark of the Khmer script, which end no sentence for Python.
+    joins = [" ", "\u17d4"]
+    assert len(ends) > 1 and not {*ends} & {*joins}
+    page = "---\ntype: insight\nstatus: active\nupdated: 2026-09-08\n---\n\n# Berth rota\n\nThe orrery and the sextant were oiled.\n"
+    marks = (*joins, *ends)
+    parted = [f"the orrery shelf{mark} the sextant shelf" for mark in marks]
+    alone = [f"one shelf{mark} another shelf" for mark in marks]
+
+    def left(refused):
+        """The turns that Python answers. It answers both turns of a mark, or none."""
+        found = [both for both in zip(alone, parted, strict=True) if refused.get(both[0]) == "not_ported"]
+        assert len(found) < len(ends) / 2, "control: the engine decides most of the marks"
+        return [turn for both in found for turn in both]
+
+    served = same_parts(vault_root, engine, tmp_path, packets, {f"{NOTES}/berth-rota.md": page}, [*parted, *alone], left)
+    brought = ["Berth rota" in compact(packet["turn_slice"]["items"]) for packet in served[:len(marks)]]
+    assert brought == [True] * len(joins) + [False] * len(ends), [*zip(marks, brought, strict=True)]
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)

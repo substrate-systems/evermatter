@@ -145,10 +145,16 @@ def status(manager: Any) -> dict[str, Any]:
         door = {**(found["door"] or {})}
         for command, reasons in (door.get("on_unproven") or {}).items():
             found["summary"] += f"; {command} is on, and its comparisons in this release forbid that: {'; '.join(reasons)}"
+            if command not in (door.get("withdrawn") or {}):
+                found["summary"] += ". This is a warning: the door serves the command without that evidence"
         for command, gone in (door.get("withdrawn") or {}).items():
             why = "its owner asked for that" if gone["classes"] == [read_door.OWNER] else (
                 f"a served reply was wrong and a second read confirmed it ({'; '.join(gone['classes'])})")
-            until = "the door serves it again in another release, or once the owner clears it"
+            until = "the door serves it again once the owner clears it, and the next release begins with it in the shadow"
+            if "release" in gone:
+                why += f", in release {gone['release']}"
+                until = ("this release runs it in the shadow, although its switch says on, until the owner clears it or its own"
+                         f" comparisons no longer forbid that ({'; '.join(gone['blocks_a_switch'])})")
             if command in (door.get("withdrawn_unkept") or ()):
                 until = "the store did not take that, so a door that starts again serves it"
             found["summary"] += f"; the worker answers {command} since {gone['since']}, because {why}: {until}"
