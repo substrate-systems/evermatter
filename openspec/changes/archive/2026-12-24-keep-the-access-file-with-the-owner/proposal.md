@@ -6,6 +6,7 @@
 
 - No writable scope or inbox admits the access file as the target of a restricted writer. The same holds for a path below its name and for the file that a link in its place leads to.
 - Creating a folder asks for the same admission as creating a file. A caller that may write only in some places creates folders only there.
+- The access file is no page's original. A page that is named after it moves alone, and media storage never takes the file off the disk.
 - The unrestricted owner changes the file as before, and so does every caller of a vault without a policy.
 
 ## Alternatives
@@ -14,4 +15,4 @@
 
 ## Impact
 
-- Code: `governance/connector_boundary.py`, `create_directory.py`.
+- Code: `governance/connector_boundary.py`, `create_directory.py`, `access.py`, `move_file.py`, `originals.py`.

@@ -11,6 +11,7 @@ read-only, and the owner's own writes stay as they were.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import uuid
 from pathlib import Path
@@ -27,7 +28,7 @@ from test_connector_boundary import (
 
 from granted_writer import grant_writer
 
-from evermatter import cli_ops, commands, delete_file, find, lexstore, pointer_write, recover_from_trash, state_migration, writer_lease
+from evermatter import cli_ops, commands, delete_file, find, lexstore, originals, pointer_write, recover_from_trash, state_migration, writer_lease
 from evermatter import schema as schema_module
 from evermatter.governance import connector_boundary, egress, membership, policy, principal
 
@@ -593,6 +594,32 @@ def test_a_restricted_writer_cannot_change_the_file_that_the_access_file_links_t
 
     assert rules.read_bytes() == before
     assert _refused(answer), answer
+
+
+@pytest.mark.parametrize("who", ["writer", "owner"])
+def test_a_page_named_after_the_access_file_moves_alone(ruled, vault, who):
+    before = (vault / ACCESS_FILE).read_bytes()
+    caller = ruled if who == "writer" else principal.owner_principal(surface="mcp")
+    created = _call(vault, caller, "manage_memory_file", operation="create", path=f"{ACCESS_FILE}.md",
+                    content="# Rules\n\nText.\n")
+    assert (vault / f"{ACCESS_FILE}.md").is_file(), created
+
+    moved = _call(vault, caller, "manage_memory_file", operation="move", old_path=f"{ACCESS_FILE}.md",
+                  new_path="Knowledge Base/Notes/moved.yaml.md")
+
+    assert (vault / "Knowledge Base/Notes/moved.yaml.md").is_file(), moved
+    assert (vault / ACCESS_FILE).read_bytes() == before
+    assert not (vault / "Knowledge Base/Notes/moved.yaml").exists()
+
+
+@pytest.mark.parametrize(("name", "leaves"), [(ACCESS_FILE, False), ("Knowledge Base/Notes/spare.yaml", True)])
+def test_the_access_file_never_leaves_the_disk_for_a_media_store(ruled, vault, name, leaves):
+    raw = (vault / name).read_bytes()
+    (vault / f"{name}.md").write_text(
+        f"---\ntype: source\nevidence_file: {name}\nbinary_sha256: {hashlib.sha256(raw).hexdigest()}\n"
+        f"binary_size: {len(raw)}\n---\nText.\n", encoding="utf-8")
+
+    assert originals.original_state(vault, vault / name).offloadable is leaves
 
 
 @pytest.mark.parametrize(("folder", "allowed"), [

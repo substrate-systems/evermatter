@@ -18,3 +18,7 @@ No writable scope or inbox SHALL admit `_access.yaml` as the target of a restric
 #### Scenario: The owner edits the rules
 - **WHEN** the owner's assistant extends the access file
 - **THEN** the file changes, and its rules hold from the next call
+
+#### Scenario: A page is named after the access file
+- **WHEN** a page called `_access.yaml.md` is moved, or describes the access file as its original
+- **THEN** the page moves alone, and the access file stays on the disk

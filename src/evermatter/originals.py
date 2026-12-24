@@ -780,7 +780,7 @@ def original_state(
     ``archive`` for all its bindings, so it reads the store binding and the pool marker once.
     Strict companion readers refuse a malformed binding even when the original is resident.
     """
-    from . import reserved_paths
+    from . import access, reserved_paths
     from .vault import FrontmatterError
     from .vault_store import read as store_read
 
@@ -840,8 +840,9 @@ def original_state(
         reference, hashlib.sha256(data).hexdigest(),
         # Datasets stay on the volume with notes (design D1); `data_file` is their closed pointer field. So does a
         # suffix-less original of a pooled archive, whose evicted bytes could otherwise turn pool-only (`may_share_bytes`).
+        # The access file stays because its rules hold only while it is there, whatever page describes it.
         offloadable=not is_note_path(relative) and "data_file" not in fields
-        and not resident_suffixless(vault, relative, archive),
+        and not resident_suffixless(vault, relative, archive) and not access.holds_access_rules(vault, relative),
         local_path=local_path,
         replicas=replica_references(fields.get(REPLICAS)),
     )

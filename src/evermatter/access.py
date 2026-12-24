@@ -31,6 +31,7 @@ import hashlib
 import json
 import logging
 import posixpath
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -39,7 +40,14 @@ from pathlib import Path
 
 import yaml
 
-from .kbdir import Layout, managed_root, managed_root_rel, managed_split, managed_split_parts
+from .kbdir import (
+    Layout,
+    managed_join,
+    managed_root,
+    managed_root_rel,
+    managed_split,
+    managed_split_parts,
+)
 
 log = logging.getLogger(__name__)
 
@@ -139,6 +147,22 @@ ACCESS_FILENAME = "_access.yaml"
 
 def access_config_path(vault_root: Path) -> Path:
     return managed_root(vault_root) / ACCESS_FILENAME
+
+
+def holds_access_rules(vault_root: Path, rel_path: str) -> bool:
+    """Whether `rel_path` is the access file, a path below its name, or the file that a link in its place leads to.
+
+    The name is compared under any portable spelling, because some disks open it under another case. A path
+    below it counts, because a folder in the file's place closes every page.
+    """
+    rules = access_config_path(vault_root)
+    if f"{_portable(rel_path)}/".startswith(f"{_portable(managed_join(ACCESS_FILENAME))}/"):
+        return True
+    return rules.is_symlink() and (Path(vault_root) / rel_path).resolve() == rules.resolve()
+
+
+def _portable(path: str) -> str:
+    return unicodedata.normalize("NFKC", path).casefold()
 
 
 def _load_config(vault_root: Path) -> dict[str, list[str]]:
