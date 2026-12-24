@@ -15,8 +15,8 @@ use super::anchors::{Anchor, Anchors};
 use super::tokens::{name, singular, tokens};
 use super::turn::{letter, Language};
 
-/// How many anchors may share a word of such a name (`working_set_index.RARE_TERM_MAX_ANCHORS`). The vault's
-/// conventions do not change it here.
+/// `working_set_index.RARE_TERM_MAX_ANCHORS`: how many anchors may share a word of such a name. The vault's conventions
+/// do not change it here.
 const MOST_SHARING: i64 = 3;
 const MOST_WORDS: usize = 3;
 const LONGEST_WORD: usize = 48;

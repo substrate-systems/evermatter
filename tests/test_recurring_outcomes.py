@@ -610,6 +610,29 @@ def test_a_removed_link_delta_equals_reconcile(tmp_path: Path) -> None:
     assert (report.metadata or {})[FAMILY]["unlinked"][0]["count"] == 1
 
 
+def test_a_log_row_held_under_its_former_bulk_path_moves_groups_as_one_row(tmp_path: Path) -> None:
+    """Defect: a row that an earlier bulk write had recorded under `Log.md#<key>` counted twice after its next write."""
+    seed_vault(tmp_path)
+    page_a, page_b = _note(tmp_path, "diagnosis-a"), _note(tmp_path, "diagnosis-b")
+    _open_group(tmp_path, page_a, 2)
+    _open_group(tmp_path, page_b, 1)
+    due_state_module.reconcile(tmp_path)
+    manifest = collections.load_manifest(tmp_path, tmp_path / INCIDENTS_PATH)
+    log, key = "Knowledge Base/Records/Incidents/Log.md", "22222222-2222-4222-8222-222222222229"
+    row = {"occurred_on": "2026-09-20", "summary": "the mover", "status": "open"}
+    due_state_module.apply_record_write_delta(
+        tmp_path, manifest, path=f"{log}#{key}", key=key, values={**row, "related_notes": [page_a]})
+    assert set(_projection(tmp_path)) == {page_a}
+
+    due_state_module.apply_record_write_delta(
+        tmp_path, manifest, path=log, key=key, values={**row, "related_notes": [page_b]},
+        previous={**row, "related_notes": [page_a]})
+
+    rows = due_state_module.load(tmp_path)["recurrence"][INCIDENTS_PATH]["rows"]
+    assert _projection(tmp_path) == {}
+    assert [entry["path"] for entry in rows if entry["key"] == key] == [log]
+
+
 def test_a_stale_index_leaves_the_family_untouched(tmp_path: Path) -> None:
     """An index older than the manifest cannot apply a delta; reconcile heals it."""
     seed_vault(tmp_path)

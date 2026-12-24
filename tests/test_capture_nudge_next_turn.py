@@ -210,6 +210,18 @@ def test_the_native_activation_path_delivers_the_deferred_reminder(tmp_path):
     assert not _pending(tmp_path)
 
 
+def test_a_marker_from_an_older_hook_still_delivers_the_capture_reminder(tmp_path):
+    """The failure: after an update, a marker that holds only a time is shown as text or lost."""
+    env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")
+    _stop(tmp_path, env)
+    (marker,) = _pending(tmp_path)
+    marker.write_text("1767607200.5", encoding="utf-8")
+
+    context = _prompt(env, "yes")
+
+    assert MARKER in context and "1767607200.5" not in context
+
+
 def test_a_pending_reminder_older_than_six_hours_is_dropped_unread(tmp_path):
     """The failure: an old reminder describes a turn the agent no longer has in mind."""
     env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")

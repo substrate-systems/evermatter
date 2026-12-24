@@ -16,24 +16,30 @@ use crate::yaml::Y;
 use super::agenda::rows::FollowUp;
 use super::subject::claims;
 
-/// `collection_profiles.PLANNING_PROFILE`.
+/// `collection_profiles.PLANNING_PROFILE.name`.
 const PLANNING: &str = "planning";
+/// `collection_profiles.RECORDS_PROFILE.name`.
 const RECORDS: &str = "records";
-/// `structured_collections._DATED_DATE_TYPES`, `_DATED_STATE_TYPES` and `_FOLLOW_UP_NOTE_TYPES`.
+/// `structured_collections._DATED_DATE_TYPES`.
 const DATES: &[&str] = &["date", "datetime"];
+/// `structured_collections._DATED_STATE_TYPES`.
 const STATES: &[&str] = &["enum", "string"];
+/// `structured_collections._FOLLOW_UP_NOTE_TYPES`.
 const NOTES: &[&str] = &["string"];
-/// `_SUBJECT_MEASURE_TYPES`, `_SUBJECT_STATE_TYPES` and `NON_LINK_SCALAR_TYPES`. A recall serves no other value of a
-/// row, so the door takes each for a text of the collection's own (`read_door_recall.let_go`). A link would need the
-/// record of its page.
+/// `structured_collections._SUBJECT_MEASURE_TYPES`.
 const MEASURES: &[&str] = &["integer", "number"];
+/// `structured_collections._SUBJECT_STATE_TYPES`.
 const GROUPS: &[&str] = &["enum", "string", "boolean", "integer"];
+/// `structured_collections.NON_LINK_SCALAR_TYPES`. A recall serves no other value of a row, so the door takes each for a
+/// text of the collection's own (`read_door_recall.let_go`). A link would need the record of its page.
 pub const SCALARS: &[&str] = &["string", "integer", "number", "boolean", "date", "datetime", "enum"];
-/// `DEFAULT_SUBJECT_RECENT`, `MAX_SUBJECT_RECENT` and `MAX_SUBJECT_SHOW`.
+/// `structured_collections.DEFAULT_SUBJECT_RECENT`.
 const RECENT: i64 = 3;
+/// `structured_collections.MAX_SUBJECT_RECENT`.
 const MOST_RECENT: i64 = 10;
+/// `structured_collections.MAX_SUBJECT_SHOW`.
 const MOST_SHOWN: usize = 4;
-/// `MAX_CAPTURE_METHOD_CHARS`.
+/// `structured_collections.MAX_CAPTURE_METHOD_CHARS`.
 const MOST_METHOD: usize = 512;
 
 #[derive(Deserialize)]

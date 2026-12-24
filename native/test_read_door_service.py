@@ -6,6 +6,7 @@ Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest nativ
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -44,7 +45,7 @@ from evermatter.governance.principal import library_scope
 from evermatter.init import init_vault
 from evermatter.read_door import BODY_BYTES, SOCKET_NAME, STATUS_PATH
 from evermatter.recall_canary import CANARY_CLIENT_NAME
-from evermatter.vault_store import mode
+from evermatter.vault_store import mode, rederive
 
 # By signal: a test that is out of time still stops its service.
 pytestmark = pytest.mark.timeout(1500, method="signal")
@@ -143,6 +144,23 @@ def in_time(service: Service, call) -> tuple:
             break
         time.sleep(0.2)
     return reply, way
+
+
+def followed(service: Service, rules: Path) -> None:
+    """Wait until the store holds the access file as it is on disk, or holds none, and its rows follow. The watcher takes an
+    edit up a moment later, and then the worker derives each page again by itself. The engine answers no search and no
+    recall during that pass (``registry_behind``). The caller saves nothing, so a pass that waits for a save fails here."""
+    path = rules.relative_to(service.root / "vault").as_posix()
+
+    def follows() -> bool:
+        there = hashlib.sha256(rules.read_bytes()).hexdigest() if rules.exists() else None
+        with closing(sqlite3.connect(f"file:{service.state() / connection.STORE_FILENAME}?mode=ro", uri=True)) as store:
+            held = store.execute("SELECT sha256 FROM store_binaries WHERE path = ?", (path,)).fetchone()
+            revisions = rederive.recorded_revisions(store)
+        reflected, changed = revisions[rederive.REGISTRY_REVISION], revisions[rederive.OVERLAY_REVISION]
+        return (held and held[0]) == there and int(reflected) >= int(changed or 0)
+
+    service.until(follows, 120)
 
 
 def answered(call) -> tuple[int, list[str], str]:

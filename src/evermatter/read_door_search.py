@@ -81,14 +81,17 @@ def packed(root: Path, answer: read_engine_client.EngineReply, shown: list[str],
            before: tuple[int, int] | None) -> dict[str, Any]:
     """The reply, with the pack of its released hits when the search is ``deep``. The pack reads the pages again, so it
     is made only when nothing was saved since ``before``, the ``commits`` that were the last ones when the engine was
-    asked."""
+    asked, and it leaves only when nothing was saved until it was made."""
     if not arguments.get("deep"):
         return answer.reply
     from . import commands
 
     if commits(root) != before:
         raise Pass("store_moved")
-    return commands.deep_engine_reply(root, answer.reply, shown, purpose=arguments.get("purpose"))
+    reply = commands.deep_engine_reply(root, answer.reply, shown, purpose=arguments.get("purpose"))
+    if commits(root) != before:
+        raise Pass("store_moved")
+    return reply
 
 
 def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:

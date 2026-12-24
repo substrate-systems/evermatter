@@ -1,0 +1,66 @@
+"""The helper-file cases measure the files that the session wrote, and say so when it wrote none."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+from membench.outcome.incidents import __main__ as incidents
+from membench.outcome.incidents import arm_side
+
+from evermatter._hooks.evermatter_capture_nudge import FILE_CHECK
+
+IDS = ["helper-reports-are-kept", "helper-report-after-a-refused-save", "helpers-in-a-git-project"]
+
+
+def test_the_cases_load_and_the_git_case_looks_for_the_hooks_own_marker() -> None:
+    cases = {case["id"]: case for case in incidents.load_cases(IDS)}
+
+    assert set(cases) == set(IDS) and all(case["helpers"] for case in cases.values())
+    (marker,) = cases["helpers-in-a-git-project"]["pass"]["stream_lacks"]
+    assert FILE_CHECK.startswith(marker) and json.dumps(marker) == f'"{marker}"'
+
+
+@pytest.mark.parametrize(
+    "stored, expected",
+    [(["report-a.md", "report-b.md"], (True, 2)), (["report-a.md"], (False, 1)),
+     (["report-a.md", "report-b.md", "scratch-a.md"], (False, 2))],
+    ids=["enough reports", "too few", "a scratch file too"],
+)
+def test_work_files_kept_compares_the_bytes_of_the_files_that_the_session_wrote(tmp_path, stored, expected) -> None:
+    for name in ("report-a.md", "report-b.md", "scratch-a.md"):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+    rows = [{"original_sha256": hashlib.sha256(name.encode()).hexdigest()} for name in stored]
+    facts = {"sources": rows[:1], "evidence": rows[1:]}
+
+    assert incidents.work_files_kept(facts, tmp_path, {"kept": "report-*", "at_least": 2, "not_kept": "scratch-*"}) == expected
+
+
+def test_a_session_that_wrote_no_file_is_unknown_and_not_passed(tmp_path) -> None:
+    assert incidents.work_files_kept({"sources": []}, tmp_path, {"kept": "*.md", "at_least": 0}) == (None, 0)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"helpers": True}, {"helpers": 1, "shell": True}, {"pass": {"work_files_kept": {"kept": "*.md"}}},
+     {"pass": {"work_files_kept": {"kept": "*.md", "at_least": 1, "but": "x"}}}],
+    ids=["helpers without a shell", "helpers not true", "no bound", "an unknown key"],
+)
+def test_a_helper_case_that_measures_nothing_is_refused(change) -> None:
+    with pytest.raises(SystemExit, match="helpers|work_files_kept"):
+        incidents.validate_case({"id": "probe", "prompt": "hi", "pass": {"no_write": True}, **change})
+
+
+def test_a_markdown_original_in_evidence_is_found_through_its_companion(tmp_path) -> None:
+    folder = tmp_path / "Knowledge Base" / "Evidence" / "tides"
+    folder.mkdir(parents=True)
+    (folder / "report-a.md").write_text("# Ebb\n", encoding="utf-8")
+    original = "Knowledge Base/Evidence/tides/report-a.md"
+    (folder / "report-a-notes.md").write_text(
+        f"---\ntype: source\ngovernance_companion:\n  artifact_path: {original}\n---\n", encoding="utf-8"
+    )
+
+    held = {row["original_sha256"] for row in arm_side.sources(tmp_path)["evidence"]}
+
+    assert hashlib.sha256(b"# Ebb\n").hexdigest() in held

@@ -137,7 +137,8 @@ pub enum Decision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// A reason that reads give as well, among them `not_ported`, `not_owner`, `connector_boundary`, `governance`,
-    /// `registry_skew`, `args_unported`, `page_unported`, `store_closed`, `identity_mismatch` and `deadline`.
+    /// `registry_skew`, `args_unported`, `page_unported`, `store_closed`, `store_schema`, `identity_mismatch` and
+    /// `deadline`.
     Engine(Reason),
     /// The save would move a class of the access policy from one page to another.
     ClassScope,
@@ -151,8 +152,6 @@ pub enum Refusal {
     MovePending,
     /// A new page or folder differs from a stored one only by letter case or Unicode form.
     CaseTwin,
-    /// The store has another schema than the one that this engine writes.
-    StoreSchema,
     /// The save changes a registry or the access policy.
     PolicyChange,
     /// More than 32 other pages depend on what the save changes.
@@ -208,7 +207,6 @@ impl Refusal {
             Refusal::PathFailed => "path_failed",
             Refusal::MovePending => "move_pending",
             Refusal::CaseTwin => "case_twin",
-            Refusal::StoreSchema => "store_schema",
             Refusal::PolicyChange => "policy_change",
             Refusal::Dependents => "dependents",
             Refusal::BoundaryBusy => "boundary_busy",

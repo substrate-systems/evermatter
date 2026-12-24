@@ -1,0 +1,34 @@
+## 1. Live client facts
+
+- [x] 1.1 In one real Claude Code session with two helpers, record the structure of the Stop payload and the helper transcripts, and find a place for the list that the client reads without a permission question.
+- [x] 1.2 Give the tests of section 3 invented transcripts with that structure.
+
+## 2. The hook
+
+- [x] 2.1 In `src/evermatter/_hooks/evermatter_capture_nudge.py`, let `_successful_kb_write` refuse a reply that only issues a ticket, and pass that fact from `evermatter_tool_result.py`. Read the proofs of D4 from save replies and shell results.
+- [x] 2.2 Read the reports of the helpers that changed since the last look, within the limits of D1.
+- [x] 2.3 Resolve the paths in a report and apply D2 to named files and their neighbours.
+- [x] 2.4 Keep the session's list file with the counts of D4.
+- [x] 2.5 Render the reminder within its ceilings, run it before the save gate and the cooldown, and join a due capture reminder or episode ask. Let a deferred marker carry the text, and let `evermatter_retrieve_nudge.py` deliver it.
+- [x] 2.6 Regenerate the plugin copies, pass the generated-file checks and add the user note.
+
+## 3. Hook tests, in `tests/test_capture_nudge_files.py`
+
+- [x] 3.1 A file counts from each envelope: a text report, a hand-back tool, a workflow step's fixed output shape, a helper that wrote with a shell command, a report in two rows, and a file that only the main reply names.
+- [x] 3.2 A bare name resolves in a named folder. A neighbour of the same type counts, and one of another type does not.
+- [x] 3.3 These do not count: a file older than the helper, a file inside a git working tree, a hidden file or folder, and an empty or too large file.
+- [x] 3.4 A ticket without a send silences neither the file check nor the capture reminder, from the transcript and from the tool-result mark. An answer with the ticket's `status` and a saved page silences both, also at a later Stop or in another transcript. A held answer proves nothing.
+- [x] 3.5 A file without proof is named at two Stops and not at a third, also when its bytes change at each Stop or move to another path. A proven file is not named again. A continued Stop is silent and still records proofs.
+- [x] 3.6 The check fires in a turn that saved a conclusion and inside the cooldown. It waits while a helper runs, and it still records proofs then.
+- [x] 3.7 At `off` and `light`, and on other clients, there is no file check. The capture reminder otherwise fires as before.
+- [x] 3.8 With a hundred files and long paths, the reminder stays within its ceilings and the list file holds every file. A name with quotes and a line break stays quoted data on one line.
+- [x] 3.9 The limits stop a look and the next Stop continues, also after a kill. A check that hangs costs no older reminder. A list that cannot be written gives no reminder, and an unchanged one is not written again.
+- [x] 3.10 A network or device path meets no file system call. A link does not lead past the folder rules. A later reply can name an earlier report. Evidence sent with `upload_files` counts as a save in both checks.
+- [x] 3.11 Files that only the main reply names continue one turn per cooldown, wait for the next one or join another reminder, and bring no file beside them. A helper's file does not wait.
+
+## 4. Real client
+
+- [x] 4.1 Add the cases `helper-reports-are-kept`, `helper-report-after-a-refused-save` and `helpers-in-a-git-project` to `benchmarks/membench/outcome/incidents/cases/`. Let a case allow the helper tool in the runner.
+- [x] 4.2 Run the first case six times with and six times without the repair, and the other two with it. Finish only if they pass as D7 says.
+- [ ] 4.3 After the release, on an installed client, read back one file check and the pages that it led to.
+- [ ] 4.4 Say the rule in all three served texts that still say the old one: `references/engagement.md`, `references/write-scope.md` and `_ADOPTION_TRIGGER` in `src/evermatter/prominence.py`. The instructions are at their byte ceiling, so replace words there. Prove it on a client that has the connector, no skill and no hooks: the case `helper-reports-are-kept`, with and without the new text.

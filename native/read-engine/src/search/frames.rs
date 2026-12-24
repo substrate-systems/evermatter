@@ -32,30 +32,39 @@ pub struct Scene {
 
 impl Frames {
     /// `scene_frames.nearest_frame`: the picture nearest to a moment of the video at `video`. Of two as near, Python
-    /// takes the one that its folder lists first, so they refuse.
-    pub fn nearest(&self, root: &Path, video: &str, at: f64) -> Result<Option<Scene>, Reason> {
+    /// takes the one that its folder lists first, so they refuse. One whose page is `replaced` is passed over.
+    pub fn nearest(
+        &self,
+        root: &Path,
+        video: &str,
+        at: f64,
+        replaced: impl Fn(&str) -> bool,
+    ) -> Result<Option<Scene>, Reason> {
         let folder = format!("{video}{}", self.folder);
         let files = match fs::read_dir(root.join(&folder)) {
             Ok(files) => files,
             Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(None),
             Err(_) => return Err(Reason::VaultLayout),
         };
-        let mut best: Option<(f64, String, f64)> = None;
+        let mut best: Option<(f64, Scene)> = None;
         let mut alike = false;
         for file in files {
             let name = file.map_err(|_| Reason::VaultLayout)?.file_name();
             let Some((name, time)) = name.to_str().and_then(|name| Some((name, moment(name)?))) else { continue };
             let far = (time - at).abs();
-            if best.as_ref().is_none_or(|(least, ..)| far < *least) {
-                best = Some((far, format!("{folder}/{name}"), time));
-                alike = false;
-            } else if best.as_ref().is_some_and(|(least, ..)| far == *least) {
-                alike = true;
+            if best.as_ref().is_some_and(|(least, _)| far > *least) {
+                continue;
             }
+            let file = format!("{folder}/{name}");
+            // The sidecar page of a file is its name with `.md` (`originals.sidecar_path`).
+            let page = format!("{file}.md");
+            if replaced(&page) {
+                continue;
+            }
+            alike = best.as_ref().is_some_and(|(least, _)| far == *least);
+            best = Some((far, Scene { file, time: Some(time), page }));
         }
-        // The sidecar page of a file is its name with `.md` (`originals.sidecar_path`).
-        let scene = best.map(|(_, file, time)| Scene { page: format!("{file}.md"), file, time: Some(time) });
-        if alike { Err(Reason::PageUnported) } else { Ok(scene) }
+        if alike { Err(Reason::PageUnported) } else { Ok(best.map(|(_, scene)| scene)) }
     }
 }
 
@@ -82,10 +91,17 @@ mod tests {
             fs::write(folder.join(name), "").unwrap();
         }
         let frames = Frames { kind: "video".to_owned(), folder: ".frames".to_owned() };
-        let found = |at| frames.nearest(&root, "a/clip.mp4", at).map(|scene| scene.and_then(|scene| scene.time));
-        assert_eq!(found(14.0), Ok(Some(10.0)));
-        assert_eq!(found(15.0), Err(Reason::PageUnported));
-        assert_eq!(frames.nearest(&root, "a/other.mp4", 1.0), Ok(None));
+        let left = |at, replaced: &[&str]| {
+            let replaced = |page: &str| replaced.iter().any(|name| page == format!("a/clip.mp4.frames/{name}.jpg.md"));
+            frames.nearest(&root, "a/clip.mp4", at, replaced).map(|scene| scene.and_then(|scene| scene.time))
+        };
+        assert_eq!(left(14.0, &[]), Ok(Some(10.0)));
+        assert_eq!(left(15.0, &[]), Err(Reason::PageUnported));
+        assert_eq!(frames.nearest(&root, "a/other.mp4", 1.0, |_| false), Ok(None));
+        // A replaced picture is not shown, and it is not as near as another one either.
+        assert_eq!(left(14.0, &["scene-002-t10000ms"]), Ok(Some(20.0)));
+        assert_eq!(left(15.0, &["scene-002-t10000ms"]), Ok(Some(20.0)));
+        assert_eq!(left(14.0, &["scene-001-t0ms", "scene-002-t10000ms", "scene-003-t20000ms"]), Ok(None));
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -77,7 +77,7 @@ An upload reply SHALL carry `send` with `url` and `ticket` and nothing else. It 
 
 ### Requirement: One packaged block sends every upload
 
-The skill package SHALL hold one fixed block in POSIX `sh` and `curl`. On first use the skill SHALL tell the agent to copy it from a reference `.md` into a private file and run it with arguments; the listed Claude edition ships it as a script file instead. The block SHALL send a file in one request or in tus 1.0.0 parts. It SHALL have no length cap. "The ticket picks the route" gives the order of the two.
+The skill package SHALL hold one fixed block in POSIX `sh` and `curl`. On first use the skill SHALL tell the agent to copy it from a reference `.md` into a private file and run it with arguments; the listed Claude edition ships no block and no other uploader. The block SHALL send a file in one request or in tus 1.0.0 parts. It SHALL have no length cap. "The ticket picks the route" gives the order of the two.
 
 #### Scenario: A small file goes in one request
 
@@ -251,12 +251,12 @@ The block SHALL keep a private record under the SHA-256 of the ticket, holding t
 
 ### Requirement: The block's protocol constants come from one source
 
-Packaging SHALL fill the block's protocol constants from `src/evermatter/upload_sessions.py` and the ticket module: the tus version, the header names, the metadata keys, the state header, the part size, the one-request limit and the ticket format. No file SHALL hold a hand-kept copy of a constant. A scaffold reference file SHALL hold the block with placeholders, and every edition and zip SHALL carry the filled text.
+Packaging SHALL fill the block's protocol constants from `src/evermatter/upload_sessions.py` and the ticket module: the tus version, the header names, the metadata keys, the state header, the part size, the one-request limit and the ticket format. No file SHALL hold a hand-kept copy of a constant. A scaffold reference file SHALL hold the block with placeholders, and every edition and zip that ships the block SHALL carry the filled text.
 
 #### Scenario: A constant changes
 
 - **WHEN** a protocol constant in `upload_sessions.py` changes
-- **THEN** the next package build carries the new value in every edition, with no edit to the block's source
+- **THEN** the next package build carries the new value in every edition that ships the block, with no edit to the block's source
 
 #### Scenario: A stale copy
 

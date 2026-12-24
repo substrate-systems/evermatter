@@ -276,6 +276,7 @@ def _person(name: str, ident: str | None = None, *, kind: str = "person", status
 
 GARAGE = key(90)
 NOTICES = key(91)
+LOFT = key(97)
 _FOLLOW = "{owner: who, deferred_until: snooze_until, deferral_note: snooze_note, vault_owner: [me]}"
 _FIELDS = ("    who: {type: enum, enum: [me, programme]}\n    snooze_until: {type: date}\n"
            "    snooze_note: {type: string}\n")
@@ -310,16 +311,19 @@ def _known(root: Path) -> None:
 
 
 def _dated_collections(root: Path) -> None:
-    """Two plans and two Records collections, with rows on each side of every day that the agenda asks about."""
+    """Two plans and two Records collections, with rows on each side of every day that the agenda asks about, and a plan
+    without a row, which the agenda only names."""
     garage = followed(dated_plan(), _FOLLOW, _FIELDS).replace(CID, GARAGE).replace("title: Work\n", "title: Garage\n")
+    loft = dated_plan().replace(CID, LOFT).replace("title: Work\n", "title: Loft\n")
     # A Records collection whose rows show under their natural key, since it names no label.
     notices = visits().replace(VISITS, NOTICES).replace("title: Visits", "title: Notices \u2603").replace(
         "dated: {starts: begins, ends: finishes, state: phase, closed_states: [cancelled]}", "dated: {due: finishes}")
     paths = {collection: path.replace(folder, name) for collection, path, folder, name in (
         (CID, manifest_path("planning"), "", ""), (GARAGE, manifest_path("planning"), "/Work/", "/Garage/"),
+        (LOFT, manifest_path("planning"), "/Work/", "/Loft/"),
         (VISITS, VISITS_PATH, "", ""), (NOTICES, VISITS_PATH, "/Visits/", "/Notices/"))}
-    for collection, text in {CID: dated_plan(), GARAGE: garage, VISITS: visits(), NOTICES: notices}.items():
-        command = "plan_memory" if collection in (CID, GARAGE) else "record_memory"
+    for collection, text in {CID: dated_plan(), GARAGE: garage, LOFT: loft, VISITS: visits(), NOTICES: notices}.items():
+        command = "plan_memory" if collection in (CID, GARAGE, LOFT) else "record_memory"
         text = text.replace("strategy: markdown-items", "strategy: sqlite")
         _write(root, command, action="create", manifest_path=paths[collection], manifest_text=text)
     pick = random.Random(5)
@@ -341,6 +345,21 @@ def _dated_collections(root: Path) -> None:
                  "phase": ("booked", "cancelled", "asked")[at % 3]} | ({"finishes": end} if end else {})
         for collection in (VISITS, NOTICES):
             _write(root, "record_memory", action="append", collection=collection, item=visit)
+
+
+def _decided(monkeypatch) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Each reply that the engine gives from here on, with the records that the door decides its release by."""
+    module, kept = sys.modules["test_recall_parity"], []
+    ask = module.engine_recall
+
+    def asked(*args: Any) -> read_engine_client.EngineReply:
+        reply = ask(*args)
+        if reply.served:
+            kept.append((reply.reply, reply.records))
+        return reply
+
+    monkeypatch.setattr(module, "engine_recall", asked)
+    return kept
 
 
 class _Moments(list):
@@ -380,10 +399,13 @@ def test_the_agenda_of_a_store_is_pythons(vault_root, engine, tmp_path, monkeypa
     asyncio.run(filled())
     moments = _Moments(monkeypatch, vault_root)
     owner = {f"{PEOPLE}/Ada Rowan.md": _person("Ada Rowan", key(80))}
+    decided = _decided(monkeypatch)
     served = same_parts(vault_root, engine, tmp_path, packets, owner, moments)
     made = [packet["agenda"] for packet in served]
     assert all(block["counts"]["today"] for block in made), "the agenda had nothing to show"
     assert made[-1]["counts"]["today"] == made[0]["counts"]["today"] + 1, "the write did not reach the last recall"
+    assert decided and all({CID, GARAGE, LOFT} <= {one["unit"] for one in records} for _, records in decided), (
+        "the agenda names a plan whose release the door does not decide")
     assert {packet["owner_page"]["state"] for packet in served} == {"identified"}
 
 
@@ -709,6 +731,7 @@ def test_a_caller_gets_each_carried_block_once(vault_root, engine, tmp_path, mon
     pages |= {f"{PEOPLE}/Rowan old.md": _person("Rowan old", status="superseded"),
               "Knowledge Base/Entities/Organizations/Rowan Freight.md": _person("Rowan Freight", kind="organization"),
               "Knowledge Base/Entities/Concepts/Rowan drive.md": _person("Rowan drive", kind="concept")}
+    decided = _decided(monkeypatch)
     with request_scope(owner_principal(surface="mcp")):
         small, _, _, first, held, *changed = same_parts(
             vault_root, engine, tmp_path, packets, pages, _Conversation(packets))
@@ -717,6 +740,11 @@ def test_a_caller_gets_each_carried_block_once(vault_root, engine, tmp_path, mon
     assert [sorted(packet.keys() & {"capture_policy", "capture_scopes"}) for packet in changed] == [
         ["capture_policy"], ["capture_scopes"]]
     assert first["owner_page"]["pages_total"] == 7
+    # The record of an owner's page holds its bare title, and a line of the map says more.
+    owners = {path for path in pages if Path(path).stem not in {"Rowan old", "Rowan drive"}}
+    named = [{one["path"] for one in records if one["fragment"] == Path(one["path"]).stem}
+             for reply, records in decided if "pages_total" in reply.get("owner_page", {})]
+    assert len(owners) == 7 and named and all(owners <= paths for paths in named), "a page that is only counted is decided too"
 
 
 class _Told(list):

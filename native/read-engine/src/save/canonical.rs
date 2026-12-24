@@ -361,7 +361,7 @@ fn key(tx: &Connection, created: &[&PageRef], unicode: Option<Version>) -> Resul
     let unicode = unicode.ok_or(Reason::RegistrySkew)?;
     let rule = format!("{FOLD}:{}", unicode.name);
     if !exists(tx, "SELECT 1 FROM store_meta WHERE key = 'store_path_key_fold' AND value = ?1", [rule])? {
-        return Err(Refusal::StoreSchema);
+        return Err(Reason::StoreSchema.into());
     }
     for page in created {
         let path = page.as_str();

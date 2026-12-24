@@ -155,7 +155,7 @@ fn settled(tx: &Connection, inputs: &Inputs) -> Result<(), Refusal> {
         && stamp("extension_registry_hash")?.as_ref() == Some(&inputs.relations.extension_hash)
         && stamp("traversal_profile_hash")?.is_some()
         && standing::behind(tx, inputs)?.is_none();
-    if is_settled { Ok(()) } else { Err(Refusal::StoreSchema) }
+    if is_settled { Ok(()) } else { Err(Reason::StoreSchema.into()) }
 }
 
 /// The pages that the commit queued, in the order in which Python derives them. The mark of a move is this commit's own,

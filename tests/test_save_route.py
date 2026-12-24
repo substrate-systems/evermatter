@@ -160,8 +160,9 @@ def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_st
         began = read_engine_client.governance_digest(root)
         assert save_route._confirm(manager, root, 7) == began
         rule.write_text("[", encoding="utf-8")
-        assert read_engine_client.governance_digest(root) == began, "a request keeps the policy that it began with"
-        assert save_route._confirm(manager, root, 7) != began
+        now = save_route._confirm(manager, root, 7)
+        assert now != began
+    assert read_engine_client.governance_digest(root) == now, "the policy that the request keeps is not what stands now"
     # What the runtime's own check raises: a lease taken over, a folder that was replaced, a head that is no commit's.
     refusals.append(connection.CollectionStoreError("COLLECTION_STORE_CUSTODY_UNVERIFIED", "the folder was replaced"))
     with pytest.raises(connection.CollectionStoreError):

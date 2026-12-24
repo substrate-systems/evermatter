@@ -83,6 +83,11 @@ def noted(service: Service, name: str) -> dict:
         service.owner)
 
 
+def path_of(service: Service, said: dict) -> str:
+    """The path of the page of a save. The reply names the page by its id instead as soon as its file is written."""
+    return said.get("path") or service.mcp("read_page", {"page": said["id"]}, service.owner)["path"]
+
+
 def by_the_engine_then(service: Service, call: Callable, is_right: Callable, seconds: float = 180) -> None:
     """Send the read until the engine answers it with the save. An answer of the engine without it is a failure at once."""
     def answered() -> bool:
@@ -108,23 +113,23 @@ def test_a_search_straight_after_a_save_of_the_engine_finds_it(service: Service,
         return search(service, f"{name}bell")
 
     def listed(reply) -> list[str] | None:
-        """The pages that the reply lists, by the part of an id that no edit changes. None where the worker says that it
-        cannot search yet, as just after its start."""
+        """The pages that the reply lists, by the part of an id that no edit changes. Python lists a page by its path
+        until the page's file is written. None where the worker says that it cannot search yet, as just after its start."""
         said = result_of(reply)["structuredContent"]
         # The MCP library wraps this tool's reply, the engine's as Python's: its schema names no object.
         said = said.get("result", said)
         assert "error" in said or "hits" in said, reply.text
-        return None if "error" in said else [hit["id"].partition(".")[0] for hit in said["hits"]]
+        return None if "error" in said else [hit["id"].partition(".")[0] if "id" in hit else hit["path"] for hit in said["hits"]]
 
     service.until(lambda: listed(ask("Nowhere")()) is not None, 120)
     assert listed(ask("Nowhere")()) == [], "control: the word stands on no page"
     for name, said, reply, way in straight_after(service, command, save, ask):
-        path = said["path"] if command == "create_note" else service.held
-        page = service.mcp("read_page", {"page": path}, service.owner)["id"].partition(".")[0]
+        path = path_of(service, said) if command == "create_note" else service.held
+        names = {path, service.mcp("read_page", {"page": path}, service.owner)["id"].partition(".")[0]}
         # Python may say that it cannot show the last saves yet. The engine has no such answer.
         found, is_told = listed(reply), commands._SEARCH_NOTICE_RECENT in reply.text
-        assert page in (found or ()) or way != "served" and (found is None or is_told), (way, reply.text)
-        by_the_engine_then(service, ask(name), lambda later, page=page: page in (listed(later) or ()))
+        assert names & set(found or ()) or way != "served" and (found is None or is_told), (way, reply.text)
+        by_the_engine_then(service, ask(name), lambda later, names=names: names & set(listed(later) or ()))
 
 
 def test_a_recall_straight_after_a_save_of_the_engine_knows_the_page(service: Service) -> None:
@@ -133,18 +138,19 @@ def test_a_recall_straight_after_a_save_of_the_engine_knows_the_page(service: Se
     def ask(name: str) -> Callable:
         return recall(service, f"What is our {name} policy?", response_detail="full")
 
-    def tells(reply, said: dict) -> bool:
+    def tells(reply, names: tuple) -> bool:
         """Whether the reply names the page. Its title is in the question too, so it proves nothing."""
-        return any(name in reply.text for name in (said["path"], said.get("ref")) if name)
+        return any(name in reply.text for name in names if name)
 
     def is_open_about_it(reply) -> bool:
         """Whether the recall itself says that its index is older than the store, as Python's says it."""
         return recall_summary.expand(result_of(reply)["structuredContent"])["map"]["stale"]
 
     for name, said, reply, way in straight_after(service, "create_note", lambda name: noted(service, name), ask):
-        assert tells(reply, said) or way != "served" or is_open_about_it(reply), (way, reply.text)
-        service.until(lambda name=name, said=said: tells(ask(name)(), said), 180)
-        by_the_engine_then(service, ask(name), lambda later, said=said: tells(later, said) or is_open_about_it(later))
+        names = path_of(service, said), said.get("ref")
+        assert tells(reply, names) or way != "served" or is_open_about_it(reply), (way, reply.text)
+        service.until(lambda name=name, names=names: tells(ask(name)(), names), 180)
+        by_the_engine_then(service, ask(name), lambda later, names=names: tells(later, names) or is_open_about_it(later))
 
 
 def test_a_day_asked_for_straight_after_a_save_of_the_engine_holds_the_new_item(service: Service) -> None:

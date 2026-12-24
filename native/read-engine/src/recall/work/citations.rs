@@ -12,8 +12,9 @@ use crate::recall::handed::Ledgers;
 use crate::recall::parts::{self, Draft, Part};
 use crate::recall::{pyjson, Recall};
 
-/// `page_citations.RECALL_HITS` and `RECALL_CITATIONS`.
+/// `page_citations.RECALL_HITS`.
 const LEADS: usize = 10;
+/// `page_citations.RECALL_CITATIONS`.
 const LISTED: usize = 3;
 /// `page_citations._HIT_ITEM`: what a lead keeps of a citation.
 const KEPT: [&str; 4] = ["ref", "label", "collection_title", "field"];
@@ -93,7 +94,7 @@ impl Part for Cited {
                 vec![count.clone(), ("cited_by".to_owned(), J::Arr(kept.collect()))]
             });
             // The citations first, then the count alone, then nothing.
-            for (added, records) in whole.map(|whole| (whole, records)).into_iter().chain([(vec![count], Vec::new())]) {
+            for added in whole.into_iter().chain([vec![count]]) {
                 let size = pyjson::sorted(&J::Obj(added.clone()))?.len() as i64;
                 if draft.used + size > draft.limit {
                     continue;
