@@ -313,7 +313,7 @@ class Vault:
                 "  music: {label: Music, parent: media}\n  ops: {label: Ops}\n")
         if rng.random() < 0.5:
             budgets = {name: rng.choice((40, 200, 700, 1400)) for name in (
-                "domain_profile_max_chars", "profiles_max_chars", "positions_max_chars", "domain_registers_max_chars",
+                "domain_profile_max_chars", "profiles_max_chars", "connector_profiles_max_chars", "positions_max_chars", "domain_registers_max_chars",
                 "stance_max_chars", "standing_rules_max_chars", "skills_max_chars", "skill_summary_max_chars",
                 "skills_turn_max_chars", "skills_names_max_chars", "records_max_chars") if rng.random() < 0.4}
             if budgets.get("skill_summary_max_chars", 40) > 1000:

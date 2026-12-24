@@ -1186,13 +1186,13 @@ def bind_vault(
         # existing `mcp_retry_scope()` identity derivation (design D5). Bound
         # for the whole invocation so every read leaf under it decides against
         # the same principal; stdio resolves to `owner`.
-        from . import vocabulary_delta
+        from . import connector_profiles, vocabulary_delta
 
         # Only a compact recall leaves out what does not fit, so only it holds back the record of a delivery.
         fits = command is not None and command.name == "activate_context" and (
             str(kwargs.get("response_detail") or "compact") == "compact")
         with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
-              vocabulary_delta.held(fits) as owed):
+              vocabulary_delta.held(fits) as owed, connector_profiles.scope(fits and connector_profiles.asked(kwargs))):
             if command is None:
                 return leaf(*injected, **kwargs)
             if view_refusal is not None:
@@ -2075,6 +2075,7 @@ def fitted_recall(
     from . import (
         capture_carrier,
         cli_ops,
+        connector_profiles,
         episode_nudge,
         read_door_serve,
         recall_fit,
@@ -2102,7 +2103,7 @@ def fitted_recall(
     fitted = recall_fit.fit(
         released, added, size - _transport_room(vault_root), turn=str(arguments.get("turn") or ""),
         own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.MAX_BUDGET_CHARS,
-        policy_in_full=policy_in_full,
+        policy_in_full=policy_in_full, whole=connector_profiles.whole(),
     )
     row = released.get("served_context_id")
     if "episode_due" in released and (fitted is None or "episode_due" in fitted.cut):

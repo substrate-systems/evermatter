@@ -1,0 +1,115 @@
+"""The whole profile of a product in a connector recall (OpenSpec show-the-whole-profile-through-the-connector).
+
+An assistant with only the connector learns the person's goals from its recalls alone, where every other client gets
+them at the start of its session. So a compact connector recall of the default size or more serves its profiles with a
+budget of its own. They stand beside the caller's `max_chars`, and last in the text that is sent: a client that cuts a
+long reply then loses the end of the profiles and nothing else.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
+
+#: The vault setting that takes the place of each smaller budget of the profiles in such a recall.
+SETTING = "connector_profiles_max_chars"
+BLOCK = "domain_profiles"
+#: The most characters of JSON that the names of the skills without a description take in such a recall.
+SKILL_NAMES_CHARS = 600
+
+_WHOLE: ContextVar[bool] = ContextVar("evermatter_connector_profiles", default=False)
+
+
+def asked(arguments: Mapping[str, Any]) -> bool:
+    """Whether a compact recall with these arguments leaves room for whole profiles: one of the default size or more."""
+    from . import working_set
+
+    return working_set.clamp_budget(arguments.get("max_chars")) >= working_set.DEFAULT_BUDGET_CHARS
+
+
+@contextmanager
+def scope(active: bool) -> Iterator[None]:
+    """Serve the recalls of this call with whole profiles, or with the ordinary budgets."""
+    token = _WHOLE.set(active)
+    try:
+        yield
+    finally:
+        _WHOLE.reset(token)
+
+
+def whole() -> bool:
+    """Whether this call serves whole profiles. Only the connector's seam says so: a REST call has the same arguments."""
+    return _WHOLE.get()
+
+
+def budgets(budget: Callable[[str], int | float | None]) -> tuple[int, int]:
+    """The characters of one profile and of all profiles in this call, by the vault's own settings.
+
+    A budget of 0 switches the profiles off for every caller. Otherwise the larger number holds, so the connector's
+    setting never lowers what the owner set.
+    """
+    each, total = (max(0, int(budget(name) or 0)) for name in ("domain_profile_max_chars", "profiles_max_chars"))
+    if not (whole() and each and total):
+        return each, total
+    larger = int(budget(SETTING) or 0)
+    return max(each, larger), max(total, larger)
+
+
+def ends_with_profiles(reply: Mapping[str, Any]) -> bool:
+    return next(reversed(reply), None) == BLOCK
+
+
+def with_field(reply: Mapping[str, Any], name: str, value: Any) -> dict[str, Any]:
+    """`reply` with a field that is added after the fit: before the profiles where those stand last, else at the end."""
+    if not ends_with_profiles(reply):
+        return {**reply, name: value}
+    return {**{key: held for key, held in reply.items() if key != BLOCK}, name: value, BLOCK: reply[BLOCK]}
+
+
+def last(reply: Mapping[str, Any], packet: Mapping[str, Any]) -> dict[str, Any]:
+    """The short `reply` of the released `packet` with its profiles last.
+
+    Each says before its lines how many it shows and how many it lacks, so that a cut is seen wherever it falls.
+    """
+    if BLOCK not in reply:
+        return dict(reply)
+    block = reply[BLOCK]
+    missing = {entry["domain"]: entry.get("omitted") for entry in packet[BLOCK].get("profiles") or ()}
+    profiles = []
+    for entry in block.get("profiles") or ():
+        shown = {key: value for key, value in entry.items() if key != "lines"}
+        if entry.get("lines"):
+            shown["lines_shown"] = len(entry["lines"])
+        if missing.get(entry["domain"]):
+            shown["omitted"] = missing[entry["domain"]]
+        profiles.append(shown | {key: entry[key] for key in ("lines",) if key in entry})
+    ordered = {key: value for key, value in block.items() if key != "profiles"} | {"profiles": profiles}
+    return {key: value for key, value in reply.items() if key != BLOCK} | {BLOCK: ordered}
+
+
+def skill_names(block: Mapping[str, Any], shown: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The skills that the packet's `block` lists or names and that are not among the `shown` items, while they fit."""
+    from .vault_skills import KIND_SKILL
+
+    listed = [item["name"] for item in block.get("items") or () if item.get("kind") == KIND_SKILL]
+    listed += (block.get("names") or {}).get(KIND_SKILL) or ()
+    taken = {item.get("name") for item in shown if item.get("kind") == KIND_SKILL}
+    names: list[str] = []
+    used = len(json.dumps({KIND_SKILL: []}))
+    for name in dict.fromkeys(listed):
+        cost = len(json.dumps(name, ensure_ascii=False)) + len(", ")
+        if name not in taken and used + cost <= SKILL_NAMES_CHARS:
+            names.append(name)
+            used += cost
+    return names
+
+
+def beside(reply: Mapping[str, Any], *, names: bool) -> dict[str, Any]:
+    """What of such a `reply` counts in the caller's size: all but the profiles, and the skills' names that the fit added."""
+    counted = {key: value for key, value in reply.items() if key != BLOCK}
+    if names and "skills" in counted:
+        counted["skills"] = {key: value for key, value in counted["skills"].items() if key != "names"}
+    return counted

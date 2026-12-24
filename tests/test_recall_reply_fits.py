@@ -152,6 +152,14 @@ def _line(vault: Path) -> int:
     return len(default_serializer(line)) - len(default_serializer(probe))
 
 
+def _beside_names(reply: dict[str, Any]) -> int:
+    """The characters that the skills' names take beside the size, from the default size up."""
+    skills = reply.get("skills") or {}
+    if "turn_items" not in skills and "items" in skills or "names" not in skills:
+        return 0
+    return len(default_serializer(skills)) - len(default_serializer({k: v for k, v in skills.items() if k != "names"}))
+
+
 def _names(reply: dict[str, Any]) -> set[str]:
     return {item["name"] for item in (reply.get("skills") or {}).get("turn_items", ())}
 
@@ -161,7 +169,7 @@ def test_a_reply_never_exceeds_the_size_that_the_caller_asked_for(vault: Path, r
     """The skills list alone was longer than the size asked for, so a short reply did not exist."""
     text = reply_text(_packet(), max_chars=size)
 
-    assert len(text) + _line(vault) <= size
+    assert len(text) - _beside_names(json.loads(text)) + _line(vault) <= size
     reply = json.loads(text)
     assert "error" not in reply
     assert reply["user_summary"].endswith(SUFFIX)
@@ -182,7 +190,7 @@ def test_escaped_and_non_latin_text_is_measured_as_it_is_sent(vault: Path, reply
 
     text = reply_text(packet, max_chars=size)
 
-    assert len(text) + _line(vault) <= size
+    assert len(text) - _beside_names(json.loads(text)) + _line(vault) <= size
     assert "error" not in json.loads(text)
 
 
@@ -198,7 +206,7 @@ def test_a_number_is_measured_as_the_transport_writes_it(vault: Path, reply_text
 
     assert reply["records"]["entries"]
     sent = json.dumps(reporting_detail.with_guidance(reply, line), ensure_ascii=False, separators=(",", ":"))
-    assert len(sent) <= size
+    assert len(sent) - _beside_names(json.loads(sent)) <= size
 
 
 @pytest.mark.parametrize("size", (6000, 8000))
@@ -213,9 +221,12 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert "Quote builder" in _names(reply)
     assert next(item for item in skills["turn_items"] if item["name"] == "Quote builder")["ref"]
     assert skills["advice"] == packet["skills"]["advice"]
-    # The rest is a count and the calls that list or find it: 61 listed, 12 named and 5 only counted.
-    assert "items" not in skills and "names" not in skills
-    assert str(61 + 12 + 5 - len(_names(reply))) in skills["note"]
+    # From the default size up other skills are named, and the rest is a count with the calls that list or find it: 61
+    # listed, 12 named and 5 only counted.
+    named = skills.get("names", {}).get("skill", [])
+    assert "items" not in skills and bool(named) is (size >= working_set.DEFAULT_BUDGET_CHARS)
+    assert not {"Quote builder", "Ledger 00"} & {*named} and len(json.dumps(skills.get("names", {}))) <= 600
+    assert str(61 + 12 + 5 - len({item["name"] for item in skills["turn_items"]}) - len(named)) in skills["note"]
     assert "response_detail='full'" in skills["note"]
     assert reply["next_action"]["state"] == "skill_check"
     assert read_next_action.SKILLS_LISTED in packet["next_action"]["say"]
@@ -322,7 +333,7 @@ def test_a_rule_in_force_is_shown_or_the_reply_says_that_one_may_exist(vault: Pa
         reply = json.loads(text)
         if "error" in reply:
             continue
-        assert max(len(text), recall_fit.text_chars(reply)) + _line(vault) <= size
+        assert max(len(text), recall_fit.text_chars(reply)) - _beside_names(reply) + _line(vault) <= size
         replies[size] = reply
     needs = _first_lead_needs(vault, replies)
     shown, held = set(), False
@@ -938,7 +949,7 @@ def test_a_connector_recall_of_a_real_memory_fits_with_its_reporting_line(
             "recall_context", {"turn": 'when was the kiln "glaze" fired', "max_chars": size}, run_middleware=True))
         text = sent.content[0].text
         reply = json.loads(text)
-        assert len(text) <= size, (size, {key: len(json.dumps(value)) for key, value in reply.items()})
+        assert len(text) - _beside_names(reply) <= size, (size, {key: len(json.dumps(value)) for key, value in reply.items()})
         assert reply["user_summary"] and reply["reporting_detail"] and "error" not in reply
 
 
