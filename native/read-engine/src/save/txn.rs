@@ -38,8 +38,10 @@ const HOLD: Duration = Duration::from_millis(250);
 /// (`schema._TRIGGERS_V1`). A clock that jumped ahead makes every token old, and one that then comes back would find a
 /// save without its outcome, which reads as a save that never landed.
 const KEPT_ROWS: [(&str, i64); 2] = [(rows::OUTCOME, 6_000), (rows::RESULT, 600)];
-/// `schema.SCHEMA_VERSION`: the store whose rows this engine writes. A test compares the two.
-pub const STORE_SCHEMA: &str = "25";
+/// Each `schema.SCHEMA_VERSION` whose rows this engine writes. A test looks for Python's own number among them. 26 adds no
+/// table, column, index, trigger or row to 25: it keeps out a release that cannot check the events a removal cut. The
+/// engine never computes the hash of such an older event (`record::chain::Entry::link`, `record::verify`).
+pub const STORE_SCHEMAS: [&str; 2] = ["25", "26"];
 
 /// The operation of the frame that asks the worker, and of the one that answers.
 pub const CONFIRM: &str = "confirm";
@@ -284,7 +286,7 @@ fn admitted(tx: &Transaction, store: &StoreRef) -> Result<i64, Refusal> {
     {
         return Err(Reason::IdentityMismatch.into());
     }
-    if meta("schema_version")?.as_deref() != Some(STORE_SCHEMA) {
+    if !meta("schema_version")?.is_some_and(|version| STORE_SCHEMAS.contains(&version.as_str())) {
         return Err(Refusal::StoreSchema);
     }
     unfenced(tx)?;

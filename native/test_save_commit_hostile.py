@@ -205,7 +205,7 @@ STANDS_IN_THE_WAY: dict[str, tuple[str, list[Statement], str]] = {
     "the linked page's file does": ("unit", [_moving(LINKED)], "move_pending"),
     "the linked page is another one now": ("unit", [("UPDATE store_pages SET revision = 6 WHERE path = ?", LINKED)], "conflict"),
     "the store is one of two that went apart": ("note", [_meta("replica_divergence", "{}")], "store_diverged"),
-    "a newer release changed the store's form": ("note", [_meta("schema_version", "26")], "store_schema"),
+    "a newer release changed the store's form": ("note", [_meta("schema_version", "27")], "store_schema"),
     "a newer release changed the catalogue's form": (
         "note", [("UPDATE meta SET value = '24' WHERE key = 'schema_version'",)], "store_schema"),
     "the store was restored from a copy": ("note", [_meta("instance_id", "another one")], "identity_mismatch"),
@@ -238,6 +238,19 @@ def test_a_save_that_the_store_does_not_allow_leaves_no_row(saves: dict[str, Pla
     assert saves[name].save() == {"refused": refusal}
     assert saves[name].tables() == before
     assert list(saves[name].journal.iterdir()) == []
+
+
+def test_a_store_that_only_took_the_next_number_takes_the_same_rows(saves: dict[str, Planned]) -> None:
+    """Every save of a person would go to Python, because the release that raised the store's number to 26, and changed
+    nothing else in it, came before the engine that knows the number."""
+    save, token, kept = saves["note"], save_protocol.new_token(), []
+    for number in ("25", "26"):
+        save.fresh(_meta("schema_version", number))
+        assert "revision" in save.save(token=token), number
+        assert save.meta("schema_version") == number
+        save.sql(*_meta("schema_version", "any"))
+        kept.append(save.tables())
+    assert kept[0] == kept[1]
 
 
 def _entity(frame: dict[str, Any]) -> None:
