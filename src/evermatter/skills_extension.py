@@ -172,7 +172,7 @@ class SkillListWarming(find.RetrievalIndexWarming):
     # Declared again: the terminal filter reads each class's own declaration, not an inherited one.
     fixed_terminal = True
     MESSAGE = "The skill list is not ready yet; retry shortly. Nothing was read."
-    REMEDIATION = "Retry the call shortly, or read the file by its vault path."
+    REMEDIATION = "Retry the call shortly."
 
     def __init__(self) -> None:
         super().__init__(site="skill_list", retry_after_ms=_SKILL_LIST_RETRY_MS)
@@ -200,7 +200,7 @@ def _address_catalogue(root: Path) -> Any:
         raise SkillListWarming()
     raise ValueError(
         "SKILL_LIST_UNAVAILABLE: the list of skills cannot be read on this server now, so no skill address opens. "
-        "Read the file by its vault path. Nothing was read."
+        "Search for the skill's name: reading its page lists its files with their refs. Nothing was read."
     )
 
 
@@ -255,9 +255,11 @@ def file_path(root: Path, address: str) -> str:
                         "this app's resource tool if it has one, or ask the person to open the file."
                     )
                 return file.ref
+    # One text for every address that finds nothing. The list can be behind the vault (`live_skills` leaves out a skill
+    # page that waits for its fold), so it says to retry, and checks no state that would tell a withheld file apart.
     raise ValueError(
-        f"NOT_FOUND: file does not exist: {address}. Use a skill name and a path from that skill's file list, "
-        "or read the file by its vault path."
+        f"NOT_FOUND: no skill file was found at {address}. A skill added or changed a moment ago can be missing for a "
+        "short time, so retry shortly. `read_page` with `skill://<skill name>` lists that skill's files with their refs."
     )
 
 

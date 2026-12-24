@@ -72,7 +72,7 @@ def _refusal(vault: Path, page: str, caller: Any = None) -> str:
     """The refusal of a read, with the page it was asked for blanked so two refusals compare."""
     with pytest.raises(ValueError) as refused:
         _read(vault, page, caller)
-    return str(refused.value).replace(page, "<page>")
+    return str(refused.value).replace(page, "<page>", 1)
 
 
 def test_an_address_reads_what_the_files_vault_path_reads(trip: Path) -> None:
@@ -87,6 +87,12 @@ def test_an_address_reads_what_the_files_vault_path_reads(trip: Path) -> None:
         ("skill://plan-a-trip/scripts/book.py", SCRIPT),
     ):
         assert _read(trip, address) == _read(trip, path), address
+
+
+def test_the_skill_page_read_by_its_address_lists_the_files_with_their_refs(trip: Path) -> None:
+    files = {file["path"]: file for file in _read(trip, "skill://plan-a-trip")["skill"]["files"]}
+
+    assert _read(trip, files["references/checklist.md"]["ref"]) == _read(trip, CHECKLIST)
 
 
 def test_each_part_of_a_read_takes_the_address(trip: Path) -> None:
@@ -105,7 +111,27 @@ def test_an_address_that_names_no_file_is_one_refusal(trip: Path) -> None:
     refusals = {address: _refusal(trip, address) for address in UNKNOWN}
 
     assert set(refusals.values()) == {refusals[UNKNOWN[0]]}, refusals
-    assert refusals[UNKNOWN[0]].startswith("NOT_FOUND: file does not exist: <page>")
+    refusal = refusals[UNKNOWN[0]]
+    assert refusal.startswith("NOT_FOUND: no skill file was found at <page>.")
+    assert "retry shortly" in refusal and "`skill://<skill name>` lists that skill's files" in refusal
+
+
+def test_a_skill_that_waits_for_its_fold_is_refused_as_a_withheld_or_unknown_one_is(
+    trip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unknown = _refusal(trip, "skill://no-such-skill/references/checklist.md")
+
+    with monkeypatch.context() as behind:
+        behind.setattr(
+            context_catalogue.ContextCatalogue, "pending",
+            lambda _catalogue: {SKILL: context_catalogue.PENDING_CHANGED},
+        )
+        waiting = _refusal(trip, REFERENCE)
+
+    assert "passport" in _read(trip, REFERENCE)["body"]
+    _withhold(trip, "Skills/plan-a-trip/**", ceiling=0)
+    assert waiting == unknown == _refusal(trip, REFERENCE, _external())
+    assert "retry shortly" in waiting
 
 
 def test_an_address_never_waits_for_page_titles(trip: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -157,7 +183,7 @@ def test_a_skill_list_that_cannot_be_read_is_not_promised_to_a_retry(
     answer = _answer(trip, REFERENCE)
 
     assert answer["code"] == "SKILL_LIST_UNAVAILABLE"
-    assert "vault path" in answer["message"] and "retry" not in answer["message"].casefold()
+    assert "Search for the skill's name" in answer["message"] and "retry" not in answer["message"].casefold()
     assert answer == _answer(trip, UNKNOWN[1])
 
 
@@ -212,12 +238,20 @@ def test_a_withheld_file_of_a_visible_skill_reads_as_one_that_does_not_exist(tri
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)
 def test_a_write_given_an_address_changes_nothing(trip: Path) -> None:
     edit = next(command for command in commands.PRODUCT_COMMANDS if command.name == "edit_memory")
+    change = {"kind": "replace_string", "old_string": "passport", "new_string": "tickets"}
+    (trip / FOLDER / "references" / "linked.md").unlink()  # a write refuses a vault that holds a link out of it
     before = (trip / CHECKLIST).read_bytes()
 
-    with principal.request_scope(principal.owner_principal(surface="library")), pytest.raises(ValueError):
-        invoke_command(edit, trip, path=REFERENCE, why="test", operation={"op": "append", "content": "- tickets"})
+    def write(page: str) -> None:
+        with principal.request_scope(principal.owner_principal(surface="library")):
+            invoke_command(edit, trip, path=page, why="test", operation=change)
 
+    with pytest.raises(Exception, match="NOT_FOUND"):
+        write(REFERENCE)
     assert (trip / CHECKLIST).read_bytes() == before
+
+    write(CHECKLIST)  # the same edit by the vault path is a good one
+    assert b"- tickets" in (trip / CHECKLIST).read_bytes()
 
 
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)
