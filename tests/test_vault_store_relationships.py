@@ -1149,6 +1149,99 @@ def test_an_observation_links_a_page_named_by_its_memory_ref_and_a_hidden_ref_re
     assert str(hidden.value) == str(missing.value)
 
 
+def test_a_one_line_observation_that_cites_a_source_lifts_it_to_the_page_in_store_mode(stored, monkeypatch):  # noqa: F811
+    """Defect (2026-12-24): in a store-mode vault, a one-line observation whose only link cited a Source answered
+    Saved, but the page's `sources` stayed empty, the reply named no Source, the Source gained no back-reference and
+    its inbound links counted nothing, so an agent that checked its save believed the link was lost. A file-mode
+    vault lifts the citation to the page, and so must the store."""
+    from test_consolidated_tools import _build, _tool
+
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance import principal
+
+    note = "Knowledge Base/Notes/Observations/Tide.md"
+    source = "Knowledge Base/Sources/tide-export.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the pages.", puts=(
+                write.PagePut(note, (
+                    b"---\ntitle: Tide\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000091\n---\n\n# Tide\n\nExisting prose.\n"
+                )),
+                write.PagePut(source, (
+                    # A saved Source starts with an empty back-reference list, which a citing page appends to.
+                    b"---\ntype: source\ntitle: Tide export\ningested_into: []\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000092\n---\n\n# Tide export\n\nTwo high tides.\n"
+                )),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 2
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        saved = _tool(mcp, "add_observation", {
+            "note": note, "category": "finding", "text": "The export lists two high tides.",
+            "links": [{"relation": "derived_from", "page": "tide-export"}],
+            # A cited Source is no link to another note, so a page without one still states why, as in a file vault.
+            "unlinked_reason": "A standalone reading of the export.",
+        })
+    assert "error" not in saved, saved
+    frontmatter, _, _ = vault_module.parse_frontmatter(stored_body(stored, note).decode())
+    assert frontmatter.get("sources") == ["[[Knowledge Base/Sources/tide-export]]"], frontmatter
+    assert "tide-export" in saved["user_summary"], saved
+    source_frontmatter, _, _ = vault_module.parse_frontmatter(stored_body(stored, source).decode())
+    assert source_frontmatter.get("ingested_into") == ["[[Knowledge Base/Notes/Observations/Tide]]"], source_frontmatter
+    # The citation sits on the page, so it is no stored row of the line as well.
+    assert rows(stored, "SELECT relation_type FROM store_relationships") == []
+    with library_scope():
+        inbound = commands.op_list_inbound_links(stored, source)
+    assert inbound["count"] >= 1 and note in {item["path"] for item in inbound["inbound"]}, inbound
+
+
+def test_linking_an_observation_to_a_link_it_already_holds_leads_with_one_outcome_line(stored, monkeypatch):  # noqa: F811
+    """Defect (2026-12-24): a link call whose link the observation already held changed nothing and answered with
+    the writer's raw record, without a line the agent could repeat."""
+    from test_consolidated_tools import _build, _tool
+
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance import principal
+
+    note = "Knowledge Base/Notes/Observations/Tide.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the pages.", puts=(
+                write.PagePut(note, (
+                    b"---\ntitle: Tide\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000093\n---\n\n# Tide\n\n"
+                    b"## Claim\n- id: tide\n- category: rule\n\nCheck the tide.\n"
+                )),
+                write.PagePut("Knowledge Base/Notes/Observations/Harbour.md", (
+                    b"---\ntitle: Harbour\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000094\n---\n\n# Harbour\n\nThe pier floods at spring tide.\n"
+                )),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 2
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    link = {"note": note, "action": "link_observation", "unit": "tide", "why": "Record the support.",
+            "links": [{"relation": "supports", "page": "Harbour"}]}
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        first = _tool(mcp, "edit_note", link)
+        again = _tool(mcp, "edit_note", link)
+    assert "error" not in first and first["user_summary"].startswith("Updated"), first
+    assert again["user_summary"] == "The link is already recorded; nothing changed.", again
+    assert again["mutated"] is False and again["title"] == "Tide"
+    assert "semantic" not in again and "semantic" in again["diagnostics"], again
+    assert rows(stored, "SELECT relation_type FROM store_relationships WHERE retired_revision IS NULL") == [
+        ("supports",),
+    ]
+
+
 def test_an_observation_relation_the_registry_does_not_know_is_refused_before_it_queues(
     served, writer, corpus_cache_on,  # noqa: F811
 ):
