@@ -129,13 +129,13 @@ Hook tests cover each envelope (tasks, section 3). Three real-client cases follo
 - **A refused save.** `save_fault.py` refuses one save. It passes when the file is stored at the end, or the person is told that it is not kept.
 - **A git project.** Helpers write code and a report inside a git working tree. It passes when the hook names nothing.
 
-All three cases met their condition. The runs came before later edits: "secrets" joined the list of what to skip, the reminder came to name the upload block's reference after the last two cases, and files that only the main reply names got their pace. The hook tests cover the second. In all three cases helpers write the files, so the pace does not touch them.
+All three cases met their condition. The runs came before later edits: "secrets" joined the list of what to skip, the reminder came to name the upload block's reference after the last two cases, and files that only the main reply names got their pace. The hook tests cover the pace. In all three cases helpers write the files, so the pace does not touch them.
 
 ### D8. The two rules that said otherwise
 
 The adoption requirement is changed, not given an exception. It covers a file handed to the user, and a helper's report that the work rests on. A file inside a git working tree and an edit to the user's own file stay out. The old rule left out every file in the user's workspace, which would also leave out a report in a plain folder there.
 
-The engagement reference says the same as the old rule. It is part of the served skill, and that text is fixed in this release, because a running comparison rests on it. The rule itself binds every client now. Until the sentence is served, only the reminder on Claude Code tells the agent, and the reference says the old rule. Task 4.4 ends that, and this change stays open until then.
+Three served texts still say the old rule: `references/engagement.md` and `references/write-scope.md` of the skill, and `_ADOPTION_TRIGGER` in `prominence.py`, which goes into `capture_policy` and the instructions of each level. A client with only the connector reads the third. This release leaves all three as they are. The rule itself binds every client now. Until the sentence is served, only the reminder on Claude Code tells the agent the new one. Task 4.4 ends that, and this change stays open until then.
 
 ## Alternatives rejected
 

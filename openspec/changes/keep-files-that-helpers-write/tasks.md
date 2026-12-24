@@ -31,4 +31,4 @@
 - [x] 4.1 Add the cases `helper-reports-are-kept`, `helper-report-after-a-refused-save` and `helpers-in-a-git-project` to `benchmarks/membench/outcome/incidents/cases/`. Let a case allow the helper tool in the runner.
 - [x] 4.2 Run the first case six times with and six times without the repair, and the other two with it. Finish only if they pass as D7 says.
 - [ ] 4.3 After the release, on an installed client, read back one file check and the pages that it led to.
-- [ ] 4.4 Say the rule in the served skill, where `references/engagement.md` still says the old one, so that it reaches every client through the connector. Prove it on a client without hooks: the sentence alone, with and without, on the case `helper-reports-are-kept`.
+- [ ] 4.4 Say the rule in all three served texts that still say the old one: `references/engagement.md`, `references/write-scope.md` and `_ADOPTION_TRIGGER` in `src/evermatter/prominence.py`. The instructions are at their byte ceiling, so replace words there. Prove it on a client that has the connector, no skill and no hooks: the case `helper-reports-are-kept`, with and without the new text.

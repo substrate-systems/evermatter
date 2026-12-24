@@ -22,7 +22,7 @@ Four rules cause this together:
 
 - **A file inside a git working tree is never named**, tracked or not, because every coding helper creates files there. Research reports that helpers write into a repository are still lost to memory.
 - A folder whose git directory lives elsewhere, such as a home folder with a dotfiles repository, does not look like a working tree. To detect it, the hook would have to run git. Hidden files and folders are left out, which covers most of such a tree.
-- Only Claude Code has the check. This change alters no served skill or reply text. The changed adoption rule binds the agent on every client, and the hook only reinforces it. Until the served skill says the rule, an agent on another client is not told, so task 4.4 keeps this change open.
+- Only Claude Code has the check. This change alters no served skill or reply text. The changed adoption rule binds the agent on every client, and the hook only reinforces it. Until the served skill and the served instructions say the rule, an agent on another client is told the old one, so task 4.4 keeps this change open.
 - A report that names only the folder of its files ("all three are in this folder") gives no reminder.
 - A path with spaces that stands in a report without double quotes or backticks is not recognised. A file on a network path is never looked at.
 
