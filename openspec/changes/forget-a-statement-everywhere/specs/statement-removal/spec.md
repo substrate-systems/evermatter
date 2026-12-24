@@ -123,7 +123,7 @@ No reply of find SHALL, as JSON in UTF-8, be larger than 64 KB. A longer list SH
 
 ### Requirement: Find misses nothing without saying so
 
-Before it ends, a search SHALL look over all files once more and read again each that is new or changed, except what the program can build again; the newer reading counts. A file or folder that cannot be read, a packed text that leaves bytes over and a file that raises an error SHALL count as not checked, and the search SHALL go on. The reply SHALL say that what is saved or moved during that last look can be missing and, when a database was read, that bytes of deleted rows can stand in it.
+Before it ends, a search SHALL look over all files once more and read again each that is new or changed, except what can be rebuilt. A file or folder that cannot be read to its end, raises an error or costs more than one file may SHALL count as not checked, and the search SHALL go on. The reply SHALL say that what is saved or moved during that last look, and words in a spelling unknown to the search, can be missing and, when a database was read, that bytes of deleted rows can stand in it.
 
 #### Scenario: A page that moves during the search
 
@@ -136,6 +136,16 @@ Before it ends, a search SHALL look over all files once more and read again each
 - **WHEN** ordinary text with a wording follows the packed part of a file, or a stored reply makes its reader fail
 - **THEN** find searches what it can read, counts the file as not checked and reads the other files
 
+#### Scenario: Words in a spelling that the search does not know
+
+- **WHEN** another program stored the words in a form that the search cannot read, and nothing in the file shows it
+- **THEN** the reply has said that such words can be missing, and does not claim that no place is left
+
+#### Scenario: A small file that unpacks into very much
+
+- **WHEN** a packed file or a stored reply would take more memory or time than one file may have
+- **THEN** find stops reading it, counts it as not checked and ends in time
+
 #### Scenario: Rows that were deleted earlier
 
 - **WHEN** a database of the program was read
@@ -143,7 +153,7 @@ Before it ends, a search SHALL look over all files once more and read again each
 
 ### Requirement: A closed folder stays closed to find
 
-When the owner has closed a folder to assistants, find SHALL show a stored text, title or name only if the page or collection it belongs to does not stand in a closed folder now. What has no live page SHALL be judged by the path it records, such as a bin entry's old path or a save's target. Any other place that holds a wording, also one with no such path, SHALL be named by its kind and folder, or by memory id where its path holds a wording, without its text, also when a later call asks for it.
+While a folder is closed to assistants, find SHALL show a stored text, title or name only if each page or collection it belongs to is known to stand outside closed folders now: by id, or by a path where a page stands and which no other page has left. A bin entry without such a page SHALL be judged by the path it left. Any other place SHALL be named by its kind and folder without its text, a file in a closed folder by that folder or its memory id alone, also when a later call asks for it.
 
 #### Scenario: A waiting save, a record and a recording in a closed folder
 
@@ -156,10 +166,21 @@ When the owner has closed a folder to assistants, find SHALL show a stored text,
 - **WHEN** an earlier version holds a wording and its page now stands in a closed folder
 - **THEN** find names the version without its text
 
-#### Scenario: A page whose file name holds the wording
+#### Scenario: A log entry about a page that was moved into a closed folder
 
-- **WHEN** the file name of a page in a closed folder holds a wording
-- **THEN** the reply names the page by its memory id and does not hold its file name
+- **GIVEN** a log entry and a failed save name a page by its old path, and the page now stands in a closed folder
+- **WHEN** they hold a wording
+- **THEN** find names both without their text, also when another page stands at the old path now
+
+#### Scenario: A save whose page is not known
+
+- **WHEN** a folder is closed and a failed save names a page by a path at which no page stands
+- **THEN** find names the save without its text
+
+#### Scenario: The names of files in a closed folder
+
+- **WHEN** a file in a closed folder holds a wording, is linked to a found page or cannot be read
+- **THEN** no reply holds its file name or the names of the folders below the closed one
 
 #### Scenario: A bin entry from an open folder
 

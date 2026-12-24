@@ -61,6 +61,14 @@ The state folder also holds sign-ins, private keys and tokens, and a reply goes 
 Page reading refuses more than secrets: it refuses page versions, receipts and the store's copy by their own paths. Those have rules of their own here and are shown and cleaned. The rule is for what is left, such as the settings of a version control tool or of an editor's plugin, which often keep a token and which page reading does not always refuse, and folders that the owner has closed.
 The entries of another memory in a log or a store of replies are not shown either. The caller owns the computer account, but the assistant of one memory was never given the words of another. Most of those entries name no memory today. With one memory on the computer they can only be its own. Two services can use two state roots and still share the folder of replies, so that folder is asked as well. With several, the person learns that a shared place holds these letters and decides whether to clean it.
 
+While a folder is closed, a text is shown only when its page is known and stands in an open one. An old path in a log or a save proves nothing: the page may have moved since, or another page may stand there now. Pages keep the paths that they left, so those are asked too. What stays unknown, such as a kept version of a page that is gone, is named without its text. The owner who needs to see it opens the folder again for a moment, or marks the place whole. With no closed folder nothing of this applies.
+The name of a file in a closed folder can say as much as its text, so a reply gives the closed folder only.
+
+### D2b. What no search can promise
+
+Words can be stored in more spellings and packings than a search can know. It reads what this program writes and the usual forms of others, and counts what visibly cannot be read. For the rest every finished reply says that such words can be missing, instead of a claim that holds only until somebody finds one more form.
+A small file can unpack into more than the computer holds, by accident or on purpose. Each file therefore has a share of memory and time; beyond it the file counts as not checked, and the others are still read.
+
 ### D3. A removal is its own event in the record chain
 
 For each older event that held the words, the removal event records two check numbers: the old one, and one of what the event holds after the cut.
