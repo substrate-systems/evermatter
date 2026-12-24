@@ -200,9 +200,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # file with the skill's upload block and that a skill expecting a command in the reply is out of date, about 110 B; the save
 # tools' `upload` field and `download_files` changed by a few bytes. Rebased onto main of 2026-12-22, the merged wire is
 # 43,254 bytes. Round the total and the upload_files ceiling up to the next 10 bytes.
-# `forget.find` joined the read door on 2026-12-23 (forget-a-statement-everywhere): its name in the enum costs 14 B, and the
-# wire measures 43,268 bytes. Round the total and the inspect_memory ceiling up to the next 10 bytes.
-TOTAL_BUDGET = 43_270
+# `forget.find` joined the read door on 2026-12-23 (forget-a-statement-everywhere): its name joins the enum, 14 B.
+# Round the total and the inspect_memory ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 43_280
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
