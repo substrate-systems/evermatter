@@ -2970,7 +2970,7 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "note_type": "profile", "status": "draft", "topics": ["games"]}, "PROFILE_PREVIEW_REQUIRED"),
     ("remember", _SKILL, "INVALID_NOTE"),
-    ("remember", {**_SKILL, "summary": "Use when watering a fern.", "tags": ["plants"]}, "INVALID_NOTE"),
+    ("remember", {**_SKILL, "summary": "Use when watering a fern.", "projects": ["garden"]}, "INVALID_NOTE"),
     ("replace_memory", {**_SUCCESSOR, "note_type": "experiment"}, "INVALID_NOTE"),
     ("replace_memory", {**_SUCCESSOR, "note_type": "skill"}, "INVALID_NOTE"),
     ("replace_memory", {**_SUCCESSOR, "note_type": "profile", "status": "draft"}, "PROFILE_SUPERSESSION_REFUSED"),
