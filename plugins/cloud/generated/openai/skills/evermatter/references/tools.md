@@ -128,7 +128,7 @@ A held upload works on a personal server and on Evermatter Cloud.
    reply's) and the file's name as the person gives it. For a batch, send each file with its own `tickets`
    entry, in the order given.
    With the CLI, `evermatter attach <file> --handoff-file handoff.json --root <dir>` (CLI only) takes
-   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.259.0`.
+   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.259.1`.
    A file larger than one request goes in parts, which the block does by itself. Add no other field:
    the service refuses it. A refusal that says the upload still works means nothing was kept and the
    ticket came back: fix the cause and send again, up to five sends. A refusal that says the upload is
@@ -188,7 +188,7 @@ and never by you. A link that no provider row covers saves the link and the pers
    the site, only when the provider row keeps the original and the post needs their login; a row that
    keeps only the link ignores it. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
-   `pip install 'evermatter[link]==0.259.0'`.
+   `pip install 'evermatter[link]==0.259.1'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
    `evermatter auth sign-out` ends it.
 4. Repeat the command's first line to the person as is. "Already saved" means a Source already holds
@@ -243,7 +243,7 @@ downloads only what the provider rows allow, and you download nothing here.
    run this once, with one `--link 'LINK'` for each file, eight at most in one run.
 
    ```sh
-   uvx evermatter@0.259.0 cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
+   uvx evermatter@0.259.1 cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
    ```
 
    `LINK` is a reply's `link`, exactly as it gives it, in single quotes. Never put a file's name or path in the
