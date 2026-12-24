@@ -53,6 +53,7 @@ use crate::store::{Control, Window, STORE_FILE};
 use anchors::Anchors;
 use asked::{Asked, Bounds, Host, Token};
 pub use catalogue::World;
+pub(crate) use day::records::call::spell;
 use catalogue::Row;
 use conversation::Conversation;
 use leads::{Basis, Meaning};

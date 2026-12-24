@@ -64,6 +64,7 @@ from evermatter import (  # noqa: E402
     find,
     hook_cadence_carrier,
     ranking_config,
+    read_door_recall,
     read_engine_client,
     read_engine_recall_day,
     read_engine_recall_state,
@@ -71,6 +72,7 @@ from evermatter import (  # noqa: E402
     readiness,
     recall_migration,
     records_rows,
+    reply_judge,
     semantic_contract,
     source_corrections,
     state_migration,
@@ -540,6 +542,10 @@ def same_parts(
                     refused[turn] = served.reason
                     continue
                 assert served.records or not turn.strip(), (turn, "the reply names no page that the door could decide")
+                # Every name of the packet: one whose page the engine did not record is hidden for all that the door knows.
+                lets_go = read_door_recall.let_go(served)
+                unplaced = [name for name in reply_judge.only_named(served.reply, {}) if not lets_go(name)]
+                assert not unplaced, (turn, unplaced, "beside an earlier map of the worker's, these would count as hidden pages")
                 # The number by which a page read and a search name the store's state as well.
                 assert served.revision == committed(vault_root)
                 reached += len(packet.get("turn_slice", {}).get("items", ()))
@@ -756,10 +762,12 @@ def test_a_collection_that_changed_since_the_index_is_left_to_python(
             later = await answered(engine_client, vault_root, turn)
             assert later.status == "served", later
             assert "Lantern register" in named(later.reply) and "Beacon ledger" not in named(later.reply), named(later.reply)
-            # The map comes from the catalogue, which a pass of its own brings up.
+            # The map comes from the catalogue, which a pass of its own brings up. The row of an earlier manifest has the
+            # digest of that manifest too. With the digest of now, every pass would take the row for current and leave it.
             with closing(sqlite3.connect(context_catalogue.sidecar_path(vault_root))) as sidecar, sidecar:
                 changed = sidecar.execute(
-                    "UPDATE entries SET source_signature = 'earlier' || source_signature WHERE path = ?", (path,))
+                    "UPDATE entries SET source_signature = 'earlier' || source_signature, entry_digest = 'earlier' "
+                    "WHERE path = ?", (path,))
                 assert changed.rowcount == 1
             reply = await answered(engine_client, vault_root, turn)
             assert (reply.status, reply.reason) == ("not_served", "catalogue_behind")

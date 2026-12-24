@@ -43,7 +43,7 @@ impl PageLoad {
     pub fn read(&mut self, conn: &Connection, control: &Control) -> Result<PageWords, Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
         if let Some(read) = &mut self.read {
-            if read.follow(conn, &self.raw, control)? != Stand::Current {
+            if matches!(read.follow(conn, &self.raw, control)?, Stand::Older | Stand::Lost) {
                 *self = PageLoad::new(std::mem::take(&mut self.raw));
             }
         }
@@ -84,6 +84,7 @@ impl PageWords {
             let text = statement.query_row([&path], |row| row.get(0)).optional().map_err(fail)?;
             read.push((path, text));
         }
+        let moved = !read.is_empty();
         for (path, text) in read {
             match text {
                 Some(text) if !self.pages.hold(path.as_str().into(), &text) => return Ok(Stand::Lost),
@@ -92,6 +93,6 @@ impl PageWords {
             }
         }
         self.at = now;
-        Ok(Stand::Current)
+        Ok(if moved { Stand::Moved(self.pages.bytes()) } else { Stand::Current })
     }
 }

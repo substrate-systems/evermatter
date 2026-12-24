@@ -1,8 +1,9 @@
 //! What is due on a page that the turn reached (`due_state.for_activation`).
 //!
-//! Python still finds the due rows. The due state is in the worker's memory alone, and it comes from derivations that
-//! have no port, so the engine asks for the rows of all the reached pages in the middle of the recall (`ask.rs`), and
-//! the other parts go on meanwhile. The rows have to come from the store before Python's own core can go.
+//! Python still finds the due rows. The worker makes the due state from derivations that have no port, and the read door
+//! holds a copy of it. So the engine asks the door for the rows of all the reached pages in the middle of the recall
+//! (`ask.rs`), and the other parts go on meanwhile. The door answers from its copy, and nobody asks the worker. The rows
+//! have to come from the store before Python's own core can go.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -19,7 +20,7 @@ use super::records::reach::{leads, text};
 use crate::json::J;
 use crate::protocol::{Reason, Record};
 
-/// The worker's question for the due rows of some pages (`read_engine_recall_day.answers`).
+/// The question to the door for the due rows of some pages (`read_engine_recall_day.answers`).
 const QUESTION: &str = "due_rows";
 /// How long a recall may take for the rows, from its question on.
 const WAIT: Duration = Duration::from_millis(150);
@@ -36,9 +37,9 @@ struct Reached {
 
 #[derive(Deserialize)]
 struct Answer {
-    /// The commit that the due state covers. None when the worker holds no whole one.
+    /// The commit that the due state covers. None when the door holds no whole one.
     covers: Option<Covers>,
-    /// The first row of each page, in the worker's order.
+    /// The first row of each page, in the order in which Python serves them.
     rows: Vec<Row>,
 }
 

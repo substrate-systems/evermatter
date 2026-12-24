@@ -513,6 +513,25 @@ def test_an_excerpt_of_a_dataset_keeps_a_link_as_it_is_recorded(side):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("file, link, status", [
+    ("Shed one.md", "Shed one.MD", "served"), ("Shed one.md", "Shed one.md.md", "served"), ("Shed one.MD", "Shed one", "not_served")])
+def test_an_excerpt_shows_the_title_of_a_link_however_an_ending_is_written(side, file, link, status):
+    """A link or a file ends in ``.MD``, or a link ends twice. Python shows the title of the page there. A person who sees
+    the file name instead does not learn which page the note means. The engine leaves such a file to Python."""
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await side.write({
+                f"{side.folder}/{file}": file_page(1, "Harbor fee", "A fee.", type="insight"),
+                f"{side.folder}/Quay bell.md": file_page(2, "Quay bell", f"A numbat sat by [[{link}]] all day.", type="insight")})
+            served, oracle, logged = await side.ask(client, {"query": "numbat"})
+            assert "[[Harbor fee]]" in oracle["hits"][0]["excerpt"], "control: Python shows the title"
+            assert served.status == status, served
+            assert status == "not_served" or not difference(served, oracle, logged)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("letter", ["\u0c5c", "\u0cdc", "\u088f", "\u209e", "\U0002b73a", "\U0002cea2"],
                          ids=lambda letter: f"U+{ord(letter):04X}")
 def test_a_letter_that_python_does_not_know_is_left_to_python(side, letter):
@@ -543,5 +562,30 @@ def test_a_status_that_is_no_text_is_no_status(side, status):
             assert text.count("\nstatus: ") == 1
             await side.write({f"{side.folder}/Quay bell.md": re.sub(r"\nstatus: .*", f"\nstatus: {status}", text)})
             assert await compared(side, client, {"query": "lantern"}) == ("served", "")
+
+    asyncio.run(run())
+
+
+#: A question as a person writes one, of sixty-two words. It says ``the`` fifteen times.
+ORDINARY = ("Which notes say what the harbor keeper wrote about the tide and the kelp on the morning when the storm took the old"
+            " crane from the harbor wall, who repaired the crane after the tide went out, what did the repair of the wall and"
+            " the crane cost the harbor, and where is the list of the people who helped with it?")
+
+
+def test_a_pasted_text_does_not_hold_the_engine_where_a_page_is_long(side):
+    """A person searches for a pasted text of four hundred words, and one page of the vault is long. SQLite ranks that page in
+    one step, which no deadline ends, so the engine would go on for many seconds after the caller went to Python, with the store
+    open. It leaves the question to Python by name. An ordinary question over the same page still gets the engine's answer."""
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            pages = {f"{side.folder}/Bolt {at}.md": file_page(at, f"Bolt {at}", f"Harbor tide kelp crane {at}.", type="insight")
+                     for at in range(1, 9)}
+            pages[f"{side.folder}/Long tide.md"] = file_page(9, "Long tide", "harbor tide kelp. " * 16_000, type="insight")
+            await side.write(pages)
+            assert await compared(side, client, {"query": ORDINARY}) == ("served", "")
+            pasted = {"query": "harbor tide " * 200}
+            served = await asyncio.to_thread(engine_search, side.engine, side.root, pasted)
+            assert (served.status, served.reason) == ("not_served", "question_too_long")
 
     asyncio.run(run())

@@ -23,7 +23,7 @@ use crate::protocol::Reason::{self, Deadline, PageUnported, StoreError, VaultLay
 use crate::read::plain_text;
 use crate::sha256::hex_digest;
 use crate::store::Control;
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 /// The mark of a copy that a synchroniser made of a file in conflict (`find_corpus.is_sync_conflict_copy`).
 const CONFLICT: &str = ".sync-conflict-";
@@ -191,7 +191,7 @@ impl Scan<'_> {
         let text = line_feeds(text);
         let parts = split(&text);
         let Some(header) = parts.header.filter(|header| !header.is_empty()) else { return Ok(Text::Other) };
-        let fields = match yaml::parse_while(header, Mode::Frontmatter, &|| !self.control.late()) {
+        let fields = match yaml::parse_while(header, &|| !self.control.late()) {
             Ok(fields) if plain_text(header) => fields,
             Err(yaml::STOPPED) => return Err(Deadline),
             _ if self.names_no_type(header) => return Ok(Text::Other),

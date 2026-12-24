@@ -81,7 +81,7 @@ fn values(value: &J, path: &str, shape: &Shape, fields: &mut Record) -> Option<(
         J::Int(held) => held.to_string(),
         // Python writes others with an exponent, and a whole number that is too large here arrives as one of them.
         J::Float(held) if *held == 0.0 && held.is_sign_positive() || (1e-4..1e16).contains(&held.abs()) => {
-            format!("{held:?}")
+            value.canonical()
         }
         J::Float(_) | J::Big(_) => return None,
         J::Str(held) => excerpt::collapse(held.chars()),
@@ -179,6 +179,10 @@ mod tests {
         for unlike in ["1e16", "0.00001", "-0", "99999999999999999999", "NaN", r#"{"a": 1, "a": 2}"#, r#""\ud800""#] {
             assert_eq!(one(&format!(r#"[{{"a": {unlike}}}]"#)), None, "{unlike}");
         }
+        // Two shortest spellings are equally near to it. Python writes the even one, Rust the other.
+        let wide = Shape { value_chars: 40, ..shape() };
+        let (records, _) = records(b"[692861481143426.25]", &wide).unwrap();
+        assert_eq!(records[0][0].1, "692861481143426.2");
     }
 
     /// A dataset that is cut without a word about it reads as a whole one.

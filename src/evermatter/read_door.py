@@ -2,8 +2,8 @@
 
 ``evermatter-door`` is a process of its own beside the worker (design D10 of
 ``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads,
-records queries and searches through the Rust read engine. The ingress offers it a matching request first. The door either serves
-the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
+records queries, searches, recalls and lookups through the Rust read engine. The ingress offers it a matching request first. The door
+either serves the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
 it as if no door existed. So a door that is off, warming, busy or gone costs the caller time at most, never an answer.
 
 A command in ``shadow`` is answered by the worker alone, at once. The ingress sends the door a copy, which the door
@@ -27,8 +27,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+#: The rare reads: a folder, a dataset, how one page is connected, and which Sources hold a web address. No public tool is
+#: one of them alone, so the public read tool carries them, each as an operation of its own (``Routes``).
+LOOKUPS = ("browse_memory", "query_dataset", "connect_memory", "inspect_source_url")  # nosemgrep: ep-word-set -- the commands this protocol ports
 #: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context")  # nosemgrep: ep-word-set -- the commands this protocol ports
+COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context", *LOOKUPS)  # nosemgrep: ep-word-set -- the commands this protocol ports
 #: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
 RECALL = "activate_context"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
@@ -56,13 +59,20 @@ SHADOW_HEADER = b"x-evermatter-internal-shadow"
 #: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
 #: same id when the door keeps it, or ``memory`` when this machine is too short of that.
 SAMPLE_HEADER = b"x-evermatter-internal-sample"
+#: On every request that the ingress offers: it compares some of the replies that the door serves. The ingress runs in the
+#: launcher, and an upgrade replaces only the worker and the door. So an ingress without this may be an older one, under
+#: which a wrong reply would go on unseen, and the door serves nothing for it.
+COMPARES_HEADER = b"x-evermatter-internal-compares"
+
+#: The one class of a command that its owner withdrew. One that the door withdrew has the classes of the wrong reply.
+OWNER = "owner"
 
 #: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting. A caller whose engine
 #: is late waits for both and then for the worker's whole answer, so a longer budget makes the slowest reads slower.
 BUDGET_MS = 1000
 #: The commands with a budget of their own: what a caller may wait for, and what a copy may take. A copy keeps nobody
 #: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
-BUDGETS_MS = {"ask_memory": (1000, 5000), RECALL: (1000, 5000)}
+BUDGETS_MS = {command: (1000, 5000) for command in ("ask_memory", RECALL, *LOOKUPS)}
 SILENCE_MS = 200
 #: How long past its own part of the budget the engine may answer before the door gives it up.
 ENGINE_LATE_MS = 100
@@ -111,7 +121,10 @@ def budget_ms(command: str | None, *, copy: bool = False) -> int:
 
 @dataclass(frozen=True)
 class Routes:
-    """The requests a ready door asks for, each with its command: MCP tools by their public name, and REST paths."""
+    """The requests a ready door asks for, each with its command: MCP tools by their public name, and REST paths.
+
+    A tool that carries the operations of many commands stands there once for each operation, as its name, a space and the
+    operation. An ingress that does not know this form finds no such tool, and the worker answers."""
 
     tools: Mapping[str, str] = field(default_factory=dict)
     paths: Mapping[str, str] = field(default_factory=dict)
@@ -133,7 +146,11 @@ class Routes:
             return None
         params = call.get("params") if isinstance(call, dict) and call.get("method") == "tools/call" else None
         name = params.get("name") if isinstance(params, dict) else None
-        return self.tools.get(name) if isinstance(name, str) else None
+        if not isinstance(name, str):
+            return None
+        given = params.get("arguments")
+        operation = given.get("operation") if isinstance(given, dict) else None
+        return self.tools.get(name) or self.tools.get(f"{name} {operation}")
 
     def as_json(self) -> dict[str, dict[str, str]]:
         return {"tools": dict(self.tools), "paths": dict(self.paths)}
@@ -164,6 +181,8 @@ class Attempt:
     #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by
     #: its mark, which the worker makes of the same part when it keeps it back too.
     kept_back: dict[str, str] = field(default_factory=dict)
+    #: For the comparison of a recall: whether the release check let a page go that a reply names by this name.
+    lets_go: Callable[[str], bool] | None = None
     #: What the worker records for this request, handed over only after its reply left.
     intents: list[dict[str, Any]] = field(default_factory=list)
     #: For the comparison of a served recall: what it leaves to record in the worker's form. Its ``intents`` hold a log
@@ -234,13 +253,14 @@ def pass_reason(value: bytes) -> str | None:
 
 #: What the read that this context serves in the worker leaves to record, for the shadow that asked for it.
 _LEFT: ContextVar[list[str] | None] = ContextVar("evermatter_read_door_left", default=None)
-#: Whether the service itself asks, only to compare the two readers once more.
-_AGAIN: ContextVar[bool] = ContextVar("evermatter_read_door_again", default=False)
+#: Whether the service itself asks, only to compare the two readers: ``again``, or ``anew`` when the read repeats a recall
+#: that was compared. Empty for a caller's own read.
+_AGAIN: ContextVar[bytes] = ContextVar("evermatter_read_door_again", default=b"")
 #: The shadowed reads' marks by the copy's id, with the time at which each read ended. The door asks for its copy's
 #: once the worker's reply is whole, and never later than ``SETTLE_SECONDS`` after it. They are kept that long however
 #: many reads come: a door that finds none takes what only it kept back for a governance difference.
 _left: OrderedDict[str, tuple[list[str], list[float]]] = OrderedDict()
-_COPY = re.compile(rb"([0-9a-f]{16})( again)?")  # nosemgrep: ep-word-regex -- the header's own form
+_COPY = re.compile(rb"([0-9a-f]{16})(?: (again|anew))?")  # nosemgrep: ep-word-regex -- the header's own form
 
 
 #: The scores of a hit that each process computes from the vectors for itself and rounds to this last place, in which two
@@ -262,9 +282,16 @@ def mark(intent: Mapping[str, Any]) -> str:
 #: What a worker marks when it holds no current resolver of links: it then shows the stored text of a page's links, and
 #: says that it did not check them for pictures. The engine reads its rows, so it always does both.
 COLD_TITLES = "python_cold_titles"
+#: What a recall marks when it needed that resolver to choose or complete its leads and had none: to put a note ahead of
+#: the Source that it was compiled from, to follow a replaced page to the current one, or to find the method that a
+#: collection names. Its leads may then be other ones than the engine's, or say less.
+COLD_LEADS = "python_cold_leads"
 #: What a worker marks when its own search was cut: it was still starting up, ran out of time, or one of its methods
 #: failed. It says so to its caller, and its hits are then no measure of the engine's.
 CUT_SEARCH = "python_cut_search"
+#: What a recall marks when it served the map of an earlier build. The engine reads the rows as they stand, so this reply
+#: is no measure of the engine's until the worker was asked once more without that map (``asked_anew``).
+BEHIND = "python_behind"
 
 
 def left_to_record(kind: str, **intent: Any) -> bool:
@@ -276,13 +303,34 @@ def left_to_record(kind: str, **intent: Any) -> bool:
     return asked_again()
 
 
+def left_behind() -> None:
+    """Mark that this recall served the map of an earlier build, when a shadow asked."""
+    marks = _LEFT.get()
+    if marks is not None:
+        marks.append(mark({"kind": BEHIND}))
+
+
+def marking() -> bool:
+    """Whether a shadow asked what this read leaves to record."""
+    return _LEFT.get() is not None
+
+
 def asked_again() -> bool:
-    return _AGAIN.get()
+    return bool(_AGAIN.get())
+
+
+def asked_anew() -> bool:
+    """Whether this read repeats the comparison of a recall. It then answers from what the store holds now, and from no earlier build
+    that this process still serves to callers."""
+    return _AGAIN.get() == b"anew"
 
 
 #: The marks of what a release kept back: a page of its reply, or a line that the filter took out of one. The shadow
 #: compares these with the door's own, apart from what the read leaves to record.
 WITHHELD, FILTERED = "withheld", "filtered"
+#: The marks of the pages that a cut to its caller's size took out of the worker's recall. The caller may see them, so an
+#: engine whose own reply was cut elsewhere shows nothing too much with one.
+CUT_OUT = "cut_out"
 #: What a reply says of its own size. A filter counts it again, and two processes may differ in it for another reason.
 SIZES = ("used_chars", "serialized_chars")  # nosemgrep: ep-word-set -- the reply's own field names
 
@@ -322,6 +370,15 @@ def left_filtered(before: Any, after: Any) -> None:
         marks.extend(filtered(before, after))
 
 
+def left_out(whole: Any, reply: Any) -> None:
+    """Mark each page that ``whole`` names and the worker's ``reply`` no longer does, when a shadow asked."""
+    marks = _LEFT.get()
+    if marks is not None:
+        from .reply_judge import only_named
+
+        marks.extend(mark({"kind": CUT_OUT, "name": name}) for name in only_named(whole, reply))
+
+
 def marks_of(copy: str) -> list[str] | None:
     """What the worker's own read left to record, or None when nothing is known of that copy."""
     marks, _ended = _left.pop(copy, (None, None))
@@ -349,7 +406,7 @@ class DoorNoted:
             marks, ended = [], []
             _forget_left()
             _left[copy[1].decode("ascii")] = marks, ended
-            token, again = _LEFT.set(marks), _AGAIN.set(copy[2] is not None)
+            token, again = _LEFT.set(marks), _AGAIN.set(copy[2] or b"")
             try:
                 await self.app(scope, receive, send)
             finally:
@@ -408,6 +465,13 @@ def enter(dispatch: Callable[..., Any]) -> None:
 
 def in_door() -> bool:
     return _dispatcher is not None
+
+
+def words_reply(command: str) -> bool:
+    """Whether the surface words the reply of this command, by the public names of its calls and its pages. It always
+    does in the worker. The engine words its replies itself, but for a lookup, which it answers as the command's own
+    function does."""
+    return not in_door() or command in LOOKUPS
 
 
 def command_dispatcher() -> Callable[..., Any]:

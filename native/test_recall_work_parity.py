@@ -587,7 +587,7 @@ def test_a_page_that_is_served_brings_what_keeps_going_wrong_with_it(
         }
 
     path = f"{LEDGER}/_collection.md"
-    register(path, ledger("Beacon ledger", "claims:\n  terms: [beacon fuel, night watch]\n", "a1"))
+    register(path, ledger("Beacon ledger", "claims:\n  terms: [beacon fuel, night watch, seal tally, gull census]\n", "a1"))
     monkeypatch.setattr(due_state, "recurrence_view", lambda _root, _sees=None, payload=None: [
         group("lantern-oil-mix", "Lantern oil mix", 3, "2026-09-02"),
         group("wick-trimming", "It's a \"wick\"", 4, None, regressed=True, latest_settled="2026-08-31"),
@@ -595,13 +595,20 @@ def test_a_page_that_is_served_brings_what_keeps_going_wrong_with_it(
         group("never-served", "Never served", 9, "2026-09-05"),
         group("not-served-either", "The ledger's own", 1, "2026-08-30", collection=path),
     ])
-    served = same_parts(vault_root, engine, tmp_path, packets, LAMP, (
+    pages = LAMP | {f"{NOTES}/not-served-either.md": page("Not served either", "Nobody looked at it since.\n")}
+    served = same_parts(vault_root, engine, tmp_path, packets, pages, (
         "lantern oil mix",
         "How much beacon fuel did the night watch burn?",
         "What are the Cargo Sled constraints?",
         *({"turn": "Who trims the wick of the lantern, and on which night is the beacon lit?", "max_chars": most}
           for most in (900, 1200, 1500, 6000)),
+        {"turn": "Where is the seal tally of the gull census?", "max_chars": 6000},
     ))
     blocks = [packet.get("recurrence") for packet in served]
     assert None in blocks and any(block and len(block["items"]) == 2 for block in blocks)
     assert any(block and (block["overflow_refs"] or block["omitted"]) for block in blocks)
+    # The last turn serves the ledger, and with it the group of a page that nothing else in the reply names. `same_parts`
+    # asks whether the door knows that page, and it knows it only from the engine's record of the group.
+    rest = dict(served[-1])
+    assert [item["ref"] for item in rest.pop("recurrence")["items"]] == [f"{NOTES}/not-served-either.md"]
+    assert "not-served-either" not in json.dumps(rest)

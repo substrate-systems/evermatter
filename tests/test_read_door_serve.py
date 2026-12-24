@@ -22,7 +22,9 @@ from evermatter import (
     cli_ops,
     client_saves,
     commands,
+    compiled_history,
     connected_sources,
+    memory_refs,
     read_door,
     read_door_control,
     read_door_serve,
@@ -39,7 +41,7 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
-from evermatter.governance import egress, principal
+from evermatter.governance import egress, principal, raw_protection
 from evermatter.read_door_process import DOOR
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -263,6 +265,42 @@ def test_a_reply_longer_than_a_shadow_compares_leaves_no_receipt(door, monkeypat
     assert door() == ("reply_too_large", None, [])
 
 
+def test_a_kept_version_that_the_worker_leaves_out_sends_the_read_to_the_worker(ask, vault):
+    """Catches a secret, or another page's text, that leaves in the history of a page: the engine decides neither."""
+    ref = memory_refs.memory_ref("00000000-0000-4000-8000-0000000000d2")
+    plain = f"---\ntype: insight\nexomem_id: {ref.rpartition('/')[2]}\n---\n\n# Deploy\n"
+    (vault / PAGE).write_text(plain, encoding="utf-8")
+    version = "20260102T030405000000Z-0123abcd"
+    kept = vault / compiled_history.history_dir(ref) / f"{version}.json"
+    kept.parent.mkdir(parents=True)
+
+    def way(source, **other):
+        """What the door does with the version, and how many versions Python shows."""
+        entry = {
+            "actor": {"audience": "owner", "surface": "mcp"}, "affected_units": [],
+            "before_hash": vault_module.content_hash(source), "operation": "edit", "parent_ref": ref, "path": PAGE,
+            "prior": {"source": source}, "version": compiled_history.ENTRY_VERSION, **other}
+        kept.write_text(json.dumps(entry), encoding="utf-8")
+        python = []
+
+        def engine(command):
+            python.append(command.leaf(vault, path=PAGE, include_history=True))
+            shown = {**entry, "version": version, "status": "available"}
+            return {**python[-1], "revision_history": {
+                **python[-1]["revision_history"], "status": "retained", "returned": 1, "revisions": [shown]}}
+
+        found, reply, receipts = ask("read_memory", {"path": PAGE, "include_history": True}, engine, [{"path": PAGE}])
+        assert found != "served" or reply["revision_history"] == python[-1]["revision_history"]
+        assert found == "served" or receipts == []
+        return found, python[-1]["revision_history"]["returned"]
+
+    assert way(plain) == ("served", 1)
+    assert ask.frames[-1]["state"]["read"]["history"]["kept"] == compiled_history.history_root()
+    assert way(plain + TEXT.rpartition("# Deploy")[2]) == ("scrubbed", 0)
+    assert way(plain.replace("0000d2", "0000d3")) == ("scrubbed", 0)
+    assert way(plain, before_hash=vault_module.content_hash(TEXT)) == ("scrubbed", 0)
+
+
 def test_a_link_to_a_replaced_source_leaves_the_page_to_the_worker(ask, vault):
     """Catches the title of a replaced Source in a link, where Python leaves the link as it is stored."""
     source = "00000000-0000-4000-8000-0000000000d1"
@@ -316,6 +354,14 @@ def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
     read_door_serve.prime()
     assert receipts == []
     assert [sorted(frame["state"]) for frame in ask.frames] == [["read"]]
+
+
+def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, vault, monkeypatch):
+    """Catches a reply that was read for an owner from whom nothing is withheld, and leaves for one who has rules now."""
+    _deny_unrelated_folder_to_owner(vault)  # A policy is what makes the released page's own receipt due.
+    assert door(OTHER)[0] == "served"
+    ends = lambda: monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *_who, **_how: False)  # noqa: E731
+    assert door(OTHER, before_append=ends)[::2] == ("governance_moved", [])
 
 
 @pytest.mark.parametrize("change", [("store", "other", 7), ("store", "instance", 8), None])

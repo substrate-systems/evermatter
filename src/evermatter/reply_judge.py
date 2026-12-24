@@ -71,8 +71,25 @@ UNNAMED = "*"
 _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter's own closed schemas
     "_meta", "annotations", "id", "isError", "jsonrpc", "result", "structuredContent", "type",
     "intents", "marks", "repeats", "reply",
-    "cited_by_count", "cited_by_count_complete", "cited_by_state", "collections", "epistemic_status", "hash", "incomplete",
-    "message", "pictures", "pictures_unchecked", "ref", "referents", "signals",
+    "cited_by_count", "cited_by_count_complete", "cited_by_state", "collections", "epistemic_status", "files",
+    "files_unchecked", "follow", "hash", "incomplete", "message", "pictures", "pictures_unchecked", "ref", "referents",
+    "signals", "skill", "skills",
+})
+# The fields of the lookups' replies that no type declares: a folder's overview, the connections of a page, and the Sources
+# that hold a web address.
+_LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
+    "binary", "bytes", "children_omitted", "counts", "depth", "dirs", "files_direct", "files_recursive", "frontmatter_pct",
+    "junk", "kb", "largest", "markdown", "max_depth_seen", "md_links", "modified", "name_patterns", "oldest_unmodified",
+    "oversized_files", "pattern", "present", "root", "sample_names", "scope_note", "skipped", "sync_conflicts", "totals",
+    "tree", "wikilinks", "zero_byte",
+    "diagnostics", "next_cursor", "outcome", "skipped_entries",
+    "record_kind", "record_path", "row_indices", "sha256", "size",
+    "anchor", "body_line", "candidates", "context", "continuation", "core_vocabulary", "derived_mentions", "exact_matches",
+    "examples", "extensions", "honest_outcomes", "inbound", "line_number", "matched_by", "mentions", "observations", "origin",
+    "proposed_relation", "raw_relation", "raw_target", "recurrence_available", "registry", "registry_status", "scope",
+    "selected_relation", "target", "unregistered_pressure",
+    "captured", "count", "discussion", "holds_content", "keeps_original", "max_upload_bytes", "raw_protected", "same_bytes",
+    "url",
 })
 
 
@@ -83,6 +100,8 @@ def _names() -> frozenset[str]:
     from . import (
         commands,
         find_types,
+        list_directory,
+        query_data,
         recall_summary,
         record_formats,
         record_page,
@@ -93,11 +112,13 @@ def _names() -> frozenset[str]:
     # A packet has no type; its projection keeps these.
     packet = (recall_summary.TOP_LEVEL_KEEP, recall_summary.BLOCK_KEEP, *recall_summary.BLOCK_KEEP.values(),
               recall_summary.ITEM_KEEP)
-    return (TRUTH_FIELDS | _FIELDS).union(
+    made = (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit, list_directory.ListDirectoryResult,
+            list_directory.DirectoryEntry, list_directory.SkippedEntry, query_data.QueryDataResult,
+            query_data.ColumnProfile)
+    return (TRUTH_FIELDS | _FIELDS | _LOOKUP_FIELDS).union(
         *packet,
         *(shape.__annotations__ for shape in declared),
-        (field.name for made in (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit)
-         for field in fields(made)))
+        (field.name for shape in made for field in fields(shape)))
 
 
 def name(key: Any) -> str:
@@ -195,19 +216,38 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
-    """Every string under a path-bearing key, with its collapsed path: what the egress filter decides on."""
+# What a recall's `generation` says of the vault's state under a key that looks like one for a path: the state's own key,
+# which moves with each save, and whether the roles and the conventions in force are shipped or the vault's own.
+_STATE_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
+    "conventions_source", "freshness_key", "roles_source",
+})
+
+
+def names_a_page(key: Any) -> bool:
+    """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, or the
+    reference by which a recall names each of its leads. The state of the vault is none."""
     from .governance import egress  # the one definition of a path-bearing key
 
+    return key == "ref" or key not in _STATE_FIELDS and egress._is_identifier_key(key)
+
+
+def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
+    """Every string under a key that names a page, with its collapsed path."""
     if isinstance(value, dict):
         for key, item in value.items():
-            if egress._is_identifier_key(key):
+            if names_a_page(key):
                 yield from ((f"{path}.{key}", text) for text in _strings(item) if text)
             else:
                 yield from _identifiers(item, f"{path}.{key}")
     elif isinstance(value, list):
         for item in value:
             yield from _identifiers(item, f"{path}[]")
+
+
+def only_named(reply: Any, other: Any) -> list[str]:
+    """Each page, unit or path that ``reply`` names and ``other`` does not carry anywhere."""
+    carried = "\n".join(_strings(other))
+    return list(dict.fromkeys(name for _, name in _identifiers(reply) if name not in carried))
 
 
 def governance(

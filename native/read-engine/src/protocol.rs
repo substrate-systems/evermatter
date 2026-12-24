@@ -108,6 +108,8 @@ pub enum Reason {
     Reranker,
     /// A page's file does not hold the store's bytes yet, and Python names a hit by its file.
     ProjectionBehind,
+    /// SQLite would rank by this question for longer than one look at the clock may take (`search::lexical`).
+    QuestionTooLong,
     /// The collection's storage or schema is one the port does not read.
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
@@ -117,8 +119,10 @@ pub enum Reason {
     EpisodeDue,
     /// The due state covers an older commit than the last one that touched a page.
     DueStateBehind,
-    /// The worker did not say in time, or could not say, what is due on the pages that the recall reaches.
+    /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
     DueRowsLate,
+    /// The store holds a link of the unit that is read, or cannot say whether it does. Python shows those links.
+    UnitLinks,
 }
 
 impl Serialize for Reason {
@@ -179,12 +183,14 @@ impl Reason {
             Reason::CollectionPending => "collection_pending",
             Reason::NameUnresolved => "name_unresolved",
             Reason::Citations => "citations",
+            Reason::QuestionTooLong => "question_too_long",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
             Reason::UpkeepDue => "upkeep_due",
             Reason::EpisodeDue => "episode_due",
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
+            Reason::UnitLinks => "unit_links",
         }
     }
 
@@ -212,12 +218,18 @@ pub enum Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
+    Browse,
+    Connect,
     Progress,
     Drift,
     Read,
+    Dataset,
     Records,
     Recall,
     Search,
+    Suggest,
+    Address,
+    Review,
 }
 
 /// A device and inode pair. A file replaced by rename gets a new one, which is what the window checks.
@@ -394,7 +406,11 @@ pub struct Request {
     pub answers: bool,
 }
 
-/// One unit the reply serves, which the door re-decides before the reply leaves (plan D4).
+/// One unit that the reply shows or gives a number for, which the door re-decides before the reply leaves (plan D4).
+///
+/// What only decides needs no record: a page that takes a place in a ranking, one that is counted beside the listed ones,
+/// one that a chain did not reach. The engine answers only an owner from whom nothing is withheld, and the door compares the
+/// vault's governance at the release with the one that the call began under (D10).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Record {
     pub path: String,

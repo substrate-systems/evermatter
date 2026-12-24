@@ -388,9 +388,10 @@ def test_the_agenda_of_a_store_is_pythons(vault_root, engine, tmp_path, monkeypa
 
 
 TIDES, BERTHS, ROPES, CHECKS = (key(at) for at in (92, 93, 94, 95))
+#: A field's name says nothing of its values: `target` holds a plain text, which names no page, and `station` a link.
 _ROW_FIELDS = ("    label: {type: string, required: true}\n    station: {type: link}\n    height: {type: number, unit: metre}\n"
                "    crew: {type: integer, unit: kilogram}\n    state: {type: enum, enum: [calm, rough]}\n"
-               "    wet: {type: boolean}\n    note: {type: string}\n")
+               "    wet: {type: boolean}\n    target: {type: string}\n")
 _DAY = "    day: {type: date}\n"
 #: What a manifest says of its pages, and with that how the store keeps its rows: in columns, or each as a document.
 _TYPED, _JSON = "view_mode: summary\n", ""
@@ -420,12 +421,12 @@ def _row_collections(root: Path) -> None:
             # Two rows share a day, one has none, and some days pass between the write and the recall.
             item = {"label": f"{name[0]}{at} \u00b7 \"{'long ' * (at % 3 * 9)}\"", "station": f"[[Station {at % 2}]]",
                     "height": (0.1 + 0.2, 1e21, -0.0, 12.5, 3, 1e-7, 40)[at % 7], "crew": at * 1000 - 2, "wet": at % 2 == 0,
-                    "state": ("calm", "rough")[at % 2], "note": "Line one,\nthen \u2603 " + "a longer remark " * (at * 2)}
+                    "state": ("calm", "rough")[at % 2], "target": "Line one,\nthen \u2603 " + "a longer remark " * (at * 2)}
             if "day:" in fields and at != 3:
                 item["day"] = f"2030-02-{10 + at // 2:02d}"
             if "seen:" in fields:
                 item["seen"] = f"2030-02-{17 - at:02d}T23:30:00Z"
-            for left_out in ("height", "note", "wet")[: at % 4]:
+            for left_out in ("height", "target", "wet")[: at % 4]:
                 item.pop(left_out)
             _write(root, "record_memory", action="append", collection=collection, item=item)
 
@@ -542,10 +543,10 @@ _LEDGERS = {
     TAB: ("Tab", _TYPED,
           "claims:\n  terms: [owes, lent, Borrowed-sums]\n"
           f"capture: {{method: \"evermatter://memory/{KEEPING}\"}}\n"
-          "subject: {field: person, measure: amount, state: status, order: day, show: [note, due, amount]}\n",
+          "subject: {field: person, measure: amount, state: status, order: day, show: [to, due, amount]}\n",
           "    amount: {type: integer, unit: kilogram, description: \"Positive: they owe me. \u2603 "
           + "Negative: I owe them. " * 12 + "\"}\n    status: {type: enum, enum: [settled, provisional]}\n"
-          "    day: {type: date}\n    due: {type: date}\n    note: {type: string}\n"),
+          "    day: {type: date}\n    due: {type: date}\n    to: {type: string}\n"),
     SLIPS: ("Paper \"slips\"", _JSON,
             "claims: {tags: [loans], terms: [owe]}\ncapture: {method: \"[[Notes/Insights/Keeping the tab|how]]\"}\n"
             "subject: {field: person, measure: share, state: paid, order: at, recent: 2}\n",
@@ -596,7 +597,7 @@ class _Owed(list):
         amounts = ((40, "settled", 1), (25, "provisional", 13), (None, "settled", 9), (15, "settled", None), (-7, None, 13))
         for at, (amount, status, day) in enumerate(amounts):
             dated = {} if day is None else {"day": f"2030-02-{day:02d}", "due": f"2030-02-{day + 1:02d}"}
-            _cite(self.root, TAB, f"t{at}", MARA, amount=amount, status=status, note=f"entry {at} \u2603", **dated)
+            _cite(self.root, TAB, f"t{at}", MARA, amount=amount, status=status, to=f"entry {at} \u2603", **dated)
         _cite(self.root, TAB, "i0", IVEL, amount=None, status="provisional")
         _cite(self.root, TAB, "q0", QUIN, amount=1, status="settled", day="2029-12-31")
         # Binary floats read 0.1 + 0.2 - 4.15 with noise, and the earlier text here is the later instant.

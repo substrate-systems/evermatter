@@ -12,7 +12,7 @@ use crate::calendar::iso_date;
 use crate::json::J;
 use crate::rows::Layout;
 use crate::save::Refusal;
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 /// The longest name that is written here. PyYAML breaks a long one, and writes a longer one in another form.
 const MAX_NAME_BYTES: usize = 60;
@@ -62,7 +62,7 @@ fn split(manifest: &str) -> Option<(&str, &str, &str)> {
 /// The header of a manifest as YAML, whichever way its lines end.
 pub fn header(manifest: &str) -> Option<Vec<(String, Y)>> {
     let (_, header, _) = split(manifest)?;
-    if let Ok(Y::Map(entries)) = yaml::parse(&header.replace("\r\n", "\n"), Mode::Frontmatter) { Some(entries) } else { None }
+    if let Ok(Y::Map(entries)) = yaml::parse(&header.replace("\r\n", "\n")) { Some(entries) } else { None }
 }
 
 /// Where in `header` the next key after the fields starts, or its end, and the indent of a field. A comment or an empty

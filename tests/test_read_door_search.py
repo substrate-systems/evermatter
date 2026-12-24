@@ -283,6 +283,84 @@ def test_a_search_that_the_worker_cut_short_is_no_measure_of_the_engines():
     assert reply_judge.GOVERNANCE in read_door_shadow.compare(ours, theirs, (cut, []), kept_back).classes
 
 
+@pytest.mark.parametrize(("engine", "verdict", "named"), [
+    ({"excerpt": "Another line.", "matched_units": [{"unit_ref": f"{OTHER}#a"}], "signals": {"vector_rank": 1}}, "worker_cut", None),
+    ({"status": "draft"}, "differs", "truth"),
+    ({"superseded_by": [OTHER]}, "differs", "truth"),
+    ({"ref": "evermatter://memory/00000000-0000-4000-8000-0000000000ff"}, "differs", "governance"),
+], ids=["how-it-was-found", "status", "successor", "ref"])
+def test_a_cut_search_explains_the_hits_and_not_what_a_hit_says(engine, verdict, named):
+    """Catches a wrong status, or a page too many, on a hit that both searches found while the worker still started."""
+    hit = {"path": PAGE, "ref": "evermatter://memory/00000000-0000-4000-8000-0000000000a1", "excerpt": "A line.", "status": "active",
+           "superseded_by": [], "matched_units": [], "signals": {"bm25_rank": 1}}
+    ours = mcp({"hits": [hit], "notice": "Still starting."})
+    theirs = mcp({"hits": [{"path": OTHER}, {**hit, **engine}], "referents": {"items": [{"path": OTHER}]}})
+    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
+    found = read_door_shadow.compare(ours, theirs, (cut, []))
+    assert found.verdict == verdict and (named is None or named in read_door_shadow.forbidding(verdict, found.classes))
+
+
+REPLACED = {"status": "superseded", "superseded_by": ["Deploy steps 2"]}
+CITED = {"cited_by_count": 1, "cited_by": [{"ref": "evermatter://memory/00000000-0000-4000-8000-0000000000c1", "label": "A row"}]}
+
+
+@pytest.mark.parametrize(("worker", "engine", "named"), [
+    ({}, {"title": "Deploy steps, old"}, "$.reply.hits[].title:value"),
+    ({}, {"updated": "2026-01-01"}, "$.reply.hits[].updated:value"),
+    (REPLACED, {}, "truth"),
+    ({}, REPLACED, "truth"),
+    ({}, {"id": "deploy-steps.2"}, "governance"),
+    ({"ref": None}, {"ref": None, "title": "Deploy steps, old"}, "$.reply.hits[].title:value"),
+    ({}, {"ref": None}, "truth"),
+    (CITED, {}, "truth"),
+    (CITED, {**CITED, "cited_by_count": 2}, "$.reply.hits[].cited_by_count:value"),
+], ids=["title", "updated", "no-successor", "a-successor-too-many", "another-version", "a-hit-without-a-ref", "no-ref", "no-citations",
+        "another-count"])
+def test_a_fact_of_a_page_that_only_one_reply_states_counts_when_the_search_was_cut(worker, engine, named):
+    """Catches an engine that gives an old title, or leaves out that a page has a successor, and counts as not compared
+    each time the worker's own search was cut."""
+    page = {"id": "deploy-steps.1", "ref": "evermatter://memory/00000000-0000-4000-8000-0000000000a1", "type": "insight",
+            "title": "Deploy steps", "updated": "2026-02-03", "excerpt": "A line."}
+    mine, its = ({name: value for name, value in {**page, **more}.items() if value is not None} for more in (worker, engine))
+    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
+    found = read_door_shadow.compare(mcp({"hits": [mine]}), mcp({"hits": [{"id": "berths.1", "title": "Berths"}, its]}), (cut, []))
+    assert found.verdict == "differs" and named in read_door_shadow.forbidding(found.verdict, found.classes)
+    assert read_door_shadow.worth_repeating(found)
+    same = read_door_shadow.compare(mcp({"hits": [mine]}), mcp({"hits": [{"id": "berths.1", "title": "Berths"}, mine]}), (cut, []))
+    assert same == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
+
+
+@pytest.mark.parametrize("wrong", [{"label": "The south quay"}, {"label": None}, {"media_file": "b.jpg"}],
+                         ids=["another-label", "no-label", "another-file"])
+def test_a_picture_that_both_searches_name_counts_whole_when_the_search_was_cut(wrong):
+    """Catches an engine that gives a picture the label or the file of another one, and counts as not compared."""
+    picture = {"path": OTHER, "media_type": "image", "media_file": "a.jpg", "label": "The north quay"}
+    more = {"path": "Knowledge Base/Sources/Images/berth.md", "media_type": "image", "media_file": "c.jpg"}
+    its = {name: value for name, value in {**picture, **wrong}.items() if value is not None}
+    ours, theirs = (mcp({"hits": [{"path": PAGE, "pictures": pictures}]}) for pictures in ([picture], [more, its]))
+    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
+    found = read_door_shadow.compare(ours, theirs, (cut, []))
+    assert found.verdict == "differs"
+    assert any(name.startswith("$.reply.hits[].pictures[]") for name in read_door_shadow.forbidding(found.verdict, found.classes))
+    right = mcp({"hits": [{"path": PAGE, "pictures": [more, picture]}]})
+    assert read_door_shadow.compare(ours, right, (cut, [])) == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
+
+
+@pytest.mark.parametrize(("worker", "before", "engine"), [
+    ({"cited_by_state": "warming"}, 0, CITED),
+    ({}, 0, {"match": {"kind": "partial"}, "pictures": [{"path": OTHER, "media_file": "a.jpg"}], "pictures_truncated": True}),
+    ({"cited_by_count": 9, "cited_by_count_complete": False}, 0, {"cited_by_count": 12}),
+    (CITED, 10, {}),
+], ids=["not-counted-yet", "matches-and-pictures", "a-bound-of-the-count", "past-the-first-ten"])
+def test_the_place_of_a_hit_is_no_fact_of_its_page(worker, before, engine):
+    """Catches a right engine that counts as wrong because a cut search put a hit at another place, or could not count yet."""
+    page = {"path": PAGE, "title": "Deploy steps"}
+    others = [{"path": f"Knowledge Base/Notes/Insights/berth-{at}.md", "title": f"Berth {at}"} for at in range(before)]
+    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
+    found = read_door_shadow.compare(mcp({"hits": [{**page, **worker}]}), mcp({"hits": [*others, {**page, **engine}]}), (cut, []))
+    assert found == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
+
+
 def test_the_worker_says_when_its_search_was_cut(vault, monkeypatch):
     """Catches a worker that tells its caller of a partial search and the shadow of a whole one."""
     (vault / PAGE).parent.mkdir(parents=True, exist_ok=True)

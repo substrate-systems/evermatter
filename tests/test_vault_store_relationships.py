@@ -17,11 +17,13 @@ from evermatter import (
     commands,
     context_refs,
     context_views,
+    entity_types,
     epistemic_graph,
     find,
     held_operation,
     memory_refs,
     observe_memory,
+    read_engine_unit_state,
     request_budget,
     reserved_paths,
     semantic_index,
@@ -49,6 +51,7 @@ from evermatter.vault_store import (
     write,
 )
 from evermatter.vault_store import read as store_read
+from evermatter.vocabulary import registry as vocabulary_registry
 
 
 def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes(
@@ -1147,6 +1150,275 @@ def test_an_observation_links_a_page_named_by_its_memory_ref_and_a_hidden_ref_re
             {"kind": "evidenced_by", "target": "exomem://memory/00000000-0000-4000-8000-000000000000"},
         ])
     assert str(hidden.value) == str(missing.value)
+
+
+def test_a_one_line_observation_that_cites_a_source_lifts_it_to_the_page_in_store_mode(stored, monkeypatch):  # noqa: F811
+    """Defect (2026-12-24): in a store-mode vault, a one-line observation whose only link cited a Source answered
+    Saved, but the page's `sources` stayed empty, the reply named no Source, the Source gained no back-reference and
+    its inbound links counted nothing, so an agent that checked its save believed the link was lost. A file-mode
+    vault lifts the citation to the page, and so must the store."""
+    from test_consolidated_tools import _build, _tool
+
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance import principal
+
+    note = "Knowledge Base/Notes/Observations/Tide.md"
+    source = "Knowledge Base/Sources/tide-export.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the pages.", puts=(
+                write.PagePut(note, (
+                    b"---\ntitle: Tide\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000091\n---\n\n# Tide\n\nExisting prose.\n"
+                )),
+                write.PagePut(source, (
+                    # A saved Source starts with an empty back-reference list, which a citing page appends to.
+                    b"---\ntype: source\ntitle: Tide export\ningested_into: []\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000092\n---\n\n# Tide export\n\nTwo high tides.\n"
+                )),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 2
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        saved = _tool(mcp, "add_observation", {
+            "note": note, "category": "finding", "text": "The export lists two high tides.",
+            "links": [{"relation": "derived_from", "page": "tide-export"}],
+            # A cited Source is no link to another note, so a page without one still states why, as in a file vault.
+            "unlinked_reason": "A standalone reading of the export.",
+        })
+    assert "error" not in saved, saved
+    frontmatter, _, _ = vault_module.parse_frontmatter(stored_body(stored, note).decode())
+    assert frontmatter.get("sources") == ["[[Knowledge Base/Sources/tide-export]]"], frontmatter
+    assert "tide-export" in saved["user_summary"], saved
+    source_frontmatter, _, _ = vault_module.parse_frontmatter(stored_body(stored, source).decode())
+    assert source_frontmatter.get("ingested_into") == ["[[Knowledge Base/Notes/Observations/Tide]]"], source_frontmatter
+    # The citation sits on the page, so it is no stored row of the line as well.
+    assert rows(stored, "SELECT relation_type FROM store_relationships") == []
+    with library_scope():
+        inbound = commands.op_list_inbound_links(stored, source)
+    assert inbound["count"] >= 1 and note in {item["path"] for item in inbound["inbound"]}, inbound
+
+
+def test_linking_an_observation_to_a_link_it_already_holds_leads_with_one_outcome_line(stored, monkeypatch):  # noqa: F811
+    """Defect (2026-12-24): a link call whose link the observation already held changed nothing and answered with
+    the writer's raw record, without a line the agent could repeat."""
+    from test_consolidated_tools import _build, _tool
+
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance import principal
+
+    note = "Knowledge Base/Notes/Observations/Tide.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the pages.", puts=(
+                write.PagePut(note, (
+                    b"---\ntitle: Tide\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000093\n---\n\n# Tide\n\n"
+                    b"## Claim\n- id: tide\n- category: rule\n\nCheck the tide.\n"
+                )),
+                write.PagePut("Knowledge Base/Notes/Observations/Harbour.md", (
+                    b"---\ntitle: Harbour\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000094\n---\n\n# Harbour\n\nThe pier floods at spring tide.\n"
+                )),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 2
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    link = {"note": note, "action": "link_observation", "unit": "tide", "why": "Record the support.",
+            "links": [{"relation": "supports", "page": "Harbour"}]}
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        first = _tool(mcp, "edit_note", link)
+        again = _tool(mcp, "edit_note", link)
+    assert "error" not in first and first["user_summary"].startswith("Updated"), first
+    assert again["user_summary"] == "The link is already recorded; nothing changed.", again
+    assert again["mutated"] is False and again["title"] == "Tide"
+    assert "semantic" not in again and "semantic" in again["diagnostics"], again
+    assert rows(stored, "SELECT relation_type FROM store_relationships WHERE retired_revision IS NULL") == [
+        ("supports",),
+    ]
+
+
+def test_a_one_line_observation_that_mixes_a_source_citation_with_another_link_keeps_each_in_one_place(
+    served, writer,  # noqa: F811
+):
+    """A one-line observation lifts its links to the page only when every one is a source citation. A call that
+    mixes one with another link keeps both as stored rows of the line, so no target lands in the page's `sources`
+    and in a stored row at once."""
+    note = "Knowledge Base/Notes/Observations/Tide.md"
+    source = "Knowledge Base/Sources/tide-export.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the pages.", puts=(
+            write.PagePut(note, (
+                b"---\ntitle: Tide\ntype: insight\nstatus: active\n"
+                b"exomem_id: 00000000-0000-4000-8000-000000000095\n---\n\n# Tide\n\nExisting prose.\n"
+            )),
+            write.PagePut(source, (
+                b"---\ntype: source\ntitle: Tide export\ningested_into: []\n"
+                b"exomem_id: 00000000-0000-4000-8000-000000000096\n---\n\n# Tide export\n\nTwo high tides.\n"
+            )),
+            write.PagePut("Knowledge Base/Notes/Observations/Harbour.md", (
+                b"---\ntitle: Harbour\ntype: insight\nstatus: active\n"
+                b"exomem_id: 00000000-0000-4000-8000-000000000097\n---\n\n# Harbour\n\nThe pier floods at spring tide.\n"
+            )),
+        ),
+    ))
+    with library_scope():
+        saved = commands.op_observe_memory(
+            served, path=note, operation="add", category="finding", content="The export lists two high tides.",
+            relations=[
+                {"kind": "derived_from", "target": "[[Knowledge Base/Sources/tide-export]]"},
+                {"kind": "supports", "target": "[[Knowledge Base/Notes/Observations/Harbour]]"},
+            ],
+        )
+    assert saved["mutated"], saved
+    frontmatter, _, _ = vault_module.parse_frontmatter(stored_body(served, note).decode())
+    assert "sources" not in frontmatter, frontmatter
+    source_frontmatter, _, _ = vault_module.parse_frontmatter(stored_body(served, source).decode())
+    assert source_frontmatter.get("ingested_into") == [], source_frontmatter
+    assert rows(served, """
+        SELECT relation_type, target_page_path FROM store_relationships
+        WHERE retired_revision IS NULL ORDER BY relation_type
+    """) == [
+        ("derived_from", source),
+        ("supports", "Knowledge Base/Notes/Observations/Harbour.md"),
+    ]
+
+
+SIGNAL = "Knowledge Base/Notes/Observations/Signal.md"
+
+
+def _claim_with_stored_links(served, writer, count, *, secret=()):  # noqa: F811
+    """The unit ref of a claim whose `count` stored `supports` links each name a page of their own; the pages
+    numbered in `secret` carry the tag the external caller's policy withholds."""
+    targets = [f"Knowledge Base/Notes/Observations/Pier {number:02d}.md" for number in range(count)]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the pages.", puts=(
+            write.PagePut(SIGNAL, (
+                b"---\ntitle: Signal\ntype: insight\nstatus: active\n"
+                b"exomem_id: 00000000-0000-4000-8000-000000000098\n---\n\n# Signal\n\n"
+                b"## Claim\n- id: lamp\n- category: rule\n\nLight the lamp at dusk.\n"
+            )),
+            *(write.PagePut(target, (
+                f"---\ntitle: Pier {number:02d}\ntype: insight\nstatus: active\n"
+                f"{'tags: [secret]' if number in secret else 'tags: [pier]'}\n"
+                f"exomem_id: 00000000-0000-4000-8000-{number + 200:012d}\n---\n\n# Pier\n\nThe pier floods.\n"
+            ).encode()) for number, target in enumerate(targets)),
+        ),
+    ))
+    with library_scope():
+        if targets:
+            commands.op_observe_memory(
+                served, path=SIGNAL, operation="assess", unit="lamp", reason="Record the support.",
+                relations=[{"kind": "supports", "target": f"[[{target.removesuffix('.md')}]]"} for target in targets],
+            )
+        return commands.op_read_memory(served, path=SIGNAL, units=True)["units"][0]["unit_ref"]
+
+
+def _unit_read(served, unit_ref, **options):  # noqa: F811
+    return commands.op_read_memory(served, path=SIGNAL, unit_ref=unit_ref, **options)
+
+
+def test_an_exact_unit_read_lists_its_stored_links_unasked(served, writer):  # noqa: F811
+    """Defect (2026-12-24): a link stored on a one-line observation was kept, but an exact read of the line showed
+    nothing of it unless the agent knew to ask, so an agent that checked its save believed the link was lost."""
+    unit_ref = _claim_with_stored_links(served, writer, 1)
+    with library_scope():
+        unit = _unit_read(served, unit_ref)
+    assert unit["stored_relationships"] == {
+        "status": "available", "total": 1, "next_after": None,
+        "items": [{**unit["stored_relationships"]["items"][0], "kind": "supports",
+                   "target_path": "Knowledge Base/Notes/Observations/Pier 00.md", "target_anchor": None}],
+    }, unit
+    # `relations` stays what the page's own text states, which names no link here.
+    assert unit["unit"]["relations"] == [], unit["unit"]
+    assert "stored_relationships_unchecked" not in unit
+
+
+def test_an_exact_unit_read_without_stored_links_is_unchanged(served, writer, monkeypatch):  # noqa: F811
+    unit_ref = _claim_with_stored_links(served, writer, 0)
+    with library_scope():
+        listed = _unit_read(served, unit_ref)
+        monkeypatch.setattr(commands, "_unasked_stored_relationships", lambda *_arguments: {})
+        unlisted = _unit_read(served, unit_ref)
+    assert json.dumps(listed) == json.dumps(unlisted)
+    assert not {"stored_relationships", "stored_relationships_unchecked"} & set(listed)
+
+
+def test_an_unasked_unit_read_lists_ten_stored_links_and_an_asked_one_pages_as_before(served, writer):  # noqa: F811
+    unit_ref = _claim_with_stored_links(served, writer, 12)
+    with library_scope():
+        unasked = _unit_read(served, unit_ref)["stored_relationships"]
+        asked = _unit_read(served, unit_ref, relationship_limit=50)["stored_relationships"]
+        first = _unit_read(served, unit_ref, relationship_limit=4)["stored_relationships"]
+        rest = _unit_read(served, unit_ref, relationship_after=tuple(unasked["next_after"]))["stored_relationships"]
+    assert (unasked["total"], len(unasked["items"])) == (12, 10) and unasked["next_after"] is not None
+    assert (asked["total"], len(asked["items"]), asked["next_after"]) == (12, 12, None)
+    assert (first["total"], len(first["items"])) == (12, 4)
+    assert asked["items"] == unasked["items"] + rest["items"]
+
+
+@pytest.mark.parametrize("refusal", ["parser pass", "fault"])
+def test_an_unasked_unit_read_that_cannot_check_its_stored_links_says_so_and_still_answers(
+    served, writer, monkeypatch, refusal,  # noqa: F811
+):
+    unit_ref = _claim_with_stored_links(served, writer, 1)
+
+    def refuse(*_arguments, **_keywords):
+        if refusal == "parser pass":
+            raise OpError(store_read.DERIVED_BEHIND, "The stored semantic rows are not yet qualified.", "Wait.")
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store_read, "require_current_parser", refuse)
+    with library_scope():
+        unit = _unit_read(served, unit_ref)
+    assert unit["status"] == "found" and "stored_relationships" not in unit, unit
+    assert unit["stored_relationships_unchecked"] == commands.STORED_RELATIONSHIPS_UNCHECKED
+
+
+def test_the_read_engine_gets_no_unit_read_while_the_entity_types_cannot_be_read(served, writer):  # noqa: F811
+    """Catches an engine that shows a unit as one without stored links, where Python says that it could not look."""
+    _claim_with_stored_links(served, writer, 1)
+    unchecked = {"stored_relationships_unchecked": commands.STORED_RELATIONSHIPS_UNCHECKED}
+    with library_scope():
+        assert read_engine_unit_state.state(served) is not None
+        assert commands._unasked_stored_relationships(served, SIGNAL, "lamp")["stored_relationships"]["total"] == 1
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Too many types.", puts=(write.PagePut(
+        entity_types.extension_registry_path(served).relative_to(served).as_posix(),
+        b"#" * (vocabulary_registry.MAX_OVERLAY_BYTES + 1),
+    ),)))
+    with library_scope():
+        assert commands._unasked_stored_relationships(served, SIGNAL, "lamp") == unchecked
+        assert read_engine_unit_state.state(served) is None
+
+
+@pytest.mark.parametrize("secret", [(1,), (0, 1)], ids=["one withheld", "all withheld"])
+def test_an_unasked_unit_read_shows_no_sign_of_a_link_whose_far_end_the_caller_may_not_see(
+    served, writer, monkeypatch, secret,  # noqa: F811
+):
+    restrict_external(served, 'tags: ["secret"]')
+    unit_ref = _claim_with_stored_links(served, writer, 2, secret=secret)
+    with library_scope():
+        owned = _unit_read(served, unit_ref)
+    with request_scope(EXTERNAL):
+        shared = _unit_read(served, unit_ref)
+        monkeypatch.setattr(commands, "_unasked_stored_relationships", lambda *_arguments: {})
+        unlisted = _unit_read(served, unit_ref)
+    assert owned["stored_relationships"]["total"] == 2, owned
+    if secret == (1,):
+        assert shared["stored_relationships"]["total"] == 1, shared
+        assert [item["target_path"] for item in shared["stored_relationships"]["items"]] == [
+            "Knowledge Base/Notes/Observations/Pier 00.md",
+        ]
+    else:
+        # Not a total, not a notice: the reply is the one a unit without stored links gets.
+        assert json.dumps(shared) == json.dumps(unlisted), shared
 
 
 def test_an_observation_relation_the_registry_does_not_know_is_refused_before_it_queues(

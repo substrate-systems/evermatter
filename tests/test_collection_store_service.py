@@ -5588,6 +5588,37 @@ def test_a_save_waiting_for_the_store_queues_within_the_intake_budget(service, m
         write_intake.stop(root)
 
 
+def test_a_row_whose_claim_stays_unread_passes_no_queued_row(service, monkeypatch):
+    """Defect: behind a queue, a row whose claim could not be read in time was saved ahead of the rows that waited. It
+    waits its turn, and a saved row sent again on an unread claim stays one row."""
+    from evermatter import write_intake
+
+    root, resume, claim_head = service.root, threading.Event(), write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda vault: claim_head(vault) if resume.is_set() else 0.05)
+
+    def append(title):
+        return call(root, "record_memory", action="append", collection=CID, item={"title": title},
+                    why="record the row", idempotency_key=title)
+
+    try:
+        assert append("Saved before")["outcome"] == "committed"
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            assert append("Waits first")["state"] == "queued"
+            assert "an identical save already landed" in append("Saved before")["user_summary"]
+        with monkeypatch.context() as unread:
+            unread.setattr(writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", 0.0)
+            queued = [append(title) for title in ("Sent second", "Saved before")]
+        assert [(answer["state"], answer["committed"]) for answer in queued] == [("queued", None)] * 2
+        assert titles(root, CID) == ["Canonical", "Saved before"]
+        resume.set()
+        _until(lambda: not write_intake.drainer_for(root).has_backlog())
+        states = [write_intake.read(root, ref=answer["queued_write"]["ref"])["queued_write"]["state"] for answer in queued]
+        assert states == ["applied", "applied"]
+        assert titles(root, CID) == ["Canonical", "Saved before", "Sent second", "Waits first"]
+    finally:
+        write_intake.stop(root)
+
+
 def test_a_save_the_intake_cannot_queue_waits_out_long_store_work_and_commits(service, monkeypatch):
     """Only the caller can retry a save that the intake never queues, here one with no idempotency identity. A busy
     answer at the intake wait, while the store thread runs other work, would lose a save that lands a moment later."""

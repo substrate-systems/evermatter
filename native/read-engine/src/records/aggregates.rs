@@ -23,7 +23,7 @@ pub(crate) struct Reduction {
 }
 
 /// `numeric_aggregate`, over the numbers in the order of the collection's rows.
-fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
+pub(crate) fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
     let first_that = |better: fn(&f64, &f64) -> bool| {
         numbers.iter().copied().reduce(|best, next| if better(&next, &best) { next } else { best }).unwrap_or(0.0)
     };

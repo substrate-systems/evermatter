@@ -203,6 +203,12 @@ impl Lane {
         span.map_or_else(|| (self.place(path), self.place(path)), |(first, last)| (Some(first), Some(last)))
     }
 
+    /// Whether `path` has one place in every order of the lane, or none in each.
+    pub fn settles(&self, path: &str) -> bool {
+        let (first, last) = self.places(path);
+        first == last
+    }
+
     fn place(&self, path: &str) -> Option<usize> {
         self.held.get_or_init(|| self.ranking.iter().cloned().zip(0..).collect()).get(path).copied()
     }

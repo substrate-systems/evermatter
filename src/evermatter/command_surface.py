@@ -1260,7 +1260,7 @@ def bind_vault(
                 invocation_writes_outside_writer,
             )
             from .governance.egress import SelectorCoverageError
-            from .read_door import command_dispatcher, in_door
+            from .read_door import command_dispatcher, words_reply
 
             invoke_command = command_dispatcher()
             try:
@@ -1364,8 +1364,8 @@ def bind_vault(
                             observation.capture(result)
                     except Exception:  # noqa: BLE001 - telemetry must not change the response
                         pass
-                # The read door's reply is the engine's, which already speaks this surface's names.
-                rendered_here = isinstance(result, dict) and not in_door()
+                # Most replies of the read door are the engine's, which already speaks this surface's names.
+                rendered_here = isinstance(result, dict) and words_reply(command.name)
                 if rendered_here:
                     if (
                         serves_no_rendered()
@@ -2083,9 +2083,9 @@ def fitted_recall(
         working_set,
         working_set_learning,
     )
-    from .read_door import in_door
+    from .read_door import in_door, left_out
 
-    added = {key: reply[key] for key in appended}
+    whole, added = reply, {key: reply[key] for key in appended}
     pending = None
     try:
         app_id = gateway_app_id()
@@ -2128,6 +2128,7 @@ def fitted_recall(
         reply.pop("vocabulary_delta", None)
     if fitted.cut:
         served_context.restate(vault_root, row, fitted.packet)
+        left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
     return reply

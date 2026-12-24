@@ -24,10 +24,12 @@ use crate::read;
 use crate::rows::Stored;
 use crate::sha256;
 use crate::store::{Control, Window, STORE_FILE};
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 pub(crate) mod aggregates;
 mod titles;
+
+pub(crate) use aggregates::reduce;
 
 /// `state.records` of the frame (`read_engine_client.records_frame_state`): what the reply depends on beside
 /// the store, each value from the function or constant that Python's own query reads.
@@ -481,7 +483,7 @@ pub(crate) fn header_value(manifest: &str, wanted: &str, control: &Control) -> O
         before.append(&mut lines);
         lines = before;
     }
-    let value = yaml::parse_while(&lines.join("\n"), Mode::Frontmatter, &|| !control.late()).ok()?;
+    let value = yaml::parse_while(&lines.join("\n"), &|| !control.late()).ok()?;
     value.get(wanted).cloned().map(Some)
 }
 

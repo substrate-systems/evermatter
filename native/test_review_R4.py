@@ -19,6 +19,7 @@ import sys
 import time
 import zlib
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -78,7 +79,7 @@ from evermatter import (  # noqa: E402
     source_corrections,
 )
 from evermatter.collection_store import connection  # noqa: E402
-from evermatter.vault_store import derive, vectors  # noqa: E402
+from evermatter.vault_store import derivation, derive, vectors  # noqa: E402
 from evermatter.vault_store import read as store_read  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
@@ -233,7 +234,7 @@ def test_a_search_says_so_when_its_only_note_still_waits_for_its_vectors(vault_r
 def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(side, monkeypatch):  # noqa: F811
     """The store keeps the bytes of a page that it cannot index and tries again later. Until then Python still searches all
     the others, and says that a saved page may be missing. An engine that waits for the page leaves every search to Python."""
-    shed, bad = f"{side.folder}/Net shed.md", set()
+    shed, loft, bad = f"{side.folder}/Net shed.md", f"{side.folder}/Sail shed.md", set()
     derive_paths = derive.derive_paths
 
     def failing(tx, root, **named):
@@ -242,12 +243,23 @@ def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(s
         return derive_paths(tx, root, **named)
 
     monkeypatch.setattr(derive, "derive_paths", failing)
-    other, itself, link = ({"query": words, "types": ["insight"]} for words in ("spruce oars", "cork floats", "hemp rope"))
+    # The store tries again after the test. A second attempt that began before `waits_again` would write its failure after it.
+    later = derivation._stamp(derivation._now() + timedelta(hours=1))  # noqa: SLF001
+    monkeypatch.setattr(derivation, "_retry_at", lambda _attempts: later)
+    asked = ("spruce oars", "cork floats", "hemp rope", "sisal twine", "canvas bolts")
+    other, itself, link, ending, first = ({"query": words, "types": ["insight"]} for words in asked)
 
-    def failed() -> bool:
-        with closing(sqlite3.connect(f"file:{connection.store_path(side.root)}?mode=ro", uri=True)) as store:
-            row = store.execute("SELECT failed_code FROM store_derivation_queue WHERE path = ?", (shed,)).fetchone()
-        return row is not None and row[0] is not None
+    async def fails(path: str, text: str) -> None:
+        def failed() -> bool:
+            with closing(sqlite3.connect(f"file:{connection.store_path(side.root)}?mode=ro", uri=True)) as store:
+                row = store.execute("SELECT failed_code FROM store_derivation_queue WHERE path = ?", (path,)).fetchone()
+            return row is not None and row[0] is not None
+
+        bad.add(path)
+        await asyncio.to_thread(save, side.root, path, text)
+        async with asyncio.timeout(60):
+            while not await asyncio.to_thread(failed):
+                await asyncio.sleep(0.05)
 
     def waits_again() -> None:
         """Leave the page as a batch that failed leaves it: it waits, and no reason is known."""
@@ -261,21 +273,18 @@ def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(s
                 shed: file_page(51, "Net shed", "Cork floats dry in the shed.", type="insight"),
                 f"{side.folder}/Oar rack.md": file_page(52, "Oar rack", "Spruce oars hang here.", type="insight"),
                 f"{side.folder}/Rope list.md": file_page(53, "Rope list", "Hemp rope is in the [[Net shed]].", type="insight"),
+                f"{side.folder}/Twine list.md": file_page(54, "Twine list", "Sisal twine is in the [[Net shed.MD]].", type="insight"),
             })
 
             async def all_served() -> None:
-                for search, title in ((other, "Oar rack"), (itself, "Net shed"), (link, "Rope list")):
+                for search, title in ((other, "Oar rack"), (itself, "Net shed"), (link, "Rope list"), (ending, "Twine list")):
                     served, oracle, logged = await side.ask(client, search)
                     assert titles(oracle)[0] == title and "notice" not in oracle, f"control: {oracle}"
                     assert served.status == "served", (search, served)
                     assert not difference(served, oracle, logged)
 
             await all_served()
-            bad.add(shed)
-            await asyncio.to_thread(save, side.root, shed, file_page(51, "Net shed", "Cork floats went to the loft.", type="insight"))
-            async with asyncio.timeout(60):
-                while not await asyncio.to_thread(failed):
-                    await asyncio.sleep(0.05)
+            await fails(shed, file_page(51, "Net shed", "Cork floats went to the loft.", type="insight"))
             await settled(side.root, [])
             served, oracle, logged = await side.ask(client, other)
             assert titles(oracle)[0] == "Oar rack" and oracle["notice"] == store_read._DERIVED_BEHIND_NOTICE, "control"  # noqa: SLF001
@@ -284,15 +293,24 @@ def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(s
             deep = await same_deep_search(client, side.engine, side.root, side.log, other)
             assert deep["notice"] == oracle["notice"], "control"
             # Python shows the page, and the name of a page that a link means, from the bytes.
-            for search in (itself, link):
+            for search in (itself, link, ending):
                 served, oracle, _ = await side.ask(client, search)
                 assert oracle["hits"], "control"
                 assert (served.status, served.reason) == ("not_served", "derivation_behind"), (search, served)
+            # A page that failed the first time has no row at all, so only its path leads the link to it, in this ending too.
+            await fails(loft, file_page(55, "Winter loft", "The sails lie here.", type="insight"))
+            await side.write({
+                f"{side.folder}/Canvas list.md": file_page(56, "Canvas list", "Canvas bolts are in the [[Sail shed.MD]].", type="insight")})
+            served, oracle, _ = await side.ask(client, first)
+            assert titles(oracle)[0] == "Canvas list" and "Winter loft" in str(oracle["hits"][0]), f"control: {oracle}"
+            assert (served.status, served.reason) == ("not_served", "derivation_behind"), served
             await asyncio.to_thread(waits_again)
             served = await asyncio.to_thread(engine_search, side.engine, side.root, other)
             assert (served.status, served.reason) == ("not_served", "derivation_behind"), "a page that waits stops every search"
             bad.clear()
-            await side.write({shed: file_page(51, "Net shed", "Cork floats are back in the shed.", type="insight")})
+            await side.write({
+                shed: file_page(51, "Net shed", "Cork floats are back in the shed.", type="insight"),
+                loft: file_page(55, "Winter loft", "The sails lie here again.", type="insight")})
             await all_served()
 
     asyncio.run(run())

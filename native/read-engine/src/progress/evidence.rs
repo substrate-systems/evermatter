@@ -330,10 +330,10 @@ fn observed(query: &Query, collection: &Collection, view: &View, limits: &Limits
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::yaml::{self, Mode};
+    use crate::yaml;
 
     fn read(text: &str) -> Option<View> {
-        View::read(&yaml::parse_while(text, Mode::Frontmatter, &|| true).ok()?)
+        View::read(&yaml::parse_while(text, &|| true).ok()?)
     }
 
     #[test]

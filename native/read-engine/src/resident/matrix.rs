@@ -505,7 +505,7 @@ fn halve(blob: &[u8], width: usize, values: &mut Vec<u16>) -> Result<(), Reason>
 }
 
 /// Whether this processor converts half-precision values itself. Without it Python scans.
-fn halves() -> bool {
+pub fn halves() -> bool {
     half::supported()
 }
 
@@ -576,14 +576,14 @@ mod half {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
     use super::*;
 
-    const WIDTH: usize = 32;
+    pub const WIDTH: usize = 32;
 
     /// Unit rows around one direction, closer to each other than half precision tells apart.
     fn vector(seed: u64) -> Vec<f32> {
@@ -600,12 +600,12 @@ mod tests {
         row.iter().map(|value| value / norm).collect()
     }
 
-    fn put(conn: &Connection, path: &str, chunk: i64, seed: u64) {
+    pub fn put(conn: &Connection, path: &str, chunk: i64, seed: u64) {
         let blob: Vec<u8> = vector(seed).iter().flat_map(|value| value.to_le_bytes()).collect();
         conn.execute("INSERT INTO chunks VALUES (?, ?, ?)", rusqlite::params![path, chunk, blob]).unwrap();
     }
 
-    fn sidecar() -> Connection {
+    pub fn sidecar() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE chunks(file_path TEXT, chunk_idx INTEGER, vector BLOB, PRIMARY KEY (file_path, chunk_idx));

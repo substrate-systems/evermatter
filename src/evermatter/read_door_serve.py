@@ -5,9 +5,11 @@ module decides whether its reply may leave, with the worker's own functions: the
 the release decision for each record live against the store, and the receipt. It holds the read gate from before the
 engine reads until the receipt is committed, so no store transition runs in between.
 
-A page is released by a decision made here, after the engine read it. A records reply is released by what the frame
-told the engine: the engine serves rows only where the policy releases every row to the owner, and leaves out what the
-frame withholds. So what the frame decided by is compared again before the reply leaves (``_recheck``).
+One rule releases every reply. A record names each page that the reply shows or gives a number for, and is decided
+here, after the engine read it. A page that only decides has no record: one that takes a place in a ranking, one that is
+counted beside the listed ones, one that a chain did not reach. The governance covers those. The engine answers only an
+owner from whom nothing is withheld, or, for records, leaves out what the frame withholds. So the governance that the call
+began under is compared before the reply leaves (``_recheck``), and a caller with rules gets no reply of the engine's.
 
 Every other end is a ``Pass``: the worker answers, and nothing is recorded here. Nothing that decides a release is
 kept from one request to the next (``_forget``).
@@ -46,25 +48,30 @@ _OPERATIONS: dict[str, tuple[str, dict[str, Any]]] = {  # nosemgrep: ep-word-set
     "record_memory": ("records", {"action": "query", "collection": "evermatter-door-warm-up"}),
     "ask_memory": ("search", {"query": "evermatter-door-warm-up"}),
     "activate_context": ("recall", {"turn": "evermatter-door-warm-up"}),
+    "browse_memory": ("browse", {"path": "evermatter-door-warm-up", "mode": "list"}),
+    "query_dataset": ("dataset", {"path": "evermatter-door-warm-up.csv"}),
+    "connect_memory": ("connect", {"operation": "resolve-entity", "name": "evermatter-door-warm-up"}),
+    "inspect_source_url": ("address", {"url": "https://evermatter.invalid/door-warm-up"}),
 }
 #: What ``invoke_command`` takes for a write's custody. A read has no use for them.
 _DISPATCH_KEYWORDS = ("idempotency_key", "public_idempotency_key", "idempotency_principal_scope",  # nosemgrep: ep-word-set -- the dispatcher's own signature
                       "implicit_idempotency_scope", "mutation_request_id", "absorb_unkeyed")
 
 _slots = threading.BoundedSemaphore(read_door.SLOTS)
-#: A search or a recall holds a slot far longer than a page read does, so one slot is always left to the other reads.
+#: A search, a recall or a lookup can hold a slot far longer than a page read does, so one slot is always left to the
+#: other reads.
 _long = threading.BoundedSemaphore(read_door.SLOTS - 1)
 
 
 @dataclass(frozen=True)
 class _Held:
     """What the reply was read under, which its release checks again: the gate's window and the lease that opened it,
-    the connector configuration, and for records and a recall the governance that the frame decided by."""
+    the connector configuration and the governance."""
 
     window: read_gate.Window
     lease: read_gate.Lease
     boundary: str
-    governance: str | None = None
+    governance: str
 
 
 class Pass(cli_ops.OpError):
@@ -111,9 +118,11 @@ def hand_back(reason: str) -> None:
 
 
 def _asks(command: str) -> ModuleType | None:
-    """The module that says what a search or a recall asks beyond what a page read does."""
-    from . import read_door_recall, read_door_search
+    """The module that says what a search, a recall or a lookup asks beyond what a page read does."""
+    from . import read_door_lookups, read_door_recall, read_door_search
 
+    if command in read_door.LOOKUPS:
+        return read_door_lookups
     return {read_door_search.COMMAND: read_door_search, read_door_recall.COMMAND: read_door_recall}.get(command)
 
 
@@ -179,6 +188,16 @@ def _refuses_file(answer: read_engine_client.EngineReply) -> bool:
     return isinstance(content, str) and scrubber.scrub_text(answer.records[0].get("fragment") or content)[1]
 
 
+def _shows_a_version_to_withhold(root: Path, reply: dict[str, Any]) -> bool:
+    """Whether a read of a page's history shows a kept version that the worker leaves out."""
+    from . import compiled_history
+
+    kept = reply.get("revision_history")
+    return kept is not None and not all(
+        compiled_history.shown_admitted(root, revision, path=reply["path"], parent_ref=kept["parent_ref"])
+        for revision in kept["revisions"])
+
+
 def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gate.Lease, command: Any, root: Path,
            arguments: dict[str, Any]) -> dict[str, Any]:
     from . import call_ledger, published_admission, read_door_recall, read_door_search
@@ -192,8 +211,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     records, search, recall = (command.name == name for name in (
         "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
     asks = _asks(command.name)
-    held = _Held(window, lease, read_engine_client.boundary_digest(root),
-                 read_engine_client.governance_digest(root) if records or recall else None)
+    held = _Held(
+        window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root))
     with ownership.read_scope(root) as owners:
         before = read_door_search.commits(root) if search and arguments.get("deep") else None
         answer = _ask(attempt, held, command, root, arguments, started)
@@ -219,12 +238,16 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
                                          for path in withheld or replaced if path in shown}
                     raise Pass("withheld" if withheld else "links_to_replaced")
+                if not records and asks is None and _shows_a_version_to_withhold(root, answer.reply):
+                    # The worker leaves that version out.
+                    raise Pass("scrubbed")
                 reply = read_door_search.packed(root, answer, shown, arguments, before) if search else answer.reply
                 with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
                     result = egress.postfilter(command.name, reply, root, request_kwargs=arguments)
             owners.finish()
             if attempt.shadow or attempt.sampled:
                 attempt.kept_back = read_door.filtered(reply, result)
+                attempt.lets_go = read_door_recall.let_go(answer) if recall else None
             if not isinstance(result, dict) or "error" in result:
                 # A refusal is worded, logged and timed by the worker.
                 raise Pass("refused")
@@ -339,9 +362,10 @@ def _decided(reply: dict[str, Any], paths: list[str]) -> Iterator[tuple[tuple[st
 
 
 def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
-    """The release check (D10): the store, the writer, the connector configuration, and the governance that a frame of
-    records or of a recall decided by, are still the ones that the reply was read under."""
-    from .governance import policy
+    """The release check (D10): the store, the writer, the connector configuration and the governance are still the ones
+    that the reply was read under, and nothing is withheld from the caller."""
+    from .governance import policy, raw_protection
+    from .governance.principal import effective_principal
     from .read_door_process import DOOR
 
     # The lease is renewed while a request runs; a renewal for another writer is not this window's.
@@ -350,10 +374,12 @@ def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
         raise Pass("gate_moved")
     if read_engine_client.boundary_digest(root) != held.boundary:
         raise Pass("configuration_moved")
-    if held.governance is not None:
-        with policy.outside_request_policy_snapshot():
-            if read_engine_client.governance_digest(root) != held.governance:
-                raise Pass("governance_moved")
+    with policy.outside_request_policy_snapshot():
+        if read_engine_client.governance_digest(root) != held.governance:
+            raise Pass("governance_moved")
+    # The engine asked this too, but an owner's session can end while it reads.
+    if not raw_protection.has_unrestricted_access(root, effective_principal()):
+        raise Pass("governance_moved")
     if attempt.remaining_ms() <= 0:
         raise Pass("budget")
 
@@ -374,7 +400,13 @@ def _coverage(root: Path, reply: dict[str, Any], arguments: dict[str, Any]) -> d
 def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, arguments: dict[str, Any],
          started: float) -> read_engine_client.EngineReply:
     """The engine's answer to one read of the owner's, or ``Pass``."""
-    from . import deferred_index, read_door_recall, read_door_search, read_engine_recall_day
+    from . import (
+        deferred_index,
+        read_door_lookups,
+        read_door_recall,
+        read_door_search,
+        read_engine_recall_day,
+    )
     from .collection_store import connection
     from .governance.principal import effective_principal
 
@@ -386,11 +418,12 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
     defaults = _defaults(command.name)
     given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
     reserved_ms = RELEASE_MS + engine.hard_bound_ms
-    digests = {"connector_boundary": held.boundary}
+    digests = {"connector_boundary": held.boundary, "governance": held.governance}
     answers = None
-    if held.governance is not None:
-        digests["governance"] = held.governance
-    if command.name != "record_memory":
+    if command.name in read_door.LOOKUPS:
+        looked, more = read_door_lookups.frame_state(command.name, root)
+        args, state = given, {**_read_state(root), **looked}
+    elif command.name != "record_memory":
         if command.name == read_door_search.COMMAND:
             given.pop("deep", None)  # the engine finds the hits, and `packed` adds their pack
         args, state = _page_frame(command, root, given)
@@ -443,7 +476,7 @@ def _defaults(name: str) -> dict[str, Any]:
 
 def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The arguments and the state that the engine reads a page by."""
-    from . import capabilities, public_surface, read_engine_unit_state
+    from . import public_surface, read_engine_unit_state
 
     try:
         tool, public = public_surface.public_surface().spell(command.name, given)
@@ -451,10 +484,17 @@ def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[s
         tool, public = None, {}
     if tool != _tool(command.name):
         raise Pass("args_unported")
+    return public, _read_state(
+        root, units=read_engine_unit_state.wanted(public), history=public.get("part") == "history")
+
+
+def _read_state(root: Path, **parts: bool) -> dict[str, Any]:
+    """The frame's ``state.read``, which every read but one of records carries."""
+    from . import capabilities
+
     surface = capabilities.current_active_surface()
-    return public, {"read": read_engine_client.read_frame_state(
-        root, surface_kind="mcp" if surface is None else surface.surface,
-        units=read_engine_unit_state.wanted(public))}
+    return {"read": read_engine_client.read_frame_state(
+        root, surface_kind="mcp" if surface is None else surface.surface, **parts)}
 
 
 def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -535,7 +575,7 @@ class _Beside:
 
 @contextmanager
 def _owned_pages(root: Path) -> Iterator[None]:
-    """Decide the collections that a search or a recall names. No store server runs in this process, and without one
+    """Decide the collections that a search, a recall or a lookup names. No store server runs in this process, and without one
     each page that the store owns counts as withheld."""
     from .collection_store import runtime
 
@@ -568,6 +608,18 @@ def _tool(command: str) -> str:
     from .public_surface import public_surface
 
     return public_surface().spell(command, _OPERATIONS[command][1])[0]
+
+
+def _calls(command: str) -> list[str]:
+    """The public calls that ask for ``command``, as ``read_door.Routes`` names them. The public read tool carries each
+    operation of a lookup, also those that the engine does not answer, so that the shadow counts them."""
+    from .public_surface import DOORS, public_surface
+
+    if command not in read_door.LOOKUPS:
+        return [_tool(command)]
+    reads = DOORS["read"]
+    return [f"{reads} {operation.name}" for operation in public_surface().doors[reads].values()
+            if operation.command == command]
 
 
 def _forget(root: Path) -> None:
@@ -632,7 +684,7 @@ def prime() -> None:
 def routes() -> read_door.Routes:
     """The public tools whose calls the engine serves. No REST path is among them: the engine answers as the MCP
     surface does, and refuses every other one."""
-    return read_door.Routes({_tool(command): command for command in read_door.commands_in("on")})
+    return read_door.Routes({call: command for command in read_door.commands_in("on") for call in _calls(command)})
 
 
 def shadowed() -> read_door.Routes:
@@ -640,8 +692,9 @@ def shadowed() -> read_door.Routes:
     the engine does not answer there."""
     commands = read_door.commands_in("shadow")
     return read_door.Routes(
-        {_tool(command): command for command in commands},
-        {f"/api/{name}": command for command in commands for name in (command, _tool(command))})
+        {call: command for command in commands for call in _calls(command)},
+        {f"/api/{name}": command for command in commands
+         for name in (command, *(() if command in read_door.LOOKUPS else (_tool(command),)))})
 
 
 def unserved_surface(name: str, arguments: dict[str, Any]) -> str:

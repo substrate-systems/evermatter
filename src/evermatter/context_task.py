@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from . import (
+    access,
     activation_conventions,
     context_roles,
     find_corpus,
@@ -30,6 +31,7 @@ from . import (
     memory_refs,
     procedure_approval,
     provenance,
+    read_door,
     request_budget,
     runtime_resources,
     semantic_index,
@@ -176,6 +178,9 @@ def _admission_leg(root: Path, source_ref: str, caller: Any) -> str | None:
     path = (root / source_ref).resolve()
     if not path.is_relative_to(root.resolve()) or path.relative_to(root.resolve()).as_posix() != source_ref:
         return "confinement"
+    # The owner's own rules hide a page from the owner's agents too, and the catalogue may be older than they are.
+    if not access.is_indexable(root, source_ref):
+        return "excluded"
     if not caller.sees(source_ref):
         return "caller"
     visibility = egress.page_visibility(root, source_ref, purpose=caller.purpose)
@@ -248,6 +253,8 @@ def _current_successor(root: Path, path: str, caller: Any, *, basis: lifecycle_s
         written = find.successor_link_paths(root, str(links[0]), resolver=resolver, visible=caller.visible)
         # Read, not looked for on the disk: a served store holds a page before its file is written.
         page = next((found for target in written if (found := _source(root, target, caller)) is not None), None)
+        if page is None and resolver is None:
+            read_door.left_to_record(read_door.COLD_LEADS)
         if page is None or page.rel_path in seen:
             return None
         seen.add(page.rel_path)
@@ -1230,6 +1237,7 @@ def compile_context(
             if resolver_cold:
                 # The miss comes before any page is looked up, so it says nothing of a page the caller may not read.
                 _add_missing(block, "lane_failed")
+                read_door.left_to_record(read_door.COLD_LEADS)
             from . import context_fit
 
             with find_types.timing_span(timings, "working_set.context_fit"):
