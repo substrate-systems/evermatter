@@ -77,8 +77,9 @@ def let_go(answer: read_engine_client.EngineReply) -> Callable[[str], bool]:
 
     The owner of a collection names its fields, so a value of a row can stand under a name such as ``to``. The engine serves
     only fields that the manifest types as plain values, and never a link. Such a value is the collection's own and leaves
-    with it. One that is spelled like a path or a reference can still name a page, and nothing here tells which."""
-    from . import context_views, memory_refs, page_ids, structured_collections
+    with it, also one with a slash in it. One that is spelled as a reference, a wikilink, a Markdown file or a path below
+    the managed root can still name a page, and nothing here tells which."""
+    from . import context_refs, context_views, kbdir, memory_refs, page_ids, structured_collections
     from .governance import egress
 
     def owner(name: str) -> str:
@@ -90,18 +91,24 @@ def let_go(answer: read_engine_client.EngineReply) -> Callable[[str], bool]:
     def entries(block: str, member: str) -> list[dict[str, Any]]:
         return ((answer.reply or {}).get(block) or {}).get(member) or []
 
+    def spells_a_page(value: str) -> bool:
+        """Whether a value of a row is spelled as a page. The slash of a plain text is no sign of one."""
+        return (context_refs.parse_ref(value.strip()) is not None or value.strip().startswith(f"{kbdir.kb_dirname()}/")
+                or egress._is_page_shaped(value.replace("/", " ")))  # noqa: SLF001 - the filter's own word for a page's name
+
     released = frozenset(owner(str(record[key])) for record in answer.records for key in ("path", "unit") if record.get(key))
-    bare = {str(entry["ref"]) for block in ("map", "turn_slice") for entry in entries(block, "items")
-            if entry.get("kind") == context_views.KIND_ANCHOR and entry.get("ref") and not entry.get("path")}
+    without_a_page = {
+        str(entry["ref"]) for block in ("map", "turn_slice") for entry in entries(block, "items")
+        if entry.get("kind") == context_views.KIND_ANCHOR and entry.get("ref") and not entry.get("path")
+        and not egress._is_page_shaped(str(entry["ref"]))}  # noqa: SLF001 - as above
     for block, rows in (("records", "rows"), ("subject_records", "newest")):
         for entry in entries(block, "entries"):
             if owner(str((entry.get("collection") or {}).get("ref"))) in released:
                 # The units of the fields stand under the same names.
                 for fields in (entry.get("units"), entry.get("unresolved_units"),
                                *(row.get("values") for row in entry.get(rows) or ())):
-                    bare |= {value for value in (fields or {}).values() if isinstance(value, str)}
-    without_a_page = frozenset(
-        name for name in bare if not egress._is_page_shaped(name))  # noqa: SLF001 - the filter's own word for a page's name
+                    without_a_page |= {value for value in (fields or {}).values()
+                                       if isinstance(value, str) and not spells_a_page(value)}
 
     def lets_go(name: str) -> bool:
         view = context_views.parse_view_ref(name)

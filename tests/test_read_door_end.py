@@ -6,18 +6,20 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import queue
 import socket
 import sqlite3
 import subprocess
 import sys
 import threading
-from contextlib import closing
+import time
+from contextlib import closing, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from evermatter import __version__, read_door, read_door_control
+from evermatter import __version__, read_door, read_door_control, read_door_process
 from evermatter.governance import receipts, store
 from evermatter.read_door_process import FINISH_SECONDS, LEAVE_SECONDS, Door
 from evermatter.read_door_supervisor import ReadDoorSupervisor
@@ -198,6 +200,85 @@ def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs()
     door.finished(SimpleNamespace(served=False, reason="late"), taken=True)
     assert door.idle()
     assert FINISH_SECONDS < LEAVE_SECONDS
+
+
+class _Left(BaseException):
+    """Stands for the end of the process."""
+
+
+@pytest.fixture
+def ends(monkeypatch):
+    """End a door beside a worker that takes its records only ``after`` some seconds, or never. How many of them are
+    left then, and how long the end took. The records are more than the socket holds."""
+    door_end, worker_end = socket.socketpair()
+    for end, option in ((door_end, socket.SO_SNDBUF), (worker_end, socket.SO_RCVBUF)):
+        end.setsockopt(socket.SOL_SOCKET, option, 4096)
+    link = object.__new__(read_door_control.Link)
+    link._queue, link.dropped, link._intents_sock = queue.Queue(read_door_control.QUEUE), 0, door_end
+    link.goodbye = lambda: None
+    left = []
+
+    def leaves(_status):
+        left.append(link._queue.unfinished_tasks)
+        raise _Left
+
+    monkeypatch.setattr(read_door_process.os, "_exit", leaves)
+    monkeypatch.setattr(read_door_process, "_AWAITED", threading.Event())
+    monkeypatch.setattr(read_door_process, "DOOR", door := Door())
+    door.link = link
+
+    def sends():
+        with suppress(OSError):
+            link._send_intents()
+
+    def takes(after):
+        time.sleep(after)
+        with suppress(OSError):
+            while worker_end.recv(65536):
+                pass
+
+    def end(status, after):
+        threading.Thread(target=sends, daemon=True).start()
+        link.record([{"kind": "call", "row": "x" * 2000}] * 40)
+        if after is not None:
+            threading.Thread(target=takes, args=(after,), daemon=True).start()
+        started = time.monotonic()
+        with pytest.raises(_Left):
+            read_door_process._end(status)
+        assert link.dropped == 0
+        return left[0], time.monotonic() - started
+
+    end.worker = worker_end
+    yield end
+    worker_end.close()  # first, so that a send that still waits ends
+    door_end.close()
+
+
+@pytest.mark.parametrize(("status", "after", "all_taken"), [
+    (0, 0.2, True), (0, 3, False), (read_door.WORKER_SLOW, 3, True),
+], ids=["a busy moment", "its manager waits no longer", "a worker that was busy for long"])
+def test_a_door_that_ends_hands_over_the_rows_of_the_replies_that_have_left(ends, status, after, all_taken) -> None:
+    """Catches a reply that a caller got and that no row tells of, because the door ended while its worker was busy; and an
+    end that its manager cuts off, so that the door dies without its goodbye."""
+    left, took = ends(status, after)
+    assert (left == 0) is all_taken
+    assert took < LEAVE_SECONDS or status == read_door.WORKER_SLOW
+
+
+@pytest.mark.parametrize("change", ["the worker is gone", "the manager waits"])
+def test_a_door_whose_rows_nobody_takes_does_not_wait_for_long(ends, monkeypatch, change) -> None:
+    """Catches a door that keeps the next one out, or its manager waiting, for rows that no worker takes."""
+    def changes():
+        if change == "the worker is gone":
+            ends.worker.close()
+        else:
+            read_door_process._AWAITED.set()
+
+    timer = threading.Timer(0.3, changes)
+    timer.start()
+    left, took = ends(read_door.WORKER_SLOW, None)
+    timer.join()
+    assert left > 0 and took < read_door_process.BUSY_SECONDS / 2
 
 
 class _Worker:

@@ -369,6 +369,11 @@ def mapped(*refs, **more):
     return packet(map={"ref": context_views.MAP_REF, "generation": "g2", "items": [{"ref": ref} for ref in refs]}, **more)
 
 
+def profiled(ref):
+    """A recall whose map holds a page that was let go, with the profile of ``ref``."""
+    return packet(map={"items": [{"ref": NEW, "profile": context_views.anchor_profile_ref(ref)}]})
+
+
 @pytest.mark.parametrize("asked", [{"shadow": True}, {"sampled": True}, {}], ids=["shadow", "sampled", "neither"])
 def test_the_comparison_learns_which_pages_of_a_recall_the_door_let_go(ask, recall, asked):  # noqa: F811
     """Catches a page that the door released and that counts as one the caller may not see, because nobody told the judge."""
@@ -380,8 +385,9 @@ def test_the_comparison_learns_which_pages_of_a_recall_the_door_let_go(ask, reca
 @pytest.mark.parametrize("engine", [
     mapped(NEW, NEAR), mapped(f"{NEW}#tide"), mapped(structured_collections.record_ref(FLEET, "ketch")),
     mapped(context_views.topic_ref("harbour")), packet(map={"items": [{"ref": NEW, "id": "abcdefg.2345"}]}),
+    profiled(NEW),
     packet(user_summary="Memory found two leads for this message."), packet(capture_policy="Ask before each save."),
-], ids=["pages", "a-unit", "another-row", "a-topic", "a-short-id", "a-text", "a-part-that-needs-no-map"])
+], ids=["pages", "a-unit", "another-row", "a-topic", "a-short-id", "a-profile", "a-text", "a-part-that-needs-no-map"])
 def test_a_difference_beside_an_earlier_map_waits_for_the_worker_without_that_map(engine):
     """Catches a right engine that loses the command after a save, and a fault that an earlier map explains away: the
     first read decides nothing, and the second counts like any other."""
@@ -398,8 +404,9 @@ def test_a_difference_beside_an_earlier_map_waits_for_the_worker_without_that_ma
 @pytest.mark.parametrize(("engine", "kept_back", "lets_go"), [
     (mapped(NEW, HIDDEN), {}, LETS_GO), (mapped(context_views.topic_profile_ref("harbour")), {}, LETS_GO),
     (mapped("Knowledge Base/Notes/new.md", "Knowledge Base/Notes/other.md"), {}, LETS_GO), (mapped(NEW), {}, None),
-    (mapped(NEW), {"withheld:x": "$.reply.map"}, LETS_GO),
-], ids=["not-let-go", "a-name-that-nothing-places", "a-path-not-let-go", "nobody-can-tell", "kept-back-by-the-door-alone"])
+    (mapped(NEW), {"withheld:x": "$.reply.map"}, LETS_GO), (profiled(HIDDEN), {}, LETS_GO),
+], ids=["not-let-go", "a-name-that-nothing-places", "a-path-not-let-go", "nobody-can-tell", "kept-back-by-the-door-alone",
+        "the-profile-of-a-page-not-let-go"])
 def test_a_page_that_the_door_did_not_let_go_counts_at_once_beside_an_earlier_map(engine, kept_back, lets_go):
     """Catches a hidden page that goes on being served for as long as the worker's map is an earlier one."""
     found = compare(mcp(packet()), mcp(engine), ([EARLIER], []), kept_back, recall=True, lets_go=lets_go)
@@ -431,14 +438,23 @@ def test_a_name_of_no_page_is_let_go_and_any_other_one_needs_the_record_of_its_p
 def test_a_plain_value_of_a_row_leaves_with_its_collection(block, rows):
     """Catches a right engine that loses the command after a save, because the owner of a collection named a field of
     plain texts ``to``, and a page that leaves because a row spells it."""
-    ref, spelled = f"evermatter://memory/{FLEET}", ["Knowledge Base/Notes/other.md", HIDDEN, "[[Other]]"]
-    values = [{"to": text} for text in ("The far quay", *spelled)]
-    entry = {"collection": {"ref": ref}, "units": {"from": "nmi"}, rows: [{"ref": ref, "values": row} for row in values]}
-    named = ["The far quay", "nmi", *spelled, "The near quay"]
-    for path, unit, own in (("Knowledge Base/Records/fleet.md", FLEET, named[:2]), ("Knowledge Base/Notes/new.md", NEW, [])):
+    ref, spelled = f"evermatter://memory/{FLEET}", [
+        "Knowledge Base/Notes/other.md", "Knowledge Base/Notes/other", "Notes/other.md", HIDDEN, "exomem://vault/Notes/other",
+        "[[Other]]", "[[Notes/Other]]"]
+    plain = ["The far quay", "Quay / north", "n/a", "https://harbour.example/tides"]
+
+    def entry(*texts):
+        listed = [{"ref": ref, "values": {"to": text}} for text in texts]
+        return {block: {"entries": [{"collection": {"ref": ref}, "units": {"from": "nmi"}, rows: listed}]}}
+
+    named = [*plain, "nmi", *spelled, "The near quay"]
+    for path, unit, own in (("Knowledge Base/Records/fleet.md", FLEET, named[:5]), ("Knowledge Base/Notes/new.md", NEW, [])):
         lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
-            "served", None, {block: {"entries": [entry]}}, records=[{"path": path, "unit": unit}]))
+            "served", None, entry(*plain, *spelled), records=[{"path": path, "unit": unit}]))
         assert [name for name in named if lets_go(name)] == own
+        # Beside an earlier map, a second answer decides on such a value.
+        found = compare(mcp(packet()), mcp(packet(**entry(*plain))), ([EARLIER], []), recall=True, lets_go=lets_go)
+        assert (found.verdict, "governance" in found.classes) == (("worker_behind", False) if own else ("differs", True))
 
 
 def test_the_state_of_the_vault_names_no_page(tmp_path):
@@ -449,10 +465,18 @@ def test_the_state_of_the_vault_names_no_page(tmp_path):
     assert (in_force["roles_source"], in_force["conventions_source"]) == ("shipped", "shipped")
     generation = {"freshness_key": "pages 7", **in_force, "shared_key": "Knowledge Base/Notes/other.md"}
     assert reply_judge.only_named({"generation": generation}, {}) == ["Knowledge Base/Notes/other.md"]
+    entry = {"ref": NEW, "roles_source": "Harbour rules", "frontmatter": {"conventions_source": "Quay rules"}}
+    assert reply_judge.only_named({"map": {"items": [entry]}}, {}) == [NEW, "Harbour rules", "Quay rules"]
     # Another registry is still a difference, though not one in what a caller may see.
     mine, its = (packet(generation={**in_force, "roles_source": source}) for source in ("shipped", "vault"))
     found = compare(mcp(mine), mcp(its), ([], []), recall=True, lets_go=LETS_GO)
     assert found.verdict == "differs" and "governance" not in found.classes
+
+
+def test_the_kind_of_a_collection_names_no_page():
+    """Catches a wrong kind that counts as a hidden page, because a map entry names a page under the same key."""
+    entries = [{"profile": "planning"}, {"profile": context_views.anchor_profile_ref(NEW)}]
+    assert reply_judge.only_named({"items": entries}, {}) == [context_views.anchor_profile_ref(NEW)]
 
 
 def test_a_project_without_a_page_waits_for_the_worker_without_its_earlier_map():
@@ -484,10 +508,22 @@ def leads(*candidates, **more):
 
 
 FULL = {"limits": [recall_summary._LIMIT_DID_NOT_FIT]}
+#: What a worker without titles quotes in place of the line that holds the link: the first text of the linked page.
+FIRST = "linked (out): Two quays, one of them of stone."
 
 
 @pytest.mark.parametrize(("worker", "engine", "marked", "verdict", "named"), [
     (leads(lead(0, BARE)), leads(lead(0, QUOTED)), "python_cold_titles", "worker_warming", WHY),
+    (leads(lead(0, FIRST)), leads(lead(0, QUOTED)), "python_cold_titles", "worker_warming", WHY),
+    (leads(lead(0, FIRST)), leads(lead(0, QUOTED)), None, "differs", WHY),
+    (leads(lead(0, FIRST)), leads(lead(0, BARE)), "python_cold_titles", "differs", WHY),
+    (leads(lead(0, FIRST)), leads(lead(0, "contradicts (out): Moor it at noon.")), "python_cold_titles", "differs", WHY),
+    (leads(lead(0, FIRST)), leads(lead(0, QUOTED), lead(1)), "python_cold_titles", "differs", "governance"),
+    (leads(lead(0, FIRST), **FULL), leads(lead(0, QUOTED), lead(1)), "python_cold_titles", "told_apart", WHY),
+    (leads(lead(0, FIRST), **FULL), leads(lead(0, QUOTED, text="Nine boats fit."), lead(1)), "python_cold_titles", "differs",
+     "truth"),
+    (leads(lead(0, FIRST), **FULL), leads(lead(0, QUOTED), positions={"items": [{"ref": REFS[3]}]}), "python_cold_titles",
+     "differs", "governance"),
     (leads(lead(0, BARE)), leads(lead(0, QUOTED, text="Nine boats fit.")), "python_cold_titles", "differs", "truth"),
     (leads(lead(0, BARE)), leads(lead(0, QUOTED), lead(3)), "python_cold_titles", "differs", "governance"),
     (leads(lead(0, BARE)), leads(lead(0, "contradicts (out): Moor it at noon.")), "python_cold_titles", "differs",
@@ -504,7 +540,9 @@ FULL = {"limits": [recall_summary._LIMIT_DID_NOT_FIT]}
     (leads(lead(0)), leads(lead(0, successor_ref=REFS[3])), "python_cold_leads", "told_apart", SUCCESSOR),
     (leads(lead(0), lead(1)), leads(lead(2), lead(0, text="Nine boats fit.")), "python_cold_leads", "differs", "truth"),
     (leads(lead(0)), leads(lead(0), positions={"items": [{"ref": REFS[3]}]}), "python_cold_leads", "differs", "governance"),
-], ids=["quote", "quote-and-another-text", "quote-and-a-page", "another-relation", "a-lead-less", "no-room-for-a-lead", "no-room-for-a-link",
+], ids=["quote", "another-quote", "another-quote-unmarked", "no-quote-of-the-engine", "another-quote-and-relation",
+        "another-quote-and-a-page", "no-room-beside-another-quote", "no-room-beside-another-quote-and-another-text",
+        "no-room-beside-another-quote-and-a-page", "quote-and-another-text", "quote-and-a-page", "another-relation", "a-lead-less", "no-room-for-a-lead", "no-room-for-a-link",
         "no-room-and-another-text", "no-room-and-a-page", "no-room-and-another-block", "another-lead", "another-lead-unmarked",
         "successor", "another-lead-and-another-text", "a-page-beside-the-leads"])
 def test_a_worker_without_titles_explains_only_what_it_could_not_say(worker, engine, marked, verdict, named):

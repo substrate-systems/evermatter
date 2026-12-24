@@ -91,9 +91,9 @@ _BUSY = "COLLECTION_STORE_BUSY"
 ONLY_THE_DOOR = "only_the_door_kept_back"
 #: The verdicts of a comparison. Every other one says why there was none.
 JUDGED = ("same", "differs", read_door.COLD_TITLES, ONLY_THE_DOOR)  # nosemgrep: ep-word-set -- this module's own verdicts
-#: Why two replies were not compared although both are there: the store changed between the reads, the two processes told
-#: of failed saves differently, one had no time to count or to name them, or the worker no longer knew what its read
-#: leaves to record.
+#: Why two replies were not compared although both are there: the store, a setting or a rule of access changed between the
+#: reads (``moment``), the two processes told of failed saves differently, one had no time to count or to name them, or the
+#: worker no longer knew what its read leaves to record.
 STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, MARKS_UNKNOWN = (
     "store_moved", "notice_differed", "notice_unknown", "marks_unknown")
 #: Why a search was not compared: the worker's own was cut (``read_door.CUT_SEARCH``).
@@ -120,6 +120,9 @@ TOLD_APART = "told_apart"
 #: The verdict on two recalls that differ while the worker served the map of an earlier build (``read_door.BEHIND``). It
 #: stands only when the worker could not answer without that map either.
 WORKER_BEHIND = "worker_behind"
+#: The verdict on such a recall when the second replies are equal and nobody judged the first one: a new process of the
+#: door no longer has it, or a commit came since. The engine that gave the first may have been wrong and be right by now.
+FIRST_REPLY_GONE = "first_reply_gone"
 #: Those of them after which a second read decides.
 _ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, TOLD_APART, WORKER_BEHIND)
 #: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files, and on a recall
@@ -299,16 +302,18 @@ def _unsized(value: Any) -> Any:
 
 
 def _quoted(mine: Any, its: Any, place: str = "$.reply") -> tuple[Any, list[str]]:
-    """The recall ``mine`` of a worker without a resolver, which says of a link only how two pages are related, with the
-    line that ``its`` quotes behind the same words. And the classes of the differences that this takes away."""
+    """The recall ``mine`` of a worker without a resolver, with the line that ``its`` quotes behind the same words. And the
+    classes of the differences that this takes away. Such a worker does not find the line that holds a link. It says only
+    how the two pages are related, or quotes the first text of the linked page in place of that line."""
     from .working_set import _CONNECTION_WHY_SEPARATOR, CONNECTION_WHY_MAX_CHARS
 
     if isinstance(mine, dict) and isinstance(its, dict):
         parts, classes = {}, []
         for key, value in mine.items():
             shown, at = its.get(key), f"{place}.{reply_judge.name(key)}"
-            if key == "why" and isinstance(value, str) and isinstance(shown, str) and _CONNECTION_WHY_SEPARATOR not in value \
-                    and shown.startswith(f"{value}{_CONNECTION_WHY_SEPARATOR}") and len(shown) <= CONNECTION_WHY_MAX_CHARS:
+            words = value.partition(_CONNECTION_WHY_SEPARATOR)[0] if key == "why" and isinstance(value, str) else None
+            if words is not None and isinstance(shown, str) and shown != value \
+                    and shown.startswith(f"{words}{_CONNECTION_WHY_SEPARATOR}") and len(shown) <= CONNECTION_WHY_MAX_CHARS:
                 parts[key] = shown
                 classes.append(f"{at}:value")
             else:
@@ -387,7 +392,7 @@ def _entry(value: Any) -> str | None:
 def _stated(key: str, value: Any) -> bool:
     """Whether an entry states a fact here, rather than hold more entries or say how it was found."""
     plain = not isinstance(value, dict) and (not isinstance(value, list) or all(isinstance(item, str) for item in value))
-    return plain and (key in reply_judge.TRUTH_FIELDS or reply_judge.names_a_page(key))
+    return plain and (key in reply_judge.TRUTH_FIELDS or reply_judge.names_a_page(key, value))
 
 
 def _beyond(its: Any, carried: Any, left: list[str] | None) -> list[str]:
@@ -485,8 +490,10 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         mine, its = ({**reply, "skill": {name: value for name, value in reply["skill"].items() if name not in _FILES}}
                      for reply in (mine, its))
 
+    # A worker that quotes a longer line than the engine may have no room for a lead or a link that the engine still holds.
+    crowded = cold and recall and _no_room(mine)
     # Judged before any excuse: ``beside`` holds the fields whose pages only the engine could name for the reason it has.
-    beside = _FOUND if short else _LEADS if led and recall else ()
+    beside = _FOUND if short else _LEADS if recall and (led or crowded) else ()
     if both and recall and known is None:
         # A worker that lost its marks cannot say which pages its cut took out, only from which blocks.
         beside = (*beside, *_omitted(mine))
@@ -516,7 +523,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     if both and recall and found:
         from .recall_fit import uncut
 
-        squeezed = _LEADS if led or cold and _no_room(its) else ()
+        squeezed = _LEADS if led or crowded or cold and _no_room(its) else ()
         # What only one of the two had to hold, or a cut that took such a part away.
         uneven = uneven or notice or quotes or any(name in _omitted(reply) for reply in (mine, its) for name in TOLD_ONCE)
         if (squeezed or uneven) and (rest := uncut(mine, its, squeezed)):
@@ -549,10 +556,12 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool) -> Co
     verdict, classes, notice = compared.verdict, compared.classes, compared.notice
     if reply_judge.GOVERNANCE in classes or verdict not in (*JUDGED, WORKER_BEHIND) and notice is None:
         return compared
+    # The row says that the worker's map was an earlier one, whatever else explains the difference, too.
+    told = (*classes, WORKER_BEHIND) if verdict == WORKER_BEHIND else classes
     if moved and (notice or verdict in ("differs", WORKER_BEHIND)):
-        return Compared(STORE_MOVED, classes)
+        return Compared(STORE_MOVED, told)
     if notice and verdict != "differs" and (notice == NOTICE_UNKNOWN or not again):
-        return Compared(notice, classes)
+        return Compared(notice, told)
     if notice == NOTICE_DIFFERED and again:
         # The name of an excuse stands for the classes that it explains.
         verdict, classes = "differs", (NOTICE, *(classes if verdict in JUDGED else (verdict,)))
@@ -625,22 +634,46 @@ def asked(scope: dict[str, Any], body: bytes) -> dict[str, Any]:
 
 
 def moment(root: Path) -> tuple[Any, ...]:
-    """What the store's files are now: equal before and after two reads when no commit came between them."""
-    from . import deferred_index
+    """What the files are now that decide a reply: the store's, the person's settings with the level, and the rules of
+    what each caller may see. Equal before and after two reads when none of them changed between the two."""
+    from . import (
+        access,
+        deferred_index,
+        mode,
+        prominence_preferences,
+        reporting_detail,
+        state_paths,
+        time_zone_setting,
+    )
     from .collection_store import connection
+    from .governance import connector_boundary, policy
 
+    stores = (connection.store_path(root), deferred_index.store_path(root))
+    files = [file for path in stores for file in (path, path.with_name(f"{path.name}-wal"))]
+    files += [mode.config_path(), access.access_config_path(root)]
+    # Each person's own settings, the level first. A save replaces a file there, so the folder's time tells of it.
+    saved, state = (prominence_preferences, reporting_detail, time_zone_setting), state_paths.vault_state_dir(root)
+    files += [state / setting._DIRECTORY for setting in saved]  # noqa: SLF001 - the folder that each setting is kept in
+    stamps: tuple[Any, ...] = ()
+    with contextlib.suppress(OSError, ValueError, policy.OpError):
+        # What a connector may show at most: the time and the size of each file that says so.
+        stamps = connector_boundary.release_stamp(root)[1:]
+        governance = policy.governance_root(root)
+        # A folder's own time tells of a rule that is gone.
+        files += [governance / kind for kind in policy._DOCUMENT_KINDS]  # noqa: SLF001 - the folders that a policy is read from
+        files += [path for _, path in policy._iter_policy_files(governance)]  # noqa: SLF001 - as above
     found = []
-    for path in (connection.store_path(root), deferred_index.store_path(root)):
-        for file in (path, path.with_name(f"{path.name}-wal")):
-            with contextlib.suppress(OSError):
-                seen = os.stat(file)
-                found.append((file.name, seen.st_mtime_ns, seen.st_size))
-    return tuple(found)
+    for file in files:
+        with contextlib.suppress(OSError):
+            seen = os.stat(file)
+            found.append((file.name, seen.st_mtime_ns, seen.st_size))
+    return (*found, *(("connector", stamp[0], stamp[2]) for stamp in stamps if stamp))
 
 
 def moved(before: tuple[Any, ...], after: tuple[Any, ...], worker: WorkerReply | None) -> bool:
-    """Whether a commit may lie between the two reads. ``before`` and ``after`` are the store's moments around the
-    door's own. The worker's may have begun a little earlier, so a commit since it was asked counts too."""
+    """Whether a commit, or a change of a setting or a rule, may lie between the two reads. ``before`` and ``after`` are
+    the moments around the door's own. The worker's may have begun a little earlier, so a change since it was asked counts
+    too."""
     if before != after:
         return True
     if worker is None:
@@ -745,6 +778,12 @@ class Shadow:
                             for cls in ("", *json.loads(classes or "[]"))]
             self._connection.executemany("DELETE FROM reads WHERE id = ?", [row[:1] for row in old])
         return counted
+
+    def compared(self, copy: str) -> Compared | None:
+        """What the row of this copy says, if there is one."""
+        with self._lock:
+            row = self._connection.execute("SELECT verdict, classes FROM reads WHERE copy = ?", (copy,)).fetchone()
+        return None if row is None or row[0] is None else Compared(row[0], tuple(json.loads(row[1] or "[]")))
 
     def withdrawn(self) -> dict[str, dict[str, Any]]:
         """The commands that a door of this release gave back to the worker: where a served reply was wrong, and since
