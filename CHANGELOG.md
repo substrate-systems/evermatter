@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.259.1](https://github.com/substrate-systems/evermatter/compare/v0.259.0...v0.259.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **bench:** share one compiled-Python folder across disposable servers ([#4429](https://github.com/substrate-systems/evermatter/issues/4429)) ([6b5e8f1](https://github.com/substrate-systems/evermatter/commit/6b5e8f196b96d4504a07799a08bc4306509bbdc1))
+* **capture:** keep files that helpers write, and make uploads and hooks reliable ([#4431](https://github.com/substrate-systems/evermatter/issues/4431)) ([e489441](https://github.com/substrate-systems/evermatter/commit/e489441d658cb26fa80481096bf8ebba62de1cab))
+* **cloud:** finish an upgrade whose catalogue rebuild is long, and let assistants download originals ([#4416](https://github.com/substrate-systems/evermatter/issues/4416)) ([e79aad0](https://github.com/substrate-systems/evermatter/commit/e79aad026e7ef4ef1506f3ce959d929d52a53b81))
+* **memory:** hold one copy of each page through start, search statistics and audit ([#4427](https://github.com/substrate-systems/evermatter/issues/4427)) ([eeb1b06](https://github.com/substrate-systems/evermatter/commit/eeb1b06dc2e6cb8994025bb53dec9be8df485717))
+* **reads:** keep the title of an excluded page out of a shown link ([#4426](https://github.com/substrate-systems/evermatter/issues/4426)) ([15ef57d](https://github.com/substrate-systems/evermatter/commit/15ef57d2800557925b3c978a005f7dddcb73816d))
+* **recall:** leave a deleted or changed page out of the very next recall ([#4425](https://github.com/substrate-systems/evermatter/issues/4425)) ([5e59fef](https://github.com/substrate-systems/evermatter/commit/5e59fef28a373e06b3f38fec0e0f2d12a1299fed))
+* **saves:** make a cut-short store again, and keep a crop's link to its original ([#4421](https://github.com/substrate-systems/evermatter/issues/4421)) ([5c6ac1e](https://github.com/substrate-systems/evermatter/commit/5c6ac1e05f381f5890571fa0d473ef44a77f1339))
+* **saves:** store a save once when the client sends it again behind a queue ([#4424](https://github.com/substrate-systems/evermatter/issues/4424)) ([b4574a0](https://github.com/substrate-systems/evermatter/commit/b4574a0f5ac490ff1ade3271829f446e97bc9f17))
+* show a one-line observation's links in a store vault ([#4430](https://github.com/substrate-systems/evermatter/issues/4430)) ([8cb853d](https://github.com/substrate-systems/evermatter/commit/8cb853d138d781656544de85df25787b108c29d8))
+
 ## [0.259.0](https://github.com/substrate-systems/evermatter/compare/v0.258.0...v0.259.0) (2026-12-23)
 
 
