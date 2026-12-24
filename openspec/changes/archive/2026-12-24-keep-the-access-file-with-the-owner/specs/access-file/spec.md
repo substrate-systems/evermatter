@@ -1,0 +1,20 @@
+## ADDED Requirements
+
+### Requirement: Only a caller without write limits changes the access file
+No writable scope or inbox SHALL admit `_access.yaml` as the target of a restricted writer, in any spelling that a disk can open as that file. The same SHALL hold for a path below that name and for the file that a link in its place leads to. The refusal SHALL be the one for a target outside the writer's scopes. A folder that a restricted writer creates SHALL be admitted like a new page. A caller without write limits SHALL change the file as any other file.
+
+#### Scenario: A writer whose scope covers the managed folder
+- **WHEN** that writer deletes, extends, overwrites or moves the access file, or moves another file onto it
+- **THEN** the answer is `WRITE_REFUSED: target is unavailable`, and the file keeps its bytes
+
+#### Scenario: Something else in the place of the file
+- **WHEN** the vault has no access file, and a restricted writer creates a file or a folder with its name, or a page below that name
+- **THEN** the write is refused, and nothing has that name
+
+#### Scenario: A folder outside the writer's inbox
+- **WHEN** a restricted writer creates a folder where it may not create a page
+- **THEN** the write is refused, and no folder is made
+
+#### Scenario: The owner edits the rules
+- **WHEN** the owner's assistant extends the access file
+- **THEN** the file changes, and its rules hold from the next call

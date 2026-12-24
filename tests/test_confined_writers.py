@@ -560,13 +560,54 @@ def test_a_restricted_writer_cannot_change_the_access_file(ruled, vault, door):
     assert _refused(answer), answer
 
 
-def test_no_stand_in_for_an_absent_access_file_is_written_by_a_restricted_writer(ruled, vault):
+_STAND_INS = {
+    "file": {"operation": "create", "path": ACCESS_FILE, "content": "excluded: []\n"},
+    "folder": {"operation": "create", "path": ACCESS_FILE, "kind": "dir"},
+    "file below it": {"operation": "create", "path": f"{ACCESS_FILE}/page.md", "content": "# Page\n\nText.\n"},
+    "folder below it": {"operation": "create", "path": f"{ACCESS_FILE}/folder", "kind": "dir"},
+    "move below it": {"operation": "move", "old_path": "Knowledge Base/Notes/spare.yaml",
+                      "new_path": f"{ACCESS_FILE}/spare.yaml"},
+}
+
+
+@pytest.mark.parametrize("stand_in", _STAND_INS)
+def test_a_restricted_writer_puts_nothing_in_the_place_of_an_absent_access_file(ruled, vault, stand_in):
+    """A folder there cannot be read as rules, so it would close every page to everybody."""
     (vault / ACCESS_FILE).unlink()
 
-    answer = _call(vault, ruled, "manage_memory_file", operation="create", path=ACCESS_FILE, content="excluded: []\n")
+    answer = _call(vault, ruled, "manage_memory_file", **_STAND_INS[stand_in])
 
-    assert _refused(answer), answer
     assert not (vault / ACCESS_FILE).exists()
+    assert _refused(answer), answer
+
+
+@pytest.mark.parametrize("operation", ["append", "delete"])
+def test_a_restricted_writer_cannot_change_the_file_that_the_access_file_links_to(ruled, vault, operation):
+    rules = vault / "Knowledge Base/Notes/rules.yaml"
+    (vault / ACCESS_FILE).rename(rules)
+    (vault / ACCESS_FILE).symlink_to(rules)
+    before = rules.read_bytes()
+    request = {"append": {"content": "note: more"}, "delete": {"confirm": True}}[operation]
+
+    answer = _call(vault, ruled, "manage_memory_file", operation=operation, path="Knowledge Base/Notes/rules.yaml", **request)
+
+    assert rules.read_bytes() == before
+    assert _refused(answer), answer
+
+
+@pytest.mark.parametrize(("folder", "allowed"), [
+    ("Knowledge Base/Capture/new-folder", ("fenced-connector", "bound-non-owner", "unfenced-connector", "administration")),
+    ("Knowledge Base/Notes/new-folder", ("unfenced-connector", "administration")),
+])
+def test_a_folder_is_created_only_where_the_writer_may_create_a_file(confined, vault, folder, allowed):
+    _, authenticate = confined
+    for kind, who in _writers(authenticate).items():
+        answer = _call(vault, who, "manage_memory_file", operation="create", kind="dir", path=folder)
+
+        assert (vault / folder).is_dir() == (kind in allowed), (kind, answer)
+        assert _refused(answer) == (kind not in allowed), (kind, answer)
+        if (vault / folder).is_dir():
+            (vault / folder).rmdir()
 
 
 def test_the_same_writer_still_writes_beside_the_access_file(ruled, vault):

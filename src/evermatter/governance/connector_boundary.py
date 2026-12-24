@@ -810,14 +810,17 @@ def _is_writable_page(root: Path, path: str, ceiling: WriteCeiling, *, missing_a
 def _is_policy_storage(root: Path, path: str) -> bool:
     """Whether `path` holds rules about what a caller may do: the policy tree, the manifest or the access file.
 
-    No writable scope admits it, because these files confine the writer. The access file is compared under
-    any portable spelling, because some disks open it under another case.
+    No writable scope admits it, because these files confine the writer. For the access file this holds under
+    any portable spelling, because some disks open it under another case; for a path below its name, because a
+    folder in its place closes every page; and for the file that a link in its place leads to.
     """
-    return (
-        policy.is_governance_path(path)
-        or Path(root) / path == activation_manifest.manifest_path(root)
-        or collections._portable_path_key(path) == collections._portable_path_key(managed_join(access.ACCESS_FILENAME))
-    )
+    if policy.is_governance_path(path) or Path(root) / path == activation_manifest.manifest_path(root):
+        return True
+    key = collections._portable_path_key(managed_join(access.ACCESS_FILENAME))
+    if f"{collections._portable_path_key(path)}/".startswith(f"{key}/"):
+        return True
+    rules = access.access_config_path(Path(root))
+    return rules.is_symlink() and (Path(root) / path).resolve() == rules.resolve()
 
 
 def _target_admitted(root: Path, path: str, ceiling: WriteCeiling, *, existing: bool, directory: bool = False) -> bool:
