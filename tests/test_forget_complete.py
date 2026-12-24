@@ -491,9 +491,10 @@ def test_rows_that_name_nothing_are_not_kept_and_one_file_cannot_flood_the_searc
     assert found(reply_) == {"collections.sqlite"} and not_checked(reply_) == set()
     assert sum(at.table != 0 for at in kept) < 30
 
-    database(state(home) / ".write-intake.sqlite", *(f"[[page {number}]]" for number in range(3000)))
+    database(state(home) / ".write-intake.sqlite", *(f"[[page {number}]]" for number in range(3000)), "Mira swims")
     kept.clear()
-    assert ".write-intake.sqlite" in not_checked(find(home, "Mira swims"))
+    reply_ = find(home, "Mira swims")
+    assert ".write-intake.sqlite" in not_checked(reply_) and ".write-intake.sqlite" in found(reply_)
     assert sum(at.table != 0 for at in kept) < 80
 
 

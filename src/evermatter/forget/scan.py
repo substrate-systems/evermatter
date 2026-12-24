@@ -11,6 +11,7 @@ import re
 import secrets
 import stat
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 
@@ -27,7 +28,7 @@ WINDOW_BYTES = 8 * 1024 * 1024
 #: Bytes that are no text are searched up to this size; the rest of a larger file is not checked.
 MAX_BINARY_BYTES = 64 * 1024 * 1024
 _ATTEMPTS = 3
-#: Texts and places that one file may add. A file with more is counted as not checked.
+#: Texts that one file may add, and as many places again. A file with more is counted as not checked.
 MAX_TEXTS = 100_000
 #: The pass after the last one, which looks once more over what the program cannot build again.
 AGAIN = folders.LAST + 1
@@ -80,8 +81,8 @@ class Run:
     began: object = None
     #: The ids in the headers of pages, kept only while a folder is closed.
     homes: dict[int, tuple[tuple[int, int], frozenset[str]]] = field(default_factory=dict)
-    #: How many texts the file that is being read has added.
-    added: tuple[tuple[int, ...], int] = ((), 0)
+    #: How many texts with a wording, and how many others, the file that is being read has added.
+    added: Counter[bool] = field(default_factory=Counter)
     #: How many of the places earlier replies have listed. Their numbers stay.
     handed: int = 0
     #: Texts to read that stand in a closed folder, by their number in the list.
@@ -195,6 +196,7 @@ class Scan:
         self._settle(key)
         if run.inside is None:
             run.reading, run.began = address, _looks(file)
+            run.added.clear()
         try:
             if not databases.side_file(file.path):
                 run.files += first and run.inside is None and key not in run.looks
@@ -235,7 +237,7 @@ class Scan:
         run.media = [document for document in run.media if document[0].file != file]
         run.unread = {at: kind for at, kind in run.unread.items() if at.file != file}
         run.originals.pop(file, None)
-        run.added = (), 0
+        run.added.clear()
 
     def _settle(self, key: int | None) -> None:
         """Drop the half of a file that an earlier call read, when it is gone or another file has come before it."""
@@ -335,8 +337,9 @@ class Scan:
         versions = unit.row is not None and len(unit.row.table.key) > 1 and not text.silent
         if not (text.found or text.ids or text.names or text.link_ids or text.links or versions):
             return
-        run.added = file.address, run.added[1] + 1 if run.added[0] == file.address else 1
-        if run.added[1] > MAX_TEXTS:
+        # Counted apart, so that rows which only name other pages push no found place out.
+        run.added[text.found] += 1
+        if run.added[text.found] > MAX_TEXTS:
             run.unread[Address(file.address)] = unit.kind
             return
         # A store that nobody vouches for is one place, however many of its rows hold the words.
