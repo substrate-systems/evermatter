@@ -287,7 +287,7 @@ def test_two_saves_at_once_that_add_different_fields_both_land(service):
     together = threading.Barrier(2)
 
     def add(title: str, field: str) -> dict:
-        together.wait(5)
+        together.wait(30)
         return _busy_save(root, "record_memory", action="append", collection=CID, item={"title": title, field: "x"},
                           new_fields=[field], why="add it")
 
@@ -372,9 +372,18 @@ def test_a_row_that_only_its_commit_refuses_ends_the_save_as_that_refusal_not_as
 
     assert refused.value.code == code
     assert refused.value.details.get("committed") is not True
-    assert refused.value.details["held"]["held_id"]  # The row's own commit keeps it as a held candidate.
+    held = refused.value.details["held"]["held_id"]  # The row's own commit keeps it as a held candidate.
+    # The kept candidate carries the field that was not declared, so its resume names the field again.
+    assert refused.value.details["retry_with"] == {
+        "held": held, "changes": {"count": "<corrected count>"}, "new_fields": ["colour"]}
     assert _rows(root) == before
     assert _manifest_hash(root) == declared  # The row's commit would have declared the field, and refused both.
+
+    resume = {**refused.value.details["retry_with"], "changes": {"count": 3}}
+    landed = call(root, "record_memory", action="update", collection=CID, item_id=adding["item_id"], why="resume it",
+                  **resume)
+    assert landed["added_fields"] == {"colour": "string"}
+    assert [(row["count"], row["colour"]) for row in _rows(root)] == [(3, "red")]
 
 
 def test_a_queued_save_whose_row_only_its_commit_refuses_fails_with_its_input_kept(

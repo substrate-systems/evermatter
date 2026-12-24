@@ -3023,6 +3023,9 @@ class CollectionWriter:
         self.handle.release_cache.touch(manifest.collection_id,
                                        governance.held_identity(manifest.collection_id, reference))
         self._precommit(manifest)
+        # This save's new fields are not stored, so a resume of the candidate names them again.
+        declared = record_inputs.as_declared(manifest).schema.fields
+        added = [name for name in declared if name not in manifest.schema.fields]
         # Definite, as the file backend's hold: the refusal and its held copy are both known to be committed.
         result = records._DefiniteCandidateRejection(
             error.code,
@@ -3032,9 +3035,12 @@ class CollectionWriter:
                 "held": {"held_id": reference, "path": path, "diagnostics": diagnostics},
                 # The same fate and resume call the file backend states (records._hold_refusal).
                 "fate": records.HELD_FATE,
-                "retry_with": records.resume_with(
-                    candidate["action"], reference, error.details.get("issues") or ()
-                ),
+                "retry_with": {
+                    **records.resume_with(
+                        candidate["action"], reference, error.details.get("issues") or ()
+                    ),
+                    **({"new_fields": added} if added else {}),
+                },
             },
         )
         self._publication.bind(result.details)
