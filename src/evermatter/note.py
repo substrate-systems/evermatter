@@ -98,6 +98,7 @@ from .vault import (
     folder_split_warnings,
     governed_frontmatter_reason,
     kb_root,
+    log_failed_write,
     normalize_body_wikilinks,
     normalize_wikilink,
     numbered_stem,
@@ -976,8 +977,7 @@ def _legacy_note(
         try:
             batch_atomic_write(writes, vault_root=vault_root)
         except Exception as e:
-            log.exception("partial write during note(); some files may be updated")
-            warnings.append(f"partial write — reconcile on desktop: {e}")
+            log_failed_write(log, "note", e)
             # Purge this write's add_pending registration from the SHARED resolver
             # — the note never landed, and a phantom entry would resolve wikilinks
             # to a nonexistent page until the next full rebuild.

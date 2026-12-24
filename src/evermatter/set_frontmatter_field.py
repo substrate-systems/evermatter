@@ -49,6 +49,7 @@ from .vault import (
     governed_frontmatter_reason,
     in_append_only_tree,
     in_curated_tree,
+    log_failed_write,
     parse_frontmatter,
     plan_log_writes,
     read_guarded_text,
@@ -305,8 +306,7 @@ def set_frontmatter_field(
     except semantic_writes.SemanticWriteError as error:
         raise SetFrontmatterError(error.code, error.reason) from error
     except Exception as error:
-        log.exception("set_frontmatter_field write failed for %s", rel_path)
-        warnings.append(f"partial write — reconcile on desktop: {error}")
+        log_failed_write(log, "set_frontmatter_field", error)
         raise
     warnings.extend(committed.receipt_warnings())
     prepared.record_promotions(vault_root)

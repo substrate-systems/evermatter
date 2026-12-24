@@ -82,6 +82,7 @@ from .vault import (
     document_newline,
     folder_split_warnings,
     kb_root,
+    log_failed_write,
     parse_frontmatter,
     plan_log_content,
     prepend_log_entry,
@@ -1294,8 +1295,8 @@ def preserve(
                 written_artifact,
             )
         else:
-            log.exception("preserve() failed mid-write; artifact_written=%s", written_artifact)
-        warnings.append(f"partial write — reconcile on desktop: {e}")
+            stage = "preserve, after its files were written," if written_artifact else "preserve"
+            log_failed_write(log, stage, e)
         raise
     finally:
         container_stack.close()

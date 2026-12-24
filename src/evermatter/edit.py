@@ -82,6 +82,7 @@ from .vault import (
     in_append_only_tree,
     is_casing_only_rewrite,
     kb_root,
+    log_failed_write,
     normalize_body_wikilinks,
     plan_log_writes,
     read_guarded_text,
@@ -1449,14 +1450,10 @@ def commit_edit(
     except semantic_writes.SemanticWriteError as error:
         raise EditError(error.code, list(error.missing), error.reason) from error
     except OpError:
-        # Ordinary boundary contention (MUTATION_BUSY/MUTATION_WARMING) from
-        # the commit seam's own guard is not a partial write — nothing was
-        # written. Let it surface with its retryable envelope instead of a
-        # false partial-write alarm.
+        # Ordinary boundary contention (MUTATION_BUSY/MUTATION_WARMING) from the commit seam's own guard.
         raise
     except Exception as e:
-        log.exception("partial write during edit(); some files may be updated")
-        warnings.append(f"partial write — reconcile on desktop: {e}")
+        log_failed_write(log, "edit", e)
         raise
     finally:
         # A refused or failed edit shows the stages it reached. The ledger gets them whatever the
