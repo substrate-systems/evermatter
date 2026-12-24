@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks"))
 from write_conformance import cli, served  # noqa: E402
 
 pytestmark = [
-    pytest.mark.timeout(2700),
+    pytest.mark.timeout(2700),  # `edit_note` has many cases, and CI runs three other tests beside them
     pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine"),
 ]
 
@@ -42,9 +42,9 @@ NESTED = {"save_episode": {"Python: add_observation page_unported"}}
     ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported",
                    "vault_layout", "Python: create_note vault_layout"}),
     # An older page that another writer left, or that names pages already, stays with Python, and so does an entity. The
-    # index pages do not count such a page, so the next new note is Python's too.
+    # index pages do not count such a page, so the next new note is Python's too, also one that replaces a sound page.
     ("supersede_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported", "vault_layout",
-                        "Python: add_observation page_unported", "Python: create_note vault_layout"}),
+                        "Python: create_note vault_layout"}),
     ("save_episode", {"args_unported", "derivation_behind", "registry_skew", "Python: add_observation args_unported"}),
     ("add_record", {"args_unported", "path_held"}),  # one case asks for a new collection in a folder that has one
     ("edit_record", {"args_unported"}),

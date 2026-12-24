@@ -4,7 +4,7 @@ A history is a function of its seed alone. It is made save by save, so a shorter
 a red run can be repeated with fewer saves. `_Vault` keeps what the saves so far left behind, as far as the next ones
 need it: which page has which name, which claims it holds, which id a row has. So each save has one right answer.
 
-The kinds of saves come from a deck (`_DECK`), which is shuffled anew each time that it is spent: each forty saves hold
+The kinds of saves come from a deck (`_DECK`), which is shuffled anew each time that it is spent: each round of it holds
 them all, and only their order and their targets are random. A second writer commits between the core's plan and its
 commit (`Step.meanwhile`), and as often between two saves (a step of the tool `ANOTHER`).
 
@@ -41,17 +41,20 @@ _DONE = ("measured", "oiled", "painted", "repaired", "counted", "moved", "weighe
 _TAGS = ("harbor", "ropes", "tides", "timber", "lamps", "winter")
 _HEADING = "\n## Observations\n"
 
-#: Forty saves by kind (`_Writer`). One page collects nine remarks from each deck.
+#: How many saves of each kind a deck has. One page collects ten remarks from each deck. A command that is newly ported gets
+#: one more entry here, with the method of `_Writer` that draws the kind. Each entry changes what every seed draws.
 _DECK: dict[str, int] = {
-    "crowd": 9, "remark": 1, "linked_remark": 2, "repeat": 1,
+    "crowd": 10, "remark": 1, "linked_remark": 2, "repeat": 1,
     "recap": 2, "later_recap": 5,
-    "note": 1, "linked_note": 1, "taken_note": 1, "freed_note": 1,
+    "note": 1, "linked_note": 1, "taken_note": 1, "freed_note": 1, "replaced_page": 2,
     "replace_text": 1, "tags_or_section": 1, "claim": 1, "replaced_claim": 1, "removed_claim": 1, "revert": 1,
-    "row": 2, "corrected_row": 1, "row_again": 1,
+    "row": 2, "corrected_row": 1, "row_again": 1, "retracted_row": 1,
     "plan": 1, "replan": 1,
     "source": 1, "removal_or_move": 1,
     "refusal": 2,
 }
+#: The command that a kind counts for where its call goes through the write door. Every other kind counts for the tool it calls.
+_AT_THE_DOOR = {"retracted_row": "change_records"}
 #: What the second writer does inside a save, and between two.
 _INSIDE = ("same_page", "other_page", "linked_page", "same_name", "rename", "removal", "row")
 _BETWEEN = ("same_page", "other_page", "new_page", "rename", "removal", "row")
@@ -78,13 +81,20 @@ class _Page:
     #: that Python refuses the name once another hand has changed or renamed the page.
     anchored: set[str] = field(default_factory=set)
     links: bool = False  # it names another page
+    replaced: bool = False  # another page took its place, so Python refuses to change it
     #: The text and the claims before the last save, while nothing but that save has changed the page since.
     before: tuple[str | None, list[str]] | None = None
 
     def path(self) -> Callable[[Replies], str]:
         """The path that the page has now, also once the model has given it another file name."""
         made, file = self.made, self.file
-        return lambda replies: f"{replies[made]['path'].rpartition('/')[0]}/{file}.md" if file else replies[made]["path"]
+
+        def found(replies: Replies) -> str:
+            reply = replies[made]
+            path = reply["path"] if "path" in reply else reply["paths"][-1]  # a page that replaced another one comes second
+            return f"{path.rpartition('/')[0]}/{file}.md" if file else path
+
+        return found
 
     def like(self) -> str:
         """The page's file name as an `Edit` finds it."""
@@ -113,11 +123,13 @@ class _Plan:
 
 
 class Save(NamedTuple):
-    """One save of a history: its number from 1, the step that makes it, its kind, and what the second writer did inside it."""
+    """One save of a history: its number from 1, the step that makes it, its kind, the public command that it counts for, and
+    what the second writer did inside it."""
 
     number: int
     step: int
     kind: str
+    command: str
     other: str = ""
 
 
@@ -221,17 +233,28 @@ class _Vault:
         """How a call names the page: by its title, or by its path when another page has that title too."""
         return page.title if self.twins(page.title) == 1 else page.path()
 
+    def current(self) -> list[_Page]:
+        """The pages that no other one replaced. Only the second writer still touches the others, whose titles stay taken."""
+        return [page for page in self.pages if not page.replaced]
+
     def named(self) -> list[_Page]:
         """The pages that a call can name."""
-        return [page for page in self.pages if page.made is not None or self.twins(page.title) == 1]
+        return [page for page in self.current() if page.made is not None or self.twins(page.title) == 1]
 
     def own(self) -> list[_Page]:
         """The pages that this history made."""
-        return [page for page in self.pages if page.made is not None]
+        return [page for page in self.current() if page.made is not None]
+
+    def replace(self, page: _Page) -> None:
+        page.replaced, page.before = True, None
+        self._forget_changes(page)
+
+    def _forget_changes(self, page: _Page) -> None:
+        self.changed = [(owner, claim) for owner, claim in self.changed if owner is not page]
 
     def drop(self, page: _Page) -> None:
         self.pages.remove(page)
-        self.changed = [(owner, claim) for owner, claim in self.changed if owner is not page]
+        self._forget_changes(page)
         if not self.twins(page.title):
             self.freed.append(page.title)
 
@@ -280,7 +303,8 @@ class _Writer:
             if getattr(self, f"_{kind}")():
                 del self._deck[at]
                 break
-        self.saves.append(Save(number, len(self.steps) - 1, kind, self._other_kind))
+        command = _AT_THE_DOOR.get(kind, self.steps[-1].tool)
+        self.saves.append(Save(number, len(self.steps) - 1, kind, command, self._other_kind))
         if number % WINDOW == 0:
             self._look()
             self.checks.append(len(self.steps) - 1)
@@ -450,7 +474,7 @@ class _Writer:
 
     def _linked_remark(self) -> bool:
         vault = self.vault
-        targets = [page for page in vault.pages if vault.twins(page.title) == 1 and not page.fixed]
+        targets = [page for page in vault.current() if vault.twins(page.title) == 1 and not page.fixed]
         if not targets:
             return False
         link = self.draw.choice(targets)
@@ -521,7 +545,7 @@ class _Writer:
 
     def _linked_note(self) -> bool:
         vault = self.vault
-        link = self.draw.choice([page for page in vault.pages if vault.twins(page.title) == 1])
+        link = self.draw.choice([page for page in vault.current() if vault.twins(page.title) == 1])
         return self._create(vault.title(), link=link)
 
     def _taken_note(self) -> bool:
@@ -532,6 +556,24 @@ class _Writer:
 
     def _freed_note(self) -> bool:
         return bool(self.vault.freed) and self._create(self.draw.choice(self.vault.freed))
+
+    def _replaced_page(self) -> bool:
+        """A new note in the place of a page. In every second save the page names no other one, if there is such a page: the
+        core leaves most others to Python."""
+        vault = self.vault
+        pages = vault.own()
+        if not pages:
+            return False
+        if self._turn("replaced_page", ("alone", "any")) == "alone":
+            pages = [page for page in pages if not page.links] or pages
+        page, title = self.draw.choice(pages), vault.title()
+        name, meanwhile = vault.name(page), self._inside(page, title=title)
+        text, claim, kind = vault.sentence(), vault.sentence(), self.draw.choice(("insight", "insight", "pattern"))
+        step = self._call("supersede_note", SAVED, meanwhile, note=name, title=title, type=kind, why="An invented change.",
+                          content=f"{text}.\n{_HEADING}- [finding] {claim} #harbor", unlinked_reason=cases._ALONE)
+        vault.replace(page)
+        vault.pages.append(_Page(title, None if vault.twins(title) else title, step, type=kind, text=text, claims=[claim], links=True))
+        return True
 
     # -- edits
 
@@ -651,14 +693,17 @@ class _Writer:
         self.vault.rows.append(row)
         return True
 
-    def _correct(self, row: _Row) -> bool:
-        vault = self.vault
+    def _version(self, row: _Row) -> Callable[[Replies], str]:
+        """The id that a save names the row by. After this only a second writer inside that save makes ``row.version`` None."""
         if row.version is None:
             version = _row_of(self._call("query_records", READ, collection=cases._DELIVERIES), row.item)
         else:
             version = cases._reply(row.version, "id")
-        row.version = 0  # any step: only the second writer makes it None
-        meanwhile = self._inside()
+        row.version = 0  # any step
+        return version
+
+    def _correct(self, row: _Row) -> bool:
+        vault, version, meanwhile = self.vault, self._version(row), self._inside()
         stale = row.version is None
         step = self._call("edit_record", "STALE_ITEM" if stale else SAVED, meanwhile, collection=cases._DELIVERIES, record=version,
                           changes={"quantity": vault.number()}, why="An invented miscount.")
@@ -678,6 +723,20 @@ class _Writer:
         """The row that the last correction changed, corrected once more."""
         row, self._corrected = self._corrected, None
         return row is not None and self._correct(row)
+
+    def _retracted_row(self) -> bool:
+        """A row taken back, which leaves its collection."""
+        if not self.vault.rows:
+            return False
+        row = self.draw.choice(self.vault.rows)
+        version, meanwhile = self._version(row), self._inside()
+        stale = row.version is None
+        self._call("manage_memory", "STALE_ITEM" if stale else SAVED, meanwhile, operation="records.retract", arguments={
+            "collection": cases._DELIVERIES, "item_id": version, "why": "An invented second look."})
+        if not stale:
+            self.vault.rows.remove(row)
+            self._corrected = None if self._corrected is row else self._corrected
+        return True
 
     def _plan(self) -> bool:
         step = self._call("add_plan_item", SAVED, self._inside(), collection=cases._DREDGING, why="An invented aim.",
@@ -809,7 +868,7 @@ def kinds(made: History) -> Counter[str]:
 #: The save from which on the first fault shows.
 LATE = 100
 #: The tools whose saves write the rows of a note's claims.
-_NOTED = ("add_observation", "edit_note", "create_note")
+_NOTED = ("add_observation", "edit_note", "create_note", "supersede_note")
 
 
 def _lose_index_row(twin: Any, _step: Step) -> None:

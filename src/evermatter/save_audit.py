@@ -3,7 +3,7 @@
 A save that the core commits is Python's own save in another language, and the save oracle holds the two equal on
 invented vaults. This audit looks at the real ones. Outside any request it takes the core's saves since the last
 audit and proves three things on a private copy of the store: each page holds the bytes that its save committed,
-the rows of a sample of the pages are the ones that Python derives from the same bytes, and the receipts of the
+the rows of a sample of the pages are the ones that Python makes of the same bytes, and the receipts of the
 records form one chain. A sample of Python's own pages is derived beside them, so that a difference which every
 page shows is not taken for the core's. Each night it also looks again at every page and row that a save of the last
 week names, whoever changed them since, and asks whether the store is still the one that the last audit saw
@@ -11,7 +11,8 @@ week names, whoever changed them since, and asks whether the store is still the 
 otherwise than Python would, such as a link to another page or a wrong count, stays unseen here.
 
 It changes nothing. A difference stands in the service's status with the command that made it, whose switch the owner
-can then put back to Python. What could not be judged is counted by reason and never reads as equal.
+can then put back to Python. What could not be judged is counted by reason and never reads as equal. The columns that no
+audit can judge stand by name beside the finding (`NOT_COMPARED`).
 
 It is off unless `EVERMATTER_SAVE_AUDIT` is ``on``, and runs only in the process that serves one owner's machine. The
 work is a child process at low priority with a bound on its pages, its time and its memory (`save_audit_child`), which
@@ -94,6 +95,15 @@ AGE_FIRST, AGE_FOLLOWS, AGE_OTHER, AGE_PUT_BACK = "first_seen", "follows", "anot
 _CHECKS = ("text", "rows")
 
 
+#: What a save stores of a page and no audit can make again: when it was, why, what is drawn at random, and what the caller said
+#: that the text of the page does not hold. A row's own `unjudged` adds what could not be judged of that page alone. A row of
+#: `store_path_keys` that is gone stays unseen too: a store fills it in when it opens, the copy of the audit as well.
+NOT_COMPARED = (  # nosemgrep: ep-word-set -- the closed column names of the store's schema, not vocabulary.
+    "pages.mtime_ns", "projection_state.stat_identity", "store_audit.at", "store_audit.reason",
+    "store_canonicity.derived_from_path", "store_canonicity.superseded_revision", "store_manifest.mtime_ns",
+    "store_pages.mtime_ns", "store_path_keys.path", "store_relationship_history", "store_relationships",
+    "store_unit_aliases", "store_unit_ids", "unit_revisions.revision",
+)
 #: The command under which Python's own pages of the day count: how far a page that no core wrote differs.
 PYTHON = "python"
 #: The name under which the saves count whose journal cannot be read: only the journal names a save's command.
@@ -277,7 +287,7 @@ class Report:
             "commands": commands, "no_journal": nameless, "python": own, "chain": self.chain, "store": self.store,
             "scope_basis": self.scope_basis, "kept": kept, "is_whole": carry is not None, "is_late": self.past.is_late,
             "carried": {name: number for name, number in waits.items() if number} if carry else {},
-            "carry": carry, "examples": self.examples,
+            "carry": carry, "examples": self.examples, "not_compared": list(NOT_COMPARED),
         }
 
     def _state(self, commands: dict[str, Any], nameless: dict[str, Any] | None, kept: dict[str, Any]) -> str:

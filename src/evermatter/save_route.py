@@ -182,7 +182,7 @@ class Route:
         #: Held while the core gets its grant and while it is closed, so that no grant outlives an exclusive window.
         self._turn = threading.Lock()
         self._stale = threading.Event()
-        #: The time-outs since the core's last save. From `_SILENCES` on, no save waits for it.
+        #: The time-outs since the core's last answer. From `_SILENCES` on, no save waits for it.
         self._silent = 0
         #: Whether a thread waits for the core to answer again, and the lock that both change under.
         self._resting, self._hearing = False, threading.Lock()
@@ -243,11 +243,13 @@ class Route:
     def heard(self, reason: str | None) -> None:
         """Count the core's time-outs in a row; ``reason`` is None for a save that it made.
 
+        Every answer ends the row, a refusal too. A lost connection is no answer, and its name starts with `engine_`.
+
         A core that hangs costs each save its whole wait until the manager replaces it. So after a few of them the
         saves stay here, until the core, or the one in its place, answers again.
         """
         with self._hearing:
-            if reason is None:
+            if reason is None or not reason.startswith("engine_"):
                 self._silent = 0
             elif reason == "engine_timeout":
                 self._silent += 1
@@ -373,7 +375,8 @@ def _save(
     route.heard(reply.reason)
     if reply.skew is not None:
         logger.warning("the save core gave a save back, because the state does not fit: %s", reply.skew)
-    if reply.status == save_protocol.UNSETTLED:
+    if reply.status == save_protocol.UNSETTLED or (
+            reply.status != save_protocol.SAVED and save_settle.stands(root, token)):
         settled = save_settle.settle(root, token)
         reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=settled.result, intents=settled.intents) \
             if settled.saved else save_protocol.SaveReply(save_protocol.REFUSED, reply.reason)

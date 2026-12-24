@@ -136,6 +136,9 @@ CASES: tuple[Case, ...] = (
     Case("supersede_note/without_updated", (
         _other_hand("Old bell", 0xE9, without="updated"), _older("Old gong"), _replaced("Old bell"), _old("Old bell"),
     )),
+    Case("supersede_note/beside_an_uncounted_page", (  # the older page is sound, and the index pages miss another one
+        _older("Moor bell"), _other_hand("Stray bell", 0xEF), _replaced("Moor bell"), _old("Moor bell"), _new("Moor bell"),
+    )),
     Case("supersede_note/by_id", (_older("Pier bell"), _old("Pier bell"), _replaced("Pier bell", note=_reply(1, "id")), _old("Pier bell"))),
     Case("supersede_note/by_old_id", (  # Python takes the id of an older version, and replaces the page as it is now
         _older("Late bell"), _old("Late bell"), _observe("Late bell rope method", "One knot slipped"),
