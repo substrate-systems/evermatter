@@ -85,6 +85,7 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "episode_memory": ("save_episode",),
     "capture_source": ("save_source",),
     "preserve_evidence": ("save_evidence",),
+    "preserve_artifacts": ("save_evidence",),
     "record_memory": ("add_record", "edit_record", "change_records"),
     "plan_memory": ("add_plan_item", "edit_plan_item"),
     "manage_memory_file": ("manage_memory_file",),
@@ -121,8 +122,15 @@ def _source_files(manager: LeaseManager, root: Path, wire: Mapping[str, Any]) ->
     return save_state_files.hold(manager, root, wire)
 
 
+def _evidence_files(manager: LeaseManager, root: Path, wire: Mapping[str, Any]) -> AbstractContextManager[Filed]:
+    from . import save_state_files
+
+    return save_state_files.hold_evidence(manager, root, wire)
+
+
 _FILED: dict[str, Callable[[LeaseManager, Path, Mapping[str, Any]], AbstractContextManager[Filed]]] = {
     "save_source": _source_files,
+    "save_evidence": _evidence_files,
 }
 """Who holds the files of a save, by its public command. It stands around both writers, so that no file is claimed twice."""
 

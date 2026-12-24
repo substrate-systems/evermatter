@@ -895,4 +895,8 @@ CASES += _EVIDENCE
 from .cases_source_files import CASES as _SOURCE_FILES  # noqa: E402 - as above
 
 CASES += _SOURCE_FILES
+
+from .cases_evidence_files import CASES as _EVIDENCE_FILES  # noqa: E402 - as above
+
+CASES += _EVIDENCE_FILES
 BY_ID = {case.id: case for case in CASES}
