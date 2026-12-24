@@ -57,6 +57,7 @@ from evermatter import (  # noqa: E402
     commands,
     context_catalogue,
     context_task,
+    context_views,
     deferred_index,
     due_state,
     embeddings,
@@ -524,6 +525,9 @@ def same_parts(
                         # again.
                         await asyncio.sleep(0.5)
                         await asyncio.to_thread(indexed, vault_root)
+                        # Python keeps a map of before until a pass of its own, and builds one now if it holds none.
+                        with context_views._OWNER_MAPS_LOCK:
+                            context_views._OWNER_MAPS.clear()
                     elif served.reason == "due_state_behind":
                         # The harness writes pages beside the service's saves, which bring what is due with them.
                         await asyncio.to_thread(due_state.reconcile, vault_root)
@@ -779,6 +783,83 @@ def test_a_collection_that_changed_since_the_index_is_left_to_python(
                 found = difference(packet, at_one_time(packet, last.reply))
                 assert not found, (asked, found[:3000])
                 assert path in compact(packet["map"]) and "Beacon ledger" not in named(packet), named(packet)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        readiness.reset()
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, engine, monkeypatch, packets):  # noqa: F811
+    """The store's key covers no commit to a plan either. Catches a recall that calls an item by the name of before, or
+    lists one that is finished as open."""
+    from test_agenda import dated_plan
+    from test_collection_store_writer import manifest_path
+    from test_recall_hunt import compared  # that module imports this one
+
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+    path, builds = manifest_path("planning"), working_set_runtime._schedule_build
+    [command] = (one for one in commands.PRODUCT_COMMANDS if one.name == "plan_memory")
+
+    def ask(action: str, **args) -> dict:
+        with request_scope(owner_principal(surface="mcp")), library_scope():
+            reply = writer_lease.invoke_command(command, vault_root, action=action, **args)
+        assert not reply.get("error"), reply
+        return reply
+
+    def add(title: str) -> None:
+        ask("add", collection=path, why="An invented plan", item={
+            "title": title, "kind": "outcome", "status": "planned", "commitment": "committed", "horizon": "week"})
+
+    def change(title: str, **changes: str) -> None:
+        [row] = [row for row in ask("query", collection=path)["rows"] if row["title"] == title]
+        ask("update", collection=path, item_id=row["id"], why="It changed.", changes=changes)
+
+    async def scenario() -> None:
+        async with serving() as client:
+            await settled(vault_root, await asyncio.to_thread(seed, vault_root, LOOSE))
+            await asyncio.to_thread(ask, "create", manifest_path=path, why="An invented plan", manifest_text=dated_plan(
+                ).replace("strategy: markdown-items", "strategy: sqlite"))
+            for title in ("Sweep the bench", "Oil the runners"):
+                await asyncio.to_thread(add, title)
+            await asyncio.to_thread(published, vault_root)
+            # The watcher of a running service gives a manifest its rows after the store wrote its file.
+            await asyncio.to_thread(importer.Importer(vault_root).import_paths, [path])
+            # The service would bring the index up again between two recalls.
+            monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_named: None)
+            await asyncio.to_thread(indexed, vault_root)
+            before = await answered(engine_client, vault_root, "How far is it: Oil the runners?")
+            assert before.status == "served" and "Oil the runners" in compact(before.reply), before
+            key = await asyncio.to_thread(store_key, vault_root)
+            for step in (
+                functools.partial(change, "Oil the runners", title="Wax the runners"),
+                functools.partial(change, "Sweep the bench", status="completed"),
+                functools.partial(add, "Mend the harness"),
+            ):
+                await asyncio.to_thread(step)
+                assert await asyncio.to_thread(store_key, vault_root) == key, "control: the key does not tell of the change"
+                reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?")
+                assert (reply.status, reply.reason) == ("not_served", "index_behind"), step
+                await asyncio.to_thread(published, vault_root)
+                await asyncio.to_thread(indexed, vault_root)
+                assert (await answered(engine_client, vault_root, "How far is it: Oil the runners?")).status == "served"
+
+            monkeypatch.setattr(working_set_runtime, "_schedule_build", builds)
+            for asked in ("How far is it: Wax the runners?", "How far is it: Sweep the bench?"):
+                for _ in range(100):
+                    packet, last, _took = await compared(client, engine_client, vault_root, packets,
+                                                         {"turn": asked, "max_chars": 20_000})
+                    if packet and packet.get("map", {}).get("stale") is False:
+                        break
+                    await asyncio.sleep(0.2)
+                assert last and last.status == "served", (asked, last)
+                found = difference(packet, at_one_time(packet, last.reply))
+                assert not found, (asked, found[:3000])
+                said = compact(packet["map"])
+                assert "Wax the runners" in said and "Mend the harness" in said, said
+                assert "Oil the runners" not in said and "Sweep the bench" not in said, said
 
     try:
         asyncio.run(scenario())
