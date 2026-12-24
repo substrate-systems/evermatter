@@ -505,18 +505,40 @@ def test_a_background_command_does_not_silence_the_check(client: Client, plain: 
     assert "tides.md" in client.stop("It is ready.", idle=False)
 
 
-@pytest.mark.parametrize("end", ["everything idle", "restart"])
-def test_a_helper_that_a_person_stopped_does_not_silence_the_check(client: Client, plain: Path, end: str) -> None:
+@pytest.mark.parametrize("end", ["everything idle", "restart", "kill", "kill_all"])
+def test_a_helper_that_was_stopped_does_not_silence_the_check(client: Client, plain: Path, end: str) -> None:
     client.log.person("Look into the tides")
     _helper(client)
     _helper(client, LEAF)
     client.log.message(LEAF, f"I wrote `{_file(plain, 'tides.md')}`")
-    assert client.stop("One was stopped.", idle=False) == ""
+    assert client.stop("One is still at work.", idle=False) == ""
     if end == "restart":
         client.log.restarted()
-    client.log.person("Go on")
+    elif end != "everything idle":
+        asked = {"Action": end, **({"ConversationIds": [HELPER]} if end == "kill" else {})}
+        client.log.agent("", {"name": "manage_subagents", "args": asked})
+        client.log.result("Successfully killed 1 subagent(s) and their descendants.\nKilled roles: Helper")
 
     assert "tides.md" in client.stop("Here.", idle=end == "everything idle")
+
+
+def test_the_check_names_every_file_itself(client: Client, plain: Path) -> None:
+    """The client asks the person before the agent reads a list in the hook's folder."""
+    client.log.person("Look into the tides")
+    _helper(client)
+    files = [_file(plain, f"tides-{i:02}.md") for i in range(30)]
+    client.log.message(HELPER, "I wrote these:\n" + "\n".join(map(str, files)))
+
+    first = client.stop("They are ready.")
+    client.stop("Keeping them.", continuation=True)
+    client.log.person("And the others?")
+    second = client.stop("Here they are.")
+
+    assert str(client.state) not in first and "All of them" not in first
+    assert str(plain) in first and str(plain) in second
+    names = [[file.name for file in files if file.name in text] for text in (first, second)]
+    assert [len(part) for part in names] == [24, 24]  # a file is named twice at most, as in the other clients
+    assert {*names[0], *names[1]} == {file.name for file in files}
 
 
 def test_the_helper_of_a_helper_is_found_through_its_parent(client: Client, plain: Path) -> None:

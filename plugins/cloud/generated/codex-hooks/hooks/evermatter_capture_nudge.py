@@ -2049,6 +2049,8 @@ class _FileCheck:
 #: How Antigravity tells an agent that its helper started, and that it stopped without a message of its own.
 _HELPER_STARTED = re.compile(r"(?:\A|\n)Created the following subagents?:\n")
 _HELPER_IDLE = re.compile(r"\ASubagent (\S+) has gone idle\. This was the subagent's most recent response: (.*)", re.S)
+#: Three calls of `upload_files` keep this many.
+_NAMED_AT_ONCE = 24
 _FILE_LINK = re.compile(r"file://(/[^\s`\"'<>)\]]+)")
 
 
@@ -2101,8 +2103,10 @@ class _AntigravityFileCheck(_FileCheck):
         started, reply = [], ""
         for row in rows:
             shaped, sent = self.log.claude_row(row, f"{conversation}:"), self.log.message(row)
-            if shaped and shaped["type"] == "assistant" and conversation == self.conversation:
-                reply = str(row.get("content") or "") or reply
+            if shaped and shaped["type"] == "assistant":
+                if conversation == self.conversation:
+                    reply = str(row.get("content") or "") or reply
+                self._note_stopped(conversation, shaped)
             elif row.get("type") == "GENERIC" and _HELPER_STARTED.search(str(row.get("content") or "")):
                 for helper in re.findall(r'"conversationId": "([\w-]+)"', row["content"]):
                     runs = _row_time({"timestamp": row["created_at"]}) > self.memory.get("restarted", 0.0)
@@ -2129,6 +2133,33 @@ class _AntigravityFileCheck(_FileCheck):
         if helper and helper["in"] == conversation:
             helper["runs"] = False
             self._note_report([_FILE_LINK.sub(_linked_path, text)], self.cwd, helper, main=False)
+
+    def _note_stopped(self, conversation: str, row: dict) -> None:
+        """An agent that stops its helpers gets no message from them, and their own helpers end too."""
+        for call in row["message"]["content"]:
+            if call.get("name") != "manage_subagents" or call["input"].get("Action") not in ("kill", "kill_all"):
+                continue
+            named = call["input"].get("ConversationIds") if call["input"]["Action"] == "kill" else None
+            stopped = {name for name, helper in self.helpers.items() if helper["in"] == conversation and (named is None or name in named)}
+            for name, helper in self.helpers.items():  # a helper stands after the one that started it
+                if name in stopped or helper["in"] in stopped:
+                    helper["runs"] = False
+                    stopped.add(name)
+
+    def due(self, pace: float, *, joins: bool) -> list[str]:
+        """At most `_NAMED_AT_ONCE` files, those that no reminder named first. The others stay due for the next one."""
+        due = sorted(super().due(pace, joins=joins), key=lambda path: self.files[path]["named"])
+        for path in due[_NAMED_AT_ONCE:]:
+            self.files[path]["named"] -= 1
+        return due[:_NAMED_AT_ONCE]
+
+    def text(self, due: list[str]) -> str:
+        """The reminder with each file: the client asks the person before an agent reads the list in the hook's folder."""
+        folders: dict[str, list[str]] = {}
+        for folder, name in map(os.path.split, due):
+            folders.setdefault(folder, []).append(_shown(name, 255))
+        files = "; ".join(f"{_shown(folder, 1024)}: {len(names)} ({', '.join(names)})" for folder, names in folders.items())
+        return FILE_CHECK.replace(" All of them: {place}.", "").format(files=files)
 
     def _is_apart(self, real: Path) -> bool:
         """A helper's own folder lies in the client's hidden one, and holds what the helper made for the person."""
