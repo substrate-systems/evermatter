@@ -99,10 +99,10 @@ def endpoint(stored, tmp_path, monkeypatch, settling, request):  # noqa: F811
     monkeypatch.setenv("EVERMATTER_REST_API_KEY", "a-key")
     monkeypatch.setattr(principal_module, "resolve_mcp_principal", lambda: caller[0])
     monkeypatch.setattr(principal_module, "resolve_rest_principal", lambda _scope: caller[0])
-    monkeypatch.setattr(authorization_request, "enforce_credential_rule", lambda *_args, **_kwargs: caller[0])
+    for transport in (authorization_request, authorization_transport):
+        monkeypatch.setattr(transport, "enforce_credential_rule", lambda *_args, **_kwargs: caller[0])
+        monkeypatch.setattr(transport, "verify_authorization_context", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(authorization_transport.auth_sessions, "origin_session_active", active)
-    monkeypatch.setattr(authorization_transport, "verify_authorization_context", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(authorization_transport, "enforce_credential_rule", lambda *_args, **_kwargs: caller[0])
 
     with store_thread(stored), socket.socket() as listener:
         until(lambda: lineage_is_current(stored))
@@ -274,8 +274,9 @@ def test_a_save_whose_reply_filter_is_stopped_never_says_that_nothing_was_saved(
 
 
 def test_a_stopped_read_around_the_dispatcher_refuses_one_call(endpoint, monkeypatch):
-    """The dispatcher has answered. A step of the surface around it, such as a notice, is the last that can stop."""
-    from evermatter import page_names
+    """The dispatcher has answered. A step of the surface around it, such as a recall's notices of the caller's saves,
+    can still stop."""
+    from evermatter import page_names, write_intake_recall
 
     def stops(*_args, **_kwargs):
         raise governance_store.GovernanceStoreBusy
@@ -283,6 +284,9 @@ def test_a_stopped_read_around_the_dispatcher_refuses_one_call(endpoint, monkeyp
     with monkeypatch.context() as cut:
         cut.setattr(page_names, "name_released_reply", stops)
         answer = endpoint.call(endpoint.owner, "remember", key="quokka-census-notice", **SAVE)
+        cut.setattr(write_intake_recall, "read", stops)
+        recalled = endpoint.call(endpoint.owner, "recall_context", turn="quokka census")
+    assert refusal(recalled)["code"] == "QUERY_BUSY", recalled.text
     assert refusal(answer)["code"] == "MUTATION_ACKNOWLEDGEMENT_PENDING", answer.text
     assert "Nothing was saved" not in answer.text and "Send the same request again" in answer.text
     assert len(saved_pages(endpoint.root)) == 1
