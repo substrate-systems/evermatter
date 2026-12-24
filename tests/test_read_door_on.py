@@ -692,6 +692,88 @@ def test_a_hidden_page_in_the_second_reply_withdraws_the_command_whatever_the_st
     assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["read_memory"]["classes"]
 
 
+MOORINGS, FOG = (f"evermatter://memory/00000000-0000-4000-8000-0000000000{end}" for end in ("a1", "b2"))
+
+
+def mapped(*refs, stale: bool = False, state: str = "Moored at noon.") -> dict:
+    """A recall whose map holds these pages, and what it says of each."""
+    return {"user_summary": "Memory found one lead.",
+            "map": {"stale": stale, "items": [{"ref": ref, "state": state} for ref in refs]}}
+
+
+#: What the worker says while it holds the map of before a page was saved, and what it says without that map.
+EARLIER, LATER = mapped(MOORINGS, stale=True), mapped(MOORINGS, FOG)
+
+
+@pytest.fixture
+def recalls(on, monkeypatch):
+    """Serve one recall and give the count of its comparison. ``worker`` has its replies in order, and one that is stale
+    has the mark of that. The engine answers right when it is asked once more."""
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"recall_context": "activate_context"}))
+    monkeypatch.setattr(DOOR, "_held", type(DOOR._held)())
+
+    def served(engine, *worker, lets_go=(MOORINGS, FOG)):
+        def in_door(attempt):
+            attempt.command, attempt.lets_go = read_door.RECALL, set(lets_go).__contains__
+            return mcp(engine if len(on.in_door) == 1 else LATER)
+
+        def in_worker():
+            reply = worker[len(on.in_worker) - 1]
+            assert read_door.asked_again() and read_door.asked_anew() is (len(on.in_worker) == 2)
+            if reply["map"]["stale"]:
+                read_door.left_behind()
+            return mcp(reply)
+
+        async def scenario():
+            async with on:
+                on.engine, on.worker = in_door, in_worker
+                assert await on.read("recall_context", gets=engine) == "served"
+                found = await on.compared("activate_context")
+                assert len(on.in_worker) == len(worker), "the worker was asked as often as expected"
+                return {**found["not_compared"], **{verdict: found[verdict]["count"] for verdict in ("same", "differs")}}
+
+        return asyncio.run(scenario())
+
+    return served
+
+
+def test_a_page_saved_since_the_workers_map_was_built_takes_no_recall_from_the_door(on, recalls):
+    """Catches a right engine that loses the command after a save. The index and the catalogue hold the new page, so the
+    engine names it, and the worker still serves its map of before."""
+    assert recalls(LATER, EARLIER, LATER) == {"same": 1, "differs": 0}
+    assert len(on.in_door) == 1, "the reply that left is the one that is judged"
+    assert DOOR.status()["withdrawn"] == {}
+
+
+@pytest.mark.parametrize("engine", [
+    mapped(MOORINGS), mapped(FOG), mapped(MOORINGS, FOG, state="Moored at dusk."),
+], ids=["a memory of before the save that calls itself current", "a live page that is gone", "a wrong current state"])
+def test_a_fault_beside_an_earlier_map_takes_the_recall_from_the_door(on, recalls, engine):
+    """Catches a fault that looks like the worker's own lag, also when the engine would answer right a moment later."""
+    assert recalls(engine, EARLIER, LATER) == {"same": 0, "differs": 1}
+    assert len(on.in_door) == 1 and list(DOOR.status()["withdrawn"]) == ["activate_context"]
+
+
+@pytest.mark.parametrize("second", [mapped(MOORINGS), EARLIER], ids=["without its map", "still with it"])
+def test_a_page_that_the_door_did_not_let_go_counts_at_once_whatever_map_the_worker_has(on, recalls, second):
+    """Catches a hidden page that goes on being served for as long as the worker is behind."""
+    assert recalls(LATER, EARLIER, second, lets_go=(MOORINGS,)) == {"same": 0, "differs": 1}
+    assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["activate_context"]["classes"]
+
+
+def test_a_recall_that_the_worker_cannot_answer_without_its_earlier_map_is_not_compared(on, recalls):
+    """Catches a difference that counts, or one that is forgotten, while nobody knows which of the two is right."""
+    assert recalls(LATER, EARLIER, EARLIER) == {"worker_behind": 1, "same": 0, "differs": 0}
+    assert DOOR.status()["withdrawn"] == {}
+
+
+def test_an_earlier_map_in_the_second_read_neither_confirms_nor_clears_a_wrong_reply(on, recalls):
+    """Catches a doubt that the worker's lag takes out of the count, or that it turns into a proof."""
+    assert recalls(mapped(FOG), mapped(MOORINGS), EARLIER) == {"same": 0, "differs": 1}
+    assert DOOR.status()["withdrawn"] == {}
+
+
 @pytest.fixture
 def next_door(on, monkeypatch):
     """Starts a door as the service manager does after the last one ended: a new process that opens the same store."""

@@ -64,6 +64,7 @@ from evermatter import (  # noqa: E402
     find,
     hook_cadence_carrier,
     ranking_config,
+    read_door_recall,
     read_engine_client,
     read_engine_recall_day,
     read_engine_recall_state,
@@ -71,6 +72,7 @@ from evermatter import (  # noqa: E402
     readiness,
     recall_migration,
     records_rows,
+    reply_judge,
     semantic_contract,
     source_corrections,
     state_migration,
@@ -546,6 +548,9 @@ def same_parts(
                     refused[turn] = served.reason
                     continue
                 assert served.records or not turn.strip(), (turn, "the reply names no page that the door could decide")
+                lets_go = read_door_recall.let_go(served)
+                unplaced = [name for name in reply_judge.only_named(served.reply.get("map"), {}) if not lets_go(name)]
+                assert not unplaced, (turn, unplaced, "beside an earlier map of the worker's, these would count as hidden pages")
                 # The number by which a page read and a search name the store's state as well.
                 assert served.revision == committed(vault_root)
                 reached += len(packet.get("turn_slice", {}).get("items", ()))

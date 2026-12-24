@@ -13,6 +13,7 @@ are the worker's alone: the engine refuses a recall that may carry one. The voca
 from __future__ import annotations
 
 import functools
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,30 @@ def withheld(root: Path, answer: read_engine_client.EngineReply, arguments: dict
             if ownership.owned(root, path) is not None:
                 egress.release_level_for(root, path)
     return kept_back
+
+
+def let_go(answer: read_engine_client.EngineReply) -> Callable[[str], bool]:
+    """Whether ``withheld`` decided the release of a page that the reply names by this name, when it kept nothing back.
+    False when nothing here can tell.
+
+    A topic of the map is a word of the vault's vocabulary and no page. A short id stands beside the reference of the page
+    or the collection that it is of, which is decided by itself."""
+    from . import context_views, memory_refs, page_ids, structured_collections
+
+    def owner(name: str) -> str:
+        """The page or collection that the name belongs to: its id for a reference to it, to a unit or to a row of it."""
+        page = name.partition("#")[0]
+        row = structured_collections.parse_row_ref(page)
+        return memory_refs.parse_memory_ref(page) or (row[1] if row else name)
+
+    released = frozenset(owner(str(record[key])) for record in answer.records for key in ("path", "unit") if record.get(key))
+
+    def lets_go(name: str) -> bool:
+        view = context_views.parse_view_ref(name)
+        return (owner(name) in released or page_ids.is_page_id(name)
+                or view is not None and view.kind == context_views.VIEW_TOPIC)
+
+    return lets_go
 
 
 def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client.EngineReply, session: Any) -> None:

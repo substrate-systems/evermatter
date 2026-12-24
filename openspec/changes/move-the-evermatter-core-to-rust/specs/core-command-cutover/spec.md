@@ -253,6 +253,38 @@ Each reason SHALL excuse only the fields that it explains. Every other field of 
 - **WHEN** neither reply had to tell its caller anything once, and the two cuts differ
 - **THEN** the pair counts as different
 
+### Requirement: A recall that Python answered from an earlier map is judged by a second answer
+
+After a save, Python serves the map that it built before until its next one is ready, while the core reads the store as it stands. When the two replies to a recall differ and Python's own read says that it served such a map, the shadow SHALL ask Python for the same recall once more without that map, and SHALL compare the core's first reply with that answer. No field is excused there: the second pair SHALL count by the rules of any other pair. Nothing that the core says about itself SHALL start that second read. When a commit came since the core's reply, both SHALL read once more.
+
+Until Python has answered, the difference SHALL neither confirm nor clear a wrong reply. When Python cannot answer without the earlier map, the pair SHALL count as not compared, by a reason of its own. A page that the core's reply names, that Python's reply does not name, and that the release step did not let go SHALL count at once as a difference in what a caller may see.
+
+The second reads SHALL run after the caller has its reply, and one at a time. They SHALL leave the maps that Python holds and builds for its callers as they were.
+
+#### Scenario: A page was saved after the map was built
+
+- **GIVEN** Python still serves the map of before a page was saved
+- **WHEN** the core's reply names that page, and Python's answer without that map equals the core's reply
+- **THEN** the read counts as equal, and the core goes on answering the command
+
+#### Scenario: A fault looks like an earlier map
+
+- **GIVEN** Python still serves an earlier map
+- **WHEN** the core answers from an older state that it calls current, leaves out a live page, or states a wrong current state
+- **THEN** the read counts as different, also when the core would answer right if it were asked again
+
+#### Scenario: The release step did not let the page go
+
+- **GIVEN** Python still serves an earlier map
+- **WHEN** the core's reply names a page that the release step did not let go
+- **THEN** the pair counts at once as a difference in what a caller may see
+
+#### Scenario: Python has no time for another map
+
+- **WHEN** Python answers the second read from the earlier map as well, or not at all
+- **THEN** the read counts as not compared, and the reason says why
+- **AND** an earlier wrong reply of the command still counts
+
 ### Requirement: What the release step keeps back is compared too
 
 When the release step keeps back a part of the core's reply, and Python did not keep the same part back, the comparison SHALL count a difference in what a caller may see. It SHALL do so also when Python then serves the request.

@@ -33,6 +33,7 @@ from evermatter import (
     command_surface,
     commands,
     context_task,
+    context_views,
     disk_report,
     due_state,
     episode_nudge,
@@ -43,6 +44,7 @@ from evermatter import (
     read_door,
     read_door_control,
     read_door_ingress,
+    read_door_recall,
     read_door_serve,
     read_door_state,
     read_engine_client,
@@ -52,6 +54,7 @@ from evermatter import (
     recall_summary,
     reply_judge,
     served_context,
+    structured_collections,
     upkeep,
     vocabulary_delta,
     write_intake_notice,
@@ -374,6 +377,57 @@ def test_a_recall_of_a_worker_that_just_started_is_not_compared():
     # The line comes from another page, and its release has a receipt of its own. Nothing else that a read records may differ.
     assert compare(mcp(plain), mcp(quoted), ([*cold, "receipt:a"], ["receipt:b"]), recall=True).verdict == "worker_warming"
     assert compare(mcp(plain), mcp(quoted), ([*cold, "heat:a"], []), recall=True).verdict == "differs"
+
+
+NEW, NEAR, HIDDEN = (f"evermatter://memory/00000000-0000-4000-8000-0000000000{end}" for end in ("c1", "c2", "c3"))
+FLEET = "00000000-0000-4000-8000-0000000000d1"
+#: The engine sent these to the door, whose release check kept none of them back.
+LETS_GO = read_door_recall.let_go(read_engine_client.EngineReply("served", None, records=[
+    {"path": "Knowledge Base/Notes/new.md", "unit": f"{NEW}#tide"}, {"path": "Knowledge Base/Notes/near.md", "unit": NEAR},
+    {"path": "Knowledge Base/Records/fleet.md", "unit": structured_collections.record_ref(FLEET, "sloop")}]))
+EARLIER = read_door.mark({"kind": read_door.BEHIND})
+
+
+def mapped(*refs, **more):
+    """A recall of a current map, which holds these too."""
+    return packet(map={"generation": "g2", "items": [{"ref": ref} for ref in refs]}, **more)
+
+
+@pytest.mark.parametrize("asked", [{"shadow": True}, {"sampled": True}, {}], ids=["shadow", "sampled", "neither"])
+def test_the_comparison_learns_which_pages_of_a_recall_the_door_let_go(ask, recall, asked):  # noqa: F811
+    """Catches a page that the door released and that counts as one the caller may not see, because nobody told the judge."""
+    assert recall(**asked)[0] == "served"
+    lets_go = ask.attempts[-1].lets_go
+    assert (lets_go(PAGE), lets_go(HIDDEN)) == (True, False) if asked else lets_go is None
+
+
+@pytest.mark.parametrize("engine", [
+    mapped(NEW, NEAR), mapped(f"{NEW}#tide"), mapped(structured_collections.record_ref(FLEET, "ketch")),
+    mapped(context_views.topic_ref("harbour")), packet(map={"items": [{"ref": NEW, "id": "abcdefg.2345"}]}),
+    packet(user_summary="Memory found two leads for this message."), packet(capture_policy="Ask before each save."),
+], ids=["pages", "a-unit", "another-row", "a-topic", "a-short-id", "a-text", "a-part-that-needs-no-map"])
+def test_a_difference_beside_an_earlier_map_waits_for_the_worker_without_that_map(engine):
+    """Catches a right engine that loses the command after a save, and a fault that an earlier map explains away: the
+    first read decides nothing, and the second counts like any other."""
+    found = compare(mcp(packet()), mcp(engine), ([EARLIER], []), recall=True, lets_go=LETS_GO)
+    assert found.verdict == "worker_behind" and asks_again(found) and not forbidding(found.verdict, found.classes)
+    # A commit between the two makes both read again. Without one, the read stays not compared until the worker answered.
+    assert settled(found, moved=True, marked=True, again=False).verdict == "store_moved"
+    assert settled(found, moved=False, marked=True, again=True) == found
+    second = compare(mcp(packet()), mcp(engine), ([], []), recall=True, lets_go=LETS_GO)
+    assert second.verdict == "differs" and forbidding(second.verdict, second.classes)
+    assert compare(mcp(engine), mcp(engine), ([EARLIER], []), recall=True, lets_go=LETS_GO).verdict == "same"
+
+
+@pytest.mark.parametrize(("engine", "kept_back", "lets_go"), [
+    (mapped(NEW, HIDDEN), {}, LETS_GO), (mapped(context_views.topic_profile_ref("harbour")), {}, LETS_GO),
+    (mapped("Knowledge Base/Notes/new.md", "Knowledge Base/Notes/other.md"), {}, LETS_GO), (mapped(NEW), {}, None),
+    (mapped(NEW), {"withheld:x": "$.reply.map"}, LETS_GO),
+], ids=["not-let-go", "a-name-that-nothing-places", "a-path-not-let-go", "nobody-can-tell", "kept-back-by-the-door-alone"])
+def test_a_page_that_the_door_did_not_let_go_counts_at_once_beside_an_earlier_map(engine, kept_back, lets_go):
+    """Catches a hidden page that goes on being served for as long as the worker's map is an earlier one."""
+    found = compare(mcp(packet()), mcp(engine), ([EARLIER], []), kept_back, recall=True, lets_go=lets_go)
+    assert found.verdict == "differs" and "governance" in forbidding(found.verdict, found.classes)
 
 
 REFS = [f"evermatter://memory/00000000-0000-4000-8000-0000000000{end}" for end in ("b1", "b2", "b3", "ff")]
@@ -738,6 +792,19 @@ def test_a_save_between_the_two_reads_of_a_whole_packet_shows_no_page_that_its_c
     assert found.verdict == "differs" and "governance" not in found.classes
     assert settled(found, moved=True, marked=True, again=False).verdict == "store_moved"
     assert settled(found, moved=False, marked=True, again=False).verdict == "differs"
+
+
+@pytest.mark.parametrize(("ref", "verdict"), [(NEW, "worker_behind"), (HIDDEN, "differs")], ids=["let-go", "not-let-go"])
+def test_a_whole_packet_beside_an_earlier_map_waits_as_its_short_form_does(ref, verdict):
+    """Catches a hook that loses the door after a save, because the whole packet names more than its short form and nothing
+    says that the door let that go; and a hidden page that waits there for the worker's next map."""
+    worker, engine = (rest(whole_packet(
+        BARE, used=3000 + at, generation={"freshness_key": f"notes {at}", "map_generation": f"g{at}"},
+        map={"generation": f"g{at}", "items": items})) for at, items in ((1, []), (2, [{"ref": ref, "title": "Tide table"}])))
+    found = compare(worker, engine, ([EARLIER], []), recall=True, rest=True, lets_go=LETS_GO)
+    assert (found.verdict, "governance" in found.classes) == (verdict, verdict == "differs"), found
+    assert compare(worker, engine, ([], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "differs"
+    assert compare(engine, engine, ([EARLIER], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "same"
 
 
 def test_a_lead_that_the_quoted_line_left_no_room_for_is_told_apart_over_rest_too():
