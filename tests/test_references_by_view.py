@@ -1209,16 +1209,21 @@ def test_the_owner_keeps_the_sources_whose_file_is_not_written_yet(tmp_path: Pat
     assert read["frontmatter"]["sources"] == kept
 
 
-@pytest.mark.parametrize("vault_backend", ["store"], indirect=True)
-def test_a_page_that_cannot_be_judged_is_withheld_before_its_file_is_written(tmp_path: Path) -> None:
-    """Catches a recalled statement that names a page with unproven classes, because the page's file is not written yet."""
-    hidden, scope = f"{NOTES}/ferry-draft.md", "01ARZ3NDEKTSV4RRFFQ69G5FD0"
-    sealed = {
+def _sealed() -> dict[str, str]:
+    """A policy that withholds each page with the tag `sealed`, wherever it is."""
+    scope = "01ARZ3NDEKTSV4RRFFQ69G5FD0"
+    return {
         "Knowledge Base/_Governance/scopes/sealed.yaml": f"governance_version: 1\nid: {scope}\nname: Sealed\ntags: [sealed]\n",
         "Knowledge Base/_Governance/rules/sealed.yaml":
             f'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD1\nscope_ids: ["{scope}"]\naudience: external\nceiling: 0\n',
     }
-    pages = {**_filler(), **sealed, PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe")}
+
+
+@pytest.mark.parametrize("vault_backend", ["store"], indirect=True)
+def test_a_page_that_cannot_be_judged_is_withheld_before_its_file_is_written(tmp_path: Path) -> None:
+    """Catches a recalled statement that names a page with unproven classes, because the page's file is not written yet."""
+    hidden = f"{NOTES}/ferry-draft.md"
+    pages = {**_filler(), **_sealed(), PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe")}
     unreadable = "---\ntitle: [\ntags: sealed\n---\n# Ferry Draft\n\nWithheld body text.\n"
     vault = _twins(tmp_path, pages, {hidden: unreadable}, "external")["A"]
     units = [
@@ -1240,9 +1245,9 @@ def test_a_page_that_cannot_be_judged_is_withheld_before_its_file_is_written(tmp
 @pytest.mark.parametrize("vault_backend", ["store"], indirect=True)
 def test_a_whole_page_is_judged_by_its_text_before_its_file_is_written(tmp_path: Path) -> None:
     """Catches a page that its own tag withholds and that reads as open, because the page's file is not written yet."""
-    vault = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe")},
-                   WITHHELD, "external")["A"]
-    hidden = next(iter(WITHHELD))
+    pages = {**_filler(), **_sealed(), PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe")}
+    hidden = f"{NOTES}/ferry-draft.md"
+    vault = _twins(tmp_path, pages, {hidden: _page("Ferry Draft", "Withheld body text.", type="insight", tags=["sealed"])}, "external")["A"]
 
     def readable() -> dict[str, bool]:
         _reset()
