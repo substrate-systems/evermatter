@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::fold;
+use crate::held;
 use crate::listing::{self, Read};
 use crate::protocol::Reason;
 use crate::read::{display_title, split_frontmatter};
@@ -143,7 +144,7 @@ impl Files {
         if !live() {
             return Err(Reason::Deadline);
         }
-        let bytes = fs::read(self.root.join(path)).ok();
+        let bytes = held::plain(&self.root.join(path)).ok().flatten();
         Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
     }
 
@@ -206,13 +207,10 @@ pub fn walk(rule: &Rule, deadline: Instant, read: Read) -> Result<Vec<String>, R
 /// The file's title, read again only when its signature changed. None for a file that is gone.
 fn title_of(rule: &Rule, path: &str, before: Option<&Kept>, deadline: Instant) -> Result<Option<Kept>, Reason> {
     let file = rule.root.join(path);
-    let gone = |error: io::Error| match error.kind() {
-        io::ErrorKind::NotFound => Ok(None),
-        _ => Err(Reason::NameUnresolved),
-    };
     let found = match fs::symlink_metadata(&file) {
         Ok(found) => found,
-        Err(error) => return gone(error),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Reason::NameUnresolved),
     };
     let signature =
         (found.mtime(), found.mtime_nsec(), found.ctime(), found.ctime_nsec(), found.size(), found.ino());
@@ -221,13 +219,11 @@ fn title_of(rule: &Rule, path: &str, before: Option<&Kept>, deadline: Instant) -
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let settled = u64::try_from(found.ctime()).is_ok_and(|changed| Duration::from_secs(changed) + TICK < now);
-    match fs::read(&file) {
-        Ok(bytes) => {
-            let title = key_of_title(title_in(path, &bytes, rule.authored(path), &|| Instant::now() < deadline))?;
-            Ok(Some(Kept { signature, settled, title }))
-        }
-        Err(error) => gone(error),
-    }
+    let Some(bytes) = held::plain(&file).map_err(|_| Reason::NameUnresolved)? else {
+        return Ok(None);
+    };
+    let title = key_of_title(title_in(path, &bytes, rule.authored(path), &|| Instant::now() < deadline))?;
+    Ok(Some(Kept { signature, settled, title }))
 }
 
 /// `vault.title_key_from_bytes`: the key of the title that a page's bytes give. The only refusal is the deadline: a

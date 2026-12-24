@@ -1,4 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -19,7 +20,7 @@ impl Vault {
         let root = above.join("vault");
         fs::create_dir_all(&root).unwrap();
         fs::create_dir_all(above.join("out")).unwrap();
-        assert!(is_native(&root), "this test needs a temporary folder on one of the file systems of `NATIVE`");
+        assert!(is_told(&File::open(&root).unwrap()), "this test needs a temporary folder on one of the file systems of `NATIVE`");
         Vault { above, root }
     }
 }
@@ -294,7 +295,7 @@ fn a_listing_goes_on_where_the_time_ran_out() {
         let mut held = listing.lock();
         let tree = held.tree.as_mut().unwrap();
         let unread = (0..10).map(|at| at.to_string()).find(|name| !tree.folders.contains_key(name.as_str())).unwrap();
-        tree.folder(&unread, Instant::now()).err()
+        tree.folder(&Root::open(&vault.root).unwrap(), &unread, Instant::now()).err()
     };
     assert_eq!((late, count(&listing)), (Some(Reason::Deadline), 5));
     shell.make("mv 9 10 && rm 0/x.md");
@@ -338,10 +339,23 @@ fn a_new_root_and_a_name_that_is_no_text_are_seen() {
     assert_kept(&listing, &vault.root);
 }
 
-/// Catches a listing that is kept where a change can come without an event.
+/// Catches a listing that is kept where a change can come without an event. `/proc` is a mount on each Linux system, so
+/// this needs no right to make one.
 #[test]
 fn nothing_is_kept_on_another_file_system_or_above_a_mount() {
-    assert!(Tree::open(Path::new("/proc/self"), None).unwrap().is_none(), "no native file system");
+    for (root, folder) in [("/proc", ""), ("/", "proc")] {
+        let listing = Listing::new();
+        let found = listing.walk(Path::new(root), later(), |read| {
+            read("")?;
+            read(folder).map(|names| names.folders.iter().any(|name| **name == *"sys"))
+        });
+        assert_eq!((found, listing.state()), (Ok(true), "walks"), "{root}");
+    }
+}
+
+/// Catches a mount below the root that is overlooked, and one elsewhere that costs a walk.
+#[test]
+fn only_a_mount_below_the_root_counts() {
     let table = b"21 1 8:1 / / rw - ext4 /dev/a rw\n\
         22 21 0:5 / /srv/tide\\040log/Pictures rw shared:1 - fuse.x x rw\n\
         23 21 0:6 / /srv/quay rw - tmpfs tmpfs rw\n";
@@ -356,4 +370,16 @@ fn nothing_is_kept_on_another_file_system_or_above_a_mount() {
     ] {
         assert_eq!(names_below(Path::new(root), table), is_above, "{root}");
     }
+}
+
+/// Catches a listing that holds a folder of the vault open between two requests: its drive could not be taken out.
+#[test]
+fn no_folder_of_the_vault_stays_open() {
+    let vault = Vault::new("open");
+    Shell::new(&vault.root).make("mkdir -p a/b && true > a/b/x.md");
+    let listing = Listing::new();
+    assert_kept(&listing, &vault.root);
+    let open = fs::read_dir("/proc/self/fd").unwrap().filter_map(|entry| fs::read_link(entry.unwrap().path()).ok());
+    let root = fs::canonicalize(&vault.root).unwrap();
+    assert_eq!(open.filter(|path| path.starts_with(&root)).collect::<Vec<_>>(), Vec::<PathBuf>::new());
 }

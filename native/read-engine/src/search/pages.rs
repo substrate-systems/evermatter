@@ -7,7 +7,6 @@ use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::fs;
 use std::rc::Rc;
 
 use rusqlite::OptionalExtension;
@@ -15,6 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::fold;
+use crate::held;
 use crate::protocol::Reason;
 use crate::read::{self, Identity, Reader};
 use crate::records::header_value;
@@ -316,10 +316,9 @@ impl<'a> Pages<'a> {
     /// The file at `path`, when its digest is one that `known` takes.
     fn file(&self, path: &str, version: i64, known: impl Fn(&str) -> bool) -> Result<Filed, Reason> {
         let file = Path::new(&self.reader.state.vault.root).join(path);
-        let whole = fs::symlink_metadata(&file).is_ok_and(|held| held.is_file());
-        let bytes = fs::read(&file).map_err(|_| Reason::ProjectionBehind)?;
+        let bytes = held::plain(&file).ok().flatten().ok_or(Reason::ProjectionBehind)?;
         let hash = sha256::hex_digest(&bytes);
-        if !whole || !known(&hash) {
+        if !known(&hash) {
             return Err(Reason::ProjectionBehind);
         }
         Ok(Filed { text: String::from_utf8(bytes).map_err(|_| Reason::PageUnported)?, version, hash })
