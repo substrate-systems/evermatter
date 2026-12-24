@@ -496,8 +496,9 @@ def test_a_run_serves_cases_through_the_door_and_the_ratchet_fails_an_engine_tha
 def test_a_drawer_gives_many_different_requests_that_its_function_takes(name, tmp_path) -> None:
     store = tmp_path / "a store" / "collections.sqlite"
     store.parent.mkdir()
+    # A page has one history, so a drawer of histories can only draw as many requests as there are pages.
     pages = {f"Notes/Insights/Bench plane {at}.md": ({"supersedes": [f"[[Bench plane {at - 1}]]"]} if at % 4 == 1 else {},
-                                                      f"---\ntitle: x\n---\nThe iron was honed. <!-- grit:{at} -->\n") for at in range(12)}
+                                                      f"---\ntitle: x\n---\nThe iron was honed. <!-- grit:{at % 12} -->\n") for at in range(150)}
     pages |= {f"Sources/Workshop/Lesson {at}.md": ({}, "Oak moves across the grain.") for at in range(12)}
     pages |= {"Notes/bare.md": (None, ""), "Notes/picture.png": ({}, "no page")}
     with closing(sqlite3.connect(store)) as conn, conn:
