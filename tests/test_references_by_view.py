@@ -682,7 +682,7 @@ def test_an_edit_by_the_bare_id_of_a_withheld_page_answers_as_for_an_absent_page
             ) for variant, vault in vaults.items()}, guess)
             assert "NOT_FOUND" in _text(refused), refused
             _tells_nothing(refused, guess, ("quiet", "otter", "Hidden Draft"))
-    assert b"Withheld body text." in page_bytes(vaults["A"], f"{WITHHELD_DIR}/{NAME}.md")
+    assert b"Withheld body text on" in page_bytes(vaults["A"], f"{WITHHELD_DIR}/{NAME}.md")
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)
