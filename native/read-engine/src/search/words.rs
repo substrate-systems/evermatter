@@ -24,7 +24,7 @@ pub struct Unit {
     pub run: bool,
 }
 
-/// `SCRIPTIO_CONTINUA_BLOCKS`: the blocks of the scripts that write no space between words.
+/// `text_scripts.SCRIPTIO_CONTINUA_BLOCKS`: the blocks of the scripts that write no space between words.
 const UNSPACED: [(u32, u32); 28] = [
     (0x0E00, 0x0E7F), (0x0E80, 0x0EFF), (0x1000, 0x109F), (0x1100, 0x11FF), (0x1780, 0x17FF),
     (0x19E0, 0x19FF), (0x2E80, 0x2EFF), (0x2F00, 0x2FDF), (0x3000, 0x303F), (0x3040, 0x309F),
@@ -43,7 +43,7 @@ const SPECIAL: [(u32, u32); 11] = [
 
 /// The scripts whose stemmers are not ported: Greek, Cyrillic and Armenian.
 const FOREIGN: [(u32, u32); 6] = [
-    (0x0370, 0x052F), (0x0530, 0x058F), (0x1C80, 0x1C88), (0x1F00, 0x1FFF), (0x2DE0, 0x2DFF), (0xA640, 0xA69F),
+    (0x0370, 0x052F), (0x0530, 0x058F), (0x1C80, 0x1C8F), (0x1F00, 0x1FFF), (0x2DE0, 0x2DFF), (0xA640, 0xA69F),
 ];
 
 const LATIN: [(u32, u32); 10] = [

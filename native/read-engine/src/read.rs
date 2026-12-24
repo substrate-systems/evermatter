@@ -56,7 +56,7 @@ const RAW_ROLES: [&str; 2] = ["source", "evidence"];
 /// (`note_types.SPEC.fields`). An entry that sets another (`parent`, `status`, `replaced_by`) refuses.
 const INERT_ENTRY_KEYS: [&str; 4] = ["label", "description", "attributes", "guidance"];
 
-/// `page_ids._ID_PATTERN` and `HEAD_CHARS`: a short id is 7 base32 characters, a dot and 4 more.
+/// `page_ids.HEAD_CHARS`: a short id is 7 base32 characters, a dot and 4 more (`_ID_PATTERN`).
 const HEAD_CHARS: usize = 7;
 const VERSION_CHARS: usize = 4;
 

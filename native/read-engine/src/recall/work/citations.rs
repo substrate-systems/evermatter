@@ -12,8 +12,9 @@ use crate::recall::handed::Ledgers;
 use crate::recall::parts::{self, Draft, Part};
 use crate::recall::{pyjson, Recall};
 
-/// `page_citations.RECALL_HITS` and `RECALL_CITATIONS`.
+/// `page_citations.RECALL_HITS`.
 const LEADS: usize = 10;
+/// `page_citations.RECALL_CITATIONS`.
 const LISTED: usize = 3;
 /// `page_citations._HIT_ITEM`: what a lead keeps of a citation.
 const KEPT: [&str; 4] = ["ref", "label", "collection_title", "field"];
