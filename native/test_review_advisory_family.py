@@ -547,7 +547,9 @@ def python_writer() -> None:
 
 def test_a_race_loses_no_decision(binary, tmp_path):  # noqa: F811
     """Each save names the file that it replaced and the one that it made, which gives the order of all. Python alone
-    then does the same in that order and has to give every reply and the last file."""
+    then does the same in that order and has to give every reply and the last file. A dismissal waits for its lock with
+    the stamp that was the newest when it was made, so Python is told that stamp, and it has to have been the newest at
+    some time since this writer's save before."""
     raw = stored(state(surfaced=shown((ITEM, FIRST, "2026-07-01T10:00:00Z"), (NEXT, SECOND, "2026-07-01T10:00:00Z"))))
     store = new_vault(tmp_path / "shared", raw)
     asked = {f"{writer}:{n}": raced(writer, n) for writer in range(4) for n in range(EACH_WRITER)}
@@ -571,17 +573,29 @@ def test_a_race_loses_no_decision(binary, tmp_path):  # noqa: F811
     after = {tuple(answer["vocabulary"]["before"]): answer for answer in answers}
     assert len(after) == len(answers), "two writers replaced one file"
     alone, at, order = new_vault(tmp_path / "alone", raw), first, []
+
+    def newest() -> dict[str, str | None]:
+        return {ADVISORY + item: review_state.last_surfaced_fingerprint(alone.vault_root, item) for item in (ITEM, NEXT)}
+
+    shown_then, since, waited = [newest()], Counter(), 0
     while (answer := after.get(at)) is not None:
         at = tuple(answer["vocabulary"]["after"])
         order.append(answer["name"])
-        each = asked[answer["name"]]
+        each, writer = asked[answer["name"]], answer["name"].split(":")[0]
         if isinstance(each, Asked):
+            if each.kind == "advisory":
+                item, seen = each.call["item_id"], json.loads(answer["reply"])["fingerprint"]
+                assert seen in {then[item] for then in shown_then[since[writer]:]}, answer["name"]
+                waited += seen != shown_then[-1][item]
+                each = replace(each, call={**each.call, "item_id": None, "ref": item, "expected_fingerprint": seen})
             assert python(alone, each) == (answer["reply"], None), answer["name"]
         else:
             python_does(alone, each)
+        shown_then.append(newest())
+        since[writer] = len(shown_then) - 1
     assert len(order) == len(answers) and at == vocabulary_review_index._signature(store.path)
     turns = sum(one.split(":")[0] != two.split(":")[0] for one, two in zip(order, order[1:], strict=False))
-    print(f"{len(order)} saves, {len(asked) - len(order)} stamps that found the lock busy, {turns} times another writer than before")
+    print(f"{len(order)} saves, {len(asked) - len(order)} stamps that found the lock busy, {turns} times another writer than before, {waited} dismissals of a stamp that was no longer the newest")
     assert turns >= 40 and len(order) >= 2 * EACH_WRITER + 20
     assert content(store) == content(alone)
 
