@@ -78,8 +78,8 @@ _PSM_VERTICAL = "5"
 _ALLOCATOR_TOKENS = ("bad_alloc", "malloc", "calloc", "realloc")
 
 # The limit of one pass in seconds of processor time: a base, an amount for each megapixel and model, and a ceiling.
-# They leave the slowest synthetic page that was measured at least four times what it needs, so a processor of a quarter
-# of that speed still finishes a healthy pass.
+# The aim is at least four times what a dense page needs, so that a processor of a quarter of the speed still finishes
+# a healthy pass.
 _PASS_BASE_SECONDS = 60.0
 _PASS_SECONDS_PER_MEGAPIXEL_AND_MODEL = 2.0
 _PASS_CEILING_SECONDS = 1800.0

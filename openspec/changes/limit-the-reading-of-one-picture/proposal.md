@@ -4,7 +4,7 @@ Image OCR has no limit. A personal install can list many models, and a picture i
 
 ## What Changes
 
-- Each OCR pass gets a limit in processor time: 60 seconds and 2 more for each megapixel and model, at most 1,800. The picture's size and the number of models are what makes a pass slow. The limit leaves the slowest synthetic page that was measured at least four times what it needs, so a processor of a quarter of the speed still finishes a healthy pass. The whole picture has the time of two passes.
+- Each OCR pass gets a limit in processor time: 60 seconds and 2 more for each megapixel and model, at most 1,800. The picture's size and the number of models are what makes a pass slow. The aim is at least four times what a dense page needs, so that a processor of a quarter of the speed still finishes a healthy pass. The whole picture has the time of two passes.
 - A pass that hangs is one whose processor time did not grow over ten minutes of looks. Looks are counted and not the clock, so neither a crowded machine nor one that slept ends a healthy pass.
 - Tesseract runs on one thread and at a low priority. The media process already lowers its own priority and Tesseract inherits it, so a reading is lowered only when its caller was not.
 - A pass that reaches its limit is ended with every child of its own. When it was the pass with all listed models, the picture is read once more with the models of its detected script, inside what is left of its limit. What a finished pass read is kept.
