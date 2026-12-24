@@ -75,7 +75,8 @@ pub enum Refusal {
 pub type Signature = [i64; 5];
 
 /// The vocabulary index still describes the file `before`, so it reports warming until Python passes both signatures
-/// to `vocabulary_review_index.publish_delta`.
+/// to `vocabulary_review_index.publish_delta`. Python does so under the state lock while the file is still `after`, and
+/// rebuilds the index there when another save came first: a mark that comes late would leave it warming for good.
 #[derive(Debug, Serialize)]
 pub struct VocabularyBehind {
     pub before: Option<Signature>,
@@ -112,14 +113,15 @@ pub fn replace(
     let _state = place.state.hold(Refusal::StateBusy)?;
     reached("locked");
     let domain = place.domain.hold(Refusal::DomainBusy)?;
-    let folder = Folder::open(&place.file)?;
-    let stored = folder.read(read_limit)?;
+    let stored = Folder::open(&place.file)?.read(read_limit)?;
     reached("read");
     drop(domain);
     let (bytes, before) = stored.unzip();
     let applied = change(bytes.as_deref()).map_err(Refusal::Change)?;
     let _domain = place.domain.hold(Refusal::DomainBusy)?;
-    let after = folder.publish(applied.bytes.as_bytes(), before)?;
+    // By its path once more, as Python opens it: a tree that was put in place of this one since the read must get the
+    // change or refuse it, never the tree that was moved away.
+    let after = Folder::open(&place.file)?.publish(applied.bytes.as_bytes(), before)?;
     Ok(after.map_or(Outcome::Unsettled, |after| {
         Outcome::Saved { reply: applied.reply, vocabulary: VocabularyBehind { before, after } }
     }))
@@ -234,24 +236,19 @@ impl Folder {
 
     /// `reserved_paths._read_owner_bytes`.
     fn read(&self, limit: usize) -> Result<Option<(Vec<u8>, Signature)>, Refusal> {
-        self.check()?;
         let Some((file, seen)) = self.state()? else { return Ok(None) };
         if seen.len() > limit as u64 {
             return Err(Refusal::StateTooLarge);
         }
         let mut bytes = Vec::with_capacity(seen.len() as usize);
         (&file).take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|_| Refusal::StateUnsafe)?;
-        if bytes.len() > limit {
-            return Err(Refusal::StateTooLarge);
-        }
-        // `publish` compares this once more, so a file that changed under the read is never built upon.
+        // `publish` compares this once more, so a file that changed or grew under the read is never built upon.
         Ok(Some((bytes, signature(&seen))))
     }
 
     /// `reserved_paths._publish_owner_bytes` with `held_fs.publish_bytes`: a flushed temporary file takes the state's
     /// name, then the folder is flushed. None when the file is in place and the rest failed.
     fn publish(&self, bytes: &[u8], before: Option<Signature>) -> Result<Option<Signature>, Refusal> {
-        self.check()?;
         if self.state()?.map(|(_, seen)| signature(&seen)) != before {
             return Err(Refusal::StateChanged);
         }
