@@ -22,6 +22,7 @@ from test_read_door_service import (
 from test_read_page_parity import built_engine  # noqa: F401 - the fixture is used by name
 
 from evermatter import access, kbdir, read_door, reply_judge
+from evermatter.vault_store.read import _REBUILDING_NOTICE
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -46,7 +47,10 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
         found.mcp("manage_memory", {
             "operation": "files.delete", "arguments": {"path": worn["path"], "confirm": True}}, found.owner)
         found.table = uploaded(found, "levels.csv", "station,level,read_on\nHeron gauge,4.2,2026-01-04\nGrebe gauge,3.1,2026-02-11\n")
-        found.protected = uploaded(found, "depths.json", '[{"station": "Plover marker", "depth": 5.1}]', raw_protection="1")
+        found.protected = found.mcp("save_evidence", {
+            "scope": "harbor", "category": "protected", "name": "depths.json", "description": "Invented depths of a harbor.",
+            "text": '[{"station": "Plover marker", "depth": 5.1}]', "options": {"raw_protection": True}, "detail": "full"},
+            found.owner)["path"]
         found.mcp("save_source", {
             "title": "How to read a gauge", "source_kind": "article", "url": URL,
             "content": "Read the gauge at the lower edge of the water.\n"}, found.owner)
@@ -56,11 +60,11 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
         yield found
 
 
-def uploaded(service, name: str, text: str, **more: str) -> str:
+def uploaded(service, name: str, text: str) -> str:
     """The path of a file that the owner uploads."""
     kept = service.ask(
         "POST", f"http://127.0.0.1:{service.local_port}/upload", headers={"authorization": f"Bearer {service.owner}"},
-        data={"scope": "harbor", "category": "protected" if more else "exports", **more}, files={"file": (name, text)})
+        data={"scope": "harbor", "category": "exports"}, files={"file": (name, text)})
     assert kept.status_code == 201, kept.text
     return kept.json().get("artifact_path") or kept.json()["path"]
 
@@ -248,11 +252,14 @@ def test_a_lookup_through_the_door_is_the_workers_reply(service):
     for name, (way, call) in ways(service).items():
         assert pages.in_time(service, call)[1] == way, name
     assert pages.receipt_count(service) - receipts == left, "the door leaves the receipts that the worker leaves"
+    # The test before puts in differences on purpose, and the counts of a release outlive a start.
+    wrong = {command: service.shadow(command)["this_release"]["differs"]["count"] for command in read_door.LOOKUPS}
     for name in ("a folder of files", "a dataset", "what links a page", "an address", "links for a draft", "tags",
                  "a note to prepare", "the context of a page", "files", "a registry", "the map"):
         command, _, call = lookups(service)[name]
         found = compared(service, command, call, "same", "differs")["this_release"]
-        assert found["sampled"] >= 1 and found["differs"]["count"] == 0, ("a served lookup and the worker's own", name, found)
+        assert found["sampled"] >= 1 and found["differs"]["count"] == wrong[command], (
+            "a served lookup and the worker's own", name, found)
 
 
 def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
@@ -271,6 +278,8 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
         "files": service.page["path"],
         "the map": service.linked["path"],
     }
+    # What the rows of links decide.
+    linked = ("what links a page", "the context of a page", "the map")
     before = {}
     for name, word in shown.items():
         found, way = pages.in_time(service, ways(service)[name][1])
@@ -283,9 +292,19 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
     try:
         for name, word in shown.items():
             found, way = pages.in_time(service, ways(service)[name][1])
-            assert way != "served" and word not in found.text, name
+            assert way != "served", name
+            if name in linked:
+                # Python's own rows of links follow a change of access only later, and its reply says so until then.
+                assert way == "governance" and (word not in found.text or _REBUILDING_NOTICE in found.text), found.text
+            else:
+                assert word not in found.text, name
     finally:
         rules.unlink()
-    for name in shown:
-        assert pages.in_time(service, ways(service)[name][1])[1] == "served", name
-        assert answered(ways(service)[name][1]) == before[name], name
+
+    def left(name: str) -> bool:
+        call = ways(service)[name][1]
+        return pages.in_time(service, call)[1] != "served" or answered(call) != before[name]
+
+    # The rows of links follow a change of access a moment later, and Python answers until then.
+    service.until(lambda: not any(map(left, linked)), 120)
+    assert not [name for name in shown if left(name)]

@@ -284,8 +284,8 @@ def test_links_are_what_the_connections_are_asked_for_without_an_operation(look)
 def test_what_a_lookup_cannot_be_served_for_is_known_before_the_engine_works(look, monkeypatch):
     """Catches a save, a contract or a list for review that waits for the engine's refusal, and a vault that moved while its state was
     read or whose store is away, which ends as a fault of the door."""
-    assert look("connect_memory", {"operation": "accept-relation", "path": PAGE}, {})[0] == "args_unported"
-    assert look("manage_memory_file", {"operation": "create", "path": PAGE}, {})[0] == "args_unported"
+    assert look("connect_memory", {"operation": "accept-relation", "path": PAGE}, {})[0] == "not_a_read"
+    assert look("manage_memory_file", {"operation": "create", "path": PAGE}, {})[0] == "not_a_read"
     assert look("schema_memory", {"operation": "inspect", "name": "plan"}, {})[0] == "args_unported", "a contract"
     assert look("schema_memory", {"operation": "infer", "subject": "relations"}, {})[0] == "args_unported"
     assert look("review_memory", {"mode": "stale"}, {})[0] == "args_unported"
@@ -315,8 +315,8 @@ def test_what_a_lookup_cannot_be_served_for_is_known_before_the_engine_works(loo
     ("connect_memory", LINKS, [], []),
     ("review_memory", CHANGED, {"target_path": PAGE, "timelines": [], "truncation": []}, []),
     ("review_memory", TAGS, tagged(), []),
-    ("connect_memory", GRAPH, graph(node(PAGE), node(f"{SHELF}/gone.md", placeholder=True)), [{"path": PAGE}]),
-    ("connect_memory", {"operation": "suggest-relations", "draft_title": "Elm"}, related(PAGE, "draft:Elm"), [{"path": PAGE}]),
+    ("connect_memory", GRAPH, graph(node(OTHER), node(f"{SHELF}/gone.md", placeholder=True)), [{"path": OTHER}]),
+    ("connect_memory", {"operation": "suggest-relations", "draft_title": "Elm"}, related(OTHER, "draft:Elm"), [{"path": OTHER}]),
     ("manage_memory_file", FILES, listing((f"{SHELF}/tools", "directory")), []),
     ("manage_memory_file", TRASH, trash(), []),
     ("manage_memory_file", TRASH, trash(thrown("directory")), BINNED[1:]),
@@ -334,7 +334,9 @@ def test_what_is_of_no_single_page_leaves_while_the_governance_stands(look, vaul
     way, served, _ = look(command, arguments, reply, records)
     assert (way, served) == ("served", reply)
     deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
-    assert look(command, arguments, reply, records, meanwhile=deny)[::2] == ("governance_moved", [])
+    # The trash holds the records of its files, and a policy lets none of them go.
+    said = "withheld" if records and arguments is TRASH else "governance_moved"
+    assert look(command, arguments, reply, records, meanwhile=deny)[::2] == (said, [])
 
 
 @pytest.mark.parametrize(("command", "arguments", "reply", "intents"), [

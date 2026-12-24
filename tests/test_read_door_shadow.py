@@ -36,7 +36,7 @@ from evermatter import (
     state_paths,
     write_intake_notice,
 )
-from evermatter.governance import principal
+from evermatter.governance import connector_boundary, principal
 from evermatter.lease_coordinator import start_embedded
 from evermatter.read_door_process import DOOR, Door, Gate
 from evermatter.read_door_shadow import (
@@ -786,6 +786,8 @@ def halves(vault, shadow, monkeypatch):
     monkeypatch.setattr(DOOR, "link", SimpleNamespace(marks=lambda copy: [], dropped=0))
     monkeypatch.setattr(DOOR, "shadowed", read_door.Routes(
         {"read_page": "read_memory"}, {"/api/read_memory": "read_memory"}))
+    # The vault is as new as the test. By the time of its manifest that would be a change beside the first read.
+    os.utime(connector_boundary._manifest_location(vault), (0, 0))
     return Halves(vault, shadow)
 
 
@@ -826,6 +828,8 @@ RULE = "Knowledge Base/_Governance/rules/unrelated-owner.yaml"
 @pytest.mark.parametrize("change", ["the level", "a setting of the machine", "a rule", "a rule less", "the access file"])
 def test_a_changed_setting_or_rule_of_access_is_a_change_between_two_reads(vault, change):
     """Catches a right engine whose reply is held against a level or an access rule of after it, and so counts as wrong."""
+    for folder in ("scopes", "rules"):
+        ((vault / RULE).parents[1] / folder).mkdir(parents=True, exist_ok=True)
     _deny_unrelated_folder_to_owner(vault)
     if change == "a rule":
         (vault / RULE).unlink()

@@ -124,6 +124,7 @@ _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own close
     "relation_identity", "instance", "definition_key", "family", "presentation_role", "vocabulary", "eligible_nodes",
     "eligible_edges", "observed_nodes", "observed_edges", "drawn_nodes", "drawn_edges", "ranking_complete", "stage",
     "limit", "notice", "lag", "degraded",
+    "key", "max_comments", "omitted_candidate_count", "reporting_detail", "vault_id",
 })
 
 
