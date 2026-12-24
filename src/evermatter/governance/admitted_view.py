@@ -334,7 +334,7 @@ class AdmittedView:
     def parent_excluded(self, parent: str | None) -> bool:
         """Whether a page takes its scopes from `parent`, a page that the access file excludes.
 
-        An excluded parent counts as a missing one, whose child has no level (`membership._require_open_parent`).
+        An excluded parent counts as a missing one, whose child has no level (`membership.parents_withheld_by`).
         The stored scope set holds the parent's scopes, so the view asks at read time. A policy without scopes
         reads no parent, and there the child stands on its own.
         """

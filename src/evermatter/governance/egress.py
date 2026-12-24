@@ -2450,6 +2450,13 @@ def _access_withholds(vault_root: Path, path: str, who: RequestPrincipal) -> boo
     return caller_restricted(vault_root, principal=who)
 
 
+def excluded_parents(vault_root: Path, who: RequestPrincipal) -> AbstractContextManager[None]:
+    """Read scopes for `who`: a parent that `_access.yaml` withholds counts as a missing one."""
+    if access.request_indexable_filter(vault_root)[1] is None:
+        return nullcontext()
+    return membership_module.parents_withheld_by(lambda parent: _access_withholds(vault_root, parent, who))
+
+
 def _access_withholds_filter(vault_root: Path, who: RequestPrincipal) -> Callable[[str], bool]:
     """`_access_withholds` for each path of one walk.
 
@@ -8392,10 +8399,11 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
         if rel_path in scope.proven:
             membership_module.require_current_held_payload(Path(vault_root), held.inherits)
             return scope.proven[rel_path]
-        inherited, parent = membership_module.live_inherited_scopes(
-            Path(vault_root), rel_path, held.inherits, policy_module.load(Path(vault_root)),
-            parents=scope.parents,
-        )
+        with excluded_parents(Path(vault_root), effective_principal()):
+            inherited, parent = membership_module.live_inherited_scopes(
+                Path(vault_root), rel_path, held.inherits, policy_module.load(Path(vault_root)),
+                parents=scope.parents,
+            )
         proof = replace(held, scopes=(held.scopes[0] | inherited,), parent=parent)
         if parent is not None:
             scope.proven[rel_path] = proof
@@ -10313,7 +10321,8 @@ def _release_level_for_path_only_snapshot(
         ).require_classified()
 
     try:
-        scope_ids = place(None)
+        with excluded_parents(vault_root, who):
+            scope_ids = place(None)
     except membership_module.MembershipUnresolved as unresolved:
         # A folder has no classes to prove: its path alone places it.
         folder = (place_by_bytes and not isinstance(unresolved, membership_module.PlaceUnproven)
@@ -13192,9 +13201,12 @@ def deciding_scopes(
     vault_root: Path, who: RequestPrincipal, policy: Policy,
     evaluate: Callable[[frozenset[str] | None], frozenset[str] | None],
 ) -> frozenset[str] | None:
-    """The scopes that decide an item for `who`, or None to withhold it (`_unproven_scopes`)."""
+    """The scopes that decide an item for `who`, or None to withhold it (`_unproven_scopes`).
+
+    A parent that `_access.yaml` withholds from `who` lends none, like a missing one."""
     try:
-        return evaluate(None)
+        with excluded_parents(vault_root, who):
+            return evaluate(None)
     except membership_module.MembershipUnresolved as unresolved:
         return _unproven_scopes(vault_root, who, policy, unresolved, evaluate)
 
