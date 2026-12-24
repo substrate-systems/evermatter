@@ -171,7 +171,7 @@ pub fn landing(
     others: &[String],
 ) -> Derived<Option<String>> {
     let key = basename(path);
-    let mut waiting = store.prepare_cached("SELECT path FROM store_derivation_queue").map_err(unanswered)?;
+    let mut waiting = store.prepare("SELECT path FROM store_derivation_queue").map_err(unanswered)?;
     let waiting: Vec<String> =
         waiting.query_map([], |row| row.get(0)).and_then(Iterator::collect).map_err(unanswered)?;
     if waiting.iter().any(|page| page != path && basename(page) == key) {
