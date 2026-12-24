@@ -1465,10 +1465,15 @@ def _refresh_required(ref: str) -> ValueError:
 
 
 def refuse_list_on_store_thread(vault_root: Path) -> None:
-    """The list grows with the vault, and every save waits behind the store thread."""
-    from .collection_store import runtime
+    """In store mode the list grows with the vault, and every save waits behind the store thread.
 
-    if runtime.on_store_thread(vault_root):
+    A file-mode vault that keeps a collection in the store runs only a call that writes the
+    collection there. A refusal would stop such a plan after its earlier steps are committed.
+    """
+    from .collection_store import runtime
+    from .vault_store import mode
+
+    if runtime.on_store_thread(vault_root) and mode.store_mode_active(vault_root):
         raise OpError(
             "REVIEW_REFRESH_REQUIRED",
             "The relation suggestion could not be looked up inside this save. Nothing was written.",
@@ -1478,7 +1483,10 @@ def refuse_list_on_store_thread(vault_root: Path) -> None:
 
 
 def listed_item(vault_root: Path, ref: str) -> dict[str, Any]:
-    """The item of the bounded list that `ref` names. The read never runs on the store thread."""
+    """The item of the bounded list that `ref` names.
+
+    In store mode the read never runs on the store thread.
+    """
     _refuse_other_audiences(vault_root)
     wanted = parse_relation_review_ref(ref)
     refuse_list_on_store_thread(vault_root)
@@ -1503,8 +1511,8 @@ def resolve_candidate(
 ) -> ResolvedCandidate:
     """Resolve one current candidate on its page, or from the bounded list where no page is named.
 
-    With `source_path` it reads the candidate's two pages and their graph rows. The list is never
-    read on the store thread.
+    With `source_path` it reads the candidate's two pages and their graph rows. In store mode the
+    list is never read on the store thread.
     """
     _refuse_other_audiences(vault_root)
     vault_root = Path(vault_root)

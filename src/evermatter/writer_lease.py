@@ -11619,15 +11619,15 @@ def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
     ):
         return
     key, work = owed
-    earlier: bool | None = False
-    if (origin := replay_origin(command, injected, kwargs)) is not None:
+    # A replay or a redeem of the intake keeps its claim under an identity of its own, which
+    # `replay_origin` refuses to a public caller.
+    again = (write_intake._REPLAY.get() is not None  # noqa: SLF001
+             or write_intake._REDEEM.get() is not None)  # noqa: SLF001
+    if not again and (origin := replay_origin(command, injected, kwargs)) is not None:
         store = get_manager().idempotency
         if store.completed_terminal(origin.key, origin.digest) is not None:
             return
-        earlier = store.earlier_attempt_committed(origin.key, origin.digest)
-    # A replay or a redeem of the intake keeps its claim under an identity of its own.
-    again = (earlier is not False or write_intake._REPLAY.get() is not None  # noqa: SLF001
-             or write_intake._REDEEM.get() is not None)  # noqa: SLF001
+        again = store.earlier_attempt_committed(origin.key, origin.digest) is not False
     started = time.monotonic()
     try:
         # The snapshot that a list of the review queues reads.

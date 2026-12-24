@@ -5,6 +5,7 @@ The store thread serves every save in turn. Each test names the failure that onl
 
 from __future__ import annotations
 
+import contextvars
 import datetime as dt
 import hashlib
 import json
@@ -16,10 +17,23 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_collection_store_file_writers import (
+    container_of,
+    episode,
+    leaf_into_work,
+    legacy_vault,
+    migrated,
+    prepare_and_route,
+    record_an_episode,
+    titles_in_work,
+)
+from test_collection_store_migration import env as env
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault as store_vault_source  # noqa: F401
 from test_vault_store_served import call, commit, store_thread, worker_writes
 from test_vault_store_served import stored as stored  # noqa: F401  (the pytest fixture)
+from test_write_intake_redeem import _redeem
+from test_write_no_loss import _mcp, _mcp_call
 
 from evermatter import (
     activation,
@@ -28,6 +42,7 @@ from evermatter import (
     context_refs,
     due_state,
     due_state_queue,
+    episode_workflow,
     mutation_journal,
     relation_queue,
     request_budget,
@@ -39,6 +54,7 @@ from evermatter import (
     upkeep,
     vocabulary_application,
     vocabulary_review,
+    write_intake,
     writer_lease,
 )
 from evermatter import audit as audit_module
@@ -1360,3 +1376,192 @@ def test_the_file_mode_decision_needs_no_covered_point(notes, monkeypatch) -> No
 
     with _no_audit(monkeypatch):
         assert commands.op_triage_memory(notes, item_id=item["id"], action="dismiss", why=WHY)["state"] == "dismissed"
+
+
+# --- a list that is cut, or that another save moves -----------------------------------------------
+
+
+
+
+@pytest.mark.parametrize("asked", ["accept by id", "accept by ref", "dismiss by ref", "due id", "wrong id"])
+def test_a_partial_list_decides_the_item_that_it_shows(corpus, served, monkeypatch, asked: str) -> None:
+    """The cut refused the whole look-up, and a retry stopped at the same pages."""
+    _shared_source_pages(served.root, 20)
+    # The page of the suggestion sorts before the others, so the part that is read holds it.
+    item, due = _suggested(served.root), _debt(served.root)
+    # The queues behind the list take their own time, which only the due item needs.
+    seconds, slowness = (24, 1.0) if asked == "due id" else (8, 0.4)
+    not_reached: list[int] = []
+    real = relation_queue.build_queue
+
+    def cut(*args, **kwargs):
+        with monkeypatch.context() as slow:
+            _slow_measuring(slow, slowness)
+            queue = real(*args, **kwargs)
+        not_reached.append((queue.get("coverage") or {}).get("pages_not_reached", 0))
+        return queue
+
+    monkeypatch.setattr(relation_queue, "build_queue", cut)
+    with _budget(request_budget.DELIVERY_RESERVE_SECONDS + seconds):
+        if asked == "wrong id":
+            with pytest.raises(OpError) as refused:
+                _accept(served.root, {**item, "id": "aaaaaaa.bbbb"})
+            assert (refused.value.code, refused.value.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
+        elif asked == "due id":
+            assert _dismiss(served.root, due["id"])["ref"] == due["ref"]
+        elif asked == "dismiss by ref":
+            decided = call(served.root, "triage_memory", ref=item["ref"], action="dismiss", why=WHY)
+            assert (decided["ref"], decided["state"]) == (item["ref"], "dismissed")
+        else:
+            _accept(served.root, item, by=asked.rpartition(" ")[2])
+            assert "## Relations" in _text(served.root, item["from"])
+    assert not_reached[0] > 0
+
+
+def _save_during_the_list(monkeypatch, root: Path, page: str, text: str, *, when=lambda: True) -> list[bool]:
+    """Commit `text` while the next list is read, after its first statements. Returns whether it landed."""
+    graph, landed = relation_queue.epistemic_graph_module, []
+    real = graph._specific_pairs
+
+    def commit_first(*args, **kwargs):
+        if not landed and when():
+            landed.append(True)
+            # A fresh context: the save is another client's, not a part of this request.
+            contextvars.Context().run(_commit, root, page, text)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(graph, "_specific_pairs", commit_first)
+    return landed
+
+
+def _another_page() -> tuple[str, str]:
+    return f"{FOLDER}/other.md", _page(2).replace("5a1", "5e1")
+
+
+@pytest.mark.parametrize("by", ["id", "ref"])
+def test_a_save_that_lands_during_the_list_does_not_stop_an_acceptance(corpus, served, monkeypatch, by: str) -> None:
+    """Any save during the read made the whole list "warming", so a busy vault refused each acceptance."""
+    item = _suggested(served.root)
+    landed = _save_during_the_list(monkeypatch, served.root, *_another_page())
+    _accept(served.root, item, by=by)
+    assert landed
+    assert "## Relations" in _text(served.root, item["from"])
+
+
+@pytest.mark.parametrize("by", ["id", "ref"])
+def test_a_save_of_the_suggestions_own_page_during_the_list_refuses_it(corpus, served, monkeypatch, by: str) -> None:
+    """The list is older than that save, so only the check on the page can tell."""
+    item = _suggested(served.root)
+    changed = _page(3).replace("5a1", "5d1") + "\nSee [[seasonal-fare-scouting]] for the new fares.\n"
+    landed = _save_during_the_list(monkeypatch, served.root, item["from"], changed)
+    with pytest.raises((OpError, ValueError)) as refused:
+        _accept(served.root, item, by=by)
+    code = getattr(refused.value, "code", None) or str(refused.value).partition(":")[0]
+    assert landed and code in {"STALE_ITEM", "REVIEW_ITEM_CHANGED"}
+    assert "## Relations" not in _text(served.root, item["from"])
+
+
+def test_a_wrong_id_during_another_save_is_not_called_missing(corpus, served, monkeypatch) -> None:
+    """The list is older than the save, so it proves no suggestion missing."""
+    item = _suggested(served.root)
+    landed = _save_during_the_list(monkeypatch, served.root, *_another_page())
+    with pytest.raises(OpError) as refused:
+        _accept(served.root, {**item, "id": "aaaaaaa.bbbb"})
+    assert landed
+    assert (refused.value.code, refused.value.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
+
+
+@pytest.mark.parametrize("beside", ["a quiet store", "another save"])
+def test_a_queued_acceptance_is_applied(corpus, served, lists, monkeypatch, beside: str) -> None:
+    """The worker reads the list again. It asked for a caller's replay identity, which the key of a queued
+    save never has, so each queued acceptance ended as failed. A save during the list ended it too."""
+    item = _suggested(served.root)
+    real = review_ids.bind_suggestion
+
+    def by_the_worker() -> bool:
+        return write_intake._REPLAY.get() is not None
+
+    def busy_for_the_caller(*args, **kwargs):
+        if not by_the_worker():
+            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Retry shortly.",
+                          details={"committed": False, "status": "retryable"})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(review_ids, "bind_suggestion", busy_for_the_caller)
+    landed = _save_during_the_list(monkeypatch, served.root, *_another_page(), when=lambda: (
+        beside == "another save" and by_the_worker()
+    ))
+    write_intake.start(served.root)
+    try:
+        lists.clear()
+        ref = _accept(served.root, item, implicit_idempotency_scope="principal:queued")["queued_write"]["ref"]
+
+        def outcome() -> dict:
+            return write_intake.read(served.root, ref=ref)["queued_write"]
+
+        _until(lambda: outcome()["state"] in {"applied", "failed"})
+        assert outcome()["state"] == "applied", outcome()
+    finally:
+        write_intake.stop(served.root)
+    assert bool(landed) == (beside == "another save")
+    assert len(lists) >= 2 and not any(lists)
+    assert "## Relations" in _text(served.root, item["from"])
+
+
+def test_a_redeemed_acceptance_goes_on_after_a_save_during_its_list(corpus, served, monkeypatch) -> None:
+    """The refusal that keeps the call binds its suggestion from the list. Without that, no redeem applies it."""
+    item = _suggested(served.root)
+    mcp = _mcp(monkeypatch)
+    landed = _save_during_the_list(monkeypatch, served.root, *_another_page())
+    refused = _mcp_call(mcp, "decide_review_item", {
+        "review_item": item["id"], "decision": "accept", "relation": item["options"][0]["key"], "why": 17,
+    })
+    refused = refused.get("result", refused)
+    assert landed and refused["error"]["code"] == "INVALID_ARGUMENT"
+
+    ref = refused["error"]["kept"]["ref"]
+    redeemed = _mcp_call(mcp, "manage_memory", _redeem(ref, {"why": "the page states the connection"}))
+    assert redeemed.get("redeemed") == {"ref": ref, "state": "applied"}, redeemed
+    assert "## Relations" in _text(served.root, item["from"])
+
+
+# --- a file-mode vault that keeps a collection in the store -----------------------------------------
+
+
+def test_an_episode_with_a_records_step_and_an_acceptance_finishes_in_file_mode(
+    env, capsys, monkeypatch,  # noqa: F811
+) -> None:
+    """The Records step takes the whole resume to the store thread. There the acceptance was refused after
+    the record was committed."""
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
+    root = legacy_vault(env)
+    birch, acorn = (f"Knowledge Base/Notes/Insights/{name}.md" for name in ("birch", "acorn"))
+    _put(root, birch, "---\ntype: insight\ntitle: Birch\nstatus: active\n---\n# Birch\n\nA measured fact.\n")
+    _put(root, acorn, (
+        f'---\ntype: insight\ntitle: Acorn\nstatus: active\nsources:\n  - "[[{birch.removesuffix(".md")}]]"\n---\n'
+        "# Acorn\n\n## Observations\n\n- [finding] It cites the measured fact. ^acorn-fact\n"
+    ))
+    service = migrated(root, capsys)
+    try:
+        record_an_episode(root)
+        prepare_and_route(root, leaf_into_work(container_of(root)))
+        _until(lambda: _suggestions(root)["groups"])
+        group = next(group for group in _suggestions(root)["groups"] if group["path"] == acorn)
+        item = next(item for item in group["items"] if item["to"] == birch)
+        episode(root, action="prepare", candidate="link", proposal={
+            "route": "relation_only", "alternatives": [], "evidence": "complete", "title": "A link",
+            "reason": "The page cites the fact.", "target": birch,
+            "leaves": [{"leaf_key": "accept", "effect_revision": 1, "kind": "accept-relation", "args": {
+                "ref": item["ref"], "expected_hash": group["content_hash"],
+                "expected_fingerprint": item["fingerprint"], "why": "The page states the connection.",
+            }}],
+        })
+        episode(root, action="disposition", candidate="link", disposition="routed", reason="Observed.")
+        reviewed = episode(root, action="candidates")
+        resumed = episode(root, action="resume", input_revision=reviewed["input_revision"],
+                          journal_digest=reviewed["journal_digest"])
+        assert [step["outcome"] for step in resumed["executed"]] == ["committed", "committed"], resumed
+        assert "From an episode" in titles_in_work(root)
+    finally:
+        service.stop()
+    assert "## Relations" in (root / acorn).read_text(encoding="utf-8")

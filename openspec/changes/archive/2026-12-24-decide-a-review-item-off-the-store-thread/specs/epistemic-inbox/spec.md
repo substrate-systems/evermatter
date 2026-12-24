@@ -31,7 +31,7 @@ For a caller from whom nothing is withheld, a decision by id SHALL first use a s
 
 ### Requirement: A decision's queue read holds up no other save
 
-A look-up for a triage decision, or for the acceptance of a relation suggestion, SHALL run outside the store thread, under the request's budget. Small queues SHALL be read before a whole-vault pass, which one look-up per vault SHALL run at a time. When a part was not read, also an older held pass or a list that is cut, the service SHALL refuse with `REVIEW_QUEUES_WARMING` and `committed: false`, and say what helps. It SHALL answer `ITEM_NOT_FOUND` only after a complete read.
+A look-up for a triage decision, or for the acceptance of a relation suggestion, SHALL run outside a store-mode vault's store thread, under the request's budget. Small queues SHALL be read before a whole-vault pass, which one look-up per vault SHALL run at a time. When a part was not read or is old, and the rest does not hold the item, the service SHALL refuse with `REVIEW_QUEUES_WARMING` and `committed: false`, and say what helps. It SHALL answer `ITEM_NOT_FOUND` only after a complete read.
 
 #### Scenario: Other saves do not wait for a queue read
 
@@ -58,6 +58,16 @@ A look-up for a triage decision, or for the acceptance of a relation suggestion,
 
 - **WHEN** a decision names an item of a small queue on a vault whose audit takes longer than the budget
 - **THEN** the decision binds that item
+
+#### Scenario: A file-mode vault keeps a collection in the store
+
+- **WHEN** an episode writes that collection and accepts a relation suggestion in one call
+- **THEN** both steps finish, and the list may be read on the store thread
+
+#### Scenario: A part of the list holds the item
+
+- **WHEN** the budget cuts the list of relation suggestions, or another save lands while it is read, and the part that was read holds the named suggestion
+- **THEN** the decision goes on, and the write checks that suggestion again on its own page
 
 #### Scenario: A list is longer than one read
 

@@ -12226,6 +12226,7 @@ class EpistemicGraphIndex:
             activation,
             context_refs,
             relation_queue,
+            review_lookup,
             review_state,
             semantic_contract,
             vocabulary_topics,
@@ -12321,7 +12322,10 @@ class EpistemicGraphIndex:
             for position, row in enumerate(rows):
                 if budget is not None and not budget.can_afford(candidates_reserve):
                     not_reached = len(rows) - position
-                    budget.note_truncated(_RELATION_LIST_STAGE)
+                    if review_lookup.current() is None:
+                        # A look-up may find its item in the part that was read. The list says what
+                        # it did not reach, so a miss there is refused.
+                        budget.note_truncated(_RELATION_LIST_STAGE)
                     break
                 path = str(row[0])
                 view.hold(path, row[8])
@@ -13168,24 +13172,28 @@ class EpistemicGraphIndex:
                 self.vault_root, identity_snapshot
             )
         ):
-            return {
-                "status": "warming",
-                "groups": [],
-                "shown": 0,
-                "pages_shown": 0,
-                "pages_scanned": 0,
-                "pages_truncated": False,
-                "items_truncated": False,
-                "filtered": {
-                    "authored_edge": 0,
-                    "placeholder_target": 0,
-                    "decided": 0,
-                },
-                "coverage": {
-                    "eligible_pages": 0,
-                    "relation_scan_complete": False,
-                },
-            }
+            if review_lookup.current() is None:
+                return {
+                    "status": "warming",
+                    "groups": [],
+                    "shown": 0,
+                    "pages_shown": 0,
+                    "pages_scanned": 0,
+                    "pages_truncated": False,
+                    "items_truncated": False,
+                    "filtered": {
+                        "authored_edge": 0,
+                        "placeholder_target": 0,
+                        "decided": 0,
+                    },
+                    "coverage": {
+                        "eligible_pages": 0,
+                        "relation_scan_complete": False,
+                    },
+                }
+            # Another save landed during the read. The decision checks what it finds again, on the
+            # suggestion's own pages, and a miss here proves nothing.
+            review_lookup.note_unread(review_lookup.INDEXING)
         return {
             "status": "available",
             "mode": "relation-queue",
