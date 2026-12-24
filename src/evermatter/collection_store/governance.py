@@ -1630,8 +1630,16 @@ class ReleaseCache:
             self.accounted += changes
 
     def touch(self, cid, identity=None):
+        """Name a written row, or the whole collection, and drop the state proposed before it.
+
+        The next check, file name or commit then reads the rows as they are written. A proposed
+        state exists only once the transaction moved the collection's epoch or its kept state was
+        shed, so a write of many rows under an unmoved manifest drops nothing.
+        """
         if self.pending is not None:
             self.pending.setdefault(cid, set()).add(identity)
+            for include_sensitivity in (False, True):
+                self.replacements.pop((cid, include_sensitivity), None)
 
     def wrote_views(self, cid):
         """Name a collection whose projection state rows (in-place hold marks included) this transaction may write.
