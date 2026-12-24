@@ -119,7 +119,7 @@ pub enum Reason {
     EpisodeDue,
     /// The due state covers an older commit than the last one that touched a page.
     DueStateBehind,
-    /// The worker did not say in time, or could not say, what is due on the pages that the recall reaches.
+    /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
     DueRowsLate,
 }
 

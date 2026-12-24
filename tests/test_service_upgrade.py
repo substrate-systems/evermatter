@@ -995,6 +995,24 @@ def test_uv_stderr_tail_scrubs_token_only_url_userinfo() -> None:
     assert "pypi.example.com/simple/" in tail
 
 
+@pytest.mark.parametrize(
+    "login", ["user:inven/ted-word", "user:inven@ted-word", "me@example.org:inven/ted-word", "inven/ted-word", "inven?ted#word"]
+)
+def test_uv_stderr_tail_scrubs_a_url_login_that_is_not_escaped(login: str) -> None:
+    from evermatter import service_upgrade
+
+    tail = service_upgrade._uv_stderr_tail(f"error: https://{login}@index.example/simple does not answer".encode())
+    assert "inven" not in tail and "ted" not in tail and "word" not in tail
+    assert tail.startswith("error: https://") and tail.endswith("@index.example/simple does not answer")
+
+
+def test_uv_stderr_tail_keeps_a_line_without_a_login() -> None:
+    from evermatter import service_upgrade
+
+    line = "tried https://a.example/simple, then https://b.example/simple; ask help@example.org about example-pkg @ 1.0"
+    assert service_upgrade._uv_stderr_tail(line.encode()) == line
+
+
 def test_uv_stderr_tail_scrubs_labelled_password_assignments() -> None:
     from evermatter import service_upgrade
 

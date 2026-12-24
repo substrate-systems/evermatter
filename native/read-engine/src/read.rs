@@ -1369,7 +1369,7 @@ impl Reader<'_> {
                 filed.insert(path);
             }
         }
-        let shadowed = loose.titled(&wanted.title);
+        let shadowed = loose.titled(&wanted.title, &|| !self.control.late())?;
         let by_title = shadowed || !titled.is_empty();
         let (mut found, shadowed) = if by_title { (titled, shadowed) } else { (filed, loose.filed(&wanted.stem)) };
         if found.len() > 1 {

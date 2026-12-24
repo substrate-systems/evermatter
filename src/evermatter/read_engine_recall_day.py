@@ -322,9 +322,10 @@ def _episode_due(root: Path, _args: Mapping[str, Any]) -> dict[str, bool]:
 
 
 def answers(root: Path, purpose: str | None = None) -> Callable[[str, Any], dict[str, Any]]:
-    """What the worker answers when the engine asks in the middle of a recall (``ReadEngineClient.request``).
+    """What the engine is told when it asks in the middle of a recall (``ReadEngineClient.request``).
 
-    It runs in the worker, which holds the due state, as the caller of the recall.
+    It runs in the read door, as the caller of the recall. The door answers from its own copy of the due state
+    (``read_door_state.due``), so nobody asks the worker.
     """
     def answer(question: str, about: Any) -> dict[str, Any]:
         if question != "due_rows":

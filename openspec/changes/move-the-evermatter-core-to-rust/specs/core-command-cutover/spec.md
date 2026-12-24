@@ -115,13 +115,19 @@ A switch SHALL belong to one service and rest on that service's own evidence. Ev
 
 ### Requirement: A sample of what the core serves is compared
 
-While a read command is `on`, the service SHALL compare a sample of the replies that the core has served with Python's, so that every release is judged on live requests. The rules and counts of the shadow SHALL decide. A comparison SHALL begin after the reply has left, and its number and time SHALL be bounded. It SHALL rest as the shadow does. A difference that forbids a switch SHALL show in the status and in the log.
+While a read command is `on`, the service SHALL compare a sample of the replies that the core has served with Python's, so that every release is judged on live requests. The rules and counts of the shadow SHALL decide. A comparison SHALL begin after the reply has left, and its number and time SHALL be bounded. It SHALL rest as the shadow does. A difference that forbids a switch SHALL show in the status and in the log. The core SHALL serve no reply while the part of the service that takes the sample, or the part that keeps the served reply for it, is missing.
 
 #### Scenario: The core goes wrong while it serves
 
 - **WHEN** a release of the core serves replies with another body than Python's, and the command is `on`
 - **THEN** a sampled reply counts as a difference, and the status names the command and the class of the difference
 - **AND** no caller has waited for that
+
+#### Scenario: One part of the service is of an earlier release
+
+- **WHEN** a command is `on`, and an upgrade or a rollback leaves either the service's launcher or the core's door at a release that takes no sample
+- **THEN** Python answers every read, and the core serves none
+- **AND** the status gives that reason, and says to refresh the launcher when it is the older part
 
 #### Scenario: A save comes between the two replies
 
@@ -142,7 +148,7 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 - **WHEN** a served reply differs in a class that forbids a switch, and both sides read once more at an unmoved store and differ again
 - **THEN** Python answers every later read of that command, and no read tries the core
 - **AND** the status and the log name the command, the class and the time, and nothing of a reply
-- **AND** the core still serves the other command
+- **AND** the core still serves the other commands
 
 #### Scenario: A second read does not confirm the difference
 
@@ -156,12 +162,18 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 
 ### Requirement: Only another release or the owner brings a withdrawn command back
 
-A command that went back to Python because of a confirmed difference SHALL stay there for the rest of the release, or until the service's owner clears it. A restart of the core's door SHALL NOT bring it back. When the door cannot read which commands these are, Python SHALL answer every command.
+A command that went back to Python because of a confirmed difference SHALL stay there for the rest of the release, or until the service's owner clears it. The owner SHALL be able to give a command back to Python in the same way, without a restart of the service, and SHALL be told when a restart of the core's door would undo that. A restart of the core's door SHALL NOT bring it back. When the door cannot read which commands these are, Python SHALL answer every command.
 
 #### Scenario: The door starts again
 
 - **WHEN** Python answers a command because of a confirmed difference, and the core's door ends and starts again in the same release
 - **THEN** Python still answers that command, and the status still names the class and the time
+
+#### Scenario: The owner sees a wrong reply first
+
+- **WHEN** a command is `on` and the service's owner gives it back to Python
+- **THEN** Python answers every later read of that command without a restart of the service, also after the core's door starts again
+- **AND** the status says that the owner asked for it, and since when
 
 #### Scenario: Another release or the owner brings the command back
 

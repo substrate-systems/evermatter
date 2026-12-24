@@ -173,6 +173,39 @@ def test_the_status_says_why_a_release_has_no_engine(release, pypi, wheel, answe
     assert read_engine_client.availability(environ={}, python=release).reason == "switch"
 
 
+@pytest.mark.parametrize("hangs", [False, True])
+def test_a_password_in_the_settings_of_uv_stays_out_of_the_output(release, pypi, monkeypatch, capfd, hangs) -> None:
+    """Catches uv's own message in the output of an install or in the worker's log, with the login of an index."""
+    secret = "invented" + "-word"
+    _wheel(pypi.folder)
+    uv = pypi.folder.with_name("uv")
+    uv.write_text(f"#!/bin/sh\necho 'error: https://user:{secret}@index.example/simple does not answer' >&2\n"
+                  f"{'exec sleep 60' if hangs else 'exit 2'}\n")
+    if hangs:
+        monkeypatch.setattr(read_engine_install, "_UV_SECONDS", 1)
+
+    assert read_engine_install.main() == 1
+
+    said = "".join(capfd.readouterr())
+    assert secret not in said and "index.example/simple does not answer" in said, "the rest of uv's message helps"
+    assert "not added (install_failed)" in said
+
+
+def test_a_password_in_the_setting_of_a_proxy_stays_out_of_the_output(release, monkeypatch, capfd) -> None:
+    """Catches the real client's error for a proxy that it cannot read. It asks nobody then, and its message holds the
+    password up to an unescaped slash."""
+    first, second = "invented" + "-first", "invented" + "-second"
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("https_proxy", f"http://user:{first}/{second}@proxy.example.test:3128")
+
+    assert read_engine_install.main() == 1
+
+    said = "".join(capfd.readouterr())
+    assert first not in said and second not in said
+    assert "not added (index_unavailable)" in said
+
+
 def test_an_engine_that_names_another_release_is_replaced(release, pypi) -> None:
     broken = read_engine_client.engine_binary(release)
     broken.parent.mkdir(parents=True)
@@ -258,19 +291,20 @@ def worker(release, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     engine, steps = read_engine_client.engine_binary(release), tmp_path / "steps"
     step = tmp_path / "python"
     step.write_text(
-        f'#!/bin/sh\necho "$*" >> "{steps}"\nenv > "{tmp_path}/environment"\n'
+        f'#!/bin/sh\necho "$*" >> "{steps}"\nenv > "{tmp_path}/environment"\npwd > "{tmp_path}/folder"\n'
         f'[ "$(wc -l < "{steps}")" = 1 ] && exit 1\nmkdir -p "{engine.parent}"\ntouch "{engine}"\nchmod 755 "{engine}"\n')
     step.chmod(0o755)
     monkeypatch.setattr(sys, "executable", str(step))
     monkeypatch.setattr(read_engine_install, "LATER_SECONDS", (0,) * 4)
     monkeypatch.setenv(read_engine_client.SOCKET_ENV, str(tmp_path / "engine.sock"))
     return SimpleNamespace(
-        steps=lambda: steps.read_text().splitlines() if steps.exists() else [], environment=tmp_path / "environment")
+        steps=lambda: steps.read_text().splitlines() if steps.exists() else [], environment=tmp_path / "environment",
+        folder=tmp_path / "folder")
 
 
 def test_a_worker_fetches_the_engine_that_came_after_its_release(worker, monkeypatch) -> None:
     """Catches a release that stays without its engine because it was installed before PyPI had the wheel, tries without
-    an end, and a step that gets the service's secrets."""
+    an end, and a step that gets the service's secrets or runs a uv that lies in the service's working directory."""
     secret = "invented" + "-token"
     monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", secret)
     monkeypatch.setenv("https_proxy", "http://proxy.example.test")
@@ -278,6 +312,7 @@ def test_a_worker_fetches_the_engine_that_came_after_its_release(worker, monkeyp
     assert worker.steps() == ["-I -m evermatter.read_engine_install"] * 2 and not read_engine_client.awaited()
     given = worker.environment.read_text()
     assert secret not in given and "https_proxy=http://proxy.example.test" in given and "/.local/bin" in given
+    assert os.path.samefile(worker.folder.read_text().strip(), sys.prefix)
 
     read_engine_install.try_later(threading.Event())
     assert len(worker.steps()) == 2, "an engine that is there is not fetched again"
