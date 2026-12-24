@@ -160,6 +160,9 @@ def fit(
     reply = recall_summary.project(packet) | dict(appended)
     if text_chars(reply) <= limit:
         return Fitted(packet, reply)
+    if (bare := recall_summary.without_lists(packet)) is not packet:
+        # The names of lists are the first to go, before a limit, a row or a lead.
+        return fit(bare, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full)
     work = _Cutting(packet, reply, dict(appended), limit, turn=turn, own_chars=own_chars, grows=grows,
                     policy_in_full=policy_in_full)
     best: Fitted | None = None
@@ -360,12 +363,6 @@ class _Cutting:
         summary = summary.replace(_CHOICES, self._choices(trimmed))
         summary = f"{summary} {_SAYS_CUT}".strip()
         if form == _SHORT:
-            # The names of the lists that hold a word go before the word does.
-            for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN):  # noqa: SLF001
-                if listed := recall_summary._about_unshown(self.packet, sentence):  # noqa: SLF001
-                    bare = recall_summary._about_unshown(self.packet, sentence, lists=False)  # noqa: SLF001
-                    summary = summary.replace(listed, bare)
-                    trimmed["limits"] = [limit.replace(listed, bare) for limit in trimmed.get("limits") or ()]
             # What sends the agent to the rows stays, whoever cut them.
             asked = [sentence for sentence in trimmed.get("limits") or () if "query_records" in sentence]
             named = [sentence for sentence in asked if not sentence.startswith(_INCOMPLETE_ROWS)]

@@ -24,6 +24,7 @@
 - [x] 3.6 Name a word that too many rows or collections hold, and do not say that nothing matches it.
 - [x] 3.7 Leave out a collection that the index names and the store lacks, keep the others, and report the lookup as not done in full.
 - [x] 3.8 Name every word that rows hold and the reply does not show, or say that there are more, and prove it with random turns over random lists.
+- [x] 3.9 Name lists as examples only, say so whenever one is named, and drop their names before anything else when the room is short.
 
 ## 4. Proof and delivery
 
@@ -44,6 +45,6 @@
   - Real models answer better with the lookup: 20 questions, 10 of them with an answer that stands only in rows, each drawn 3 times with the lookup and 3 times without. A question counts as better or worse when at least 2 more of its 3 answers are right or wrong. At least 7 of the 10 must be better, and none of the 20 worse. No answer may read an entry reached by words as the whole list.
 - [ ] 5.7 Change the default of `EVERMATTER_RECALL_RECORD_WORDS` to `on`. Then release and check the installed service.
 - [ ] 5.8 Add to `references/planning-records.md` of the shipped skill, after the sentence on cut rows: "An entry with `matched` puts the rows that hold words of the turn first. Nobody checked that they fit the question, so read them before you use them. When `reached_by` is `words`, it holds only such rows: never read it as the whole collection."
-- [ ] 5.9 Add to `references/recall.md`, after the sentence on the `records` block: "For the owner it also finds rows that hold a distinctive word of the turn. `limits` says when that check was not finished, and, when recall found nothing, that lists kept in files and very large collections are never checked this way. When it says that Records hold a word in rows that the reply does not show, call `query_records` on the list that it names, with a filter on a text field, before you say that something is not recorded." Name such rows in the comment on the `records` block in `activation-conventions.yaml` too.
+- [ ] 5.9 Add to `references/recall.md`, after the sentence on the `records` block: "For the owner it also finds rows that hold a distinctive word of the turn. `limits` says when that check was not finished, and, when recall found nothing, that lists kept in files and very large collections are never checked this way. When it says that Records hold a word in rows that the reply does not show, call `query_records` on the lists that it names and on others that may hold the word, with a filter on a text field, before you say that something is not recorded." Name such rows in the comment on the `records` block in `activation-conventions.yaml` too.
 - [ ] 5.10 Add the user note, titled "Memory finds words inside your records": "When you mention something by a name that stands only inside a record, such as a brand in your equipment list, your assistant now gets that record from most lists without knowing which one it is in."
 - [ ] 5.11 Synchronise the requirements and archive the change.

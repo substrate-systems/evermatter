@@ -239,7 +239,7 @@ def names_unshown(packet: dict, words: tuple[str, ...]) -> bool:
     limits = [limit for limit in packet.get("limits", ()) if limit.startswith("Records hold ")]
     return packet["generation"].get("record_words_unshown") == list(words) and len(limits) == 1 and (
         tuple(re.findall('"([^"]+)"', limits[0])) == words
-        and "in rows that this reply does not show: before saying that something is not recorded, use query_records on " in limits[0])
+        and "in rows that this reply does not show: before saying that something is not recorded, use query_records on every list that may hold it" in limits[0])
 
 
 def says(packet: dict, sentence: str) -> bool:
@@ -250,14 +250,14 @@ def says(packet: dict, sentence: str) -> bool:
 @check()
 def a_word_is_named_with_its_own_list_and_the_query_finds_its_rows(world, _patch):
     one = recalled(world, "do i have a bracket?")[0]
-    assert says(one, 'Records hold "bracket" in Workshop gear and perhaps more lists, in rows that this reply'), one
+    assert says(one, 'Records hold "bracket" in Workshop gear, and perhaps in further lists, in rows that this reply'), one
     # The words stand in different lists, so each has its own.
     two = recalled(world, "a bracket for the coupling")[0]
-    assert says(two, 'Records hold "bracket" in Workshop gear and perhaps more lists, and "coupling" in Hose drawer and '
-                     'perhaps more lists, in rows that this reply'), two
+    assert says(two, 'Records hold "bracket" in Workshop gear, and "coupling" in Hose drawer, and perhaps in further lists, '
+                     'in rows that this reply'), two
     left_out = recalled(world, "zorblex halvard, harbor, and the tile cutter of quillon")[0]
     limit = next(limit for limit in left_out["limits"] if limit.startswith("Records hold"))
-    assert limit.startswith('Records hold "harbor" in Books, in rows') and "use query_records on that list" in limit, limit
+    assert limit.startswith('Records hold "harbor" in Books, and perhaps in further lists, in rows'), limit
     # The call that the sentence describes, for the list by its name, with the filter on a field that no index declares.
     assert "op icontains, value the word or its start" in limit
     with request_scope(owner_principal()), preview_store(world, SERVED["handle"]):
@@ -278,7 +278,14 @@ def a_list_that_the_reader_may_not_see_is_never_named(world, monkeypatch):
     monkeypatch.setattr(runtime.ReadSession, "_manifest", refusing)
     packet, _cuts = recalled(world, turn)
     assert "Books" not in json.dumps(packet) and names_unshown(packet, ("harbor",)), packet
-    assert "use query_records on the list that may hold it" in " ".join(packet["limits"])
+
+
+@check()
+def a_word_without_a_list_stands_apart_from_those_with_one(world, monkeypatch):
+    monkeypatch.setattr(records_digest, "LIST_CHARACTERS", len("Hose drawer"))
+    packet, _cuts = recalled(world, "a bracket for the coupling")
+    assert says(packet, 'Records hold "coupling" in Hose drawer, and perhaps in further lists, and also "bracket" (lists not named), '
+                        'in rows that this reply'), packet
 
 
 @check()
@@ -320,7 +327,7 @@ def a_word_that_too_many_rows_hold_is_named_beside_what_was_found(world, _patch)
     packet, _cuts = recalled(world, CABLE + " or a bracket")
     assert names_unshown(packet, ("bracket",)) and packet["user_summary"].startswith("Memory found rows in Workshop gear")
     # Everything was searched, so the summary names the word and does not say that something was not searched.
-    assert '. Records hold "bracket" in Workshop gear and perhaps more lists, in rows that' in packet["user_summary"] and "could not search" not in packet["user_summary"]
+    assert '. Records hold "bracket" in Workshop gear, and perhaps in further lists, in rows that' in packet["user_summary"] and "could not search" not in packet["user_summary"]
     # A served row that holds the word is an answer to it.
     paired = recalled(world, "where is the quandrel? acme quandrel")[0]
     assert "record_words_unshown" not in paired["generation"], paired["generation"]
@@ -370,9 +377,8 @@ def a_word_of_a_list_that_was_left_out_is_named(world, _patch):
 def more_words_than_a_limit_names_are_said_to_exist(world, monkeypatch):
     turn = "is there a bracket, a coupling or a hose?"
     for sentence in (recalled(world, turn)[0]["user_summary"], " ".join(recalled(world, turn)[0]["limits"])):
-        assert ('Records hold "bracket" in Workshop gear and perhaps more lists, "coupling" in Hose drawer and perhaps more lists, '
-                'and more words of this message, in rows that this reply does not show') in sentence, sentence
-        assert re.search("query_records on each list", sentence)
+        assert ('Records hold "bracket" in Workshop gear, and "coupling" in Hose drawer, and perhaps in further lists, '
+                'and also more words of this message (lists not named), in rows that this reply does not show') in sentence, sentence
     # A word too long to name takes no room, and is still said to exist.
     monkeypatch.setattr(records_digest, "NAMED_CHARACTERS", 6)
     packet = recalled(world, "do i have a bracket?")[0]
@@ -565,8 +571,9 @@ def test_every_statement_about_the_reply(world, store, monkeypatch):  # noqa: F8
 
 
 #: What the random turns must have reached at least once: words, lists and rows that are named, counted or cut.
-KINDS = ("and more words", "Records hold", '"matched"', recall_fit._LIMIT_ROWS, "and more lists", "perhaps more lists",
-         "query_records on that list", "query_records on the list that may hold it")
+KINDS = ("more words of this message", "Records hold", '"matched"', recall_fit._LIMIT_ROWS, "perhaps in further lists", "(lists not named)")
+#: What would make the named lists, or the words, read as all that there are.
+CLOSED = re.compile("(that|this|each|these|the|both) lists?|more lists|only in", re.IGNORECASE)
 NAMES = [f"{start}{end}" for start in ("kelv", "zorm", "haldr", "mirt") for end in ("ono", "adan", "esk", "ulix")]
 #: A value of more words than this is a remark. Its words find no row alone, which the design lists as a known limit.
 LABEL_WORDS = 4
@@ -610,10 +617,14 @@ def unsaid_or_false(reply: dict, lists: dict[str, dict], asked: list[str], uncom
         more or word in named | entry_words or holding[word] & shown)]
     faults += [f"{word} is named and every row with it is shown, or none holds it" for word in named if holding.get(word, set()) <= shown]
     for limit in limits:
-        for words, titles in re.findall(r'((?:"[^"]+"(?: and )?)+) in ((?:Random list \d+(?:, | and )?)+)', limit):
-            for word, title in itertools.product(re.findall('"([^"]+)"', words), re.findall(r"Random list \d+", titles)):
+        for word, titles in re.findall(r'"([^"]+)" in ((?:Random list \d+(?:, (?!and)| and (?!"))?)+)', limit):
+            for title in re.findall(r"Random list \d+", titles):
                 if not {place for place in holding[word] if place[0] == title} - shown:
                     faults.append(f"{word} is named in {title}, which holds no row of it that is not shown")
+    # Named lists are examples. Nothing may say or suggest that they are all.
+    for text in (*limits, *re.findall("Records hold .*?limits says how", reply["user_summary"])):
+        if CLOSED.search(text) or ("Random list" in text) != ("perhaps in further lists" in text):
+            faults.append(f"this reads as if no further list held the word: {text}")
     for entry in entries:
         for word in entry.get("matched", {}).get("words", ()):
             if not any(title == entry["collection"]["title"] for title, _item in holding[word]):
@@ -623,6 +634,52 @@ def unsaid_or_false(reply: dict, lists: dict[str, dict], asked: list[str], uncom
     if sum("query_records" in limit for limit in limits) != len(limits) or len(limits) > 1:
         faults.append("the limits do not give the call once")
     return faults
+
+
+def lost_to_names(packet: dict, rooms) -> list[str]:
+    """What a reply with the names of lists lacks that the same reply without them has, over these rooms."""
+    faults, replies = [], []
+    for names in (True, False):
+        # A second limit, which a reply that is cut to its shortest form drops.
+        reply = json.loads(json.dumps(packet)) | {"map": {"stale": True}}
+        if not names:
+            reply["generation"].pop("record_words_unshown_in", None)
+        recall_summary.attach(reply)
+        replies.append(reply)
+    for room in rooms:
+        named, bare = (recall_fit.fit(reply, {}, room) for reply in replies)
+        if bare and not named:
+            faults.append(f"room {room}: the reply fits only without the names of the lists")
+        elif bare:
+            lost = [limit for limit in bare.reply["limits"] if not limit.startswith("Records hold") and limit not in named.reply["limits"]]
+            faults += [f"room {room}: the names of the lists cost the reply {each}" for each in (*lost, *{*named.cut} - {*bare.cut})]
+    return faults
+
+
+def test_named_lists_are_examples_when_further_lists_hold_the_word(store, monkeypatch):  # noqa: F811
+    """One word in lists that the turn names, that words reach and that nothing serves, whichever of them can be read."""
+    lists = {f"random-{at}": {"title": f"Random list {at}", "key": ["item"], "fields": {"item": "string"},
+                              "rows": [{"item": name} for name in names]}
+             for at, names in enumerate((["kelvono a"], ["kelvadan b"], ["zormesk c"], ["zormesk d"], ["zormesk e", "mirtono e"]))}
+    root = filled(store, monkeypatch, lists)
+    settings, reading, faults, texts = records_digest.settings_for, records_rows.read_matching, [], set()
+    turns = {"kelvono kelvadan zormesk": ("random-0", "random-1"), "zormesk": (), "zormesk mirtono": tuple(lists)}
+    for (turn, named), listed, kept in itertools.product(turns.items(), (1, 2, 3, 6), range(len(lists) + 1)):
+        asked, failing = turn.split(), {identity(name) for name in [*lists][kept:]}
+
+        def read(session, collection_id, *args, _failing=failing, **kwargs):
+            if collection_id in _failing:
+                raise QueryError("QUERY_TIMEOUT", "the time is up")
+            return reading(session, collection_id, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(records_digest, "settings_for", lambda path, _listed=listed: replace(settings(path), max_collections=_listed))
+            patch.setattr(records_rows, "read_matching", read)
+            patch.setattr(record_word_recall, "_uncommon", lambda _root, stems, _seconds: frozenset(stems))
+            packet, _cuts = recalled(root, turn, *(reached(name, collections=lists) for name in named))
+        faults += [f"- {turn}, {listed} listed, {kept} read: {fault}" for fault in unsaid_or_false(packet, lists, asked, {*NAMES})]
+        texts |= {limit for limit in packet.get("limits", ()) if "Random list" in limit}
+    assert texts and not faults, f"{len(faults)} faults:\n" + "\n".join(faults[:12])
 
 
 @pytest.mark.parametrize("seed", range(3))
@@ -653,27 +710,21 @@ def test_every_word_that_rows_hold_is_shown_named_or_counted(store, monkeypatch,
             with request_scope(owner_principal()):
                 room = pick.choice((1200, 2000, 3500))
                 cut = recall_fit.fit(packet, {}, room)
-                bare = json.loads(json.dumps(packet))
-                bare["generation"].pop("record_words_unshown_in", None)
-                recall_summary.attach(bare)
-                fits_without_lists = recall_fit.fit(bare, {}, room) is not None
+                lost = lost_to_names(packet, range(900, 3600, 90)) if "record_words_unshown_in" in packet["generation"] else ()
+        faults += [f"- seed {seed} turn {number}: {fault}" for fault in lost]
 
         for reply in (packet, *((cut.reply,) if cut else ())):
             found = unsaid_or_false(reply, lists, asked, uncommon)
             faults += [f"- seed {seed} turn {number} ({' '.join(asked)}): {fault}" for fault in found]
             said = json.dumps(reply)
             kinds |= {kind for kind in KINDS if kind in said}
-            # A reply that is cut to its size drops the names of the lists before it drops a word.
             if cut and reply is cut.reply and recall_fit.text_chars(reply) > room:
                 faults.append(f"- seed {seed} turn {number}: the reply does not fit its room")
             if packet["generation"].get("record_words_unshown") is not None and not any(
                     limit.startswith("Records hold") for limit in reply["limits"]):
                 faults.append(f"- seed {seed} turn {number}: the limit is dropped")
-        if fits_without_lists and not cut:
-            faults.append(f"- seed {seed} turn {number}: the reply fits only without the names of the lists")
     assert not faults, f"{len(faults)} faults:\n" + "\n".join(faults[:12])
-    # The lists of seed 1 are so short that no word stands in more rows than the index reads.
-    missing = {*KINDS} - kinds - ({"perhaps more lists"} if seed == 1 else set())
+    missing = {*KINDS} - kinds
     assert not missing, f"no turn reached {missing}"
 
 

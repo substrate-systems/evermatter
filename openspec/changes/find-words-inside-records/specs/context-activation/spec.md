@@ -286,12 +286,18 @@ This covers the values that the word index holds: names, and values of a few wor
 
 ### Requirement: A word that is not shown is named with its lists
 
-For each word that `limits` names, it SHALL name at most two lists whose rows hold it, and say when more do or may. It SHALL say how to read the rows: the Records query on the list, with a filter on a text field. Two words SHALL share a list only when it holds both. A list that the caller may not see SHALL never be named or counted. When no list can be named, `limits` SHALL still name the word.
+For each word that `limits` names, it SHALL name at most two lists that hold it in a row that the reply does not show. The named lists are examples: whenever `limits` or `user_summary` names one, it SHALL say that further lists may hold the word, and it SHALL NOT say or suggest that the named lists are all. A word without a named list SHALL stand apart from the words that have one. It SHALL say how to read the rows: the Records query on every list that may hold the word, with a filter on a text field. A list that the caller may not see SHALL never be named. When no list can be named, `limits` SHALL still name the word.
 
 #### Scenario: One list holds the word
 
 - **WHEN** a further collection, which the reply does not serve, holds the word
 - **THEN** `limits` names the word and that collection's title, and the query that it describes returns the row
+- **AND** it says that further lists may hold the word
+
+#### Scenario: More lists hold the word than are named
+
+- **WHEN** the turn names two collections, the reply serves three, and a word stands in two further collections
+- **THEN** the reply does not say or suggest that the lists that it names are all that hold the word
 
 #### Scenario: Two words stand in different lists
 
@@ -305,8 +311,8 @@ For each word that `limits` names, it SHALL name at most two lists whose rows ho
 
 #### Scenario: The names have no room
 
-- **WHEN** the reply is cut to a size that has no room for the names of the lists
-- **THEN** `limits` still names the words and the Records query
+- **WHEN** the reply does not fit its size with the names of the lists
+- **THEN** the names go before any other part of the reply, and `limits` still names the words and the Records query
 
 ### Requirement: The summary does not deny a word that rows hold
 

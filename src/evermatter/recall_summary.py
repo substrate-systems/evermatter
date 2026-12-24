@@ -28,7 +28,7 @@ _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
 _SUMMARY_ROWS = "Memory found rows in <titles> that hold words of this message. They were not checked for relevance."
 _SUMMARY_RECORDS_WITHOUT_ROOM = "Memory reached Records for this message, but this reply has no room for them. Use query_records."
 _SUMMARY_ROWS_UNREAD = "Memory found rows in <titles> that hold words of this message, but this reply does not show them. Run the call in their entry."
-_SUMMARY_WORDS_UNSHOWN = "Records hold <words> in rows that this reply does not show. Use query_records on <that>; limits says how."
+_SUMMARY_WORDS_UNSHOWN = "Records hold <words> in rows that this reply does not show. Use query_records on every list that may hold them; limits says how."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
 _SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
@@ -64,7 +64,7 @@ _LIMIT_WORDS_UNCHECKED = "Words inside some Records were not checked: use query_
 #: What the last limit adds when the lookup of words ran and the cap leaves out a limit on what was not looked up.
 _ALSO_WORDS_UNCHECKED = " Words inside some Records were not checked."
 _ALSO_UNCHECKED = " `limits` has no room for everything that was not checked."
-_LIMIT_WORDS_UNSHOWN = "Records hold <words> in rows that this reply does not show: before saying that something is not recorded, use query_records on <that> with filters on a text field (op icontains, value the word or its start)."
+_LIMIT_WORDS_UNSHOWN = "Records hold <words> in rows that this reply does not show: before saying that something is not recorded, use query_records on every list that may hold it, with filters on a text field (op icontains, value the word or its start)."
 _LIMIT_INCOMPLETE_BEYOND_RECORDS = "This reply holds every row of <names>. The rest of this recall was incomplete: check query_records before saying what the person has, bought or planned beyond those rows."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 _LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
@@ -298,37 +298,37 @@ def _found_rows(packet: Mapping[str, Any], *, served: bool = True) -> list[str]:
     return [name for name in names if name]
 
 
-def _about_unshown(packet: Mapping[str, Any], sentence: str, *, lists: bool = True) -> str:
+def _about_unshown(packet: Mapping[str, Any], sentence: str) -> str:
     """``sentence`` about the words of the message that rows hold and no entry names (`records_digest`), or nothing.
 
-    Each word stands with its own lists, so that no list seems to hold the word of another. Without ``lists``, or where
-    none is known, only the words are named.
+    The lists that it names are examples, so it always says that further lists may hold the words. A word without a
+    known list stands apart, so that it does not seem to stand in the list of another.
     """
     generation = packet.get("generation")
     if not isinstance(generation, Mapping) or "record_words_unshown" not in generation:
         return ""
-    words = generation["record_words_unshown"]
-    where = (generation.get("record_words_unshown_in") or {}) if lists else {}
-    same = where.get(words[0]) if len(words) == 2 else None
-    if same and len(same["lists"]) == 1 and "more" not in same and where.get(words[1]) == same:
-        said = [f'"{words[0]}" and "{words[1]}"{_in_lists(same)}']
-    else:
-        said = [f'"{word}"{_in_lists(where.get(word))}' for word in words]
-    if generation.get("record_words_unshown_more") or not said:
-        said.append("more words of this message" if said else "words of this message")
-    comma = "," if where else ""
-    text = f"{', '.join(said[:-1])}{comma} and {said[-1]}" if len(said) > 1 else said[0]
-    one = next(iter(where.values()), {}) if len(said) == 1 else {}
-    alone = len(one) == 1 and len(one["lists"]) == 1
-    that = "that list" if alone else "each list" if where else "the list that may hold it"
-    return sentence.replace("<that>", that).replace("<words>", text + comma)
+    words, where = generation["record_words_unshown"], generation.get("record_words_unshown_in") or {}
+    apart = [f'"{word}"' for word in words if word not in where]
+    if generation.get("record_words_unshown_more") or not words:
+        apart.append("more words of this message" if words else "words of this message")
+    said = _join_names(apart) if apart else ""
+    if where:
+        lists = ", and ".join(f'"{word}" in {_join_names(where[word])}' for word in words if word in where)
+        also = f" and also {said} (lists not named)," if apart else ""
+        said = f"{lists}, and perhaps in further lists,{also}"
+    return sentence.replace("<words>", said)
 
 
-def _in_lists(where: Mapping[str, Any] | None) -> str:
-    if not where:
-        return ""
-    rest = ["more lists"] if where.get("more") else ["perhaps more lists"] if where.get("perhaps_more") else []
-    return f" in {_join_names([*where['lists'], *rest])}"
+def without_lists(packet: dict[str, Any]) -> dict[str, Any]:
+    """The finished ``packet`` without the names of the lists that hold such words, for a reply that lacks room."""
+    if not (generation := packet.get("generation")) or not generation.get("record_words_unshown_in"):
+        return packet
+    bare = packet | {"generation": {**generation, "record_words_unshown_in": {}}}
+    for sentence in (_LIMIT_WORDS_UNSHOWN, _SUMMARY_WORDS_UNSHOWN):
+        listed, unlisted = _about_unshown(packet, sentence), _about_unshown(bare, sentence)
+        bare["user_summary"] = str(bare.get("user_summary") or "").replace(listed, unlisted)
+        bare["limits"] = [limit.replace(listed, unlisted) for limit in bare.get("limits") or ()]
+    return bare
 
 
 def _records_without_room(packet: Mapping[str, Any]) -> bool:

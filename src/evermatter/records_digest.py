@@ -637,7 +637,7 @@ def _list_titles(session, found: record_word_recall.Found) -> dict[str, str]:
     """The titles of lists whose rows hold words of the turn, by id: enough of them for each word that may be named.
 
     Each list passes the admission that also decides whether its rows are read, so a list that this caller may not see
-    gets no title and is not counted among further lists.
+    gets no title.
     """
     titles: dict[str, str] = {}
     refused: set[str] = set()
@@ -657,8 +657,7 @@ def _list_titles(session, found: record_word_recall.Found) -> dict[str, str]:
         for collection_id in list(found.matches)[:MAX_LISTED]:
             admitted(collection_id)
         for word in _nameable(found.left_out):
-            # One list more than are named: it shows that there are more.
-            for _each in islice(filter(admitted, found.left_in.get(word, ())), NAMED_LISTS + 1):
+            for _each in islice(filter(admitted, found.left_in.get(word, ())), NAMED_LISTS):
                 pass
     except Exception:  # noqa: BLE001 - the time is spent or a list cannot be read; the words stand without further lists
         log.debug("records digest: not every list of a word could be named", exc_info=True)
@@ -669,19 +668,14 @@ def _nameable(words: Iterable[str]) -> list[str]:
     return [word for word in words if len(word) <= NAMED_CHARACTERS][:NAMED_WORDS]
 
 
-def _lists_of(word: str, rows_in: Mapping[str, int], shown: Mapping[str, int], titles: Mapping[str, str],
-              found: record_word_recall.Found) -> dict[str, Any]:
-    """The lists to name for a word, at most two, and whether more hold it. ``rows_in`` counts its known rows by list,
-    and ``shown`` the rows of each entry by title.
+def _lists_of(rows_in: Mapping[str, int], shown: Mapping[str, int], titles: Mapping[str, str]) -> list[str]:
+    """The lists to name for a word, at most two. They are examples: nothing counts the further lists that hold it.
+    ``rows_in`` counts its known rows by list, and ``shown`` the rows of each entry by title.
 
     A list of which the reply shows as many rows as are known to hold the word is not named: these may be the same rows.
     """
     names = dict.fromkeys(titles[each] for each, rows in rows_in.items() if each in titles and rows > shown.get(titles[each], 0))
-    fitting = [name for name in names if name and len(name) <= LIST_CHARACTERS][:NAMED_LISTS]
-    if not fitting:
-        return {}
-    return {"lists": fitting, **({"more": True} if len(fitting) < len(names) else
-                                 {"perhaps_more": True} if word in found.open_ended else {})}
+    return [name for name in names if name and len(name) <= LIST_CHARACTERS][:NAMED_LISTS]
 
 
 def _note_unshown(packet: dict[str, Any], found: record_word_recall.Found, held: Mapping[str, frozenset[str]],
@@ -713,7 +707,7 @@ def _note_unshown(packet: dict[str, Any], found: record_word_recall.Found, held:
     shown = Counter()
     for entry in entries:
         shown[entry["collection"]["title"]] += len(entry.get("rows") or ())
-    if lists := {word: where for word in named if (where := _lists_of(word, unshown[word], shown, titles, found))}:
+    if lists := {word: where for word in named if (where := _lists_of(unshown[word], shown, titles))}:
         generation["record_words_unshown_in"] = lists
     if len(named) < len(unshown):
         generation["record_words_unshown_more"] = True

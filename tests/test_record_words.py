@@ -20,7 +20,7 @@ from test_records_bulk_upsert import EVIDENCE, _evidence
 from test_records_digest import lead, packet_of
 from test_working_set_index import _seed_structure
 
-from evermatter import lexstore, memory_refs, record_word_index, records_digest
+from evermatter import lexstore, memory_refs, record_word_index, record_words, records_digest
 from evermatter.collection_store import connection, runtime
 from evermatter.governance.principal import owner_principal, request_scope
 
@@ -59,11 +59,11 @@ def rows_of(spec: dict) -> list[dict]:
 def assert_same_result(some, whole) -> None:
     """The rules give the same from the rows that an index offers as from every row.
 
-    Of a word past the bound only some rows are read, so only some of its lists are known, and the result says so.
+    Of a word past the bound only some rows are read, so only some of its lists are known.
     """
     assert some._replace(left_in={}) == whole._replace(left_in={})
     for word, lists in some.left_in.items():
-        assert lists == whole.left_in[word] or word in some.open_ended and lists.keys() <= whole.left_in[word].keys()
+        assert lists == whole.left_in[word] or sum(lists.values()) > record_words.WORD_ROWS and lists.keys() <= whole.left_in[word].keys()
 
 
 def filled(store, monkeypatch, collections: dict[str, dict]) -> Path:  # noqa: F811
