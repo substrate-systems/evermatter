@@ -1683,10 +1683,11 @@ def test_a_restricted_writer_deletes_no_folder(
         f"{NOTES}/Mixed/open.md": _page("Open", "Open text.", type="insight"),
         f"{WITHHELD_DIR}/hidden.md": _page("Hidden Draft", "Withheld body text."),
         f"{WITHHELD_DIR}/Sub/deep.md": _page("Deep Draft", "Withheld body text."),
+        f"{NOTES}/Lone/only.md": _page("Only Draft", "Withheld body text."),
     }
-    vault = _materialize(
-        tmp_path / "vault", files, audience, scope="Notes/Withheld/**,Notes/Mixed/hidden.md"
-    )
+    # The entry for the lone page names the page, so nothing but the listing hides its folder.
+    scope = "Notes/Withheld/**,Notes/Mixed/hidden.md,Notes/Lone/only.md"
+    vault = _materialize(tmp_path / "vault", files, audience, scope=scope)
     (vault / NOTES / "Mixed" / "hidden.md").write_text(
         _page("Hidden Draft", "Withheld body text."), encoding="utf-8"
     )
@@ -1700,7 +1701,13 @@ def test_a_restricted_writer_deletes_no_folder(
         )
         return _text(answer).replace(folder, "<folder>")
 
-    folders = {**_FOLDERS, "withheld-sub": f"{WITHHELD_DIR}/Sub", "missing-withheld": f"{WITHHELD_DIR}/Nowhere"}
+    folders = {
+        **_FOLDERS,
+        "lone": f"{NOTES}/Lone",
+        "withheld-sub": f"{WITHHELD_DIR}/Sub",
+        "missing-withheld": f"{WITHHELD_DIR}/Nowhere",
+    }
+    pairs = {"withheld-only": "missing", "lone": "missing", "withheld-sub": "missing-withheld"}
     answers = {label: delete(folder, confirm=True) for label, folder in folders.items()}
     unconfirmed = {label: delete(folder) for label, folder in folders.items()}
 
@@ -1711,7 +1718,7 @@ def test_a_restricted_writer_deletes_no_folder(
         }
     )
     assert answers["visible"] == answers["mixed"] == refused, answers
-    for hidden_folder, absent_folder in {"withheld-only": "missing", "withheld-sub": "missing-withheld"}.items():
+    for hidden_folder, absent_folder in pairs.items():
         assert answers[hidden_folder] == answers[absent_folder], answers
         assert unconfirmed[hidden_folder] == unconfirmed[absent_folder], unconfirmed
     if recursive:
