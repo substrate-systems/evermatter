@@ -4,21 +4,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import pickle
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
 from write_conformance import cli, compare, report
-from write_conformance.cases import SAVED, CaseError, saves
+from write_conformance import score as scoring
+from write_conformance.cases import SAVED, Case, CaseError, saves
 from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy
-from write_conformance.image import STORE, Address, Camera, Whole
-from write_conformance.score import READS, Run, idle, score
+from write_conformance.image import STORE, Address, Camera, Whole, taken_apart
+from write_conformance.score import READS, Run, idle, misdeclared, score
 from write_conformance.served import advise_as_the_engine
 from write_conformance.served import made as made_so_far
+
+from evermatter import save_audit
 
 PAGE, LOG, HISTORY = "Insights/Tide log.md", "log.md", "_Compiled/history/ab/1.json"
 COLUMNS = {
@@ -74,7 +79,7 @@ def _twins(
         "titles_moved": False, "advice_left_out": [],
     }
     return [{
-        "columns": columns, "append_only": frozenset(), "opening": OPENING, "steps": [{**told, **step}], "missed": [],
+        "columns": columns, "append_only": frozenset(), "opening": OPENING, "steps": [{**told, **step}], "missed": [], "unasked": [],
         "commits": made or {}, "audit": None, "proofs": {"integrity": ["ok"], "chain": []},
     } for step in (python, candidate)]
 
@@ -106,6 +111,30 @@ def test_a_run_in_which_the_engine_could_not_save_is_no_result() -> None:
     # A step that another command's case needs on its way asks nothing about its own command.
     on_the_way = _twins({"tool": "create_note"}, {"tool": "create_note", "python_made": "args_unported"})
     assert idle([score("open", *on_the_way, "served")]) == []
+
+
+def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A case whose save goes back to Python finds no difference whatever the engine does. When another case of its command
+    # is served, only its own line can show that it tests nothing, or that it does again once the engine takes the call.
+    def told(python_made: str | None, why: str, layouts: Sequence[str] = LAYOUTS) -> list[str]:
+        monkeypatch.setitem(scoring.BY_ID, "edit_note/one", Case("edit_note/one", (), python=why, python_in=layouts))
+        run = score("open", *_twins({}, {"python_made": python_made}), "served")
+        board = report.build([run], {"candidate": "served", "fixtures": ["open"]})
+        assert board["silent"] == ({"edit_note/one": why if ROOT in layouts else ""} if python_made else {})
+        return misdeclared([run])
+
+    [silent], [outdated] = told("args_unported", ""), told(None, "not ported yet")
+    assert "compares nothing" in silent and "out of date" in outdated
+    assert told("args_unported", "not ported yet") == told(None, "") == []
+    # What holds in the other layout alone says nothing of this one.
+    assert told("args_unported", "not ported yet", (NESTED,)) == [silent] and told(None, "not ported yet", (NESTED,)) == []
+
+
+def test_a_case_with_a_refused_step_says_what_python_said_and_leaves_the_others_standing() -> None:
+    refused = {"says": "INVALID_PLAN", "reply": {"error": {"code": "INVALID_PLAN", "message": "an invented reason"}}, "claims": False}
+    twins = [{**twin, "unasked": ["edit_note/one#1 asks an earlier reply for 'id'"]} for twin in _twins(refused, refused)]
+    [unasked, answered] = score("open", *twins, "served").broken
+    assert "no call: edit_note/one#1 asks" in unasked and "'INVALID_PLAN': an invented reason" in answered
 
 
 def test_the_first_save_of_a_second_command_counts_as_the_cores() -> None:
@@ -227,9 +256,29 @@ def test_the_same_save_has_no_difference_though_the_revision_token_is_random() -
     assert _judged({**SAVE, TOKEN: ("revision_token", "c")}) == {}
 
 
+def test_a_random_identity_is_not_opened_as_a_pickled_reply() -> None:
+    # The run would end without a result, once in many, at an identity that begins as a pickle does.
+    identity = b"\x80:" + bytes(14)
+    values = {"transition_id": identity, "result": pickle.dumps({"outcome": "committed"})}
+    assert taken_apart(values, is_file=False) == {"transition_id": identity, "result.outcome": "committed"}
+
+
 def test_a_revision_token_that_did_not_move_is_a_difference() -> None:
     # A cached reader would keep serving the page as it was before the save.
     assert _judged(_without(TOKEN)).keys() == {"store_meta.value:value"}
+
+
+@pytest.mark.parametrize(("earlier", "found"), [(None, []), ("8:1", ["projection_state.stat_identity:value"])])
+def test_a_file_identity_may_come_a_turn_late_but_not_move_in_one_twin_alone(earlier: str | None, found: list[str]) -> None:
+    # The store thread's turn ends by time, so it can leave the last file without its identity until the next step. A save
+    # that writes a file again where Python leaves it alone moves an identity that was there.
+    view = Address(STORE, "projection_state", ("Records/Tides.md",))
+    columns = {(STORE, "projection_state"): ("path", "stat_identity")}
+    python, candidate = (compare.Twin(columns, {}) for _ in range(2))
+    compare.opened(python, candidate, {view: (*view.key, "8:7")}, {view: (*view.key, earlier)})
+    told = {"reply": {}, "error": False, "claims": False}
+    verdict = compare.judge(python, candidate, {**told, "changed": {}}, {**told, "changed": {view: (*view.key, "8:9")}})
+    assert [diff.cls for diff in verdict.diffs] == found
 
 
 def test_an_earlier_page_that_no_history_entry_keeps_is_lost() -> None:
@@ -451,6 +500,20 @@ def test_a_run_judges_both_layouts_and_a_core_that_leaves_one_to_python_fails(
     assert cli.main([*arguments, str(tmp_path / "one")]) == 1
     assert "nested: the core made no commit" in capsys.readouterr().out
     assert cli.main([*arguments, str(tmp_path / "picked"), "--layout", "root"]) == 0
+
+
+def test_a_run_whose_audit_finds_a_page_different_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The audit reads the rows that the engine left at the end. It said `different` in a run that ended as a good one.
+    def served(fixture: str, layout: str, cases: list[str], candidate: str, out: Path) -> Run:
+        run = score(fixture, *_twins({}, {}, made={"core": 1}), candidate, layout)
+        run.audit = {"state": state, "commands": {}, "examples": []}
+        return run
+
+    monkeypatch.setattr(cli, "run_fixture", served)
+    codes = []
+    for state in (save_audit.EQUAL, save_audit.DIFFERENT):
+        codes.append(cli.main(["--candidate", "served", "--case", "edit_note/replace_text", "--out", str(tmp_path / state)]))
+    assert codes == [0, 1]
 
 
 @pytest.mark.timeout(600)

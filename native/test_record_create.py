@@ -100,6 +100,17 @@ OVERTAKEN = {
     "a_shipped_type": "UPDATE collection_types SET builtin=0",
     "the_same_title": "DROP TRIGGER collection_manifests_append_only_update; UPDATE collection_manifests SET manifest_text=replace(manifest_text,'title: Harbor works','title: buoy checks')",
 }
+#: One stored value of the new collection that is not what its transaction says, before the transaction of its row. The
+#: row is right, so only a check of the first transaction finds it.
+MARRED = {
+    f"a_wrong_{name}": f"DROP TRIGGER IF EXISTS {table}_append_only_update; "
+    "CREATE TRIGGER fault AFTER INSERT ON store_meta WHEN NEW.key='store_head_hash' "
+    f"BEGIN UPDATE {table} SET {change} WHERE {number}=(SELECT max(txn_id) FROM txns WHERE operation='create' "
+    "AND txn_id=(SELECT max(txn_id) FROM txns)); END"
+    for name, table, change, number in (
+        ("reason", "txns", "why='Another reason.'", "txn_id"),
+        ("manifest", "collection_manifests", "manifest_text=manifest_text||' '", "txn_id"))
+}
 
 
 @pytest.fixture
@@ -255,17 +266,19 @@ def _restated(served: Path, name: str, change: Any) -> None:
 
 def test_a_create_stores_what_python_stores(served, binary):  # noqa: F811
     """Catches a wrong byte in a row, a table, a trigger, the marker to come or the answer, a call that the engine takes
-    although Python refuses it, and a create over a change that came in between, or one that leaves a part of itself."""
-    for name, change in OVERTAKEN.items():
+    although Python refuses it, and a create over a change that came in between, or one that leaves a part of itself.
+    Catches a first transaction that Python's verifier refuses for ever."""
+    between = {**OVERTAKEN, **MARRED}
+    for name, change in between.items():
         _again(served, name, "every_type", between=change)
     folder = served / "a_folder.files" / RECORDS / "Buoy checks"
     _again(served, "a_folder", "every_type", folder_between=str(folder))
-    unchanged = {name: (served / f"{name}.sqlite").with_suffix(".was") for name in (*OVERTAKEN, "a_folder")}
+    unchanged = {name: (served / f"{name}.sqlite").with_suffix(".was") for name in (*between, "a_folder")}
     for name, copy in unchanged.items():
         shutil.copyfile(served / f"{name}.sqlite", copy)
-        if name in OVERTAKEN:
+        if name in between:
             with closing(sqlite3.connect(copy)) as conn:
-                conn.executescript(OVERTAKEN[name])
+                conn.executescript(between[name])
     kept = _again(served, "sent_again", "every_type")
     shutil.copyfile(served / "every_type.after", served / "sent_again.sqlite")
     with closing(sqlite3.connect(served / "sent_again.sqlite")) as conn, conn:
@@ -273,7 +286,7 @@ def test_a_create_stores_what_python_stores(served, binary):  # noqa: F811
         conn.execute("DROP TRIGGER collection_manifests_append_only_update")
         conn.execute("UPDATE collection_manifests SET manifest_text=replace(manifest_text,'Buoy checks','Another title')")
         assert conn.execute("SELECT count(*) FROM txns WHERE request_id=?", (kept["given"]["request_id"],)).fetchone() == (1,)
-    refusals = {**dict.fromkeys(unchanged, "conflict"), "sent_again": "args_unported"}
+    refusals = {**dict.fromkeys(unchanged, "conflict"), **dict.fromkeys(MARRED, "store_error"), "sent_again": "args_unported"}
     facts = lambda state: state["create"]  # noqa: E731
     for name, reason, change in (
         ("no_order", "args_unported", lambda state: state.pop("fields_in_order")),

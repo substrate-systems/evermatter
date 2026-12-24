@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,6 +41,12 @@ def sound_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(connection, "wal_reset_fixed", lambda *_: True)
 
 
+@pytest.fixture
+def all_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A release that lets every ported command be switched on."""
+    monkeypatch.setattr(save_route, "_OPEN", PORTED)
+
+
 def _states() -> list[str]:
     return [save_route.state(command) for command in ("add_observation", "save_episode")]
 
@@ -50,7 +57,41 @@ def test_every_command_is_off_until_someone_switches_it_on(sound_sqlite: None) -
     assert [save_route.state(command) for command in PORTED] == ["off"] * len(PORTED)
 
 
-def test_a_command_is_switched_without_a_restart(sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_no_setting_sends_another_command_than_add_observation_to_the_core(
+    tmp_path: Path, state_dir: Path, sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    """Catches a save that the core makes for a command which this release does not trust it with: through the
+    environment, a config file that another release left, or the grouped command that also carries the open one."""
+    for command in PORTED:
+        monkeypatch.setenv(f"{save_route.SETTING_PREFIX}{command.upper()}", "on")
+    mode.config_path().write_text(json.dumps({save_route.CONFIG_KEY: dict.fromkeys(PORTED, "on")}), "utf-8")
+    sent = []
+
+    def asked(_manager, _root, public, *_wire, **_keys):
+        sent.append(public)
+        raise save_route._Passed("asked")
+
+    monkeypatch.setattr(save_route, "_save", asked)
+    for name, carried in save_route._CARRIED.items():
+        for public in carried:
+            monkeypatch.setattr(save_route.public_surface, "spelled", lambda *_, public=public: (public, {}))
+            leaf = SimpleNamespace(name=name, leaf=lambda _root, public=public: f"{public} is made here")
+            made = save_route.run(SimpleNamespace(), leaf, (tmp_path,), {}, key=None, public_key=None)
+            assert made == (f"{public} is made here", None)
+    assert sent == ["add_observation"]
+
+    assert save_route.status()["commands"] == {
+        **dict.fromkeys(PORTED, {"state": "off", "reason": "not_open"}), "add_observation": {"state": "on"}}
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["save-core", "on", "add_observation", "create_note"])
+    assert refused.value.code == 2 and "keeps create_note in the service" in capsys.readouterr().err
+    assert cli.main(["save-core", "off"]) == 0
+    assert not any(map(save_route.is_on, PORTED))
+
+
+def test_a_command_is_switched_without_a_restart(
+    sound_sqlite: None, all_open: None, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
     """Catches a switch that only a new process follows, one that a restart with the old environment takes back, and
     a config file whose ``off`` cannot be read and that so leaves the core on."""
     monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
@@ -72,7 +113,7 @@ def test_a_command_is_switched_without_a_restart(sound_sqlite: None, monkeypatch
 
 
 def test_no_command_is_on_with_a_sqlite_that_two_writers_can_damage(
-    state_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+    state_dir: Path, all_open: None, monkeypatch: pytest.MonkeyPatch, capsys,
 ) -> None:
     """Catches a core that commits beside a service whose SQLite has the WAL-reset bug, and a status that hides it."""
     monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
@@ -84,29 +125,41 @@ def test_no_command_is_on_with_a_sqlite_that_two_writers_can_damage(
     assert _states() == ["off", "refused"]
 
 
-def test_the_core_is_told_the_policy_and_the_lease_that_stand_now(tmp_path: Path) -> None:
-    """Catches a save that lands under a policy that was withdrawn after its request began, and one beside a machine that
-    took the lease over."""
-    def fenced(fencing_token: int) -> None:
-        raise PermissionError(fencing_token)
+def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_still_write(tmp_path: Path) -> None:
+    """Catches a save that lands under a policy that was withdrawn after its request began, one beside a machine that
+    took the lease over, and one into a store that this process may not write any more."""
+    refusals: list[Exception] = []
+
+    def admit(fencing_token: int) -> None:
+        assert fencing_token == 7
+        if refusals:
+            raise refusals.pop()
 
     root = tmp_path / "vault"
     rule = policy.governance_root(root) / "rules/broken.yaml"
     rule.parent.mkdir(parents=True)
-    alone = SimpleNamespace(config=SimpleNamespace(enabled=False), validate_fencing_token=fenced)
+    served = SimpleNamespace(door_state=lambda: ("store", "instance", 7), _admit=admit)
+    manager = SimpleNamespace(_collection_store=served)
     with policy.request_policy_snapshot():
         began = read_engine_client.governance_digest(root)
-        assert save_route._confirm(alone, root, 1) == began
+        assert save_route._confirm(manager, root, 7) == began
         rule.write_text("[", encoding="utf-8")
         assert read_engine_client.governance_digest(root) == began, "a request keeps the policy that it began with"
-        assert save_route._confirm(alone, root, 1) != began
-    alone.config.enabled = True
-    with pytest.raises(PermissionError):
-        save_route._confirm(alone, root, 1)
+        assert save_route._confirm(manager, root, 7) != began
+    # What the runtime's own check raises: a lease taken over, a folder that was replaced, a head that is no commit's.
+    refusals.append(connection.CollectionStoreError("COLLECTION_STORE_CUSTODY_UNVERIFIED", "the folder was replaced"))
+    with pytest.raises(connection.CollectionStoreError):
+        save_route._confirm(manager, root, 7)
+    served.door_state = lambda: None
+    with pytest.raises(save_route._Passed):
+        save_route._confirm(manager, root, 7)
+    manager._collection_store = None
+    with pytest.raises(save_route._Passed):
+        save_route._confirm(manager, root, 7)
 
 
 def test_the_status_says_what_the_serving_process_counted(
-    state_dir: Path, sound_sqlite: None, monkeypatch: pytest.MonkeyPatch,
+    state_dir: Path, sound_sqlite: None, all_open: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Catches a status that shows its own process's zeros for the service's saves, and one that fails on the count of
     a command that only a later release sends."""

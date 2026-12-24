@@ -9,12 +9,13 @@ Everything here is invented.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from read_conformance.fixtures import FOLDERS
+from read_conformance.fixtures import FOLDERS, LAYOUTS, NESTED
 
 SAVED = "saved"
 READ = "read"
@@ -37,12 +38,16 @@ class CaseError(ValueError):
     """A line of a private case file that cannot be run as it stands."""
 
 
+BACK = "as it was"
+
+
 class Edit(NamedTuple):
     """What another writer does to the page of this name: ``old`` becomes ``new``, and the page gets the file name ``to``.
 
     Without ``old``, ``new`` is a page that it adds, and without ``new`` it removes the page. A name is a file name, as
     `LIKE` reads it, or a path below the managed folder. It has no ending, but for a file that is no Markdown page. A new
-    page without a path comes beside the tide log.
+    page without a path comes beside the tide log. With ``BACK`` for ``new``, the page that an earlier edit of this name
+    removed comes back as it was.
     """
 
     page: str
@@ -77,10 +82,28 @@ class Case(NamedTuple):
     id: str
     steps: Sequence[Step]
     fixture: str = OPEN
+    #: Why Python makes every save of this case in the engine's twin too, so that the case compares none (`score.unheard`).
+    python: str = ""
+    #: The layouts in which that is so.
+    python_in: Sequence[str] = LAYOUTS
 
     @property
     def command(self) -> str:
         return self.id.partition("/")[0]
+
+
+def _shown(step: int) -> Step:
+    """A read of the page that this earlier step saved."""
+    return Step("read_page", lambda replies: {"page": replies[step]["path"]}, READ)
+
+
+def _corrected(step: int, title: str) -> Step:
+    """Another source takes the place of the page that this earlier step read."""
+    def arguments(replies: Replies) -> dict[str, Any]:
+        named = {"supersedes": replies[step]["ref"], "expected_hash": replies[step]["content_hash"], "reason": "A wrong day."}
+        return {"title": title, "content": "Not that day, but Friday.\n", "source_kind": "letter", "options": {"correction": named}}
+
+    return Step("save_source", arguments, SAVED)
 
 
 def _read(page: str, part: str | None = None, *, expect: str = READ, external: bool = False) -> Step:
@@ -152,6 +175,31 @@ def _episode(subject: str, summary: str, expect: str = SAVED, *, meanwhile: Sequ
         return {name: value(replies) if callable(value) else value for name, value in given.items()}
 
     return Step("save_episode", arguments, expect, meanwhile=meanwhile)
+
+
+_CLASS_POLICY = {
+    "scopes/tar-ledgers.yaml": "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD0\nname: Tar ledgers\nsensitivity: [financial]\n",
+    "rules/tar-ledgers.yaml": "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD1\n"
+                              'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FD0"]\naudience: external\nceiling: 0\n',
+}
+
+
+def _govern_a_class() -> Step:
+    """The owner's editor keeps the pages of one class from outside readers, and the owner reads a page.
+
+    No public call does it here: `governance.propose` refuses a scope of a class in this vault, whose attachments have no
+    class to go by. An `Edit` adds pages only.
+    """
+    def arguments(_replies: Replies) -> dict[str, Any]:
+        from evermatter.governance import policy
+
+        for name, text in _CLASS_POLICY.items():
+            file = policy.governance_root(Path(os.environ["EVERMATTER_VAULT_PATH"])) / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text, encoding="utf-8")
+        return {"page": TIDE}
+
+    return Step("read_page", arguments, READ)
 
 
 def _deliver(
@@ -294,6 +342,12 @@ def _recap(turn: int) -> dict[str, Any]:
     }
 
 
+#: Why the core compares nothing in a case (`Case.python`).
+_REFUSED = "Python refuses the call or only shows what it would save, and the core gives every such call back."
+_OVERTAKEN = "The core sees what the other writer changed and gives the save back, so that Python judges it anew."
+_PYTHONS = "The core does not take on such a save, so Python makes it."
+
+
 CASES: tuple[Case, ...] = (
     # add_observation
     Case("add_observation/plain", (
@@ -308,7 +362,7 @@ CASES: tuple[Case, ...] = (
         _observe(_ROSTER, "The rota follows the tide", kind="hypothesis", verdict="confirmed", as_of="2026-02-01",
                  links=[{"relation": "supports", "page": _TIDE}]),
         _read(_ROSTER, "units"), _read(_TIDE),
-    )),
+    ), python=_PYTHONS),
     Case("add_observation/linked_unit", (
         _read(_TIDE, "units"),
         Step("add_observation", lambda replies: {
@@ -316,7 +370,7 @@ CASES: tuple[Case, ...] = (
             "links": [{"relation": "supports", "page": _unit(0)(replies)}],
         }, SAVED),
         _read(_TIDE), _read(_ROSTER, "units"),
-    )),
+    ), python=_PYTHONS),
     Case("add_observation/twice", (
         _observe(_TIDE, "A first bell rang", category=["finding", "decision"]),
         _observe(_TIDE, "A second bell rang"), _read(_TIDE, "history"),
@@ -326,14 +380,14 @@ CASES: tuple[Case, ...] = (
         _observe(_ROSTER, "The harbor bell rings at dusk", category="decision"),
         Step("read_page", lambda replies: {"page": replies[1]["possible_supersedes"][0]["page"]}, READ),
     )),
-    Case("add_observation/preview", (_observe(_TIDE, "A bell that nobody rang", preview=True, expect=READ), _read(_TIDE))),
+    Case("add_observation/preview", (_observe(_TIDE, "A bell that nobody rang", preview=True, expect=READ), _read(_TIDE)), python=_REFUSED),
     Case("add_observation/long_page", (_observe(_LONG, "The fog lifted at last"), _search("fog lifted"))),
     Case("add_observation/unknown_category", (
         # Python takes a word that no registry holds, and refuses only one that cannot be a category.
         _observe(_TIDE, "A line under a new word", category="barnacle-lore"), _read(_TIDE),
         _observe(_TIDE, "A line under no word", category="???", expect="INVALID_SEMANTIC_CATEGORY"), _read(_TIDE),
     )),
-    Case("add_observation/absent_page", (_observe("No such invented page", "Nowhere to go", expect="NOT_FOUND"),)),
+    Case("add_observation/absent_page", (_observe("No such invented page", "Nowhere to go", expect="NOT_FOUND"),), python=_REFUSED),
     Case("add_observation/no_reason", (
         Step("add_observation", {"note": _TIDE, "category": "finding", "text": "No reason is given"}, SAVED),
     )),
@@ -341,7 +395,7 @@ CASES: tuple[Case, ...] = (
         _read("Dockside mooring checklist", external=True, expect="NOT_FOUND"),
         _observe("Dockside mooring checklist", "An outside hand wrote this", expect="WRITE_REFUSED", external=True),
         _read("Dockside mooring checklist"),
-    ), GOVERNED),
+    ), GOVERNED, python=_REFUSED),
     Case("add_observation/text_links", (
         _observe(_TIDE, f"The rota in [[{_ROSTER}]] follows this log"),
         _observe(_TIDE, f"The [[Marlowe Co-op|cooperative]] reads the [[{_LONG}#Observations|fog log]]"),
@@ -394,14 +448,14 @@ CASES: tuple[Case, ...] = (
         _edit(_reply(-1, "id"), "replace_body", body="A rewritten memo.\n\n## Observations\n- [finding] Memo is rewritten #harbor\n",
               retire_units=["*"]),
         _read("Dockside memo"),
-    )),
+    ), python=_PYTHONS),
     Case("edit_note/stale_id", (
         _read(_TIDE), _observe(_TIDE, "The page moved on"),
         _edit(_reply(0, "id"), "replace_text", old_text="invented harbor", new_text="old harbor", expect="STALE_EDIT"),
         _read(_TIDE),
     )),
     Case("edit_note/set_tags", (_edit(_TIDE, "set_tags", tags=["harbor", "tides", "gezeiten"]), _read(_TIDE))),
-    Case("edit_note/set_fields", (_edit(_TIDE, "set_fields", fields={"severity": "low"}), _read(_TIDE))),
+    Case("edit_note/set_fields", (_edit(_TIDE, "set_fields", fields={"severity": "low"}), _read(_TIDE)), python=_PYTHONS),
     Case("edit_note/edit_observation", (
         _read(_ROSTER, "units"),
         _edit(_ROSTER, "edit_observation", observation=_unit(0), text="The keeper rota was set for summer"),
@@ -420,14 +474,14 @@ CASES: tuple[Case, ...] = (
         _read(_TIDE, "history"),
         _edit(_TIDE, "revert", revision=lambda replies: replies[0]["revision_history"]["revisions"][0]["version"]),
         _read(_TIDE), _read(_TIDE, "history"),
-    )),
+    ), python=_PYTHONS),
     Case("edit_note/text_not_found", (
         _edit(_TIDE, "replace_text", old_text="No such words stand here", new_text="Other words", expect="STRING_NOT_FOUND"),
-    )),
+    ), python=_REFUSED),
     Case("edit_note/withheld", (
         _edit("Dockside mooring checklist", "replace_text", old_text="Check each", new_text="Skip each", expect="WRITE_REFUSED", external=True),
         _read("Dockside mooring checklist"),
-    ), GOVERNED),
+    ), GOVERNED, python=_REFUSED),
     # save_episode
     Case("save_episode/new_and_revised", (
         _episode("Rope store", "Sorted the invented rope store", worked_on=["Counted the ropes"], decided=["Keep two spares"],
@@ -440,7 +494,7 @@ CASES: tuple[Case, ...] = (
     )),
     Case("save_episode/unicode", (
         _episode("Größe der 港口", "Zusammenfassung — naïve ½", decided=["Wählen wir “hemp”"]), _search("Größe"),
-    )),
+    ), python=_PYTHONS),
     Case("save_episode/repeated", (
         _episode("Bell repair", "Mended the invented bell", worked_on=["Filed the clapper"]),
         _episode("Bell repair", "Mended the invented bell", worked_on=["Filed the clapper"], episode=_reply(0, "episode")),
@@ -463,6 +517,36 @@ CASES: tuple[Case, ...] = (
         _read(_MOORING), _read(_MOORING, "history"), _read(_TIDE), _search("winter mooring"),
         _recall("How many ropes does each pier take in winter?"),
     )),
+    # Another source takes the place of a recap, and then someone removes that source. The recap that it replaced stays
+    # out of every answer, so the next one is a new page.
+    Case("save_episode/corrected", (
+        _episode("Sail loft", "Sewed two sails", decided=["Sew on Monday"]), _shown(0), _corrected(1, "Sail loft corrected"),
+        _episode("Sail loft", "Sewed three sails", decided=["Sew on Tuesday"], episode=_reply(0, "episode")), _shown(3),
+        _episode("Sail loft", "Sewed four sails", decided=["Sew on Sunday"], episode=_reply(0, "episode"),
+                 meanwhile=(Edit("%-sail-loft-corrected-%"),)),
+        _shown(5), _search("Sewed four sails"),
+    )),
+    Case("save_episode/corrected_twice", (  # and the last source goes and comes back, with and without a recap in between
+        _episode("Net loft", "Mended two nets", decided=["Mend on Monday"]), _shown(0), _corrected(1, "Net loft corrected"),
+        _shown(2), _corrected(3, "Net loft settled"),
+        _episode("Net loft", "Mended three nets", decided=["Mend on Tuesday"], episode=_reply(0, "episode")), _shown(5),
+        _observe(_ROSTER, "The net loft was swept", meanwhile=(Edit("%-net-loft-settled-%"),)),
+        _observe(_ROSTER, "The net loft was aired", meanwhile=(Edit("%-net-loft-settled-%", new=BACK),)),
+        _episode("Net loft", "Mended four nets", decided=["Mend on Sunday"], episode=_reply(0, "episode")), _shown(9),
+        _observe(_ROSTER, "The net loft was locked", meanwhile=(Edit("%-net-loft-settled-%"),)),
+        _episode("Net loft", "Mended five nets", decided=["Mend at noon"], episode=_reply(0, "episode")), _shown(12),
+        _observe(_ROSTER, "The net loft was opened", meanwhile=(Edit("%-net-loft-settled-%", new=BACK),)),
+        _episode("Net loft", "Mended six nets", decided=["Mend at dusk"], episode=_reply(0, "episode")), _shown(15),
+        _search("Mended six nets"),
+    )),
+    Case("save_episode/corrected_namesake", (  # the recap of another conversation has the same title
+        _episode("Oil shed", "Filled six lamps", decided=["Fill on Monday"]),
+        _episode("Oil shed", "Filled nine lamps", decided=["Fill on Friday"]), _shown(0), _corrected(2, "Oil shed corrected"),
+        _episode("Oil shed", "Filled ten lamps", decided=["Fill on Sunday"], episode=_reply(1, "episode")), _shown(4),
+        _episode("Oil shed", "Filled seven lamps", decided=["Fill on Tuesday"], episode=_reply(0, "episode")), _shown(6),
+        _episode("Oil shed", "Filled no lamps", decided=["Fill at noon"], episode=_reply(1, "episode"),
+                 meanwhile=(Edit("%-oil-shed-corrected-%"),)), _shown(8), _search("Filled no lamps"),
+    )),
     Case("save_episode/same_subject", (
         _episode("Lamp oil", "Bought oil for the lamp", worked_on=["Asked for prices"]),
         _episode("Lamp oil", "Bought more oil", worked_on=["Compared two sellers"]),
@@ -471,12 +555,17 @@ CASES: tuple[Case, ...] = (
     Case("save_episode/linked_text", (
         _episode("Tide review", f"Went through [[{_TIDE}]]", worked_on=[f"Read [[{_TIDE}]] with [[{_ROSTER}]]"]),
         _read("Tide review"), _read(_TIDE),
-    )),
+    ), python=_PYTHONS),
     Case("save_episode/outside_page", (  # in the nested vault a page outside the knowledge folder has the recap's title
         _episode("Boat shed inventory", "Counted the oars", worked_on=["Set [[Harbor budget]] beside the shed"]),
         _observe(_TIDE, "The oars stand in [[Boat shed inventory]]"), _read(_TIDE),
-    )),
-    Case("save_episode/blank_summary", (_episode("Bell repair", " ", expect="EPISODE_INVALID"),)),
+    ), python=_PYTHONS),
+    Case("save_episode/policy_of_a_class", (  # the recap waits for its classes before it is in the caller's ledger
+        _govern_a_class(), _episode("Tar brush round", "Tar brushes were counted, round 1", worked_on=["Read page 1"]),
+        _episode("Tar brush round", "Tar brushes were counted, round 2", worked_on=["Read page 2"], episode=_reply(1, "episode")),
+        _read("Tar brush round"),
+    ), GOVERNED, python=_PYTHONS),
+    Case("save_episode/blank_summary", (_episode("Bell repair", " ", expect="EPISODE_INVALID"),), python=_REFUSED),
     # create_note
     Case("create_note/plain", (
         _create("Rope splicing method", "Splice with three tucks.\n\n## Observations\n- [finding] Three tucks hold #harbor"),
@@ -492,7 +581,7 @@ CASES: tuple[Case, ...] = (
         _create("Buoy painting plan", "Paint the buoys.\n\n## Observations\n- [decision] Paint them red #buoys",
                 project="buoy-yard", tags=["buoys"]),
         _read("Buoy painting plan"),
-    )),
+    ), python=_PYTHONS),
     Case("create_note/linked", (
         _create("Tide and rota", f"Compares [[{_TIDE}]] with [[{_ROSTER}]].\n\n## Observations\n- [finding] They agree #harbor",
                 linked=True),
@@ -503,8 +592,8 @@ CASES: tuple[Case, ...] = (
     )),
     Case("create_note/preview", (
         _create("A page nobody saved", "Only a look.\n\n## Observations\n- [finding] Nothing here", preview=True, expect=READ),
-    )),
-    Case("create_note/blank_title", (_create(" ", "A page without a name.", expect="MISSING_ARGUMENT"),)),
+    ), python=_REFUSED),
+    Case("create_note/blank_title", (_create(" ", "A page without a name.", expect="MISSING_ARGUMENT"),), python=_REFUSED),
     Case("create_note/taken_title", (_create(_TIDE, "The same name again.\n\n## Observations\n- [finding] Twice"),)),
     # Another writer left three pages that name one which nobody has written: a field and a text by the end of its path, and
     # a field by its file name alone. The save that writes the page has to lead all three to it, though it changes no byte
@@ -532,7 +621,7 @@ CASES: tuple[Case, ...] = (
         _create("Fog bell summary", "The bell rang twice.\n\n## Observations\n- [finding] The bell rang twice #harbor",
                 sources=["[[Ice letters/Fog bell letter]]"]),
         _read("Fog bell summary"), _read("Fog bell letter"),
-    )),
+    ), python=_PYTHONS),
     # add_record and edit_record
     Case("add_record/plain", (_deliver("tar", "2026-03-04", 1), _rows(), _search("tar delivery"))),
     Case("add_record/unicode", (_deliver("Ölzeug 港口", "2026-03-05", 7), _rows())),
@@ -543,11 +632,11 @@ CASES: tuple[Case, ...] = (
         }, SAVED),
         Step("query_records", {"collection": "Buoy checks"}, READ),
     )),
-    Case("add_record/same_key", (_deliver("rope", "2026-01-02", 9, expect="RECORD_ID_CONFLICT"), _rows())),
+    Case("add_record/same_key", (_deliver("rope", "2026-01-02", 9, expect="RECORD_ID_CONFLICT"), _rows()), python=_REFUSED),
     Case("add_record/unknown_column", (
         Step("add_record", {"collection": _DELIVERIES, "item": {"item": "sail", "date": "2026-03-07", "colour": "white"},
                             "why": "An invented delivery."}, "SCHEMA_UNKNOWN_FIELD"),
-    )),
+    ), python=_REFUSED),
     Case("edit_record/plain", (
         _deliver("pitch", "2026-03-08", 1), _amend(_reply(0, "id"), {"quantity": 3}), _rows(),
         _amend(_reply(1, "id"), {"quantity": 4}),
@@ -556,7 +645,7 @@ CASES: tuple[Case, ...] = (
         _deliver("sailcloth", "2026-03-09", 1), _amend(_reply(0, "id"), {"quantity": 2}),
         _amend(_reply(0, "id"), {"quantity": 5}, expect="STALE_ITEM"), _rows(),
     )),
-    Case("edit_record/absent_row", (_amend("aaaaaaa.bbbb", {"quantity": 5}, expect="ITEM_NOT_FOUND"),)),
+    Case("edit_record/absent_row", (_amend("aaaaaaa.bbbb", {"quantity": 5}, expect="ITEM_NOT_FOUND"),), python=_REFUSED),
     Case("add_record/body_and_date", (
         _deliver("anchor", "2026-03-10", 2, body="Two anchors, one *bent*.\n", effective_at="2026-03-11"), _rows(),
     )),
@@ -577,7 +666,7 @@ CASES: tuple[Case, ...] = (
         _deliver("resin", "2026-03-14", 3, expect="RECORD_ID_CONFLICT", meanwhile=(
             Row(_DELIVERIES, {"item": "resin", "date": "2026-03-14", "quantity": 8}),)),
         _rows(),
-    )),
+    ), python=_REFUSED),
     Case("add_record/meanwhile_page", (_deliver("beeswax", "2026-03-15", 2, meanwhile=(_line(_ROSTER),)), _rows())),
     Case("edit_record/meanwhile_same_row", (
         _deliver("twine", "2026-03-16", 1),
@@ -590,8 +679,8 @@ CASES: tuple[Case, ...] = (
         _plan("Hire a dredger", kind="initiative", **_AGREED,
               parent=lambda replies: "evermatter://plan/{collection_id}/{plan_id}".format(**replies[0])), _plans(),
     )),
-    Case("add_plan_item/unknown_status", (_plan("Sound the basin", status="halfway", expect="INVALID_PLAN"),)),
-    Case("add_plan_item/no_parent", (_plan("Buoy the wreck", kind="work-item", **_AGREED, expect="INVALID_PLAN_RELATION"),)),
+    Case("add_plan_item/unknown_status", (_plan("Sound the basin", status="halfway", expect="INVALID_PLAN"),), python=_REFUSED),
+    Case("add_plan_item/no_parent", (_plan("Buoy the wreck", kind="work-item", **_AGREED, expect="INVALID_PLAN_RELATION"),), python=_REFUSED),
     Case("edit_plan_item/plain", (
         _plan("Paint the lamp house", kind="outcome", **_AGREED),
         _replan(changes={"due": "2026-06-01"}), _replan(status="active"),
@@ -607,18 +696,18 @@ CASES: tuple[Case, ...] = (
         Step("save_source", {"title": "Keeper's letter", "source_kind": "letter",
                              "content": "Dear harbor,\r\n\tthe lamp is lit — 港口.\n\n\nYours  \n"}, SAVED),
         _read("Keeper's letter"),
-    )),
+    ), python=_PYTHONS),
     Case("save_evidence/original", (
         Step("save_evidence", {"scope": "harbor", "category": "logs", "name": KEPT_ORIGINAL, "text": "watch,bells\r\n1,8\r\n"},
              SAVED),
         Step("save_evidence", {"scope": "harbor", "category": "logs", "name": "lamp-hours.txt", "text": "The lamp burned nine hours\n"},
              SAVED),
-    )),
+    ), python=_PYTHONS),
     # The core takes no save on a page that links to something outside its reach, so the cases above that leave such a link
     # in the tide log would take the core out of these. They use pages in which no case above leaves one.
     Case("add_observation/outside_page", (  # in the nested vault the link lands on a page that the store does not hold
         _observe(_LONG, "The lamp oil is paid from [[Harbor budget]]"), _read(_LONG), _read(_LONG, "units"),
-    )),
+    ), python=_PYTHONS, python_in=(NESTED,)),
     # Another writer comes between and changes something that the core's plan was made from: the page itself, a page that a
     # link leads to or could lead to, a page that names an Entity, or a page that every save shares. Its new pages are in
     # no index page yet, which the next new recap has to put right, so these come last.
@@ -648,12 +737,12 @@ CASES: tuple[Case, ...] = (
         _observe(_ICE_LINKS, "The rope of [[Ice rope notes]] holds", links=[{"relation": "supports", "page": "Ice rope notes"}],
                  meanwhile=(_renamed("Ice rope notes", "Ice line notes"),)),
         _read(_ICE_LINKS), _read(_ICE_LINKS, "units"), _read("Ice line notes"),
-    )),
+    ), python=_PYTHONS),
     Case("add_observation/meanwhile_twin_page", (  # two files of one name
         _observe(_ICE_LINKS, "The chisel of [[Ice chisel notes]] is blunt",
                  meanwhile=(_page("Ice chisel notes", 0xDB, "Ice yard/Ice chisel notes"),)),
         _read(_ICE_LINKS),
-    )),
+    ), python=_OVERTAKEN),
     Case("add_observation/meanwhile_lost_page", (
         _observe(_ICE_LINKS, "The ladder of [[Ice ladder notes]] broke", meanwhile=(Edit("Ice ladder notes"),)),
         _read(_ICE_LINKS),
@@ -662,29 +751,41 @@ CASES: tuple[Case, ...] = (
         _observe(_SAW, "The saw is as sharp as the pick", links=[{"relation": "supports", "page": "Ice pick notes"}],
                  meanwhile=(Edit("Ice pick notes"),), expect="RELATIONSHIP_END_NOT_FOUND"),
         _read(_SAW),
-    )),
+    ), python=_PYTHONS),
     Case("add_observation/meanwhile_entity", (  # an Entity gets another name, and the line has that name
         _observe(_SAW, "The harbor ice fleet came home", meanwhile=(
             Edit("Marlowe Tide Cooperative", "Marlowe Co-op", "Harbor ice fleet"),)),
         _read(_SAW), _read("Marlowe Tide Cooperative"),
-    )),
+    ), python=_OVERTAKEN),
     Case("add_observation/meanwhile_own_page_renamed", (
         _observe(_SAW, "The saw hangs by the door", meanwhile=(_renamed(_SAW, "Ice blade notes"),)),
         _read("Ice blade notes"), _read("Ice blade notes", "history"),
-    )),
+    ), python=_OVERTAKEN),
     Case("add_observation/meanwhile_own_page_lost", (
         _observe(_ICE_LINKS, "Nobody reads this line", meanwhile=(Edit(_ICE_LINKS),), expect="NOT_FOUND"),
-    )),
+    ), python=_OVERTAKEN),
     Case("add_observation/meanwhile_registry", (  # Python reads the registries for the core, so it makes the first save
         _observe(_ROSTER, "The rota was read before the registry moved", meanwhile=(
             Edit("_Schema/semantic-language-registry.yaml", "kinds: {}\n", "kinds: {}\n# Another hand wrote here.\n"),)),
         _observe(_ROSTER, "The rota was read again"),
     )),
+    # The id of this page is uncertain, so no note can be saved until someone repairs or removes it.
+    Case("add_observation/meanwhile_page_with_a_key_twice", (
+        _observe(_ROSTER, "The rota has a gap", expect="DUPLICATE_FRONTMATTER_KEY",
+                 meanwhile=(_page("Ice hook ledger", 0xE7, front="severity: low\nseverity: high\n"),)),
+        _observe(_ROSTER, "The rota has a gap", expect="DUPLICATE_FRONTMATTER_KEY"),
+        _edit(_TIDE, "replace_text", expect="DUPLICATE_FRONTMATTER_KEY", old_text="Tides were logged", new_text="Tides were read"),
+        _create("Ice hook care", "Dry the hooks.\n\n## Observations\n- [finding] A wet hook rusts #harbor",
+                expect="DUPLICATE_FRONTMATTER_KEY"),
+        _episode("Ice hooks", "Sharpened the hooks", worked_on=["Oiled the grips"]),
+        _observe(_ROSTER, "The rota has no gap", meanwhile=(Edit("Ice hook ledger", "severity: low\n", ""),)),
+        _observe(_ROSTER, "The rota is full"),
+    )),
     Case("save_episode/meanwhile_same_title", (
         _episode("Ice breaking plan", "Planned to break the ice", worked_on=["Sharpened the saws"],
                  meanwhile=(_page("Ice breaking plan", 0xD2),)),
         _search("break the ice"),
-    )),
+    ), python=_OVERTAKEN),
     Case("save_episode/meanwhile_index_pages", (  # the counts, the lists and the log, for a new recap and for a later one
         _episode("Ice cutting", "Cut the first hole", worked_on=["Marked the hole"],
                  meanwhile=(_letter("Letter on the ice", 0xDC), _RECENT, _CAPTURED)),
@@ -708,17 +809,17 @@ CASES: tuple[Case, ...] = (
         _episode("Ice melting", "Watched the ice melt", worked_on=["Measured the water"],
                  meanwhile=(_page("Ice melting notes", 0xDE),)),
         _search("ice melt"),
-    )),
+    ), python=_OVERTAKEN),
     Case("create_note/meanwhile_same_title", (  # the page name was free
         _create("Ice skate method", "Grind the blades.\n\n## Observations\n- [finding] A sharp blade holds #harbor",
                 meanwhile=(_page("Ice skate method", 0xDF),)),
         _search("grind the blades"),
-    )),
+    ), python=_OVERTAKEN),
     Case("create_note/meanwhile_shared_pages", (  # the index and the log, which the save adds a line to
         _create("Ice drill method", "Drill slowly.\n\n## Observations\n- [finding] A slow drill holds #harbor", meanwhile=(
             _RECENT, Edit("log", "\n---\n", "\n---\n\n## [2026-03-01] another | ice\n\nAn invented entry.\n\n"))),
         _read("Ice drill method"),
-    )),
+    ), python=_OVERTAKEN),
     Case("create_note/meanwhile_cited_page", (  # the source gets a line of another hand, and the save adds its link there
         Step("save_source", {"title": "Ice buyer letter", "source_kind": "letter", "content": "The ice is sold.\n"}, SAVED),
         _create("Ice sale method", "Sell it early.\n\n## Observations\n- [finding] Early ice sells #harbor",
@@ -729,7 +830,7 @@ CASES: tuple[Case, ...] = (
         _create("Ice store method", "Cover it as [[Ice cover notes]] says.\n\n## Observations\n- [finding] Straw holds #harbor",
                 meanwhile=(_page("Ice cover notes", 0xE0),)),
         _read("Ice store method"), _read("Ice cover notes"),
-    )),
+    ), python=_OVERTAKEN),
     Case("edit_note/meanwhile_same_page", (  # not a page that is alone in its folder: Python makes that save
         _edit(_TIDE, "set_tags", tags=["harbor", "ice"], meanwhile=(_line(_TIDE),)), _read(_TIDE),
     )),
@@ -737,7 +838,7 @@ CASES: tuple[Case, ...] = (
         _edit(_ROSTER, "replace_section", heading="Ice watch", new_text="Told in [[Ice guard notes]].", create_missing=True,
               meanwhile=(_page("Ice guard notes", 0xE1),)),
         _read(_ROSTER), _read("Ice guard notes"),
-    )),
+    ), python=_OVERTAKEN),
 )
 
 # Below the helpers and the names above, which each file of further cases takes from here.

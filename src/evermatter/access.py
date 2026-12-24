@@ -354,7 +354,18 @@ def _matches(prefixes: list[str], kb_rel: str, *, translated: bool = False) -> b
 
     # A tier is authored against the wrapper; the served layout reads it, and the file stays as written.
     values = prefixes if translated else layout.read_selectors(tuple(prefixes))
-    return any(_under(p, kb_rel) for p in values)
+    places = layout.tier_places(kb_rel)
+    return any(_under(p, place) for p in values for place in places)
+
+
+def in_append_only_area(kb_rel: str) -> bool:
+    """Whether a top folder that only `add` and `preserve` write to holds `kb_rel`, as `_kb_relative` gives it."""
+    from . import layout
+
+    # Case-insensitive: an uppercase `SOURCES/` aliases the real `Sources/` on a
+    # case-insensitive filesystem, and the tier must not depend on path casing.
+    heads = {place.split("/", 1)[0].casefold() for place in layout.tier_places(kb_rel)}
+    return not heads.isdisjoint(area.casefold() for area in append_only_areas())
 
 
 def matches_below(prefixes: list[str], folder: str) -> bool | None:
@@ -367,6 +378,8 @@ def matches_below(prefixes: list[str], folder: str) -> bool | None:
     from . import layout
 
     form = _kb_relative(folder + "x")[:-1]
+    if layout.at_former_place(form):
+        return None if prefixes else False  # a tier can name the new place of some files below it
     if form and _matches(prefixes, form.rstrip("/")):
         return True
     # A tier is authored against the wrapper: its prefixes are read in the served layout, as `_matches` reads them.
@@ -393,10 +406,7 @@ def tier_in(cfg: dict[str, list[str]], rel_path: str, *, translated_for: Layout 
         return TIER_EXCLUDED
     if _matches(cfg["readonly"], kb_rel, translated=translated_for is not None):
         return TIER_READONLY
-    head = kb_rel.split("/", 1)[0]
-    # Case-insensitive: an uppercase `SOURCES/` aliases the real `Sources/` on a
-    # case-insensitive filesystem, and the tier must not depend on path casing.
-    if any(head.casefold() == a.casefold() for a in append_only_areas()):
+    if in_append_only_area(kb_rel):
         return TIER_APPEND_ONLY
     return TIER_READ_WRITE
 

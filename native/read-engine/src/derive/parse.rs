@@ -47,7 +47,7 @@ fn after_line_end(text: &str) -> Option<&str> {
 }
 
 /// `markdown_lf`.
-fn line_feeds(text: &str) -> String {
+pub fn line_feeds(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 

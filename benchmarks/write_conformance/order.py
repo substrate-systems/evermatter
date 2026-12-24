@@ -9,8 +9,8 @@ and both derive the rows before the advice, so that the advice is there to compa
 A written file carries the step's time, because the store keeps the time of each file.
 
 Python also gives up on some small reads of a save after 10 ms to 1 s, and then stores or says less: a kept refusal loses the
-version that it was held to, and a standing choice is answered without the earlier ones on its subject. Whether that happens
-depends on the machine's load, so these limits are out of reach here.
+version that it was held to, a standing choice is answered without the earlier ones on its subject, and the offer of a topic page is
+not kept. Whether that happens depends on the machine's load, so these limits are out of reach here.
 
 Python derives a save's pages in as many commits as it expects to fit in a moment, from what the last page took. Each commit
 moves the store's revision, which later rows keep, so here one commit derives the whole save. The pass that derives every page
@@ -38,6 +38,7 @@ from typing import Any
 ADVICE_WAIT_SECONDS = 30.0
 # The limits of those reads, by module: how long one may take before the save goes on without it.
 _SHORT_LIMITS = {
+    "mutation_lock": ("OPTIONAL_WAIT_SECONDS",),
     "supersession_candidates": ("MAX_SECONDS",),
     "write_advice": ("ADVICE_SECONDS",),
     "write_intake": ("_PENDING_READ_SECONDS", "_UNSETTLED_READ_SECONDS"),

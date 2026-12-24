@@ -285,8 +285,7 @@ def content_available(path, identity, access_rules, access_blocked, tombstones):
 def write_withheld(access_rules, path):
     """The write floor: a read-only access rule or an append-only top folder refuses a change at ``path``."""
     relative = access._kb_relative(path)
-    return (access._matches(access_rules["readonly"], relative)
-            or relative.split("/", 1)[0].casefold() in {value.casefold() for value in access.append_only_areas()})
+    return access._matches(access_rules["readonly"], relative) or access.in_append_only_area(relative)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3819,6 +3818,8 @@ class OperationAuthorization:
 
     def _projection_decision(self, path, content, digest, manifest_for):
         """`(decision, keepable)`: keepable when the decision read only the store and its key's inputs."""
+        from .. import request_budget
+
         targets = self.projection_subjects(path, name_only=content is None)
         if targets is None:
             return None, True
@@ -3833,7 +3834,13 @@ class OperationAuthorization:
         if not self.holds_every_field(manifest):
             # File views and audit rationale carry complete-field authority; recipients use admitted record projections.
             return Decision(0), True
-        decisions = tuple(self.decision(subject) for subject in targets)
+        decided = []
+        for index, subject in enumerate(targets):
+            # A whole log view names every row it shows.
+            if index % 128 == 0:
+                request_budget.checkpoint()
+            decided.append(self.decision(subject))
+        decisions = tuple(decided)
         if path != targets[0].basis.identity:
             if decisions[0].level < 6:
                 return Decision(0), True
@@ -3854,6 +3861,7 @@ class OperationAuthorization:
             context = history.PageContext(
                 self.conn, self.root, manifest, cache=self.cache,
                 contract=self.subject_contract(manifest.collection_id, "unbound"),
+                check=request_budget.checkpoint,
             )
             # The page renders from the context's own read of the file-held inputs: a decision is kept only
             # where that read is this operation's, which its key names.
@@ -3924,6 +3932,7 @@ class OperationAuthorization:
         ``history_page`` is the decision's own ``(PageContext, stamp)`` for a history page: the render
         reuses that context, and the stamp read before it.
         """
+        from .. import request_budget
         from . import edit_back, legacy_originals, views
 
         cache, key = self.cache, (projection["path"], digest)
@@ -3954,7 +3963,7 @@ class OperationAuthorization:
         else:
             _version, rendered = views.render_view(
                 self.conn, views.store_identity(self.conn), projection, manifest,
-                root=self.root, cache=cache, operation=self,
+                root=self.root, cache=cache, operation=self, check=request_budget.checkpoint,
             )
             # Only a kind that renders the store identity can name an earlier instance; a history page renders none.
             if content != rendered.encode("utf-8"):
@@ -3962,6 +3971,7 @@ class OperationAuthorization:
                 if earlier is not None:
                     _version, rendered = views.render_view(
                         self.conn, earlier, projection, manifest, root=self.root, cache=cache, operation=self,
+                        check=request_budget.checkpoint,
                     )
         if content == rendered.encode("utf-8"):
             if keepable:
@@ -4032,8 +4042,8 @@ class OperationAuthorization:
         except (*_PROJECTION_RELEASE_ERRORS, OpError):
             return {}
         admit = connector_boundary.scopes_filter(self.root, self.who)
-        # A RAW marking or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
-        plain = [path for path in paths if not raw_protection.marked(path) and not ownership.relevant(path)]
+        # A floor or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
+        plain = [path for path in paths if not raw_protection.floored(path) and not ownership.relevant(path)]
         deadline = runtime.current_deadline()
         answers: dict[str, bool] = {}
         for start in range(0, len(plain), store_read.KEYS_PER_QUERY):

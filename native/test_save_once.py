@@ -36,7 +36,6 @@ from typing import Any
 import pytest
 import test_record_saves as record_saves
 from fastmcp import Client
-from hard_kill import KILLED
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
 from test_save_audit import (
@@ -55,11 +54,11 @@ from test_save_audit import (
 )
 from test_save_audit import CID as SHIPPED_ID
 from test_save_protocol import boot_ns, client, grant  # noqa: F401
-from test_store_save_settling import NOTE, RECORD, copies, outcome, service, template  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, writer  # noqa: F401
 
 from evermatter import (
+    __version__,
     metrics,
     private_state,
     public_surface,
@@ -88,44 +87,16 @@ pytestmark = pytest.mark.timeout(600)
 
 #: The fixtures of a vault with records and of its store, for the core that is really asked.
 vault_root, store = record_saves.vault_root, record_saves.store
-T, T2 = "0" * 32, "1" * 32
+T = save_protocol.new_token()
 PENDING = "MUTATION_ACKNOWLEDGEMENT_PENDING"
-OBSERVE = ("add_observation", {
-    "note": "Harbor tide log", "category": "finding", "text": "Kelp was counted along the breakwater.",
-    "links": [{"relation": "supports", "page": "Lighthouse keeper roster"}],
-}, "kelp-finding")
 
 
 # --- one call that is saved twice ---------------------------------------------------------------
 
 
-@pytest.fixture
-def switched(monkeypatch):
-    """Every command on. No engine runs, so each save passes the core by, as after its process ended."""
-    for command in save_route.commands():
-        monkeypatch.setenv(f"{save_route.SETTING_PREFIX}{command.upper()}", "on")
-
-
-@pytest.mark.parametrize("call", [NOTE, OBSERVE, RECORD], ids=["page", "unit", "row"])
-def test_a_retry_that_passes_the_core_by_is_saved_once_over_a_crash(switched, service, call):  # noqa: F811
-    """Catches a route that puts a token of its own over the one that the retry's claim names. The commit then says
-    ``saved`` for a token that nothing asks about. When the service ends before it could answer, its next start reads the
-    claim's own token as ``cancelled`` and tells the person to send the call again. They do, and the vault holds the note
-    twice, or the same remark twice on one page. A row is saved once by its key alone, with the same wrong outcome."""
-    running, restarted = service
-    token = uuid.uuid4().hex
-    assert running.ask("core", "before", token, None, *call) == {"died": KILLED}
-    assert running.ask("end at", "committed")
-    with pytest.raises(AssertionError):
-        running.ask("call", *call)
-    running = restarted()
-    running.ask("call", *call)
-    assert (copies(running, call), outcome(running, token)) == (1, ["saved"])
-
-
 def test_a_commit_speaks_for_the_token_that_its_claim_names(monkeypatch, tmp_path):
-    """The same fault at its cause, without a service: nothing can prove a retry that was committed under a token that no
-    claim names."""
+    """Catches a route that puts a token of its own over the one that the retry's claim names: nothing can then prove the
+    save. `native/test_save_chain.py` has what the person sees of it."""
     claims = writer_lease.IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     monkeypatch.setattr(save_route, "is_on", lambda _command: True)
     monkeypatch.setattr(public_surface, "spelled", lambda _command, arguments: ("add_observation", dict(arguments)))
@@ -229,7 +200,7 @@ def test_a_store_that_was_put_back_stays_in_the_status_after_the_next_audit(tmp_
 
 CORE = r'''
 import json, os, socket, sqlite3, struct, sys, threading, time
-path, store, script = sys.argv[1:]
+path, store, script, release = sys.argv[1:]
 granted = {}
 listener = socket.socket(socket.AF_UNIX); listener.bind(path); listener.listen(64)
 print("ready", flush=True)
@@ -317,7 +288,7 @@ def serve(sock):
         while True:
             frame = receive(sock)
             if frame["op"] == "hello":
-                send(sock, {"op": "hello", "id": "hello", "v": frame["v"], "status": "ok", "engine": {"version": "x", "pid": os.getpid()}})
+                send(sock, {"op": "hello", "id": "hello", "v": frame["v"], "status": "ok", "engine": {"version": release, "pid": os.getpid()}})
             elif frame["op"] == "save":
                 save(sock, frame)
             else:
@@ -349,7 +320,7 @@ class Scripted:
             return
         self.socket.unlink(missing_ok=True)
         self.process = subprocess.Popen(  # noqa: S603 - this file's own program
-            [sys.executable, str(self.program), str(self.socket), str(self.store), str(self.script)], stdout=subprocess.PIPE, text=True)
+            [sys.executable, str(self.program), str(self.socket), str(self.store), str(self.script), __version__], stdout=subprocess.PIPE, text=True)
         assert self.process.stdout.readline() == "ready\n"
 
     def stop(self) -> None:
@@ -406,7 +377,7 @@ def _request(monkeypatch, manager: Asked, who: RequestPrincipal, policy: list[st
     """The request of one save, with a policy that changes while the state is read."""
     monkeypatch.setattr(writer_lease, "active_mutation_trace", lambda: ("request", "observe_memory", "none"))
     monkeypatch.setattr(save_route, "_route", lambda _root: SimpleNamespace(grant=lambda _manager: {}))
-    monkeypatch.setattr(save_route, "_state", lambda *_a: policy.append("the policy that came later") or {})
+    monkeypatch.setattr(save_route, "_state", lambda *_a, **_k: policy.append("the policy that came later") or {})
     monkeypatch.setattr(read_engine_client, "governance_digest", lambda _root: policy[-1])
     monkeypatch.setattr(read_engine_client, "principal_frame", lambda *_a: {})
     with request_scope(who):
@@ -416,7 +387,7 @@ def _request(monkeypatch, manager: Asked, who: RequestPrincipal, policy: list[st
 def test_the_core_hears_the_policy_from_before_its_state_was_read(monkeypatch):
     """Catches the policy read after the state. A policy that changes between the two would then be confirmed at the
     commit of a save that was planned under the one before it."""
-    _route, frame = _request(monkeypatch, Asked(), owner_principal(surface="mcp"), ["the first policy"])
+    _route, frame, _stands = _request(monkeypatch, Asked(), owner_principal(surface="mcp"), ["the first policy"])
     assert frame["digests"] == {"governance": "the first policy"}
 
 
@@ -442,7 +413,7 @@ def test_a_save_that_both_writers_refuse_leaves_its_key_to_the_corrected_one(mon
     refused = save_protocol.SaveReply(save_protocol.REFUSED, "invented_reason")
     monkeypatch.setattr(save_route, "is_on", lambda _command: True)
     monkeypatch.setattr(public_surface, "spelled", lambda _command, arguments: ("add_observation", dict(arguments)))
-    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: claims.ask_core("key", T) and (route, {}))
+    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: claims.ask_core("key", T) and (route, {}, None))
     monkeypatch.setattr(save_route, "_ask", lambda *_a: refused)
 
     def leaf(_root: Path, text: str) -> str:
@@ -463,19 +434,33 @@ def test_a_save_that_both_writers_refuse_leaves_its_key_to_the_corrected_one(mon
 
 def test_a_core_that_grants_and_then_hangs_in_each_save_is_left_alone(monkeypatch, tmp_path):
     """Catches a route that does not count the time-outs of the saves themselves. The grant counts its own, so a core
-    that stops whole is noticed anyway, but one that answers the grant and hangs in the save costs every save its wait."""
+    that stops whole is noticed anyway, but one that answers the grant and hangs in the save costs every save its wait.
+    One thread then waits for it, also where two saves timed out together and both counts were taken before either
+    was read: with none, the core gets no save again until the service starts anew."""
     route = object.__new__(save_route.Route)
-    route._silent = 0
-    monkeypatch.setattr(save_route.Route, "_await_core", lambda _route: None)
+    route._silent, route._resting, route._hearing = 0, False, threading.Lock()
+    waiting: list[object] = []
+    monkeypatch.setattr(save_route.Route, "_await_core", lambda each: waiting.append(each))
+
+    def rested() -> list[object]:
+        for thread in threading.enumerate():
+            if thread.name == "save-core-rest":
+                thread.join(9)
+        return waiting
+
     replies = [save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_timeout")] * save_route._SILENCES
-    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: (route, {}))
+    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: (route, {}, None))
     monkeypatch.setattr(save_route, "_ask", lambda *_a: replies.pop())
     monkeypatch.setattr(save_settle, "settle", lambda _root, token: save_settle.Settled(token, saved=False))
     manager = SimpleNamespace(idempotency=SimpleNamespace(core_refused=lambda _key: None))
     while replies:
         with pytest.raises(save_route._Passed, match="engine_timeout"):
             save_route._save(manager, tmp_path, "add_observation", {}, T, key="key", public_key="key")
-    assert route._silent == save_route._SILENCES
+    assert (route._silent, rested()) == (save_route._SILENCES, [route])
+    route._silent, route._resting = save_route._SILENCES, False
+    for _ in range(3):
+        route.heard("engine_timeout")
+    assert rested() == [route, route]
 
 
 def test_a_commit_of_a_save_that_someone_else_made_is_undone():
@@ -564,7 +549,10 @@ def test_a_cancelled_claim_that_the_start_ended_does_not_vanish(tmp_path):
 
     with pytest.raises(Died):
         claims.run("key", "digest", dies, settle=lambda token: save_settle.Settled(token, saved=False))
-    claims.settle_dead_claim("key", None, save_settle.Settled(T, saved=False))
+    with claims._connect() as conn:
+        dead = claims._claim_row(conn, "key")
+    with claims.dead_claim("key", dead) as holder:
+        assert claims.settle_dead_claim("key", holder, None, save_settle.Settled(T, saved=False))
     made: list[str] = []
     with pytest.raises(OpError) as refused:
         claims.run("key", "digest", lambda: made.append("again"), settle=lambda token: save_settle.Settled(token, saved=False))
@@ -608,7 +596,8 @@ class Worker:
             config=SimpleNamespace(enabled=True, state_dir=state, mutation_timeout_seconds=1.0),
             _mutation_coordinator_for=lambda _root: SimpleNamespace(
                 lock_path=state / "lock", metadata_path=state / "holder", current_thread_holds_boundary=lambda: False),
-            validate_fencing_token=self._validate, exact_commit_evidence=lambda *_a: None)
+            _collection_store=SimpleNamespace(door_state=lambda: self.lease or None, _admit=self._validate),
+            exact_commit_evidence=lambda *_a: None)
         put = monkeypatch.setattr
         put(runtime, "_server", lambda _root: self)
         put(save_route, "is_on", lambda _command: self.switched)

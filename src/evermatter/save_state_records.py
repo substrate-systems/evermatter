@@ -7,15 +7,18 @@ registry. A release is decided for the caller of one save, so nothing here is ke
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from . import (
+    automatic_collection,
     collection_profiles,
     context_refs,
+    envelope,
+    kbdir,
     planning,
     read_engine_client,
     record_governance,
@@ -50,6 +53,30 @@ def state(vault_root: Path, *, plans: bool, call: Mapping[str, Any] | None = Non
         **({"plans": _plans(vault_root)} if plans else {}),
         **_declaring(vault_root, call or {}),
     }
+
+
+def watch(vault_root: Path) -> Callable[[], bool]:
+    """A check that what `state` reads beside the store is as it is now: what this caller lets start unasked, the
+    collections that are kept in files, and the registries of the vault. No commit moves with any of them.
+
+    The check takes no boundary, because the core holds the vault's while it asks. What the store holds is told by the
+    state's ``trail`` and by the core's own reads, so the manifests of its collections, which it writes again after a
+    save, are left out. A collection that the store got since then counts as a change, and that save is Python's.
+    """
+    ours = {collections._portable_path_key(entry["manifest_path"])  # noqa: SLF001
+            for entry in ownership.current(vault_root).entries}
+
+    def seen() -> tuple[object, ...]:
+        listing = artifact_census.vault_listing(vault_root)
+        files = [name for name in listing.files_named(collections.MANIFEST_FILENAME)
+                 if collections._portable_path_key(name) not in ours]  # noqa: SLF001
+        files += [name for name in listing.files_under(kbdir.managed_join("_Schema")) if name.endswith(".yaml")]
+        stamps = {name: (vault_root / name).lstat() for name in files}
+        return (automatic_collection.allows_automatic(envelope.active()["proactive_capture"]),
+                {name: (stamp.st_ino, stamp.st_mtime_ns, stamp.st_size) for name, stamp in stamps.items()})
+
+    before = seen()
+    return lambda: seen() == before
 
 
 def _declaring(vault_root: Path, call: Mapping[str, Any]) -> dict[str, object]:

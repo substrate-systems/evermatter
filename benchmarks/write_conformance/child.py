@@ -188,7 +188,8 @@ def answered(step: Step, error: bool, reply: Any) -> str:
     if isinstance(refusal, dict):
         return str(refusal.get("code"))
     if error or refusal:
-        return f"error: {str(reply)[:200]}"
+        # Python gives some refusals as the text of an error, with the code in it.
+        return step.expect if repr(step.expect) in str(reply) else f"error: {str(reply)[:200]}"
     return READ if step.expect == READ else SAVED
 
 
@@ -214,8 +215,9 @@ def _asked(at: Any, step: Step, replies: list[Any]) -> Any:
         return step.arguments
     try:
         return step.arguments(replies)
-    except (KeyError, TypeError) as absent:
-        raise LookupError(f"{at.case}#{at.step} asks an earlier reply for {absent}: {json.dumps(replies, default=str)}") from None
+    except (IndexError, KeyError, TypeError) as absent:
+        said = [f"{json.dumps(reply, default=str):.300}" for reply in replies]
+        raise LookupError(f"{at.case}#{at.step} asks an earlier reply for {absent}: {said}") from None
 
 
 async def _build(work: Path, fixture: str, layout: str, sources: Sources) -> None:
@@ -358,7 +360,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
         else:
             view = Whole(camera)
         checked = Whole(Camera(places, store)) if arguments.check else None
-        steps, missed, left = [], [], None
+        steps, missed, unasked, left = [], [], [], None
         for case in chosen:
             replies: list[Any] = []
             for number, step in enumerate(case.steps):
@@ -367,7 +369,11 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 view.ready()
                 sources.step(f"{case.id}#{number}")
                 left_out.clear()
-                sent = _asked(at, step, replies)
+                try:
+                    sent = _asked(at, step, replies)
+                except LookupError as absent:
+                    unasked.append(str(absent))
+                    break
                 started, titles_moved = time.perf_counter(), False
                 async with order.reply_first():
                     if step.meanwhile and not arguments.served:
@@ -397,7 +403,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 })
         return {
             "columns": camera.columns, "append_only": camera.append_only, "opening": view.opening, "steps": steps,
-            "missed": sorted(missed), "commits": dict(core.made) if core else {}, "timings": getattr(core, "timings", []),
+            "missed": sorted(missed), "unasked": unasked, "commits": dict(core.made) if core else {}, "timings": getattr(core, "timings", []),
             "audit": _audited(vault, core.core.private / "journal") if arguments.served else None,
             "proofs": _proofs(store), "threads": sorted({thread.name for thread in threading.enumerate()}),
             "sqlite": sqlite3.sqlite_version,

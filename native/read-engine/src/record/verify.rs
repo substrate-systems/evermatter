@@ -1,12 +1,13 @@
-//! The net under a save of a row.
+//! The net under a save of a row, and under the transaction of a manifest that comes before it in the same commit.
 //!
-//! Before the commit, the new transaction and its links are read again from what is stored, by the rules of Python's
-//! verifier (`collection_store.history.verify`, from the mark of the collection on). Only then does the mark move.
+//! Before the commit, each transaction after the mark of the collection and its links are read again from what is stored,
+//! by the rules of Python's verifier (`collection_store.history.verify`). Only then does the mark move. What lies before
+//! the mark is taken as proven, as by a handle of Python that is open; one that just opened reads from the first transaction.
 //! Nothing here calls the code that wrote the rows or takes a value from it. A fault there gives two hashes that differ,
 //! the save rolls back, and Python serves it.
 
 use rusqlite::types::ValueRef;
-use rusqlite::{params, Connection, Params};
+use rusqlite::{params, Connection, OptionalExtension, Params};
 
 use super::{row, Target};
 use crate::cells::Memo;
@@ -26,14 +27,15 @@ const SAID: [&str; 12] = [
 const POINT: [&str; 5] = ["field", "placement", "effective_at", "value_json", "corrects"];
 
 /// The one transaction after the mark, with its manifest, the last one before it that moved the collection, the one
-/// before it in the store, and the head that the store records.
+/// before it in the store, and the head that the store records. A new collection has no mark.
 const NEWEST: &str = "SELECT t.*,m.manifest_hash,\
     (SELECT value FROM store_meta WHERE key='store_id') AS store_id,\
     (SELECT value FROM store_meta WHERE key='store_head_hash') AS recorded_head,\
     (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key='commit_seq') AS recorded_seq,\
     (SELECT p.store_head_hash FROM txns p WHERE p.commit_seq=t.commit_seq-1) AS head_before,\
-    l.event_hash AS last_event,l.generation_after AS last_generation \
-    FROM collections c JOIN txns t ON t.collection_id=c.collection_id AND t.txn_id>c.verified_through_txn \
+    l.event_hash AS last_event,COALESCE(l.generation_after,0) AS last_generation \
+    FROM collections c JOIN txns t ON t.collection_id=c.collection_id \
+    AND t.txn_id>COALESCE(c.verified_through_txn,0) \
     LEFT JOIN collection_manifests m ON m.collection_id=t.collection_id AND m.manifest_version=t.manifest_version_after \
     LEFT JOIN txns l ON l.txn_id=(SELECT MAX(b.txn_id) FROM txns b WHERE b.collection_id=t.collection_id \
     AND b.txn_id<t.txn_id AND b.generation_after!=b.generation_before) \
@@ -59,16 +61,28 @@ const RETRACTED: &str = "SELECT e.item_key AS key,e.version_before AS retracted_
     FROM audit_effects e JOIN txns t ON t.txn_id=e.txn_id LEFT JOIN item_rows i ON i.row_id=e.row_id \
     LEFT JOIN version_identity p ON p.row_id=e.row_id AND p.row_version=e.version_before WHERE e.txn_id=?";
 
-/// Prove the transaction that this save added to the collection, and move the collection's mark to it.
+/// Prove the transaction of a row that this save added to the collection, and move the collection's mark to it.
 pub fn newest(tx: &Connection, target: &Target) -> Result<(), Refusal> {
-    let id = &target.found.id;
+    prove(tx, &target.found.id, Some(target))
+}
+
+/// The same for the transaction that stored a manifest of the collection `id`: its first one, or a revision.
+pub fn manifest(tx: &Connection, id: &str) -> Result<(), Refusal> {
+    prove(tx, id, None)
+}
+
+fn prove(tx: &Connection, id: &str, target: Option<&Target>) -> Result<(), Refusal> {
     let found = rows(tx, NEWEST, [id])?;
     let [txn] = found.as_slice() else { return Err(back(StoreError)) };
     let number = whole(txn, "txn_id")?;
     let is_retraction = txn.get("operation") == Some(&J::str("retract"));
     let mut event = picked(txn, &SAID);
-    event.extend(if is_retraction { retracted(tx, txn, number)? } else { written(tx, target, txn, number)? });
-    let form = if is_retraction { 1 } else { 2 };
+    let (form, more) = match target {
+        None => (1, revised(tx, id, txn, number)?),
+        Some(_) if is_retraction => (1, retracted(tx, txn, number)?),
+        Some(target) => (2, written(tx, target, txn, number)?),
+    };
+    event.extend(more);
     require(txn.get("event_version") == Some(&J::Int(form)), StoreError)?;
     let event = digest(&format!("exomem-collection-event:v{form}"), &J::Obj(event).canonical());
     require(txn.get("event_hash") == Some(&J::str(&event)), StoreError)?;
@@ -88,6 +102,21 @@ pub fn newest(tx: &Connection, target: &Target) -> Result<(), Refusal> {
         params![number, id, event, generation + 1, whole(txn, "manifest_version_after")?],
     )?;
     require(moved == 1, StoreError)
+}
+
+/// What the event of a transaction says that stored a manifest. Its hash must be that of the stored text.
+fn revised(tx: &Connection, id: &str, txn: &J, number: i64) -> Result<Vec<(String, J)>, Refusal> {
+    let version = whole(txn, "manifest_version_after")?;
+    let before = match part(txn, "manifest_version_before") {
+        J::Null => 0,
+        _ => whole(txn, "manifest_version_before")?,
+    };
+    let stored = "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=? AND txn_id=?";
+    let text: Option<String> = tx.query_row(stored, params![id, version, number], |row| row.get(0)).optional()?;
+    let hash = text.map(|text| J::Str(hex_digest(text.as_bytes())));
+    require(hash.is_some() && hash.as_ref() == txn.get("manifest_hash") && version == before + 1, StoreError)?;
+    require(part(txn, "timeline_version") == J::Null, StoreError)?;
+    Ok(vec![("effects".to_owned(), J::Null)])
 }
 
 /// What the event of a transaction says that took a row back. It wrote no version and says nothing of its time.

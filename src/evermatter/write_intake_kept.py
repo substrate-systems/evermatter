@@ -7,8 +7,8 @@ Rows that keep content carry the kept-custody mark: they count in the kept caps,
 cell, and charge nothing to the queue's admission totals (`write_intake_capacity`).
 
 The kept write has its own bound, so a slow store costs a refused save about that long: on a miss
-the reply says `kept: unavailable` and the miss is counted. Creating the store, once per vault, runs
-before that bound starts (`_create_store`).
+the reply says `kept: unavailable` and the miss is counted. Creating the store runs outside that bound
+(`_create_store`): once per vault, and again where a creation was cut short.
 """
 
 from __future__ import annotations
@@ -551,7 +551,8 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
     """Write one exit's row: a new `kept` row, or one more attempt on an identical open row.
 
     `bound` defaults to `WRITE_BOUND_SECONDS`, read when `keep` runs.
-    Never raises for a store fault: a miss within `bound` is `unavailable` and is counted.
+    Never raises for a store fault: a miss within `bound` is `unavailable` and is counted. A store that is still to
+    be created, or whose creation was cut short, is created outside the bound, which then starts again.
     """
     from . import write_intake
 
@@ -579,7 +580,13 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
         encoded, size = None, 0
     limits = limits or Limits.configured()
     try:
-        keeping = _keep(vault_root, attempt, encoded, size, deadline, limits, pinning=pinning)
+        try:
+            keeping = _keep(vault_root, attempt, encoded, size, deadline, limits, pinning=pinning)
+        except sqlite3.OperationalError as error:
+            if not _no_table(error):
+                raise
+            _create_store(vault_root)
+            keeping = _keep(vault_root, attempt, encoded, size, time.monotonic() + bound, limits, pinning=pinning)
         if oversized and keeping.intake_id is not None:
             return replace(keeping, not_kept="too_large")
         return keeping
@@ -667,6 +674,14 @@ def _create_store(vault_root: Path) -> None:
             _index_empty_store(conn)
     except Exception:  # noqa: BLE001 - the bounded keep below tries again and counts its miss
         log.warning("the intake store could not be created before a keep", exc_info=True)
+
+
+def _no_table(error: BaseException) -> bool:
+    """Whether a write failed because the store's file has no intake table: its creation was cut short.
+
+    The failed write itself tells it. A look at the store afterwards can find the table that another keep made since.
+    """
+    return isinstance(error, sqlite3.OperationalError) and str(error) == "no such table: intake"
 
 
 def _index_empty_store(conn: sqlite3.Connection) -> None:

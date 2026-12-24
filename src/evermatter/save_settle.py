@@ -12,9 +12,10 @@ intents of its reply as JSON, from which a lost reply is followed and a retry is
 
 from __future__ import annotations
 
-import contextlib
 import json
+import logging
 import sqlite3
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -27,6 +28,8 @@ from .cli_ops import OpError
 
 if TYPE_CHECKING:
     from .writer_lease import IdempotencyStore
+
+logger = logging.getLogger(__name__)
 
 OUTCOME, RESULT = "core.outcome.", "core.result."
 SAVED, CANCELLED = "saved", "cancelled"
@@ -67,6 +70,11 @@ def _token(token: str) -> str:
     if uuid.UUID(token).hex != token:
         raise ValueError("a save token is 32 lowercase hexadecimal digits")
     return token
+
+
+def asked_at(token: str) -> float:
+    """When ``token`` was made, in seconds: a save's token starts with its time (`save_protocol.new_token`)."""
+    return int(token[:12], 16) / 1000
 
 
 @contextmanager
@@ -116,44 +124,55 @@ def turn(tx: sqlite3.Connection, *, requested: bool = False) -> None:
         raise writer_lease.committed_result_lost()
 
 
+def not_known() -> OpError:
+    """The answer about a save that may stand in the store: its claim keeps it, and the caller's retry settles it."""
+    return OpError(
+        "MUTATION_ACKNOWLEDGEMENT_PENDING",
+        "The save's outcome is not known yet, because its store cannot be asked now.",
+        "Send the same call again shortly.",
+        details={"status": "uncertain", "committed": None},
+    )
+
+
 def settle(vault_root: Path, token: str) -> Settled:
     """Cancel ``token`` unless it is saved, and return the outcome that stands.
 
     A core that keeps the boundary or the store's write lock past `CORE_HOLD_SECONDS` is killed, and the settling
-    is tried once more. Raises `MUTATION_ACKNOWLEDGEMENT_PENDING` when another holder still keeps it out, or when
-    this process does not serve the store: the claim then stands, and the caller's retry settles.
+    is tried once more. Raises `not_known` for every failure to decide, and nothing else: another holder, a store
+    that is closed or not served here, a lease that is gone, a core that does not die. The core may have saved, so
+    an error that says otherwise lets the caller save a second time. The claim stands, and its retry settles.
     """
     from . import save_door
-    from .vault_store import projector
 
     root = Path(vault_root).resolve()
+    _token(token)
     try:
-        return _decide(root, _token(token))
-    except (OpError, sqlite3.OperationalError, projector.StoreNotServed) as error:
-        served = not isinstance(error, projector.StoreNotServed)
-        if served and not _kept_out(error):
-            raise
+        return _decide(root, token)
+    except Exception as error:  # noqa: BLE001 - see the docstring
+        failure = error
+    try:
         # No core keeps a store that is not served here from this process, so it lives on.
-        if served and save_door.kill(root):
-            with contextlib.suppress(OpError, sqlite3.OperationalError, projector.StoreNotServed):
-                return _decide(root, token)
-        raise OpError(
-            "MUTATION_ACKNOWLEDGEMENT_PENDING",
-            "The save's outcome is not known yet, because its store cannot be asked now.",
-            "Send the same call again shortly.",
-            details={"status": "uncertain", "committed": None},
-        ) from error
+        if _kept_out(failure) and save_door.kill(root):
+            return _decide(root, token)
+    except Exception as error:  # noqa: BLE001 - a kill that fails decides nothing either
+        failure = error
+    logger.warning("a save that the core was asked for could not be settled (%s)", _named(failure))
+    raise not_known() from failure
+
+
+def _named(error: Exception) -> str:
+    return str(getattr(error, "code", None) or type(error).__name__)
 
 
 def _kept_out(error: Exception) -> bool:
-    if isinstance(error, OpError):
-        return error.code == "MUTATION_BUSY"
-    return error.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    if isinstance(error, sqlite3.Error):
+        return getattr(error, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return getattr(error, "code", None) == "MUTATION_BUSY"
 
 
 def _decide(root: Path, token: str) -> Settled:
     """Insert ``cancelled`` under the boundary and the store's write lock, and read what stands."""
-    from . import writer_lease
+    from . import write_intake, writer_lease
     from .collection_store import connection, preview, runtime
     from .vault_store import projector
 
@@ -180,7 +199,9 @@ def _decide(root: Path, token: str) -> Settled:
     server = runtime._server(root)
     if server is None:
         raise projector.StoreNotServed("no running service serves this vault's store")
-    return server.call(lambda: work(preview.bound_writer(root)), wake_maintenance=False)
+    with write_intake.uncapped():  # the save has spent the cap on the core that went silent
+        return server.call(lambda: work(preview.bound_writer(root)), wake_maintenance=False,
+                           _accept_until=time.monotonic() + 3 * CORE_HOLD_SECONDS)
 
 
 def claim(store: IdempotencyStore, key: str, digest: str, token: str) -> bool:

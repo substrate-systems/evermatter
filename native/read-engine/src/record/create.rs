@@ -11,7 +11,8 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{
-    append, chain, is_plain, is_reason, object, planned, revise, stated, tables, timeline, transition, values, Asker, Rules, MAX_ROWS,
+    append, chain, is_plain, is_reason, object, planned, revise, stated, tables, timeline, transition, values, verify, Asker,
+    Rules, MAX_ROWS,
 };
 use crate::calendar;
 use crate::derive::pyjson::{dumps, COMPACT, COMPACT_SORTED, DEFAULT, UNICODE};
@@ -495,7 +496,7 @@ impl Draft {
             "INSERT INTO collections(collection_id,type_name,type_version,manifest_path,source_path,layout,manifest_version,\
              generation,audit_head,audit_reader_version,created_txn,updated_txn,verified_through_txn,query_plan_hash,\
              encoding,view_mode,derived,item_key_scheme) \
-             VALUES(?1,?2,?3,?4,?5,'markdown-items',1,1,?6,1,?7,?7,?7,?8,'typed-v2','summary',0,'hashed-v1')",
+             VALUES(?1,?2,?3,?4,?5,'markdown-items',1,1,?6,1,?7,?7,NULL,?8,'typed-v2','summary',0,'hashed-v1')",
             params![
                 self.id, self.facts.of.name, self.facts.of.version, self.manifest, self.source, event, txn,
                 hex_digest(tables::plan().as_bytes()),
@@ -549,6 +550,7 @@ impl Draft {
                 event, seq + 1, next,
             ],
         )?;
+        verify::manifest(tx, &self.id)?;
         Ok((txn, request_hash))
     }
 

@@ -1253,9 +1253,18 @@ def presentation_resolver(conn, root, manifest, *, operation=None, observe_read=
             operation.close()
 
 
+def _checked(rows, check):
+    for row in rows:
+        check()
+        yield row
+
+
 def render_view(conn, identity, projection, manifest, *, root=None, cache=None,
-                operation=None, observe_read=None):
-    """Render an indexed canonical reference; the caller owns its read snapshot and context."""
+                operation=None, observe_read=None, check=None):
+    """Render an indexed canonical reference; the caller owns its read snapshot and context.
+
+    ``check`` raises to stop a render that grows with its collection: a whole log's.
+    """
     if projection["kind"] == "history":
         from .history import render_page
 
@@ -1291,8 +1300,9 @@ def render_view(conn, identity, projection, manifest, *, root=None, cache=None,
         generation, frame = conn.execute("SELECT generation,log_frame_json FROM collections WHERE collection_id=?",
                                          (projection["collection_id"],)).fetchone()
         frame = log_view.load(frame, manifest)
+        blocks = log_view.rows(conn, manifest, check=check)
         return generation, log_view.render(
-            manifest, frame, log_view.rows(conn, manifest),
+            manifest, frame, blocks if check is None else _checked(blocks, check),
             stamp=lambda row: stamp(identity, row["row_version"], row["payload_hash"]),
             frame_stamp={**stamp(identity, generation, log_view.frame_hash(frame)), "h": log_view.frame_hash(frame)})
     cursor = conn.execute(

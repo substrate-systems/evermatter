@@ -7,6 +7,7 @@ boundary, opens its own write connection without a writer lease, commits through
 leaves the core's witness with each commit. ``derive`` writes the derived rows too, as the core does, and
 ``commit`` leaves their intents to the serving process, as a core that dies between two commits may.
 ``unmarked`` is ``derive`` without the witness: a process that nobody expects to write.
+``watched`` is ``serve`` with every question to `store_meta` kept, for the step ``asked``.
 ``core`` makes one save under a token, as the door asks for it, and can be ended at one point of its transaction.
 Where the environment names the engine's test binary (`write_conformance.planned.BINARY`), the core's own transaction
 commits that save.
@@ -15,17 +16,20 @@ commits that save.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import inspect
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import traceback
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import closing, contextmanager, nullcontext, suppress
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -83,14 +87,43 @@ def rows(vault: Path, sql: str, *arguments: Any) -> list[tuple]:
         return reader.execute(sql, arguments).fetchall()
 
 
-def swept(vault: Path) -> int:
-    """How many claims of dead processes the sweep of `write_intake_sweep` ended."""
+def intake(vault: Path, sql: str) -> list[tuple]:
+    """Rows of the service's queue; none while the service, which makes the file before the table, has neither."""
     from evermatter import write_intake
 
     if not (path := write_intake.store_path(vault)).exists():
-        return 0
+        return []
     with closing(sqlite3.connect(path)) as held:
-        return held.execute("SELECT count(*) FROM intake WHERE json_extract(outcome, '$.swept')").fetchone()[0]
+        has_table = held.execute("SELECT 1 FROM sqlite_master WHERE name = 'intake'").fetchone()
+        return held.execute(sql).fetchall() if has_table else []
+
+
+def swept(vault: Path) -> int:
+    """How many claims of dead processes the sweep of `write_intake_sweep` ended."""
+    return len(intake(vault, "SELECT 1 FROM intake WHERE json_extract(outcome, '$.swept')"))
+
+
+def queue_states(vault: Path) -> list[str]:
+    """What the service says of each save that it queued, and of each that its start ended for a dead process."""
+    return [state for (state,) in intake(vault, "SELECT state FROM intake ORDER BY seq")]
+
+
+async def queue(vault: Path, call: Callable[[], Awaitable[Any]]) -> Any:
+    """The answer to a call that finds the store busy. The queue makes no turn of its own until the step ``drain``.
+
+    Only a process whose queue runs takes a busy save in, so it runs for this call, and finds nothing to do."""
+    from evermatter import write_intake, writer_lease
+
+    head, write_intake._claim_head = write_intake._claim_head, lambda _vault: None
+    try:
+        with writer_lease.get_manager()._mutation_coordinator_for(vault).lock_path.open("rb+") as boundary:
+            fcntl.flock(boundary, fcntl.LOCK_EX)
+            await asyncio.to_thread(write_intake.start, vault)
+            reply = await call()
+            await asyncio.to_thread(write_intake.stop, vault)
+    finally:
+        write_intake._claim_head = head
+    return reply
 
 
 #: Cleared from the start of a serving process until its start-up has run the warm turn.
@@ -170,6 +203,36 @@ def files_before_advice(vault: Path) -> None:
     vocabulary_delivery._carrier_work = waited
 
 
+#: What this process's connections ran, each with its thread and its values, in the role ``watched``.
+RAN: list[tuple[int, str]] = []
+_SAVES = ("INSERT INTO store_audit", "INSERT INTO txns")
+_ASKED = re.compile(r"\bkey\s*(?:=|[<>]=?|LIKE|IN)\s*\(?\s*((?:'(?:[^']|'')*'[\s,]*)+)", re.IGNORECASE)
+
+
+def watch_statements() -> None:
+    connect = sqlite3.connect
+
+    def ran(sql: str) -> None:
+        if "store_meta" in sql or sql == "COMMIT" or sql.startswith(_SAVES):
+            RAN.append((threading.get_ident(), sql))
+
+    def watched(*arguments: Any, **options: Any) -> sqlite3.Connection:
+        made = connect(*arguments, **options)
+        made.set_trace_callback(ran)
+        return made
+
+    sqlite3.connect = watched
+
+
+def keys_asked() -> list[str]:
+    """The keys of `store_meta` that the thread which saved asked for, up to the save's COMMIT."""
+    first, thread = next((at, thread) for at, (thread, sql) in enumerate(RAN) if sql.startswith(_SAVES))
+    last = next(at for at, ran in enumerate(RAN) if at > first and ran == (thread, "COMMIT"))
+    asked = [sql for asker, sql in RAN[:last] if asker == thread and not sql.startswith(("INSERT", "UPDATE", "DELETE"))]
+    return sorted({key.replace("''", "'") for sql in asked for keys in _ASKED.findall(sql)
+                   for key in re.findall(r"'((?:[^']|'')*)'", keys)})
+
+
 def outside_call(vault: Path, name: str, arguments: dict[str, Any]) -> Any:
     """One read as the external audience: a command through the dispatcher that every surface shares, or the
     release of a ``text`` that a prompt or a resource renders."""
@@ -218,10 +281,12 @@ class Core:
 
 def register_core(vault: Path, core: Core) -> None:
     try:
-        from evermatter import save_door
+        from evermatter import save_door, save_route
     except ImportError:
         return  # a release from before the save core, which the proof also runs against
     from evermatter.collection_store import connection
+
+    save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
 
     # The proof is about caches. Its two processes write in turn, so the damage that the check prevents cannot occur.
     connection.wal_reset_fixed = lambda *_version: True
@@ -255,10 +320,21 @@ def leave_witness() -> None:
 
 def end_at(point: str, reached: Any = kill_self) -> None:
     """Call ``reached`` where the save of a token here gets to ``point`` of its transaction: ``before`` its outcome
-    row, ``after`` it, ``whole`` with every statement made, or ``committed``."""
+    row, ``after`` it, ``whole`` with every statement made, or ``committed``. ``settled`` is where a token that a dead
+    core left has its answer from the store."""
     from evermatter import save_settle, writer_lease
     from evermatter.collection_store import connection
 
+    if point == "settled":
+        settle = save_settle.settle
+
+        def settling(*arguments: Any) -> Any:
+            found = settle(*arguments)
+            reached()
+            return found
+
+        save_settle.settle = settling
+        return
     turn, begin = save_settle.turn, connection.WriterConnection.transaction
     turned: list[bool] = []
 
@@ -327,10 +403,11 @@ def core(workdir: Path) -> None:
 
     The door's part comes first: its claim with the token. ``late`` stops before the core takes the boundary and
     ``held`` after its insert, each until its parent says to go on. The other points of `end_at` end the process.
+    The role ``turn`` is the queue's turn, which brings the save that the service queued for ``call``.
     """
     from evermatter import mutation_terminal, save_settle, writer_lease
 
-    point, token, replies, *call = json.loads(sys.stdin.readline())
+    role, point, token, replies, *call = json.loads(sys.stdin.readline())
     manager = writer_lease.get_manager()
     vault = workdir / "vault"
     engine = bool(os.environ.get("EVERMATTER_SAVE_TEST_BINARY"))
@@ -366,7 +443,7 @@ def core(workdir: Path) -> None:
     elif point != "late":
         end_at(point)
     try:
-        commit(workdir, derives=True, steps=[["call", *call]], guarded=False)
+        commit(workdir, derives=True, steps=[["turn"] if role == "turn" else ["call", *call]], guarded=False)
     except Exception:  # noqa: BLE001 - the parent reads how a core that came too late ended, with each cause
         answer({"refused": traceback.format_exc(limit=0)})
 
@@ -374,7 +451,7 @@ def core(workdir: Path) -> None:
 async def serve(root: Path, build: bool) -> None:
     from read_conformance import serve as door_module
 
-    from evermatter import command_surface
+    from evermatter import command_surface, write_intake
     from evermatter.collection_store import capability
 
     capability.RELEASED = capability.RELEASED | {capability.VAULT_STORE_DEFAULT_V1}
@@ -398,6 +475,11 @@ async def serve(root: Path, build: bool) -> None:
                 meta = {command_surface.MCP_IDEMPOTENCY_META_KEY: step[3]} if step[3:] else None
                 reply = (await door.call(step[1], step[2], meta=meta)).envelope()
                 answer(await asyncio.to_thread(named, vault, reply))
+            elif kind == "asked":
+                RAN.clear()
+                meta = {command_surface.MCP_IDEMPOTENCY_META_KEY: step[3]}
+                reply = (await door.call(step[1], step[2], meta=meta)).envelope()
+                answer({"reply": reply, "keys": keys_asked()})
             elif kind == "outside":
                 answer(await asyncio.to_thread(outside_call, vault, step[1], step[2]))
             elif kind == "settle":
@@ -406,8 +488,15 @@ async def serve(root: Path, build: bool) -> None:
                 answer(rows(vault, *step[1:]))
             elif kind == "swept":
                 answer(swept(vault))
-            elif kind == "core":
-                answer(await asyncio.to_thread(beside.save, root, *step[1:]))
+            elif kind == "states":
+                answer(queue_states(vault))
+            elif kind == "queue":
+                meta = {command_surface.MCP_IDEMPOTENCY_META_KEY: step[3]}
+                answer((await queue(vault, partial(door.call, step[1], step[2], meta=meta))).envelope())
+            elif kind == "drain":
+                answer(bool(await asyncio.to_thread(write_intake.start, vault)))
+            elif kind in ("core", "turn"):
+                answer(await asyncio.to_thread(beside.save, root, *step))
             elif kind == "go":
                 answer(await asyncio.to_thread(beside.tell, "go"))
             elif kind == "end at":
@@ -423,7 +512,7 @@ async def serve(root: Path, build: bool) -> None:
 
 
 def commit(root: Path, derives: bool, steps: Any = None, guarded: bool = True, marks: bool = True) -> None:
-    from evermatter import commands, layout, public_surface, schema, writer_lease
+    from evermatter import commands, layout, public_surface, schema, write_intake, writer_lease
     from evermatter.collection_store import connection, preview
     from evermatter.collection_store.writer import CollectionWriter
     from evermatter.governance.principal import owner_principal, request_scope
@@ -454,11 +543,20 @@ def commit(root: Path, derives: bool, steps: Any = None, guarded: bool = True, m
                     retry = {"idempotency_key": step[3], "idempotency_principal_scope": owner.audience_id}
                     # A claim's digest covers every argument that the tool publishes, as FastMCP fills them in.
                     published = list(inspect.signature(command.leaf).parameters.values())[len(injected):]
-                    leaf = {**{argument.name: argument.default for argument in published}, **leaf}
+                    leaf = {**{argument.name: argument.default for argument in published
+                               if argument.kind is not argument.VAR_KEYWORD}, **leaf}
                 with preview.preview_store(vault, handle, production=True), request_scope(owner):
                     reply = writer_lease.invoke_command(command, *injected, **retry, **leaf)
                     replies.append(json.loads(json.dumps(reply, default=str)))
                     answer(replies[-1])
+            elif step[0] == "turn":
+                while not isinstance(claim := write_intake._claim_head(vault), write_intake._Claim):
+                    time.sleep(0.1)  # the save waits after the turn that found the store busy
+                with preview.preview_store(vault, handle, production=True):
+                    write_intake._apply_in_context(vault, claim)
+                with closing(sqlite3.connect(write_intake.store_path(vault))) as kept:
+                    ended = kept.execute("SELECT state, error_code, outcome FROM intake WHERE id = ?", (claim.id,)).fetchone()
+                answer({"ended": ended})
             elif step[0] == "put":
                 write.commit(CollectionWriter(vault, handle), write.StoreChange(
                     write.Origin.GOVERNED, "second writer", puts=(write.PagePut(step[1], step[2].encode()),)))
@@ -484,4 +582,6 @@ if __name__ == "__main__":
     elif role == "core":
         core(workdir)
     else:
+        if role == "watched":
+            watch_statements()
         asyncio.run(serve(workdir, build=role == "build"))

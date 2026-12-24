@@ -3,7 +3,8 @@
 Each command has a switch of its own, and only ``on`` sends its saves. The environment's
 `EVERMATTER_SAVE_CORE_<COMMAND>` is its start value, and an entry in this machine's config file counts before it. Each
 save reads that file, so ``evermatter save-core off`` holds from the next save on, and also over a restart. The core is
-the read engine's process, so it needs that switch as well.
+the read engine's process, so it needs that switch as well. Only a command in `_OPEN` has a switch that turns: the
+others are ported and off, whatever a setting says.
 
 A save stays one call of `writer_lease.LeaseManager.invoke`: its claim, its receipt and its reply are made there for
 both writers, so the caller cannot tell which of them saved.
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import (
+    __version__,
     metrics,
     mode,
     public_surface,
@@ -66,6 +68,8 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
 _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
     "records.retract": "change_records",
 }
+#: The ported commands whose saves may go to the core. Every other one stays off by name until a release adds it here.
+_OPEN: tuple[str, ...] = ("add_observation",)  # nosemgrep: ep-word-set -- the commands that this release may switch on
 #: The public commands that a grouped command carries.
 _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "observe_memory": ("add_observation", "edit_note"),
@@ -103,6 +107,8 @@ _ROUTES: dict[Path, Route] = {}
 def state(command: str) -> str:
     """``on`` or ``off`` for this public command, or ``refused``: on, but with a SQLite that can damage a store that
     two processes write."""
+    if command not in _OPEN:
+        return "off"
     config = mode.read_config_if_valid()
     switches = None if config is None else config.get(CONFIG_KEY, {})
     if not isinstance(switches, Mapping):  # what cannot be read may say ``off``
@@ -149,6 +155,8 @@ def main(argv: list[str]) -> int:
         parser.error(f"the save core has no command {', '.join(unknown)}")
     if args.value == "on" and not args.command:
         parser.error("name the commands to switch on")
+    if args.value == "on" and (closed := sorted({*args.command} - {*_OPEN})):
+        parser.error(f"this release keeps {', '.join(closed)} in the service; it can switch on {', '.join(_OPEN)}")
     chosen = args.command or commands()
     try:
         path = switch(chosen, args.value)
@@ -166,13 +174,16 @@ class Route:
         from . import save_state
 
         self.root = vault_root
-        self.client = save_protocol.SaveClient(socket)
+        # An engine that an upgrade left running saves by the rules of its own release.
+        self.client = save_protocol.SaveClient(socket, release=__version__)
         self._kept = save_state.Kept(vault_root)
         #: Held while the core gets its grant and while it is closed, so that no grant outlives an exclusive window.
         self._turn = threading.Lock()
         self._stale = threading.Event()
         #: The time-outs since the core's last save. From `_SILENCES` on, no save waits for it.
         self._silent = 0
+        #: Whether a thread waits for the core to answer again, and the lock that both change under.
+        self._resting, self._hearing = False, threading.Lock()
         threading.Thread(target=self._keep_fresh, name="save-core-state", daemon=True).start()
 
     # -- the door's side -------------------------------------------------------------------------------------------
@@ -233,13 +244,15 @@ class Route:
         A core that hangs costs each save its whole wait until the manager replaces it. So after a few of them the
         saves stay here, until the core, or the one in its place, answers again.
         """
-        if reason is None:
-            self._silent = 0
-        elif reason == "engine_timeout":
-            self._silent = silent = self._silent + 1
-            if silent == _SILENCES:
-                logger.warning("the save core does not answer, so the saves stay here until it does")
-                threading.Thread(target=self._await_core, name="save-core-rest", daemon=True).start()
+        with self._hearing:
+            if reason is None:
+                self._silent = 0
+            elif reason == "engine_timeout":
+                self._silent += 1
+                if self._silent >= _SILENCES and not self._resting:
+                    logger.warning("the save core does not answer, so the saves stay here until it does")
+                    threading.Thread(target=self._await_core, name="save-core-rest", daemon=True).start()
+                    self._resting = True
 
     def _await_core(self) -> None:
         while True:
@@ -248,7 +261,8 @@ class Route:
                 read_engine_client.probe(self.client.socket_path)
             except (read_engine_client.EngineFailure, OSError):
                 continue
-            self._silent = 0
+            with self._hearing:
+                self._silent, self._resting = 0, False
             return
 
     def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
@@ -349,8 +363,11 @@ def _save(
         logger.warning("a save could not be put to the save core (%s)", type(error).__name__,
                        exc_info=logger.isEnabledFor(logging.DEBUG))
         raise _Passed("error") from None
-    route, frame = request
-    reply = _ask(route, public, dict(wire), token, frame, partial(_confirm, manager, root))
+    route, frame, stands = request
+    confirm: Callable[[int], str | None] = partial(_confirm, manager, root)
+    if stands is not None:
+        confirm = partial(_unless_moved, confirm, stands)
+    reply = _ask(route, public, dict(wire), token, frame, confirm)
     route.heard(reply.reason)
     if reply.skew is not None:
         logger.warning("the save core gave a save back, because the state does not fit: %s", reply.skew)
@@ -370,7 +387,7 @@ def _save(
 
 def _ask(
     route: Route, public: str, wire: dict[str, Any], token: str, frame: dict[str, Any],
-    confirm: Callable[[int], str],
+    confirm: Callable[[int], str | None],
 ) -> save_protocol.SaveReply:
     """The core's reply, once it has the place of each page that it needs. A core that names a page has saved nothing."""
     until, named = time.monotonic() + BUDGET_MS / 1000, set[str]()
@@ -393,19 +410,28 @@ def _ask(
 
 
 def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
-    """What this process's own writer checks again inside its transaction, for the core that asks inside its own."""
-    if manager.config.enabled:
-        manager.validate_fencing_token(fencing_token)
+    """What this process's own writer asks before each transaction, for the core that asks inside its own: whether this
+    process still has its lease, its admission and its folders, and whether the store's head is the last commit's."""
+    if (runtime := manager._collection_store) is None or runtime.door_state() is None:
+        raise _Passed("no_lease")
+    runtime._admit(fencing_token)
     # The request keeps the policy that it began with. The commit needs the one that stands now.
     return Context().run(read_engine_client.governance_digest, root)
+
+
+def _unless_moved(confirm: Callable[[int], str | None], stands: Callable[[], bool], fencing_token: int) -> str | None:
+    """What ``confirm`` answers, or no policy at all once a file or a setting that the state was read from has changed."""
+    return confirm(fencing_token) if stands() else None
 
 
 def _request(
     manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
     key: str | None, public_key: str | None,
-) -> tuple[Route, dict[str, Any]]:
-    """The route of this save and what it tells the core, once the save's claim holds ``token``."""
-    from . import save_state_rows, write_intake, writer_lease
+) -> tuple[Route, dict[str, Any], Callable[[], bool] | None]:
+    """The route of this save and what it tells the core, once the save's claim holds ``token``.
+
+    The third part tells of a row whether what its state was read from beside the store is still the same."""
+    from . import save_state_records, save_state_rows, write_intake, writer_lease
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
@@ -421,6 +447,7 @@ def _request(
     # Read before the state, so that a policy that changes while the state is read is another one at the commit.
     digests = {"governance": read_engine_client.governance_digest(root)}
     try:
+        stands = save_state_records.watch(root) if "record" in _PORTED[public] else None  # and before the state too
         state = _state(route, public, call=wire)
     except save_state_rows.Unstated:
         raise _Passed("unstated") from None
@@ -441,7 +468,7 @@ def _request(
     except Exception:
         manager.idempotency.core_refused(key)
         raise
-    return route, {"principal": who_frame, "given": given, "store": store, "digests": digests, "state": state}
+    return route, {"principal": who_frame, "given": given, "store": store, "digests": digests, "state": state}, stands
 
 
 def committed(vault_root: Path | None) -> None:
@@ -456,7 +483,8 @@ def committed(vault_root: Path | None) -> None:
 
 
 def status() -> dict[str, Any]:
-    """For each command: whether it is on here, and the saves by writer that the serving process kept at ``as_of``.
+    """For each command: whether it is on here, and the saves by writer that the serving process kept at ``as_of``. The
+    reason of ``not_open`` says that no setting switches the command on.
 
     The serving process keeps its counts every minute, over its restarts. ``as_of`` is None when it kept none.
     """
@@ -469,10 +497,12 @@ def status() -> dict[str, Any]:
         kept, as_of = json.loads(path.read_text(encoding="utf-8")), int(path.stat().st_mtime)
     except (OSError, ValueError):
         pass
-    states = {command: state(command) for command in commands()}
-    shown: dict[str, dict[str, Any]] = {
-        command: {"state": said, **({"reason": "sqlite_version"} if said == "refused" else {})}
-        for command, said in states.items()}
+    shown: dict[str, dict[str, Any]] = {command: {"state": state(command)} for command in commands()}
+    for command, found in shown.items():
+        if found["state"] == "refused":
+            found["reason"] = "sqlite_version"
+        elif command not in _OPEN:
+            found["reason"] = "not_open"
     if as_of is not None:
         for found in shown.values():
             found.update(core=0, python={}, turn_ms=None)

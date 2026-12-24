@@ -166,6 +166,8 @@ pub fn added(
         };
         wanted.insert((meaning.canonical.clone(), path.clone(), unit.clone(), page_ref));
     }
+    // One page can have two names in the call, and Python's token binds each.
+    require(wanted.len() == links.len(), ArgsUnported)?;
     require(known(store, note, anchor)?.is_none(), PageUnported)?;
     let source = UnitId(ids.take()?.to_owned());
     let mut change = RelationChange {

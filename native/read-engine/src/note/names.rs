@@ -4,10 +4,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{back, require};
 use crate::derive::inputs::{is_markdown, Inputs};
-use crate::derive::page::{MEMORY, STORED_MEMORY};
+use crate::derive::page::{identity, MEMORY, STORED_MEMORY};
+use crate::derive::parse::{lenient_fields, line_feeds, strict_fields};
 use crate::derive::resolve::Names;
+use crate::derive::scopes::UNKNOWN_CLASS;
 use crate::derive::unicode::strip;
-use crate::protocol::Reason::{DerivationBehind, NameUnresolved};
+use crate::protocol::Reason::{DerivationBehind, NameUnresolved, PageUnported};
 use crate::read::{canonical_uuid, head_range, id_head, is_short_id, page_id, HEAD_CHARS};
 use crate::save::Refusal;
 
@@ -66,6 +68,12 @@ impl<'a> Resolver<'a> {
         let mut found = if titled.is_empty() { self.names.stemmed(name)? } else { titled };
         require(found.len() == 1 && !self.inputs.loose_files.contains(&found[0]), NameUnresolved)?;
         Ok(found.remove(0))
+    }
+
+    /// The path of the page that a relation names. Python finds none by its short id here and refuses the call.
+    pub fn target(&self, written: &str) -> Result<String, Refusal> {
+        require(!is_short_id(strip(written)), NameUnresolved)?;
+        self.page(written)
     }
 
     fn settled_id(&self, path: &str) -> Result<Option<String>, Refusal> {
@@ -128,8 +136,19 @@ pub fn waiting(store: &Connection, rules: &Rules) -> Result<Vec<String>, Refusal
     Ok(waiting.into_iter().filter(|path| is_markdown(path) && *path != rules.log).collect())
 }
 
+/// The most pages with an unreadable header or class that a save reads before it leaves the call to Python.
+const MAX_UNCLEAR: usize = 64;
+
+/// Whether the page may have an id that Python's strict reading does not find, as when its header names a key twice.
+/// Python then saves no note at all and names the page (`semantic_contract._strict_page_identity`).
+fn is_torn(text: &str) -> Result<bool, Refusal> {
+    let text = line_feeds(text);
+    Ok(strict_fields(&text)?.is_none() && identity(&lenient_fields(&text)?)?.present)
+}
+
 /// Refuses while a waiting page could change what a name means or how two pages relate: the rows still show its old
-/// text. A page whose title stands and that relates to nothing by itself changes neither.
+/// text. A page whose title stands and that relates to nothing by itself changes neither. Refuses also while a page is
+/// torn, one in the trash too: nothing else marks a header without a strict reading but the unknown class of the page.
 pub fn settled(store: &Connection, inputs: &Inputs, rules: &Rules) -> Result<(), Refusal> {
     let waiting = waiting(store, rules)?;
     require(waiting.len() <= MAX_WAITING, DerivationBehind)?;
@@ -137,10 +156,21 @@ pub fn settled(store: &Connection, inputs: &Inputs, rules: &Rules) -> Result<(),
         let known = "SELECT title FROM pages WHERE path = ?";
         let title: Option<Option<String>> = store.query_row(known, params![path], |row| row.get(0)).optional()?;
         let (Some(page), Some(title)) = (stored(store, &path)?, title) else { return Err(back(DerivationBehind)) };
+        require(!is_torn(&page.text)?, PageUnported)?;
         let is_same = super::page::with(store, &path, page.text, inputs, |page| {
             Ok(Some(&page.title) == title.as_ref() && !super::page::relates(page))
         });
         require(is_same?, DerivationBehind)?;
+    }
+    let unclear = "SELECT i.key FROM sensitivity_support s JOIN sensitivity_items i USING (item_id) \
+                   WHERE s.class = ?1 AND s.basis = 'own' AND i.retired = 0 LIMIT ?2";
+    let mut unclear = store.prepare(unclear)?;
+    let unclear = unclear.query_map(params![UNKNOWN_CLASS, MAX_UNCLEAR as i64 + 1], |row| row.get(0))?;
+    let unclear = unclear.collect::<Result<Vec<String>, _>>()?;
+    require(unclear.len() <= MAX_UNCLEAR, PageUnported)?;
+    for path in unclear {
+        let page = stored(store, &path)?.ok_or_else(|| back(DerivationBehind))?;
+        require(!is_torn(&page.text)?, PageUnported)?;
     }
     Ok(())
 }

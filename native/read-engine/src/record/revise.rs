@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::fields::{self, Added};
-use super::{chain, governance, object, plan, timeline, transition, views, Asker, Dates, Named, Profile, Save, Target};
+use super::{chain, governance, object, plan, timeline, transition, verify, views, Asker, Dates, Named, Profile, Save, Target};
 use crate::derive::pyjson::{dumps, COMPACT};
 use crate::json::J;
 use crate::note::{back, require};
@@ -343,7 +343,7 @@ impl Revision {
         entry.advance(tx, &link)?;
         let container = chain::container(id, generation, &link.event);
         self.insert(tx, target, (&at, asker), &link, &container)?;
-        proved(tx, id, link.id)?;
+        verify::manifest(tx, id)?;
 
         let audit_head = link.event;
         let target = &mut save.target;
@@ -478,38 +478,4 @@ impl Revision {
 /// `tokens._digest`, of parts that are joined already.
 fn digest(domain: &str, parts: &str) -> String {
     hex_digest(format!("{domain}\0{parts}").as_bytes())
-}
-
-/// Read the transaction again from what is stored, as `verify` does for the one of the row, and move the collection's
-/// mark to it. The row's own save starts from that mark.
-fn proved(tx: &Connection, id: &str, txn: i64) -> Result<(), Refusal> {
-    let stored = "SELECT json_object('transition_id',t.transition_id,'collection_id',t.collection_id,'operation',t.operation,\
-        'generation_before',t.generation_before,'generation_after',t.generation_after,\
-        'manifest_version_before',t.manifest_version_before,'manifest_version_after',t.manifest_version_after,\
-        'manifest_hash',m.manifest_hash,'prev_event_hash',t.prev_event_hash,'committed_at',t.committed_at,'why',t.why,\
-        'request_hash',t.request_hash,'effects',NULL),\
-        m.manifest_text,m.manifest_hash,t.event_hash,t.store_head_hash,t.commit_seq,p.store_head_hash \
-        FROM txns t JOIN collection_manifests m ON m.collection_id=t.collection_id AND m.manifest_version=t.manifest_version_after \
-        AND m.txn_id=t.txn_id JOIN txns p ON p.commit_seq=t.commit_seq-1 JOIN collections c ON c.collection_id=t.collection_id \
-        JOIN txns l ON l.txn_id=c.verified_through_txn AND l.event_hash=t.prev_event_hash AND l.generation_after=t.generation_before \
-        WHERE t.txn_id=?1 AND t.collection_id=?2 AND t.event_version=1 AND t.generation_after=t.generation_before+1 \
-        AND t.manifest_version_after=t.manifest_version_before+1";
-    type Row = (String, String, String, String, String, i64, String);
-    let found: Option<Row> = tx
-        .query_row(stored, params![txn, id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
-        })
-        .optional()?;
-    let (said, text, manifest, event, head, seq, before) = found.ok_or_else(|| back(StoreError))?;
-    let said = J::parse(&said, false).ok_or_else(|| back(StoreError))?.canonical();
-    let is_whole = hex_digest(text.as_bytes()) == manifest
-        && digest("exomem-collection-event:v1", &said) == event
-        && digest("exomem-store-head:v1", &format!("{before}\0{seq}\0{event}")) == head;
-    require(is_whole, StoreError)?;
-    let moved = tx.execute(
-        "UPDATE collections SET verified_through_txn=?1 WHERE collection_id=?2 AND audit_head=?3 \
-         AND (generation,manifest_version)=(SELECT generation_after,manifest_version_after FROM txns WHERE txn_id=?1)",
-        params![txn, id, event],
-    )?;
-    require(moved == 1, StoreError)
 }
