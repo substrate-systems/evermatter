@@ -296,6 +296,8 @@ def test_a_refused_status_move_is_redeemed_with_the_changes_that_it_lacked(vault
 @pytest.mark.parametrize("by_id", [False, True], ids=["title", "page-id"])
 def test_a_refused_page_edit_is_redeemed_with_the_corrected_text(vault: Path, monkeypatch, by_id: bool) -> None:
     """Defect: an edit of a page has several routes, so its redeem was refused for changing the operation."""
+    # The keep reads the page before it answers, however slow the machine is.
+    monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 60.0)
     mcp = _mcp(monkeypatch)
     created = _mcp_call(mcp, "create_note", {
         "title": "Ladder", "content": "# Ladder\n\n## Observations\n\n- [finding] It leans on the shed. #shed\n",

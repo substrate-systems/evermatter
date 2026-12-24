@@ -119,6 +119,54 @@ def test_a_kept_unit_id_cannot_rebind_the_changed_parent(vault, monkeypatch, cha
     assert json.loads(guard)["expected_hash"] == original_hash
 
 
+@pytest.mark.parametrize("changed_page", [False, True], ids=["same-page", "changed-page"])
+@pytest.mark.parametrize("states", ["page-id", "page-hash"])
+def test_a_kept_edit_whose_page_went_unread_redeems_only_onto_the_version_that_it_stated(
+    vault, monkeypatch, states, changed_page,
+):
+    """Defect: a keep with no time left to read the page recorded no target, so no redeem of the edit could land,
+    although the edit itself stated the version of the page that it was meant for."""
+    mcp = _mcp(monkeypatch)
+    page = _write_page(vault, source=_page_source("# Observe\n\n## Observations\n\n- [rule] Use a tray ^first\n"))
+    with monkeypatch.context() as loaded:
+        loaded.setattr(write_intake_kept, "_KEY_SHARE", 0.0)
+        if states == "page-id":
+            wrong, corrected = {"old_text": "No such line."}, {"old_text": "Use a tray"}
+            ref = _mcp_call(mcp, "edit_note", {
+                "note": _mcp_call(mcp, "read_page", {"page": PAGE})["id"], "action": "replace_text", **wrong,
+                "new_text": "Use a tray under the filters", "why": "it leaks", "unlinked_reason": "a page of its own",
+            })["error"]["kept"]["ref"]
+        else:
+            wrong, corrected = {"verdict": "confirmed"}, {"verdict": None}
+            unit = next(unit for unit in semantic_index.current_parent_index_state(vault, PAGE).document.units
+                        if unit.anchor == "first")
+            with pytest.raises((ValueError, OpError)) as refused:
+                _send(_command("observe_memory"), vault, {
+                    "path": PAGE, "operation": "update", "unit": observe_memory.unit_id(unit), **wrong,
+                    "expected_hash": _page_hash(page), "content": "Use a tray under the filters",
+                    "category": "Decision",
+                })
+            ref = refused.value.kept["ref"]
+    before = _retained(vault)
+    assert before[2] is None
+    if changed_page:
+        page.write_text(page.read_text(encoding="utf-8").replace("type: insight", "type: 'insight'"), encoding="utf-8")
+    source = page.read_text(encoding="utf-8")
+
+    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, corrected))
+
+    if changed_page:
+        # A short id holds only a part of the hash, so it proves the page's version or nothing.
+        code = "KEPT_SAVE_TARGET_UNVERIFIED" if states == "page-id" else "KEPT_SAVE_TARGET_CHANGED"
+        assert reply["error"]["code"] == code, reply
+        assert page.read_text(encoding="utf-8") == source
+        assert _retained(vault) == before
+    else:
+        assert "error" not in reply, reply["error"]["message"]
+        assert reply["redeemed"] == {"ref": ref, "state": "applied"}
+        assert page.read_text(encoding="utf-8").count("Use a tray under the filters") == 1
+
+
 def test_a_checked_redeem_cannot_replace_a_newer_predecessor_with_a_fresh_preview(vault, monkeypatch):
     """New draft validation can authorize a different replacement, but cannot move the retained version."""
     mcp = _mcp(monkeypatch)

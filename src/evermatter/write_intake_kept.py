@@ -1229,7 +1229,7 @@ def _written_key(vault_root: Path, attempt: Attempt,
                       or write_intake_target.first_row_key(custody, leaf))
             if custody.binding is not None:
                 resolved, guard = write_intake_guard.bound_recorded(
-                    vault_root, custody, leaf, dead_claim=attempt.claim_key is not None,
+                    vault_root, custody, leaf, stated_only=attempt.claim_key is not None,
                 )
                 return target, guard, resolved
             resolved = None

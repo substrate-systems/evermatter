@@ -174,6 +174,14 @@ def input_not_kept(targeted: bool) -> str:
     return "Input not kept. Send the save again once; this entry stays until the owner removes it."
 
 
+def left_open(ref: str, *, dismissible: bool) -> str:
+    """How a kept save ends that no new edit is sure to close, with its one call where the person can dismiss it."""
+    if not dismissible:
+        return "A new edit may not close it: then it stays listed."
+    return ("A new edit may not close it: then it stays listed until the person dismisses it. To prepare that at task "
+            f"wrap-up, call {SETTLE_CALL}(decision='dismiss', review_item=['{ref}'], why='<reason>').")
+
+
 def dismissal_help() -> str:
     """The guidance matches the confirmation capability of the serving vault."""
     from . import write_intake_kept
