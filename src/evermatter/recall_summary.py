@@ -325,10 +325,15 @@ def without_lists(packet: dict[str, Any]) -> dict[str, Any]:
         return packet
     bare = packet | {"generation": {**generation, "record_words_unshown_in": {}}}
     for sentence in (_LIMIT_WORDS_UNSHOWN, _SUMMARY_WORDS_UNSHOWN):
-        listed, unlisted = _about_unshown(packet, sentence), _about_unshown(bare, sentence)
-        bare["user_summary"] = str(bare.get("user_summary") or "").replace(listed, unlisted)
-        bare["limits"] = [limit.replace(listed, unlisted) for limit in bare.get("limits") or ()]
+        bare = reworded(bare, sentence, packet, bare)
     return bare
+
+
+def reworded(reply: dict[str, Any], sentence: str, said: Mapping[str, Any], wanted: Mapping[str, Any]) -> dict[str, Any]:
+    """``reply`` with the ``sentence`` about such words as the packet ``wanted`` says it, where it stands as ``said`` does."""
+    old, new = _about_unshown(said, sentence), _about_unshown(wanted, sentence)
+    return reply | {"user_summary": str(reply.get("user_summary") or "").replace(old, new),
+                    "limits": [limit.replace(old, new) for limit in reply.get("limits") or ()]}
 
 
 def _records_without_room(packet: Mapping[str, Any]) -> bool:

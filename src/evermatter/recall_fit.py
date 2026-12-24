@@ -161,8 +161,12 @@ def fit(
     if text_chars(reply) <= limit:
         return Fitted(packet, reply)
     if (bare := recall_summary.without_lists(packet)) is not packet:
-        # The names of lists are the first to go, before a limit, a row or a lead.
-        return fit(bare, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full)
+        # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
+        fitted = fit(bare, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full)
+        for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN) if fitted else ():  # noqa: SLF001
+            named = recall_summary.reworded(fitted.reply, sentence, bare, packet)
+            fitted = fitted._replace(reply=named) if text_chars(named) <= limit else fitted
+        return fitted
     work = _Cutting(packet, reply, dict(appended), limit, turn=turn, own_chars=own_chars, grows=grows,
                     policy_in_full=policy_in_full)
     best: Fitted | None = None

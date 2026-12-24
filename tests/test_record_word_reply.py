@@ -640,7 +640,7 @@ def unsaid_or_false(reply: dict, lists: dict[str, dict], asked: list[str], uncom
 
 
 def lost_to_names(packet: dict, rooms) -> list[str]:
-    """What a reply with the names of lists lacks that the same reply without them has, over these rooms."""
+    """What the names of lists cost a reply, and where they are missing although they fit beside all the rest."""
     faults, replies = [], []
     for names in (True, False):
         # A second limit, which a reply that is cut to its shortest form drops.
@@ -649,6 +649,7 @@ def lost_to_names(packet: dict, rooms) -> list[str]:
             reply["generation"].pop("record_words_unshown_in", None)
         recall_summary.attach(reply)
         replies.append(reply)
+    listed, unlisted = (next(limit for limit in reply["limits"] if limit.startswith("Records hold")) for reply in replies)
     for room in rooms:
         named, bare = (recall_fit.fit(reply, {}, room) for reply in replies)
         if bare and not named:
@@ -656,6 +657,8 @@ def lost_to_names(packet: dict, rooms) -> list[str]:
         elif bare:
             lost = [limit for limit in bare.reply["limits"] if not limit.startswith("Records hold") and limit not in named.reply["limits"]]
             faults += [f"room {room}: the names of the lists cost the reply {each}" for each in (*lost, *{*named.cut} - {*bare.cut})]
+            if listed not in named.reply["limits"] and recall_fit.text_chars(bare.reply) + len(listed) - len(unlisted) <= room:
+                faults.append(f"room {room}: the names of the lists fit and are missing")
     return faults
 
 

@@ -24,7 +24,7 @@
 - [x] 3.6 Name a word that too many rows or collections hold, and do not say that nothing matches it.
 - [x] 3.7 Leave out a collection that the index names and the store lacks, keep the others, and report the lookup as not done in full.
 - [x] 3.8 Name every word that rows hold and the reply does not show, or say that there are more, and prove it with random turns over random lists.
-- [x] 3.9 Name lists as examples only, say so whenever one is named, and drop their names before anything else when the room is short.
+- [x] 3.9 Name lists as examples only, say so whenever one is named, and drop their names before anything else when the room is short, and put them back where room is left.
 
 ## 4. Proof and delivery
 

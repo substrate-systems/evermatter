@@ -314,6 +314,11 @@ For each word that `limits` names, it SHALL name at most two lists that hold it 
 - **WHEN** the reply does not fit its size with the names of the lists
 - **THEN** the names go before any other part of the reply, and `limits` still names the words and the Records query
 
+#### Scenario: The cut reply has room for the names
+
+- **WHEN** that reply, once cut, has room for the names of the lists beside everything that it holds
+- **THEN** `limits` names the lists
+
 ### Requirement: The summary does not deny a word that rows hold
 
 When recall found nothing else, `user_summary` SHALL name the words that `limits` names, and SHALL NOT say that nothing in memory matches. It has two exceptions, and in both `limits` SHALL still name the words. When a block is unchanged since the caller got it, `user_summary` SHALL say that first. When the time ran out or a part of memory could not be read, it SHALL say that memory did not finish searching.
