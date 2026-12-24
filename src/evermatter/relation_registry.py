@@ -255,7 +255,7 @@ class RelationRegistry:
 
     @cached_property
     def adds_nothing(self) -> bool:
-        """Whether this registry means exactly what the core one means: it differs in `extension_hash` alone."""
+        """Whether this registry means what the core one means, whatever its `extension_hash`."""
         core = core_registry()
         return replace(self, extension_hash=core.extension_hash) == core
 
