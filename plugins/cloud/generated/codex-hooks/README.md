@@ -12,8 +12,8 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 1. Remove any Evermatter MCP server entry from your Codex `config.toml`.
 2. Remove the Evermatter plugin from the OpenAI directory, if you installed it, so Codex holds one connection.
-3. If you ran `install-hook --client codex`, run `uvx evermatter@0.259.2 install-hook --client codex --uninstall`.
-4. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.259.2 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`.
+3. If you ran `install-hook --client codex`, run `uvx evermatter@0.260.0 install-hook --client codex --uninstall`.
+4. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.260.0 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`.
 5. Run `codex plugin add evermatter@evermatter`.
 6. Start Codex, open `/hooks` and trust the Evermatter hooks.
 7. Sign in to your Evermatter account when Codex asks. Check the account shown on the sign-in page before approving access.
@@ -80,7 +80,7 @@ The hooks learn the involvement level of your Evermatter account when the assist
 ## Updating
 
 1. Run `codex plugin marketplace remove evermatter`.
-2. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.259.2 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`, or with the tag of a newer release if one exists.
+2. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.260.0 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`, or with the tag of a newer release if one exists.
 3. Run `codex plugin add evermatter@evermatter`.
 4. Open `/hooks` and trust the Evermatter hooks again, because all five hooks return as untrusted after an update.
 
