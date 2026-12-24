@@ -1309,8 +1309,7 @@ def test_first_activation_after_an_edit_serves_current_units_before_its_own_refr
                 finished.set()
 
     # Patch this module's namespace, never threading.Thread shared by other workers.
-    monkeypatch.setattr(working_set_runtime, "threading", SimpleNamespace(
-        Thread=ControlledWorker, current_thread=threading.current_thread))
+    monkeypatch.setattr(working_set_runtime, "threading", SimpleNamespace(Thread=ControlledWorker))
     real_compile = working_set.compile_packet
     compiled = []
 
@@ -1466,8 +1465,7 @@ def test_nested_refresh_deferral_dispatches_once_after_an_exception_and_preserve
             workers.append(self)
             super().start()
 
-    monkeypatch.setattr(working_set_runtime, "threading", SimpleNamespace(
-        Thread=ObservedWorker, current_thread=threading.current_thread))
+    monkeypatch.setattr(working_set_runtime, "threading", SimpleNamespace(Thread=ObservedWorker))
     original = ValueError("original activation failure")
     try:
         with pytest.raises(ValueError) as raised:

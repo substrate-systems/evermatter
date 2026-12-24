@@ -31,7 +31,6 @@ from test_vault_store_rederive import project, rows, settle_to_the_end, store_wr
 from evermatter import (
     commands,
     lexstore,
-    recall_summary,
     semantic_index,
     semantic_language_registry,
     semantic_writes,
@@ -209,7 +208,7 @@ def test_the_owner_searches_and_recalls_through_a_pass_and_the_notice_ends_with_
     assert read.PARSER_PASS_LANE in recalled["degraded"]
     assert "may be incomplete" in recalled["user_summary"]
     assert "re-reading stored pages" in recalled["notice"]
-    assert recall_summary._LIMIT_STALE not in recalled.get("limits", [])
+    assert "Recent changes may not be searchable yet." not in recalled.get("limits", [])
     assert recalled["lag"]["pages_done"] == lag["pages_done"]
     assert recalled["generation"]["store_registry"] == "unknown", "recall names the pass in its own diagnostics"
 

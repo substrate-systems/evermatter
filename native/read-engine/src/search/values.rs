@@ -35,6 +35,8 @@ pub struct Values {
     compact: (usize, usize),
     part_fields: usize,
     coverage: f64,
+    /// Whether this Python's `sum` carries what each addition rounds off, as it does from 3.12 on.
+    compensated: bool,
     /// From how many datasets on a set of words is too common, and the share and the number that is.
     gate: (usize, f64, f64),
     /// How many records are looked at for the words and for an identifier, and how many datasets become hits.
@@ -314,7 +316,7 @@ impl<'a> Lane<'a> {
     /// By dataset, the record that explains most of the query by its smallest part. Of two alike, the one that the
     /// index ranks first wins.
     fn best(&self, index: &Connection, config: &Values) -> rusqlite::Result<HashMap<usize, Best>> {
-        let total = sum(self.weights.iter().copied());
+        let total = sum(self.weights.iter().copied(), config.compensated);
         // A number is exact, so the part must hold each word with a digit, and all of them in one value.
         let exact: Vec<usize> = (0..self.groups.len())
             .filter(|at| self.groups[*at].iter().any(|stem| stem.chars().any(char::is_numeric)))
@@ -355,7 +357,7 @@ impl<'a> Lane<'a> {
                 let found: Vec<usize> = (0..held.len()).filter(|at| holds(&held[*at])).collect();
                 let together = exact.is_empty()
                     || part.iter().any(|field| exact.iter().all(|at| whole[*at].contains(field)));
-                let coverage = sum(found.iter().map(|at| self.weights[*at])) / total;
+                let coverage = sum(found.iter().map(|at| self.weights[*at]), config.compensated) / total;
                 if part.len() > config.part_fields
                     || !together
                     || !found.iter().any(|at| holds(&touching[*at]))
@@ -426,15 +428,15 @@ impl<'a> Lane<'a> {
     }
 }
 
-/// Python's `sum` of floats, which carries what each addition rounds off.
-fn sum(weights: impl Iterator<Item = f64>) -> f64 {
+/// Python's `sum` of floats. A `compensated` one carries what each addition rounds off.
+fn sum(weights: impl Iterator<Item = f64>, compensated: bool) -> f64 {
     let (mut total, mut lost) = (0.0_f64, 0.0);
     for weight in weights {
         let next = total + weight;
         lost += if total.abs() >= weight.abs() { (total - next) + weight } else { (weight - next) + total };
         total = next;
     }
-    total + lost
+    if compensated { total + lost } else { total }
 }
 
 /// The fields of a record, each by its row and its path, in the order of the file.
@@ -515,6 +517,7 @@ mod tests {
             compact: (6, 64),
             part_fields: 3,
             coverage: 0.5,
+            compensated: true,
             gate: (3, 0.5, 1.0),
             most_records: 2,
             most_rows: 2,
@@ -607,11 +610,18 @@ mod tests {
         assert_eq!(best(1), (0, 3, 2));
     }
 
-    /// Python's sum of three equal weights and a fourth is exactly four of them, so half of them still count.
+    /// Half of the words of a query must count as half of their weight exactly where Python's sum says so. Its older sum
+    /// makes three of six equal weights a little less than half.
     #[test]
-    fn a_sum_keeps_what_it_rounds_off() {
-        assert_eq!(sum([0.1; 10].into_iter()), 1.0);
-        assert_eq!(sum([1e16, 1.0, -1e16].into_iter()), 1.0);
+    fn a_sum_keeps_what_it_rounds_off_where_pythons_does() {
+        assert_eq!(sum([0.1; 10].into_iter(), true), 1.0);
+        assert_eq!(sum([1e16, 1.0, -1e16].into_iter(), true), 1.0);
+        assert_eq!(sum([0.1; 10].into_iter(), false), 0.9999999999999999);
+        let half = |compensated| {
+            let weights = |count| sum(std::iter::repeat_n(3.0_f64.ln(), count), compensated);
+            weights(3) / weights(6)
+        };
+        assert_eq!((half(true), half(false)), (0.5, 0.49999999999999994));
     }
 
     #[test]

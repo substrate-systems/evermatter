@@ -46,7 +46,7 @@ _LIMIT_OUT_OF_TIME = "Memory ran out of time, so part of it was not searched."
 _LIMIT_DID_NOT_FIT = "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
 _LIMIT_UNAVAILABLE = "Part of memory could not be read this time (<blocks>)."
 _LIMIT_PROFILES_UNREAD = "This message's own topics were not checked for goals; only the goals of the project you are working in were looked up."
-_LIMIT_STALE = "Recent changes may be missing, or shown as they were before."
+_LIMIT_STALE = "Recent changes may not be searchable yet."
 _LIMIT_COLLECTIONS_REACHED = "Records were not searched. <names> may hold rows for this; read them with query_records before relying on this answer."
 _LIMIT_PLANNING_REACHED = "Planning items were not read for <names>."
 _LIMIT_PLANNING_ROUTE = " Use <tool> if the answer depends on current plans."
@@ -460,13 +460,13 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
             if whole else _LIMIT_INCOMPLETE_RECORDS
         ),
     }
-    # Order and cap: keep at most four, dropping from the end, except that these are always kept when they fired: a
-    # way to a collection's rows, and that rows can be older than the vault, which a compact reply says nowhere else.
-    held = ("collections_unavailable", "stale", "collections_reached", "planning_reached", "incomplete_records")
+    # Order and cap: keep at most four, dropping from the end except that a
+    # collection route is always kept when it fired.
+    collection_causes = ("collections_unavailable", "collections_reached", "planning_reached", "incomplete_records")
     kept = [cause for cause in fired if fired[cause]][:_LIMIT_CAP]
-    for cause in (c for c in fired if fired[c] and c in held and c not in kept):
+    for cause in (c for c in fired if fired[c] and c in collection_causes and c not in kept):
         for index in range(len(kept) - 1, -1, -1):
-            if kept[index] not in held:
+            if kept[index] not in collection_causes:
                 kept.pop(index)
                 break
         else:

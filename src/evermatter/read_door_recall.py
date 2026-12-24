@@ -92,8 +92,13 @@ def let_go(answer: read_engine_client.EngineReply) -> Callable[[str], bool]:
         return ((answer.reply or {}).get(block) or {}).get(member) or []
 
     def spells_a_page(value: str) -> bool:
-        """Whether a value of a row is spelled as a page. The slash of a plain text is no sign of one."""
-        return (context_refs.parse_ref(value.strip()) is not None or value.strip().startswith(f"{kbdir.kb_dirname()}/")
+        """Whether a value of a row is spelled as a page. The slash of a plain text is no sign of one.
+
+        The path is one below the wrapper folder in both layouts. In a vault without that folder (``root``) every plain
+        text would count as a path inside the managed root, so the bound layout is not asked."""
+        text = value.strip()
+        return (context_refs.parse_ref(text) is not None
+                or kbdir.managed_split(text, layout=kbdir.Layout.NESTED) is not None
                 or egress._is_page_shaped(value.replace("/", " ")))  # noqa: SLF001 - the filter's own word for a page's name
 
     released = frozenset(owner(str(record[key])) for record in answer.records for key in ("path", "unit") if record.get(key))
@@ -171,10 +176,6 @@ def leave(attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], pac
             root, packet=packet, client=client, session=session, duration_ms=took,
             conversation=working_set_conversation.bound(arguments.get("conversation")).counts,
             trigger=arguments.get("trigger") or "user_turn", task_context_guard=_guard(packet)))
-    built_from = packet.get("generation") or {}
-    if built_from.get("index_stale"):
-        # The worker's own recall would ask for the builds that it finds missing. The door has none to ask for.
-        attempt.leave("lagging", state=built_from["freshness_key"])
 
 
 def _guard(packet: dict[str, Any]) -> dict[str, Any] | None:

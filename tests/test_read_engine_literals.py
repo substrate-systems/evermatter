@@ -4,7 +4,7 @@ The engine repeats some limits, character sets and word lists instead of asking 
 two needs a built engine, and a change of the Python side alone builds none. This module reads the Rust text instead.
 
 A Rust constant whose doc comment starts with `module.NAME`, in backticks, is that constant of Python's. To hold another
-constant equal, start its doc comment so.
+constant equal, start its doc comment so. A module inside a package stands with it: `package.module.NAME`.
 """
 
 from __future__ import annotations
@@ -18,8 +18,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from evermatter import text_scripts, working_set_anaphora
-
 REPOSITORY = Path(__file__).resolve().parents[1]
 RUST = REPOSITORY / "native/read-engine/src"
 PYTHON = REPOSITORY / "src/evermatter"
@@ -30,14 +28,16 @@ _CONSTANT = re.compile(
     r"^[ \t]*(?:pub(?:\([^)\n]*\))? )?(?:const|static) (?P<name>\w+): [^=]+?\s=\s*(?P<value>.*?);\n",
     re.MULTILINE | re.DOTALL,
 )
-_NAME = re.compile(r"`(\w+)\.(_?[A-Z][A-Z0-9_]*)((?:\.\w+)*)`")
+_NAME = re.compile(r"`(\w+(?:\.\w+)*?)\.(_?[A-Z][A-Z0-9_]*)((?:\.\w+)*)`")
 _NAMED = re.compile(rf"{_NAME.pattern}(?: and {_NAME.pattern})*")
 _TOKEN = re.compile(
     rf'r(?P<hash>#*)"(?P<raw>.*?)"(?P=hash)|(?P<text>{_TEXT})'
     r"|(?P<number>0x[0-9A-Fa-f_]+|\d[\d_]*(?:\.\d+)?(?:e-?\d+)?)|(?P<mark>[\[\](),*])|(?P<skipped>&|\s+|//[^\n]*)",
     re.DOTALL,
 )
-_ALTERNATIVES = re.compile(rf"(?:{_TEXT})(?:\s*\|\s*(?:{_TEXT}))+")
+_COMMENT = re.compile(rf"(?P<kept>{_TEXT})|//[^\n]*")
+#: Takes each text whole, also one that stands alone, so that no match begins at the end of a text.
+_ALTERNATIVES = re.compile(rf"(?:{_TEXT})(?:\s*\|\s*(?:{_TEXT}))*")
 
 
 class Constant(NamedTuple):
@@ -97,29 +97,64 @@ def _modules() -> dict[str, list[Path]]:
     return found
 
 
-def _pythons(module: str, name: str, attributes: str) -> tuple[str, Any]:
-    """Where Python assigns a constant, and its value."""
-    assigned = re.compile(rf"^{name}\b[^=\n]*=[ \t]*(.*)$", re.MULTILINE)
-    found = [
-        (path, _place(path, text, one.start()), one[1]) for path in _modules().get(module, ())
-        for text in [path.read_text(encoding="utf-8")] for one in assigned.finditer(text)
-    ]
-    assert len(found) == 1, f"{module}.{name} is assigned at {[place for _, place, _ in found] or 'no place'}"
-    [(path, place, line)] = found
+@functools.cache
+def _source(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _assigned(path: Path, name: str) -> list[re.Match[str]]:
+    """Each assignment of a name in a module's own scope, up to the next line that begins a statement."""
+    return [*re.finditer(rf"^{name}\b[^=\n]*=(?P<value>.*(?:\n(?:[ \t)\]}}].*)?)*)", _source(path), re.MULTILINE)]
+
+
+class _Names(dict[str, Any]):
+    """The names that the text of a constant may use: other constants of its module, and what makes a set or a pattern."""
+
+    def __init__(self, path: Path):
+        super().__init__(re=re, frozenset=frozenset, set=set)
+        self.path = path
+
+    def __missing__(self, name: str) -> Any:
+        if len(found := _assigned(self.path, name)) != 1:
+            raise KeyError(name)
+        return _value(self.path, name, found[0]["value"])
+
+
+def _value(path: Path, name: str, written: str) -> Any:
+    """The value of a constant of Python's. Its text gives most, which saves the import of the largest modules."""
     try:
-        # Most are written out on their line. That saves the import of the largest modules.
-        value = ast.literal_eval(line)
-    except (SyntaxError, ValueError):
-        value = getattr(importlib.import_module(".".join(path.relative_to(PYTHON.parent).with_suffix("").parts)), name)
+        return eval(written.strip(), {"__builtins__": {}}, _Names(path))
+    except (NameError, SyntaxError, TypeError, ValueError, AttributeError):
+        module = ".".join(path.relative_to(PYTHON.parent).with_suffix("").parts)
+        return getattr(importlib.import_module(module), name)
+
+
+def _pythons(module: str, name: str, attributes: str = "") -> tuple[str, Any]:
+    """Where Python assigns a constant, and its value."""
+    package, _, stem = module.rpartition(".")
+    paths = [
+        path for path in _modules().get(stem, ())
+        if not package or path.relative_to(PYTHON).with_suffix("").parts == (*package.split("."), stem)
+    ]
+    found = [(path, one) for path in paths for one in _assigned(path, name)]
+    places = [_place(path, _source(path), one.start()) for path, one in found]
+    assert len(found) == 1, f"{module}.{name} is assigned at {places or 'no place'}"
+    [(path, one)] = found
+    value = _value(path, name, one["value"])
     for attribute in attributes.split(".")[1:]:
         value = getattr(value, attribute)
-    return f"{place} {name}{attributes}", value
+    return f"{places[0]} {name}{attributes}", value
+
+
+@functools.cache
+def _every_character() -> str:
+    return "".join(map(chr, range(sys.maxunicode + 1)))
 
 
 @functools.cache
 def _characters(pattern: re.Pattern[str]) -> frozenset[str]:
     """The characters that a pattern of one class matches."""
-    return frozenset("".join(pattern.findall("".join(map(chr, range(sys.maxunicode + 1))))))
+    return frozenset("".join(pattern.findall(_every_character())))
 
 
 def _same(engine: Any, python: Any) -> bool:
@@ -155,6 +190,17 @@ def test_a_constant_of_the_engine_has_the_value_of_pythons() -> None:
     assert len(compared) > 40, "this module no longer finds the constants that it compares"
 
 
+def test_a_doc_comment_that_starts_with_a_constant_of_a_package_names_it() -> None:
+    """Catches a name that looks compared and is passed over, because its module stands in a package."""
+    doc = "`vault_store.read.AUDIT_ROWS_PER_READ`: the most changes that are followed one by one."
+    named = _NAMED.match(doc)
+    assert named and _NAME.findall(named[0]) == [("vault_store.read", "AUDIT_ROWS_PER_READ", "")]
+    assert _NAME.findall("`ranking_config.DEFAULT_RANKING.rrf_k`") == [("ranking_config", "DEFAULT_RANKING", ".rrf_k")]
+    # Two packages have a module of this name.
+    place, value = _pythons("query_engine.runtime", "_MAX_DECODE_BYTES")
+    assert place.startswith("src/evermatter/query_engine/runtime.py:") and value == 256 * 1024
+
+
 def test_the_engine_knows_the_letters_of_each_script_or_refuses_them() -> None:
     """The engine has the stemmers of the Latin scripts alone. It leaves a word of the others, and each rare plane, to
     Python."""
@@ -165,7 +211,7 @@ def test_the_engine_knows_the_letters_of_each_script_or_refuses_them() -> None:
         return {point for low, high in ranges for point in range(low, high + 1)}
 
     latin, foreign, special = (points(_literal(places[name])) for name in ("LATIN", "FOREIGN", "SPECIAL"))
-    blocks = dict(text_scripts.LETTER_SCRIPT_BLOCKS)
+    blocks = dict(_pythons("text_scripts", "LETTER_SCRIPT_BLOCKS")[1])
     own = points(blocks.pop("Latn"))
     others = {point for ranges in blocks.values() for point in points(ranges)}
     for name, engine, python in (("LATIN", latin, own), ("FOREIGN", foreign, others)):
@@ -178,13 +224,14 @@ class Words(NamedTuple):
     words: frozenset[str]
 
 
-def _alternatives(path: Path) -> tuple[list[Words], list[Words]]:
+def _alternatives(path: Path, text: str) -> tuple[list[Words], list[Words]]:
     """The lists of texts, and those of single characters, that patterns such as ``"a" | "b"`` hold outside the tests."""
-    text = re.sub(r"//[^\n]*", "", path.read_text(encoding="utf-8")).partition("#[cfg(test)]")[0]
+    text = _COMMENT.sub(lambda found: found["kept"] or "", text).partition("#[cfg(test)]")[0]
     texts, characters = [], []
     for found in _ALTERNATIVES.finditer(text):
         words = frozenset(map(_text, re.findall(_TEXT, found[0])))
-        (texts if found[0].startswith('"') else characters).append(Words(_place(path, text, found.start()), words))
+        if len(words) > 1:
+            (texts if found[0].startswith('"') else characters).append(Words(_place(path, text, found.start()), words))
     return texts, characters
 
 
@@ -219,11 +266,20 @@ def _inline(path: Path) -> tuple[list[Words], set[frozenset[str]]]:
     return sets, lists
 
 
+def test_a_bar_or_a_quote_inside_a_text_joins_no_words() -> None:
+    text = """const MARKS: [&str; 4] = ["/", "|", "'", "//"]; // "x" | "y"
+    matches!(word, "it" | "not") || matches!(c, '"' | '\\'' | '\\u{2018}')"""
+    texts, characters = _alternatives(RUST / "recall/anaphora.rs", text)
+    assert [one.words for one in texts] == [{"it", "not"}]
+    assert [one.words for one in characters] == [{'"', "'", "\u2018"}]
+
+
 def test_the_reading_of_a_turns_references_has_pythons_words() -> None:
     """The word lists that the module names go to the engine with each request. Those that a function writes in place are
     written again in the engine."""
-    python, lists = _inline(Path(working_set_anaphora.__file__))
-    texts, characters = _alternatives(RUST / "recall/anaphora.rs")
+    python, lists = _inline(PYTHON / "working_set_anaphora.py")
+    path = RUST / "recall/anaphora.rs"
+    texts, characters = _alternatives(path, path.read_text(encoding="utf-8"))
     engine = [*texts, *characters]
     assert python and texts, "this module no longer finds the words that it compares"
 

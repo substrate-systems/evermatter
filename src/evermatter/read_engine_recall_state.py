@@ -24,25 +24,6 @@ _GRAMMAR = (
     "_WEATHER_HEADS", "_DISTANCE_HEADS", "_DATE_CLOCK_HEADS", "_CLOSING_IDIOMS", "_ACKNOWLEDGEMENT_WORDS",
 )
 
-#: Whether the engine answers a recall from an index or a catalogue that is behind the store, when no page that changed
-#: since can touch the recall. Off, it leaves each such recall to the worker.
-SERVES_BEHIND = True
-
-
-@kept
-def _behind(root: Path) -> dict[str, Any]:
-    """How the engine tells whether a changed page can touch a recall (``native/read-engine/src/recall/trail.rs``)."""
-    from . import note_types, page_fields, vault_skills, working_set_index
-
-    return {
-        "serves": SERVES_BEHIND,
-        "marks": sorted({"stance", *page_fields.identity_fields(root)}),
-        "profiles": sorted(note_types.Basis(root).keys(note_types.profile)),
-        "skill": vault_skills.SKILL_FILE,
-        "names": ["title", "aliases", working_set_index.LEARNED_ALIASES_FIELD],
-        "relation": "relationship",
-    }
-
 
 @kept
 def _placement(root: Path) -> dict[str, Any]:
@@ -428,7 +409,6 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
                 "root_prefix": managed_join(""),
             },
             "room": _room(),
-            "behind": _behind(root),
             "conversation": _conversation(args),
             "token": _token(root, args),
             "host": _host(),

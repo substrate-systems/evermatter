@@ -115,7 +115,7 @@ def test_a_shadowed_search_gets_the_workers_reply_and_is_compared(service):
     found = service.shadow("ask_memory")
     print("== status", json.dumps(found))
     assert found["only_the_door_kept_back"] == 0 and found["not_an_owners_read"]["not_owner"] >= 1, found
-    assert {"worker", "budget_1000"} <= found["if_on_ms"].keys()
+    assert {"worker", "budget_2000"} <= found["if_on_ms"].keys()
     assert service.door()["ingress"]["served"] == 0
 
 

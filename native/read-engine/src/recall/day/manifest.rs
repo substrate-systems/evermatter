@@ -41,6 +41,12 @@ const MOST_RECENT: i64 = 10;
 const MOST_SHOWN: usize = 4;
 /// `structured_collections.MAX_CAPTURE_METHOD_CHARS`.
 const MOST_METHOD: usize = 512;
+/// `structured_collections.MAX_DATED_CLOSED_STATES`.
+const MOST_CLOSED: usize = 32;
+/// `structured_collections.MAX_VAULT_OWNER_VALUES`.
+const MOST_OWNERS: usize = 32;
+/// `structured_collections.MAX_VAULT_OWNER_CHARS`.
+const LONGEST_OWNER: usize = 200;
 
 #[derive(Deserialize)]
 struct Schema {
@@ -252,11 +258,14 @@ impl Schema {
         }
     }
 
-    /// A list of distinct values that a declaration gives for the field `name`.
-    fn values(&self, value: &Y, name: Option<&String>) -> Option<Vec<String>> {
+    /// A list of at most `most` distinct values that a declaration gives for the field `name`.
+    fn values(&self, value: &Y, name: Option<&String>, most: usize) -> Option<Vec<String>> {
         let Y::Seq(items) = value else {
             return None;
         };
+        if items.len() > most {
+            return None;
+        }
         let field = name.and_then(|name| self.fields.get(name));
         let choices = field.and_then(|field| field.choices.as_ref()).filter(|choices| !choices.is_empty());
         let mut found: Vec<String> = Vec::new();
@@ -291,7 +300,7 @@ fn dates(value: &Y, schema: &Schema) -> Option<Dates> {
         starts: schema.role(starts, DATES)?,
         ends: schema.role(ends, DATES)?,
         due: schema.role(due, DATES)?,
-        closed: closed.map_or(Some(Vec::new()), |closed| schema.values(closed, state.as_ref()))?,
+        closed: closed.map_or(Some(Vec::new()), |closed| schema.values(closed, state.as_ref(), MOST_CLOSED))?,
         label: schema.role(label, STATES)?,
     };
     (dates.starts.is_some() || dates.due.is_some()).then_some(dates)
@@ -365,13 +374,16 @@ fn follow(value: &Y, schema: &Schema, planning: bool) -> Option<FollowUp> {
     }
     let vault_owner = match whose {
         None | Some(Y::Null) => None,
-        Some(whose) => Some(schema.values(whose, owner.as_ref())?),
+        Some(whose) => Some(schema.values(whose, owner.as_ref(), MOST_OWNERS)?),
     };
     let vault_owner_default = match default {
         None => false,
         Some(Y::Bool(default)) => *default,
         Some(_) => return None,
     };
+    if vault_owner.iter().flatten().any(|value| value.chars().count() > LONGEST_OWNER) {
+        return None;
+    }
     let nobody = vault_owner.as_ref().is_some_and(Vec::is_empty);
     let deferred_until = schema.role(until, DATES)?;
     let deferral_note = schema.role(note, NOTES)?;
@@ -438,6 +450,25 @@ mod tests {
         ] {
             assert!(parse(refused).is_none(), "{refused}");
         }
+    }
+
+    /// Catches a declaration that is too long for Python, which then says nothing of the collection's dates and follow-ups.
+    #[test]
+    fn a_list_is_as_long_as_python_lets_it_be() {
+        let many = |count: usize| (0..count).map(|at| format!("berth {at}")).collect::<Vec<_>>().join(", ");
+        let long = |characters: usize| "\u{f6}".repeat(characters);
+        let closed = |values: &str| {
+            let text = format!("dated:\n  starts: held_on\n  state: who\n  closed_states: [{values}]\n");
+            parse(&text).and_then(|found| found.dated).map(|dated| dated.closed.len())
+        };
+        let owned = |values: &str| {
+            let text = format!("semantic_profile: planning\nfollow_up:\n  owner: who\n  vault_owner: [{values}]\n");
+            parse(&text).and_then(|found| found.follow_up?.vault_owner).map(|owners| owners.len())
+        };
+        assert_eq!((closed(&many(32)), closed(&many(33))), (Some(32), None));
+        assert_eq!((owned(&many(32)), owned(&many(33))), (Some(32), None));
+        // The bound of an owner's value counts characters. A state has none.
+        assert_eq!((owned(&long(200)), owned(&long(201)), closed(&long(201))), (Some(1), None, Some(1)));
     }
 
     /// Catches a header that hides its child tables behind an alias or a quoted text.

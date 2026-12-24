@@ -25,6 +25,7 @@ from test_recall_parity import (  # noqa: F401
     coordinator_url,
     engine,
     engine_recall,
+    places,
     release,
     runtime_dir,
     vault_root,
@@ -77,10 +78,6 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
     with store_mode_service(tmp_path_factory.mktemp("door-recall"), built_engine) as found:
         found.running(**SHADOW)
         filled(found)
-        # The core answers from older rows too, and both processes say so alike. A reply that a later one is held
-        # against has to be of the rows that stay.
-        about = recall(found, f"What do I know about {PERSON}?", response_detail="full")
-        found.until(lambda: not recall_summary.expand(result_of(about())["structuredContent"])["map"]["stale"], 180)
         found.little = little_room(found)
         yield found
 
@@ -248,7 +245,10 @@ def test_a_folder_that_the_owner_closes_leaves_the_recall_at_once(service):
 
 def test_the_title_of_a_closed_page_does_not_leave_in_the_reason_of_a_link(service):
     """Catches a title that only the reason of another page's link shows. The lead and the page that it links to are open.
-    That page's text names the closed one by its file name, and the recall would show the title."""
+    That page's text names the closed one by its file name, and the recall would show the title.
+
+    The access file closes a page before the door decides, because the engine then answers no recall at all. So this page
+    is closed for the door's decision alone as well: it must find the page among those that the engine recorded."""
     service.running(**ON)
     title = "Who splices the wire?"
     closed_page = pages.created(service, title, "Ask at the loft #rigging")["path"].removesuffix(".md")
@@ -256,9 +256,15 @@ def test_the_title_of_a_closed_page_does_not_leave_in_the_reason_of_a_link(servi
     linked = pages.created(service, "Slack water table", f"Read beside [[{closed_page}]] #rigging")["path"].removesuffix(".md")
     pages.created(service, "Forestay tension", f"Set it on a cold morning #rigging\n\n[[{linked}]]")
     ask = recall(service, "What do we know about the forestay tension?")
-    leads = served(service, ask)["task_context"]["candidates"]
-    reasons = [link["why"] for lead in leads for link in lead.get("links") or ()]
-    assert any(title in why for why in reasons), leads
+    shown = places(served(service, ask), title)
+    assert shown and all(place.endswith(".why") for place in shown), shown
+    service.closed([f"{closed_page}.md"])
+    try:
+        _, way = pages.in_time(service, ask)
+        assert way == "withheld"
+    finally:
+        service.closed(None)
+    served(service, ask)
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     rules.write_text(f"excluded: [{closed_page.removeprefix('Knowledge Base/') + '.md'!r}]\n", encoding="utf-8")
     try:
@@ -266,6 +272,7 @@ def test_the_title_of_a_closed_page_does_not_leave_in_the_reason_of_a_link(servi
         assert way != "served" and "Forestay tension" in closed.text and title not in closed.text
     finally:
         rules.unlink()
+    pages.followed(service, rules)
     served(service, ask)
 
 

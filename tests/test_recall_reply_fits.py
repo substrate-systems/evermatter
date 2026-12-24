@@ -587,15 +587,13 @@ def test_rows_that_were_cut_name_the_tool_that_finds_rows(vault: Path, reply_tex
     (recall_summary._LIMIT_INCOMPLETE_RECORDS, ("check query_records before saying what the person has",)),
     (recall_summary._LIMIT_INCOMPLETE_BEYOND_RECORDS.replace("<names>", "Vase sales"),
      ("check query_records before saying what the person has",)),
-    (recall_summary._LIMIT_STALE, ("Recent changes may be missing",)),
 ))
-def test_a_limit_that_the_reply_says_nowhere_else_keeps_its_meaning_at_any_size(
+def test_a_limit_that_names_query_records_keeps_its_meaning_at_any_size(
     vault: Path, reply_text, sentence: str, kept: tuple[str, ...],
 ) -> None:
-    """The status of one sentence each kept it only when the fit itself had cut the rows, so the agent never asked. And it
-    dropped that the leads can be older than the vault, with the marks that say so in full."""
+    """The status of one sentence each kept it only when the fit itself had cut the rows, so the agent never asked."""
     packet = _packet(records=None, agenda=None)
-    packet["limits"] = [recall_summary._LIMIT_OUT_OF_TIME, sentence]
+    packet["limits"] = ["Recent changes may not be searchable yet.", sentence]
     short = 0
     for size in (1250, 1500, 2000, 2500, 6000):
         reply = json.loads(reply_text(packet, max_chars=size))
@@ -702,19 +700,19 @@ def test_a_notice_added_after_the_projection_counts_in_the_size(
     assert reply["service_notice"] == notice and reply["disk_warning"]
 
 
-def test_room_is_kept_for_the_save_notice_that_the_transport_adds(
+def test_a_fitted_recall_holds_its_save_notice(
     vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from evermatter import write_intake, write_intake_notice
+    from evermatter import write_intake_notice
 
-    notice = "Two saves still wait for you. " * 10
-    monkeypatch.setattr(write_intake, "drainer_for", lambda root: object())
-    monkeypatch.setattr(write_intake_notice, "save_notice", lambda root, who: notice)
+    counts = write_intake_notice.Counts(failed=2, unconfirmed=0, full=True, past_window=2, gather_past=True)
+    monkeypatch.setattr(write_intake_notice, "caller_counts", lambda root, who: counts)
 
-    reply = json.loads(reply_text(_packet(), max_chars=2500))
+    text = reply_text(_packet(), max_chars=2500)
 
-    sent = write_intake_notice.with_save_notice(reply, notice)
-    assert len(default_serializer(sent)) + _line(vault) <= 2500
+    assert len(text) + _line(vault) <= 2500
+    notice = json.loads(text)["save_notice"]
+    assert notice.startswith("2 saves failed; ") and notice.endswith(write_intake_notice.FULL_LINE)
 
 
 def test_an_update_notice_counts_as_told_only_when_the_reply_carries_it(

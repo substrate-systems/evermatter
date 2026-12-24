@@ -378,11 +378,10 @@ class _Cutting:
         summary = summary.replace(_CHOICES, self._choices(trimmed))
         summary = f"{summary} {_SAYS_CUT}".strip()
         if form == _SHORT:
-            # What sends the agent to the rows stays, whoever cut them, and that the leads can be older than the vault.
-            older = [sentence for sentence in trimmed.get("limits") or () if sentence == recall_summary._LIMIT_STALE]  # noqa: SLF001
+            # What sends the agent to the rows stays, whoever cut them.
             asked = [sentence for sentence in trimmed.get("limits") or () if "query_records" in sentence]
             named = [sentence for sentence in asked if not sentence.startswith(_INCOMPLETE_ROWS)]
-            limits = [_SHORT_LIMIT if rows or named == asked else _SHORT_LIMIT_ROWS, *older, *rows, *named]
+            limits = [_SHORT_LIMIT if rows or named == asked else _SHORT_LIMIT_ROWS, *rows, *named]
         else:
             limits = [_LIMIT_CUT + (_LIMIT_CUT_GROW if self.grows else _LIMIT_CUT_FULL), *rows]
             # The first sentence says that not all fitted, and the second covers the rows of an incomplete recall.

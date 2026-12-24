@@ -476,6 +476,7 @@ def _values() -> dict[str, Any]:
         "compact": [dataset_values.COMPACT_MIN_CHARS, dataset_values.COMPACT_MAX_CHARS],
         "part_fields": dataset_values.MAX_PART_FIELDS,
         "coverage": dataset_values.MIN_COVERAGE,
+        "compensated": sum([0.1] * 10) == 1.0,
         "gate": [
             dataset_values.NOISE_GATE_MIN_DATASETS,
             dataset_values.NOISE_GATE_FRACTION,
