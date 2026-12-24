@@ -146,7 +146,7 @@ pub fn captured(body: &str) -> Option<&str> {
 }
 
 /// `vault.yaml_scalar`: the text as it stands where YAML reads it back as itself, and in quotes otherwise.
-pub(super) fn scalar(text: &str) -> Option<String> {
+pub(crate) fn scalar(text: &str) -> Option<String> {
     let is_plain = strip(text) == text
         && !text.contains([':', '#', '[', ']', '{', '}', ',', '\n', '\r'])
         && matches!(load(text).ok()?, Loaded::Value { value: V::Str(read), .. } if read == text);

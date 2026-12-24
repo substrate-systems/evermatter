@@ -13,6 +13,7 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from evermatter import entity_types
 from evermatter.stored_rows import reader
 
 from .cases import ANY, READ, CaseError
@@ -41,6 +42,9 @@ class _Draw:
         with closing(reader(store)) as conn:
             self._pages = [path for (path,) in conn.execute(
                 "SELECT path FROM identities WHERE status = 'valid' AND '/' || path LIKE '%/Notes/%' ORDER BY path")]
+            self._entities = [path for (path,) in conn.execute(
+                "SELECT path FROM identities WHERE status = 'valid' AND '/' || path LIKE '%/Entities/%/%' "
+                "AND path NOT LIKE '%/index.md' ORDER BY path")]
             for kind, name, schema, filled in conn.execute(
                 "SELECT c.type_name, c.collection_id, m.schema_json, EXISTS (SELECT 1 FROM item_rows r "
                 "WHERE r.collection_id = c.collection_id AND r.retracted_txn IS NULL) "
@@ -161,11 +165,30 @@ class _Draw:
             "subject": f"Invented subject {number}", "summary": f"An invented remark number {number}, which only compares a save.",
             "worked_on": ["Counted the invented ropes"], "decided": ["The ropes hang by length"]})]
 
+    def entity(self, number: int) -> Steps:
+        """A new Entity of any type: beside a note, as a part of an Entity that stood there, or with its own words alone."""
+        def made(kind: str, name: str, **more: Any) -> dict[str, Any]:
+            return _step("manage_memory", {"operation": "connections.create_entity", "arguments": {
+                "entity_type": kind, "name": name, "summary": f"An invented thing number {number}, which only compares a save.",
+                **more}})
+
+        kind, name = self._chance.choice(entity_types.core_registry().active_ids), f"Invented thing {number}"
+        if number % 3 == 0:
+            return [made(kind, name, connections=[self._page()], tags=["invented"])]
+        if number % 3 == 1 and self._entities:
+            return [made(kind, name, relations=[{"kind": "part_of", "target": self._chance.choice(self._entities)}])]
+        if number % 3 == 1:
+            whole = made(kind, f"Invented whole {number}")
+            return [whole, made(kind, name, relations=[{"kind": "part_of", "target": _reply(0, "path")}])]
+        return [made(kind, name, aliases=[f"Made-up thing {number}"], why_in_kb=f"The invented list has {number} of them.",
+                     tags=["invented", f"entry-{number}"])]
+
 
 #: How many saves of each kind a round has. A round begins with one of each, so that a run that is cut short has them too.
 _ROUND: dict[Callable[[_Draw, int], Steps], int] = {
     _Draw.observation: 20, _Draw.record: 5, _Draw.plan: 3, _Draw.note: 5, _Draw.episode: 5, _Draw.note_change: 5,
     _Draw.record_change: 3, _Draw.plan_change: 3, _Draw.record_withdrawn: 1,
+    _Draw.entity: 1,
 }
 ROUND = sum(_ROUND.values())
 

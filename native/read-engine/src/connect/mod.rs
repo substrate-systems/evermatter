@@ -5,7 +5,7 @@
 //! held here. A request also carries the `read` and the `search` part, whose checks of the vault and of its derived
 //! rows this one shares with a search.
 
-mod entity;
+pub(crate) mod entity;
 mod inbound;
 mod relation;
 
@@ -79,7 +79,7 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
 }
 
 /// The arguments of the call, over the defaults that Python gives them.
-struct Given<'a> {
+pub(crate) struct Given<'a> {
     args: &'a Map<String, Value>,
     state: &'a State,
 }
@@ -152,7 +152,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
 /// A reader that notes each page whose row decides something in the reply, also one that the reply only counts or never
 /// names. The door asks for the release of every such page. The note is made where the row is read, since a list made
 /// where the reply is built would have to be kept equal to the reads by hand.
-struct Noting<'a> {
+pub(crate) struct Noting<'a> {
     reader: Reader<'a>,
     decided: RefCell<BTreeSet<String>>,
 }
@@ -230,7 +230,7 @@ fn revision(reader: &Reader, path: &str) -> Result<Option<i64>, Reason> {
 }
 
 /// The bytes of a page (`vault.served_page_bytes`). A file that the store does not hold refuses.
-fn bytes(reader: &Reader, path: &str) -> Result<Option<Vec<u8>>, Reason> {
+pub(crate) fn bytes(reader: &Reader, path: &str) -> Result<Option<Vec<u8>>, Reason> {
     let held: Option<Vec<u8>> = reader
         .conn
         .prepare_cached("SELECT body FROM store_pages WHERE path = ?")
@@ -243,7 +243,7 @@ fn bytes(reader: &Reader, path: &str) -> Result<Option<Vec<u8>>, Reason> {
 }
 
 /// A page's header as `vault.parse_frontmatter` reads it.
-enum Front {
+pub(crate) enum Front {
     /// The page opens no header, or never closes it.
     None,
     Held(Y),
@@ -252,7 +252,7 @@ enum Front {
 }
 
 /// `text` has `\n` for each end of a line.
-fn front(text: &str, control: &Control) -> Result<Front, Reason> {
+pub(crate) fn front(text: &str, control: &Control) -> Result<Front, Reason> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let Some(opened) = text.strip_prefix("---\n") else { return Ok(Front::None) };
     let empty = opened.strip_prefix('\n').unwrap_or(opened).strip_prefix("---");
@@ -271,7 +271,7 @@ fn front(text: &str, control: &Control) -> Result<Front, Reason> {
 }
 
 /// `entity_candidates.identity_key`: NFKC, the case fold, one space for each run of whitespace.
-fn identity_key(text: &str) -> Result<String, Reason> {
+pub(crate) fn identity_key(text: &str) -> Result<String, Reason> {
     let folded = fold::label_key(text).ok_or(Reason::NameUnresolved)?;
     Ok(folded.split(fold::is_space).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" "))
 }

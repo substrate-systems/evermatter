@@ -14445,6 +14445,16 @@ def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any
     return binding
 
 
+def _new_entity_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around a new entity, from the check that no page answers to its name to its commit, so that
+    two calls at once make one page. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="connect_memory")
+
+
 def op_connect_memory(
     vault_root: Path,
     operation: str = _CONNECT_MEMORY_DEFAULT_OPERATION,
@@ -14730,32 +14740,33 @@ def op_connect_memory(
     if operation == "create-entity":
         if refusal := _entity_required_refusal(vault_root, locals()):
             raise refusal
-        return op_link(
-            vault_root,
-            entity_type=entity_type or "",
-            name=name or "",
-            slug=slug,
-            summary=summary or "",
-            why_in_kb=why_in_kb,
-            tags=tags,
-            connections=connections,
-            affiliation=affiliation,
-            relationship=relationship,
-            domain=domain,
-            language=language,
-            repo=repo,
-            license=license,
-            used_in=used_in,
-            decided=decided,
-            project=project,
-            decision_status=decision_status,
-            identity_decision=identity_decision,
-            facets=facets,
-            aliases=aliases,
-            registry_scope=registry_scope,
-            relations=relations,
-            ref=ref,
-        )
+        with _new_entity_boundary(vault_root):
+            return op_link(
+                vault_root,
+                entity_type=entity_type or "",
+                name=name or "",
+                slug=slug,
+                summary=summary or "",
+                why_in_kb=why_in_kb,
+                tags=tags,
+                connections=connections,
+                affiliation=affiliation,
+                relationship=relationship,
+                domain=domain,
+                language=language,
+                repo=repo,
+                license=license,
+                used_in=used_in,
+                decided=decided,
+                project=project,
+                decision_status=decision_status,
+                identity_decision=identity_decision,
+                facets=facets,
+                aliases=aliases,
+                registry_scope=registry_scope,
+                relations=relations,
+                ref=ref,
+            )
     raise ValueError(
         "INVALID_MODE: connect_memory operation must be context, suggest-links, "
         "suggest-relations, graph-context, inbound-links, resolve-relation, resolve-entity, "

@@ -110,13 +110,13 @@ fn decider(command: Command) -> Option<Decide> {
         Command::ChangeRecords => Some(crate::record::change_records),
         Command::ManageMemoryFile => Some(crate::note::manage_memory_file),
         Command::SchemaMemory => Some(crate::schema::schema_memory),
+        Command::ConnectMemory => Some(crate::note::connect_memory),
         Command::SaveSource
         | Command::SaveEvidence
         | Command::DecideReviewItem
         | Command::DismissSaves
         | Command::MemorySettings
         | Command::ConfigureMemory
-        | Command::ConnectMemory
         | Command::ReserveSourceCapture
         | Command::SettleSourceCapture
         | Command::CreateGuardedNote

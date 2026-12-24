@@ -9265,6 +9265,12 @@ class LeaseManager:
             and is_registry_save(kwargs.get("operation"), kwargs.get("subject", "contract"))
             and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
         )
+        # A new entity (`commands._new_entity_boundary`): the same, around the check of its name and the save.
+        narrow_new_entity = (
+            command.name == "connect_memory"
+            and kwargs.get("operation") == "create-entity"
+            and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+        )
         # `maintain_memory(mode="tag-variants")` plans over the tag catalogue
         # and every candidate page before it writes; its leaf takes the
         # mutation boundary itself around only the batch re-verification and
@@ -9318,6 +9324,7 @@ class LeaseManager:
             or narrow_source_artifact_commit
             or narrow_relation_registry_commit
             or narrow_registry_save
+            or narrow_new_entity
             or narrow_tag_variant_commit
             or narrow_maintenance_job_cancel
             or narrow_maintenance_job

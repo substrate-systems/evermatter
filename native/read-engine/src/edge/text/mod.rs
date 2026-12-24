@@ -5,6 +5,7 @@ pub mod append;
 pub mod edited;
 pub mod fields;
 pub mod history;
+pub mod hub;
 pub mod note;
 pub mod observation;
 pub mod patched;

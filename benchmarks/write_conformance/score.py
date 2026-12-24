@@ -23,7 +23,7 @@ READS = "no save that it is asked for"
 #: Why the engine leaves a save to Python because of the call, the page that it names or the state of the vault. Any other
 #: reason is a fault of the run (its engine, lease, gate or time), which then says nothing about a save that it could make.
 _ABOUT_THE_SAVE = frozenset({
-    "approval", "args_unported", "case_twin", "citations", "class_scope", "collection_shape", "dependents",
+    "answered", "approval", "args_unported", "case_twin", "citations", "class_scope", "collection_shape", "dependents",
     "derivation_behind", "edge_check", "governance", "log_rotation", "move_pending", "name_unresolved", "not_owner",
     "page_unported", "path_failed", "path_held", "policy_change", "projected_links", "registry_skew", "replaced",
     "reserved_tree", "vault_layout",

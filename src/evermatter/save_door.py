@@ -250,7 +250,7 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
     the core's too, and is not repeated here. The caches and queues that follow the store itself follow the commit
     without it (`vault_store.foreign_commits`).
     """
-    from . import episode_memory, query_log, working_set_heat, writer_lease
+    from . import episode_memory, promotions, query_log, working_set_heat, writer_lease
     from .vault_store import batch
 
     writer_lease.mark_active_mutation_committed()
@@ -263,6 +263,8 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         working_set_heat.note_selection(root, [read], "read")
     working_set_heat.persist_commit(
         working_set_heat.observe_commit(working_set_heat.begin_commit(root, [root / path for path in wrote])))
+    for kept in said.get("promoted", ()):
+        promotions.record(root, kept["kind"], kept["subjects"])
     if (recorded := said.get("episode_recorded")) is not None:
         terminal = episode_memory.follow_recorded(root, terminal, recorded)
     elif "collection_made" in said:

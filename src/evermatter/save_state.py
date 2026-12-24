@@ -223,6 +223,7 @@ class _Part:
 
 def _parts() -> tuple[_Part, ...]:
     from . import save_state_entity_names as names
+    from . import save_state_hub as hub
     from . import save_state_notes as notes
     from . import save_state_rows as rows
     from . import save_state_sources as sources
@@ -244,11 +245,12 @@ def _parts() -> tuple[_Part, ...]:
               lambda root, _store: notes.corrected(root)),
         _Part("source", "on_disk", _source_folders, lambda root, _store: sources.on_disk(root)),
         _Part("source", "listed", _listings, sources.listed),
+        _Part("hub", None, hub.basis, hub.state),
     )
 
 
 #: The names of all parts.
-OWNERS = ("inputs", "note", "new_page", "source")
+OWNERS = ("inputs", "note", "new_page", "source", "hub")
 
 
 class Kept:

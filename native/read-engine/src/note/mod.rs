@@ -15,6 +15,7 @@ pub mod edited;
 mod entity;
 mod existing;
 mod fields;
+mod hub;
 #[cfg(test)]
 mod hostile;
 mod linked;
@@ -151,6 +152,11 @@ pub fn supersede_note(request: &Request, store: &Connection) -> Result<Decision,
 
 pub fn manage_memory_file(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
     Ok(Decision::Commit(Box::new(append::plan(request, store)?)))
+}
+
+/// The one operation of the public command that saves a page. Every other one goes back.
+pub fn connect_memory(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    hub::decide(request, store)
 }
 
 fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {

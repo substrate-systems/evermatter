@@ -26,8 +26,8 @@ from evermatter.governance import policy
 from evermatter.governance.principal import owner_principal, request_scope
 
 PORTED = (
-    "add_observation", "add_plan_item", "add_record", "change_records", "create_note", "edit_note", "edit_plan_item", "edit_record",
-    "manage_memory_file", "save_episode", "schema_memory", "supersede_note",
+    "add_observation", "add_plan_item", "add_record", "change_records", "connect_memory", "create_note", "edit_note", "edit_plan_item",
+    "edit_record", "manage_memory_file", "save_episode", "schema_memory", "supersede_note",
 )
 
 

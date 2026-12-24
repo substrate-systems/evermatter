@@ -65,12 +65,14 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "edit_plan_item": ("record", "plans"),
     "change_records": ("record",),
     "manage_memory_file": ("inputs", "note"),
+    "connect_memory": ("inputs", "note", "new_page", "hub"),
     "schema_memory": ("inputs", "schema"),
 }
 #: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
 _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
     "records.retract": "change_records",
     "files.append": "manage_memory_file",
+    "connections.create_entity": "connect_memory",
     "schema.save": "schema_memory",
     "schema.restore": "schema_memory",
 }
@@ -87,6 +89,7 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "plan_memory": ("add_plan_item", "edit_plan_item"),
     "manage_memory_file": ("manage_memory_file",),
     "schema_memory": ("schema_memory",),
+    "connect_memory": ("connect_memory",),
 }
 #: What the core may spend on a save. The client waits one second longer, and settling a silent core needs the rest of
 #: the five seconds within which this process has to save again.

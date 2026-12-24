@@ -22,15 +22,15 @@ use super::{bytes, front, identity_key, record, Front, Given, Noting};
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// The vault-relative folder of the entities.
-    root: String,
+    pub(crate) root: String,
     /// The most candidates of one reply.
     most: usize,
     /// The `type` keys that make a page an entity (`note_types.entity_hub_keys`).
-    hubs: HashSet<String>,
+    pub(crate) hubs: HashSet<String>,
     /// The one status of an entity that a name finds.
     active: String,
     /// The active types in the order of the registry.
-    types: Vec<Type>,
+    pub(crate) types: Vec<Type>,
     /// A type's id by its token and by those of its aliases.
     names: BTreeMap<String, String>,
     /// A type's id by its folded folder, and by that folder's token.
@@ -40,14 +40,14 @@ pub struct Config {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Type {
-    id: String,
-    folder: String,
+pub(crate) struct Type {
+    pub(crate) id: String,
+    pub(crate) folder: String,
     family: String,
 }
 
 /// `entity_types.normalize_entity_token`.
-fn token(value: &str) -> String {
+pub(crate) fn token(value: &str) -> String {
     let lower = value.to_lowercase();
     let words = lower.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit())).filter(|word| !word.is_empty());
     words.collect::<Vec<_>>().join("-")
@@ -55,7 +55,7 @@ fn token(value: &str) -> String {
 
 impl Config {
     /// `EntityTypeRegistry.resolve`.
-    fn resolve(&self, value: &str) -> Result<Option<&Type>, Reason> {
+    pub(crate) fn resolve(&self, value: &str) -> Result<Option<&Type>, Reason> {
         let token = token(value);
         let id = match self.names.get(&token) {
             Some(id) => Some(id),
@@ -143,7 +143,7 @@ pub fn serve(reader: &Noting, config: &Config, asked: &Asked) -> Result<(J, Vec<
 
 /// The pages directly in `folder`, by their folded names. Python lists the files and reads the store, so a page that
 /// only one of the two has yet is on its way, and Python answers.
-fn pages(reader: &Reader, folder: &str) -> Result<Vec<String>, Reason> {
+pub(crate) fn pages(reader: &Reader, folder: &str) -> Result<Vec<String>, Reason> {
     read::no_symlinks(reader.state, folder)?;
     let mut names = Vec::new();
     let listed = Path::new(&reader.state.vault.root).join(folder);
@@ -189,7 +189,7 @@ fn pages(reader: &Reader, folder: &str) -> Result<Vec<String>, Reason> {
 }
 
 /// A page that the name finds.
-struct Entity<'a> {
+pub(crate) struct Entity<'a> {
     kind: &'a Type,
     title: String,
     by_title: bool,
@@ -197,7 +197,7 @@ struct Entity<'a> {
 }
 
 impl Entity<'_> {
-    fn shown(self, reader: &Reader, path: String) -> J {
+    pub(crate) fn shown(self, reader: &Reader, path: String) -> J {
         let mut fields = vec![
             ("path".to_owned(), J::Str(path)),
             ("title".to_owned(), J::Str(self.title)),
@@ -210,7 +210,7 @@ impl Entity<'_> {
     }
 }
 
-fn entity<'a>(reader: &Reader, config: &'a Config, path: &str, needle: &str) -> Result<Option<Entity<'a>>, Reason> {
+pub(crate) fn entity<'a>(reader: &Reader, config: &'a Config, path: &str, needle: &str) -> Result<Option<Entity<'a>>, Reason> {
     // Bytes that are no text are no page.
     let Some(text) = bytes(reader, path)?.and_then(|raw| String::from_utf8(raw).ok()) else { return Ok(None) };
     let text = text.replace("\r\n", "\n").replace('\r', "\n");

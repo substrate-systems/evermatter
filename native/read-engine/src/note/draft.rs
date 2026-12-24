@@ -283,7 +283,7 @@ impl Draft<'_> {
 }
 
 /// Whether the page keeps its name and its title from a new one.
-fn holds_name(vault: &Vault, store: &Connection, path: &str) -> Result<bool, Refusal> {
+pub(super) fn holds_name(vault: &Vault, store: &Connection, path: &str) -> Result<bool, Refusal> {
     match vault.rules.loose.get(path) {
         Some((_, holds)) => Ok(*holds),
         None => Ok(vault.inputs.place(store, path)?.holds_name),

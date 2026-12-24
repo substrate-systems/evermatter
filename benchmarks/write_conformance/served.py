@@ -336,7 +336,7 @@ class Served(Python):
                 self.timings.append(reply.timings)
                 self._derives = any(said.get("wrote") for said in reply.intents)
                 self._prunes = command == "schema_memory"
-            elif reply.status != save_protocol.REFUSED:
+            elif reply.status not in (save_protocol.ANSWERED, save_protocol.REFUSED):
                 raise RuntimeError(f"the engine left {command} {reply.status}: {reply.reason}")
             return reply
 
