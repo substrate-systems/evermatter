@@ -5995,6 +5995,7 @@ def test_a_protected_upload_answers_its_own_receipt(stored, upload_env, monkeypa
         assert again.status_code == 201 and again.json()["path"] != receipt["path"]
     else:
         assert after == held
+        assert (lane == "archive") or (receipt["warnings"] == [] and {"sensitivity", "tables"} <= receipt.keys())
         assert (again.status_code, again.json().get("code") or again.json()["state"]) == (
             (409, "ARTIFACT_EXISTS") if lane == "evidence" else (200, "already_stored"))
 
@@ -6075,10 +6076,11 @@ def test_an_upload_session_commit_whose_reply_is_withheld_reports_it_stored(stor
 
 
 def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_receipt(stored, monkeypatch):
-    """A resumable evidence session whose committed reply nothing recovers must not record the
-    honest-unknown receipt as final: the commit ends retryable, and a retry without the fault
+    """A resumable evidence session whose save raised after its commit, and whose file nothing finds, must not
+    record the honest-unknown receipt as final: the commit ends retryable, and a retry without the fault
     finishes the session with the true receipt."""
-    from evermatter import server_transfer, upload_sessions
+    from evermatter import preserve, server_transfer, upload_sessions
+    from evermatter.cli_ops import OpError
 
     worker_writes(monkeypatch)
     digest = hashlib.sha256(LABEL).hexdigest()
@@ -6088,6 +6090,12 @@ def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_rece
 
     def no_turn_left(_work):
         raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    store = preserve.preserve_stream
+
+    def stored_then_raised(*args, **kwargs):
+        store(*args, **kwargs)
+        raise OpError("INVENTED_FAULT", "an invented fault after the commit", details={"committed": True})
 
     with store_thread(stored):
         session, _secret = upload_sessions.create(
@@ -6100,10 +6108,11 @@ def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_rece
         server = runtime._SERVERS[stored.resolve()]
         with monkeypatch.context() as cut:
             cut.setattr(server, "read_write_terminal", no_turn_left)
+            cut.setattr(preserve, "preserve_stream", stored_then_raised)
             cut.setattr(server_transfer, "_recovered_evidence_receipt", lambda *a, **k: None)
             with pytest.raises(upload_sessions.CommitFailed) as outcome:
                 server_transfer.commit_session(stored, session.part, session.record)
-        assert outcome.value.retryable
+        assert outcome.value.code == "EVIDENCE_OUTCOME_UNKNOWN" and outcome.value.retryable
         receipt = server_transfer.commit_session(stored, session.part, session.record)
 
     assert receipt["state"] in ("stored", "already_stored"), receipt

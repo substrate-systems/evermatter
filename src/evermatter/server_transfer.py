@@ -312,10 +312,10 @@ def _preserve_under_guard(
         result = _restaged_once(attempt, stream)
 
     def recover() -> dict | None:
-        # What the save itself says of a file that it stored spares a second read of the original. Its warnings
-        # can name other folders, which this reply may not release. A save that found the bytes in an earlier
-        # page is looked up, because that lookup asks whether this caller may read the page.
-        if kept and kept[0].get("state") == "stored":
+        # What the save itself says of the file that it stored spares a second read of the original. Its warnings
+        # can name other folders, which this reply may not release. A save that raised after its commit said
+        # nothing, so its file is looked up.
+        if kept:
             return {**kept[0], "warnings": []}
         return _recovered_evidence_receipt(
             vault_root, scope=kwargs["scope"], category=kwargs["category"], filename=kwargs["filename"],
@@ -3391,7 +3391,7 @@ def register_transfer_routes(
         except add_module.AddError as exc:
             return JSONResponse(
                 {"code": exc.code, "reason": exc.reason, "missing": exc.missing},
-                status_code=413 if exc.code == "TOO_LARGE" else 400,
+                status_code=413 if exc.code == "TOO_LARGE" else http_status_for(exc.code),
             )
         except archive_members.ArchiveError as exc:
             return JSONResponse(
