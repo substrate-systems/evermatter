@@ -1950,8 +1950,8 @@ def test_an_installed_operator_that_predates_a_staging_step_does_not_stage(tmp_p
 def test_every_release_path_fetches_the_read_engine_and_ends_well_without_it(
     tmp_path: Path, path: str, exit_code: str
 ) -> None:
-    """The launcher looks for an engine only when it starts, so an install that fetches later leaves it off. An upgrade
-    in place has no launcher, and a fetch before its start would lengthen the stop."""
+    """An install fetches before the start, so that its launcher finds the engine at once. An upgrade in place has no
+    launcher, and a fetch before its start would lengthen the stop."""
     require_posix_executable_scripts()
     env, service_root, env_file = _fixture(tmp_path)
     if path != "install":
@@ -1976,6 +1976,29 @@ def test_every_release_path_fetches_the_read_engine_and_ends_well_without_it(
     started = max(i for i, line in enumerate(steps) if line.startswith("systemctl --user start"))
     assert installed < fetch and (fetch < started) == (path != "upgrade"), steps
     assert ("The read engine was not added" in result.stderr) == (exit_code == "1")
+
+
+@pytest.mark.parametrize("has_timeout", [True, False])
+def test_an_installer_limits_the_read_engine_step_as_the_operator_does(tmp_path: Path, has_timeout: bool) -> None:
+    """Catches an install that waits without end for an index that sends its answer drop by drop."""
+    require_posix_executable_scripts()
+    from evermatter.service_upgrade import READ_ENGINE_SECONDS
+
+    python, tools = tmp_path / "release python", tmp_path / "tools"
+    tools.mkdir()
+    _write_executable(python, f'#!/bin/sh\necho "step $*" >> "{tmp_path}/trace"\nexit 1\n')
+    if has_timeout:
+        _write_executable(tools / "timeout", f'#!/bin/sh\necho "limit $1" >> "{tmp_path}/trace"\nshift\nexec "$@"\n')
+
+    result = subprocess.run(
+        [shutil.which("bash"), "-c", 'set -euo pipefail; source "$1"; PATH="$2"; evermatter_add_read_engine "$3"', "-",
+         str(COMMON_SH), str(tools), str(python)],
+        text=True, capture_output=True, check=False,
+    )
+
+    assert result.returncode == 0 and "The read engine was not added" in result.stderr, result.stderr
+    assert (tmp_path / "trace").read_text(encoding="utf-8").splitlines() == [
+        *[f"limit {READ_ENGINE_SECONDS}"] * has_timeout, "step -I -m evermatter.read_engine_install"]
 
 
 def test_an_unmanaged_upgrade_of_a_second_unit_tells_doctor_the_canary_observes_another_service(

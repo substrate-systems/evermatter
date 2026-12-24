@@ -206,11 +206,15 @@ The engine lives in a folder of its own in the directory of its release, and the
 
 **Every install and upgrade on Linux fetches the engine.** The release that was just installed does it itself (`evermatter.read_engine_install`), so the version, the folder and the platform are its own. It asks PyPI for its wheel and for the publisher of that wheel, and takes it only from this repository's release workflow. uv fetches the wheel by its hash. The program must then name the same release. The folder gets its name last, because the launcher starts an engine as soon as it finds one.
 
+An engine that is there stays when it does not say its version in time and no other one can be had: it may be a good one on a busy machine. One that names another release goes. A lock in the environment lets one step run at a time, so that no step deletes what another one is about to use. The kernel gives the lock back when a step ends in any way.
+
+**An engine may come later.** Its wheels reach PyPI after the main package, so an upgrade right after a release finds none. When the switch is on and the memory is granted, the launcher keeps looking for the engine of the serving release and starts it when it is there. The worker of such a launcher runs the step again four times within a day. The worker does it because the launcher proves at every start of a worker that it has no unknown child, and uv would be one.
+
 Whatever fails leaves the install as it is: the folder then holds the reason, and the status shows it. A managed upgrade fetches while the old worker serves. An operator that predates this step hands the staging to the one of the checkout. The publisher is PyPI's statement, which the step does not verify against the signature log: whoever could forge it could also replace the main package.
 
 The release publishes the package in jobs that no other job needs. A wheel on the GitHub release is the original of its platform, and a retry publishes it and never builds it again. When PyPI holds a file that is not the release's copy, the run fails and the main package still goes out.
 
-Alternatives considered: a dependency of the main package, which would make every install fail where no wheel exists; a hash of the engine in the main wheel, which would make the main package wait for the engine's builds; the engine among the service's own packages, which would put its files on the service's import path.
+Alternatives considered: a dependency of the main package, which would make every install fail where no wheel exists; a hash of the engine in the main wheel, or the wheels on PyPI before the main package, which would both make the main package wait for the engine's builds, and a build that waits for a runner has no time limit; the engine among the service's own packages, which would put its files on the service's import path.
 
 The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. Hosted images need a build step that installs the wheel.
 

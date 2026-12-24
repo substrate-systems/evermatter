@@ -291,12 +291,15 @@ if (-not $vault) {
 $bindingPath = Join-Path $repoRoot ".env"
 $pinnedStateRoot = Resolve-EvermatterDotenvStateRootBinding -AppDirectory $repoRoot
 Assert-EvermatterHostedStateRootUnambiguous -AppDirectory $repoRoot
-if ($Release) { $releaseVenv = Initialize-ReleaseVenv }
 if ($existingService) {
     $existingAppDirectory = Get-EvermatterServiceAppDirectory -ServiceName $ServiceName
     if (-not $existingAppDirectory -or [System.IO.Path]::GetFullPath($existingAppDirectory) -ne [System.IO.Path]::GetFullPath($repoRoot)) {
         throw "Existing service '$ServiceName' uses a different AppDirectory; its sticky state binding cannot be re-authored by this installer."
     }
+}
+# This creates folders and downloads, so it comes after every check of what is there, and while the old service serves.
+if ($Release) { $releaseVenv = Initialize-ReleaseVenv }
+if ($existingService) {
     $receiptPython = Get-EvermatterServicePython -ServiceName $ServiceName
     if (-not $receiptPython) {
         throw "Could not resolve the existing service interpreter for its durable transition receipt."

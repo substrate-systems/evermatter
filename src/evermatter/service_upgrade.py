@@ -479,7 +479,7 @@ def stage(
 #: How long one run of uv may take.
 _UV_SECONDS = 900
 #: More than the engine step's own limits add up to, for an index that sends its answer drop by drop.
-_READ_ENGINE_SECONDS = 240
+READ_ENGINE_SECONDS = 240
 
 
 def _run_uv(command: list[str], env: dict[str, str] | None = None) -> None:
@@ -504,7 +504,7 @@ def _add_read_engine(python: Path) -> None:
         # The supervisor compares what this process prints, so the step's own output goes to stderr.
         subprocess.run(
             [str(python), "-I", "-m", "evermatter.read_engine_install"],
-            stdin=subprocess.DEVNULL, stdout=2, timeout=_READ_ENGINE_SECONDS, check=False,
+            stdin=subprocess.DEVNULL, stdout=2, timeout=READ_ENGINE_SECONDS, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         print(f"managed upgrade goes on without the read engine: {error}", file=sys.stderr)

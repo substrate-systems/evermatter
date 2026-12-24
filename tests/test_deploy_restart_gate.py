@@ -589,8 +589,11 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
         if (-not $script:Registered) { return $null }
         return [pscustomobject]@{ Status = $script:ServiceStatus }
     }
+    $script:OtherDirectory = ""
+    $script:Prepared = 0
     function Get-EvermatterServiceAppDirectory {
         param([string]$ServiceName)
+        if ($script:OtherDirectory) { return $script:OtherDirectory }
         return $repoRoot
     }
     function Get-EvermatterServicePython {
@@ -622,7 +625,10 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
         }
         return @()
     }
-    function Initialize-ReleaseVenv { return @{} }
+    function Initialize-ReleaseVenv {
+        $script:Prepared += 1
+        return @{}
+    }
     function Install-ReleaseVenv { return "Invoke-FakeTargetPython" }
     function Get-EvermatterInstalledVersion {
         param([string]$PythonPath)
@@ -711,6 +717,13 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
         Write-Host "NORMAL_RETRY=$normalRetry"
         Write-Host "NORMAL_RETRY_STATUS=$($script:ServiceStatus)"
     }
+
+    $script:Registered = $true
+    $script:OtherDirectory = Join-Path $TestRoot "elsewhere"
+    $script:Prepared = 0
+    $other = Invoke-InstallerMain -Resume $false -FailRemoteDoctor $false
+    Write-Host "OTHER_DIRECTORY=$other"
+    Write-Host "OTHER_DIRECTORY_PREPARED=$($script:Prepared)"
 """
 
 _TORCH_DRIVER = """
@@ -1506,6 +1519,9 @@ class TestInstallerLiveAcceptance:
         assert "FIRST_RECEIPT=False" in flat, flat
         assert "NORMAL_RETRY=completed" in flat, flat
         assert "NORMAL_RETRY_STATUS=Running" in flat, flat
+        # A service of another directory is refused before the installer creates or downloads anything for it.
+        assert "OTHER_DIRECTORY=Existing service 'exomem' uses a different AppDirectory" in flat, flat
+        assert "OTHER_DIRECTORY_PREPARED=0" in flat, flat
         assert "Could not prove the failed transition stopped" not in flat, flat
 
     def test_mcp_failure_cleanup_captures_a_replacement_writer_before_stopping(

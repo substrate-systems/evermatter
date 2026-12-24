@@ -125,12 +125,17 @@ def absence(binary: Path) -> str:
 
 def availability(*, environ: Any = None, python: str | os.PathLike[str] | None = None, version: str | None = None,
                  policy: Any = None) -> Availability:
-    """Decide, without starting anything, whether an engine may run here and why not."""
+    """Decide, without starting anything, whether an engine runs here and why not."""
     if not sys.platform.startswith("linux"):  # no other platform has a build
         return Availability("absent", "platform")
     binary = engine_binary(python, version)
     if not os.access(binary, os.X_OK):
         return Availability("absent", absence(binary))
+    return permission(environ=environ, policy=policy)
+
+
+def permission(*, environ: Any = None, policy: Any = None) -> Availability:
+    """Whether the service's owner lets an engine run, apart from whether a release has one."""
     mode = switch(environ)
     if mode != "shadow" and mode != "on":
         return Availability("off", "switch" if mode == "off" else "switch_invalid")
@@ -141,6 +146,11 @@ def availability(*, environ: Any = None, python: str | os.PathLike[str] | None =
     if policy.read_engine_memory_bytes is None:
         return Availability("off", "no_memory_grant")
     return Availability(None)
+
+
+def awaited() -> bool:
+    """Whether the manager of this worker waits for an engine that the worker's release does not have."""
+    return bool(os.environ.get(SOCKET_ENV)) and availability().state == "absent"
 
 
 def file_identity(path: str | os.PathLike[str]) -> str:

@@ -541,21 +541,25 @@ and names the file, the engine is not published, and the other jobs go on.
 On Linux, every install and every upgrade, an unattended one too, fetches the engine of the release that it installs
 and puts it into a folder of that release. Nothing is to be done by hand after an upgrade. The step takes a wheel only
 when PyPI names this repository's release workflow as its publisher. It compares the wheel's hash, builds nothing, and
-checks that the program names the same release. It starts nothing and changes no setting.
+checks that the program names the same release. It starts nothing and changes no setting. An engine that is there stays until
+another one can take its place, unless it names another release. One step runs at a time.
 
 When the step fails, the install or upgrade goes on, and Python answers every read. `read_engine` in the service status
 then says `absent` with the reason:
 
 | Reason | Meaning |
 | --- | --- |
-| `no_wheel` | PyPI has no wheel of this release for this processor. The wheels follow the main package, so an upgrade right after a release can come too early. |
+| `no_wheel` | PyPI has no wheel of this release for this processor. The wheels follow the main package, so an upgrade right after a release can come too early, and the service then tries again. |
 | `index_unavailable` | PyPI could not be reached, or gave no usable answer. |
 | `publisher_unproven` | PyPI does not name this repository's release workflow as the publisher of the wheel. Find out who published it before you use it. |
 | `install_failed` | uv could not fetch or unpack the wheel, or its hash differs. The output of the upgrade has uv's message. |
 | `wrong_version` | The program does not start, or it names another release. |
 | `not_installed` | The step did not run to its end. |
 
-The next upgrade tries again. To try at once, set `python` to the interpreter of the running release, which is
+The wheels do not go to PyPI before the main package: a build that waits for a runner, or fails, would then hold up the
+release. So a service that has the engine switched on, with its memory grant, and finds none tries again by itself:
+15 minutes after the worker's start, and then three more times within a day. The launcher starts the engine as soon as
+it is there. A service without the engine switched on tries at its next upgrade only. To try at once, set `python` to the interpreter of the running release, which is
 `active.python` in the answer of `evermatter.service_upgrade --status` ([service upgrades](managed-service-upgrades.md)),
 and run the step alone:
 
@@ -581,12 +585,12 @@ The engine runs only once the service's owner has switched it on. That takes two
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
   `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.
 
-The launcher reads the settings and looks for an engine only when it starts, so restart the service afterwards. The
-status of a launcher that started without an engine says `decided_at_service_start` once it could run one. A launcher
-that runs an engine changes to the one of the next release by itself.
+The launcher reads the settings only when it starts, so restart the service afterwards. Until then the status says
+`decided_at_service_start`. After that, no restart is needed: the launcher starts an engine that comes later, and
+changes to the one of the next release. A launcher of 0.259.0 still looks for an engine only when it starts.
 
 The service runs only the program in that folder and imports nothing from it. To turn the engine off, remove
-`EVERMATTER_READ_ENGINE` and restart: the next upgrade would fetch a folder that you deleted.
+`EVERMATTER_READ_ENGINE` and restart. A folder that you only delete comes back with the next try or upgrade.
 
 The `python-qualification-RUN-ATTEMPT` artifact and job summary identify the tag,
 source, exact producer artifact, wheel and sdist hashes, and qualification time.

@@ -83,9 +83,7 @@ While a read command is `on`, the service SHALL compare a sample of the replies 
 
 ### Requirement: A command goes back to Python once a served reply is proven wrong
 
-When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. If they differ in such a class again at an unmoved store, Python SHALL answer that command for the rest of the release, or until the service's owner clears it. When both pairs differ in what a caller may see, Python SHALL do so also if the store moved. No other result SHALL do so.
-
-A restart of the core's door SHALL NOT bring the command back. When the door cannot read which commands Python has to answer, Python SHALL answer every command.
+When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if both pairs differ in what a caller may see. No other result SHALL do so.
 
 #### Scenario: A second read confirms the difference
 
@@ -103,6 +101,10 @@ A restart of the core's door SHALL NOT bring the command back. When the door can
 
 - **WHEN** the served reply and the core's second reply both hold a page that Python's hide from the caller, and the store moves during both reads
 - **THEN** Python answers every later read of that command
+
+### Requirement: Only another release or the owner brings a withdrawn command back
+
+A command that went back to Python because of a confirmed difference SHALL stay there for the rest of the release, or until the service's owner clears it. A restart of the core's door SHALL NOT bring it back. When the door cannot read which commands these are, Python SHALL answer every command.
 
 #### Scenario: The door starts again
 
@@ -292,6 +294,30 @@ On a platform that has a build, every install and every upgrade SHALL put the co
 
 - **WHEN** the fetched program does not start, or names another release than the service
 - **THEN** the service never finds it, and the status names that reason
+
+### Requirement: A failed fetch costs no core that works
+
+A core that is there SHALL stay until another one can take its place, unless it names another release. In one environment one fetch SHALL run at a time, and it SHALL delete no file of another one.
+
+#### Scenario: A core that is there does not say its version
+
+- **WHEN** the step runs again, the core that is there does not answer in time, and the index does not answer either
+- **THEN** that core stays in its place
+
+#### Scenario: Two fetches at once
+
+- **WHEN** an upgrade and a run by hand fetch the core of the same release at the same time
+- **THEN** the second one waits for the first and keeps what it brought
+
+### Requirement: A core that comes after the upgrade starts by itself
+
+While the owner's settings let a core run and the release has none, the service SHALL try to fetch it again, a bounded number of times. It SHALL start the core as soon as it is there, without a restart.
+
+#### Scenario: The core's package comes after the upgrade
+
+- **WHEN** a release is installed before the index has its core, and the owner's settings let a core run
+- **THEN** Python serves every command until the service has fetched the core, and then the core starts
+- **AND** nobody restarts the service or runs a command for that
 
 ### Requirement: No release and no install depends on the core's package
 

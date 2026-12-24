@@ -695,7 +695,7 @@ def test_a_read_engine_step_that_hangs_ends_in_the_limit(tmp_path: Path, monkeyp
     python = tmp_path / "python"
     python.write_text("#!/bin/sh\nexec sleep 60\n", encoding="utf-8")
     python.chmod(0o700)
-    monkeypatch.setattr(service_upgrade, "_READ_ENGINE_SECONDS", 0.2)
+    monkeypatch.setattr(service_upgrade, "READ_ENGINE_SECONDS", 0.2)
     service_upgrade._add_read_engine(python)
     service_upgrade._add_read_engine(tmp_path / "gone")
     assert capfd.readouterr().err.count("goes on without the read engine") == 2

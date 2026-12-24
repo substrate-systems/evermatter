@@ -108,20 +108,22 @@ def _path(python: str | None) -> Path | None:
 def attach(manager: Any, directory: Path, *, host: str, port: int) -> None:
     """Give the service manager a door, when a command's switch is on and an engine runs beside it.
 
-    The manager decides once, when it starts, as for the engine: a setting changed later waits for the next start.
+    The manager decides once, when it starts, as for the engine: a setting changed later waits for the next start. The
+    door runs only while the serving release has an engine, since without one it could answer nothing.
     """
     from . import runtime_resources
     from .read_door_ingress import DoorUpstream
 
     runtime = manager.runtime
-    # An engine runs, so its supervisor already read this policy.
+    # An engine may run, so its supervisor already read this policy.
     memory = None if manager.read_engine is None else runtime_resources.resolve_policy().read_door_memory_bytes
     if memory is None or not read_door.commands_in("on", "shadow"):
         return
     manager.ingress.door = upstream = DoorUpstream(directory / read_door.SOCKET_NAME)
     manager.read_door = ReadDoorSupervisor(
         directory,
-        python=manager.serving_python,
+        python=lambda: manager.serving_python() if manager.read_engine.installed() else None,
+        absence=lambda: "no_read_engine",
         command=lambda python: [
             *runtime._child_entrypoint({"python": python}, MODULE), "--host", host, "--port", str(port)],  # noqa: SLF001
         environment=lambda: runtime._owned_child_environment(None),  # noqa: SLF001 - the worker's own environment
