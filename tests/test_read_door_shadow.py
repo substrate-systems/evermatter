@@ -7,6 +7,7 @@ The ingress's half and the door's half run here against each other in one proces
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -34,7 +35,11 @@ from evermatter import (
     recall_canary,
     reply_judge,
     state_paths,
+    write_intake,
+    write_intake_kept,
     write_intake_notice,
+    write_intake_recall,
+    write_intake_settle,
 )
 from evermatter.governance import connector_boundary, principal
 from evermatter.lease_coordinator import start_embedded
@@ -71,6 +76,22 @@ def mcp(structured, *, sse=False, text=None, error=None, wrapped=False) -> bytes
     return (f"event: message\r\ndata: {message}\r\n\r\n" if sse else message).encode()
 
 
+@pytest.mark.parametrize("form", [{}, {"wrapped": True}, {"sse": True}, {"text": '{"error": {"code": "BELT_SLIPPED"}}'}],
+                         ids=["structured", "wrapped", "an event stream", "a text of its own"])
+@pytest.mark.parametrize("value", ["belt slipped", 4, None, True, [], {}, {"code": "BELT_SLIPPED", "message": "It stopped."}],
+                         ids=["text", "number", "nothing", "flag", "list", "empty object", "object"])
+def test_a_field_named_error_is_no_refusal_and_a_refusal_is_one(value, form):
+    """Catches a person's own table of failures that always goes to the worker, because its column is named as MCP names an
+    error, and a refusal that passes for such a table."""
+    row = {"id": "r1", "error": value, "isError": True, "values": {"tool": "lathe", "error": value}}
+    for reply in ({"rows": [row]}, {"record": row}, {"page": {"frontmatter": row}}):
+        body = mcp(reply, **form)
+        assert read_door_process._ERROR.search(body), "control: the quick look alone does not tell"
+        assert not Gate._refusal(body)
+    assert Gate._refusal(mcp({"error": {"code": "BELT_SLIPPED", "message": "Nothing was read."}}, **form))
+    assert Gate._refusal(mcp(None, sse="sse" in form, error="BELT_SLIPPED: nothing was read"))
+
+
 def scored(score: float) -> dict:
     return {"hits": [{"path": PAGE, "signals": {"vector_score": score}}]}
 
@@ -90,6 +111,13 @@ def scored(score: float) -> dict:
     (mcp(scored(0.7123), wrapped=True), mcp(scored(0.7124), wrapped=True), "differs",
      ("$.reply.hits[].signals.vector_score:last_place",)),
     (mcp(REPLY), mcp(REPLY, text="another text"), "differs", ("truth", "$.reply.result.content[].text:type")),
+    (mcp({**REPLY, "mtime": 100.0}), mcp({**REPLY, "mtime": 100}), "differs", ("$.reply.mtime:value",)),
+    (mcp({**REPLY, "marks": [0, 1]}), mcp({**REPLY, "marks": [0.0, 1.0]}), "differs", ("$.reply.marks[]:value",)),
+    (mcp({**REPLY, "marks": [0, 1]}), mcp({**REPLY, "marks": [False, True]}), "differs", ("$.reply.marks[]:type",)),
+    (mcp({"hits": [{"id": 1}, {"id": 2}]}), mcp({"hits": [{"id": 1.0}, {"id": 2}]}), "differs", ("$.reply.hits[].id:value",)),
+    (mcp(scored(1.0), wrapped=True), mcp(scored(1), wrapped=True), "differs", ("$.reply.hits[].signals.vector_score:value",)),
+    (mcp({**REPLY, "mtime": 100.0}), mcp({**REPLY, "mtime": 100.0}, text=json.dumps({**REPLY, "mtime": 100})), "differs",
+     ("truth", "$.reply.result.content[].text:type")),
     (mcp(None, error="Error calling tool 'read_page': NOT_FOUND: no such page"), mcp(REPLY), "differs",
      ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
     (mcp(None, error="Error calling tool 'read_page': COLLECTION_STORE_BUSY: ask again"), mcp(REPLY), "worker_busy",
@@ -117,7 +145,8 @@ def scored(score: float) -> dict:
      ("$.refused.QUERY_BUSY",)),
     (mcp({"error": {"code": "NOT_FOUND", "message": "no such page"}}), mcp(REPLY), "differs",
      ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
-], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "refused", "busy", "no-time", "no-session",
+], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "a-fraction", "places-as-fractions",
+        "places-as-yes-and-no", "a-fraction-in-a-list", "a-score-without-its-fraction", "a-fraction-in-the-text", "refused", "busy", "no-time", "no-session",
         "no-receipt", "no-authority", "code-in-a-title", "code-only-in-a-title", "own-properties", "own-columns", "busy-in-a-reply", "no-time-in-a-reply", "refused-in-a-reply"])
 def test_two_replies_differ_only_where_a_caller_would_see_it(worker, door, verdict, classes):
     found = compare(worker, door)
@@ -164,6 +193,169 @@ def test_two_notices_say_the_same_only_when_they_say_all_of_it_alike(worker, doo
     time for the names and counts as equal."""
     replies = (mcp(REPLY if said is None else {**REPLY, "save_notice": said}) for said in (worker, door))
     assert compare(*replies) == Compared("same", notice=notice)
+
+
+def saves(*titles: str | None, form: int = write_intake_recall.WHOLE, named: bool = True, unread: bool = False,
+          uncounted: bool = False, asked: bool = True, kind: str = write_intake.FAILED, reason: str = "Give a date.",
+          first: int = 0, queued: int = 0) -> dict:
+    """The recall ``RECALL`` as it is sent beside saves with these ``titles``, of one ``kind``, and ``queued`` ones that have
+    none: in one of the forms that its size leaves room for, by a process that had the time to ``name`` them in its notice,
+    one that could not read (``unread``) or count them (``uncounted``), or for a call that takes no notice (``asked``)."""
+    refs = [write_intake.ref_for(str(first + number)) for number in range(len(titles) + queued)]
+    unsure, kept = kind == write_intake_notice.NOT_CONFIRMED, kind == write_intake_kept.KEPT
+    # The last save, when it was settled as not landed: the block gives no refusal for that one.
+    lost = refs[len(titles) - 1] if kind == write_intake_settle.NOT_LANDED_CODE else None
+    entries = [{"ref": ref, "state": kind if kept else write_intake.FAILED,
+                **({"title": title} if title else {"command": "create_note"}),
+                **({"redeem": write_intake_kept.redeem_call(ref)} if kept else {}),
+                **({"resend": write_intake_settle.input_not_kept(True)} if ref == lost else {}),
+                **({"committed": None, "next_step": write_intake_settle.unknown_step(title, read_first=True)} if unsure else {})}
+               for ref, title in zip(refs, titles, strict=False)]
+    waiting = [{"ref": ref, "state": write_intake.QUEUED, "command": "create_note"} for ref in refs[len(titles):]]
+    names = [title or "untitled (create_note)" for title in titles]
+    own = [*(() if kept else names), *["untitled (create_note)"] * queued]
+    held = names if kept else []
+    block = {
+        "state": "ready", "summary": "", write_intake._SPOKEN: "",
+        write_intake._FACTS: write_intake.UnsettledFacts(
+            wording={"names": own, "own": len(own), "kept_names": held, "kept": len(held)}, current=len(refs), past=0,
+            cloud=False, offers=not unsure, retired=False, landed=frozenset(),
+            refusals={ref: write_intake_notice.refusal_text("No date.", reason) for ref in refs[:len(titles)]
+                      if not unsure and ref != lost}),
+        "saves": [*entries, *waiting], "queued": queued, "failed": 0 if kept else len(titles), "truncated": False,
+        **({"kept": len(titles)} if kept else {})}
+    lines = tuple(write_intake_notice.Named(
+        ref=ref, seq=number, outcome=write_intake_notice.NOT_CONFIRMED if unsure else write_intake_notice.NOT_SAVED,
+        command="create_note", label=title, code=kind if ref == lost else "INVALID_ARGUMENT", message="No date.",
+        remediation=reason, held=None, told_at=None)
+        for number, (ref, title) in enumerate(zip(refs, titles, strict=False)))
+    counts = write_intake_notice.Counts(
+        failed=0 if unsure else len(titles), unconfirmed=len(titles) if unsure else 0, named=lines if named else ())
+    notices = write_intake_recall.RecallNotices(
+        dict(write_intake._UNKNOWN_UNSETTLED) if unread else block,
+        write_intake_notice.Counts(unknown=True) if uncounted else counts if asked else None, checked=False)
+    return notices.send(RECALL, form)
+
+
+def two_saves(titles: tuple[str | None, ...] = ("Harbor tide", "Fog log"), **said) -> dict:
+    return saves(*titles, **said)
+
+
+FORMS = [{"form": form} for form in write_intake_recall.LEVELS]
+NAMED_IN_BLOCK = [{**form, "named": False} for form in FORMS]
+KINDS = (write_intake.FAILED, write_intake_kept.KEPT, write_intake_notice.NOT_CONFIRMED, write_intake_settle.NOT_LANDED_CODE)
+
+
+@pytest.mark.parametrize(("titles", "queued"), [(("Harbor tide", "Fog log"), 0), (("Harbor tide", None), 1)],
+                         ids=["titled", "untitled-and-queued"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_what_only_one_recall_has_room_or_time_to_say_of_the_same_saves_is_no_difference(kind, titles, queued):
+    """Catches a shadow that takes the shorter words of a recall with less room, or with less time for the names, for a
+    fault of the engine, and one that takes the reference of a save for a page that the caller may not see."""
+    rooms = [two_saves(titles, kind=kind, queued=queued, **room) for room in (
+        *FORMS, *NAMED_IN_BLOCK, {"unread": True}, {"unread": True, "named": False}, {"uncounted": True},
+        {"uncounted": True, "unread": True})]
+    unasked = [two_saves(titles, kind=kind, queued=queued, asked=False, **form) for form in FORMS]
+    for worker, door in (*itertools.product(rooms, rooms), *itertools.product(unasked, unasked)):
+        found = compare(mcp(worker), mcp(door), recall=True)
+        assert found == Compared("same", notice=None if worker == door else "notice_unknown"), (worker, door)
+
+
+@pytest.mark.parametrize("wrong", [
+    {"titles": ("Harbor tide", "Rope log")}, {"titles": ("Fog log", "Harbor tide")}, {"reason": "The page is too long."},
+    {"first": 7}, {"kind": write_intake_notice.NOT_CONFIRMED},
+], ids=["title", "titles-swapped", "reason", "reference", "not-confirmed"])
+@pytest.mark.parametrize(("worker", "door"), [
+    ({}, {}), ({}, NAMED_IN_BLOCK[0]), (NAMED_IN_BLOCK[0], {}), (NAMED_IN_BLOCK[0], NAMED_IN_BLOCK[0]),
+    ({"unread": True}, {}), ({}, {"uncounted": True}), ({"asked": False}, {"asked": False}),
+], ids=["notice", "notice-and-block", "block-and-notice", "block", "worker-unread", "door-uncounted", "not-asked"])
+def test_another_title_reason_or_save_among_as_many_is_a_difference(wrong, worker, door):
+    """Catches a judge that takes an equal count for the same saves: a door that names the wrong save or gives the wrong
+    reason in every recall would never be seen."""
+    found = compare(mcp(two_saves(**worker)), mcp(two_saves(**door, **wrong)), ([], []), recall=True)
+    assert found.notice == "notice_differed"
+    first, second = (settled(found, moved=False, marked=True, again=again) for again in (False, True))
+    assert first.verdict == "differs" or asks_again(first)
+    assert second.verdict == "differs"
+
+
+@pytest.mark.parametrize(("worker", "door", "wrong"), [
+    ({}, FORMS[2], {"titles": ("Harbor tide", "Rope log")}),
+    (FORMS[1], NAMED_IN_BLOCK[2], {"titles": ("Harbor tide", "Rope log")}),
+    ({}, FORMS[2], {"first": 7}),
+    (NAMED_IN_BLOCK[2], FORMS[0], {"first": 7}),
+    ({"unread": True}, {"uncounted": True}, {"titles": ("Harbor tide", "Rope log")}),
+    ({"unread": True}, {"uncounted": True}, {"reason": "The page is too long."}),
+    (FORMS[3], FORMS[3], {"titles": ("Harbor tide", "Fog log", "Rope log")}),
+    (FORMS[0], FORMS[3], {"titles": ("Harbor tide",)}),
+    (FORMS[3], NAMED_IN_BLOCK[0], {"titles": ("Harbor tide",)}),
+    (FORMS[3], FORMS[3], {"queued": 1}),
+    (FORMS[0], FORMS[3], {"queued": 1}),
+    ({}, NAMED_IN_BLOCK[2], {"kind": write_intake_kept.KEPT}),
+], ids=["title-short", "title-short-block", "reference-short", "reference-short-block", "title-in-two-places",
+        "reason-in-two-places", "count", "count-fewer", "count-block", "queued", "queued-short", "kept"])
+def test_less_room_explains_no_other_title_reason_save_or_count(worker, door, wrong):
+    """Catches a judge that excuses all of a recall as soon as one of the two says less."""
+    assert compare(mcp(two_saves(**worker)), mcp(two_saves(**door, **wrong)), recall=True).notice == "notice_differed"
+
+
+@pytest.mark.parametrize(("form", "old", "new"), [
+    (0, " Give a date.", ""),
+    (1, "what failed.", "what failed and why."),
+    (2, '"Harbor tide" was', "Harbor tide was"),
+    (2, '"Harbor tide" was not saved.', '"Harbor tide" was not saved. It is lost.'),
+    (2, "(evermatter://", "[evermatter://"),
+    (2, "\nTell the person what failed.", ""),
+    (2, "\nTell the person", "\nMore of them failed.\nTell the person"),
+    (1, " Correct it and send it again.", " Give a date. Correct it and send it again."),
+    (1, " Correct it and send it again.", " Send it again."),
+    (3, "\nThis reply does not name 2 of them.", ""),
+    (3, "not name 2 of", "not name 1 of"),
+    (3, " lists them", " has them"),
+    (2, "\nTell the person", '\nEarlier, "Fog log" was not saved. (evermatter://queued-write/1)\nTell the person'),
+], ids=["no-reason", "why-unasked", "title-bare", "words-more", "reference", "no-tell", "line-more",
+        "reason-unasked", "step", "names-none", "names-count", "count-line", "twice"])
+def test_a_notice_in_words_that_no_form_has_is_a_difference(form, old, new):
+    """Catches a judge that excuses a line that it cannot read."""
+    door = two_saves(form=form)
+    assert old in door["save_notice"]
+    door["save_notice"] = door["save_notice"].replace(old, new, 1)
+    worker = two_saves(form=write_intake_recall.WHOLE if form else write_intake_recall.NO_REFUSALS)
+    assert compare(mcp(worker), mcp(door), recall=True).notice == "notice_differed"
+
+
+def test_a_block_that_no_form_has_is_a_difference():
+    """Catches a judge that excuses what a block leaves out of one save alone, says twice, or leaves out without a word."""
+    def judged(change, worker=None, **room):
+        door = two_saves(**room)
+        change(door["unsettled_writes"])
+        return compare(mcp(two_saves(**(worker or {}))), mcp(door), recall=True).notice
+
+    in_block, short = {"worker": {"named": False}, "named": False}, {"form": write_intake_recall.NO_NAMES}
+    assert judged(lambda block: block["saves"][0].pop("refusal"), **in_block) == "notice_differed"
+    assert judged(lambda block: block["saves"].append(block["saves"][1]), form=write_intake_recall.NO_STEPS) == "notice_differed"
+    assert judged(lambda block: block["saves"].reverse(), **in_block) == "notice_differed"
+    assert judged(lambda block: block["saves"][0].update(title="Rope log"), worker={"named": False}) == "notice_differed"
+    assert judged(lambda block: block["saves"].clear()) == "notice_differed"
+    assert judged(lambda block: block.update(saves=[], truncated=True)) == "notice_differed"
+    assert judged(lambda block: block.update(truncated=False), **short) == "notice_differed"
+    assert judged(lambda block: block.update(summary="2 saves failed."), **short) == "notice_differed"
+    assert judged(lambda block: block.update(failed=1), **short) == "notice_differed"
+
+
+def test_a_recall_that_tells_of_other_saves_twice_or_names_a_page_beside_them_is_a_difference():
+    """Catches a judge that looks past the rest of a recall, or past all of a block, when the two tell of saves differently."""
+    worker, short = saves("Harbor tide", "Fog log"), {"form": write_intake_recall.NO_NAMES}
+    for door in (saves("Harbor tide", **short), RECALL):
+        found = compare(mcp(worker), mcp(door), ([], []), recall=True)
+        first, second = (settled(found, moved=False, marked=True, again=again) for again in (False, True))
+        assert asks_again(first) and (second.verdict, second.classes) == ("differs", ("notice",))
+    for part in ({"turn_slice": {"items": []}}, {"limits": ["No page was found."]}):
+        assert compare(mcp(worker), mcp({**saves("Harbor tide", "Fog log", **short), **part}), recall=True).verdict == "differs"
+    spoken = saves("Harbor tide", "Fog log", form=write_intake_recall.NO_STEPS)
+    assert compare(mcp(worker), mcp({**spoken, "user_summary": "All is saved."}), recall=True).verdict == "differs"
+    spoken["unsettled_writes"]["saves"][0]["path"] = HIDDEN
+    assert "governance" in compare(mcp(worker), mcp(spoken), recall=True).classes
 
 
 def test_what_the_reads_leave_to_record_and_what_the_filter_removes_are_compared():
@@ -303,11 +495,14 @@ EXCUSES = {
     "citations": ({**REPLY, "cited_by": WARMING}, {**REPLY, "cited_by": CITED}, [], {}),
     "skill-files": ({**REPLY, "skill": UNLISTED}, {**REPLY, "skill": LISTED}, [], {}),
     "cut-search": ({"hits": [], "notice": "Still starting."}, {"hits": [{"path": PAGE}]}, [{"kind": read_door.CUT_SEARCH}], {}),
+    "cut-recall": (RECALL, {**RECALL, "task_context": {"candidates": [{"title": "Fog"}]}}, [{"kind": read_door.CUT_SEARCH}],
+                   {"recall": True}),
     "told-once": ({**RECALL, "vocabulary_delta": WORDS}, RECALL, [], {"recall": True}),
     "told-apart": ({**RECALL, "vocabulary_delta": WORDS, "omitted": ["map"]}, {**RECALL, "map": {"items": [{"ref": FOG}]}},
                    [{"kind": read_door.CUT_OUT, "name": FOG}], {"recall": True}),
     "told-apart-by-a-notice": ({**RECALL, "save_notice": NAMED, "omitted": ["map"]}, {**RECALL, "map": {"items": [{"ref": FOG}]}},
                                [{"kind": read_door.CUT_OUT, "name": FOG}], {"recall": True}),
+    "saves-in-few-words": (saves("Fog log"), saves("Fog log", form=write_intake_recall.NO_NAMES), [], {"recall": True}),
     "told-apart-without-marks": ({**RECALL, "vocabulary_delta": WORDS, "omitted": ["map"]},
                                  {**RECALL, "map": {"items": [{"ref": FOG}]}}, None, {"recall": True}),
     "quote": (linked("linked (out)"), linked("linked (out): Moor it at noon."), [{"kind": read_door.COLD_TITLES}], {"recall": True}),
@@ -337,12 +532,24 @@ def test_no_excuse_hides_a_page_that_only_the_engine_names(excuse):
 
 def test_an_excuse_takes_no_notice_of_a_failed_save_with_it():
     """Catches an engine that never tells of a failed save, and whose silence a warm-up or a cut explains away."""
-    for excuse in ("citations", "cut-search", "told-apart-by-a-notice", "earlier-map"):
+    for excuse in ("citations", "cut-search", "cut-recall", "told-apart-by-a-notice", "earlier-map"):
         worker, door, left, asked = EXCUSES[excuse]
         found = compare(mcp({**worker, "save_notice": NAMED}), mcp(door), ([read_door.mark(one) for one in left], []), **asked)
         first, second = (settled(found, moved=False, marked=True, again=again) for again in (False, True))
         assert asks_again(first) and second.verdict == "differs"
         assert forbidding(second.verdict, second.classes)[0] == "notice"
+
+
+@pytest.mark.parametrize("found", [
+    Compared("differs", ("governance",)), Compared("only_the_door_kept_back", ("governance", "withheld $.records[]"))])
+def test_a_page_too_many_beside_a_change_waits_for_a_second_read_only_where_nobody_got_the_reply(found):
+    """Catches one save of a rule during a shadowed read that forbids the switch for the rest of a release, and a change
+    that explains away a page which a caller got, or which the second read shows as well."""
+    first = settled(found, moved=True, marked=True, again=False, at_once=False)
+    assert (first.verdict, first.classes) == ("store_moved", found.classes)
+    assert asks_again(first) and not forbidding(first.verdict, first.classes)
+    for moved_too, at_once in ((False, False), (False, True), (True, True)):
+        assert settled(found, moved=moved_too, marked=True, again=at_once, at_once=at_once) == found
 
 
 def test_a_warm_up_is_neither_asked_again_nor_counted_as_equal():
@@ -547,7 +754,7 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "on")
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(read_door_serve, "prime", lambda: None)
-    monkeypatch.setattr(read_door_serve, "routes", lambda: read_door.Routes({"read_page": "read_memory"}))
+    monkeypatch.setattr(read_door_serve, "routes", lambda _held_over: read_door.Routes({"read_page": "read_memory"}))
     door = Door()
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
         door.warm()
@@ -559,7 +766,8 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     manager = SimpleNamespace(
         read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": door.status()}),
         ingress=SimpleNamespace(door=SimpleNamespace(status=dict, handed_back=list)))
-    said = f"; read_memory is on, and its comparisons in this release forbid that: {'; '.join(forbids)}" if forbids else ""
+    said = (f"; read_memory is on, and its comparisons in this release forbid that: {'; '.join(forbids)}. This is a warning:"
+            " the door serves the command without that evidence" if forbids else "")
     assert read_door_supervisor.status(manager)["summary"] == f"door healthy{said}"
 
     # The replies that it serves are compared too, so a fault that shows later is named without a restart.
@@ -599,7 +807,7 @@ def test_a_door_that_cannot_warm_names_the_fault_in_the_status_and_once_in_the_l
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(read_door_process, "WAIT_SECONDS", 0)
     monkeypatch.setattr(read_door_serve, "prime", prime)
-    monkeypatch.setattr(read_door_serve, "routes", lambda: read_door.Routes({}))
+    monkeypatch.setattr(read_door_serve, "routes", lambda _held_over: read_door.Routes({}))
     door = Door()
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
         door.warm()
@@ -855,6 +1063,7 @@ def test_a_changed_setting_or_rule_of_access_is_a_change_between_two_reads(vault
 
 
 WRONG = mcp({**REPLY, "body": "Ship on Monday"})
+A_PAGE_TOO_MANY = mcp({**REPLY, "path": "Knowledge Base/Notes/Hidden.md"})
 
 
 @pytest.mark.parametrize(("changes", "door", "again", "counts", "asked"), [
@@ -864,14 +1073,19 @@ WRONG = mcp({**REPLY, "body": "Ship on Monday"})
     ((True, True), [WRONG, WRONG], (200, mcp(REPLY)), {"store_moved": 1}, 2),
     ((True, False), [WRONG, WRONG], (500, b""), {"store_moved": 1}, 2),
     ((True, False), [WRONG, None], (200, mcp(REPLY)), {"store_moved": 1}, 2),
-    ((True,), [mcp({**REPLY, "path": "Knowledge Base/Notes/Hidden.md"})], None, {"differs": 1}, 1),
-    ((True, True), [WRONG, mcp({**REPLY, "path": "Knowledge Base/Notes/Hidden.md"})], (200, mcp(REPLY)), {"differs": 1}, 2),
+    ((True, False), [A_PAGE_TOO_MANY, A_PAGE_TOO_MANY], (200, mcp(REPLY)), {"differs": 1}, 2),
+    ((True, False), [A_PAGE_TOO_MANY, mcp(REPLY)], (200, mcp(REPLY)), {"same": 1}, 2),
+    ((True, False), [A_PAGE_TOO_MANY, None], (200, mcp(REPLY)), {"store_moved": 1}, 2),
+    ((False,), [A_PAGE_TOO_MANY], None, {"differs": 1}, 1),
+    ((True, True), [WRONG, A_PAGE_TOO_MANY], (200, mcp(REPLY)), {"differs": 1}, 2),
     ((False,), [WRONG], None, {"differs": 1}, 1),
-], ids=["equal", "equal and moved", "a difference", "moved again", "no worker", "no door", "governance", "governance on the repeat",
-        "nothing moved"])
+], ids=["equal", "equal and moved", "a difference", "moved again", "no worker", "no door", "governance twice",
+        "a page closed or saved in between", "a page closed in between, and no door since", "governance and nothing moved",
+        "governance on the repeat", "nothing moved"])
 def test_two_replies_that_differ_beside_a_commit_are_read_once_more(halves, monkeypatch, changes, door, again, counts, asked):
     """Catches a fault that every commit excuses, a commit that counts as a fault, a read that counts twice, and a page
-    that the caller may not see and that the store's change explains away, and a second read of a page with a word that a
+    that the caller may not see and that the store's change explains away, a page that somebody closed or saved between the
+    two reads and that forbids a switch, and a second read of a page with a word that a
     worker of the last release does not know: it would keep nothing of that read."""
     moves(monkeypatch, *changes)
     halves.answer, halves.again = lambda attempt: door[len(halves.asked) - 1], again

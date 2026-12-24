@@ -1252,12 +1252,15 @@ def sources(vault: Path) -> dict:
         relative = page.relative_to(vault).as_posix()
         frontmatter, _, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
         if evidence_dir in page.parents and page.name != "index.md":
-            # An Evidence page describes the original beside it, named without the `.md`.
+            # An Evidence page describes the original beside it: the page's own companion names it (a Markdown
+            # original keeps its `.md`), else it is the page's name without the `.md`.
+            companion = frontmatter.get("governance_companion")
+            named = companion.get("artifact_path") if isinstance(companion, dict) else None
             evidence_rows.append(
                 {
                     "path": relative,
                     "frontmatter": frontmatter,
-                    "original_sha256": original_digest(relative.removesuffix(".md")),
+                    "original_sha256": original_digest(named or relative.removesuffix(".md")),
                 }
             )
         if sources_dir in page.parents:

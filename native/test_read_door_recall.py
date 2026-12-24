@@ -25,6 +25,7 @@ from test_recall_parity import (  # noqa: F401
     coordinator_url,
     engine,
     engine_recall,
+    places,
     release,
     runtime_dir,
     vault_root,
@@ -240,6 +241,59 @@ def test_a_folder_that_the_owner_closes_leaves_the_recall_at_once(service):
     finally:
         rules.unlink()
     served(service, ask)
+
+
+def test_the_title_of_a_closed_page_does_not_leave_in_the_reason_of_a_link(service):
+    """Catches a title that only the reason of another page's link shows. The lead and the page that it links to are open.
+    That page's text names the closed one by its file name, and the recall would show the title.
+
+    The access file closes a page before the door decides, because the engine then answers no recall at all. So this page
+    is closed for the door's decision alone as well: it must find the page among those that the engine recorded."""
+    service.running(**ON)
+    title = "Who splices the wire?"
+    closed_page = pages.created(service, title, "Ask at the loft #rigging")["path"].removesuffix(".md")
+    assert not closed_page.endswith(title), "control: the file name leaves out what the title has"
+    linked = pages.created(service, "Slack water table", f"Read beside [[{closed_page}]] #rigging")["path"].removesuffix(".md")
+    pages.created(service, "Forestay tension", f"Set it on a cold morning #rigging\n\n[[{linked}]]")
+    ask = recall(service, "What do we know about the forestay tension?")
+    shown = places(served(service, ask), title)
+    assert shown and all(place.endswith(".why") for place in shown), shown
+    service.closed([f"{closed_page}.md"])
+    try:
+        _, way = pages.in_time(service, ask)
+        assert way == "withheld"
+    finally:
+        service.closed(None)
+    served(service, ask)
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    rules.write_text(f"excluded: [{closed_page.removeprefix('Knowledge Base/') + '.md'!r}]\n", encoding="utf-8")
+    try:
+        closed, way = pages.in_time(service, ask)
+        assert way != "served" and "Forestay tension" in closed.text and title not in closed.text
+    finally:
+        rules.unlink()
+    pages.followed(service, rules)
+    served(service, ask)
+
+
+def test_every_recall_is_the_workers_while_the_access_file_has_a_fault(service):
+    """Catches a recall without the warning that the owner gets on each reply then. Only the worker adds it. And a door that
+    hands every recall back for good once the file had a fault."""
+    service.running(**ON)
+    calls = {name: call for name, (way, call) in recalls(service).items() if way == "served"}
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    for call in calls.values():
+        served(service, call)
+    try:
+        for fault in ("mine: 1", ": ["):  # a line that is no rule, and no YAML at all; neither closes a folder
+            rules.write_text(f"{fault}\n", encoding="utf-8")
+            for name, call in calls.items():
+                reply, way = pages.in_time(service, call)
+                assert way != "served" and "access_warning" in reply.text, (fault, name, way)
+    finally:
+        rules.unlink()
+    for call in calls.values():
+        served(service, call)
 
 
 #: A recall of each step, or two at the same moment, and what its callers are told once. A vault in store mode tells no

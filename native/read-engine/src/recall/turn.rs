@@ -22,6 +22,11 @@ const LONGEST_PHRASE: usize = 4;
 const SHORTEST_CUE: usize = 3;
 /// `working_set_resolve.RARE_TERM_MIN_CHARS`.
 const SHORTEST_RARE: usize = 3;
+/// `working_set_resolve._CLAUSE_BREAK`: the punctuation that ends a clause. A dash that stands alone does so too.
+const CLAUSE_ENDS: &str =
+    ".,:;!?()[]\n\r\u{2026}\u{2013}\u{2014}\u{3001}\u{3002}\u{ff01}\u{ff0c}\u{ff0e}\u{ff1a}\u{ff1b}\u{ff1f}";
+/// `working_set_resolve._SENTENCE_END`: where the capital that starts a sentence is no sign of a name.
+const SENTENCE_ENDS: &str = ".!?;\n\r\u{2026}";
 
 /// `read_engine_recall_state._language`.
 #[derive(Debug, Deserialize)]
@@ -223,7 +228,7 @@ impl Language {
     /// `_capitalised_terms` of a turn that uses both cases.
     fn capitalised(&self, raw: &str, anywhere: bool) -> Result<Words, Reason> {
         let mut found = Words::new();
-        for sentence in raw.split(|c| matches!(c, '.' | '!' | '?' | ';' | '\n' | '\r' | '\u{2026}')) {
+        for sentence in raw.split(|c| SENTENCE_ENDS.contains(c)) {
             for (position, word) in raw_words(sentence).into_iter().enumerate() {
                 if (position == 0 && !anywhere) || !word.starts_with(char::is_uppercase) {
                     continue;
@@ -299,14 +304,6 @@ fn cased(raw: &str) -> bool {
 
 /// `_CLAUSE_BREAK.split`: punctuation ends a clause, and so does a dash that stands alone.
 fn clauses(text: &str) -> Vec<&str> {
-    let mark = |c: char| {
-        matches!(
-            c,
-            '.' | ',' | ':' | ';' | '!' | '?' | '(' | ')' | '[' | ']' | '\n' | '\r' | '\u{2026}' | '\u{2013}'
-                | '\u{2014}' | '\u{3001}' | '\u{3002}' | '\u{ff01}' | '\u{ff0c}' | '\u{ff0e}' | '\u{ff1a}' | '\u{ff1b}'
-                | '\u{ff1f}'
-        )
-    };
     let mut found = Vec::new();
     let mut start = 0;
     let mut at = 0;
@@ -317,7 +314,7 @@ fn clauses(text: &str) -> Vec<&str> {
         let alone = after.filter(|&after| {
             after > dash.unwrap_or(after) && text[after..].chars().next().is_none_or(space)
         });
-        if mark(c) {
+        if CLAUSE_ENDS.contains(c) {
             found.push(&text[start..at]);
             start = next;
         } else if let Some(after) = alone {

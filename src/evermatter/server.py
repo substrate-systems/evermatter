@@ -350,6 +350,9 @@ class SaveNoticeMiddleware(Middleware):
             return result
         if write_intake.preparing_reference() or write_intake.drainer_for(self.vault_root) is None:
             return result
+        if write_intake.recall_settled():
+            # The recall already holds its notice, in the form that its size left room for.
+            return result
         # The tool bound its surface for its own call only, and the notice names a tool: bind the surface that this
         # server lists, or the notice names a command that the agent does not have.
         with capabilities.active_surface(self.surface_descriptor):

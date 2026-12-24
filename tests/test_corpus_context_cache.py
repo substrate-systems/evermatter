@@ -1851,3 +1851,106 @@ def test_a_restricted_build_cuts_its_corpus_from_the_owners_memo_by_the_delta(va
     )
     assert patched.relation_facts == built.relation_facts
     assert patched.as_dict() == built.as_dict()
+
+
+def _save_category(vault: Path, key: str, alias: str) -> None:
+    from evermatter import commands
+
+    inspected = commands.op_schema_memory(vault, subject="categories", operation="inspect")
+    commands.op_schema_memory(
+        vault, subject="categories", operation="save",
+        proposal={"upsert": {key: {"description": f"{key} notes", "aliases": [alias]}}},
+        expected_hash=inspected["content_hash"], why="a vault category",
+    )
+
+
+def test_an_enriched_page_shares_its_structural_document_unless_the_overlay_changes_it(vault: Path) -> None:
+    """The corpus keeps both states of every page, so an equal second document would hold the page twice."""
+    from evermatter.governance.principal import library_scope
+
+    one, two = _PAGE_REL, "Knowledge Base/Notes/Insights/two.md"
+    (vault / one).write_text(_page(title="One", body="- [fact] a plain fact\n"), encoding="utf-8")
+    (vault / two).write_text(_page(title="Two", body="- [berth] a mooring place\n"), encoding="utf-8")
+    with library_scope():
+        _save_category(vault, "mooring", "berth")
+        enriched = semantic_contract.build_corpus_context(vault).pages
+        structural = _shared_context(vault).pages
+    assert enriched[one].language_registry_hash != structural[one].language_registry_hash
+    assert enriched[one].document is structural[one].document
+    assert [unit.category for unit in structural[two].document.units] != ["mooring"]
+    assert [unit.category for unit in enriched[two].document.units] == ["mooring"]
+
+
+def test_a_full_rebuild_keeps_the_document_that_both_states_of_an_unchanged_page_share(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An access policy edit rebuilds every page, while the enriched corpus keeps its states of the unchanged ones."""
+    from evermatter.governance.principal import library_scope
+
+    changed = "Knowledge Base/Notes/Insights/two.md"
+    (vault / _PAGE_REL).write_text(_page(title="One", body="- [fact] a plain fact\n"), encoding="utf-8")
+    (vault / changed).write_text(_page(title="Two", body="- [fact] an early fact\n"), encoding="utf-8")
+    build, builds = semantic_contract._build_corpus_context_uncached, []
+    monkeypatch.setattr(
+        semantic_contract, "_build_corpus_context_uncached",
+        lambda *args, **kwargs: builds.append(1) or build(*args, **kwargs),
+    )
+    with library_scope():
+        semantic_contract.build_corpus_context(vault)
+        before = _shared_context(vault).pages
+        builds.clear()
+        (vault / "Knowledge Base" / "_access.yaml").write_text("readonly:\n  - Archive\n", encoding="utf-8")
+        (vault / changed).write_text(_page(title="Two", body="- [fact] a later fact\n"), encoding="utf-8")
+        enriched = semantic_contract.build_corpus_context(vault).pages
+        structural = _shared_context(vault).pages
+    assert builds
+    assert structural[_PAGE_REL] is not before[_PAGE_REL]
+    assert [unit.content for unit in structural[changed].document.units] == ["a later fact"]
+    assert all(enriched[path].document is state.document for path, state in structural.items())
+
+
+def test_an_overlay_that_adds_nothing_costs_no_second_parse(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A vault starts with registry files that name their sections and leave them empty."""
+    from evermatter.governance.principal import library_scope
+
+    semantic_language_registry.registry_path(vault).parent.mkdir(parents=True, exist_ok=True)
+    semantic_language_registry.registry_path(vault).write_text(
+        "schema_version: 1\ncategories: {}\nkinds: {}\n", encoding="utf-8"
+    )
+    relation_registry.extension_registry_path(vault).write_text(
+        "schema_version: 1\nextensions: {}\n", encoding="utf-8"
+    )
+    with library_scope():
+        language = semantic_language_registry.load_registry(vault)
+        relations = relation_registry.load_registry(vault)
+        assert language.content_hash != semantic_language_registry.core_registry().content_hash
+        assert relations.extension_hash != relation_registry.core_registry().extension_hash
+        assert language.adds_nothing and relations.adds_nothing
+        structural = _shared_context(vault).pages
+        parse, parsed = semantic_contract.semantic_units.parse_semantic_units, []
+        monkeypatch.setattr(
+            semantic_contract.semantic_units, "parse_semantic_units",
+            lambda *args, **kwargs: parsed.append(kwargs["path"]) or parse(*args, **kwargs),
+        )
+        enriched = semantic_contract.build_corpus_context(vault).pages
+        assert parsed == []
+        assert all(enriched[path].document is state.document for path, state in structural.items())
+        # What the skip stands for: the parse under these registries gives the same document.
+        for state in structural.values():
+            assert parse(
+                state.body, path=state.path, candidates=state.candidates,
+                parent_ref=memory_refs.memory_ref(state.identity) if state.identity_kind == "exomem_id" else None,
+                language_registry=semantic_language_registry.for_attached_projects(language, state.projects),
+                relation_registry=relations, include_legacy_relations=True,
+                retain_unknown_relations=True, page_type=state.page_type,
+            ) == state.document
+
+
+def test_a_registry_that_adds_a_term_does_not_count_as_adding_nothing(vault: Path) -> None:
+    from evermatter.governance.principal import library_scope
+
+    with library_scope():
+        _save_category(vault, "mooring", "berth")
+        assert not semantic_language_registry.load_registry(vault).adds_nothing
+    core = relation_registry.core_registry()
+    assert not dataclasses.replace(core, extension_hash="x", aliases={"beside": core.generic_key}).adds_nothing
