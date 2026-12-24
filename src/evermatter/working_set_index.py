@@ -3211,7 +3211,8 @@ class WorkingSetIndex:
         """The manifests of the Planning collections in the store that have a commit since the last build read them.
 
         A commit to a collection moves no freshness key, so an index at the current key can still name an item as it
-        was, name one that is gone, or lack a new one.
+        was, name one that is gone, or lack a new one. None is named while no build has read any, as on a host that
+        never gets a writer: every recall there would call the map old without end.
         """
         from . import record_governance
 
@@ -3220,6 +3221,8 @@ class WorkingSetIndex:
         if now is None or conn is None:
             return frozenset()
         row = conn.execute("SELECT value FROM index_meta WHERE key = 'plan_heads'").fetchone()
+        if row is None and self.store_unread():
+            return frozenset()
         read = json.loads(row[0]) if row else {}
         return frozenset(path for path in now.keys() | read.keys() if now.get(path) != read.get(path))
 
