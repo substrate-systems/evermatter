@@ -212,6 +212,7 @@ pub enum Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
+    Progress,
     Read,
     Records,
     Recall,

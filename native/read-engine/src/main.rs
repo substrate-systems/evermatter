@@ -26,6 +26,7 @@ mod model;
 mod note;
 mod operand;
 mod page;
+mod progress;
 mod protocol;
 mod prove;
 mod read;

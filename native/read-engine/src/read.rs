@@ -80,7 +80,7 @@ pub struct State {
     /// Frontmatter keys that make a read add fields or windows this port does not render.
     refuse_keys: Vec<String>,
     /// Those of them that also change a read of the frontmatter alone.
-    refuse_header_keys: Vec<String>,
+    pub(crate) refuse_header_keys: Vec<String>,
     reserved: Reserved,
     scan_skip: ScanSkip,
     /// The vocabulary of a read that asks for units. Null in the frame of any other read, and where a registry cannot be
@@ -1160,7 +1160,7 @@ impl Reader<'_> {
         found
     }
 
-    fn pending(&self, path: &str) -> Result<bool, Reason> {
+    pub(crate) fn pending(&self, path: &str) -> Result<bool, Reason> {
         self.conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM store_derivation_queue WHERE path = ? AND operation = 'derive')",
@@ -1249,7 +1249,7 @@ impl Reader<'_> {
     /// The pages that hold `id` (`memory_refs._owners_at`, memory_refs.py:2151): each settled row,
     /// and each waiting page whose bytes hold it, whether it has a stale row or a recorded claim.
     /// It also says whether any row or claim named the id at all.
-    fn owners(&self, id: &str) -> Result<(BTreeSet<String>, bool), Reason> {
+    pub(crate) fn owners(&self, id: &str) -> Result<(BTreeSet<String>, bool), Reason> {
         let mut rows = self
             .conn
             .prepare(

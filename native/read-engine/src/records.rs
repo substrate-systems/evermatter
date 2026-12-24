@@ -26,7 +26,7 @@ use crate::sha256;
 use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Mode, Y};
 
-mod aggregates;
+pub(crate) mod aggregates;
 mod titles;
 
 /// `state.records` of the frame (`read_engine_client.records_frame_state`): what the reply depends on beside
@@ -54,8 +54,8 @@ pub(crate) struct State {
     managed_prefix: String,
     /// The symbols of `measurement_units.units`, by key.
     units: BTreeMap<String, String>,
-    limits: Limits,
-    day: OwnerDay,
+    pub(crate) limits: Limits,
+    pub(crate) day: OwnerDay,
     /// `record_governance._BROWSE_HINT`.
     browse_hint: String,
     /// Saves of the caller's own login that were still queued when the door stopped waiting for them.
@@ -65,17 +65,17 @@ pub(crate) struct State {
     /// For a lookup of a title, what it reads by.
     titles: Option<titles::Lookup>,
     /// For a query with an aggregate, what its reply depends on.
-    aggregate: Option<aggregates::Reduction>,
+    pub(crate) aggregate: Option<aggregates::Reduction>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Limits {
+pub(crate) struct Limits {
     /// `query_data.DEFAULT_LIMIT` and `HARD_ROW_CAP`.
     default_rows: usize,
-    max_rows: usize,
+    pub(crate) max_rows: usize,
     /// `query_data.INFERENCE_ROWS`: the leading rows whose links Python projects to infer the columns.
-    inference_rows: usize,
+    pub(crate) inference_rows: usize,
     /// `record_page.BUDGET_BYTES` and `ROW_OVERHEAD_BYTES`.
     page_bytes: usize,
     row_overhead: usize,
@@ -89,8 +89,8 @@ struct Limits {
 /// `record_currency.owner_day`: today in the owner's zone, and that zone's offsets.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OwnerDay {
-    today: String,
+pub(crate) struct OwnerDay {
+    pub(crate) today: String,
     /// `[from, offset]` in seconds, by the Unix time that each offset starts to hold from.
     offsets: Vec<(i64, i64)>,
 }
@@ -119,14 +119,14 @@ struct Args {
 
 /// How the caller names the collection (`collection_refs.names_a_manifest`).
 #[derive(Debug)]
-enum Name {
+pub(crate) enum Name {
     Id(String),
     Path(String),
     /// A title, by its key.
     Title(String),
 }
 
-fn name(raw: &str, ref_prefix: &str) -> Result<Name, Reason> {
+pub(crate) fn name(raw: &str, ref_prefix: &str) -> Result<Name, Reason> {
     let raw = raw.trim_matches(fold::is_space);
     let id = raw.strip_prefix(ref_prefix).unwrap_or(raw);
     if read::canonical_uuid(id) {
@@ -253,7 +253,7 @@ pub(crate) struct Spec {
     #[serde(default)]
     pub(crate) required: bool,
     #[serde(rename = "enum")]
-    choices: Option<Vec<Value>>,
+    pub(crate) choices: Option<Vec<Value>>,
     pub(crate) items: Option<Box<Spec>>,
     pub(crate) properties: Option<BTreeMap<String, Spec>>,
     pub(crate) references: Option<Value>,
@@ -320,7 +320,7 @@ impl Spec {
     }
 
     /// Whether a filter or a sort reads the stored value as it is, so that the port can too.
-    fn selects(&self) -> bool {
+    pub(crate) fn selects(&self) -> bool {
         !self.links() && !matches!(self.kind, Kind::Array | Kind::Object)
     }
 
@@ -379,7 +379,7 @@ pub(crate) fn from_value(value: &Value) -> Option<J> {
 
 // The names that a query puts beside the declared fields (`record_governance._SYSTEM_FIELDS`), in row order.
 const COLLECTION_ID: &str = "collection_id";
-const RECORD_ID: &str = "record_id";
+pub(crate) const RECORD_ID: &str = "record_id";
 const INFERRED: &str = "inferred";
 const AMBIGUOUS: &str = "ambiguous";
 const ITEM_VERSION: &str = "item_version";
@@ -426,7 +426,7 @@ pub(crate) struct Collection {
 }
 
 impl Collection {
-    fn field(&self, name: &str) -> Option<&Spec> {
+    pub(crate) fn field(&self, name: &str) -> Option<&Spec> {
         self.fields.iter().find(|(field, _)| field == name).map(|(_, spec)| spec)
     }
 
@@ -597,19 +597,19 @@ fn visible(value: J, spec: Option<&Spec>, links: &Links) -> Option<J> {
 }
 
 /// One request's work on the store's connection.
-struct Query<'a> {
-    conn: &'a Connection,
-    control: &'a Control,
-    memo: Memo,
-    links: Links,
-    state: &'a State,
-    today: Day,
+pub(crate) struct Query<'a> {
+    pub(crate) conn: &'a Connection,
+    pub(crate) control: &'a Control,
+    pub(crate) memo: Memo,
+    pub(crate) links: Links,
+    pub(crate) state: &'a State,
+    pub(crate) today: Day,
     /// The type of the collections that it finds (`_collection_types`).
-    type_name: &'static str,
+    pub(crate) type_name: &'static str,
 }
 
 /// What the store says of a row beside its values.
-struct Head {
+pub(crate) struct Head {
     key: String,
     row_version: i64,
     payload_hash: String,
@@ -619,27 +619,27 @@ struct Head {
 }
 
 /// The part of a page that a stored row fills.
-struct Shown {
-    row_version: i64,
-    row: Vec<(String, J)>,
+pub(crate) struct Shown {
+    pub(crate) row_version: i64,
+    pub(crate) row: Vec<(String, J)>,
     /// The path and the version that the row names as its source.
-    source: (String, String),
+    pub(crate) source: (String, String),
     changed: String,
     /// The row's last change is only bounded: the legacy import carried it in.
     bounded: bool,
 }
 
 /// What the scan of a collection found.
-struct Selection {
-    matched: usize,
+pub(crate) struct Selection {
+    pub(crate) matched: usize,
     /// The rows of the page, in answer order.
-    page: Vec<i64>,
+    pub(crate) page: Vec<i64>,
     /// The first rows in input order, whose links Python projects to infer the columns.
-    leading: Vec<i64>,
+    pub(crate) leading: Vec<i64>,
 }
 
 impl Query<'_> {
-    fn failed(&self, _error: rusqlite::Error) -> Reason {
+    pub(crate) fn failed(&self, _error: rusqlite::Error) -> Reason {
         self.control.stop_reason().unwrap_or(Reason::StoreError)
     }
 
@@ -651,7 +651,7 @@ impl Query<'_> {
         }
     }
 
-    fn exists(&self, sql: &str, bound: impl rusqlite::Params) -> Result<bool, Reason> {
+    pub(crate) fn exists(&self, sql: &str, bound: impl rusqlite::Params) -> Result<bool, Reason> {
         self.conn
             .query_row(&format!("SELECT EXISTS({sql})"), bound, |row| row.get(0))
             .map_err(|error| self.failed(error))
@@ -691,7 +691,7 @@ impl Query<'_> {
     }
 
     /// The collection that the caller names (`writer._collection`).
-    fn collection(&self, name: &Name) -> Result<Collection, Reason> {
+    pub(crate) fn collection(&self, name: &Name) -> Result<Collection, Reason> {
         if self.exists(PENDING_CREATE, [])? {
             return Err(Reason::StoreClosed);
         }
@@ -844,7 +844,7 @@ impl Query<'_> {
 
     /// Whether every row of the collection is released alike, as `governance._summary_policy_release` decides it.
     /// One tombstone that could name the collection, its folder or a row leaves the decision to Python.
-    fn released_whole(&self, collection: &Collection) -> Result<bool, Reason> {
+    pub(crate) fn released_whole(&self, collection: &Collection) -> Result<bool, Reason> {
         let Some(tombstones) = &self.state.tombstones else {
             return Ok(false);
         };
@@ -923,7 +923,7 @@ impl Query<'_> {
     }
 
     /// `query_engine.sqlite.execute_legacy`: decide every current row, and keep the page's.
-    fn select(
+    pub(crate) fn select(
         &self, collection: &Collection, filters: &[Filter], sort_by: Option<&str>, descending: bool,
         window: std::ops::Range<usize>, lead: usize,
     ) -> Result<Selection, Reason> {
@@ -961,7 +961,7 @@ impl Query<'_> {
 
     /// The column that bounds dates when the query names none: `query_compat.DEFAULT_DATE_COLUMN`, when the first
     /// rows hold it. Without it Python ignores the bounds and warns.
-    fn dated(&self, collection: &Collection) -> Result<&'static str, Reason> {
+    pub(crate) fn dated(&self, collection: &Collection) -> Result<&'static str, Reason> {
         const DATE: &str = "date";
         if !collection.field(DATE).is_some_and(Spec::selects) {
             return Err(Reason::ArgsUnported);
@@ -975,7 +975,7 @@ impl Query<'_> {
     }
 
     /// The first of these rows that shows each of `fields`, by its place among them. It reads each link in them.
-    fn held(&self, collection: &Collection, fields: &[&str], row_ids: &[i64]) -> Result<Vec<Option<usize>>, Reason> {
+    pub(crate) fn held(&self, collection: &Collection, fields: &[&str], row_ids: &[i64]) -> Result<Vec<Option<usize>>, Reason> {
         let mut held = vec![None; fields.len()];
         if fields.is_empty() {
             return Ok(held);
@@ -1022,7 +1022,7 @@ impl Query<'_> {
     }
 
     /// The statement that `row` runs for each row of the page.
-    fn whole_row(&self, collection: &Collection) -> Result<Statement<'_>, Reason> {
+    pub(crate) fn whole_row(&self, collection: &Collection) -> Result<Statement<'_>, Reason> {
         self.conn
             .prepare(&format!(
                 "SELECT i.item_key,i.row_version,i.payload_hash,t.committed_at,\
@@ -1035,7 +1035,7 @@ impl Query<'_> {
     }
 
     /// A row as the store holds it.
-    fn stored_row(&self, statement: &mut Statement, collection: &Collection, row_id: i64) -> Result<(Head, J), Reason> {
+    pub(crate) fn stored_row(&self, statement: &mut Statement, collection: &Collection, row_id: i64) -> Result<(Head, J), Reason> {
         let mut rows = statement.query([row_id]).map_err(|error| self.failed(error))?;
         let row = rows.next().map_err(|error| self.failed(error))?.ok_or(Reason::PageUnported)?;
         let head = || -> rusqlite::Result<Head> {
@@ -1061,7 +1061,7 @@ impl Query<'_> {
 
     /// One row of the page: its released values, its key and its version (`record_formats._query_rows`,
     /// `query_data.present_rows`), with its last change beside it (`row_ages`).
-    fn row(
+    pub(crate) fn row(
         &self, statement: &mut Statement, collection: &Collection, columns: Option<&[String]>, row_id: i64,
     ) -> Result<Shown, Reason> {
         let (head, stored) = self.stored_row(statement, collection, row_id)?;
@@ -1281,7 +1281,7 @@ fn equal() -> Op {
 const MAX_FILTERS: usize = 128;
 
 /// The filters of a query over columns that both sides read as they are stored.
-fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Option<(Vec<Filter>, J)> {
+pub(crate) fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Option<(Vec<Filter>, J)> {
     let written = J::Arr(raw.iter().map(from_value).collect::<Option<_>>()?);
     if raw.len() > MAX_FILTERS || written.canonical().len() > max_bytes || !bounded_json(&written) {
         return None;

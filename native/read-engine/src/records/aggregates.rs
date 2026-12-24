@@ -45,7 +45,7 @@ fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
 }
 
 /// `query`: the call as Python repeats it.
-pub(super) fn serve(
+pub(crate) fn serve(
     query: &Query, collection: &Collection, reduction: &Reduction, aggregate: &str, filters: &[Filter], repeated: J,
 ) -> Result<(J, Vec<Record>), Reason> {
     let strip = |text: &str| text.trim_matches(fold::is_space).to_owned();
