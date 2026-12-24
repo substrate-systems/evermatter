@@ -220,6 +220,7 @@ pub enum Op {
     Recall,
     Search,
     Suggest,
+    Address,
 }
 
 /// A device and inode pair. A file replaced by rename gets a new one, which is what the window checks.

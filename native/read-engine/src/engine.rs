@@ -258,6 +258,7 @@ enum Admitted {
     Recall(recall::Admitted),
     Dataset(Box<dataset::Admitted>),
     Suggest(Box<suggest::Admitted>),
+    Address(Box<crate::address::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
@@ -272,6 +273,7 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
         Op::Recall => recall::admit(request).map(Admitted::Recall),
         Op::Dataset => dataset::admit(request).map(|admitted| Admitted::Dataset(Box::new(admitted))),
         Op::Suggest => suggest::admit(request).map(|admitted| Admitted::Suggest(Box::new(admitted))),
+        Op::Address => crate::address::admit(request).map(|admitted| Admitted::Address(Box::new(admitted))),
     }
 }
 
@@ -293,6 +295,7 @@ fn run(
         Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident, client),
         Admitted::Dataset(admitted) => dataset::serve(request, admitted, window),
         Admitted::Suggest(admitted) => suggest::serve(request, admitted, window, resident),
+        Admitted::Address(admitted) => crate::address::serve(request, admitted, window),
     }
 }
 

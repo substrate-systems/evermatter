@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use crate::protocol::Reason;
-use crate::read::{self, Identity, Reader};
+use crate::read::{self, Identity, Reader, Sources};
 use crate::yaml::{self, Mode};
 
 /// A folder that changed this short a time ago can change again without a new time stamp, so its listing is not kept.
@@ -67,6 +67,28 @@ fn identity(text: &str) -> Option<String> {
     Some([part(0, 8), part(8, 12), part(12, 16), part(16, 20), part(20, 32)].join("-"))
 }
 
+/// `raw_protection.marked` for one name, which can hold quoted characters (`%5F`). No letter outside ASCII folds to one
+/// of `prefix`.
+fn marked(name: &str, prefix: &str) -> bool {
+    let (bytes, prefix) = (name.as_bytes(), prefix.as_bytes());
+    let digit = |at: usize| (*bytes.get(at)? as char).to_digit(16);
+    let (mut plain, mut at) = (Vec::with_capacity(bytes.len()), 0);
+    while let Some(&byte) = bytes.get(at) {
+        match (byte, digit(at + 1), digit(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                plain.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            _ => {
+                plain.push(byte);
+                at += 1;
+            }
+        }
+    }
+    let mut parts = plain.split(|byte| matches!(byte, b'/' | b'\\'));
+    parts.any(|part| part.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix)))
+}
+
 /// The replaced Sources of the vault that one request reads.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Silence {
@@ -83,18 +105,22 @@ impl Silence {
         if identities.is_empty() {
             return Ok(Silence::default());
         }
-        Ok(Silence::of(reader.holding(&identities)?, identities, &state.sources.beside))
+        Ok(Silence::of(reader.holding(&identities)?, identities, &state.sources))
     }
 
-    fn of(pages: BTreeSet<String>, identities: Identities, beside: &[String]) -> Silence {
+    /// `source_corrections._folders_of`.
+    fn of(pages: BTreeSet<String>, identities: Identities, sources: &Sources) -> Silence {
         let mut folders = HashSet::new();
         for page in &pages {
             let (above, name) = page.split_at(page.rfind('/').map_or(0, |at| at + 1));
+            // `extraction_parts.folder_for`: a folder with a dot before its name, but not for a page that raw protection
+            // marks. A folder without the dot is a person's own.
             let stem = name.strip_suffix(".md").unwrap_or(name);
-            // Parts lie in a folder with a dot before its name, and those of a page that raw protection marks without.
-            for suffix in beside {
-                folders.extend(["", "."].map(|dot| format!("{above}{dot}{stem}{suffix}")));
-            }
+            let dot = if marked(stem, &sources.protected_prefix) { "" } else { "." };
+            folders.insert(format!("{above}{dot}{stem}{}", sources.parts));
+            // `scene_frames.frames_dir_for` of the page without its ending, in whatever letters that is written.
+            let bare = name.rfind('.').filter(|&at| at > 0 && at + 1 < name.len()).map_or(name, |at| &name[..at]);
+            folders.insert(format!("{above}{bare}{}", sources.frames));
         }
         Silence { identities, pages, folders }
     }
@@ -146,8 +172,12 @@ mod tests {
     const OLD: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 
     fn silent(page: &str) -> Silence {
-        let beside = [".parts", ".frames"].map(str::to_owned);
-        Silence::of([page.to_owned()].into(), Arc::new([OLD.to_owned()].into()), &beside)
+        let sources = serde_json::from_value(serde_json::json!({
+            "corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
+            "extracted": "## Extracted text", "window": 5, "passage": 3, "ends": [], "withheld": "<!-- low -->",
+            "readings": {"open": "", "close": "", "note": ""}, "ocr_text": "ocr-v1:",
+        }));
+        Silence::of([page.to_owned()].into(), Arc::new([OLD.to_owned()].into()), &sources.unwrap())
     }
 
     /// A person takes words back, and the receipt says so. One that is damaged, spelled in another way or hidden by a
@@ -189,6 +219,27 @@ mod tests {
             assert!(!silence.covers(path), "{path}");
         }
         assert!(silent("talk.md").covers(".talk.parts/part-02.md"));
+    }
+
+    /// A person's own folder can be named like the folder of a silent page, and its pages must be found. A page with a
+    /// capital ending has frames too, and those hold words that were taken back.
+    #[test]
+    fn only_the_folders_that_python_names_after_a_silent_page_are_silent() {
+        for (page, folder, is_silent) in [
+            ("a/plan.md", "a/.plan.parts", true),
+            ("a/plan.md", "a/plan.parts", false),
+            ("a/plan.md", "a/.plan.frames", false),
+            ("a/day.MD", "a/day.frames", true),
+            ("a/day.MD", "a/day.MD.frames", false),
+            ("a/day.MD", "a/.day.MD.parts", true),
+            ("a/__RAW__plan.md", "a/__RAW__plan.parts", true),
+            ("a/__RAW__plan.md", "a/.__RAW__plan.parts", false),
+            ("a/%5f_raw__plan.md", "a/%5f_raw__plan.parts", true),
+            ("a/x%2F__raw__plan.md", "a/x%2F__raw__plan.parts", true),
+            ("a/100% plan.md", "a/.100% plan.parts", true),
+        ] {
+            assert_eq!(silent(page).covers(&format!("{folder}/one.md")), is_silent, "{page}: {folder}");
+        }
     }
 
     /// The successor names the old identity in its own front matter, and it is the page that must answer.
