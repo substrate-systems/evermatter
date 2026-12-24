@@ -89,9 +89,11 @@ def told(status):
 os._exit = told
 sys.exit(child.main(sys.argv[1:]))
 """
-#: How many saves of each case the engine's transaction makes where the vault has its pages at the root. In the other
-#: layout Python makes those after which an index page counts the pages of another writer.
+#: How many saves of each case the engine's transaction makes where the vault has its pages at the root.
 NAMED = {"names_a_new_entity": 9, "renames_an_entity": 13, "named_by_many": 11, "named_after_many_candidates": 10}
+#: In the other layout the headings of an index page count pages. `planned` has a form for a heading that grows by one, so
+#: Python makes one save of each case in which another writer left several pages.
+SEVERAL_LEFT = {"renames_an_entity", "named_by_many", "named_after_many_candidates"}
 
 
 @pytest.mark.skipif(planned.BINARY not in os.environ, reason=f"{planned.BINARY} names no test binary")
@@ -119,7 +121,7 @@ def test_the_pages_that_mention_an_entity_follow_its_names(
     assert others == sum(bool(step.meanwhile) for case in cases for step in BY_ID[f"manage_memory/{case}"].steps)
     assert all(reason.startswith("Python: an index line changes: '### ") for reason in by_python), by_python
     assert made["core"] + sum(by_python.values()) == sum(NAMED[case] for case in cases)
-    assert len(by_python) == (0 if layout == "root" else 2)
+    assert len(by_python) == (0 if layout == "root" else len(SEVERAL_LEFT.intersection(cases)))
     if held:
         said = [line for role in ("reference", "candidate") for log in out.rglob(f"{role}.log")
                 for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("UNDER WAY")]

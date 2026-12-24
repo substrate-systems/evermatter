@@ -449,7 +449,7 @@ CASES: tuple[Case, ...] = (
     # page at the other end, has every one of these, although the save changes none. Another hand wrote relations that a save
     # of Python's would refuse.
     Case("edit_note/stated", (
-        _observe(_ROSTER, "The gauge rota was agreed", meanwhile=(_page("Gauge repair log", 0xE6, front=(
+        _observe(_ROSTER, "The gauge rota was agreed", meanwhile=(_page("Gauge repair log", 0xEE, front=(
             'evidence: "[[Harbor tide log]]"\nrelated:\n  - Gauge reading method\n  - "[[No such gauge]]"\n'),
             text=f"Another hand wrote this page.\n\n## Relations\n- relates_to [[{_TIDE}]]\n- mentions [[Dockside memo]]"),)),
         _create("Gauge reading method", f"Read it at dawn.\n\n## Relations\n- supports [[{_TIDE}]]\n"
@@ -855,14 +855,22 @@ CASES: tuple[Case, ...] = (
     ), python=_OVERTAKEN),
 )
 
-from .cases_entity_links import CASES as _LINKED  # noqa: E402 (they build on the helpers above)
+# Below the helpers and the names above, which each file of further cases takes from here.
+from .cases_changes import CASES as _CHANGES  # noqa: E402
+from .cases_create import CASES as _CREATES  # noqa: E402
+from .cases_entity_links import CASES as _ENTITY_LINKS  # noqa: E402
+from .cases_fields import CASES as _FIELDS  # noqa: E402
+from .cases_fields import FIRST as _FIRST  # noqa: E402
+from .cases_links import CASES as _LINKED  # noqa: E402
 from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
-from .cases_note_fields import CASES as _FIELDS  # noqa: E402
+from .cases_note_fields import CASES as _NOTE_FIELDS  # noqa: E402
 from .cases_revert import CASES as _REVERT  # noqa: E402
 from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
 from .cases_small_edits import CASES as _SMALL_EDITS  # noqa: E402
 from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
+from .cases_totals import CASES as _TOTALS  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
-CASES += _SUPERSEDE + _FIELDS + _SMALL_EDITS + _TYPED_NOTES + _LINKED + _SENSITIVITY + _REVERT + _NAMED_PAGES
+CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
+         *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES)
 BY_ID = {case.id: case for case in CASES}

@@ -6,6 +6,11 @@ is there and by its path before, and the vocabulary advice is there once the pag
 looks for files to write once a second, so its usual save answers before its files. Both twins do that here, always,
 and both derive the rows before the advice, so that the advice is there to compare.
 
+The pages that show a collection are files too, and the store thread writes them, in a turn that it takes once no request
+runs. Each page keeps which version of itself it replaced. In Python's twin another writer commits before the save, so such
+a turn fitted between the two on some runs, and the page of the other writer's commit was the one replaced. In the engine's
+twin that commit comes inside the save, where the store thread takes no turn. So it takes none before the reply in either.
+
 A written file carries the step's time, because the store keeps the time of each file.
 
 Python also gives up on some small reads of a save after 10 ms to 1 s, and then stores or says less: a kept refusal loses the
@@ -36,6 +41,8 @@ from pathlib import Path
 from typing import Any
 
 ADVICE_WAIT_SECONDS = 30.0
+#: How long the store thread waits for the reply before it looks for a request again.
+_HELD_SECONDS = 0.01
 # The limits of those reads, by module: how long one may take before the save goes on without it.
 _SHORT_LIMITS = {
     "mutation_lock": ("OPTIONAL_WAIT_SECONDS",),
@@ -51,12 +58,13 @@ class Order:
     """Install it after the process is isolated and before the product serves."""
 
     def __init__(self) -> None:
-        self._files = threading.Lock()
+        self._files, self._views = threading.Lock(), threading.Lock()
         self._lock = threading.Lock()
         self._recovering, self._recovered = 0, False
 
     def install(self) -> None:
         from evermatter import held_fs, server_runtime, write_advice
+        from evermatter.collection_store import runtime
         from evermatter.vault_store import derivation, projector, rederive
 
         write_files, advise, publish = projector.Projector.run_pass, write_advice.Run.before, held_fs.publish_bytes
@@ -68,6 +76,17 @@ class Order:
                 return write_files(this)
             finally:
                 self._files.release()
+
+        write_views = runtime.StoreServer._views_tick
+
+        def views_after_reply(this: Any) -> float:
+            """The seconds until the next turn, as the turn itself gives them."""
+            if not self._views.acquire(timeout=_HELD_SECONDS):
+                return _HELD_SECONDS
+            try:
+                return write_views(this)
+            finally:
+                self._views.release()
 
         def advice_after_rows(run: Any) -> None:
             _await_rows(run.collector.vault_root)
@@ -98,6 +117,7 @@ class Order:
         state, waits, derived = derivation._outcome_of, derivation._outcome_of((0, None)), derivation._outcome_of(None)
         derivation._outcome_of = lambda worst: derived if state(worst) == waits else state(worst)
         projector.Projector.run_pass = files_after_reply
+        runtime.StoreServer._views_tick = views_after_reply
         write_advice.Run.before = advice_after_rows
         held_fs.publish_bytes = stamped
         for name in ("drain_vocabulary_recovery", "redrain_after_publish"):
@@ -123,10 +143,14 @@ class Order:
 
     @asynccontextmanager
     async def reply_first(self) -> AsyncIterator[None]:
-        """Write no file until the block ends. A pass that has begun finishes first."""
+        """Write no file until the block ends. A pass or a turn that has begun finishes first."""
         await asyncio.to_thread(self._files.acquire)
         try:
-            yield
+            await asyncio.to_thread(self._views.acquire)
+            try:
+                yield
+            finally:
+                self._views.release()
         finally:
             self._files.release()
 

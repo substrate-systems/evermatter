@@ -492,10 +492,11 @@ with library_scope(), closing(connection.open_reader(connection.store_path(vault
         } for mark in marks},
     }))
 """
-#: The engine comes back at once after a kill, so that it saves between two of them.
+#: The engine comes back at once after a kill, so that it saves between two of them. The manager starts it, and the worker,
+#: a process of its own, sends the saves.
 SOON = """
-import sys
-if "serve" in sys.orig_argv:
+import os
+if "EVERMATTER_LOG_DIR" in os.environ:
     from evermatter import read_engine_supervisor as supervisor, save_route
     save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
     supervisor.ReadEngineSupervisor.__init__.__kwdefaults__.update(backoff_first=0.1, backoff_max=0.1, probe_seconds=0.5)
@@ -570,13 +571,18 @@ class Callers:
         return bad
 
 
-def _made(service: Any) -> Counter[str]:
-    """How many saves each writer has made."""
-    made: Counter[str] = Counter()
+def _made(service: Any) -> Counter[tuple[str, str]]:
+    """How many saves of each command that is on the engine made (core), and how many it gave back (python)."""
+    made: Counter[tuple[str, str]] = Counter()
     for entry in service.get("/metrics.json").json()["counters"]:
         if entry["name"] == save_route.SAVES_METRIC:
-            made[entry["labels"]["by"]] += entry["value"]
+            made[entry["labels"]["command"], entry["labels"]["by"]] += entry["value"]
     return made
+
+
+def _least(made: Counter[tuple[str, str]]) -> int:
+    """The saves of the writer that made fewer of them."""
+    return min(sum(count for (_command, by), count in made.items() if by == writer) for writer in ("core", "python"))
 
 
 #: The saves that still wait in the queue, and the text of each page in the store, which is ahead of the files.
@@ -642,9 +648,16 @@ def test_two_writers_and_an_engine_that_dies_leave_each_save_once(built_engine, 
         first = service.mcp("add_record", {"collection": "Invented moorings", "why": "The first round.",
                                            "item": {"buoy": "first", "tons": 1}, "new_collection": {"natural_key": ["buoy"]}}, service.owner)
         callers = Callers(service, pages, first["id"])
-        subprocess.run([service.python, "-m", "evermatter", "save-core", "off", *chosen.sample(["add_observation", "edit_note", "add_record"], 1),
-                        "create_note"], env=service.environment, check=True, capture_output=True)
-        moments = random.Random(chosen.random())
+        pythons = {*chosen.sample(["add_observation", "edit_note", "add_record"], 1), "create_note"}
+        subprocess.run([service.python, "-m", "evermatter", "save-core", "off", *pythons],
+                       env=service.environment, check=True, capture_output=True)
+        moments, before = random.Random(chosen.random()), _made(service)
+
+        def told() -> Counter[tuple[str, str]]:
+            """The saves since then. The service counts none of a command that is off, so the answers do."""
+            with callers.guard:
+                return _made(service) - before + Counter(
+                    (command, "python") for command, reply in callers.answers.values() if command in pythons and "error" not in reply)
 
         def killing() -> None:
             while not over.wait(moments.uniform(0.4, 3)):
@@ -660,8 +673,9 @@ def test_two_writers_and_an_engine_that_dies_leave_each_save_once(built_engine, 
         try:
             with ThreadPoolExecutor(4) as pool:
                 number, sent = 0, []
-                # A busy machine makes the engine give more saves back, so the run goes on until it has made some.
-                while time.monotonic() < until or _made(service)["core"] < 5 and time.monotonic() < until + 15:
+                # A busy machine makes the engine give more saves back, and both make fewer: the run goes on until each has some.
+                while (time.monotonic() < until
+                       or _least(told()) < 5 and time.monotonic() < until + 15):
                     number += 1
                     sent.append(pool.submit(callers.save, f"zq{number}z", random.Random(chosen.random())))
                     while sum(not job.done() for job in sent) >= 4:
@@ -671,14 +685,16 @@ def test_two_writers_and_an_engine_that_dies_leave_each_save_once(built_engine, 
         finally:
             over.set()
             killer.join()
-        made = _made(service)
+        made = told()
         Path(service.environment["MARKS"]).write_text(json.dumps(sorted(callers.answers)))
         found, until = {"owed": True}, time.monotonic() + 60
         while "owed" in found and time.monotonic() < until:
             found = service.run(AUDIT)
         assert "owed" not in found, "the service left work"
         saved = sum("error" not in reply for _command, reply in callers.answers.values())
-        print({**asked, "calls": number, "saved": saved, "kills": len(kills), "made": dict(made), "compared": found["compared"]})
+        print({**asked, "calls": number, "saved": saved, "kills": len(kills), "made": sorted(made.items()), "compared": found["compared"]})
         assert found["wrong"] == {}
         assert callers.wrong(found["found"]) == []
-        assert made["core"] > 3 and made["python"] > 3 and kills and saved > 10 and found["compared"] > 50, "it compared nothing"
+        answered = {command for command, reply in callers.answers.values() if "error" not in reply}
+        assert answered <= {command for command, _by in made}, "the service kept a command that is on to itself"
+        assert _least(made) > 3 and kills and saved > 10 and found["compared"] > 50, "it compared nothing"

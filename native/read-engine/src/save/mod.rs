@@ -73,6 +73,7 @@ pub enum Command {
     EditRecord,
     AddPlanItem,
     EditPlanItem,
+    ChangeRecords,
     SaveSource,
     SaveEvidence,
     DecideReviewItem,
@@ -104,6 +105,7 @@ fn decider(command: Command) -> Option<Decide> {
         Command::EditRecord => Some(crate::record::edit_record),
         Command::AddPlanItem => Some(crate::record::add_plan_item),
         Command::EditPlanItem => Some(crate::record::edit_plan_item),
+        Command::ChangeRecords => Some(crate::record::change_records),
         Command::SaveSource
         | Command::SaveEvidence
         | Command::DecideReviewItem

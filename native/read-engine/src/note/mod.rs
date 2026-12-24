@@ -17,7 +17,7 @@ mod fields;
 #[cfg(test)]
 mod hostile;
 mod linked;
-mod links;
+pub(crate) mod links;
 mod logged;
 pub mod names;
 mod naming;

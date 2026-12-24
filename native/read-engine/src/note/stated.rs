@@ -478,7 +478,7 @@ fn said(
             joins(store, rules, &meaning.canonical, (ends, relation.symmetric), source, target)?;
         }
         let is_mutual = rules.replacement.relations.contains(&meaning.canonical)
-            && names_successor(target, &source.path, names, inputs)?;
+            && names_successor(target, &source.path, names)?;
         let is_self = here.1.as_deref().unwrap_or(here.0) == there.1.as_deref().unwrap_or(there.0);
         if !source.is_eligible || !(target.is_eligible || is_mutual) {
             reasons.push(INELIGIBLE.to_owned());
@@ -534,25 +534,12 @@ fn said(
 }
 
 /// Whether the replaced page `old` names the page at `path` as what replaced it.
-fn names_successor(old: &Side, path: &str, names: &Names, inputs: &Inputs) -> Result<bool, Refusal> {
+fn names_successor(old: &Side, path: &str, names: &Names) -> Result<bool, Refusal> {
     let bare = |path: &str| name_key(strip(path.strip_suffix(".md").unwrap_or(path)).trim_matches('/'));
     for words in old.successors.iter().map(|target| Words::of(target)) {
-        if bare(words.page) == bare(path) {
+        if bare(words.page) == bare(path) || names.successor(words.page)?.is_some_and(|found| found == path) {
             return Ok(true);
         }
-        let Found::Pages(step, found) = names.find(words.page, &inputs.layout)? else { continue };
-        if found != [path] {
-            continue;
-        }
-        // Here Python takes a name without a folder only when no other page has it as its file name or its title.
-        let is_only = match step {
-            "path" => words.page.contains('/'),
-            "title" => !words.page.contains('/'),
-            "stem" => names.titled(words.page)?.iter().all(|titled| titled == path),
-            _ => false,
-        };
-        require(is_only, PageUnported)?;
-        return Ok(true);
     }
     Ok(false)
 }

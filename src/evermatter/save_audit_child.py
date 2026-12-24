@@ -14,8 +14,9 @@ here can reach the live store. It reads one JSON order from standard input and w
   audit did not reach.
 - `scope_basis`: why no page's scope set can be judged (`save_audit_scopes`), or null.
 - `limit`: the pages had used the time that they may take, so the others wait.
-- `rows`: how a page's stored rows differ from the ones that Python derives now from the same bytes. Each page is
-  derived in a transaction of its own that rolls back, so it is judged alone. For a save of a collection's row, which
+- `rows`: how a page's stored rows differ from the ones that Python derives now from the same bytes, and which of their
+  columns this could not judge. `save_audit.NOT_COMPARED` names the ones that no audit can. Each page is derived in a
+  transaction of its own that rolls back, so it is judged alone. For a save of a collection's row, which
   writes no page: whether Python's own verifier proves the whole history of its collection, whether the reply names the
   version that is stored, and whether the current row and its dates are the ones that Python makes of its newest version.
 - `stopped`: the time ran out, or the memory. `end`: the audit reached its end.
@@ -53,10 +54,11 @@ from . import structured_collections as collections
 from .collection_store import chain, connection, date_index, history, tokens, typed_storage
 from .governance.principal import library_scope
 from .planning_values import PlanningValues
+from .reply_judge import Diff
 from .save_audit import AGE_PUT_BACK, LOST_NAMED, MEMORY_BYTES, NO_JOURNAL, PYTHON, Order
 from .save_audit_saves import Save
 from .stored_rows import DECLARED, STORE, Address, Declared, Field, Twin, Verdict
-from .vault_store import derivation, derive, read, sensitivity_lineage
+from .vault_store import canonicity, derivation, derive, path_keys, read, sensitivity_lineage, write
 from .vault_store.write import BEGINS_A_LIFE, ENDS_A_LIFE
 
 # --- which pages ------------------------------------------------------------------------------
@@ -66,7 +68,7 @@ def _revision(conn: sqlite3.Connection, save: Save) -> int | None:
     """The revision of ``save``, or None when its pages do not agree on one.
 
     Each page that it replaced has its next audit row there, and that is the revision that its result states. Where the
-    result states none, a page that it created has there its first row since it was last deleted before the save began.
+    result states none, a page that it created has there its first row since its path was last left before the save began.
     """
     if save.revision is not None:
         # The row of a flipped original is no change of its page (`write.SUPERSEDED_ORIGIN_REASON`).
@@ -81,8 +83,8 @@ def _revision(conn: sqlite3.Connection, save: Save) -> int | None:
             earlier = save.replaced[path][0]
         else:
             (earlier,) = conn.execute(
-                "SELECT coalesce(max(revision), 0) FROM store_audit "
-                "WHERE path = ? AND sha256 IS NULL AND unixepoch(at) <= ?", (path, began)).fetchone()
+                f"SELECT coalesce(max(revision), 0) FROM store_audit WHERE path = ? AND {ENDS_A_LIFE} AND unixepoch(at) <= ?",  # noqa: S608
+                (path, began)).fetchone()
         after.add(conn.execute(
             "SELECT min(revision) FROM store_audit WHERE path = ? AND revision > ?", (path, earlier)).fetchone()[0])
     return after.pop() if len(after) == 1 else None
@@ -146,6 +148,9 @@ def _text(
             "store_audit": conn.execute("SELECT seq FROM store_audit WHERE path = ? AND revision = ?", (path, revision)).fetchall(),
         })
         twin = Twin(columns, rows, dict.fromkeys(rows))
+        entries = [twin.named(address, row) for address, row in rows.items() if address.table == "store_audit"]
+        if any((entry["operation"], entry["origin"]) != ("write", write.Origin.GOVERNED) for entry in entries):
+            classes.append("store_audit.origin:value")
         page = Address(STORE, "store_pages", (path,))
         if twin.named(page, rows.get(page)).get("revision") == revision:
             yield {"page": path, "classes": classes + [diff.cls for diff in stored_rows.unproved(twin, {}, claims=False)],
@@ -191,32 +196,86 @@ class Again:
         # The names of every page, read once: no page's own derivation is kept, so they stand for all.
         self._names = self._derive([])[0]
 
-    def _derive(self, pages: list[str]) -> tuple[Any, Any]:
+    def _derive(self, pages: list[str]) -> tuple[Any, Any, list[str]]:
         names = getattr(self, "_names", None)
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             owed = set(self._owed())
+            unjudged = [column for path in pages for column in self._store(path)]
             delta = derive.rederive_pages(self._conn, self._root, pages, before=self._before, catalogue=names)
             # The links of a page are written anew, so each file that it links owes its classes again. After a save the
             # store thread settles that. What was owed before is owed in the stored rows too, and stays.
             sensitivity_lineage._derive_binaries(self._conn, [path for path in self._owed() if path not in owed])
-            return delta.catalogue, stored_rows.read(self._conn, STORE, self._touched)
+            return delta.catalogue, stored_rows.read(self._conn, STORE, self._touched), unjudged
         finally:
             self._conn.execute("ROLLBACK")
+
+    def _store(self, path: str) -> Iterator[str]:
+        """Write what the commit of a page stored beside its bytes again, as `write._put_page` does.
+
+        It yields the columns for which neither the bytes nor the trail of the store give a value. They keep the stored one.
+        """
+        conn = self._conn
+        body, revision = conn.execute("SELECT body, revision FROM store_pages WHERE path = ?", (path,)).fetchone()
+        sha256 = hashlib.sha256(body).hexdigest()
+        conn.execute("UPDATE store_pages SET sha256 = ?, size = ?, frontmatter_json = ? WHERE path = ?",
+                     (sha256, len(body), write.frontmatter_json(body), path))
+        path_keys.record(conn, pages=[path], binaries=(), removed=[path])
+        if not canonicity.present(conn):
+            yield canonicity.TABLE
+            return
+        stored, superseded = conn.execute(
+            f"SELECT origin, superseded_revision FROM {canonicity.TABLE} WHERE path = ?", (path,)).fetchone()  # noqa: S608
+        # A store that opens fills in a row that a commit left out, as of an unknown origin. The trail knows the origin.
+        said = conn.execute(
+            "SELECT origin FROM store_audit WHERE path = ? AND revision = ? AND sha256 = ? AND operation IN ('write', 'import') "
+            "AND reason IS NOT ? ORDER BY seq DESC LIMIT 1", (path, revision, sha256, write.SUPERSEDED_ORIGIN_REASON)).fetchone()
+        if said is None:  # a migration or a move brought the page here
+            yield f"{canonicity.TABLE}.origin"
+        origin = stored if said is None else said[0]
+        # A page that turned out to be a copy of another took the revision of the commit that found it.
+        canonicity.record_page(conn, path, sha256, len(body), max(revision, superseded or 0), origin=origin)
+        says = canonicity.custody_for_page(conn, path, default_origin=origin).derivation
+        if conn.execute(f"SELECT derivation FROM {canonicity.TABLE} WHERE path = ?", (path,)).fetchone() != (says,):  # noqa: S608
+            yield f"{canonicity.TABLE}.derivation"  # what the page is a copy of, which its text does not say
+
+    def _file(self, path: str, verdict: Verdict) -> Iterator[str]:
+        """Judge the row that says which text the file of the page holds. It yields the columns that it cannot judge."""
+        (waits,) = self._conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM store_projection_queue WHERE path = ?) OR EXISTS (SELECT 1 FROM store_held WHERE path = ?)",
+            (path, path)).fetchone()
+        if waits:
+            yield "store_manifest"
+            return
+        row = self._conn.execute(
+            "SELECT p.sha256, p.size, p.revision, coalesce(m.canonical_sha256, m.sha256), m.size, m.revision, m.canonical_sha256 "
+            "FROM store_pages AS p LEFT JOIN store_manifest AS m USING (path) WHERE p.path = ?", (path,)).fetchone()
+        if row[5] is None:
+            verdict.diffs.append(Diff("store_manifest:missing", "no change of the page waits, and nothing says what its file holds"))
+            return
+        if row[6] is not None:  # the file shows the relations of the page too, so its own bytes are others
+            yield "store_manifest.sha256"
+            yield "store_manifest.size"
+        verdict.diffs.extend(
+            Diff(f"store_manifest.{column}:value", f"the page has {stored_rows.show(page)}, and its file {stored_rows.show(file)}")
+            for column, page, file in zip(("sha256", "size", "revision"), row[:3], row[3:6], strict=True)
+            if page != file and (column != "size" or row[6] is None))
 
     def _owed(self) -> list[str]:
         return sensitivity_lineage._binary_debt(self._conn, -1)  # no limit
 
-    def page(self, path: str) -> Verdict:
-        """How the stored rows (the candidate's) differ from the ones that Python derives now."""
+    def page(self, path: str) -> tuple[Verdict, list[str]]:
+        """How the stored rows (the candidate's) differ from the ones that Python makes now, and which columns that leaves out."""
         self._touched.clear()
-        _names, (derived, columns) = self._derive([path])
+        _names, (derived, columns), unjudged = self._derive([path])
         stored, _columns = stored_rows.read(self._conn, STORE, self._touched)
         ours, theirs = (Twin(columns, rows, dict.fromkeys(rows), AGAIN) for rows in (derived, stored))
         verdict = Verdict()
         for address in dict.fromkeys((*derived, *stored)):
             stored_rows.row_diffs(ours, theirs, address, verdict)
-        return verdict
+        if verdict.declared[TIME]:
+            unjudged.append(f"{TIME.table}.{TIME.column}")
+        return verdict, [*unjudged, *self._file(path, verdict)]
 
 
 class Rows:
@@ -242,11 +301,15 @@ class Rows:
         """How the stored history, version and row differ from the receipt and the reply of ``save``."""
         leaf = save.leaf
         stored = self._conn.execute(
-            "SELECT e.row_id, t.collection_id, e.item_key, e.version_after, e.hash_after FROM txns AS t "
-            "JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
-        is_proved = (stored is not None and self._proved(stored[1])
-                     and leaf.get("after_item_hash") == tokens.item_version(*stored[1:]))
-        return self._standing(stored[0]) if is_proved else [stored_rows.UNPROVED]
+            "SELECT e.row_id, t.collection_id, e.item_key, e.version_before, e.hash_before, e.version_after, e.hash_after "
+            "FROM txns AS t JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
+        if stored is None or not self._proved(stored[1]):
+            return [stored_rows.UNPROVED]
+        row, *named, before, hash_before, after, hash_after = stored
+        # A row that was taken back has no version after the save, and the reply names the one that it ended.
+        said, version = ("before", (before, hash_before)) if after is None else ("after", (after, hash_after))
+        is_told = leaf.get(f"{said}_item_hash") == tokens.item_version(*named, *version)
+        return self._standing(row) if is_told else [stored_rows.UNPROVED]
 
     def _standing(self, row: int) -> list[str]:
         """The tables whose entry for the row is not the one that Python makes of its newest version.
@@ -254,16 +317,21 @@ class Rows:
         The counts of a cursor are not judged: nothing in the store says how many writes they counted.
         """
         newest = self._conn.execute(
-            "SELECT i.row_version, c.manifest_path, m.manifest_text FROM item_rows AS i JOIN collections AS c USING (collection_id) "
-            "JOIN collection_manifests AS m USING (collection_id, manifest_version) "
-            "WHERE i.row_id = ? AND i.retracted_txn IS NULL", (row,)).fetchone()
+            "SELECT i.retracted_txn, i.collection_id, i.row_version, c.manifest_path, m.manifest_text FROM item_rows AS i "
+            "JOIN collections AS c USING (collection_id) JOIN collection_manifests AS m USING (collection_id, manifest_version) "
+            "WHERE i.row_id = ?", (row,)).fetchone()
         if newest is None:
+            return ["items"]
+        retracted, collection_id, version, path, text = newest
+        if retracted is not None:
+            tables = {"items": typed_storage.require_layout(self._conn, collection_id).current_relation, "item_dates": "item_dates"}
+            present = {name for name, table in tables.items() if self._conn.execute(  # noqa: S608 - the layout names its own table
+                f"SELECT 1 FROM {table} WHERE row_id = ?", (row,)).fetchone()}
             # A row that was taken back has its own entry in the history. One that only reads so is lost to its owner.
-            taken_back = self._conn.execute(
-                "SELECT 1 FROM item_rows AS i JOIN audit_effects AS e ON e.row_id = i.row_id AND e.txn_id = i.retracted_txn "
-                "WHERE i.row_id = ? AND e.effect = 'retract'", (row,)).fetchone()
-            return [] if taken_back else ["items"]
-        version, path, text = newest
+            if self._conn.execute("SELECT 1 FROM audit_effects WHERE row_id = ? AND txn_id = ? AND effect = 'retract'",
+                                  (row, retracted)).fetchone() is None:
+                present.add("items")
+            return [name for name in tables if name in present]
         # An older version that stands again would be sound in itself: the newest entry of the history names the right one.
         (last,) = self._conn.execute(
             "SELECT version_after FROM audit_effects WHERE row_id = ? AND version_after IS NOT NULL "
@@ -421,12 +489,11 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
                 again = again or Again(conn, Path(order.vault))
 
                 def derived(again: Again = again, page: str = page) -> dict[str, Any]:
-                    verdict = again.page(page)
+                    verdict, unjudged = again.page(page)
                     classes, reason = scopes.split(page, (diff.cls for diff in verdict.diffs))
                     if reason is not None and not classes:
                         # The other rows are sound, and that is not enough to call the page equal.
                         return {"unchecked": reason, "stays": True}
-                    unjudged = [f"{TIME.table}.{TIME.column}"] if verdict.declared[TIME] else []
                     # A page stays in line until its scope set is judged, also when its other rows differ.
                     return {"classes": classes, "unjudged": [*unjudged, *filter(None, [reason])], "stays": reason is not None}
 

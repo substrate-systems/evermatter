@@ -48,6 +48,38 @@ or when the reference itself is at fault, and 2 when the run could not be made.
 The vaults are the invented ones of `read_conformance`. `cases.py` holds the saves, each followed by the reads that see
 it. Every step says what Python must answer, so a case that tests nothing fails the run.
 
+## Run long histories
+
+```
+EVERMATTER_READ_ENGINE_BINARY=<a release build of evermatter-read> \
+  PYTHONPATH=benchmarks uv run python -m write_conformance --history 1 --history 2 --steps 200 --candidate served --out <new dir>
+```
+
+A case is short. A history is some two hundred saves in a row on one vault, so it shows a fault that needs a long life:
+state that the route kept too long, a page with fifty remarks, a name that was used, freed and used again. `histories.py`
+draws it from the seed: every ported command, saves that only Python makes, refusals, and a second writer who commits
+inside one save of eight and as often between two. A command that is newly ported gets an entry in its deck of kinds, and
+from then on each seed draws another history: compare runs of a seed only where the deck is the same. The generator keeps a small model of the vault, so each step says what
+Python must answer, and one that Python answers otherwise breaks the run. A shorter history is the beginning of a longer one.
+
+Every save and its reply are judged as a step of a case is, by the same declared differences. After every tenth save both
+twins also answer a few reads and searches, and the report counts these ten saves as one comparison.
+
+The report (`histories.md`, also printed, and `histories.json`) says for each seed and layout who made the saves, what the
+core handed back and why, and how many comparisons were made and differed. For the first difference it gives the ten saves
+around it and the command that repeats it with the fewest saves. Later differences may follow from the first. The steps in
+the form of the case board are in `conformance.md`.
+
+Without any difference the run still fails when it says little: the core made less than half of the saves that ported
+commands asked for, or none for one of these commands, or none into which a second writer came, or the run ended before
+its last comparison. A short history can fail for that reason alone. The product's own daily audit judges the core's saves
+at the end, and a save that it calls into question fails the run too, named by its number, also where both twins are
+equal. The exit codes are those of the board.
+
+Python against Python must show no difference first (`--candidate python`). `--candidate doctored` runs two faulty cores
+through the history, one that leaves out a row of an index from the hundredth save on and one that loses the second
+writer's change, and fails unless each is named in the right window. It needs more than a hundred `--steps`.
+
 ## What makes two twins comparable
 
 - Both start from the same bytes at the same path, one after the other.

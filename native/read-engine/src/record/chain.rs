@@ -6,7 +6,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::{object, plan, Profile, Target};
+use super::{object, plan, Asker, Profile, Target};
 use crate::fold::Unicode;
 use crate::json::J;
 use crate::note::{back, require};
@@ -65,13 +65,13 @@ pub struct Entry<'a> {
     pub operation: &'static str,
     pub transition: &'a str,
     pub at: &'a str,
-    pub actor: &'a str,
+    pub asker: &'a Asker,
     pub why: &'a str,
-    pub request_id: &'a str,
     pub request_hash: &'a str,
     /// `effects` of the event.
     pub effects: J,
-    /// Whether what cites the version, and what cited the one before it, is known in full. One pair for each effect.
+    /// Whether what cites the version, and what cited the one before it, is known in full. One pair for each effect. A
+    /// write that makes no version has none, and an event of the older form.
     pub complete: Vec<(bool, bool)>,
     /// What the write states of the time of one row, for a write that does (`timeline.Write.member`).
     pub timeline: Option<J>,
@@ -86,6 +86,11 @@ pub struct Link {
 }
 
 impl Entry<'_> {
+    /// The form of the event (`tokens.event_hash`): the second one says too which sources a version cites.
+    fn form(&self) -> i64 {
+        if self.complete.is_empty() { 1 } else { 2 }
+    }
+
     /// Take the place after the store's last transaction. The collection's own last one must be the one that Python
     /// verified, and the store's head must be what the last row left.
     pub fn link(&self, tx: &Connection) -> Result<Link, Refusal> {
@@ -119,12 +124,6 @@ impl Entry<'_> {
 
     fn event(&self, tx: &Connection) -> Result<String, Refusal> {
         let held = self.target;
-        let store: String = tx.query_row("SELECT value FROM store_meta WHERE key='store_id'", [], |row| row.get(0))?;
-        let complete = self.complete.iter().enumerate().map(|(ordinal, (current, prior))| {
-            J::obj([
-                ("effect_ordinal", J::Int(ordinal as i64)), ("current", J::Bool(*current)), ("prior", J::Bool(*prior)),
-            ])
-        });
         let mut event = vec![
             ("transition_id", J::str(self.transition)),
             ("collection_id", J::str(&held.found.id)),
@@ -139,12 +138,23 @@ impl Entry<'_> {
             ("why", J::str(self.why)),
             ("request_hash", J::str(self.request_hash)),
             ("effects", self.effects.clone()),
-            ("store_id", J::Str(store)),
-            ("source_bindings", J::Arr(Vec::new())),
-            ("source_completeness", J::Arr(complete.collect())),
         ];
+        if self.form() == 2 {
+            let store = "SELECT value FROM store_meta WHERE key='store_id'";
+            let store: String = tx.query_row(store, [], |row| row.get(0))?;
+            let complete = self.complete.iter().enumerate().map(|(ordinal, (current, prior))| {
+                J::obj([
+                    ("effect_ordinal", J::Int(ordinal as i64)), ("current", J::Bool(*current)), ("prior", J::Bool(*prior)),
+                ])
+            });
+            event.extend([
+                ("store_id", J::Str(store)),
+                ("source_bindings", J::Arr(Vec::new())),
+                ("source_completeness", J::Arr(complete.collect())),
+            ]);
+        }
         event.extend(self.timeline.clone().map(|member| ("timeline", J::Arr(vec![member]))));
-        Ok(token("exomem-collection-event:v2", &[&object(event).canonical()]))
+        Ok(token(&format!("exomem-collection-event:v{}", self.form()), &[&object(event).canonical()]))
     }
 
     /// Move the collection to its next state (`writer._advance`), once the rows of the transaction are there.
@@ -156,6 +166,38 @@ impl Entry<'_> {
         require(moved == 1, StoreError)
     }
 
+    /// What the row of the transaction and the caller of the leaf get of the change of one row, whose version `before`
+    /// gave way to `after`, each with the hash of what it says (`records._result`).
+    pub fn receipt(
+        &self, link: &Link, key: &str, before: Option<(i64, &str)>, after: Option<(i64, &str)>,
+    ) -> Vec<(&'static str, J)> {
+        let held = self.target;
+        let id = &held.found.id;
+        let item = |at: Option<(i64, &str)>| at.map_or(J::Null, |(version, payload)| J::Str(item(id, key, version, payload)));
+        let is_plan = held.profile == Profile::Planning;
+        let (mark, name, key_name) = if is_plan {
+            ("_plan_receipt", "exomem.planning-mutation", "plan_id")
+        } else {
+            ("_record_receipt", "exomem.records-mutation", "item_key")
+        };
+        vec![
+            (mark, J::str(name)),
+            ("receipt_version", J::Int(1)),
+            ("operation", J::str(if is_plan { plan::operation(self.operation) } else { self.operation })),
+            ("collection_id", J::str(id)),
+            (key_name, J::str(key)),
+            ("before_item_hash", item(before)),
+            ("after_item_hash", item(after)),
+            ("before_container_hash", J::str(&held.found.snapshot)),
+            ("after_container_hash", J::Str(container(id, held.found.revision + 1, &link.event))),
+            ("affected_paths", J::Arr(held.pages.iter().map(J::str).collect())),
+            // A change of a present row says what it made in the hash of the item alone.
+            ("payload_hash", after.filter(|_| before.is_none()).map_or(J::Null, |(_, payload)| J::str(payload))),
+            ("outcome", J::str("committed")),
+            ("audit_correlation", J::str(self.transition)),
+        ]
+    }
+
     /// Write the row of the transaction. A trigger moves the store's head with it.
     pub fn insert(&self, tx: &Connection, link: &Link, receipt: &J) -> Result<(), Refusal> {
         let held = self.target;
@@ -163,13 +205,14 @@ impl Entry<'_> {
             "INSERT INTO txns(txn_id,transition_id,collection_id,operation,generation_before,generation_after,\
              manifest_version_before,manifest_version_after,actor,why,request_id,request_hash,receipt_json,committed_at,\
              prev_event_hash,event_hash,commit_seq,store_head_hash,timeline_version,profile_operation,event_version) \
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,2)",
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 link.id, self.transition, held.found.id, self.operation, held.found.revision, held.found.revision + 1,
-                held.manifest_version, held.manifest_version, self.actor, self.why, self.request_id, self.request_hash,
-                receipt.canonical(), self.at, held.audit_head, link.event, link.seq, link.head,
+                held.manifest_version, held.manifest_version, self.asker.audience, self.why, self.asker.request_id,
+                self.request_hash, receipt.canonical(), self.at, held.audit_head, link.event, link.seq, link.head,
                 self.timeline.as_ref().map(|_| 1),
                 (held.profile == Profile::Planning).then(|| format!("plan_{}", plan::operation(self.operation))),
+                self.form(),
             ],
         )?;
         Ok(())

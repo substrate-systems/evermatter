@@ -160,6 +160,25 @@ def settle(vault_root: Path, token: str) -> Settled:
     raise not_known() from failure
 
 
+def stands(vault_root: Path, token: str) -> bool:
+    """Whether the store holds the save of ``token``, by one read, after a core that answered and claims no save.
+
+    A core that refuses a save which it committed breaks its protocol. Python would then refuse the same save for its
+    own reason, a page that has moved on for example, and the caller would hear that nothing was saved. A store that
+    cannot be read here, such as one that is closed or gives way to files, leaves the core's word: `turn` still keeps
+    the save from landing twice.
+    """
+    from .vault_store import read
+
+    try:
+        with read.snapshot(Path(vault_root).resolve(), join_request=False) as view:
+            said = view.connection.execute("SELECT value FROM store_meta WHERE key = ?", (OUTCOME + _token(token),)).fetchone()
+    except Exception as error:  # noqa: BLE001 - see the docstring
+        logger.info("the store could not be asked for a save that the core refused (%s)", _named(error))
+        return False
+    return said is not None and said[0] == SAVED
+
+
 def _named(error: Exception) -> str:
     return str(getattr(error, "code", None) or type(error).__name__)
 

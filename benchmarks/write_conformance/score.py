@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,6 +16,7 @@ from . import compare
 from .candidate import At
 from .cases import BY_ID, SAVED
 from .declared import entries
+from .histories import History
 
 #: The reason of a step that asks the core for nothing.
 READS = "no save that it is asked for"
@@ -79,6 +81,8 @@ class Run:
     commits: Counter[str] = field(default_factory=Counter)
     #: What the daily audit says of the saves that the engine made, where the engine made them itself.
     audit: dict[str, Any] | None = None
+    #: The step of each save that the audit names.
+    audited: list[At] = field(default_factory=list)
 
 
 def score(
@@ -88,7 +92,14 @@ def score(
     python, other = (compare.Twin(twin["columns"], {}, append_only=twin["append_only"], declared=entries(name))
                      for twin in (reference, candidate))
     run = Run(fixture, layout, commits=Counter(candidate["commits"]), audit=candidate["audit"])
+    run.audited = _named(candidate)
     run.broken += [f"no call: {line}" for line in reference["unasked"]]
+    ended = [f"the {role} twin ended at {twin['ended']}" for role, twin in (("reference", reference), ("candidate", candidate))
+             if twin.get("ended")]
+    run.broken += ended
+    if ended:  # what both twins did before that is still compared
+        both = min(len(reference["steps"]), len(candidate["steps"]))
+        reference, candidate = ({**twin, "steps": twin["steps"][:both]} for twin in (reference, candidate))
     if [step["at"] for step in reference["steps"]] != [step["at"] for step in candidate["steps"]]:
         run.broken.append(f"{fixture}: the twins did not run the same steps")
         return run
@@ -112,7 +123,7 @@ def score(
         # Python's twin brought its index up to another writer's pages before its own save. The core reads the store, so
         # its twin finds the index where that writer left it.
         behind = ours["titles_behind"] or leaves_behind
-        leaves_behind = ours["titles_moved"] and theirs["python_made"] is None
+        leaves_behind = ours["titles_moved"] and not theirs["titles_moved"] and theirs["python_made"] is None
         if behind != theirs["titles_behind"]:
             verdict.diffs.append(Diff("title_index:behind", f"before the step: python {behind} / "
                                                             f"candidate {theirs['titles_behind']}"))
@@ -124,10 +135,18 @@ def score(
     for name, twin in (("python", reference), ("candidate", candidate)):
         if twin["proofs"]["integrity"] != ["ok"]:
             run.broken.append(f"{fixture}: SQLite's integrity check of the {name} store: {twin['proofs']['integrity'][:3]}")
-    if reference["proofs"]["chain"] != candidate["proofs"]["chain"]:
+    # A twin that ended early has a longer chain or a shorter one, which says nothing of the steps that both did.
+    if not ended and reference["proofs"]["chain"] != candidate["proofs"]["chain"]:
         run.steps[-1].diffs.append(Diff("chain:value", f"python {reference['proofs']['chain']} / "
                                                        f"candidate {candidate['proofs']['chain']}"))
     return run
+
+
+def _named(twin: dict[str, Any]) -> list[At]:
+    """The steps of the saves that the audit gives as examples: each stored its own token."""
+    tokens = [example["token"] for example in (twin["audit"] or {}).get("examples", ())]
+    return [At(*step["at"]) for step in twin["steps"]
+            if tokens and any(token in str(row) for row in step["changed"].values() if row for token in tokens)]
 
 
 def _why(reply: Any) -> str:
@@ -165,3 +184,34 @@ def idle(runs: list[Run]) -> list[str]:
     made = {step.tool for step in asked if step.python_made is None}
     return [f"{tool}: the engine made none of these saves, so the run proves nothing about them"
             for tool in dict.fromkeys(step.tool for step in asked) if tool not in made]
+
+
+def compared(history: History, run: Run) -> int:
+    """How many of the history's comparisons were made: both twins reached the end of that window."""
+    reached = max((step.at.step for step in run.steps if step.at != OPENING), default=-1)
+    return sum(last <= reached for last in history.checks)
+
+
+def by_core(history: History, run: Run, commands: Sequence[str]) -> tuple[Counter[str], Counter[str]]:
+    """The saves that ported commands asked for, by command, and those of them that the core made."""
+    judged = {step.at.step: step for step in run.steps if step.at != OPENING}
+    asked = [save for save in history.saves if save.step in judged and save.command in commands]
+    return Counter(save.command for save in asked), Counter(save.command for save in asked if judged[save.step].python_made is None)
+
+
+def thin(history: History, run: Run, commands: Sequence[str]) -> list[str]:
+    """Why this run of a history says little about the core, though nothing in it may differ: Python makes in both twins what
+    the core hands back. ``commands`` are those that the core saves, or none where the candidate is no core."""
+    found = []
+    if (made := compared(history, run)) < len(history.checks):
+        found.append(f"the run ended before its last comparison: {made} of {len(history.checks)} were made")
+    if not commands:
+        return found
+    asked, core = by_core(history, run, commands)
+    if 2 * core.total() < asked.total():
+        found.append(f"the core made {core.total()} of the {asked.total()} saves that ported commands asked for, less than half")
+    found += [f"{command}: the core made none of its {asked[command]} saves" for command in commands if not core[command]]
+    judged = {step.at.step: step for step in run.steps if step.at != OPENING}
+    if not any(save.other and save.step in judged and judged[save.step].python_made is None for save in history.saves):
+        found.append("no second writer came between a plan and a commit that the core then made")
+    return found

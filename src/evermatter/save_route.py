@@ -50,8 +50,9 @@ logger = logging.getLogger(__name__)
 SETTING_PREFIX = "EVERMATTER_SAVE_CORE_"
 #: The config file's switches: ``on`` or ``off`` by public command.
 CONFIG_KEY = "save_core"
-#: The public commands that the core can save, and the parts of the state that it plans each one from. `Kept` keeps those
-#: of a page. Those of a row, ``record`` and ``plans``, are read for each save, for what its caller may see.
+#: What the core can save, and the parts of the state that it plans each one from: a public command, or `_OPERATIONS`'
+#: name for some operations of the write door. `Kept` keeps the parts of a page. Those of a row, ``record`` and
+#: ``plans``, are read for each save, for what its caller may see.
 _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "add_observation": ("inputs", "note"),
     "create_note": ("inputs", "note", "new_page"),
@@ -62,6 +63,11 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "edit_record": ("record",),
     "add_plan_item": ("record", "plans"),
     "edit_plan_item": ("record", "plans"),
+    "change_records": ("record",),
+}
+#: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
+_OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
+    "records.retract": "change_records",
 }
 #: The ported commands whose saves may go to the core. Every other one stays off by name until a release adds it here.
 _OPEN: tuple[str, ...] = ("add_observation",)  # nosemgrep: ep-word-set -- the commands that this release may switch on
@@ -72,7 +78,7 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "edit_memory": ("edit_note",),
     "replace_memory": ("supersede_note",),
     "episode_memory": ("save_episode",),
-    "record_memory": ("add_record", "edit_record"),
+    "record_memory": ("add_record", "edit_record", "change_records"),
     "plan_memory": ("add_plan_item", "edit_plan_item"),
 }
 #: What the core may spend on a save. The client waits one second longer, and settling a silent core needs the rest of
@@ -176,7 +182,7 @@ class Route:
         #: Held while the core gets its grant and while it is closed, so that no grant outlives an exclusive window.
         self._turn = threading.Lock()
         self._stale = threading.Event()
-        #: The time-outs since the core's last save. From `_SILENCES` on, no save waits for it.
+        #: The time-outs since the core's last answer. From `_SILENCES` on, no save waits for it.
         self._silent = 0
         #: Whether a thread waits for the core to answer again, and the lock that both change under.
         self._resting, self._hearing = False, threading.Lock()
@@ -237,11 +243,13 @@ class Route:
     def heard(self, reason: str | None) -> None:
         """Count the core's time-outs in a row; ``reason`` is None for a save that it made.
 
+        Every answer ends the row, a refusal too. A lost connection is no answer, and its name starts with `engine_`.
+
         A core that hangs costs each save its whole wait until the manager replaces it. So after a few of them the
         saves stay here, until the core, or the one in its place, answers again.
         """
         with self._hearing:
-            if reason is None:
+            if reason is None or not reason.startswith("engine_"):
                 self._silent = 0
             elif reason == "engine_timeout":
                 self._silent += 1
@@ -297,19 +305,23 @@ def _route(root: Path) -> Route:
         return _ROUTES[root]
 
 
-def _state(route: Route, public: str, asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
-    """What the core plans this command's save from, with the places of the pages that it ``asked`` for."""
+def _state(
+    route: Route, public: str, asked: Iterable[str] = (), call: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """What the core plans this command's save from, with the places of the pages that it ``asked`` for.
+
+    ``call`` is the save's own arguments, for the state that depends on them."""
     if "record" not in (owners := _PORTED[public]):
         return route.state(owners, asked)
     from . import save_state_records
 
-    return save_state_records.state(route.root, plans="plans" in owners)
+    return save_state_records.state(route.root, plans="plans" in owners, call=call)
 
 
 def _meant(command: Any, arguments: Mapping[str, Any]) -> str:
     """The public command that a call counts for which no tool can spell: the one whose operation it selects."""
     tools, carried = public_surface.public_surface().tools, _CARRIED[command.name]
-    selected = (public for public in carried for route in tools[public].routes
+    selected = (public for public in carried if public in tools for route in tools[public].routes
                 if route.command == command.name and route.when.items() <= arguments.items())
     return next(selected, carried[0])
 
@@ -323,7 +335,8 @@ def run(
     if not any(map(is_on, carried)):
         return command.leaf(*injected, **arguments), None
     tool, wire = public_surface.spelled(command, arguments)
-    public = tool or _meant(command, arguments)
+    is_grouped = tool == public_surface.DOORS["write"]
+    public = _OPERATIONS.get(wire["operation"]) if is_grouped else tool or _meant(command, arguments)
     if public not in carried or not is_on(public):  # another operation of the grouped command
         return command.leaf(*injected, **arguments), None
     token = save_protocol.new_token()
@@ -347,19 +360,23 @@ def _save(
 ) -> dict[str, Any]:
     """The terminal of a save that the core committed. Raises `_Passed` while this process may still save instead."""
     try:
-        request = _request(manager, root, public, token, key=key, public_key=public_key)
+        request = _request(manager, root, public, token, wire, key=key, public_key=public_key)
     except _Passed:
         raise
     except Exception as error:  # noqa: BLE001 - the core knows nothing of this save yet, so it is served here
         logger.warning("a save could not be put to the save core (%s)", type(error).__name__,
                        exc_info=logger.isEnabledFor(logging.DEBUG))
         raise _Passed("error") from None
-    route, frame = request
-    reply = _ask(route, public, dict(wire), token, frame, partial(_confirm, manager, root))
+    route, frame, stands = request
+    confirm: Callable[[int], str | None] = partial(_confirm, manager, root)
+    if stands is not None:
+        confirm = partial(_unless_moved, confirm, stands)
+    reply = _ask(route, public, dict(wire), token, frame, confirm)
     route.heard(reply.reason)
     if reply.skew is not None:
         logger.warning("the save core gave a save back, because the state does not fit: %s", reply.skew)
-    if reply.status == save_protocol.UNSETTLED:
+    if reply.status == save_protocol.UNSETTLED or (
+            reply.status != save_protocol.SAVED and save_settle.stands(root, token)):
         settled = save_settle.settle(root, token)
         reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=settled.result, intents=settled.intents) \
             if settled.saved else save_protocol.SaveReply(save_protocol.REFUSED, reply.reason)
@@ -375,7 +392,7 @@ def _save(
 
 def _ask(
     route: Route, public: str, wire: dict[str, Any], token: str, frame: dict[str, Any],
-    confirm: Callable[[int], str],
+    confirm: Callable[[int], str | None],
 ) -> save_protocol.SaveReply:
     """The core's reply, once it has the place of each page that it needs. A core that names a page has saved nothing."""
     until, named = time.monotonic() + BUDGET_MS / 1000, set[str]()
@@ -386,7 +403,7 @@ def _ask(
             break
         named.update(reply.unplaced)
         try:
-            frame = {**frame, "state": _state(route, public, reply.unplaced)}
+            frame = {**frame, "state": _state(route, public, reply.unplaced, wire)}
         except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))
@@ -407,11 +424,19 @@ def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
     return Context().run(read_engine_client.governance_digest, root)
 
 
+def _unless_moved(confirm: Callable[[int], str | None], stands: Callable[[], bool], fencing_token: int) -> str | None:
+    """What ``confirm`` answers, or no policy at all once a file or a setting that the state was read from has changed."""
+    return confirm(fencing_token) if stands() else None
+
+
 def _request(
-    manager: LeaseManager, root: Path, public: str, token: str, *, key: str | None, public_key: str | None,
-) -> tuple[Route, dict[str, Any]]:
-    """The route of this save and what it tells the core, once the save's claim holds ``token``."""
-    from . import save_state_rows, vault, write_intake, writer_lease
+    manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
+    key: str | None, public_key: str | None,
+) -> tuple[Route, dict[str, Any], Callable[[], bool] | None]:
+    """The route of this save and what it tells the core, once the save's claim holds ``token``.
+
+    The third part tells of a row whether what its state was read from beside the store is still the same."""
+    from . import save_state_records, save_state_rows, vault, write_intake, writer_lease
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
@@ -429,7 +454,8 @@ def _request(
     # Read before the state, so that a policy that changes while the state is read is another one at the commit.
     digests = {"governance": read_engine_client.governance_digest(root)}
     try:
-        state = _state(route, public)
+        stands = save_state_records.watch(root) if "record" in _PORTED[public] else None  # and before the state too
+        state = _state(route, public, call=wire)
     except save_state_rows.Unstated:
         raise _Passed("unstated") from None
     except OpError as error:
@@ -449,7 +475,7 @@ def _request(
     except Exception:
         manager.idempotency.core_refused(key)
         raise
-    return route, {"principal": who_frame, "given": given, "store": store, "digests": digests, "state": state}
+    return route, {"principal": who_frame, "given": given, "store": store, "digests": digests, "state": state}, stands
 
 
 def committed(vault_root: Path | None) -> None:
