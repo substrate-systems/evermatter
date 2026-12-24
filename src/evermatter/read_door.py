@@ -85,9 +85,6 @@ REPLY_BYTES = 2 * 1024 * 1024
 AGAIN = "again"
 #: How long the door may take to compare a shadowed read and to keep the result, once the worker's reply ended.
 SETTLE_SECONDS = 10.0
-#: How many times longer than the last one took the next read waits that the worker answers only for a comparison: a
-#: served one of its command, or one that needs a whole map. So they take at most a fiftieth of one worker thread.
-SAMPLE_PAUSE = 50
 
 #: The worker's status for a caller that proved no identity. Its request says nothing of any reader's use.
 NOT_LET_IN = (401, 403)
@@ -246,8 +243,8 @@ def pass_reason(value: bytes) -> str | None:
 
 #: What the read that this context serves in the worker leaves to record, for the shadow that asked for it.
 _LEFT: ContextVar[list[str] | None] = ContextVar("evermatter_read_door_left", default=None)
-#: Whether the service itself asks, only to compare the two readers: ``again``, or ``anew`` when the read repeats a recall
-#: that was compared. Empty for a caller's own read.
+#: Whether the service itself asks, only to compare the two readers: ``again``, or ``anew`` when the read repeats one that
+#: was compared. Empty for a caller's own read.
 _AGAIN: ContextVar[bytes] = ContextVar("evermatter_read_door_again", default=b"")
 #: The shadowed reads' marks by the copy's id, with the time at which each read ended. The door asks for its copy's
 #: once the worker's reply is whole, and never later than ``SETTLE_SECONDS`` after it. They are kept that long however
@@ -313,7 +310,7 @@ def asked_again() -> bool:
 
 
 def asked_anew() -> bool:
-    """Whether this read repeats the comparison of a recall. It then answers from what the store holds now, and from no earlier build
+    """Whether this read repeats a comparison. It then answers from what the store holds now, and from no earlier build
     that this process still serves to callers."""
     return _AGAIN.get() == b"anew"
 

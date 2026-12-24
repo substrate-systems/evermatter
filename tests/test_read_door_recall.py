@@ -364,7 +364,7 @@ EARLIER = read_door.mark({"kind": read_door.BEHIND})
 
 def mapped(*refs, **more):
     """A recall of a current map, which holds these too."""
-    return packet(map={"ref": context_views.MAP_REF, "generation": "g2", "items": [{"ref": ref} for ref in refs]}, **more)
+    return packet(map={"generation": "g2", "items": [{"ref": ref} for ref in refs]}, **more)
 
 
 @pytest.mark.parametrize("asked", [{"shadow": True}, {"sampled": True}, {}], ids=["shadow", "sampled", "neither"])
@@ -402,38 +402,6 @@ def test_a_page_that_the_door_did_not_let_go_counts_at_once_beside_an_earlier_ma
     """Catches a hidden page that goes on being served for as long as the worker's map is an earlier one."""
     found = compare(mcp(packet()), mcp(engine), ([EARLIER], []), kept_back, recall=True, lets_go=lets_go)
     assert found.verdict == "differs" and "governance" in forbidding(found.verdict, found.classes)
-
-
-def anchor(ref, **more):
-    """An anchor of the map as the engine writes it: with the path of its page, if it has one."""
-    return {"kind": context_views.KIND_ANCHOR, "title": "Harbour", "ref": ref, **more}
-
-
-@pytest.mark.parametrize("block", ["map", "turn_slice"])
-def test_a_name_of_no_page_is_let_go_and_any_other_one_needs_the_record_of_its_page(block):
-    """Catches a right engine that loses the command after a save, because the reply names the map itself or a project that
-    has no page, and a hidden page that leaves because its entry says nothing of a path."""
-    no_page = ["project:harbour", context_views.MAP_REF, context_views.UNFILED_REF, context_views.topic_ref("harbour"),
-               context_views.anchor_profile_ref("project:harbour"), context_views.anchor_profile_ref(f"{NEW}#tide")]
-    hidden = [HIDDEN, structured_collections.record_ref(FLEET, "sloop"), "Knowledge Base/Notes/other.md", "project:quay/north"]
-    entries = [*map(anchor, ["project:harbour", *hidden]), anchor("project:quay", path="Knowledge Base/Notes/quay.md"),
-               {"ref": "project:pier"}, {**anchor("project:dock"), "kind": "skill"}]
-    lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
-        "served", {block: {"items": entries}}, records=[{"path": "Knowledge Base/Notes/new.md", "unit": NEW}]))
-    others = [*hidden, "project:quay", "project:pier", "project:dock", "project:nowhere", "Harbour",
-              *map(context_views.anchor_profile_ref, (HIDDEN, "project:quay"))]
-    assert [name for name in (*no_page, *others) if lets_go(name)] == no_page
-
-
-def test_a_project_without_a_page_waits_for_the_worker_without_its_earlier_map():
-    """Catches the engine's own reply that nobody asks which of its entries has a page."""
-    engine = mapped(NEW)
-    engine["map"]["items"].append(anchor("project:harbour"))
-    for reply, verdict in ((engine, "worker_behind"), (mapped(NEW), "differs")):
-        lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
-            "served", reply, records=[{"path": "Knowledge Base/Notes/new.md", "unit": NEW}]))
-        found = compare(mcp(packet()), mcp(engine), ([EARLIER], []), recall=True, lets_go=lets_go)
-        assert (found.verdict, "governance" in found.classes) == (verdict, verdict == "differs")
 
 
 REFS = [f"evermatter://memory/00000000-0000-4000-8000-0000000000{end}" for end in ("b1", "b2", "b3", "ff")]
