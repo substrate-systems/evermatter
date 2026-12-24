@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.260.0](https://github.com/substrate-systems/evermatter/compare/v0.259.2...v0.260.0) (2026-12-24)
+
+
+### Features
+
+* **read:** read more pages in the engine, and use Python when it is wrong ([#4437](https://github.com/substrate-systems/evermatter/issues/4437)) ([a352700](https://github.com/substrate-systems/evermatter/commit/a352700aeb462ee45bd6c51e80a0fe68d6cd0519))
+
 ## [0.259.2](https://github.com/substrate-systems/evermatter/compare/v0.259.1...v0.259.2) (2026-12-24)
 
 
