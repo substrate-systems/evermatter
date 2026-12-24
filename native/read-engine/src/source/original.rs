@@ -39,8 +39,6 @@ use crate::sha256::hex_digest;
 /// How the audit rows name the save, and how the log of the writes does.
 const COMMAND: &str = "capture_source";
 const LOGGED: &str = "add";
-/// What Python may add to the answer of this save, which the engine does not look for (`corpus_aware`).
-const ADVICE_SKIPPED: [&str; 2] = ["near_duplicate", "overlap"];
 /// The name of a title without letters, the most letters of a name, and those of a reason in the log.
 const UNNAMED: &str = "untitled";
 const SLUG: usize = 100;
@@ -247,7 +245,6 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     ];
     let leaf = J::obj(leaf.into_iter().flatten());
     let answer = committed(given, ("path", J::str(&path)), warnings_count, leaf, &[]);
-    let skipped = J::Arr(ADVICE_SKIPPED.iter().map(|name| J::str(*name)).collect());
     let logged = J::obj([("tool", J::str(LOGGED)), ("cited_sources", J::Arr(Vec::new()))]);
     Ok(Plan {
         operation: COMMAND.to_owned(),
@@ -260,7 +257,9 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         records: None,
         derived: Some(Arc::new(inputs)),
         collection_free: true,
-        intents: vec![J::obj([("advice_skipped", skipped)]), J::obj([("logged", logged)])],
+        // No `advice_skipped`: a source is no write for Python's reminder after a pause, and what the source is near to
+        // the door says itself (`save_route._advise_text`).
+        intents: vec![J::obj([("logged", logged)])],
         finish: Box::new(move |_| answer),
     })
 }
