@@ -1058,7 +1058,8 @@ jobs:
               native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py \
               native/test_read_units_parity.py native/test_search_parity.py native/test_vector_search_parity.py \
               native/test_recall_*parity.py native/test_folded_names_parity.py native/test_search_hunt.py native/test_recall_hunt.py \
-              native/test_recall_day_hunt.py native/test_review_R1.py native/test_review_R2.py native/test_review_R3.py native/test_review_R4.py
+              native/test_recall_day_hunt.py native/test_review_R1.py native/test_review_R2.py native/test_review_R3.py native/test_review_R4.py \
+              native/test_review_L1.py
           # The read door in the real service, and the owner steps that replace a store the engine holds open.
           PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_door_search.py \
               native/test_read_door_recall.py native/test_read_engine_store_swap.py

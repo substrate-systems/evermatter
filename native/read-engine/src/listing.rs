@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::held::Root;
 use crate::protocol::Reason;
 
 #[cfg(target_os = "linux")]
@@ -26,15 +27,15 @@ mod tree {
     pub enum Tree {}
 
     impl Tree {
-        pub fn open(_root: &Path, _most: Option<usize>) -> Result<Option<Tree>, Reason> {
-            Ok(None)
+        pub fn open(_root: &Root, _most: Option<usize>) -> Option<Tree> {
+            None
         }
 
-        pub fn is_current(&mut self, _root: &Path, _deadline: Instant) -> Result<bool, Reason> {
+        pub fn is_current(&mut self, _root: &Root, _deadline: Instant) -> Result<bool, Reason> {
             match *self {}
         }
 
-        pub fn folder(&mut self, _path: &str, _deadline: Instant) -> Result<Arc<Folder>, Reason> {
+        pub fn folder(&mut self, _root: &Root, _path: &str, _deadline: Instant) -> Result<Arc<Folder>, Reason> {
             match *self {}
         }
 
@@ -123,17 +124,19 @@ impl Listing {
         walk: impl Fn(Read) -> Result<T, Reason>,
     ) -> Result<T, Reason> {
         if let Some(mut turn) = self.turn(deadline)? {
+            // Open for this request alone: nobody can take out a drive on which a folder is open.
+            let held = Root::open(root).map_err(|_| Reason::NameUnresolved)?;
             let current = match &mut turn.tree {
-                Some(tree) => tree.is_current(root, deadline)?,
+                Some(tree) => tree.is_current(&held, deadline)?,
                 None => false,
             };
             if !current {
                 // The old tree gives its watches back before the new one takes any.
                 turn.tree = None;
-                turn.tree = Tree::open(root, self.most)?;
+                turn.tree = Tree::open(&held, self.most);
             }
             if let Some(tree) = &mut turn.tree {
-                let found = walk(&mut |folder: &str| tree.folder(folder, deadline));
+                let found = walk(&mut |folder: &str| tree.folder(&held, folder, deadline));
                 if !tree.is_refused() {
                     return found;
                 }
