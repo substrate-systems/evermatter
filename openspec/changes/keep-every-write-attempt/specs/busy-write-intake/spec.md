@@ -589,6 +589,17 @@ The serving process SHALL sweep at start and every 30 s, in bounded batches; wit
 - **WHEN** a claim is `executing` and its owner lock is held
 - **THEN** the sweep writes nothing for it
 
+#### Scenario: A resend arrives while the sweep ends the claim
+
+- **WHEN** a sweep reads how a dead save ended, and the same call is sent again
+- **THEN** the call waits until the sweep has ended the claim, for at most its own wait
+- **AND** the call then saves, or answers from what the intake holds for it, and the page holds the content once
+
+#### Scenario: A resend waits for a send that ends unknown
+
+- **WHEN** a call waits for an equal send that is running, and that send ends with an unknown outcome
+- **THEN** the waiting call answers `MUTATION_OUTCOME_UNKNOWN` and does not save
+
 #### Scenario: An intake replay claim is left to the drainer
 
 - **WHEN** a claim in the intake namespace is `executing` and its process died

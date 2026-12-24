@@ -4757,6 +4757,7 @@ class IdempotencyStore:
                 replace_unknown = True
                 continue
             if disposition == "pending":
+                swept = stored is True
                 waited = self._wait_for_terminal(
                     key,
                     digest,
@@ -4771,8 +4772,10 @@ class IdempotencyStore:
                     # The waiter already acquired the new attempt under the SQLite transaction.
                     break
                 disposition, stored = waited
-                if disposition == "outcome_unknown":
-                    continue  # a sweep ended the claim meanwhile, and the intake may hold the call for it
+                if disposition == "outcome_unknown" and swept and not replace_unknown:
+                    # A sweep ended the claim, and the intake may hold the call for it. Another send that ended
+                    # unknown may have saved, so its waiter answers unknown.
+                    continue
             source_result = source_result_custody.current(self)
             if source_result is not None and disposition in {"completed", "canonical_resume"}:
                 stored = source_result.decode(stored)
@@ -5717,7 +5720,8 @@ class IdempotencyStore:
                 None, self._read_exact_evidence(commit_evidence, row[0], attempt)
             )
         if state in {"pending", "reserved", "executing"}:
-            return "pending", None
+            # A sweep that ends a dead claim owns it under its own id; the attempt's id stays.
+            return "pending", row[4] is not None and row[5] is not None and row[4] != row[5]
         if state in {"abandoned", "outcome_unknown"}:
             # An older release reads the state alone; this one also reads a `_HeadUnreported` commit's record.
             return "outcome_unknown", _HeadReportOwed.from_json(row[2]) if state == "outcome_unknown" else None

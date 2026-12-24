@@ -4238,6 +4238,61 @@ def test_precommit_failure_releases_pending_receipt_once(
     assert deletes == 1
 
 
+@pytest.mark.parametrize("earlier_unknown", [False, True], ids=["a first send", "a resend after an unknown one"])
+def test_a_send_that_waited_on_one_that_ended_unknown_does_not_save_again(tmp_path: Path, earlier_unknown: bool) -> None:
+    """Catches a second copy: two equal sends run, and the one that saves ends without a proof of it. The one that
+    waited then took the key and saved the same content again."""
+    path = tmp_path / "state" / "idempotency.sqlite"
+    waiter, saver = IdempotencyStore(path), IdempotencyStore(path)
+    saves: list[str] = []
+    saving, waiting = threading.Event(), threading.Event()
+
+    def unproved(name: str) -> None:
+        saves.append(name)
+        raise writer_lease_module._PostCommitOutcomeUncertain()
+
+    def save() -> None:
+        saving.set()
+        assert waiting.wait(30)
+        unproved("the saver")
+
+    def run_saver() -> None:
+        with pytest.raises(OpError):
+            saver.run("key", "digest", save, unknown_hold=lambda: None)
+
+    other = threading.Thread(target=run_saver, daemon=True)
+
+    def saver_takes_the_key() -> None:
+        other.start()
+        assert saving.wait(30)
+
+    def hold() -> None:
+        """The waiter's look at the intake holds nothing; the saver takes the key right after it."""
+        if not other.ident:
+            saver_takes_the_key()
+
+    wait = waiter._wait_for_terminal
+
+    def waits(*arguments: object, **options: object) -> object:
+        waiting.set()
+        return wait(*arguments, **options)
+
+    waiter._wait_for_terminal = waits  # type: ignore[method-assign]
+    if earlier_unknown:
+        with pytest.raises(OpError):
+            saver.run("key", "digest", lambda: unproved("the first send"))
+    else:
+        saver_takes_the_key()
+    before = len(saves)
+
+    with pytest.raises(OpError) as answered:
+        waiter.run("key", "digest", lambda: saves.append("the waiter"), unknown_hold=hold)
+    other.join(30)
+
+    assert answered.value.code == "MUTATION_OUTCOME_UNKNOWN"
+    assert saves[before:] == ["the saver"]
+
+
 def test_a_save_that_failed_drops_its_own_claim_and_not_the_one_that_replaced_it(tmp_path: Path) -> None:
     """Catches a second copy: an attempt that lost its claim fails late and deletes the claim of the retry, which is
     saving. The next send then finds no claim and saves again."""
