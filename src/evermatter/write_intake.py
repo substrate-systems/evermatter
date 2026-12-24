@@ -4623,6 +4623,8 @@ class ReceiptDelivery:
     unverified_cleared: bool = False
     #: The vault and caller scopes whose `unsettled_writes` block the reply carries after release.
     unsettled: tuple[Path, tuple[str, ...]] | None = None
+    #: The reply is a recall that fits a size, so its block takes the short form (`brief_unsettled`).
+    unsettled_brief: bool = False
     reference_started: float | None = None
     reference_found: bool = False
     stored_details: bool = False
@@ -4663,7 +4665,10 @@ class ReceiptDelivery:
         return self.admission or self.read_reservation is not None
 
     def pending_unsettled(self) -> dict[str, Any] | None:
-        return _pending_unsettled(*self.unsettled) if self.unsettled is not None else None
+        if self.unsettled is None:
+            return None
+        block = _pending_unsettled(*self.unsettled)
+        return _brief_block(block) if self.unsettled_brief and block is not None else block
 
     def check_release(self, principal: RequestPrincipal, *, has_unsettled: bool) -> bool:
         """Check transport release after the reply and any `unsettled_writes` block have been prepared."""
@@ -4804,17 +4809,22 @@ def _later_save_next_step(count: int) -> str:
             f"{_LATER_SAVE_CHECK}")
 
 
+#: Where the summary says that a kept save's redeem call stands: in its own entry, or once for all in a recall reply.
+_REDEEM_IN_ENTRY = "with the call in its entry"
+_REDEEM_ONCE = "with redeem_call and its ref"
 #: The block's own note of what `user_summary` takes from it; `render_unsettled_writes` removes it from every reply.
 _SPOKEN = "spoken_summary"
 
 
 def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
-                        later_names: Sequence[str] = (), later: int = 0, past: int = 0) -> str:
+                        later_names: Sequence[str] = (), later: int = 0, past: int = 0,
+                        for_person: bool = False) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics.
 
     `past` counts failed and kept saves whose naming window has ended: the sentence counts them and names the review
     that lists them, with no title or reference. Only when it counts nothing else does it say when to tell the person.
+    `for_person` leaves out how the agent redeems a kept save.
     """
     sentences = []
     if own:
@@ -4844,8 +4854,8 @@ def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
         if kept > len(kept_names):
             listed += f" and {kept - len(kept_names)} more"
         each = _plural(kept, "it", "each one")
-        sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
-                         f"named, then redeem {each} with the call in its entry.")
+        step = "." if for_person else f": fix what the refusal named, then redeem {each} {_REDEEM_IN_ENTRY}."
+        sentences.append(f"Not saved earlier: {listed}. The input is kept{step}")
     if past:
         from . import write_intake_notice
 
@@ -5143,9 +5153,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     )
     summary = sentence(can_gather=can_gather, past=past)
     # An agent repeats the reply's `user_summary` as it stands, so that takes only the saves that are not past their
-    # window: no count of the older ones and no note of the retired ones. How to prepare a dismissal is for the agent,
-    # so it stays in the block's own summary.
-    spoken = sentence(can_gather=False)
+    # window: no count of the older ones and no note of the retired ones. How to redeem a save or prepare a dismissal
+    # is for the agent, so it stays in the block's own summary.
+    spoken = sentence(can_gather=False, for_person=True)
     if summary and retired:
         # Beside what it announces only: a block of old saves alone is silent about them, as the notice is.
         summary += " " + write_intake_notice.OLDER_IN_REVIEW
@@ -5236,6 +5246,36 @@ def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
     if isinstance(summary, str) and summary and spoken:
         rendered["user_summary"] = f"{summary} {spoken}" if summary.endswith(".") else f"{summary}. {spoken}"
     return rendered
+
+
+def _brief_block(block: dict[str, Any]) -> dict[str, Any]:
+    """The `unsettled_writes` block with the redeem call once for all the saves that differ in their reference only.
+
+    Each entry still names its call. An entry whose call has an override to fill keeps its own call whole.
+    """
+    from .write_intake_kept import REDEEM_OPERATION, redeem_call
+
+    alike = [save for save in block.get("saves", ()) if save.get("redeem") == redeem_call(save["ref"])]
+    if len(alike) < 2 or len(alike) < sum(save["state"] == KEPT_STATE for save in block["saves"]):
+        return block
+    shared = {save["ref"] for save in alike}
+    return {
+        **block, "summary": block["summary"].replace(_REDEEM_IN_ENTRY, _REDEEM_ONCE),
+        "redeem_call": redeem_call("<ref>"),
+        "saves": [{**save, "redeem": REDEEM_OPERATION} if save["ref"] in shared else save for save in block["saves"]],
+    }
+
+
+def brief_unsettled(result: dict[str, Any]) -> dict[str, Any]:
+    """`result`, a recall that has to fit a size, with the short form of its `unsettled_writes` block.
+
+    A signed login gets its block from the transport after the final login check, so this marks the delivery for it.
+    """
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is not None and delivery.unsettled is not None:
+        delivery.unsettled_brief = True
+    block = result.get("unsettled_writes")
+    return {**result, "unsettled_writes": _brief_block(block)} if isinstance(block, dict) else result
 
 
 def unsettled_room() -> int:

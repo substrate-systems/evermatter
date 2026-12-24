@@ -2081,6 +2081,7 @@ def fitted_recall(
         served_context,
         working_set,
         working_set_learning,
+        write_intake,
     )
 
     added = {key: reply[key] for key in appended}
@@ -2093,6 +2094,7 @@ def fitted_recall(
     if pending is not None:
         added["update_notice"] = pending[0]
     size = working_set.clamp_budget(arguments.get("max_chars"))
+    released = write_intake.brief_unsettled(released)
     # A packet too small for the policy has none in full detail either: `with_owed` adds it for the fit alone.
     policy_in_full = "capture_policy" in released
     released = capture_carrier.with_owed(
