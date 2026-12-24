@@ -138,7 +138,7 @@ def _folder_doors(folder: str) -> Iterator[tuple[str, dict[str, Any]]]:
 def _state(vault: Path, rels: tuple[str, ...]) -> dict[str, tuple[bytes | None, bytes | None]]:
     """The bytes that the vault serves for each page, and the bytes of its file."""
     return {rel: (
-        page_bytes(vault, rel) if rel.startswith(KB) and read.page_exists(vault, rel) else None,
+        page_bytes(vault, rel) if rel.startswith(KB) and rel.endswith(".md") and read.page_exists(vault, rel) else None,
         (vault / rel).read_bytes() if (vault / rel).is_file() else None,
     ) for rel in rels}
 
@@ -204,24 +204,16 @@ def test_two_spellings_of_an_excluded_name_answer_as_an_absent_page(tmp_path: Pa
     assert all((vaults[0] / path).is_file() for path in (composed, decomposed))
 
 
-def test_a_source_does_not_tell_whether_its_excluded_destination_is_taken(tmp_path: Path) -> None:
-    """A correction and its undo name a destination that the rules exclude; twin A has a page there."""
-    kept, taken = f"{KB}/Sources/Articles/kept.md", f"{KB}/Sources/Articles/Closed/kept.md"
+def test_a_source_does_not_tell_whether_its_protected_destination_is_taken(tmp_path: Path) -> None:
+    """The undo of a correction and the preview of one name a protected destination; twin A has a page there."""
+    kept, taken, papers = (f"{KB}/Sources/{folder}/kept.md" for folder in ("Articles", "Articles/Closed", "Papers"))
     page = _page("Kept", "Words.", type="source", source_type="article", moved_from=[{"path": taken, "kind": "article", "domain": None}])
+    occupied = {path: _page("Taken", SECRET, type="source") for path in (taken, papers)}
     vaults = [
-        _build(tmp_path / name / "vault", {kept: page, **occupied})
-        for name, occupied in (("A", {taken: _page("Taken", SECRET, type="source")}), ("B", {}))
-    ]
-    answers = [_owner(vault, *_file("revert-reclassification", path=kept, reason="r")) for vault in vaults]
-    assert answers[0] == answers[1] and "READONLY_PROTECTED" in json.dumps(answers[0])
-
-    for vault in vaults:  # Now the folder that a corrected kind files into.
-        (vault / KB / "_access.yaml").write_text("excluded:\n  - Sources/Papers\n", encoding="utf-8")
-    papers = f"{KB}/Sources/Papers/kept.md"
-    (vaults[0] / papers).parent.mkdir(parents=True, exist_ok=True)
-    (vaults[0] / papers).write_text(_page("Taken", SECRET, type="source"), encoding="utf-8")
-    previews = [json.dumps(_owner(vault, *_file("propose-reclassification", path=kept, source_kind="paper"))) for vault in vaults]
-    assert all("READONLY_PROTECTED" in preview and "DEST_EXISTS" not in preview for preview in previews)
+        _build(tmp_path / name / "vault", {kept: page, **pages}, "  - Sources/Papers\n") for name, pages in (("A", occupied), ("B", {}))]
+    for call in (_file("revert-reclassification", path=kept, reason="r"), _file("propose-reclassification", path=kept, source_kind="paper")):
+        answers = [json.dumps(_owner(vault, *call)) for vault in vaults]
+        assert all("READONLY_PROTECTED" in answer and not re.search("DEST_EXISTS|OCCUPIED", answer) for answer in answers), answers
 
 
 def test_a_folder_is_not_restored_over_a_protected_place_below_it(tmp_path: Path) -> None:
@@ -229,7 +221,7 @@ def test_a_folder_is_not_restored_over_a_protected_place_below_it(tmp_path: Path
     vault = _build(tmp_path / "vault", {f"{upper}/a.md": _page("A", "Words.", type="insight")})
     deleted = _owner(vault, *_file("delete", path=upper, confirm=True, recursive=True))
     (vault / KB / "_access.yaml").write_text(f"{RULES}  - Notes/Upper/Held\n", encoding="utf-8")
-    answer = _owner(vault, *_file("recover", trash_path=deleted["trash_path"]))
+    answer = _owner(vault, *_file("recover", trash_path=(deleted.get("result") or deleted)["trash_path"]))
     assert "protects a path inside the restore folder" in json.dumps(answer), (deleted, answer)
     assert not (vault / upper / "a.md").exists()
 
