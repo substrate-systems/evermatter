@@ -14,7 +14,7 @@ With the setting for page lines on, an activation that names pages SHALL return 
 #### Scenario: No page is named
 
 - **WHEN** the activation names no page
-- **THEN** the reply holds no `page_lines` and the skills list is whole
+- **THEN** the reply holds no `page_lines`
 
 #### Scenario: The time of the request runs out
 
@@ -23,7 +23,7 @@ With the setting for page lines on, an activation that names pages SHALL return 
 
 ### Requirement: The rarest words of the request pick the lines
 
-A line SHALL rank by the rarity of the request's words that it or its heading holds. Words of the page's title SHALL NOT count.
+A line SHALL rank by the rarity of the request's words that it or its heading holds. Words of the page's title SHALL NOT count. The block SHALL hold at most 3,000 characters, and the strongest lines SHALL take the room first.
 
 #### Scenario: Every line holds the title's words
 
@@ -32,7 +32,7 @@ A line SHALL rank by the rarity of the request's words that it or its heading ho
 
 ### Requirement: A line is whole and shows its standing
 
-A line SHALL be a whole list item, paragraph or table row. A longer one than the limit SHALL keep whole sentences around its match and mark what was left out. A line that is replaced, expired, unsure, disputed or due for review SHALL say so in every form of the reply, and one whose state could not be proven SHALL say that. A line without room for its marks SHALL be left out.
+A line SHALL be a whole list item, paragraph or table row. A longer one than the limit SHALL keep whole sentences around its match and mark what was left out. A line that is replaced, expired, unsure, disputed or due for review SHALL say so in every form of the reply, and a unit whose state could not be proven SHALL say that. A line that is no unit SHALL carry no such mark. A line without room for its marks SHALL be left out.
 
 #### Scenario: A replaced line fits the request
 
@@ -43,6 +43,11 @@ A line SHALL be a whole list item, paragraph or table row. A longer one than the
 
 - **WHEN** the match stands in the middle of a paragraph above the limit
 - **THEN** the line holds whole sentences around the match and marks both ends
+
+#### Scenario: An ordinary list item
+
+- **WHEN** a given line is a list item that is no unit
+- **THEN** the line carries no mark of its state
 
 #### Scenario: The compact reply
 
@@ -63,66 +68,56 @@ The block SHALL be built before the terminal filter, and the filter SHALL decide
 - **WHEN** a page's release is withdrawn after its lines were read and before the reply leaves
 - **THEN** the reply holds none of its lines
 
-### Requirement: Page lines make their own room
+### Requirement: A cut reply keeps the lines longest
 
-After the terminal filter, and only when it left a line, the skills list SHALL take its short form and a turn slice item whose page has lines SHALL drop its description. A first reply with `page_lines` SHALL NOT be longer than the same reply with the setting off. A later reply MAY be longer by at most 3,000 characters. When the reply is cut to `max_chars`, the block SHALL yield before the rows, the positions and the leads, its weakest lines first.
+When the connector cuts a reply to `max_chars`, `page_lines` SHALL take at most two fifths of it and SHALL yield by single lines, the weakest first, after every lead. A lead or slice item whose page has lines SHALL yield before any other. Rows and positions SHALL be the ones that the cut reply holds with the setting off. No other block SHALL change in a reply that is not cut.
 
-#### Scenario: A first reply
+#### Scenario: A default reply
 
-- **WHEN** a first recall lists many skills and names six pages
-- **THEN** the reply holds lines of those pages and the short skills list, and is no longer than without the lines
+- **WHEN** a recall at the default size names six pages and one line on the third answers the request
+- **THEN** the reply holds that line whole and is at most `max_chars` long
 
-#### Scenario: The filter withholds every line
+#### Scenario: A page gives lines
 
-- **WHEN** the terminal filter removes all lines of the block
-- **THEN** the reply is the one that it gives with the setting off, the whole skills list included
+- **WHEN** a reply is cut and a lead's page has lines
+- **THEN** the page stands in `page_lines` and not a second time among the leads
 
-#### Scenario: A small room for a reply with rows
+#### Scenario: Full detail
 
-- **WHEN** a reply with rows and lines is cut to a `max_chars` that holds only one of the two
-- **THEN** the rows are the ones that the reply holds with the setting off, and the lines are gone
+- **WHEN** a caller asks for `response_detail="full"` and the reply holds lines
+- **THEN** the skills list, the slice and the leads are whole
 
-### Requirement: A conversation gets a line once
+#### Scenario: A new memory with few pages
 
-A reply SHALL NOT give a line again that the continuity token of the call says was given with the same text and the same marks. The token SHALL record only lines that the reply holds, at most the last 64.
-
-#### Scenario: Two turns on one page
-
-- **WHEN** the second turn of a conversation fits a line that the first reply gave
-- **THEN** the second reply does not hold that line and may hold other lines of the page
-
-#### Scenario: The line was replaced in between
-
-- **WHEN** a given line is replaced before the next turn and still fits it
-- **THEN** the next reply holds the line with the mark that it was replaced
-
-#### Scenario: The line did not reach the client
-
-- **WHEN** the room of a reply was too small for a line and the next turn fits it again
-- **THEN** the next reply may hold that line
+- **WHEN** a memory holds five pages and no skills, and a named page holds the answer in a list item
+- **THEN** the first reply holds that list item
 
 ### Requirement: The next step points at the lines
 
-When the reply holds `page_lines` and no state above `skill_check` applies, `next_action.state` SHALL be `page_lines`. Its text SHALL name a listed skill that fits the turn first. It SHALL say to answer from a line that settles the request, and to open the page before relying on a part or saying that memory does not hold the answer. `user_summary` SHALL NOT say that nothing was found when the reply holds lines.
+When the reply holds `page_lines` and no state above `skill_check` applies, `next_action.state` SHALL be `page_lines`. Its text SHALL let a listed skill that covers the turn go first, say to answer from a line that settles the request, and say to open the page before relying on a part or calling the answer absent.
 
 #### Scenario: Pages and no fitting method
 
-- **WHEN** a reply holds lines, no listed skill fits, and no method was selected and no read was cut
-- **THEN** `next_action.state` is `page_lines` and its text speaks of the lines alone
-
-#### Scenario: A listed skill fits
-
-- **WHEN** a reply holds lines and a listed skill fits the turn
-- **THEN** the text of the next step names that skill before the lines
+- **WHEN** a reply holds lines, and no method was selected and no read was cut
+- **THEN** `next_action.state` is `page_lines`
 
 #### Scenario: A saved method fits
 
 - **WHEN** a reply holds lines and a method was selected for the turn
 - **THEN** `next_action.state` is `method_selected`
 
+### Requirement: A reply without lines speaks of none
+
+When no line is left after the filter or the cut, the next step SHALL be the one of the same reply with the setting off. While the reply holds lines, `user_summary` SHALL NOT say that nothing was found.
+
+#### Scenario: The filter withholds every line
+
+- **WHEN** the terminal filter removes all lines of the block
+- **THEN** `next_action.state` is the state that the same reply has with the setting off
+
 ### Requirement: The session hook prints page lines
 
-The hook that prints a recall into a session SHALL print the lines of `page_lines` with their page and their marks, and the same next step as the reply.
+The hook that prints a recall into a session SHALL print the lines of `page_lines` with their page and their marks, at most 1,500 characters, and SHALL say how many it left out.
 
 #### Scenario: A session that recalls through the hook
 

@@ -1,17 +1,32 @@
 # Delta for vault-skills
 
-## ADDED Requirements
+## MODIFIED Requirements
 
-### Requirement: The catalogue is short on a turn that gives page lines
+### Requirement: The catalogue's turn points the agent at it
 
-On a turn whose reply still holds `page_lines` after the terminal filter, the catalogue SHALL take the form of a reply without room for it: `turn_items` with the items that fit the turn, a count in `note` and the calls that list and find the rest. The reply SHALL NOT record the catalogue as delivered.
+On the turn that lists catalogue items, `next_action` SHALL point to the catalogue with `skill_check` unless a higher priority action applies. With `page_lines`, the state SHALL be `page_lines`. Resets, review-due stances, cut reads of strongly reached Records collections, selected items and budget cuts of task context, positions or topic profiles take priority. Such a budget cut SHALL give `task_refresh` instead, or `search_memory` when the recall found no lead and kept nothing earlier.
 
-#### Scenario: One listed skill fits
+#### Scenario: The catalogue's turn points at the catalogue
 
-- **WHEN** a turn gives lines and one of many listed skills shares its words
-- **THEN** `turn_items` holds that skill with its ref, and `note` counts the others
+- **WHEN** a response lists catalogue items and no higher priority action applies
+- **THEN** `next_action.state` is `skill_check`, and a later turn that holds the catalogue is not pointed at it again
 
-#### Scenario: A later turn without lines
+#### Scenario: A budget cut outranks the catalogue
 
-- **WHEN** a turn gave lines and the next one in the conversation names no page
-- **THEN** that next reply lists the catalogue whole
+- **WHEN** a response lists catalogue items and a lead, and the budget skipped task context
+- **THEN** `next_action.state` is `task_refresh`
+
+#### Scenario: A budget cut leaves no lead
+
+- **WHEN** a budget cut skips task context, positions or topic profiles and recall found no lead and kept nothing earlier
+- **THEN** `next_action.state` is `unfinished` and the tool points to `search_memory`
+
+#### Scenario: A cut Records read outranks the catalogue
+
+- **WHEN** a response lists catalogue items and a strongly reached Records collection's rows were cut, with no higher priority action
+- **THEN** `next_action.state` is `records_query`
+
+#### Scenario: The catalogue comes with page lines
+
+- **WHEN** a response lists catalogue items and holds `page_lines`, and no higher priority action applies
+- **THEN** `next_action.state` is `page_lines` and its text lets a listed item that covers the turn go first
