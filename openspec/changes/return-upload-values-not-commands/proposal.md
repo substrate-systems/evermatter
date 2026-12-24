@@ -16,7 +16,7 @@ The text comes from these places today.
 This change fixes that upload and download cause only. The causes are not all settled.
 
 - A directory may give more reasons than the one above.
-- The plugin's probable blocker is the wording of `read_instructions` and `read_page`, which tell the agent to follow rules it reads from the server. The listing owner's batch handles that wording.
+- The plugin's probable blocker is the wording of `read_instructions` and `read_page`, which tell the agent to follow rules it reads from the server. D8 of this change handles that wording.
 - The pinned `uvx` command of D5 is an open question for the Claude rule. The OpenAI lint is no evidence for it.
 
 The release that carries this change must ship by 2026-12-24.
@@ -45,7 +45,7 @@ Deferred to the next batch: a browser page that sends in parts, for clients with
 - `attachment-source-ingestion`: a save-bound call returns `send` values and no line.
 - `local-client-ingress`: the refused-part report belongs to the block.
 - `cloud-transfer-tools`: the status and import views return values and a Home URL, never an argument list.
-- `cloud-plugin-distribution`: the upload block ships as skill text, and every Claude edition passes the mutable-install lint.
+- `cloud-plugin-distribution`: the upload block ships as skill text in every edition except the listed Claude edition, which ships no uploader, and every Claude edition passes the mutable-install lint.
 - `skill-loading`: the listed Claude edition holds its rules itself and has no compact fallback.
 
 ## Depends on

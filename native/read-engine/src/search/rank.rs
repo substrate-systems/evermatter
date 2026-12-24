@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 
+use crate::fold;
 use crate::protocol::Reason;
 
 /// `ranking_config.LANE_ORDER`: the weights and the fused sums follow it.
@@ -68,11 +69,12 @@ pub struct Facts {
 
 fn marker(pattern: &str, text: &str) -> Result<bool, Reason> {
     static COMPILED: Mutex<Vec<(String, Regex)>> = Mutex::new(Vec::new());
+    let text = &*fold::caseless(text);
     let mut compiled = COMPILED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((_, found)) = compiled.iter().find(|(source, _)| source == pattern) {
         return Ok(found.is_match(text));
     }
-    let found = RegexBuilder::new(pattern).case_insensitive(true).build().map_err(|_| Reason::RegistrySkew)?;
+    let found = RegexBuilder::new(&fold::python_pattern(pattern)).case_insensitive(true).build().map_err(|_| Reason::RegistrySkew)?;
     let matched = found.is_match(text);
     // Two patterns per release: another worker's release replaces them.
     if compiled.len() >= 4 {
@@ -97,7 +99,7 @@ impl Policy {
         if !key.is_ascii() {
             return Err(Reason::PageUnported);
         }
-        Ok(self.type_factors.get(&key.trim().to_ascii_lowercase()).copied().unwrap_or(1.0))
+        Ok(self.type_factors.get(&key.trim_matches(fold::is_space).to_ascii_lowercase()).copied().unwrap_or(1.0))
     }
 
     /// `lifecycle_statuses.Basis.classify` against the superseded class.

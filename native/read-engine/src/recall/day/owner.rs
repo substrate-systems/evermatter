@@ -38,7 +38,8 @@ impl Part for Rules {
         let Some(live) = self.live(recall)? else {
             return draft.put("owner_page", J::obj([state("unknown")]));
         };
-        for page in &live[..live.len().min(self.most)] {
+        // Each page that the block names or counts.
+        for page in &live {
             draft.records.push(Record {
                 path: page.path.clone(),
                 unit: page.reference.clone().unwrap_or_else(|| page.path.clone()),

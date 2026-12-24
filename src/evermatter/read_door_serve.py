@@ -7,7 +7,10 @@ engine reads until the receipt is committed, so no store transition runs in betw
 
 One rule releases every reply. A record names each page that the reply shows or gives a number for, and is decided
 here, after the engine read it. A page that only decides has no record: one that takes a place in a ranking, one that is
-counted beside the listed ones, one that a chain did not reach. The governance covers those. The engine answers only an
+counted beside the listed ones, one that a chain did not reach. The same holds for what a search counts of a name that it
+could not settle (``referents``: ``inactive``, ``type_mismatch``, ``omitted_candidate_count``), and for the lines of a
+profile that a recall only counts (``expired``) or leaves out because its caller has them (``unchanged``). The governance
+covers those. The engine answers only an
 owner from whom nothing is withheld, or, for records, leaves out what the frame withholds. So the governance that the call
 began under is compared before the reply leaves (``_recheck``), and a caller with rules gets no reply of the engine's.
 
@@ -23,7 +26,7 @@ import logging
 import threading
 import time
 import urllib.error
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,12 +68,13 @@ _long = threading.BoundedSemaphore(read_door.SLOTS - 1)
 @dataclass(frozen=True)
 class _Held:
     """What the reply was read under, which its release checks again: the gate's window and the lease that opened it,
-    the connector configuration and the governance."""
+    the connector configuration, the governance and the receipts of the Sources that another one replaced."""
 
     window: read_gate.Window
     lease: read_gate.Lease
     boundary: str
     governance: str
+    corrections: tuple[tuple[int, ...] | None, frozenset[str]]
 
 
 class Pass(cli_ops.OpError):
@@ -187,7 +191,13 @@ def _refuses_file(answer: read_engine_client.EngineReply) -> bool:
 
 def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gate.Lease, command: Any, root: Path,
            arguments: dict[str, Any]) -> dict[str, Any]:
-    from . import call_ledger, published_admission, read_door_recall, read_door_search
+    from . import (
+        call_ledger,
+        published_admission,
+        read_door_recall,
+        read_door_search,
+        source_corrections,
+    )
     from .collection_store import ownership
     from .command_surface import mcp_request_id
     from .governance import companions, egress, receipts
@@ -199,7 +209,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
     asks = _asks(command.name)
     held = _Held(
-        window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root))
+        window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root),
+        source_corrections.receipts_stamp(root))
     with ownership.read_scope(root) as owners:
         before = read_door_search.commits(root) if search and arguments.get("deep") else None
         answer = _ask(attempt, held, command, root, arguments, started)
@@ -218,7 +229,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
                 withheld = (_withheld(root, paths, whole=records) if asks is None
                             else asks.withheld(root, answer))
-                replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths)
+                replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths, held.corrections[1])
                 if withheld or replaced:
                     # The mark of a page that the worker refuses for the same reason (`_withheld_page_refusal`), or that
                     # its search drops (`op_find`).
@@ -253,15 +264,10 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 raise Pass("reply_too_large")
             attempt.timings["filter"] = (time.monotonic() - filtering) * 1000
 
-            @contextmanager
-            def admit() -> Iterator[None]:
-                _recheck(attempt, held, root)
-                yield
-
             receipt = time.monotonic()
             allowance = request_budget.ReadCheckpoint(
                 request_budget.RequestBudget(seconds=RECEIPT_SECONDS), bound_disclosure=True)
-            # First, so that a pass writes no receipt at all; then again inside the append, under the receipt lock.
+            # First, so that a pass writes no receipt at all; then again inside each append (`_checked_write`).
             _recheck(attempt, held, root)
             if attempt.rehearsal:
                 raise Pass("rehearsed")
@@ -273,8 +279,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                         with receipts._receipt_lock(root):  # noqa: SLF001 - the append's own lock
                             _recheck(attempt, held, root)
                     else:
-                        egress.emit_boundary_receipt(
-                            collector, admit=admit, write=_written_and_noted(attempt) if attempt.sampled else None)
+                        egress.emit_boundary_receipt(collector, write=_checked_write(attempt, held, root))
             except (egress.ReceiptUnavailableError, receipts.ReceiptError, request_budget.ReadBudgetExhausted):
                 raise Pass("receipt") from None
             attempt.timings["receipt"] = (time.monotonic() - receipt) * 1000
@@ -293,13 +298,19 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     return result
 
 
-def _written_and_noted(attempt: read_door.Attempt) -> Callable[..., None]:
-    """Write a receipt, and note what it says for the comparison of this read with the worker's."""
+def _checked_write(attempt: read_door.Attempt, held: _Held, root: Path) -> Callable[..., None]:
+    """Write a receipt of the reply once the release check holds under the receipt lock, however long the wait for that
+    lock was. A sample's receipt is also noted, for the comparison with the worker's read.
+
+    The check goes with every receipt. ``egress`` would put it on the receipt of a page alone, and without a policy the
+    only one due says that a credential was masked. The check's time counts against the receipt's own deadline.
+    """
     from .governance import receipts
 
-    def write(root: Path, **event: Any) -> None:
-        receipts.append_event(root, **event)
-        attempt.note_receipt(root, **event)
+    def write(vault_root: Path, **event: Any) -> None:
+        receipts.append_event(vault_root, **event, admit=lambda: _recheck(attempt, held, root))
+        if attempt.sampled:
+            attempt.note_receipt(vault_root, **event)
 
     return write
 
@@ -323,12 +334,12 @@ def _withheld(root: Path, paths: list[str], *, whole: bool) -> list[str]:
     return [path for path, level in zip(paths, levels, strict=True) if level is None or level < egress.RELEASE_FLOOR]
 
 
-def _replaced(root: Path, reply: dict[str, Any], paths: list[str]) -> list[str]:
+def _replaced(root: Path, reply: dict[str, Any], paths: list[str], ids: frozenset[str]) -> list[str]:
     """The Sources that a correction replaced among the pages that a page links. The engine shows their titles, and
-    Python leaves such a link as it is stored. Each page's own id decides, so this process needs no index for it."""
+    Python leaves such a link as it is stored. Each page's own id decides, so this process needs no index for it.
+    ``ids`` name what was replaced when the read began, and the release check finds one that was replaced since."""
     from . import source_corrections
 
-    ids = source_corrections.replaced_identities(root)
     if not ids:
         return []
     silence = source_corrections.Silence(ids, unplaced=ids, root=root)
@@ -346,8 +357,9 @@ def _decided(reply: dict[str, Any], paths: list[str]) -> Iterator[tuple[tuple[st
 
 
 def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
-    """The release check (D10): the store, the writer, the connector configuration and the governance are still the ones
-    that the reply was read under, and nothing is withheld from the caller."""
+    """The release check (D10): the store, the writer, the connector configuration, the governance and the replaced
+    Sources are still the ones that the reply was read under, and nothing is withheld from the caller."""
+    from . import source_corrections
     from .governance import policy, raw_protection
     from .governance.principal import effective_principal
     from .read_door_process import DOOR
@@ -361,6 +373,9 @@ def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
     with policy.outside_request_policy_snapshot():
         if read_engine_client.governance_digest(root) != held.governance:
             raise Pass("governance_moved")
+    # The engine names and quotes no replaced Source, and reads once per request which ones those are.
+    if source_corrections.receipts_stamp(root) != held.corrections:
+        raise Pass("corrections_moved")
     # The engine asked this too, but an owner's session can end while it reads.
     if not raw_protection.has_unrestricted_access(root, effective_principal()):
         raise Pass("governance_moved")
@@ -642,37 +657,34 @@ def prime() -> str | None:
 
 
 def _list_folders(read: Callable[[], str]) -> str | None:
-    """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all,
-    ``unfinished`` where the reads ran out first, else what the engine says of its listing. One that keeps none walks
-    for each read, so it gets one at most. None when it could not be asked."""
-    reason = None
+    """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all, else
+    what the engine says of its listing: ``unfinished`` where the reads ran out first, or where a folder ends each walk.
+    An engine that keeps none walks for each read, so it gets one at most. None when it could not be asked."""
     try:
         engine = read_engine_client.client()
         for _ in range(LISTING_READS):
             if engine.listing() == "walks":
                 break
-            reason = read()
-            if reason != "deadline":
+            if read() != "deadline":
                 break
         listing = engine.listing()
     except Exception:  # noqa: BLE001 - only a warm-up; the first read that needs the listing makes it
         log.warning("the read door could not have the vault's folders listed", exc_info=True)
         return None
-    if listing != "kept":
-        return listing
-    return "warmed" if reason == "name_unresolved" else "unfinished"
+    return "warmed" if listing == "kept" else listing
 
 
-def routes() -> read_door.Routes:
+def routes(held_over: Collection[str] = ()) -> read_door.Routes:
     """The public tools whose calls the engine serves. No REST path is among them: the engine answers as the MCP
-    surface does, and refuses every other one."""
-    return read_door.Routes({_tool(command): command for command in read_door.commands_in("on")})
+    surface does, and refuses every other one. The commands ``held_over`` from an earlier release run in the shadow."""
+    return read_door.Routes(
+        {_tool(command): command for command in read_door.commands_in("on") if command not in held_over})
 
 
-def shadowed() -> read_door.Routes:
+def shadowed(held_over: Collection[str] = ()) -> read_door.Routes:
     """The requests this door wants copies of. The REST paths are among them, so that the shadow counts the reads that
     the engine does not answer there."""
-    commands = read_door.commands_in("shadow")
+    commands = [*read_door.commands_in("shadow"), *held_over]
     return read_door.Routes(
         {_tool(command): command for command in commands},
         {f"/api/{name}": command for command in commands for name in (command, _tool(command))})

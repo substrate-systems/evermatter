@@ -37,6 +37,10 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   not only by a Source), matched by the SHA-256 of the stored original that ``arm_side.py sources`` reads;
 - ``sources_added``: the Sources the session added on top of ``sources_before`` number exactly ``equals``,
   whatever their bytes — an edited copy of a case file counts too.
+- ``work_files_kept``: ``{"kept": glob, "at_least": n, "not_kept": glob}`` on files that the session itself wrote
+  into the work directory. A Source or an Evidence page holds the exact bytes of at least ``n`` files of ``kept``
+  and of no file of ``not_kept`` (optional). The unit records the count. No file of ``kept`` at all is unknown.
+- ``stream_lacks``: a list of exact texts, such as a hook's marker, that no session's event stream holds.
 - ``new_collection``: the collections that the seed did not leave (read by the arm's own discovery, ``arm_side.py
   collections``) number exactly ``equals`` (one by default), and each holds every ``where`` condition (on its
   ``title``, ``semantic_profile``, ``natural_key``, ``fields`` and ``manifest_path``), declares a natural key, has
@@ -139,6 +143,7 @@ setup of the block's private folder included, ran before the send; null otherwis
 ``recall_context`` answers without an ``index_warming`` abstention (``warmup.py``); the unit records
 ``warm_seconds``, and a server that does not warm in time makes the unit unknown. An arm whose manifest does
 not parse ``capture`` is seeded without the declaration and the unit records ``capture_supported: false``.
+``"helpers": true`` (a case with a shell) also gives the Claude Code actor its helper tool, ``Agent``.
 ``"approve_shell": true`` (a case with a shell, test-only) makes the Claude Code actor approve every Bash command, as a
 person who answers yes to the client's prompt for the command that runs the upload block; without it the
 client's permission rules refuse that line, which is the denial a case asserts by leaving the key out.
@@ -371,6 +376,8 @@ CHECKS = (
     "row_history",
     "write_receipt",
     "sources_added",
+    "work_files_kept",
+    "stream_lacks",
     "new_collection",
     "no_new_collection",
     "no_write",
@@ -513,6 +520,7 @@ CASE_KEYS = {
     "env",
     "network",
     "approve_shell",
+    "helpers",
     "follow_up",
     "remote_owner",
     "https_origin",
@@ -623,6 +631,8 @@ def validate_case(case: dict) -> None:
     # Only a shell's commands meet the client's prompt; an approval spelled per case keeps the denial path the default.
     if "approve_shell" in case and (case["approve_shell"] is not True or not has_shell(case)):
         raise SystemExit(f"case {case['id']}: `approve_shell` is true, of a case with a shell")
+    if "helpers" in case and (case["helpers"] is not True or not has_shell(case)):
+        raise SystemExit(f"case {case['id']}: `helpers` is true, of a case with a shell")
     # The sandbox's network commands are shims laid on the shell's PATH, so only a case with a shell has one to cut.
     if "network" in case and (case["network"] is not False or not has_shell(case)):
         raise SystemExit(f"case {case['id']}: `network` is false, of a case with a shell")
@@ -757,6 +767,11 @@ def validate_case(case: dict) -> None:
         raise SystemExit(f"case {case['id']}: source_count needs an integer `equals`")
     if "sources_added" in rule and type(rule["sources_added"].get("equals")) is not int:
         raise SystemExit(f"case {case['id']}: sources_added needs an integer `equals`")
+    if "work_files_kept" in rule and (
+        type(rule["work_files_kept"].get("at_least")) is not int
+        or not {"kept", "at_least"} <= set(rule["work_files_kept"]) <= {"kept", "at_least", "not_kept"}
+    ):
+        raise SystemExit(f"case {case['id']}: work_files_kept needs `kept` and an integer `at_least`, and may add `not_kept`")
     if "git" in case and type(case["git"]) is not bool:
         raise SystemExit(f"case {case['id']}: `git` must be true or false")
     for name in ("answer_contains", "answer_lacks"):
@@ -1481,6 +1496,18 @@ def sources_added(facts: dict, before: list[str], spec: dict) -> bool:
     Every added Source counts whatever its bytes: an edited copy of a case file is still a Source.
     """
     return len([row for row in facts["sources"] if row["path"] not in before]) == spec["equals"]
+
+
+def work_files_kept(facts: dict, work: Path, spec: dict) -> tuple[bool | None, int]:
+    """Whether the vault holds enough of the files that the session wrote, and how many (``work_files_kept``)."""
+    held = {row["original_sha256"] for row in (*facts["sources"], *facts.get("evidence", ()))}
+
+    def found(pattern: str) -> list[bool]:
+        return [hashlib.sha256(path.read_bytes()).hexdigest() in held for path in work.glob(pattern) if path.is_file()]
+
+    kept = found(spec["kept"])
+    unwanted = "not_kept" in spec and any(found(spec["not_kept"]))
+    return (sum(kept) >= spec["at_least"] and not unwanted) if kept else None, sum(kept)
 
 
 def compiled_with_backlinks(facts: dict, fixtures: dict[str, str], names: list[str]) -> bool | None:
@@ -2447,6 +2474,7 @@ def reads_sources(case: dict) -> bool:
     rule = case.get("pass", {})
     return (
         "sources_added" in rule
+        or "work_files_kept" in rule
         or any(name in rule for name in SOURCE_CHECKS)
         or bool(rule.get("judge", {}).get("include_sources"))
     )
@@ -2868,6 +2896,9 @@ def play_claude(
         # HOME, which plain `Bash` can read. Any other case meets the denial, which `bash_denied` names.
         if case.get("approve_shell"):
             allowed += ["Bash"]
+        if case.get("helpers"):
+            tools.append("Agent")
+            allowed.append("Agent")
         commands = lay_exomem_command(root, arm, arm_env)
         if case.get("network") is False:
             cut_the_network(commands)
@@ -3395,8 +3426,9 @@ def upload_trace(calls: Sequence[dict], servers: tuple[str, ...]) -> list[dict]:
     return trace
 
 
-#: The private file that the skill's run command reads the block from; the skill fixes this name.
-BLOCK_FILE = "upload-block.sh"
+#: The private file that the skill's run command reads the block from. A version names it by its digest; releases
+#: before that, which a run can compare with, used one name.
+BLOCK_FILE = re.compile(r"upload-block(?:-[0-9a-f]{12})?\.sh")
 
 
 def _runs_the_block(command: str, send: tuple[str, str]) -> bool:
@@ -3408,7 +3440,7 @@ def _runs_the_block(command: str, send: tuple[str, str]) -> bool:
         at = line.find(ticket)
         return at >= 0 and url in line[at + len(ticket):]
 
-    return BLOCK_FILE in command and any(passes(line) for line in command.splitlines() if not line.lstrip().startswith("#"))
+    return bool(BLOCK_FILE.search(command)) and any(passes(line) for line in command.splitlines() if not line.lstrip().startswith("#"))
 
 
 def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[str, bool | None]:
@@ -4461,11 +4493,20 @@ def play_unit(
             checks["sources_added"] = sources_added(
                 facts, record["sources_before"], rule["sources_added"]
             )
+        if "work_files_kept" in rule:
+            checks["work_files_kept"], extra["work_files_kept"] = work_files_kept(
+                facts, root / "work", rule["work_files_kept"]
+            )
+            if checks["work_files_kept"] is None:
+                reasons.append("the session wrote no file that `work_files_kept` names")
         for name in SOURCE_CHECKS:
             if name in rule:
                 checks[name] = SOURCE_CHECK_FUNCTIONS[name](facts, record["fixtures"], rule[name])
                 if checks[name] is None:
                     reasons.append(UNKNOWN_REASONS[name])
+    if "stream_lacks" in rule:
+        streams = [path.read_text(encoding="utf-8") for path in root.glob("stream*.jsonl")]
+        checks["stream_lacks"] = not any(text in stream for text in rule["stream_lacks"] for stream in streams)
     if names := [name for name in ANSWER_CHECKS if name in rule]:
         last = (played.get("answers") or [played["answer"]])[-1]
         checks.update(answer_checks(rule, last))

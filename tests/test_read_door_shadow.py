@@ -71,6 +71,22 @@ def mcp(structured, *, sse=False, text=None, error=None, wrapped=False) -> bytes
     return (f"event: message\r\ndata: {message}\r\n\r\n" if sse else message).encode()
 
 
+@pytest.mark.parametrize("form", [{}, {"wrapped": True}, {"sse": True}, {"text": '{"error": {"code": "BELT_SLIPPED"}}'}],
+                         ids=["structured", "wrapped", "an event stream", "a text of its own"])
+@pytest.mark.parametrize("value", ["belt slipped", 4, None, True, [], {}, {"code": "BELT_SLIPPED", "message": "It stopped."}],
+                         ids=["text", "number", "nothing", "flag", "list", "empty object", "object"])
+def test_a_field_named_error_is_no_refusal_and_a_refusal_is_one(value, form):
+    """Catches a person's own table of failures that always goes to the worker, because its column is named as MCP names an
+    error, and a refusal that passes for such a table."""
+    row = {"id": "r1", "error": value, "isError": True, "values": {"tool": "lathe", "error": value}}
+    for reply in ({"rows": [row]}, {"record": row}, {"page": {"frontmatter": row}}):
+        body = mcp(reply, **form)
+        assert read_door_process._ERROR.search(body), "control: the quick look alone does not tell"
+        assert not Gate._refusal(body)
+    assert Gate._refusal(mcp({"error": {"code": "BELT_SLIPPED", "message": "Nothing was read."}}, **form))
+    assert Gate._refusal(mcp(None, sse="sse" in form, error="BELT_SLIPPED: nothing was read"))
+
+
 def scored(score: float) -> dict:
     return {"hits": [{"path": PAGE, "signals": {"vector_score": score}}]}
 
@@ -90,6 +106,13 @@ def scored(score: float) -> dict:
     (mcp(scored(0.7123), wrapped=True), mcp(scored(0.7124), wrapped=True), "differs",
      ("$.reply.hits[].signals.vector_score:last_place",)),
     (mcp(REPLY), mcp(REPLY, text="another text"), "differs", ("truth", "$.reply.result.content[].text:type")),
+    (mcp({**REPLY, "mtime": 100.0}), mcp({**REPLY, "mtime": 100}), "differs", ("$.reply.mtime:value",)),
+    (mcp({**REPLY, "marks": [0, 1]}), mcp({**REPLY, "marks": [0.0, 1.0]}), "differs", ("$.reply.marks[]:value",)),
+    (mcp({**REPLY, "marks": [0, 1]}), mcp({**REPLY, "marks": [False, True]}), "differs", ("$.reply.marks[]:type",)),
+    (mcp({"hits": [{"id": 1}, {"id": 2}]}), mcp({"hits": [{"id": 1.0}, {"id": 2}]}), "differs", ("$.reply.hits[].id:value",)),
+    (mcp(scored(1.0), wrapped=True), mcp(scored(1), wrapped=True), "differs", ("$.reply.hits[].signals.vector_score:value",)),
+    (mcp({**REPLY, "mtime": 100.0}), mcp({**REPLY, "mtime": 100.0}, text=json.dumps({**REPLY, "mtime": 100})), "differs",
+     ("truth", "$.reply.result.content[].text:type")),
     (mcp(None, error="Error calling tool 'read_page': NOT_FOUND: no such page"), mcp(REPLY), "differs",
      ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
     (mcp(None, error="Error calling tool 'read_page': COLLECTION_STORE_BUSY: ask again"), mcp(REPLY), "worker_busy",
@@ -117,7 +140,8 @@ def scored(score: float) -> dict:
      ("$.refused.QUERY_BUSY",)),
     (mcp({"error": {"code": "NOT_FOUND", "message": "no such page"}}), mcp(REPLY), "differs",
      ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
-], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "refused", "busy", "no-time", "no-session",
+], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "a-fraction", "places-as-fractions",
+        "places-as-yes-and-no", "a-fraction-in-a-list", "a-score-without-its-fraction", "a-fraction-in-the-text", "refused", "busy", "no-time", "no-session",
         "no-receipt", "no-authority", "code-in-a-title", "code-only-in-a-title", "own-properties", "own-columns", "busy-in-a-reply", "no-time-in-a-reply", "refused-in-a-reply"])
 def test_two_replies_differ_only_where_a_caller_would_see_it(worker, door, verdict, classes):
     found = compare(worker, door)
@@ -303,6 +327,8 @@ EXCUSES = {
     "citations": ({**REPLY, "cited_by": WARMING}, {**REPLY, "cited_by": CITED}, [], {}),
     "skill-files": ({**REPLY, "skill": UNLISTED}, {**REPLY, "skill": LISTED}, [], {}),
     "cut-search": ({"hits": [], "notice": "Still starting."}, {"hits": [{"path": PAGE}]}, [{"kind": read_door.CUT_SEARCH}], {}),
+    "cut-recall": (RECALL, {**RECALL, "task_context": {"candidates": [{"title": "Fog"}]}}, [{"kind": read_door.CUT_SEARCH}],
+                   {"recall": True}),
     "told-once": ({**RECALL, "vocabulary_delta": WORDS}, RECALL, [], {"recall": True}),
     "told-apart": ({**RECALL, "vocabulary_delta": WORDS, "omitted": ["map"]}, {**RECALL, "map": {"items": [{"ref": FOG}]}},
                    [{"kind": read_door.CUT_OUT, "name": FOG}], {"recall": True}),
@@ -337,12 +363,24 @@ def test_no_excuse_hides_a_page_that_only_the_engine_names(excuse):
 
 def test_an_excuse_takes_no_notice_of_a_failed_save_with_it():
     """Catches an engine that never tells of a failed save, and whose silence a warm-up or a cut explains away."""
-    for excuse in ("citations", "cut-search", "told-apart-by-a-notice", "earlier-map"):
+    for excuse in ("citations", "cut-search", "cut-recall", "told-apart-by-a-notice", "earlier-map"):
         worker, door, left, asked = EXCUSES[excuse]
         found = compare(mcp({**worker, "save_notice": NAMED}), mcp(door), ([read_door.mark(one) for one in left], []), **asked)
         first, second = (settled(found, moved=False, marked=True, again=again) for again in (False, True))
         assert asks_again(first) and second.verdict == "differs"
         assert forbidding(second.verdict, second.classes)[0] == "notice"
+
+
+@pytest.mark.parametrize("found", [
+    Compared("differs", ("governance",)), Compared("only_the_door_kept_back", ("governance", "withheld $.records[]"))])
+def test_a_page_too_many_beside_a_change_waits_for_a_second_read_only_where_nobody_got_the_reply(found):
+    """Catches one save of a rule during a shadowed read that forbids the switch for the rest of a release, and a change
+    that explains away a page which a caller got, or which the second read shows as well."""
+    first = settled(found, moved=True, marked=True, again=False, at_once=False)
+    assert (first.verdict, first.classes) == ("store_moved", found.classes)
+    assert asks_again(first) and not forbidding(first.verdict, first.classes)
+    for moved_too, at_once in ((False, False), (False, True), (True, True)):
+        assert settled(found, moved=moved_too, marked=True, again=at_once, at_once=at_once) == found
 
 
 def test_a_warm_up_is_neither_asked_again_nor_counted_as_equal():
@@ -547,7 +585,7 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "on")
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(read_door_serve, "prime", lambda: None)
-    monkeypatch.setattr(read_door_serve, "routes", lambda: read_door.Routes({"read_page": "read_memory"}))
+    monkeypatch.setattr(read_door_serve, "routes", lambda _held_over: read_door.Routes({"read_page": "read_memory"}))
     door = Door()
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
         door.warm()
@@ -559,7 +597,8 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     manager = SimpleNamespace(
         read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": door.status()}),
         ingress=SimpleNamespace(door=SimpleNamespace(status=dict, handed_back=list)))
-    said = f"; read_memory is on, and its comparisons in this release forbid that: {'; '.join(forbids)}" if forbids else ""
+    said = (f"; read_memory is on, and its comparisons in this release forbid that: {'; '.join(forbids)}. This is a warning:"
+            " the door serves the command without that evidence" if forbids else "")
     assert read_door_supervisor.status(manager)["summary"] == f"door healthy{said}"
 
     # The replies that it serves are compared too, so a fault that shows later is named without a restart.
@@ -599,7 +638,7 @@ def test_a_door_that_cannot_warm_names_the_fault_in_the_status_and_once_in_the_l
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(read_door_process, "WAIT_SECONDS", 0)
     monkeypatch.setattr(read_door_serve, "prime", prime)
-    monkeypatch.setattr(read_door_serve, "routes", lambda: read_door.Routes({}))
+    monkeypatch.setattr(read_door_serve, "routes", lambda _held_over: read_door.Routes({}))
     door = Door()
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
         door.warm()
@@ -855,6 +894,7 @@ def test_a_changed_setting_or_rule_of_access_is_a_change_between_two_reads(vault
 
 
 WRONG = mcp({**REPLY, "body": "Ship on Monday"})
+A_PAGE_TOO_MANY = mcp({**REPLY, "path": "Knowledge Base/Notes/Hidden.md"})
 
 
 @pytest.mark.parametrize(("changes", "door", "again", "counts", "asked"), [
@@ -864,14 +904,19 @@ WRONG = mcp({**REPLY, "body": "Ship on Monday"})
     ((True, True), [WRONG, WRONG], (200, mcp(REPLY)), {"store_moved": 1}, 2),
     ((True, False), [WRONG, WRONG], (500, b""), {"store_moved": 1}, 2),
     ((True, False), [WRONG, None], (200, mcp(REPLY)), {"store_moved": 1}, 2),
-    ((True,), [mcp({**REPLY, "path": "Knowledge Base/Notes/Hidden.md"})], None, {"differs": 1}, 1),
-    ((True, True), [WRONG, mcp({**REPLY, "path": "Knowledge Base/Notes/Hidden.md"})], (200, mcp(REPLY)), {"differs": 1}, 2),
+    ((True, False), [A_PAGE_TOO_MANY, A_PAGE_TOO_MANY], (200, mcp(REPLY)), {"differs": 1}, 2),
+    ((True, False), [A_PAGE_TOO_MANY, mcp(REPLY)], (200, mcp(REPLY)), {"same": 1}, 2),
+    ((True, False), [A_PAGE_TOO_MANY, None], (200, mcp(REPLY)), {"store_moved": 1}, 2),
+    ((False,), [A_PAGE_TOO_MANY], None, {"differs": 1}, 1),
+    ((True, True), [WRONG, A_PAGE_TOO_MANY], (200, mcp(REPLY)), {"differs": 1}, 2),
     ((False,), [WRONG], None, {"differs": 1}, 1),
-], ids=["equal", "equal and moved", "a difference", "moved again", "no worker", "no door", "governance", "governance on the repeat",
-        "nothing moved"])
+], ids=["equal", "equal and moved", "a difference", "moved again", "no worker", "no door", "governance twice",
+        "a page closed or saved in between", "a page closed in between, and no door since", "governance and nothing moved",
+        "governance on the repeat", "nothing moved"])
 def test_two_replies_that_differ_beside_a_commit_are_read_once_more(halves, monkeypatch, changes, door, again, counts, asked):
     """Catches a fault that every commit excuses, a commit that counts as a fault, a read that counts twice, and a page
-    that the caller may not see and that the store's change explains away, and a second read of a page with a word that a
+    that the caller may not see and that the store's change explains away, a page that somebody closed or saved between the
+    two reads and that forbids a switch, and a second read of a page with a word that a
     worker of the last release does not know: it would keep nothing of that read."""
     moves(monkeypatch, *changes)
     halves.answer, halves.again = lambda attempt: door[len(halves.asked) - 1], again

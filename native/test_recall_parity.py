@@ -594,6 +594,21 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_each_mark_that_ends_a_sentence_parts_two_rare_words(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Two rare words that a turn says together bring the page that holds both, and a sentence that ends between them
+    keeps it away. The marks are Python's own, read from its pattern, and the engine holds a list of its own."""
+    ends = [mark for mark in map(chr, range(sys.maxunicode + 1)) if working_set_runtime._SENTENCE_BREAK.fullmatch(mark)]
+    # A space and a mark of the Khmer script, which end no sentence for Python.
+    joins = [" ", "\u17d4"]
+    assert len(ends) > 1 and not {*ends} & {*joins}
+    page = "---\ntype: insight\nstatus: active\nupdated: 2026-09-08\n---\n\n# Berth rota\n\nThe orrery and the sextant were oiled.\n"
+    served = same_parts(vault_root, engine, tmp_path, packets, {f"{NOTES}/berth-rota.md": page},
+                        [f"the orrery shelf{mark} the sextant shelf" for mark in (*joins, *ends)])
+    brought = ["Berth rota" in compact(packet["turn_slice"]["items"]) for packet in served]
+    assert brought == [True] * len(joins) + [False] * len(ends), [*zip((*joins, *ends), brought, strict=True)]
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_a_collection_in_the_vault_does_not_stop_its_recalls(vault_root, engine, tmp_path, packets, register):  # noqa: F811
     """The map shows a collection like a page, but its properties are in a manifest that no page of the store holds."""
     register(f"{LEDGER}/_collection.md", ledger("Beacon ledger", "", "a1", status="lit every night", updated="2026-09-04"),

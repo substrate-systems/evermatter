@@ -1262,8 +1262,9 @@ def _partition_needs(
     missing: list[str],
     reasons: list[str],
 ) -> None:
-    # The closed partition kinds fix which identity a type's filing needs. A project partition
-    # files by the one `project`, so a `projects` list does not stand in for it.
+    # The closed partition kinds fix which identity a type's filing needs. A project partition files by the one
+    # `project`. A `projects` list with exactly one key has already become it (`_the_one_project`); a longer list
+    # names no single project.
     if definition.partition == "project" and not project and "project" not in missing:
         missing.append("project")
         reasons.append(f"project is required for {note_type}")
@@ -1753,6 +1754,7 @@ def _normalize_sources(
 ) -> tuple[list[str], list[str]]:
     """Canonicalize captured paths while retaining unresolved caller values.
 
+    An original kept as Markdown is cited by the page beside it (`source_closure.governed_page`).
     Stable memory references resolve to the source's current human path for
     Markdown/Obsidian rendering. The shared semantic commit boundary performs
     the authoritative capture-first check; retaining unresolved values here is
@@ -1788,6 +1790,9 @@ def _normalize_sources(
             )
             if warning:
                 canonical = cleaned
+            page = source_closure.governed_page(vault_root, canonical, resolver=resolver, visible=visible)
+            if page is not None:
+                canonical, warning = page, None
         if warning:
             warnings.append(warning)
         if canonical not in seen:

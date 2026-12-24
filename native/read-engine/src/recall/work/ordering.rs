@@ -15,8 +15,8 @@ use crate::search::rank::calendar_day;
 
 /// `source_closure._eligible_path`: the folders, below the managed root, whose pages a note may be compiled from.
 const CAPTURED: [&str; 2] = ["Sources/", "Evidence/"];
-/// `context_refs.SCHEMES`, with the namespace of a page.
-const PAGES: [&str; 2] = ["evermatter://memory/", "exomem://memory/"];
+/// `memory_refs.REF_PREFIXES`.
+const PAGES: [&str; 2] = ["exomem://memory/", "evermatter://memory/"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

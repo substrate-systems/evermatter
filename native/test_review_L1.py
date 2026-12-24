@@ -76,7 +76,11 @@ class Engine:
             command = ["unshare", "-Urm", "sh", "-c", f'{inside}\nexec "$@"', "sh", *command]
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE)
         deadline = time.monotonic() + HANG_SECONDS
-        while not self.socket.exists():
+        while True:
+            # The socket has a name a moment before it listens, and the client rests after a first try that fails.
+            with contextlib.suppress(read_engine_client.EngineFailure):
+                read_engine_client.probe(self.socket)
+                break
             assert self.process.poll() is None and time.monotonic() < deadline, "the engine did not start"
             time.sleep(0.005)
         self.client = read_engine_client.ReadEngineClient(self.socket, **PATIENT)

@@ -21,7 +21,7 @@ use super::moment::Moment;
 
 pub const ANCHOR: &str = "anchor";
 pub const COLLECTION: &str = "collection";
-/// `collection_profiles.RECORDS_PROFILE`.
+/// `collection_profiles.RECORDS_PROFILE.name`.
 const RECORDS: &str = "records";
 const THREAD: &str = "thread";
 pub const TOPIC: &str = "topic";

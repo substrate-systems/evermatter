@@ -208,6 +208,8 @@ impl Part for Task {
         gaps.extend(connected.is_none().then_some(FAILED));
         let connected = connected.unwrap_or_default();
         let reasons = RefCell::new(Reasons::new(&basis, &paths)?);
+        // The other pages that the reason of a link names, by the paths of its lead and of its own page.
+        let beside: RefCell<HashMap<(&str, &str), Vec<String>>> = RefCell::default();
         let packed = pack(
             leads
                 .iter()
@@ -222,12 +224,17 @@ impl Part for Task {
                             item.push(("links_truncated".to_owned(), J::Bool(true)));
                         }
                         links.extend(connected.listed.iter().map(|link| {
-                            let reasons = &reasons;
+                            let (reasons, beside) = (&reasons, &beside);
                             Link {
                                 item: linked(link),
                                 title: link.title.clone(),
                                 reference: link.reference.clone(),
-                                why: Box::new(move || reasons.borrow_mut().of(&lead.path, link)),
+                                why: Box::new(move || {
+                                    let (why, named) = reasons.borrow_mut().of(&lead.path, link)?;
+                                    let of_link = (lead.path.as_str(), link.path.as_str());
+                                    beside.borrow_mut().entry(of_link).or_default().extend(named);
+                                    Ok(why)
+                                }),
                             }
                         }));
                     }
@@ -254,6 +261,9 @@ impl Part for Task {
             for link in listed {
                 super::record(recall, draft, &link.path, &link.reference, link.title.clone())?;
                 reached.pages.insert(link.path.clone());
+                for path in beside.borrow().get(&(lead.path.as_str(), link.path.as_str())).into_iter().flatten() {
+                    super::record(recall, draft, path, path, String::new())?;
+                }
             }
         }
         draft.hold(reached);

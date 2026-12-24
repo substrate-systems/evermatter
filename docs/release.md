@@ -570,15 +570,15 @@ and run the step alone:
 The engine runs only once the service's owner has switched it on. That takes two things, once:
 
 - **The launcher's version.** The launcher starts the engine and the door, and an upgrade with a handoff replaces only
-  the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later for `shadow`, and a release after
-  0.259.0 for `on`. The status of a launcher before 0.259.0 has no `read_engine` entry. With a launcher of 0.259.0, a
-  worker of a later release and a command that is `on`, the worker answers every read, and the status says to refresh the
-  launcher. Once the worker serves the release that you need, `bash scripts/upgrade.sh --refresh-launcher` gives the
+  the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later for `shadow`, and 0.260.0 or
+  later for `on`. The status of a launcher before 0.259.0 has no `read_engine` entry. With a launcher of 0.259.x, a
+  worker of 0.260.0 or later and a command that is `on`, the worker answers every read, and the status says to refresh
+  the launcher. Once the worker serves the release that you need, `bash scripts/upgrade.sh --refresh-launcher` gives the
   launcher the same one ([refresh the launcher](managed-service-upgrades.md#refresh-the-launcher-unattended)). An upgrade
   alone leaves the launcher one release behind.
 
-  When both are of 0.259.0, nothing holds `on` back: the engine's replies are served, and nobody compares them. So before
-  you roll the worker back to 0.259.0 under such a launcher, set every command to `shadow` and restart the service.
+  When both are of 0.259.x, nothing holds `on` back: the engine's replies are served, and nobody compares them. So before
+  you roll the worker back to 0.259.x under such a launcher, set every command to `shadow` and restart the service.
 - **The settings.** They belong in [the service environment file](managed-service-upgrades.md#the-service-environment-file):
 
   ```ini
@@ -598,7 +598,7 @@ The engine runs only once the service's owner has switched it on. That takes two
 
 The launcher reads the settings only when it starts, so restart the service afterwards. Until then the status says
 `decided_at_service_start`. After that, no restart is needed: the launcher starts an engine that comes later, and
-changes to the one of the next release. A launcher of 0.259.0 still looks for an engine only when it starts.
+changes to the one of the next release. A launcher of 0.259.x still looks for an engine only when it starts.
 
 The service runs only the program in that folder and imports nothing from it. A folder that you only delete comes back
 with the next try or upgrade.
@@ -606,7 +606,9 @@ with the next try or upgrade.
 **On, and back.** In `shadow` the engine answers nobody, and the status counts how its replies compare with Python's.
 `blocks_a_switch` under `this_release` names what still forbids a switch.
 
-1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time.
+1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
+   `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status
+   says so.
 2. *Off at once.* If you see a wrong reply, give the command back to Python with one call and no restart:
 
    ```bash
@@ -615,8 +617,12 @@ with the next try or upgrade.
 
    `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
    are `record_memory`, `ask_memory` and `activate_context`. The answer lists the command under `withdrawn`. This holds
-   after a restart too, but only for the running release. The service does the same by itself when it finds and confirms a
+   after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
    wrong reply.
+
+   The next release starts with that command in the shadow, although its setting says `on`. It serves the command once
+   `blocks_a_switch` for that release is empty, or once you post the name (step 3). Until then the status names the
+   command, the release that gave it back and what still forbids it.
 
    A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
    has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
