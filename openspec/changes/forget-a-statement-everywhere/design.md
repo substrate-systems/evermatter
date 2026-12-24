@@ -73,7 +73,8 @@ A small file can unpack into more than the computer holds, by accident or on pur
 
 For each older event that held the words, the removal event records two check numbers: the old one, and one of what the event holds after the cut.
 The checker accepts a named event only if the old number is the named one and the new one fits what is stored. Everything else is proven as before.
-The new number is made for the form that the event has now, so a form that reads less would free what the event wrote. A check with a removal therefore also proves, from the side of the rows, that some event's number reads each version, description and source. An event of a control kind may still be named, because its reason is the person's own text.
+The new number is made for the form that the event has now, so a form that reads less would free what the event wrote. A check with a removal therefore holds each named event to a list of what an event of its kind writes, none missing and none more, and refuses a kind that is not on the list. From the side of the rows it proves that each row, version, effect, source, description and retraction has its event. An event of a control kind may still be named, because its reason is the person's own text.
+One thing cannot be proven. The own number of an event needs its words, so after a removal nobody can make it again, and somebody who can write the store file could put another complete event in the place of a named one. The numbers of the chain are not signed, so that person could as well make the whole chain anew; a second number for the structure of each event would be a new event format and close only this one way. The inspection of a collection therefore says how many of its events and descriptions stand on a removal.
 In an imported collection the removal event always names the import as well, because the number of the import covers none of the rows that it wrote.
 A wrong new number would be stored and would then refuse every later read, so the whole history is checked again before the commit, also where the open store has checked it before.
 A second removal from the same old event records another new number, and only the newest is compared.
@@ -224,7 +225,7 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 
 | Rule or acceptance point | Requirement in `statement-removal` |
 |---|---|
-| No removal locks a memory or opens a gap | A removal is its own event; Stored numbers stay so that neighbour events verify; A retracted row is cut in place; History triggers are lifted only inside the removal; The new check number covers a fixed list; The record history is cut in a set order; The checker ships one release before any removal |
+| No removal locks a memory or opens a gap | A removal is its own event; Stored numbers stay so that neighbour events verify; A retracted row is cut in place; History triggers are lifted only inside the removal; The new check number covers a fixed list; What rests on a removal alone is said; The record history is cut in a set order; The checker ships one release before any removal |
 | Only the sentence goes | Only the marked sentence is cut; An unmarked replacement takes whole words only; A marked value that is no text becomes empty; Named things are deleted whole; A Source with a custody record goes whole or stays |
 | Numbers stay true or are named as lost | Old numbers stay true or are named as lost; Origin notes of a cut Source are named as lost; Pointer-write records lose the words and their undo |
 | No new copy | Removal leaves no new copy |
@@ -234,7 +235,7 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 | Done 2: a search finds them only in named places, with the right count | Removal leaves no new copy; Files are rewritten after a cut |
 | Done 3: all else letter for letter, lookalike stays | Only the marked sentence is cut; An unmarked replacement takes whole words only; A longer word that stays is named; Removal acts only on what the caller marked in a list |
 | Done 4: a cut-off run ends the same | A cut-off removal continues and ends the same |
-| Done 5: writing, history, copy, tamper, second removal, later update or retraction, retracted row, description, export | A removal is its own event; Stored numbers stay so that neighbour events verify; A retracted row is cut in place |
+| Done 5: writing, history, copy, tamper, second removal, later update or retraction, retracted row, description, export | A removal is its own event; What rests on a removal alone is said; Stored numbers stay so that neighbour events verify; A retracted row is cut in place |
 | Done 6: planted other words | Findings come as found, to be read and not checked; A long found list comes in parts |
 | Done 7: refusals without list, with old list, of a thing not shown in full, as restricted reader | A removal without a current list is refused; Named things are deleted whole, after they are shown; Only the owner with full access |
 | Done 8: older program | The checker ships one release before any removal |

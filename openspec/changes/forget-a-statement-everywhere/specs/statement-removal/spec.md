@@ -698,14 +698,15 @@ In the record store a removal SHALL be an event in the collection's chain. For e
 
 #### Scenario: A named event in another form
 
-- **WHEN** a removal names an event that was given another operation, lost one of its effects, or wrote a description and was put under an earlier one, with the number of that form
-- **THEN** the checker refuses the history, because no event's number reads what the event had written
+- **WHEN** a removal names an event that lost a version, an effect, a source or its row, holds more than an event of its kind writes, or was given another operation or an earlier description while what it wrote is still stored, with the number of that form
+- **THEN** the checker refuses the history
+- **AND** an event of a kind that the checker does not know is refused when a removal names it
 
 #### Scenario: A version put under another event
 
 - **WHEN** a removal names an event whose version was put under the import or under another event of one row
-- **THEN** the checker refuses the history
-- **AND** a version under the import is accepted only when the removal names the import with a number that covers that version
+- **THEN** the checker refuses the history, also when the removal names the import as well, because the event is left without its version
+- **AND** a version that the import wrote is accepted only under the import, with a number that covers it
 
 #### Scenario: A second removal from the same row
 
@@ -717,6 +718,20 @@ In the record store a removal SHALL be an event in the collection's chain. For e
 
 - **WHEN** an imported collection is exported after a removal
 - **THEN** the export succeeds
+
+### Requirement: What rests on a removal alone is said
+
+Once words of an event are replaced, nobody can make its own number again. The checker SHALL then prove that it is one complete event of its kind that fits the rows and events around it. That it was the same event before rests on the removal. An inspection of a collection SHALL say how many of its events and descriptions stand on a removal, and say nothing of it where no removal is.
+
+#### Scenario: A collection is inspected after a removal
+
+- **WHEN** a removal cut two events and one description of a collection and the owner inspects the collection
+- **THEN** the reply says that two events and one description stand on a removal, and holds none of the words
+
+#### Scenario: A named event is rewritten whole
+
+- **WHEN** somebody who can write the store file takes out all that a named event wrote and stores another complete event in its place, with a removal that names it
+- **THEN** the checker can accept the history, and the inspection counts that event among those that stand on a removal
 
 ### Requirement: Stored numbers stay so that neighbour events verify
 
