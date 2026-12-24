@@ -6,6 +6,7 @@ The twins have the same `_access.yaml` and the same folders. Twin A holds the ex
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import shutil
@@ -504,7 +505,8 @@ def test_the_name_of_an_excluded_page_leads_nowhere(tmp_path: Path) -> None:
     assert pages_of[0] == pages_of[1]
     for rel in pages_of[0]:
         texts = [_scrubbed(json.dumps(_owner(vault, "read_memory", {"path": rel}), sort_keys=True)) for vault in vaults]
-        assert texts[0] == texts[1], (rel, _from_the_difference(*texts), _from_the_difference(*reversed(texts)))
+        parted = difflib.unified_diff(*(text.split("\\n") for text in texts), lineterm="", n=0)
+        assert texts[0] == texts[1], "\n".join((rel, *parted))
 
 
 def _twins(tmp_path: Path, rules: str, closed: dict[str, str], both: dict[str, str] | None = None) -> tuple[Path, Path]:
@@ -722,6 +724,8 @@ def test_the_transfer_routes_tell_nothing_about_a_closed_file(tmp_path: Path, mo
     key = {"Authorization": "Bearer sekret"}
     settings = {
         "EVERMATTER_UPLOAD_TOKEN": "sekret", "EVERMATTER_JWT_SIGNING_KEY": "signing", "EVERMATTER_BASE_URL": "https://archive.example"}
+    for vault in vaults:  # A policy would refuse the token's caller every upload, whatever the folder rules say.
+        shutil.rmtree(vault / KB / "_Governance")
 
     def ask(vault: Path) -> list[Any]:
         monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
@@ -741,5 +745,6 @@ def test_the_transfer_routes_tell_nothing_about_a_closed_file(tmp_path: Path, mo
     (vaults[0] / KB / "_access.yaml").unlink()
     opened = ask(vaults[0])
     same = [number for number, (was, now) in enumerate(zip(present, opened, strict=True)) if was == now]
-    # The route refuses the upload of a companion page by its name, wherever it is to go.
-    assert opened[0][0] == 200 and set(same) <= {len(closed) + 1}, (same, [opened[number] for number in same])
+    # No route takes the upload of a companion page, or hands out a page as an original, wherever it lies.
+    always = {len(closed) + 1, len(present) - 1}
+    assert opened[0][0] == 200 and set(same) <= always, (same, [opened[number] for number in same])
