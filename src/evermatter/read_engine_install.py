@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, read_engine_client
-from .service_upgrade import READ_ENGINE_SECONDS, resolve_uv
+from .service_upgrade import READ_ENGINE_SECONDS, _uv_stderr_tail, resolve_uv
 
 with contextlib.suppress(ImportError):  # Windows has none, and no engine either
     import fcntl
@@ -92,11 +92,16 @@ def _published_hashes() -> list[str]:
 def _fetch(folder: Path) -> None:
     """Let uv take the wheel that fits this system. It compares the hash, builds nothing and leaves out dependencies."""
     pinned = " ".join([f"{DISTRIBUTION}=={__version__}", *(f"--hash=sha256:{digest}" for digest in _published_hashes())])
-    subprocess.run(
-        [resolve_uv(), "pip", "install", "--quiet", "--python", sys.executable, "--target", str(folder), "--no-deps",
-         "--only-binary", ":all:", "--require-hashes", "--refresh-package", DISTRIBUTION, "--requirements", "-"],
-        input=pinned.encode(), stdout=subprocess.DEVNULL, timeout=_UV_SECONDS, check=True,
-    )
+    try:
+        subprocess.run(
+            [resolve_uv(), "pip", "install", "--quiet", "--python", sys.executable, "--target", str(folder),
+             "--no-deps", "--only-binary", ":all:", "--require-hashes", "--refresh-package", DISTRIBUTION,
+             "--requirements", "-"],
+            input=pinned.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=_UV_SECONDS, check=True,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        # uv names the index that it asked, and the setting for that can hold a password.
+        raise RuntimeError(f"{error}\n{_uv_stderr_tail(error.stderr or b'')}") from None
 
 
 def _is_this_release(folder: Path) -> bool | None:
@@ -184,7 +189,8 @@ def try_later(stop: threading.Event) -> None:
             return
         try:
             step = subprocess.run(
-                [sys.executable, "-I", "-m", "evermatter.read_engine_install"], env=environment,
+                # From a fixed folder, because the step takes a uv that lies in its working directory first.
+                [sys.executable, "-I", "-m", "evermatter.read_engine_install"], env=environment, cwd=sys.prefix,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=READ_ENGINE_SECONDS,
                 check=False)
             log.info("%s", step.stdout.decode("utf-8", "replace").strip())
