@@ -19,6 +19,7 @@ import sys
 import time
 import zlib
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -78,7 +79,7 @@ from evermatter import (  # noqa: E402
     source_corrections,
 )
 from evermatter.collection_store import connection  # noqa: E402
-from evermatter.vault_store import derive, vectors  # noqa: E402
+from evermatter.vault_store import derivation, derive, vectors  # noqa: E402
 from evermatter.vault_store import read as store_read  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
@@ -242,6 +243,9 @@ def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(s
         return derive_paths(tx, root, **named)
 
     monkeypatch.setattr(derive, "derive_paths", failing)
+    # The store tries again after the test. A second attempt that began before `waits_again` would write its failure after it.
+    later = derivation._stamp(derivation._now() + timedelta(hours=1))  # noqa: SLF001
+    monkeypatch.setattr(derivation, "_retry_at", lambda _attempts: later)
     asked = ("spruce oars", "cork floats", "hemp rope", "sisal twine")
     other, itself, link, ending = ({"query": words, "types": ["insight"]} for words in asked)
 
