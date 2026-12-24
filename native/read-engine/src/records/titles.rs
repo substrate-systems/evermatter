@@ -10,6 +10,7 @@ use crate::filters::{Filter, Op};
 use crate::json::J;
 use crate::links;
 use crate::protocol::{Reason, Record};
+use crate::store::Control;
 use crate::yaml::Y;
 
 /// `state.records.titles`, from the constants of `title_lookup` that a lookup reads.
@@ -39,8 +40,8 @@ pub(super) struct Wanted {
 
 /// `structured_collections._parse_title_lookup`: the title's field and the details that tell namesakes apart. The inner
 /// None is a collection without a declaration, or without the index on the title alone that a lookup reads.
-fn declared(manifest: &str) -> Option<Option<(String, Vec<String>)>> {
-    let declaration = match header_value(manifest, "title_lookup")? {
+fn declared(manifest: &str, control: &Control) -> Option<Option<(String, Vec<String>)>> {
+    let declaration = match header_value(manifest, "title_lookup", control)? {
         None | Some(Y::Null) => return Some(None),
         Some(declaration) => declaration,
     };
@@ -52,7 +53,7 @@ fn declared(manifest: &str) -> Option<Option<(String, Vec<String>)>> {
     };
     // `query_engine.indexes.normalize_indexes`
     let mut keys = Vec::new();
-    match header_value(manifest, "indexes")? {
+    match header_value(manifest, "indexes", control)? {
         None => {}
         Some(Y::Map(indexes)) => {
             for (_, index) in &indexes {
@@ -62,7 +63,7 @@ fn declared(manifest: &str) -> Option<Option<(String, Vec<String>)>> {
         }
         Some(_) => return None,
     }
-    let schema = header_value(manifest, "item_schema")??;
+    let schema = header_value(manifest, "item_schema", control)??;
     let spec = schema.get("fields")?.get(&field)?;
     let flagged = ["filterable", "sortable"].iter().any(|flag| spec.get(flag) == Some(&Y::Bool(true)));
     let covered = keys.iter().any(|fields| fields.first() == Some(&field));
@@ -165,11 +166,12 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
         if !links::untouched(tombstones, &id, &[folder, &source]) {
             return Err(Reason::Governance);
         }
-        let Some((field, details)) = declared(&manifest).ok_or(Reason::CollectionShape)? else {
+        let refused = || query.control.refusal(Reason::CollectionShape);
+        let Some((field, details)) = declared(&manifest, query.control).ok_or_else(refused)? else {
             not_set_up += 1;
             continue;
         };
-        let name = header_text(&manifest, "title").ok_or(Reason::CollectionShape)?;
+        let name = header_text(&manifest, "title", query.control).ok_or_else(refused)?;
         let collection = query.collection(&Name::Id(id))?;
         if !query.released_whole(&collection)? {
             return Err(Reason::Governance);
@@ -222,6 +224,7 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
                 unit: collection.id.clone(),
                 revision: collection.revision,
                 fragment: String::new(),
+                whole: false,
             });
         }
         let mut whole_row = query.whole_row(collection)?;
@@ -249,6 +252,7 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
                 unit: key,
                 revision: part.row_version,
                 fragment: String::new(),
+                whole: false,
             });
             matches.push(J::Obj(row));
         }

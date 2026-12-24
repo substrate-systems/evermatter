@@ -15,6 +15,7 @@ use crate::fold;
 use crate::loose::{self, key_of, stem_of, Files, Title};
 use crate::protocol::{Reason, Record};
 use crate::read::Reader;
+use crate::silence::Silence;
 use crate::store::Control;
 
 /// The `links` part of the frame's `state.read`.
@@ -86,6 +87,7 @@ pub struct Links<'a> {
     rules: &'a Rules,
     managed_prefix: &'a str,
     files: &'a Files,
+    silence: &'a Silence,
     waiting: Vec<Waiting>,
     loose_paths: Named<'a>,
     loose_stems: Named<'a>,
@@ -104,6 +106,7 @@ impl<'a> Links<'a> {
         rules: &'a Rules,
         managed_prefix: &'a str,
         files: &'a Files,
+        silence: &'a Silence,
     ) -> Result<Links<'a>, Reason> {
         let (conn, control) = (reader.conn, reader.control);
         let mut links = Links {
@@ -113,20 +116,21 @@ impl<'a> Links<'a> {
             rules,
             managed_prefix,
             files,
+            silence,
             waiting: Vec::new(),
             loose_paths: by_name(files.paths().map(|path| (key_of(path), path))),
             loose_stems: by_name(files.paths().map(|path| (stem_of(path), path))),
             loose_titles: by_name(files.titles()),
-            loose_unread: files.unread().collect(),
+            loose_unread: files.unread(&|| !control.late())?,
             manifests: RefCell::default(),
             found: HashMap::new(),
             names: None,
         };
         let whole: bool = conn
             .query_row("SELECT (SELECT count(*) FROM pages) = (SELECT count(*) FROM wikilink_keys)", [], |row| row.get(0))
-            .map_err(links.fail(Reason::DerivationBehind))?;
+            .map_err(links.fail(Reason::LinksBehind))?;
         if !whole {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::LinksBehind);
         }
         let waiting = {
             let mut rows = conn
@@ -178,7 +182,8 @@ impl<'a> Links<'a> {
                 }
             }
             let Found::One(path) = found else { continue };
-            if !titled {
+            // The title of a replaced Source can hold what its successor leaves out.
+            if !titled || self.silence.covers(&path) {
                 continue;
             }
             let Some(title) = self.title(&path)? else { continue };
@@ -209,7 +214,7 @@ impl<'a> Links<'a> {
                 .query_row("SELECT revision FROM store_pages WHERE path = ?", [&path], |row| row.get(0))
                 .map_err(self.fail(Reason::DerivationBehind))?,
         };
-        Ok(Record { unit: path.clone(), path, revision, fragment: String::new() })
+        Ok(Record { unit: path.clone(), path, revision, fragment: String::new(), whole: false })
     }
 
     fn picture(&self, path: &str) -> Result<bool, Reason> {
@@ -236,8 +241,9 @@ impl<'a> Links<'a> {
             )
             .map_err(self.fail(Reason::DerivationBehind))?;
         let title = title.map(|title| strip(&title).to_owned()).filter(|title| !title.is_empty());
+        let live = || !self.control.late();
         match body {
-            Some(body) if loose::display_of_bytes(path, &body)?.as_deref().map(strip) != title.as_deref() => {
+            Some(body) if loose::display_of_bytes(path, &body, &live)?.as_deref().map(strip) != title.as_deref() => {
                 Err(Reason::PageUnported)
             }
             _ => Ok(title),
@@ -334,7 +340,9 @@ impl<'a> Links<'a> {
             return Ok(read.clone());
         }
         let read = match self.reader.manifest_file(path)? {
-            Some((bytes, _, generation)) => Some((generation, loose::display_of_bytes(path, &bytes)?)),
+            Some((bytes, _, generation)) => {
+                Some((generation, loose::display_of_bytes(path, &bytes, &|| !self.control.late())?))
+            }
             None => None,
         };
         self.manifests.borrow_mut().insert(path.to_owned(), read.clone());
@@ -375,14 +383,16 @@ impl<'a> Links<'a> {
 
     fn titled(&self, name: &str) -> Result<BTreeSet<String>, Reason> {
         let key = fold::title_key(name).ok_or(Reason::PageUnported)?;
+        for page in self.waiting.iter().filter(|page| page.title.get().is_none()) {
+            let Some(body) = &page.body else { continue };
+            let title = loose::title_of_bytes(&page.path, body, &|| !self.control.late())?;
+            page.title.get_or_init(|| title);
+        }
         let may = |path: &str, text: Option<&str>| text.is_none_or(|text| loose::may_hold(&key, path, text));
-        self.settled(|page| {
-            let body = page.body.as_deref().unwrap_or_default();
-            match page.title.get_or_init(|| loose::title_of_bytes(&page.path, body)) {
-                Title::Key(held) => *held == key,
-                Title::None => false,
-                Title::Unread => may(&page.path, Some(&String::from_utf8_lossy(body))),
-            }
+        self.settled(|page| match page.title.get() {
+            Some(Title::Key(held)) => *held == key,
+            Some(Title::Unread) => may(&page.path, page.body.as_deref().map(String::from_utf8_lossy).as_deref()),
+            Some(Title::None) | None => false,
         })?;
         if self.loose_unread.iter().any(|(path, text)| may(path, text.as_deref())) {
             return Err(Reason::PageUnported);
@@ -509,7 +519,7 @@ fn strip(text: &str) -> &str {
 }
 
 /// `obsidian_links.without_suffix`: one Markdown extension less, however it is written.
-fn without_suffix(text: &str) -> &str {
+pub fn without_suffix(text: &str) -> &str {
     let end = text.len().saturating_sub(3);
     match text.get(end..) {
         Some(extension) if extension.eq_ignore_ascii_case(".md") => &text[..end],

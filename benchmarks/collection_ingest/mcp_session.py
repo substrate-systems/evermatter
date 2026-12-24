@@ -2,8 +2,9 @@
 
 Shared by ``drive.py`` and ``score.py`` so both observe the product the same way:
 only public tool results, every call timed, every refusal kept verbatim. All
-server state (vault, state root, logs, bytecode cache) points at the caller's
-scratch directory, never at the repository or a real vault.
+server state (vault, state root, logs) points at the caller's scratch directory,
+never at the repository or a real vault. Compiled Python is not state: every
+server shares one folder for it in the user's cache directory.
 """
 
 from __future__ import annotations
@@ -28,7 +29,11 @@ ARG_LIST_CAP = 12
 def isolated_env(
     *, state: Path, vault: Path, server_root: Path, extra: dict[str, str] | None = None
 ) -> dict[str, str]:
-    """Environment for a hermetic server: no EVERMATTER_* inherited, every path in scratch."""
+    """Environment for a hermetic server: no EVERMATTER_* inherited, all its state in scratch."""
+    # Resolved here, in the harness process, before a child gets another HOME. One folder for every
+    # server and checkout is safe: CPython names a .pyc by its source's full path, checks it against
+    # the source's mtime and size, and writes it by an atomic rename.
+    cache_home = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
     env = {
         key: value
         for key, value in os.environ.items()
@@ -52,7 +57,7 @@ def isolated_env(
             "HF_HUB_OFFLINE": "1",
             "XDG_STATE_HOME": str(state / "xdg"),
             "PYTHONPATH": str(server_root / "src"),
-            "PYTHONPYCACHEPREFIX": str(state / "pycache"),
+            "PYTHONPYCACHEPREFIX": str(Path(cache_home) / "evermatter-bench-pycache"),
             "FASTMCP_CHECK_FOR_UPDATES": "off",
             "FASTMCP_SHOW_SERVER_BANNER": "false",
         }

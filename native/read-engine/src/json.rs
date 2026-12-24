@@ -2,6 +2,9 @@
 //! (`page_names._name_read` puts `title`, `id` and `ref` first), and serde_json's `Value` sorts its keys
 //! without the `preserve_order` feature, which would pull in another crate.
 
+use std::fmt;
+
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Error, Serialize, SerializeMap, SerializeSeq, Serializer};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,8 +65,55 @@ impl Serialize for J {
     }
 }
 
+/// Reads a JSON text with the order of its keys, so a frame carries an ordered value as a text.
+impl<'de> Deserialize<'de> for J {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<J, D::Error> {
+        struct Ordered;
+        impl<'de> Visitor<'de> for Ordered {
+            type Value = J;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<J, E> {
+                Ok(J::Null)
+            }
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<J, E> {
+                Ok(J::Bool(value))
+            }
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<J, E> {
+                Ok(J::Int(value))
+            }
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<J, E> {
+                i64::try_from(value).map(J::Int).map_err(E::custom)
+            }
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<J, E> {
+                Ok(J::Float(value))
+            }
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<J, E> {
+                Ok(J::str(value))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<J, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(J::Arr(items))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<J, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
+                }
+                Ok(J::Obj(entries))
+            }
+        }
+        deserializer.deserialize_any(Ordered)
+    }
+}
+
 /// `repr(float)`: the shortest digits that read back, in exponent form below 1e-4 and from 1e16.
-pub(crate) fn float_repr(value: f64) -> String {
+fn float_repr(value: f64) -> String {
     if value.is_nan() {
         return "nan".into();
     }
@@ -305,6 +355,9 @@ mod tests {
             serde_json::to_string(&value).unwrap(),
             r#"{"title":"T","id":3,"a":1500.0,"inf":null}"#
         );
+        // A step that Python spelled is sent on as it was.
+        let text = r#"{"tool":"inspect_memory","args":{"operation":"media.image","all":[1,-2,0.5,true,null]}}"#;
+        assert_eq!(serde_json::to_string(&serde_json::from_str::<J>(text).unwrap()).unwrap(), text);
     }
 
     /// Catches a depth limit that the stack of an engine thread does not hold.

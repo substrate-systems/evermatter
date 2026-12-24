@@ -76,12 +76,12 @@ def ask(vault, tmp_path, monkeypatch):
     emit = egress.emit_boundary_receipt
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, intents=()):
+              shadow=False, sampled=False, intents=()):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
-            def request(*_args, **frame):
-                frames.append(frame)
+            def request(_operation, args, **frame):
+                frames.append({"args": args, **frame})
                 meanwhile()
                 return read_engine_client.EngineReply(
                     "served", None, answer, records=list(records), intents=list(intents))
@@ -93,7 +93,7 @@ def ask(vault, tmp_path, monkeypatch):
             monkeypatch.setattr(egress, "emit_boundary_receipt", emitted)
             monkeypatch.setattr(
                 read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=request))
-            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow)
+            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow, sampled=sampled)
             attempts.append(attempt)
             token = read_door.ATTEMPT.set(attempt)
             receipts.clear()
@@ -215,6 +215,20 @@ def test_a_shadowed_read_runs_the_whole_flow_and_leaves_no_receipt(ask, door, va
     assert door()[0] == "not_a_read"
 
 
+def test_a_served_read_that_is_compared_afterwards_leaves_its_receipt_and_notes_what_a_shadow_notes(ask, door, vault):
+    """Catches a sampled reply that leaves without a receipt, and one whose comparison never sees the receipt or what
+    the filter took out."""
+    way, reply, _ = door(sampled=True)
+    assert way == "served" and "abcdef0123456789" not in str(reply)
+    logs = (vault / "Knowledge Base/_Governance").glob("events/*/*.jsonl")
+    (kept,) = [json.loads(line) for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
+    (noted,) = (intent for intent in ask.attempts[-1].intents if intent["kind"] == "receipt")
+    assert noted["event"] == kept["event_type"] and noted["payload"].items() <= kept.items()
+    assert list(ask.attempts[-1].kept_back.values()) == ["filtered $.body"]
+    assert door()[0] == "served"
+    assert not [intent for intent in ask.attempts[-1].intents if intent["kind"] == "receipt"], "nobody compares that one"
+
+
 def test_the_door_and_the_worker_mark_alike_what_each_kept_back(ask, door, vault, monkeypatch):
     """Catches a hand-back that hides a page or a credential which only one of them keeps back, and one that both keep
     back and that blocks a switch all the same."""
@@ -304,6 +318,35 @@ def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
     assert [sorted(frame["state"]) for frame in ask.frames] == [["read"]]
 
 
+@pytest.mark.parametrize(("reasons", "engine_says", "told"), [
+    (["deadline", "deadline", "name_unresolved"], ["none", "kept", "kept", "kept"], "warmed"),
+    (["deadline"] * 5, ["none", *["kept"] * 5], "unfinished"),
+    (["deadline"], ["none", "walks", "walks"], "walks"),
+    ([], ["walks", "walks"], "walks"),
+    (["governance"], ["none", "none"], "none"),
+], ids=["ends", "never ends", "refused by the system", "refused before", "no read may be answered"])
+def test_a_door_that_warms_up_has_the_folders_listed(ask, vault, monkeypatch, reasons, engine_says, told):
+    """Catches a start of the door without the listing, one that asks for it without end, and one that has an engine
+    without a listing walk the vault for each try."""
+    says, left, reads = iter(engine_says), iter(reasons), []
+
+    def request(_operation, args, *, rehearsal, **_frame):
+        assert rehearsal, "the engine's status counts what nobody asked for"
+        if args["page"].startswith("evermatter://"):
+            return read_engine_client.EngineReply("not_served", "refused")
+        reads.append(args["page"])
+        return read_engine_client.EngineReply("not_served", next(left))
+
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(
+        hard_bound_ms=100, request=request, listing=lambda: next(says)))
+    monkeypatch.setattr(egress, "emit_boundary_receipt", lambda *_, **__: pytest.fail("a receipt for nobody"))
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_RECORD_MEMORY", "off")
+    monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
+    monkeypatch.setattr(read_door, "BUDGET_MS", 60_000)
+    assert read_door_serve.prime() == told
+    assert len(reads) == len(reasons) and list(says) == []
+
+
 @pytest.mark.parametrize("change", [("store", "other", 7), ("store", "instance", 8), None])
 def test_a_store_that_moved_before_the_receipt_gets_no_receipt(door, vault, change):
     """Catches a receipt, and a reply, for a store that a restore, another writer or a takeover replaced."""
@@ -334,7 +377,7 @@ def test_a_records_reply_that_names_no_record_is_an_answer_while_the_governance_
 
 def test_a_cut_page_that_the_scrub_changed_is_cut_by_the_worker(ask):
     """Catches a continuation that was counted from text which the caller never got."""
-    rows = {"collection_id": CID, "rows": [{"note": TEXT}]}
+    rows = {"collection_id": CID, "rows": [{"berth": TEXT}]}
     way, served, _ = ask("record_memory", QUERY, {**rows, "truncated": False})
     assert way == "served" and "abcdef0123456789" not in str(served)
     assert ask("record_memory", QUERY, {**rows, "truncated": True, "continuation": "next"}, shadow=True)[0] == "scrubbed"

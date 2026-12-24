@@ -2851,8 +2851,12 @@ def _lease_schema_admission_main(
 ) -> int:
     from . import writer_lease
 
-    operator_token = os.environ.get("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", "").strip()
-    if not operator_token:
+    try:
+        operator_token = writer_lease._credential(os.environ, "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN")
+    except ValueError as error:
+        _lease_print_error(str(error), as_json=as_json)
+        return 1
+    if operator_token is None:
         _lease_print_error(
             "schema admission requires EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN.",
             as_json=as_json,

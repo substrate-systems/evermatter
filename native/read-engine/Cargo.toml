@@ -12,16 +12,28 @@ name = "evermatter-read"
 path = "src/main.rs"
 
 [dependencies]
+# The agenda draws its rows by a BLAKE2b-64 digest.
+blake2 = "=0.11.0"
 libc = "=0.2.192"
-# A separate process may link its own SQLite: the worker never loads this binary.
-rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "functions", "hooks"] }
+# The query encoder runs on the ONNX Runtime library that the worker's own wheel installed, loaded by path, so both
+# encode with the same kernels and the engine ships none.
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-17"] }
+# The search markers are the worker's own patterns, sent by the frame; this matcher runs in linear time.
+regex = { version = "=1.13.1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-gencat", "unicode-perl"] }
+# A separate process may link its own SQLite: the worker never loads this binary. A search runs one statement
+# for each candidate page, so `cache` keeps the prepared ones.
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "cache", "functions", "hooks"] }
 serde = { version = "=1.0.230", features = ["derive"] }
-# A filter value reads as the same double that Python parses.
+# A number in a filter or a dataset reads as the same double that Python parses.
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 # The audited RustCrypto implementation: a page's content hash and short id are SHA-256, and no hand-rolled hashing.
 sha2 = "=0.11.3"
-# NFC for the persisted title fold. Its tables must not be newer than `fold::AGES` covers.
+# NFC for the persisted title fold, NFKC for the lexical index's tokeniser. Its tables must not be newer than
+# `fold::AGES` covers.
 unicode-normalization = "=0.1.26"
+# The encoder's tokeniser normalises text by grapheme.
+unicode-segmentation = "=1.13.3"
+unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
 
 # The engine runs in its own process, so it may compile in its own SQLite (native/check_wheel.py).
 [package.metadata.evermatter]

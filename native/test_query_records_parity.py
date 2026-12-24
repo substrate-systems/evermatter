@@ -226,6 +226,13 @@ async def collection(client, path: str, manifest: str, rows: list[dict]) -> None
         await call(client, "record_memory", {"action": "append", "collection": path, "item": row, "why": "Register a row"})
 
 
+async def revise(client, path: str, manifest: str) -> None:
+    state = await call(client, "record_memory", {"action": "inspect", "collection": path})
+    await call(client, "record_memory", {
+        "action": "revise", "collection": path, "manifest_text": manifest, "why": "Change the register's header",
+        **state["lifecycle_guards"]})
+
+
 async def published(root: Path) -> None:
     """Wait until every new collection is published. A slow create answers before that, and until then the engine
     refuses a list."""
@@ -496,12 +503,8 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
             {"edition": "Third", "name": "quay"},
             {"edition": "Fourth", "name": "Quay \u00e9\U0001f6a2 \"north\""},
         ])
-        state = await call(client, "record_memory", {"action": "inspect", "collection": charts})
-        await call(client, "record_memory", {
-            "action": "revise", "collection": charts, "why": "Tell the scales apart",
-            "manifest_text": CHARTS.replace("[sheet, checked, edition]", "[scale, sheet, checked, edition]").replace(
-                "    remark:", "    scale: {type: string}\n    remark:"),
-            **state["lifecycle_guards"]})
+        await revise(client, charts, CHARTS.replace("[sheet, checked, edition]", "[scale, sheet, checked, edition]").replace(
+            "    remark:", "    scale: {type: string}\n    remark:"))
         await call(client, "record_memory", {
             "action": "append", "collection": charts, "why": "A chart with a scale",
             "item": {"edition": "Fifth", "name": "Quay", "scale": "1:500", "checked": "2026-01-02"}})
@@ -542,34 +545,77 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
     ask(scenario)
 
 
-def test_a_header_that_yaml_cuts_in_other_places_is_left_to_python(ask, vault_root, monkeypatch):  # noqa: F811
-    """YAML ends a line, and with it a comment, at more characters than a line feed, and a quoted text can go on at the
-    first column. A key that the engine misses or invents there says "not set up" of a register that a title finds, or
-    shows the long text that a browse leaves out."""
+def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_root, monkeypatch):  # noqa: F811
+    """YAML ends a line, and with it a comment, at more characters than a line feed, takes a tab beside a key, and lets
+    every key be indented. A quoted text can go on at the first column. A key that the engine misses or invents there
+    says "not set up" of a register that a title finds, or shows the long text that a browse leaves out."""
+    charts, signals = (f"Knowledge Base/Records/{name}/_collection.md" for name in ("Charts", "Signals"))
     lookup = "title_lookup:\n  field: name\n"
-    after = {f"{ord(end):x}": SIGNALS.replace(lookup, f"# Names are looked up.{end}{lookup}") for end in "\r\x85\u2028\u2029"}
-    quoted = SIGNALS.replace(lookup, 'summary: "Written as\ntitle_lookup: {field: name}\nand: read"\n')
+    indented = SIGNALS.replace("\n", "\n  ").removesuffix("  ---\n  ") + "---\n"
+    shapes = {
+        "indented": indented,
+        "indented and quoted": indented.replace(
+            "  title_lookup:", '  summary: "Written as\nlifecycle: active\nand: read"\n  title_lookup:'),
+        "indented below a mark": indented.replace("---\n", "---\n--- # The signals\n", 1),
+        "tab before a comment": SIGNALS.replace("title_lookup:", "title_lookup:\t# As one says: by name"),
+        "tab in a key": SIGNALS.replace("title_lookup:", "title_lookup\t:"),
+        **{f"line end {ord(end):x}": SIGNALS.replace(lookup, f"# Names are looked up.{end}{lookup}") for end in "\r\x85\u2028\u2029"},
+        "quoted": SIGNALS.replace(lookup, 'summary: "Written as\ntitle_lookup: {field: name}\nand: read"\n'),
+    }
 
     async def scenario(client, asker):
-        monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
-        for number, (name, manifest) in enumerate({**after, "quoted": quoted}.items(), 11):
-            identity = f"00000000-0000-4000-8000-{number:012}"
-            manifest = manifest.replace(SIGNALLED, identity).replace("title: Signals", f"title: Signals {name}")
-            await collection(client, f"Knowledge Base/Records/Signals {name}/_collection.md", manifest, [{"edition": "a", "name": "Quay"}])
-            args = {"title": "Quay", "collection": identity}
-            assert (await python_query(client, args))["coverage"] == ("unavailable" if name == "quoted" else "complete"), name
-            assert await asker.agree(args) == "collection_shape", name
-            # A lookup in every collection reads this key before it reads the fields.
+        await collection(client, charts, CHARTS, [{"edition": "First", "name": "Quay"}])
+        await collection(client, signals, SIGNALS, [{"edition": "a", "name": "Quay"}])
+        for name, manifest in shapes.items():
+            assert manifest != SIGNALS, name
+            await revise(client, signals, manifest.replace("title: Signals", f"title: Signals {name}"))
+            # The one other register is plain, so each refusal is this header's own.
+            found = await python_query(client, {"title": "Quay"})
+            assert (found["coverage"], len(found["matches"])) == (("partial", 1) if name == "quoted" else ("complete", 2)), name
             assert await asker.agree({"title": "Quay"}) == "collection_shape", name
+            assert await asker.agree({"title": "Quay", "collection": SIGNALLED}) == "collection_shape", name
             # A query reads the declared fields from the same lines. The invented key is none of them.
-            assert await asker.agree({"collection": identity}) == (None if name == "quoted" else "collection_shape"), name
+            assert await asker.agree({"collection": SIGNALLED}) == (None if name == "quoted" else "collection_shape"), name
+        await revise(client, signals, SIGNALS)
+        assert len((await asker.compare({"title": "Quay"}, "both are plain"))["matches"]) == 2
 
+        monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
         filed = FILED.replace("item_presentation:", "# The remarks are long.\u2028item_presentation:")
         await collection(client, WORKS, filed, [{"vessel": "Dunlin", "note": "Tarred in May"}])
         await written(vault_root)
         await asyncio.to_thread(import_files, vault_root)
         assert (await python_query(client, {"collection": CID}))["projection"]["omitted"] == ["note"]
         assert await asker.agree({"collection": CID}) == "collection_shape"
+
+    ask(scenario)
+
+
+def test_a_table_of_child_rows_is_left_to_python_wherever_its_header_declares_it(ask):
+    """A table can declare that a text in a child row is a link. An engine that misses the table shows the link as text."""
+    calls = HARBOR.replace("    note: {type: string}\n", """    note: {type: string}
+    calls:
+      type: array
+      items:
+        type: object
+        properties:
+          ship: {type: string}
+""")
+    tables = "  tables:\n    - field: calls\n      columns: [{field: ship, type: link, link_kind: wikilink}]\n"
+    label = '  summary:\n    - {field: rig, label: "Rigged\nand: ready"}\n'
+    recipes = {
+        "plain": f"record_presentation:\n  version: 1\n{tables}",
+        "named elsewhere": f"kept: &kept\n  version: 1\n{tables}record_presentation: *kept\n",
+        "below a quoted text": f"record_presentation:\n  version: 1\n{label}{tables}",
+        "none": "",
+    }
+
+    async def scenario(client, asker):
+        for number, (name, recipe) in enumerate(recipes.items(), 11):
+            identity = f"00000000-0000-4000-8000-{number:012}"
+            manifest = calls.replace(CID, identity).replace("Harbor works", f"Calls {name}").replace("item_schema:\n", f"{recipe}item_schema:\n")
+            await collection(client, f"Knowledge Base/Records/Calls {name}/_collection.md", manifest, [
+                {"vessel": "Dunlin", "calls": [{"ship": f"[[{INSIGHTS}/Quay]]"}]}])
+            assert await asker.agree({"collection": identity}) == ("collection_shape" if recipe else None), name
 
     ask(scenario)
 
@@ -602,6 +648,24 @@ def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
         await collection(client, PILOTS, LINKS, [{"pilot": "Wren", "home": "[[Quay]]"}])
         await asker.compare({"collection": PILOTS, "options": {"aggregate": "count"}}, "a count beside links")
         assert await asker.agree({"collection": PILOTS, "options": {"aggregate": "group:pilot"}}) == "args_unported"
+
+    ask(scenario)
+
+
+def test_a_number_that_no_reply_of_the_engine_holds_is_left_to_python(ask):
+    """A whole number of 2^63 or more has no place in the engine's reply. Asked for the values of its field, the engine
+    must say so by name: a reply that is no answer also turns every other read away from the engine for a while."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, [{"vessel": "Dunlin", "crew": 3}, {"vessel": "Brent", "crew": 2**63 - 1}])
+        for function in ("distinct", "group"):
+            assert await asker.agree({"collection": CID, "options": {"aggregate": f"{function}:crew"}}) is None, "control"
+        await call(client, "record_memory", {
+            "action": "append", "collection": WORKS, "item": {"vessel": "Avocet", "crew": 2**63}, "why": "Register a row"})
+        for function in ("distinct", "group"):
+            asked = {"collection": CID, "options": {"aggregate": f"{function}:crew"}}
+            assert str(2**63) in json.dumps(await python_query(client, asked)), "control: Python answers with the number"
+            assert await asker.agree(asked) == "page_unported", function
+            assert await asker.agree({"collection": CID, "options": {"aggregate": f"{function}:vessel"}}) is None, "the next read"
 
     ask(scenario)
 

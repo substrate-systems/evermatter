@@ -13,24 +13,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::citations;
+use crate::citations::{self, Citations};
 use crate::evidence;
 use crate::fold;
+use crate::held::{self, Root};
 use crate::json::J;
 use crate::loose::{self, Files, Title, Wanted};
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
 use crate::sha256;
 use crate::shown::{self, Links, Shown};
+use crate::silence::{self, Silence};
 use crate::skill;
 use crate::skill_files::{self, Stored};
 use crate::store::{Control, Window, STORE_FILE};
@@ -68,13 +70,13 @@ const NANOS: i64 = 1_000_000_000;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
-    surface: Surface,
-    vault: Vault,
+    pub(crate) surface: Surface,
+    pub(crate) vault: Vault,
     store: StoreNames,
-    names: Names,
+    pub(crate) names: Names,
     links: shown::Rules,
     skills: skill::Rules,
-    sources: Sources,
+    pub(crate) sources: Sources,
     registry: Registry,
     /// Frontmatter keys that make a read add fields or windows this port does not render.
     refuse_keys: Vec<String>,
@@ -104,22 +106,22 @@ enum Part {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Surface {
-    kind: String,
+pub(crate) struct Surface {
+    pub(crate) kind: String,
     /// `capabilities.shows_links_by_title()`.
-    links_by_title: bool,
+    pub(crate) links_by_title: bool,
     /// `sensed_model` reports for every page with a body; the port renders no sensing.
     sensing: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Vault {
-    root: String,
-    managed: String,
-    managed_prefix: String,
-    store_mode: bool,
-    layout: String,
+pub(crate) struct Vault {
+    pub(crate) root: String,
+    pub(crate) managed: String,
+    pub(crate) managed_prefix: String,
+    pub(crate) store_mode: bool,
+    pub(crate) layout: String,
     /// `policy.governance_root`.
     governance: String,
     /// Whether `policy.load` found no policy: the worker's own answer over the folder and the governance store.
@@ -128,16 +130,16 @@ struct Vault {
     /// `policy._CONFLICT_MARKERS`, lower-case.
     conflict_markers: Vec<String>,
     access: Access,
-    /// The folder of the approval ledgers.
+    /// The folder of the approval ledgers, which a page read shows and a search does not (`unapproved`).
     approvals: String,
-    custody: bool,
+    pub(crate) custody: bool,
     /// Whether the worker's own `held_fs.acquire` succeeds for this vault. When it fails, the approval
     /// ledger reads as unavailable and Python reports an `approval` field the engine does not render.
-    held_fs: bool,
+    pub(crate) held_fs: bool,
     /// `vault.APPEND_ONLY_KB_SUBPATHS`, the folders of captured text.
     append_only: Vec<String>,
     /// `collection_store.ownership.layer_folders()`: vault-relative roots of the collection layers.
-    layer_roots: Vec<String>,
+    pub(crate) layer_roots: Vec<String>,
 }
 
 /// `access.access_config_path`, the file that gives folders their tiers.
@@ -170,7 +172,7 @@ impl Access {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoreNames {
+pub(crate) struct StoreNames {
     parser_version_key: String,
     parser_version: i64,
     deferred_index: String,
@@ -184,18 +186,18 @@ struct StoreNames {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Names {
+pub(crate) struct Names {
     /// `vault._RESERVED_DEVICE_NAMES`, lower-case.
     device_names: Vec<String>,
     /// `memory_refs.IDENTITY_KEYS`, in the order Python reads them.
-    identity_keys: Vec<String>,
+    pub identity_keys: Vec<String>,
     /// `evermatter://memory/`.
-    ref_prefix: String,
+    pub(crate) ref_prefix: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Registry {
+pub(crate) struct Registry {
     /// SHA-256 hex of the shipped note-type pack the worker loaded. A type of the vault's own is in no pack, so its
     /// pages refuse; it changes no shipped type (`note_types.Basis.resolve`).
     note_types: String,
@@ -241,12 +243,17 @@ pub struct Admitted {
     deadline: Instant,
 }
 
-/// What a read of a raw page looks at beside the page.
+/// What a read looks at of the captured Sources.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sources {
+pub(crate) struct Sources {
     /// `source_corrections.receipt_root`: a replaced Source has a receipt here, named by its id.
-    corrections: String,
+    pub(crate) corrections: String,
+    /// The ends of the names of the folders that hold further pages of one original: its parts and its frames.
+    pub(crate) parts: String,
+    pub(crate) frames: String,
+    /// `raw_protection.PREFIX`: the start of the name of a file or a folder that raw protection marks.
+    pub(crate) protected_prefix: String,
     /// `preserve._EXTRACTED_HEADING`, the start of the text that a read cuts into windows.
     extracted: String,
     /// `extraction_parts.WINDOW_CHARS`.
@@ -391,15 +398,10 @@ impl Sources {
 }
 
 impl State {
-    /// No receipt says that another page stands for the page with `id` (`source_corrections.has_correction`). The page's
-    /// bytes and rows never say it, so each read looks here. Python asks this of raw pages only and follows the receipt.
-    /// This refuses whatever the page's type and the receipt's content are, so that no fault shows a replaced page.
-    pub(crate) fn current(&self, id: &str) -> Result<(), Reason> {
-        match fs::symlink_metadata(Path::new(&self.sources.corrections).join(format!("{id}.json"))) {
-            // A vault folder that is not there, such as a lost mount, hides each receipt.
-            Err(error) if error.kind() == io::ErrorKind::NotFound && Path::new(&self.vault.managed).is_dir() => Ok(()),
-            _ => Err(Reason::Replaced),
-        }
+    /// No receipt says that another page speaks for the one with `id`.
+    fn current(&self, id: &str) -> Result<(), Reason> {
+        let replaced = silence::identities(&self.sources.corrections, &self.vault.managed)?.contains(id);
+        if replaced { Err(Reason::Replaced) } else { Ok(()) }
     }
 
     pub(crate) fn parser_version(&self) -> i64 {
@@ -428,9 +430,8 @@ pub(crate) fn owner(request: &Request) -> Result<(), Reason> {
     Ok(())
 }
 
-/// The decisions that read no store: who asks, what it asks, and the vault's configuration. They
-/// run before the window opens, so a refused read costs no store work.
-pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
+/// The decisions that a page read, a search and a recall take first: the vault's owner asks, at one of these `doors`.
+pub(crate) fn admit_owner(request: &Request, doors: &[&str]) -> Result<State, Reason> {
     owner(request)?;
     let state: State = request
         .state
@@ -438,9 +439,16 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
         .ok_or(Reason::BadFrame)?;
-    if state.surface.kind != "mcp" || state.surface.sensing {
+    if !doors.contains(&state.surface.kind.as_str()) || state.surface.sensing {
         return Err(Reason::Surface);
     }
+    Ok(state)
+}
+
+/// The decisions that read no store: who asks, what it asks, and the vault's configuration. They
+/// run before the window opens, so a refused read costs no store work.
+pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
+    let state = admit_owner(request, &["mcp"])?;
     let (page, part) = arguments(&request.args)?;
     if matches!(part, Part::Units | Part::Unit(_)) && state.units.is_none() {
         return Err(Reason::RegistrySkew);
@@ -535,7 +543,7 @@ fn admit_vault(vault: &Vault) -> Result<(), Reason> {
 }
 
 /// Whether anything exists at `path`, by its own metadata: a symlink counts. An unreadable entry refuses.
-fn present(path: &Path) -> Result<bool, Reason> {
+pub(crate) fn present(path: &Path) -> Result<bool, Reason> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -552,7 +560,7 @@ const RECORDS: [&str; 2] = ["events", "curation"];
 /// plain Markdown notes (the README that `init_vault` writes) and the two records above, so no tombstone, pending
 /// mutation or conflict copy exists (policy.py:1252, lifecycle.py:48), and no access file hides a page. The engine
 /// reads these entries' metadata only, never their bytes.
-fn governance_inert(vault: &Vault) -> Result<(), Reason> {
+pub(crate) fn governance_inert(vault: &Vault) -> Result<(), Reason> {
     if !vault.policy_empty {
         return Err(Reason::Governance);
     }
@@ -591,13 +599,13 @@ fn governance_inert(vault: &Vault) -> Result<(), Reason> {
 }
 
 /// No approval is kept for the page with `id`, so its reply shows none (`procedure_approval.ledger`). The entries are in a
-/// folder of that name, which is looked at on each read. Python decides a page that has one, or a ledger that is no
-/// plain folder.
+/// folder of that name, which is looked at on each read. Python decides a page that has one, or a ledger that it cannot
+/// open, such as one behind a mount.
 fn unapproved(vault: &Vault, id: &str) -> Result<(), Reason> {
-    let ledgers = Path::new(&vault.approvals);
-    match fs::symlink_metadata(ledgers) {
+    let root = Path::new(&vault.root);
+    let ledgers = Path::new(&vault.approvals).strip_prefix(root).ok().and_then(Path::to_str).ok_or(Reason::Approval)?;
+    match Root::open(root).map_err(|_| Reason::Approval)?.look(&format!("{ledgers}/{id}")) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Ok(found) if found.is_dir() && present(&ledgers.join(id)) == Ok(false) => Ok(()),
         _ => Err(Reason::Approval),
     }
 }
@@ -611,7 +619,7 @@ fn name_char(c: char) -> bool {
 /// digit and not ending with a space (vault.py:740 drops a trailing space, so the name on disk would differ). It has
 /// no dot and no mark that a link or a path reads. Python compares names in their NFKC form (`reserved_paths._fold`),
 /// so a name with another form refuses.
-fn plain_segment(segment: &str) -> bool {
+pub(crate) fn plain_segment(segment: &str) -> bool {
     let letter = |c: char| !c.is_ascii() && c.is_alphanumeric();
     segment.chars().all(|c| name_char(c) || letter(c) || "'(),;&+\u{2013}\u{2014}".contains(c))
         && segment.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -627,7 +635,7 @@ fn plain_stem(stem: &str) -> bool {
 }
 
 /// Python's `str.strip()`: `str.isspace` is Rust's `char::is_whitespace` plus U+001C to U+001F.
-fn py_strip(text: &str) -> &str {
+pub(crate) fn py_strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
@@ -835,13 +843,13 @@ fn frontmatter_role(entry: &[(String, Y)]) -> Option<&str> {
 
 /// A page's identity as its bytes hold it (`memory_refs.read_identity`, memory_refs.py:209).
 #[derive(Debug, PartialEq, Eq)]
-enum Identity {
+pub(crate) enum Identity {
     Missing,
     Valid(String),
 }
 
 /// Only canonical spellings are read: a value Python would normalise, or two that disagree, refuse.
-fn identity(frontmatter: &Y, keys: &[String]) -> Result<Identity, Reason> {
+pub(crate) fn identity(frontmatter: &Y, keys: &[String]) -> Result<Identity, Reason> {
     let mut held: Option<&str> = None;
     for key in keys {
         match frontmatter.get(key) {
@@ -1016,7 +1024,7 @@ fn id_head(id: Option<&str>, path: &str) -> String {
 }
 
 /// `page_ids.page_id` (page_ids.py:58): the head, a dot, and 4 base32 characters of the content hash.
-fn page_id(id: Option<&str>, path: &str, content_hash: &str) -> String {
+pub(crate) fn page_id(id: Option<&str>, path: &str, content_hash: &str) -> String {
     let digest: Vec<u8> = (0..6)
         .step_by(2)
         .filter_map(|at| u8::from_str_radix(&content_hash[at..at + 2], 16).ok())
@@ -1083,7 +1091,7 @@ impl Reader<'_> {
     /// The derivation backlog is one the port reads: every waiting page records the id it claims
     /// (`derivation.claimants`, vault_store/derivation.py:197), and no more wait than
     /// `UNDERIVED_CAP`, past which Python refuses a read by id.
-    fn backlog_readable(&self) -> Result<(), Reason> {
+    pub(crate) fn backlog_readable(&self) -> Result<(), Reason> {
         if !self.has_column("store_derivation_queue", "claim")? {
             return Err(Reason::DerivationBehind);
         }
@@ -1102,7 +1110,12 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn parser_current(&self) -> Result<(), Reason> {
+    /// The parser whose rows the worker reads.
+    pub(crate) fn parser_version(&self) -> i64 {
+        self.state.store.parser_version
+    }
+
+    pub(crate) fn parser_current(&self) -> Result<(), Reason> {
         let stored: Option<String> = self
             .conn
             .query_row(
@@ -1113,12 +1126,12 @@ impl Reader<'_> {
             .optional()
             .map_err(self.fail(Reason::StoreError))?;
         if stored != Some(self.state.store.parser_version.to_string()) {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::RowsOutdated);
         }
         Ok(())
     }
 
-    fn stored(&self, path: &str) -> Result<bool, Reason> {
+    pub(crate) fn stored(&self, path: &str) -> Result<bool, Reason> {
         self.conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM store_pages WHERE path = ?)",
@@ -1214,7 +1227,7 @@ impl Reader<'_> {
         if self.stored(path)? {
             return Err(Reason::PageUnported);
         }
-        let file = steady_file(&Path::new(&self.state.vault.root).join(path)).ok_or(Reason::NameUnresolved)?;
+        let file = steady_file(Path::new(&self.state.vault.root), path).ok_or(Reason::NameUnresolved)?;
         Ok(Some((file.0, file.1, generation)))
     }
 
@@ -1259,6 +1272,30 @@ impl Reader<'_> {
         Ok((owners, !named.is_empty()))
     }
 
+    /// The pages that hold one of `ids`, each settled one by its row and each waiting one by its bytes.
+    pub(crate) fn holding(&self, ids: &BTreeSet<String>) -> Result<BTreeSet<String>, Reason> {
+        let listed = serde_json::to_string(ids).map_err(|_| Reason::StoreError)?;
+        let mut rows = self
+            .conn
+            .prepare_cached(
+                "WITH ids AS (SELECT value FROM json_each(?)) \
+                 SELECT path FROM identities WHERE status = 'valid' AND exomem_id IN ids \
+                 UNION SELECT path FROM store_derivation_queue WHERE operation = 'derive' AND claim IN ids",
+            )
+            .map_err(self.fail(Reason::StoreError))?;
+        let named: Vec<String> = rows
+            .query_map([listed], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(self.fail(Reason::StoreError))?;
+        let mut pages = BTreeSet::new();
+        for path in named {
+            if !self.pending(&path)? || self.claimed(&path)?.is_some_and(|id| ids.contains(&id)) {
+                pages.insert(path);
+            }
+        }
+        Ok(pages)
+    }
+
     /// No stored page is at a path that `page` spells: Python would read that page.
     fn unspelled(&self, page: &str) -> Result<(), Reason> {
         for spelling in spellings(page, self.state) {
@@ -1274,8 +1311,8 @@ impl Reader<'_> {
         let whole: bool = self
             .conn
             .query_row("SELECT (SELECT count(*) FROM pages) = (SELECT count(*) FROM wikilink_keys)", [], |row| row.get(0))
-            .map_err(self.fail(Reason::DerivationBehind))?;
-        if whole { Ok(()) } else { Err(Reason::DerivationBehind) }
+            .map_err(self.fail(Reason::LinksBehind))?;
+        if whole { Ok(()) } else { Err(Reason::LinksBehind) }
     }
 
     fn paths(&self, sql: &str, key: &str) -> Result<BTreeSet<String>, Reason> {
@@ -1320,7 +1357,7 @@ impl Reader<'_> {
                 .map_err(self.fail(Reason::StoreError))?;
             // A page that was deleted waits too, with no bytes.
             let Some(body) = body else { continue };
-            match loose::title_of_bytes(&path, &body) {
+            match loose::title_of_bytes(&path, &body, &|| !self.control.late())? {
                 Title::Key(key) if key == wanted.title => {
                     titled.insert(path.clone());
                 }
@@ -1333,9 +1370,14 @@ impl Reader<'_> {
                 filed.insert(path);
             }
         }
-        let shadowed = loose.titled(&wanted.title);
+        let shadowed = loose.titled(&wanted.title, &|| !self.control.late())?;
         let by_title = shadowed || !titled.is_empty();
-        let (found, shadowed) = if by_title { (titled, shadowed) } else { (filed, loose.filed(&wanted.stem)) };
+        let (mut found, shadowed) = if by_title { (titled, shadowed) } else { (filed, loose.filed(&wanted.stem)) };
+        if found.len() > 1 {
+            // A replaced Source often shares its title with its successor, which the name then means.
+            let silence = Silence::read(self)?;
+            found.retain(|path| !silence.covers(path));
+        }
         // A title that ends in `.md` also names the file without it, and Python asks for that one's history first.
         let settled = !by_title || !page.ends_with(".md");
         match found.into_iter().collect::<Vec<_>>().as_slice() {
@@ -1396,7 +1438,7 @@ impl Reader<'_> {
 
     /// A row of the page's own canonicity that names a superseded revision: Python then serves the
     /// true original's facts (`canonicity.true_original`, vault_store/canonicity.py:325).
-    fn superseded(&self, path: &str) -> Result<bool, Reason> {
+    pub(crate) fn superseded(&self, path: &str) -> Result<bool, Reason> {
         if !self.has_table("store_canonicity")? {
             return Ok(false);
         }
@@ -1409,8 +1451,29 @@ impl Reader<'_> {
             .map_err(self.fail(Reason::StoreError))
     }
 
-    /// The stored frontmatter (`store_pages.frontmatter_json`) names no key of `refused`.
-    fn stored_frontmatter_plain(&self, path: &str, refused: &[String]) -> Result<bool, Reason> {
+    /// The stored frontmatter (`store_pages.frontmatter_json`), as Python wrote it.
+    ///
+    /// The store keeps none for a page that opens no header and for a header that it could not read. The first has no
+    /// property. The second stays with Python.
+    pub(crate) fn stored_frontmatter(&self, path: &str) -> Result<Option<Map<String, Value>>, Reason> {
+        let stored: Option<(Option<String>, bool)> = self
+            .conn
+            .prepare_cached("SELECT frontmatter_json, CAST(substr(body, 1, 3) AS TEXT) = '---' FROM store_pages WHERE path = ?")
+            .and_then(|mut statement| statement.query_row([path], |row| Ok((row.get(0)?, row.get(1)?))).optional())
+            .map_err(self.fail(Reason::StoreError))?;
+        match stored {
+            None => Ok(None),
+            Some((None, false)) => Ok(Some(Map::new())),
+            Some((None, true)) => Err(Reason::PageUnported),
+            Some((Some(text), _)) => match serde_json::from_str(&text) {
+                Ok(Value::Object(header)) => Ok(Some(header)),
+                _ => Err(Reason::PageUnported),
+            },
+        }
+    }
+
+    /// The stored frontmatter names none of `keys`, which a port refuses.
+    pub(crate) fn stored_frontmatter_lacks(&self, path: &str, keys: &[String]) -> Result<bool, Reason> {
         // The column is Python's `json.dumps`, which writes `Infinity` and `NaN`: SQLite reads them as JSON5,
         // where serde_json refuses the row and would refuse every page with a `.inf` value.
         let shape: Option<String> = self
@@ -1430,15 +1493,15 @@ impl Reader<'_> {
             Some("object") => {}
             Some(_) => return Ok(false),
         }
-        let mut keys = self
+        let mut named = self
             .conn
             .prepare("SELECT j.key FROM store_pages AS p, json_each(p.frontmatter_json) AS j WHERE p.path = ?")
             .map_err(self.fail(Reason::StoreError))?;
-        let keys = keys
+        let named = named
             .query_map([path], |row| row.get::<_, String>(0))
             .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
             .map_err(self.fail(Reason::StoreError))?;
-        Ok(!keys.iter().any(|key| refused.contains(key)))
+        Ok(!named.iter().any(|key| keys.contains(key)))
     }
 }
 
@@ -1460,14 +1523,28 @@ fn custody_known(window: &mut Window, state: &State, control: &Control) -> Resul
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|_| control.stop_reason().unwrap_or(Reason::DerivationBehind))?,
+            .map_err(|_| control.stop_reason().unwrap_or(Reason::CustodyUnknown))?,
     };
     match generation.and_then(|value| value.parse::<i64>().ok()) {
         Some(1..) => Ok(()),
         // The mark is read now, inside the window, so a custody the worker sees later is not missed.
         Some(0) if !custody_observed(window, state)? => Ok(()),
-        _ => Err(Reason::DerivationBehind),
+        _ => Err(Reason::CustodyUnknown),
     }
+}
+
+/// No committed write still waits to be shown by a search or a recall (the pending-recall overlay, pending_recall.py:814).
+pub(crate) fn recall_settled(window: &mut Window, state: &State, control: &Control) -> Result<(), Reason> {
+    let name = Path::new(&state.store.deferred_index);
+    if !window.granted(name) {
+        return Err(Reason::PendingWrites);
+    }
+    custody_known(window, state, control)?;
+    let waiting: i64 = window
+        .read(name)?
+        .query_row("SELECT count(*) FROM pending_recall_rows WHERE state != 'retired'", [], |row| row.get(0))
+        .map_err(|_| control.stop_reason().unwrap_or(Reason::PendingWrites))?;
+    if waiting == 0 { Ok(()) } else { Err(Reason::PendingWrites) }
 }
 
 /// Whether the worker has seen pending custody for this vault. Without a shared mark the engine cannot
@@ -1566,6 +1643,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     no_symlinks(state, &page.path)?;
     let held = identity(&page.frontmatter, &state.names.identity_keys)?;
     if let Identity::Valid(id) = &held {
+        // Python follows the receipt to the page that speaks now.
         state.current(id)?;
     }
     let header_only = admitted.part == Part::Header;
@@ -1583,7 +1661,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let refused = if header_only { &state.refuse_header_keys } else { &state.refuse_keys };
     if refused.iter().any(|key| page.frontmatter.get(key).is_some())
         || reader.superseded(&page.path)?
-        || !reader.stored_frontmatter_plain(&page.path, refused)?
+        || !reader.stored_frontmatter_lacks(&page.path, refused)?
     {
         return Err(Reason::PageUnported);
     }
@@ -1639,19 +1717,19 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         _ => None,
     };
     if let (Part::Unit(asked), Some(units)) = (&admitted.part, &units) {
-        let (mut fields, found) = units.one(asked, &page.frontmatter)?;
+        let (mut fields, found) = units.one(&reader, asked, &page.frontmatter)?;
         fields.extend(evidence_version(&page).filter(|_| raw && found));
         return Ok(served(request, &page, memory_ref, fields, Vec::new(), false, revision));
     }
     // A part of a page says nothing of what cites it (`commands._with_cited_by`).
     let cited = match &reference {
         Some(id) if cut.is_none() => {
-            let (reply, count, records) = citations::cited_by(conn, &control, id)?;
+            let mut cited = Citations::open(conn, &control)?.of(id, citations::LISTED)?;
             // Python finds a cited page in its index of the derived pages, which has a page that was just saved only later.
-            if count > 0 && reader.settled_id(&page.path)?.as_deref() != Some(id) {
+            if cited.count > 0 && reader.settled_id(&page.path)?.as_deref() != Some(id) {
                 return Err(Reason::DerivationBehind);
             }
-            Some((reply, records))
+            Some((cited.reply(), cited.records))
         }
         _ => None,
     };
@@ -1709,9 +1787,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
 }
 
 /// A file's bytes and `st_mtime`, when nothing changed it while it was read. Python's walk leaves out a file that has
-/// another hard link.
-fn steady_file(path: &Path) -> Option<(Vec<u8>, f64)> {
-    let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+/// another hard link, and opens none across a mount.
+pub(crate) fn steady_file(root: &Path, path: &str) -> Option<(Vec<u8>, f64)> {
+    let mut file = Root::open(root).ok()?.file(path, libc::O_NONBLOCK).ok()?;
     let before = file.metadata().ok().filter(|meta| meta.is_file() && meta.nlink() == 1)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
@@ -1776,7 +1854,7 @@ fn linked_skills(reader: &Reader, page: &Page, body: &str, records: &mut Vec<Rec
         };
         let reference = reference.unwrap_or_else(|| path.clone());
         skills.push(J::Obj(vec![("name".to_owned(), J::Str(name)), ("ref".to_owned(), J::str(&reference))]));
-        records.push(Record { unit: reference, path, revision: linked.revision, fragment: String::new() });
+        records.push(Record { unit: reference, path, revision: linked.revision, fragment: String::new(), whole: false });
     }
     Ok(skills)
 }
@@ -1807,7 +1885,7 @@ fn folder_files(reader: &Reader, page: &Page, records: &mut Vec<Record>) -> Resu
         }
         // A file that is no page has no revision of its own.
         let revision = revision.unwrap_or(page.revision);
-        records.push(Record { unit: path.clone(), path, revision, fragment: String::new() });
+        records.push(Record { unit: path.clone(), path, revision, fragment: String::new(), whole: false });
     }
     Ok(listed.fields)
 }
@@ -1823,6 +1901,7 @@ fn shown_text(
 ) -> Result<(Shown, Option<J>), Reason> {
     let state = &admitted.state;
     let listed;
+    let silence = Silence::read(reader)?;
     // A unit's text is a part of the body, so it has no link where the body has none.
     let mut links = if body.contains("[[") {
         let files = match &admitted.loose {
@@ -1832,7 +1911,7 @@ fn shown_text(
                 &listed
             }
         };
-        Some(Links::new(reader, &state.links, &state.vault.managed_prefix, files)?)
+        Some(Links::new(reader, &state.links, &state.vault.managed_prefix, files, &silence)?)
     } else {
         None
     };
@@ -1912,7 +1991,7 @@ fn header(
 
 /// The page's file holds the bytes that the store holds. The store writes it a moment after it saves the page.
 fn in_step(file: &Path, sha256: &str) -> bool {
-    fs::read(file).is_ok_and(|bytes| sha256::hex_digest(&bytes) == sha256)
+    held::plain(file).is_ok_and(|bytes| bytes.is_some_and(|bytes| sha256::hex_digest(&bytes) == sha256))
 }
 
 fn memory_ref(reference: Option<&str>, state: &State) -> Option<String> {
@@ -1934,6 +2013,7 @@ fn served(
         unit: memory_ref.unwrap_or_else(|| page.path.clone()),
         revision: page.revision,
         fragment: String::new(),
+        whole: false,
     }];
     records.extend(others);
     Reply {
@@ -1991,6 +2071,8 @@ fn missing_ref(request: &Request, id: &str, revision: Option<i64>) -> Reply {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// Catches an engine that refuses every read once the vault holds a receipt, a curation run or an access file, and
@@ -2041,6 +2123,41 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// Catches an engine that answers for a unit whose links Python shows, or of which Python says that it cannot tell.
+    #[test]
+    fn a_unit_with_a_stored_link_is_left_to_python() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
+        let reader = Reader { conn: &conn, control: &control, state: &state };
+        let source = units::Source { path: "Quay.md", sha256: "now", revision: 1, body: "", parent: String::new() };
+        let look = |name| units::unlinked(&reader, &source, name);
+        assert_eq!(look(None), Err(Reason::UnitLinks), "a store that keeps no links");
+        conn.execute_batch(
+            "CREATE TABLE store_unit_ids(id, parent_path, parent_ref, anchor);\
+             CREATE TABLE store_relationships(id, source_unit_id, retired_revision);\
+             CREATE TABLE graph_nodes(node_key, metadata);\
+             INSERT INTO store_unit_ids VALUES('1', 'Quay.md', NULL, 'linked'), ('2', 'Quay.md', NULL, 'retired');\
+             INSERT INTO store_unit_ids VALUES('3', 'Pier.md', NULL, 'free');\
+             INSERT INTO store_relationships VALUES('a', '1', NULL), ('b', '1', 4), ('c', '2', 4), ('d', '3', NULL);",
+        )
+        .unwrap();
+        assert_eq!(look(Some("retired")), Err(Reason::UnitLinks), "a page that the graph does not have");
+        for (hash, parser, complete, retired) in [
+            ("now", 17, true, Ok(())),
+            ("before", 17, true, Err(Reason::UnitLinks)),
+            ("now", 16, true, Err(Reason::UnitLinks)),
+            ("now", 17, false, Err(Reason::UnitLinks)),
+        ] {
+            let row = serde_json::json!({"structural": {
+                "parent_source_hash": hash, "parser_version": parser, "structural_complete": complete}});
+            conn.execute("DELETE FROM graph_nodes", []).unwrap();
+            conn.execute("INSERT INTO graph_nodes VALUES('file:Quay.md', ?)", [row.to_string()]).unwrap();
+            assert_eq!(look(Some("retired")), retired, "{row}");
+            assert_eq!(look(Some("linked")), Err(Reason::UnitLinks), "{row}");
+            assert_eq!((look(Some("free")), look(None)), (Ok(()), Ok(())), "{row}");
+        }
+    }
+
     fn state() -> State {
         serde_json::from_value(serde_json::json!({
             "surface": {"kind": "mcp", "links_by_title": false, "sensing": false},
@@ -2065,7 +2182,8 @@ mod tests {
                 "ref_prefix": "evermatter://memory/",
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
-            "sources": {"corrections": "/none", "extracted": "## Extracted text", "window": 5, "passage": 3,
+            "sources": {"corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
+                        "extracted": "## Extracted text", "window": 5, "passage": 3,
                         "ends": ["<!-- notes -->", "<!-- artifact -->"], "withheld": "<!-- low -->",
                         "readings": {"open": "## Readings\n\n```json\n", "close": "\n```\n", "note": "Left out."},
                         "ocr_text": "ocr-v1:"},
@@ -2127,6 +2245,19 @@ mod tests {
         }
     }
 
+    /// `/proc` is a mount on each Linux system, so this needs no right to make one.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_manifest_and_a_ledger_behind_a_mount_are_left_to_python() {
+        assert!(steady_file(Path::new("/proc"), "version").is_some());
+        assert!(steady_file(Path::new("/"), "proc/version").is_none());
+        let mut vault = state().vault;
+        (vault.root, vault.approvals) = ("/proc".into(), "/proc/no-ledger".into());
+        assert_eq!(unapproved(&vault, "none"), Ok(()));
+        vault.root = "/".into();
+        assert_eq!(unapproved(&vault, "none"), Err(Reason::Approval));
+    }
+
     /// Catches a frontmatter reply with the new version's id while Python still takes the id from the old file.
     #[test]
     fn a_page_is_in_step_only_while_its_file_holds_the_stored_bytes() {
@@ -2134,6 +2265,10 @@ mod tests {
         fs::write(&file, "# Tides\n").unwrap();
         assert!(in_step(&file, &sha256::hex_digest(b"# Tides\n")));
         assert!(!in_step(&file, &sha256::hex_digest(b"# Tides, corrected\n")));
+        let link = file.with_extension("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(!in_step(&link, &sha256::hex_digest(b"# Tides\n")), "a link");
+        fs::remove_file(&link).unwrap();
         fs::remove_file(&file).unwrap();
         assert!(!in_step(&file, &sha256::hex_digest(b"# Tides\n")), "no file");
     }
@@ -2274,26 +2409,6 @@ mod tests {
                 "{refused}"
             );
         }
-    }
-
-    #[test]
-    fn a_page_is_current_only_when_its_receipt_is_known_to_be_absent() {
-        let root = std::env::temp_dir().join(format!("evermatter-receipts-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let receipts = root.join("receipts");
-        let mut state = state();
-        state.vault.managed = root.to_str().unwrap().into();
-        state.sources.corrections = receipts.to_str().unwrap().into();
-        assert_eq!(state.current("a"), Err(Reason::Replaced), "no vault folder");
-        fs::create_dir(&root).unwrap();
-        assert_eq!(state.current("a"), Ok(()), "a vault without receipts");
-        fs::write(&receipts, "").unwrap();
-        assert_eq!(state.current("a"), Err(Reason::Replaced), "receipts that cannot be read");
-        fs::remove_file(&receipts).unwrap();
-        fs::create_dir(&receipts).unwrap();
-        fs::write(receipts.join("a.json"), "not a receipt").unwrap();
-        assert_eq!((state.current("a"), state.current("b")), (Err(Reason::Replaced), Ok(())));
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

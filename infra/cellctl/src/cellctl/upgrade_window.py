@@ -151,7 +151,8 @@ def is_due(
 ) -> bool:
     """Inside its window, a cell is due once nothing is in flight and no request arrived
     for idleMinutes, or once fewer than forceMinutes of the window remain. `idle` is None
-    when readiness could not be read, which counts as not idle."""
+    when readiness could not be read, which counts as not idle. `build_running` is a catalogue
+    build that runs, or one too new to know whether a node takes it."""
 
     if not window_open(hour, now):
         return False

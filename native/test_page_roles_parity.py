@@ -9,7 +9,10 @@ its bytes and rows are those of any other page, and only a receipt beside the st
 from __future__ import annotations
 
 import asyncio
+import os
 import string
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -37,6 +40,8 @@ from evermatter import (
     preserve,
     read_door_serve,
     read_engine_client,
+    reserved_paths,
+    skill_block,
     skill_files,
     source_corrections,
 )
@@ -260,6 +265,8 @@ NAMED = {f"{INSIGHTS}/{BARE}.md": "---\ntype: insight\n---\n\n# Quay letters\n",
 ADDRESS = f"{SKILLS}/address/SKILL.md"
 #: Folders with more files than the field lists, and with more than Python looks at.
 MANY, VAST = f"{SKILLS}/many", f"{SKILLS}/vast"
+#: The page has an id, so a read of it asks for its approval.
+TIDE, TIDE_ID, LEDGERS = f"{SKILLS}/tide", "00000000-0000-4000-8000-0000000000b4", "Knowledge Base/_Approvals"
 
 
 def opened(engine) -> read_engine_client.ReadEngineClient:  # noqa: F811
@@ -360,9 +367,28 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                     assert oracle["source_resolution"]["selected_path"] == corrected["path"], (name, extra)
             same_reply(*await both(corrected["path"]), "the corrected source")
 
+            # A page that links the old one shows the link as stored, for the old title can hold what was taken back. A
+            # second correction keeps its title, as most do, and the title names the page that speaks.
+            note = "Knowledge Base/Notes/Insights/Where to moor.md"
+            link = f"[[{path.removesuffix('.md')}]]"
+            await asyncio.to_thread(save, vault_root, note, f"---\ntype: insight\ntitle: Where to moor\n---\n\nAs {link} says.\n")
+            now = (await both(corrected["path"]))[0]
+            last = await call(client, "save_source", {
+                "title": now["title"], "source_kind": "manual-documentation", "detail": "full",
+                "content": "Moor at the east quay.",
+                "options": {"correction": {
+                    "supersedes": now["ref"], "expected_hash": now["content_hash"], "reason": "the wrong quay again"}},
+            })
+            for rel in (note, last["path"]):
+                await derived(vault_root, rel)
+            shown = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": note})
+            assert shown.reply["body"] == f"As {link} says.\n", shown
+            named = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": now["title"]})
+            assert named.reply["path"] == last["path"], named
+
             # A receipt that cannot be read says no less.
-            receipt, = source_corrections.receipt_root(vault_root).glob("*.json")
-            await asyncio.to_thread(receipt.write_text, "not a receipt")
+            for receipt in source_corrections.receipt_root(vault_root).glob("*.json"):
+                await asyncio.to_thread(receipt.write_text, "not a receipt")
             early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})
             assert (early.status, early.reason, early.reply) == ("not_served", "replaced", None)
 
@@ -573,5 +599,64 @@ def test_the_files_of_a_skill_are_listed_as_python_lists_them(vault_root, engine
             await asyncio.to_thread(receipts.mkdir, parents=True, exist_ok=True)
             await asyncio.to_thread((receipts / f"{OLD_ID}.json").write_text, "{}")
             await refused("replaced")
+
+    asyncio.run(scenario())
+
+
+def mounted(request: pytest.FixtureRequest) -> bool:
+    """Whether this process may mount a folder. When not, run the test that asks in a process that may."""
+    if os.environ.get("EVERMATTER_TEST_MOUNTS"):
+        return True
+    if (tried := subprocess.run(["unshare", "-Urm", "true"], capture_output=True, text=True)).returncode:
+        # The job that runs this test lifts the kernel's limit first, so there a skip would hide the test.
+        (pytest.fail if os.environ.get("CI") else pytest.skip)(f"no mounts of a user's own here: {tried.stderr.strip()}")
+    env = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST")}
+    ran = subprocess.run(
+        ["unshare", "-Urm", sys.executable, "-m", "pytest", "-q", "-p", "conftest", "-p", "no:cacheprovider",
+         f"{request.node.path}::{request.node.name}"],
+        cwd=Path(__file__).parents[1], env={**env, "EVERMATTER_TEST_MOUNTS": "1"}, capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stdout[-6000:]
+    return False
+
+
+def test_a_page_with_a_mount_in_its_way_is_left_to_python(request):
+    """Python opens nothing across a mount, so an engine that does lists files that are not the vault's own.
+
+    Each place here is bound to itself: its bytes and its device stay the same, and only the kernel tells the mount."""
+    if not mounted(request):
+        return
+    root, engine_client = request.getfixturevalue("vault_root"), opened(request.getfixturevalue("engine"))
+    page, letter = f"{TIDE}/SKILL.md", f"{TIDE}/private/letter.txt"
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            both, refused = readers(client, engine_client, root)
+            await asyncio.to_thread(
+                save, root, page,
+                f"---\nname: tide\ndescription: Read the tide.\nexomem_id: {TIDE_ID}\n---\n\nStand by.\n")
+            await derived(root, page)
+            for folder in ((root / letter).parent, root / LEDGERS):
+                await asyncio.to_thread(folder.mkdir, exist_ok=True)
+            await asyncio.to_thread((root / letter).write_text, "Dear quay.\n")
+            oracle, served = await both(page)
+            same_reply(oracle, served, "before a mount")
+            assert [file["path"] for file in oracle["skill"]["files"]] == ["private/letter.txt"]
+            unlisted = {name: value for name, value in oracle["skill"].items() if name != "files"}
+            unlisted["files_unchecked"] = skill_block.FILES_UNCHECKED
+            for place in (f"{TIDE}/private", letter, TIDE, SKILLS, LEDGERS):
+                at = root / place
+                await asyncio.to_thread(subprocess.run, ["mount", "--bind", at, at], check=True)
+                try:
+                    # A warm inventory of the vault would not know the mount yet.
+                    reserved_paths.invalidate_identity_catalogue(root)
+                    oracle = await refused(page, "approval" if place == LEDGERS else "vault_layout")
+                finally:
+                    await asyncio.to_thread(subprocess.run, ["umount", "-l", at], check=True)
+                if place == LEDGERS:
+                    assert oracle["approval"] == "unapproved", "Python says so of a ledger that it cannot open"
+                else:
+                    assert oracle["skill"] == unlisted, place
+            reserved_paths.invalidate_identity_catalogue(root)
+            same_reply(*await both(page), "after the last mount")
 
     asyncio.run(scenario())

@@ -14,6 +14,7 @@ import datetime as dt
 import functools
 import itertools
 import json
+import logging
 import os
 import secrets
 import signal
@@ -23,7 +24,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,8 @@ SWITCH_ENV = "EVERMATTER_READ_ENGINE"
 SOCKET_ENV = "EVERMATTER_READ_ENGINE_SOCKET"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 BINARY_NAME = "evermatter-read"
+#: The file in an engine's folder that says why the installer left the engine out (``read_engine_install``).
+ABSENCE_NOTE = "absent"
 SOCKET_NAME = "read-engine.sock"
 #: Must equal the engine's ``PROTOCOL_VERSION``; a mismatch is refused at the handshake.
 PROTOCOL_VERSION = 1
@@ -45,6 +48,8 @@ REPLY_GRACE_MS = 500
 CLOSE_BOUND_SECONDS = 2.0
 MAX_REPLY_BYTES = 64 << 20
 _HEADER = struct.Struct(">I")
+
+log = logging.getLogger(__name__)
 
 
 class EngineFailure(Exception):
@@ -112,14 +117,28 @@ def engine_binary(python: str | os.PathLike[str] | None = None, version: str | N
     return directory / f"read-engine-{version or __version__}" / "bin" / BINARY_NAME
 
 
+def absence(binary: Path) -> str:
+    """Why a release has no engine: the installer's reason, or ``not_installed`` when it left none."""
+    try:
+        noted = (binary.parents[1] / ABSENCE_NOTE).read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        noted = ""
+    return noted if noted.isidentifier() else "not_installed"
+
+
 def availability(*, environ: Any = None, python: str | os.PathLike[str] | None = None, version: str | None = None,
                  policy: Any = None) -> Availability:
-    """Decide, without starting anything, whether an engine may run here and why not."""
+    """Decide, without starting anything, whether an engine runs here and why not."""
     if not sys.platform.startswith("linux"):  # no other platform has a build
         return Availability("absent", "platform")
     binary = engine_binary(python, version)
     if not os.access(binary, os.X_OK):
-        return Availability("absent", "not_installed")
+        return Availability("absent", absence(binary))
+    return permission(environ=environ, policy=policy)
+
+
+def permission(*, environ: Any = None, policy: Any = None) -> Availability:
+    """Whether the service's owner lets an engine run, apart from whether a release has one."""
     mode = switch(environ)
     if mode != "shadow" and mode != "on":
         return Availability("off", "switch" if mode == "off" else "switch_invalid")
@@ -130,6 +149,11 @@ def availability(*, environ: Any = None, python: str | os.PathLike[str] | None =
     if policy.read_engine_memory_bytes is None:
         return Availability("off", "no_memory_grant")
     return Availability(None)
+
+
+def awaited() -> bool:
+    """Whether the manager of this worker waits for an engine that the worker's release does not have."""
+    return bool(os.environ.get(SOCKET_ENV)) and availability().state == "absent"
 
 
 def file_identity(path: str | os.PathLike[str]) -> str:
@@ -210,15 +234,31 @@ class _Connection:
         self.started = _process_start(self.pid) if self.pid else None
         self.release = engine.get("version")
 
-    def call(self, frame: dict[str, Any], deadline: float) -> dict[str, Any]:
-        try:
-            _send(self.sock, frame)
-        except OSError as error:
-            raise EngineFailure("engine_exit") from error
-        reply = _receive(self.sock, deadline)
-        if reply.get("id") != frame.get("id"):
-            raise EngineFailure("engine_protocol")
-        return reply
+    def call(
+        self, frame: dict[str, Any], deadline: float, answer: Callable[[str, Any], Any] | None = None,
+    ) -> dict[str, Any]:
+        """Send one request and return its reply. ``answer`` answers what the engine asks before that."""
+        said = frame
+        while True:
+            try:
+                _send(self.sock, said)
+            except OSError as error:
+                raise EngineFailure("engine_exit") from error
+            reply = _receive(self.sock, deadline)
+            if reply.get("id") is None and reply.get("reason") == "bad_frame":
+                raise EngineFailure("bad_frame")
+            if reply.get("id") != frame.get("id"):
+                raise EngineFailure("engine_protocol")
+            if answer is None or reply.get("op") != "ask":
+                return reply
+            started = time.monotonic()
+            try:
+                told = answer(str(reply.get("ask")), reply.get("about"))
+            except Exception:  # noqa: BLE001 -- an empty answer says that nobody could look, and the engine refuses
+                log.warning("the read engine's question had no answer", exc_info=True)
+                told = None
+            said = {"id": frame["id"], "op": "answer", "answer": told,
+                    "worked_ms": (time.monotonic() - started) * 1000}
 
     def close(self) -> None:
         try:
@@ -392,8 +432,14 @@ class ReadEngineClient:
         digests: dict[str, Any] | None = None,
         state: dict[str, Any] | None = None,
         wait_ms: int | None = None,
+        answer: Callable[[str, Any], Any] | None = None,
+        rehearsal: bool = False,
     ) -> EngineReply:
-        """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up."""
+        """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up.
+
+        ``answer`` takes a question that the engine asks before it replies, and what the question is about. None from
+        it, or an exception, says that nobody could look. The engine's status does not count a ``rehearsal``.
+        """
         wait_ms = budget_ms + self.hard_bound_ms if wait_ms is None else wait_ms
         deadline = time.monotonic() + wait_ms / 1000
         frame = {
@@ -407,30 +453,48 @@ class ReadEngineClient:
             "store": store,
             "digests": {"due_state": None, "governance": None, "access": None, "registry": None, **(digests or {})},
             "state": state or {},
+            "answers": answer is not None,
+            "rehearsal": rehearsal,
         }
         connection = None
         try:
             connection = self._checkout(deadline)
-            answer = connection.call(frame, deadline)
+            told = connection.call(frame, deadline, answer)
         except EngineFailure as failure:
-            return self._fail(connection, failure.reason)
+            if connection is None or failure.reason != "bad_frame":
+                return self._fail(connection, failure.reason)
+            # This one request is not JSON to the engine, such as one with a number past the largest float. The engine
+            # is well, so the other requests keep it.
+            connection.close()
+            with self._lock:
+                self._counts[failure.reason] += 1
+            return _fallback(failure.reason)
         except OSError:
             return self._fail(connection, "engine_exit")
-        status, reason = answer.get("status"), answer.get("reason")
+        status, reason = told.get("status"), told.get("reason")
         if status not in {"served", "not_served", "error"}:  # nosemgrep: ep-word-membership -- the wire's closed status set
             return self._fail(connection, "engine_protocol")
-        self._checkin(connection)
+        if reason == "bad_frame":
+            # The engine ends the connection after this refusal, also when it could read the id of the request.
+            connection.close()
+        else:
+            self._checkin(connection)
         with self._lock:
             self._counts["served" if status == "served" else str(reason)] += 1
         return EngineReply(
             status=status,
             reason=reason,
-            reply=answer.get("reply"),
-            records=list(answer.get("records") or []),
-            intents=list(answer.get("intents") or []),
-            revision=answer.get("revision"),
-            timings=dict(answer.get("timings") or {}),
+            reply=told.get("reply"),
+            records=list(told.get("records") or []),
+            intents=list(told.get("intents") or []),
+            revision=told.get("revision"),
+            timings=dict(told.get("timings") or {}),
         )
+
+    def listing(self) -> str | None:
+        """What the engine says of the vault's folder listing: ``kept``, also where the walk has not ended yet, ``walks``
+        while every read walks, ``busy`` or ``none``. Raises ``EngineFailure``."""
+        return probe(self.socket_path).get("listing")
 
     # -- the store grant ---------------------------------------------------------------------------------
 
@@ -695,6 +759,7 @@ def read_frame_state(
         procedure_approval,
         read_engine_unit_state,
         reserved_paths,
+        scene_frames,
         semantic_index,
         sensing,
         session_emission,
@@ -705,7 +770,7 @@ def read_frame_state(
         vault_skills,
     )
     from .collection_store import ownership
-    from .governance import authorization_custody, policy
+    from .governance import authorization_custody, policy, raw_protection
     from .vault_store import derivation, mode, rederive
 
     root = Path(vault_root)
@@ -764,6 +829,9 @@ def read_frame_state(
         },
         "sources": {
             "corrections": str(source_corrections.receipt_root(root)),
+            "parts": extraction_parts.FOLDER_SUFFIX,
+            "frames": scene_frames.FRAMES_DIR_SUFFIX,
+            "protected_prefix": raw_protection.PREFIX,
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
             "window": extraction_parts.WINDOW_CHARS,
             "passage": find_parts.MAX_PASSAGE_CHARS,

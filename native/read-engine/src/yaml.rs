@@ -117,10 +117,16 @@ struct Parser<'a> {
 /// What ends a line for libyaml beside a line feed.
 const LINE_ENDS: [char; 4] = ['\r', '\u{85}', '\u{2028}', '\u{2029}'];
 
-/// The lines of a header for a reader of single keys. None where another character ends a line: such a reader would
-/// take the key after it for a part of the line before, which can be a comment.
+/// The lines of a header for a reader of single keys, which knows a key by its place at the first column. None where it
+/// could miss one: another character ends a line, a tab stands beside a key, or the first line that is neither blank
+/// nor a comment is indented, a document mark or a directive, below which each key can be indented, or opens a flow
+/// mapping.
 pub fn lines(header: &str) -> Option<std::str::Lines<'_>> {
-    (!header.contains(LINE_ENDS)).then(|| header.lines())
+    let mut texts = header.lines().map(|line| (line, line.trim_start_matches(' ')));
+    let first = texts.find(|(_, text)| !text.is_empty() && !text.starts_with('#'));
+    // A header without any key, as of a page that has none, hides none.
+    let sure = first.is_none_or(|(first, _)| !first.starts_with([' ', '-', '.', '%', '{']));
+    (sure && !header.contains('\t') && !header.contains(LINE_ENDS)).then(|| header.lines())
 }
 
 /// Load `text` as one block mapping.
@@ -439,10 +445,24 @@ const INDICATORS: &[char] = &[
     '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`',
 ];
 
+/// The colon of a key stands this many characters after the key's first one at most (scanner.c,
+/// yaml_simple_key_is_valid). Without one there, the whole text is an error for libyaml.
+const MOST_KEY: usize = 1024;
+
+/// `written` is all that stands before a key's colon: its quotes, its escapes and the spaces after it count too.
+fn reaches_colon(written: &str) -> Parsed<()> {
+    // Most keys are short in bytes, which are never fewer than the characters.
+    if written.len() > MOST_KEY && written.chars().count() > MOST_KEY {
+        return Err(Outside("key too far from its colon"));
+    }
+    Ok(())
+}
+
 /// A block mapping key and the text after its colon. A key must load as a string.
 pub fn split_key(text: &str) -> Parsed<(String, &str)> {
     if text.starts_with('\'') || text.starts_with('"') {
         let (key, after) = quoted(text)?;
+        reaches_colon(&text[..text.len() - after.len()])?;
         let rest = after.strip_prefix(':').ok_or(Outside("quoted key without a colon"))?;
         if !rest.is_empty() && !rest.starts_with(' ') {
             return Err(Outside("quoted key without a colon"));
@@ -461,6 +481,7 @@ pub fn split_key(text: &str) -> Parsed<(String, &str)> {
         .find(|&(at, c)| c == ':' && text[at + 1..].chars().next().is_none_or(|next| next == ' '))
         .map(|(at, _)| at)
         .ok_or(Outside("line is not a mapping entry"))?;
+    reaches_colon(&text[..colon])?;
     let key = text[..colon].trim_end_matches(' ');
     if key.is_empty() || key.contains(" #") || key.contains(['[', ']', '{', '}', ',']) {
         return Err(Outside("key shape"));
@@ -624,6 +645,8 @@ impl<'a> Cursor<'a> {
                 let mut entries: Vec<(String, Y)> = Vec::new();
                 let mut keys = HashSet::new();
                 self.items('}', |cursor| {
+                    cursor.spaces();
+                    let from = cursor.at;
                     let key = match cursor.scalar()? {
                         Y::Str(key) => key,
                         _ => return Err(Outside("key that does not load as a string")),
@@ -631,6 +654,7 @@ impl<'a> Cursor<'a> {
                     if !cursor.text[cursor.at..].starts_with(": ") {
                         return Err(Outside("flow entry without a value"));
                     }
+                    reaches_colon(&cursor.text[from..cursor.at])?;
                     cursor.at += 1;
                     let value = cursor.flow()?;
                     if !keys.insert(key.clone()) {
@@ -1052,6 +1076,32 @@ mod tests {
         parse(text, Mode::Frontmatter).unwrap()
     }
 
+    /// Python reads the first text of each shape, and says of the second that it has no header.
+    #[test]
+    fn a_key_stands_at_most_1024_characters_before_its_colon() {
+        let long = |length: usize| "k".repeat(length);
+        let shapes: [&dyn Fn(usize) -> String; 9] = [
+            &|most| format!("{}: 1\ntitle: oak\n", long(most)),
+            &|most| format!("title: oak\n{}:\n  a: 1\n", long(most)),
+            &|most| format!("a{}: 1\n", " ".repeat(most - 1)),
+            &|most| format!("{}: 1\n", "\u{e9}".repeat(most)),
+            &|most| format!("\"{}\": 1\n", long(most - 2)),
+            &|most| format!("\"\\t{}\": 1\n", long(most - 4)),
+            &|most| format!("list:\n  - {}: 1\n    b: 2\n", long(most)),
+            &|most| format!("a: {{b: 1, {}: 2}}\n", long(most)),
+            &|most| format!("a: [{{ '{}': 2}}]\n", long(most - 2)),
+        ];
+        for (at, shape) in shapes.iter().enumerate() {
+            assert!(parse(&shape(MOST_KEY), Mode::Frontmatter).is_ok(), "shape {at}");
+            let refused = parse(&shape(MOST_KEY + 1), Mode::Frontmatter);
+            assert_eq!(refused, Err(Outside("key too far from its colon")), "shape {at}");
+        }
+        // A value of any length is no key.
+        for text in [format!("a: {}\n", long(3000)), format!("list:\n- {}\nb: [{}]\n", long(3000), long(3000))] {
+            assert!(parse(&text, Mode::Frontmatter).is_ok());
+        }
+    }
+
     #[test]
     fn plain_scalars_take_the_types_pyyaml_gives_them() {
         let cases = [
@@ -1246,5 +1296,24 @@ mod tests {
             entries.get("failure").and_then(|e| e.get("attributes")).and_then(|a| a.get("required_frontmatter")),
             entries.get("insight").and_then(|e| e.get("attributes")).and_then(|a| a.get("required_frontmatter")),
         );
+    }
+
+    #[test]
+    fn the_lines_of_a_header_are_given_only_where_each_key_shows() {
+        for header in ["", "# none", "title: Quay\nbody: |\n  - text\n", "\n# first\ntitle: Quay"] {
+            assert!(lines(header).is_some(), "{header:?}");
+        }
+        for header in [
+            "  title: Quay",
+            "# first\n  title: Quay",
+            "--- # a mark\n  title: Quay",
+            "...\n  title: Quay",
+            "%YAML 1.1\n--- # a mark\n  title: Quay",
+            "{title: Quay}",
+            "title: Quay\t# the name",
+            "title: Quay # the name\u{85}status: past",
+        ] {
+            assert!(lines(header).is_none(), "{header:?}");
+        }
     }
 }

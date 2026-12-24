@@ -68,6 +68,7 @@ from . import (
     lifecycle_statuses,
     procedure_approval,
     request_budget,
+    source_corrections,
     view_lag,
     working_set,
     working_set_conversation,
@@ -1311,28 +1312,43 @@ def ensure_index(
         registry_changed = (
             index.project_registry_hash() != project_keys.load_project_registry(root).content_hash
         )
+        plans = _plans_behind(index)
         moved = (
             registry_changed
             or (freshness_stamp and index.freshness_stamp() != freshness_stamp)
             or _store_readable_again(root, index)
+            # A build that could not read the store's collections is asked for again only once it can.
+            or (plans and not index.store_unread())
         )
+        plans_lag = bool(plans) and (visible is None or any(visible(path) for path in plans))
     if moved:
         built_at = index.freshness_stamp()
         # A managed refresh never lands inside the request, so its reader's lag is decided before it is scheduled:
         # a reader that answers warming on the lag has nothing to serve until that build lands.
         lags = None
         if visible is not None and _managed():
-            lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+            lags = plans_lag or _view_lags(
+                root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
         with call_spans.span("working_set.readiness.refresh"):
             refreshed = refresh_index(index, freshness_stamp=freshness_stamp, cold=abstains_on_lag and bool(lags))
         if not refreshed and visible is not None:
             if lags is None:
-                lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+                lags = plans_lag or _view_lags(
+                    root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
             return READY, index, lags
         return READY, index, not refreshed
     if _managed():
         _schedule_reembed(root, index, freshness_stamp=freshness_stamp)
-    return READY, index, False
+    return READY, index, plans_lag
+
+
+def _plans_behind(index: working_set_index.WorkingSetIndex) -> frozenset[str]:
+    """The Planning collections whose items the catalogue has not followed yet (`WorkingSetIndex.plans_behind`)."""
+    try:
+        return index.plans_behind()
+    except Exception:  # noqa: BLE001 - a recall reads the same state again and abstains when it cannot
+        log.debug("the Planning collections could not be compared with the activation index", exc_info=True)
+        return frozenset()
 
 
 def _store_readable_again(root: Path, index: working_set_index.WorkingSetIndex) -> bool:
@@ -3239,6 +3255,7 @@ def _run_slot(root: Path) -> None:
                         _BUILD_RECORD.waiting(root, job=label)
                         shown = label
                     _SLOT_WAKE.wait(remaining)  # a trigger or `stop_builds` wakes it sooner
+            outcome = "failed"
             try:
                 # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
                 with foreground_priority.bulk(stop=stop):
@@ -3255,15 +3272,23 @@ def _run_slot(root: Path) -> None:
                     else:
                         entry.job()
                 _BUILD_RECORD.succeeded(root, job=label)
+                outcome = "done"
                 if entry.job is None:
                     _follow_index_build(root)
             except foreground_priority.BulkCancelled:
                 _BUILD_RECORD.ended(root)
+                outcome = "cancelled"
             except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
                 _BUILD_RECORD.failed(root, error, job=label)
                 log.warning("%s background build failed", label, exc_info=True)
+            ended = time.monotonic()
             with _CACHE_LOCK:
-                _JOB_ENDS.setdefault(root, {})[label] = time.monotonic()
+                _JOB_ENDS.setdefault(root, {})[label] = ended
+            # What a save waits for before a recall reads it from this job. The gap bounds the number of lines.
+            log.info(
+                "background build of the %s: waited %.2f s, ran %.2f s, %s",
+                label, taken - entry.since, ended - taken, outcome,
+            )
     except BaseException:
         # While this thread is registered no trigger starts another, so the slot is still its own to free.
         with _CACHE_LOCK:
@@ -3332,6 +3357,7 @@ def serve(
     registry = context_roles.load_roles(root)
     conventions_registry = activation_conventions.load_conventions(root)
     stamp = _key_text(freshness_key)
+    from . import find_corpus
     from .governance import egress
 
     # `None` for the owner, whose flags stay vault-wide; a restricted reader's
@@ -3347,6 +3373,13 @@ def serve(
             visible=view,
         )
     index_stale = index_stale or stale
+    if state == READY and index is not None:
+        try:
+            if index_stale or find_corpus.store_serves(root):
+                index.follow_the_vault(view, collections=not index_stale)
+        except Exception as error:  # noqa: BLE001 - abstains, never raises: unchecked anchors may name pages that are gone
+            log.warning("the anchors could not be checked against the vault (%s); abstaining", type(error).__name__)
+            state = UNAVAILABLE
     if state != READY or index is None:
         return working_set.abstained_packet(
             reason=state,
@@ -3544,6 +3577,8 @@ def serve(
         working_set.band_audience_allowed(root),
         quote_access,
         leads_only,
+        # A correction can land without a change that any part above counts.
+        source_corrections.silence(root),
     )
     with _CACHE_LOCK:
         cached = _PACKET_CACHE.get(cache_identity) if cacheable else None

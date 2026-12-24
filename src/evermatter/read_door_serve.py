@@ -21,11 +21,11 @@ import logging
 import threading
 import time
 import urllib.error
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager, nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 from . import cli_ops, read_door, read_engine_client, read_gate, request_budget, runtime_state
@@ -44,18 +44,26 @@ RECEIPT_SECONDS = 0.1
 _OPERATIONS: dict[str, tuple[str, dict[str, Any]]] = {  # nosemgrep: ep-word-set -- the commands this protocol ports
     "read_memory": ("read", {"path": "evermatter://memory/00000000-0000-4000-8000-000000000000"}),
     "record_memory": ("records", {"action": "query", "collection": "evermatter-door-warm-up"}),
+    "ask_memory": ("search", {"query": "evermatter-door-warm-up"}),
+    "activate_context": ("recall", {"turn": "evermatter-door-warm-up"}),
 }
+#: A name that no page has. The engine has to list the vault's folders before it can say so.
+_NO_PAGE = {"path": "evermatter-door-warm-up"}
+#: How many reads of it one start of the door may take. Each goes on where the time of the one before ran out.
+LISTING_READS = 5
 #: What ``invoke_command`` takes for a write's custody. A read has no use for them.
 _DISPATCH_KEYWORDS = ("idempotency_key", "public_idempotency_key", "idempotency_principal_scope",  # nosemgrep: ep-word-set -- the dispatcher's own signature
                       "implicit_idempotency_scope", "mutation_request_id", "absorb_unkeyed")
 
 _slots = threading.BoundedSemaphore(read_door.SLOTS)
+#: A search or a recall holds a slot far longer than a page read does, so one slot is always left to the other reads.
+_long = threading.BoundedSemaphore(read_door.SLOTS - 1)
 
 
 @dataclass(frozen=True)
 class _Held:
     """What the reply was read under, which its release checks again: the gate's window and the lease that opened it,
-    the connector configuration, and for a records reply the governance that the frame decided by."""
+    the connector configuration, and for records and a recall the governance that the frame decided by."""
 
     window: read_gate.Window
     lease: read_gate.Lease
@@ -85,7 +93,7 @@ def dispatch(command: Any, *injected: Any, **kwargs: Any) -> dict[str, Any]:
     try:
         with principal.invocation_scope():
             _owners_read(attempt, command, arguments)
-            with _slot(Path(injected[0])) as (window, lease):
+            with _slot(command.name, Path(injected[0])) as (window, lease):
                 result = _serve(attempt, window, lease, command, Path(injected[0]), arguments)
     except Pass as passed:
         attempt.reason = passed.reason
@@ -96,6 +104,21 @@ def dispatch(command: Any, *injected: Any, **kwargs: Any) -> dict[str, Any]:
     call_ledger.note_implementation("core")
     attempt.served = True
     return result
+
+
+def hand_back(reason: str) -> None:
+    """Give a read to the worker after all, when what the tool adds to the reply cannot be made here. Raises ``Pass``."""
+    attempt = read_door.ATTEMPT.get()
+    if attempt is not None:
+        attempt.served, attempt.reason = False, reason
+    raise Pass(reason)
+
+
+def _asks(command: str) -> ModuleType | None:
+    """The module that says what a search or a recall asks beyond what a page read does."""
+    from . import read_door_recall, read_door_search
+
+    return {read_door_search.COMMAND: read_door_search, read_door_recall.COMMAND: read_door_recall}.get(command)
 
 
 def fault(error: Exception) -> str:
@@ -112,16 +135,20 @@ def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, 
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
+    attempt.command = command.name
     modes = ("on", "shadow") if attempt.shadow or attempt.rehearsal else ("on",)
     if command.name not in read_door.commands_in(*modes) or not commands.invocation_is_read_only(command, arguments):
         raise Pass(read_door.NOT_A_READ)
     if not raw_protection.is_owner(effective_principal()):
         raise Pass("not_owner")
     attempt.owners = True
+    asks = _asks(command.name)
+    if asks is not None and (known := asks.known_refusal(arguments)):
+        raise Pass(known)
 
 
 @contextmanager
-def _slot(root: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
+def _slot(command: str, root: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
     """One of the door's reader slots, with the read gate held shared until the block ends."""
     from . import foreground_signal
     from .read_door_process import DOOR
@@ -129,9 +156,11 @@ def _slot(root: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
     lease = None if DOOR.link is None else DOOR.link.lease
     if lease is None:
         raise Pass("no_lease")
-    if not _slots.acquire(blocking=False):
-        raise Pass("slots")
-    try:
+    with ExitStack() as held:
+        for slots in (_slots,) if _asks(command) is None else (_long, _slots):
+            if not slots.acquire(blocking=False):
+                raise Pass("slots")
+            held.callback(slots.release)
         runtime_dir = runtime_state.worker_directory()
         opened = time.monotonic()
         DOOR.window_opened(opened)
@@ -143,8 +172,6 @@ def _slot(root: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
                 yield window, lease
         finally:
             DOOR.window_closed(opened)
-    finally:
-        _slots.release()
 
 
 def _refuses_file(answer: read_engine_client.EngineReply) -> bool:
@@ -158,7 +185,7 @@ def _refuses_file(answer: read_engine_client.EngineReply) -> bool:
 
 def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gate.Lease, command: Any, root: Path,
            arguments: dict[str, Any]) -> dict[str, Any]:
-    from . import call_ledger, published_admission
+    from . import call_ledger, published_admission, read_door_recall, read_door_search
     from .collection_store import ownership
     from .command_surface import mcp_request_id
     from .governance import companions, egress, receipts
@@ -166,44 +193,56 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
 
     started = time.monotonic()
     _forget(root)
-    records = command.name == "record_memory"
+    records, search, recall = (command.name == name for name in (
+        "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
+    asks = _asks(command.name)
     held = _Held(window, lease, read_engine_client.boundary_digest(root),
-                 read_engine_client.governance_digest(root) if records else None)
+                 read_engine_client.governance_digest(root) if records or recall else None)
     with ownership.read_scope(root) as owners:
+        before = read_door_search.commits(root) if search and arguments.get("deep") else None
         answer = _ask(attempt, held, command, root, arguments, started)
+        if recall:
+            read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
         coverage = _coverage(root, answer.reply, arguments) if records else {}
         filtering = time.monotonic()
         paths = list(dict.fromkeys(record["path"] for record in answer.records))
+        # What the caller would see of a page that must not leave. A search names many pages, and shows some beside a hit.
+        shown = read_door_search.hits(answer) if search else paths
         with (
             egress.disclosure_boundary(root, command.name) as collector, published_admission.deciding(),
-            companions.request_byte_proofs(), _store_view(root) if records and paths else nullcontext(),
+            companions.request_byte_proofs(),
+            _store_view(root) if records and paths else _owned_pages(root) if asks is not None else nullcontext(),
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
-                withheld = _withheld(root, paths, whole=records)
-                replaced = [] if records or withheld else _replaced(root, answer.reply, paths)
+                withheld = (_withheld(root, paths, whole=records) if asks is None
+                            else asks.withheld(root, answer))
+                replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths)
                 if withheld or replaced:
-                    # The mark of a page that the worker refuses for the same reason (`_withheld_page_refusal`).
+                    # The mark of a page that the worker refuses for the same reason (`_withheld_page_refusal`), or that
+                    # its search drops (`op_find`).
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
-                                         for path in withheld or replaced}
+                                         for path in withheld or replaced if path in shown}
                     raise Pass("withheld" if withheld else "links_to_replaced")
-                with egress.decided_slots(_decided(answer.reply, paths)) if records else nullcontext():
-                    result = egress.postfilter(command.name, answer.reply, root, request_kwargs=arguments)
+                reply = read_door_search.packed(root, answer, shown, arguments, before) if search else answer.reply
+                with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
+                    result = egress.postfilter(command.name, reply, root, request_kwargs=arguments)
             owners.finish()
-            if attempt.shadow:
-                attempt.kept_back = read_door.filtered(answer.reply, result)
+            if attempt.shadow or attempt.sampled:
+                attempt.kept_back = read_door.filtered(reply, result)
+                attempt.lets_go = read_door_recall.let_go(answer) if recall else None
             if not isinstance(result, dict) or "error" in result:
                 # A refusal is worded, logged and timed by the worker.
                 raise Pass("refused")
-            if not answer.records and not records:
+            if not answer.records and not records and asks is None:
                 # Nothing names what the reply holds, so nothing here could decide its release.
                 raise Pass("unrecorded")
             if not records and _refuses_file(answer):
                 # The worker marks the page as one that it withholds.
                 attempt.kept_back = {
-                    read_door.mark({"kind": read_door.WITHHELD, "path": answer.reply["path"]}): "withheld $.content"}
+                    read_door.mark({"kind": read_door.WITHHELD, "path": reply["path"]}): "withheld $.content"}
                 raise Pass("scrubbed")
-            if result != answer.reply and (answer.reply.get("truncated") is True
-                                           or arguments.get("action") == "find_title" or "content" in answer.reply):
+            if result != reply and (reply.get("truncated") is True or arguments.get("action") == "find_title"
+                                    or "content" in reply):
                 # What follows a cut is counted from the rows as they were read, so the worker cuts its own. It also
                 # releases the rows of a title by another rule than this filter's, and a masked file is no whole file.
                 raise Pass("scrubbed")
@@ -232,14 +271,35 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                         with receipts._receipt_lock(root):  # noqa: SLF001 - the append's own lock
                             _recheck(attempt, held, root)
                     else:
-                        egress.emit_boundary_receipt(collector, admit=admit)
+                        egress.emit_boundary_receipt(
+                            collector, admit=admit, write=_written_and_noted(attempt) if attempt.sampled else None)
             except (egress.ReceiptUnavailableError, receipts.ReceiptError, request_budget.ReadBudgetExhausted):
                 raise Pass("receipt") from None
             attempt.timings["receipt"] = (time.monotonic() - receipt) * 1000
             call_ledger.note_released_items(egress.released_item_count(collector, result))
+    intents = answer.intents
+    if recall:
+        # Its claims are made.
+        intents = [intent for intent in intents if intent["kind"] == "query_log"]
+        if not attempt.shadow:
+            receipts_left = [intent for intent in attempt.intents if intent["kind"] == "receipt"]
+            attempt.noted = [*receipts_left, *intents] if attempt.sampled else None
+            read_door_recall.leave(attempt, root, arguments, result)
+            intents = []
     request_id, client = mcp_request_id(), _observed_client()
-    attempt.intents.extend({**intent, "request_id": request_id, "client": client} for intent in answer.intents)
+    attempt.intents.extend({**intent, "request_id": request_id, "client": client} for intent in intents)
     return result
+
+
+def _written_and_noted(attempt: read_door.Attempt) -> Callable[..., None]:
+    """Write a receipt, and note what it says for the comparison of this read with the worker's."""
+    from .governance import receipts
+
+    def write(root: Path, **event: Any) -> None:
+        receipts.append_event(root, **event)
+        attempt.note_receipt(root, **event)
+
+    return write
 
 
 def _reply_bytes(result: dict[str, Any]) -> int:
@@ -284,8 +344,8 @@ def _decided(reply: dict[str, Any], paths: list[str]) -> Iterator[tuple[tuple[st
 
 
 def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
-    """The release check (D10): the store, the writer, the connector configuration and what a records frame decided
-    by are still the ones that the reply was read under."""
+    """The release check (D10): the store, the writer, the connector configuration, and the governance that a frame of
+    records or of a recall decided by, are still the ones that the reply was read under."""
     from .governance import policy
     from .read_door_process import DOOR
 
@@ -319,27 +379,39 @@ def _coverage(root: Path, reply: dict[str, Any], arguments: dict[str, Any]) -> d
 def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, arguments: dict[str, Any],
          started: float) -> read_engine_client.EngineReply:
     """The engine's answer to one read of the owner's, or ``Pass``."""
-    from . import deferred_index
+    from . import deferred_index, read_door_recall, read_door_search, read_engine_recall_day
     from .collection_store import connection
     from .governance.principal import effective_principal
 
     engine = read_engine_client.client()
     if engine is None:
         raise Pass("engine_off")
+    more: list[str] = []
     operation, _ = _OPERATIONS[command.name]
     defaults = _defaults(command.name)
     given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
     reserved_ms = RELEASE_MS + engine.hard_bound_ms
     digests = {"connector_boundary": held.boundary}
-    if held.governance is None:
-        args, state = _page_frame(command, root, given)
-    else:
+    answers = None
+    if held.governance is not None:
         digests["governance"] = held.governance
+    if command.name != "record_memory":
+        if command.name == read_door_search.COMMAND:
+            given.pop("deep", None)  # the engine finds the hits, and `packed` adds their pack
+        args, state = _page_frame(command, root, given)
+        if _asks(command.name) is not None:
+            # A recall searches too.
+            state["search"], more = read_door_search.frame_state(root)
+        if command.name == read_door_recall.COMMAND:
+            state["recall"], files = read_door_recall.frame_state(root, args)
+            more, answers = [*more, *files], read_engine_recall_day.answers(root, args.get("purpose"))
+    else:
         waits_until = time.monotonic() + (attempt.remaining_ms() - reserved_ms - ENGINE_MS) / 1000
         args, state = _records_frame(root, given, waits_until)
     store = connection.store_path(root)
     files = {path.name: read_engine_client.file_identity(path)
-             for path in (store, deferred_index.store_path(root)) if path.exists()}
+             for path in (store, deferred_index.store_path(root), *(store.parent / name for name in more))
+             if path.exists()}
     budget = attempt.remaining_ms() - reserved_ms
     if budget <= 0:
         raise Pass("budget")
@@ -355,7 +427,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
             "root": str(store.parent), "store_id": held.window.store_id, "instance_id": held.window.instance_id,
             "gate": read_gate.frame_paths(root, runtime_state.worker_directory()), "files": files,
         },
-        digests=digests, state=state,
+        digests=digests, state=state, answer=answers, rehearsal=attempt.rehearsal,
     )
     if answer.status == "fallback":
         raise Pass(answer.reason or "engine_gone")
@@ -424,7 +496,14 @@ def _store_view(root: Path) -> Iterator[None]:
     """Bind the store's last commit for this process's own reads, as the worker binds it beside its store thread.
 
     Python reads the store for a list of collections (which files the store owns, and which notes wait for a row), and
-    to decide the release of a collection that the store owns. The door has no writer to share anything with, so
+    to decide the release of a collection that the store owns."""
+    with _store_reader(root) as bound, bound():
+        yield
+
+
+@contextmanager
+def _store_reader(root: Path) -> Iterator[Callable[[], AbstractContextManager[Any]]]:
+    """One opened reader of the store, and what binds its last commit. The door has no writer to share anything with, so
     nothing of one is shown."""
     from .collection_store import connection, governance, preview
 
@@ -437,9 +516,40 @@ def _store_view(root: Path) -> Iterator[None]:
         alone = SimpleNamespace(
             kept_projections=governance.KeptProjections(path), _inspection_identity=object(),
             import_proofs={}, import_blocked={}, import_telemetry={}, row_heads={})
-        snapshot = connection.SnapshotHandle(path, reader, alone, derived=False, own_reader=True)
-        with preview.preview_store(root, snapshot, production=True):
+        yield lambda: preview.preview_store(
+            root, connection.SnapshotHandle(path, reader, alone, derived=False, own_reader=True), production=True)
+
+
+class _Beside:
+    """Decides a page that the collection store owns where the worker asks its store server: in a read of its own, over
+    the store's last commit. The rest of the reply is decided with no store bound, as the worker does."""
+
+    def __init__(self, root: Path, held: ExitStack) -> None:
+        self._root, self._held, self._bound = root, held, None
+
+    def read_beside(self, work: Callable[[], Any], **_how: Any) -> Any:
+        if self._bound is None:
+            self._bound = self._held.enter_context(_store_reader(self._root))
+        with self._bound():
+            return work()
+
+    def missed_read(self) -> BaseException:
+        # The worker withholds what it had no time to decide. The door gives no such reply.
+        raise Pass("budget")
+
+
+@contextmanager
+def _owned_pages(root: Path) -> Iterator[None]:
+    """Decide the collections that a search or a recall names. No store server runs in this process, and without one
+    each page that the store owns counts as withheld."""
+    from .collection_store import runtime
+
+    with ExitStack() as held:
+        token = runtime.READER_BESIDE.set(_Beside(root, held))
+        try:
             yield
+        finally:
+            runtime.READER_BESIDE.reset(token)
 
 
 @contextmanager
@@ -488,9 +598,10 @@ def _forget(root: Path) -> None:
 # -- warming ----------------------------------------------------------------------------------------------------
 
 
-def prime() -> None:
+def prime() -> str | None:
     """Rehearse the flow for each command, on a name nothing holds. Raises ``Pass`` while something that
-    every request needs is not there: the lease, the gate or the engine."""
+    every request needs is not there: the lease, the gate or the engine. Gives what became of the engine's folder
+    listing (``_list_folders``), or None without a command that needs one."""
     from . import commands, vault
     from .governance import principal
 
@@ -522,6 +633,31 @@ def prime() -> None:
             rehearse("record_memory", {"action": "inspect"})
         except Exception:  # noqa: BLE001 - only a warm-up; a request that fails so goes to the worker
             log.warning("the read door could not rehearse a list of collections", exc_info=True)
+    if "read_memory" not in warmed:
+        return None
+    return _list_folders(lambda: rehearse("read_memory", _NO_PAGE)[1].reason)
+
+
+def _list_folders(read: Callable[[], str]) -> str | None:
+    """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all,
+    ``unfinished`` where the reads ran out first, else what the engine says of its listing. One that keeps none walks
+    for each read, so it gets one at most. None when it could not be asked."""
+    reason = None
+    try:
+        engine = read_engine_client.client()
+        for _ in range(LISTING_READS):
+            if engine.listing() == "walks":
+                break
+            reason = read()
+            if reason != "deadline":
+                break
+        listing = engine.listing()
+    except Exception:  # noqa: BLE001 - only a warm-up; the first read that needs the listing makes it
+        log.warning("the read door could not have the vault's folders listed", exc_info=True)
+        return None
+    if listing != "kept":
+        return listing
+    return "warmed" if reason == "name_unresolved" else "unfinished"
 
 
 def routes() -> read_door.Routes:

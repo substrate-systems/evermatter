@@ -49,6 +49,7 @@ from . import (
     entity_types,
     lifecycle_statuses,
     published_admission,
+    read_door,
     recap_folder,
     request_budget,
     semantic_units,
@@ -1335,10 +1336,13 @@ def run_lanes(
             purpose=purpose,
         )
     indexable = _store_indexable(root)
+    replaced = source_corrections.silence(root)
 
     def readable(paths: frozenset[str]) -> frozenset[str]:
         """The pages a lane may read: those the reader sees, less any that the live policy
-        excludes in a store-mode vault (`_store_indexable`)."""
+        excludes in a store-mode vault (`_store_indexable`) and any that a correction replaced."""
+        if replaced:
+            paths = replaced.without(paths)
         if visible is None and indexable is None:
             return paths
         return frozenset(
@@ -1452,13 +1456,15 @@ def _compiled_first(vault_root: Path, paths: list[str], *, visible: Callable[[st
     snapshot = find.borrow_query_resolver(
         vault_root, visible=visible, schedule_rebuild=vault.inbound_recovery_available(vault_root),
     )
-    if snapshot is None:
-        return paths
     candidates = set(paths)
 
     def lookup(path: str):
         return find._CACHE.get(vault_root / path, vault_root) if path in candidates else None  # noqa: SLF001
 
+    if snapshot is None:
+        if read_door.marking() and any(page.frontmatter.get("ingested_into") for page in map(lookup, paths) if page is not None):
+            read_door.left_to_record(read_door.COLD_LEADS)
+        return paths
     status_basis, type_basis = lifecycle_statuses.Basis(vault_root), note_types.Basis(vault_root)
     ordered: list[str] = []
     for path in paths:
@@ -2215,7 +2221,8 @@ def read_connections(
 
     # A request never stacks the O(corpus) cold proof of an inherited sidecar (#1454), as in the find graph lane.
     index = epistemic_graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=epistemic_graph.SINGLE_FLIGHT)
-    if not index.available():
+    # `visible` also opens the graph: a lag of pages this caller may not see must not cost it a connection.
+    if not index.available(reader=visible):
         return None
     registry = relation_registry.load_registry(vault_root)
     plans = planning_values.PlanningValues(Path(vault_root))
@@ -2244,7 +2251,7 @@ def read_connections(
             neighbors = index.neighbors_for(
                 list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
                 derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
-                admits=by_path.__contains__, governed=governed,
+                admits=by_path.__contains__, governed=governed, reader=visible,
             )
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
@@ -2288,6 +2295,9 @@ def read_connections(
     if quote_prose is None:
         quote_prose = egress.unrestricted_source_access(vault_root, purpose=purpose)
     resolver = find.borrow_query_resolver(Path(vault_root), visible) if quote_prose else None
+    if quote_prose and resolver is None:
+        # No line of a page is quoted then, which a read door's engine does.
+        read_door.left_to_record(read_door.COLD_TITLES)
     seed_paths = set(seeds)
 
     def _seen(rel: str) -> bool:
@@ -2331,11 +2341,34 @@ def read_connections(
                 out.append(replace(connection, why=_reason(seed, connection)))
         return out
 
+    ordered_by_seed = {
+        seed: [value for _target, value in sorted(targets.items(), key=lambda pair: pair[1][:3])]
+        for seed, targets in ranked.items()
+    }
+    titles = _titles_now(Path(vault_root), [
+        by_path[value[3].target_path] for ordered in ordered_by_seed.values() for value in ordered[:per_seed]
+    ])
     result: dict[str, tuple[list[Connection], int]] = {}
-    for seed, targets in ranked.items():
-        ordered = [value for _target, value in sorted(targets.items(), key=lambda pair: pair[1][:3])]
-        result[seed] = (_serve(seed, ordered[:per_seed]), max(0, len(ordered) - per_seed))
+    for seed, ordered in ordered_by_seed.items():
+        # The rows may be older than the vault: a target that is gone since is not named, and a changed one by its title now.
+        standing = [
+            (*key, replace(connection, title=titles.get(connection.target_path, connection.title)))
+            for *key, connection in ordered[:per_seed] if titles.get(connection.target_path, "") is not None
+        ]
+        result[seed] = (_serve(seed, standing), max(0, len(ordered) - per_seed))
     return result
+
+
+def _titles_now(vault_root: Path, entries: Iterable[Any]) -> dict[str, str | None]:
+    """The title of each page that changed since the catalogue read it, or None for one that is gone, by path."""
+    from . import context_catalogue
+
+    read = {entry.path: signature for entry in entries if (signature := getattr(entry, "source_signature", ""))}
+    return {
+        # Without its wikilinks, as the catalogue stores every title.
+        path: context_catalogue._title(_page_title(vault_root, path), Path(path).stem) if still else None  # noqa: SLF001
+        for path, still in context_catalogue.pages_behind(vault_root, read).items()
+    }
 
 
 def _conclusion_pages(
@@ -2430,9 +2463,11 @@ def reach_precedents(
                 keys.extend(sorted(find_corpus.all_projects(frontmatter)))
         if row is not None and getattr(anchor, "kind", "") == "entity":
             already = frozenset(getattr(anchor, "neighbourhood", ()) or ())
+            # A replaced Source takes no place among the conclusions kept.
+            linked = source_corrections.silence(root).without(row.linked_by - already)
             conclusions = _conclusion_pages(
                 root,
-                (path for path in row.linked_by - already if visible is None or visible(path)),
+                (path for path in linked if visible is None or visible(path)),
                 categories=frozenset(definition.categories),
                 visible=visible,
             )
@@ -2604,6 +2639,7 @@ def _graph_neighbours(
             max_edges=GRAPH_MAX_EDGES,
             traversal_profile=GRAPH_TRAVERSAL_PROFILE,
             keep=keep,
+            reader=keep,
             # Activation consumes nodes, never unavailable-graph diagnostics.
             include_lag=False,
             governed=governed,
@@ -7140,7 +7176,7 @@ def _recent_context(
     for contact in contacts:
         if contact.reason == "episode":
             # A recap page's only contact is its own `episode_page` event.
-            if not replaced.covers(contact.path) and _recent_reason_for(contact.path, inboxes=inboxes) == "episode":
+            if _recent_reason_for(contact.path, inboxes=inboxes) == "episode" and not replaced.covers(contact.path):
                 episode_times[contact.path] = contact.ts_ns
             continue
         if min(taken.values()) >= limit:
@@ -7155,7 +7191,8 @@ def _recent_context(
         if why not in RECENT_CONTEXT_REASONS:
             continue
         bucket = "activated" if why == "activated" else "edited"
-        if taken[bucket] >= limit:
+        # A replaced Source must not use up a place: enough of them would leave no room for a page that speaks.
+        if taken[bucket] >= limit or replaced.covers(contact.path):
             continue
         taken[bucket] += 1
         offered[contact.path] = why
@@ -7169,12 +7206,13 @@ def _recent_context(
     # retired status or a `superseded_by` pointer, read from the request's
     # own page cache for the offered pages only (at most three sources of
     # `limit` each, and the episodes), which the statement below reads next
-    # anyway. A captured session is raw material and has no lifecycle to read,
-    # but a correction can replace one.
+    # anyway. A captured session is raw material and has no lifecycle to read:
+    # it is offered while the vault still has it.
+    kept = working_set_index.page_signatures(root, [rel for rel, why in offered.items() if why == "captured"])
     offered = {
         rel: why
         for rel, why in offered.items()
-        if not replaced.covers(rel) and (why == "captured" or _is_current_page(root, rel, status_basis=status_basis))
+        if kept.get(rel) or (why != "captured" and _is_current_page(root, rel, status_basis=status_basis))
     }
     unranked = len(contacts)
 
