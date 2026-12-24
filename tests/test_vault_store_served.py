@@ -10,6 +10,7 @@ boundary. The projector, the importer and the media writers reach the store thre
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import datetime as dt
 import hashlib
 import json
@@ -5940,6 +5941,61 @@ def test_a_reused_evidence_save_whose_reply_is_withheld_names_the_file_it_kept(s
                         "state": "already_stored"},
     }, arrived.json()
     assert status["state"] == "saved" and status["receipt"]["state"] == "already_stored", status
+
+
+@pytest.mark.parametrize("lane", ["evidence", "source", "archive"])
+def test_a_protected_upload_answers_its_own_receipt(stored, upload_env, monkeypatch, lane):  # noqa: F811
+    """An upload token names no reader, so the release of a protected save's reply gave the `/upload` door nothing.
+    The door answered 500 for a file that it had stored, and a client that sent it again as a Source stored it twice."""
+    import io
+    import zipfile
+
+    import httpx
+    from fastmcp import FastMCP
+
+    from evermatter import server_transfer, upload_tokens
+
+    root, _who, _app = upload_env
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
+    bearer = upload_tokens.mint("sekret", scope="upload:source") if lane == "source" else "sekret"
+    data = b"day,sum\n1,2\n"
+    fields = {"scope": "northwind-hp7", "category": "receipts", "title": "Receipt", "raw_protection": "1"}
+    if lane == "archive":
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            archive.writestr("receipt.csv", data)
+        data, fields = packed.getvalue(), {**fields, "archive": "members"}
+    plain = FastMCP("plain-upload-protected")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+
+    async def post():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app(), raise_app_exceptions=False),
+            base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": f"Bearer {bearer}"},
+                files={"file": ("receipt.zip" if lane == "archive" else "receipt.csv", data)}, data=fields)
+
+    with store_thread(stored):
+        # A request to the running service carries no caller. The fixtures leave the owner bound in this context.
+        first = contextvars.Context().run(asyncio.run, post())
+        held = sorted(path for path in root.rglob("*") if path.is_file() and "receipt" in path.name)
+        again = contextvars.Context().run(asyncio.run, post())
+
+    assert first.status_code == 201, first.text
+    receipt = first.json()
+    kept = root / (receipt.get("artifact_path") or receipt["path"])
+    assert receipt["path"].startswith("Knowledge Base/") and receipt["ref"].startswith("evermatter://memory/")
+    assert hashlib.sha256(kept.read_bytes()).hexdigest() == receipt["hash"]
+    after = sorted(path for path in root.rglob("*") if path.is_file() and "receipt" in path.name)
+    if lane == "source":  # Each Source upload is a capture of its own, and its receipt names its own copy.
+        assert again.status_code == 201 and again.json()["path"] != receipt["path"]
+    else:
+        assert after == held
+        assert (again.status_code, again.json().get("code") or again.json()["state"]) == (
+            (409, "ARTIFACT_EXISTS") if lane == "evidence" else (200, "already_stored"))
 
 
 def test_a_plain_upload_whose_reply_is_withheld_after_its_commit_reports_it_stored(stored, upload_env, monkeypatch):  # noqa: F811

@@ -328,15 +328,18 @@ def _committed_reply_receipt(result: Any, *, recover: Callable[[], dict | None])
 
     On a store-mode vault the worker answers `{request_id, withheld, committed: true}` when the
     read that releases a committed save's reply gets no turn, so a door never indexes that reply
-    for receipt fields it does not carry. The save's outcome is recovered where it wrote
+    for receipt fields it does not carry. The release answers None when this caller may not read what
+    it saved: an upload token names no reader, so that is every raw-protected upload. A save that did
+    not commit raises instead. The save's outcome is recovered where it wrote
     (`recover`); a save that nothing finds gets an honest `unknown` receipt, never `failed`.
     Its code is `REPLY_WITHHELD`; the worker's internal reason stays in diagnostics.
     """
-    if not (
-        isinstance(result, Mapping)
-        and result.get("committed") is True
-        and isinstance(result.get("withheld"), Mapping)
-    ):
+    if result is None:
+        withheld = {"state": "unavailable", "reason": "not_released"}
+    elif (isinstance(result, Mapping) and result.get("committed") is True
+            and isinstance(result.get("withheld"), Mapping)):
+        withheld = dict(result["withheld"])
+    else:
         return None
     recovered = recover()
     if recovered is not None:
@@ -345,7 +348,7 @@ def _committed_reply_receipt(result: Any, *, recover: Callable[[], dict | None])
         "state": "unknown",
         "code": "REPLY_WITHHELD",
         "reason": "the save committed but where it was filed is not known yet",
-        "diagnostics": {"withheld": dict(result["withheld"])},
+        "diagnostics": {"withheld": withheld},
     }
 
 
@@ -486,6 +489,7 @@ def _capture_source_under_guard(
 
     source_type = add_module.capture_kind(vault_root, source_type, unattended=True)
     inspected: list[Any] = [None]
+    captured: list[dict] = []
 
     def attempt() -> Any:
         with upload_stage.stage(
@@ -495,29 +499,36 @@ def _capture_source_under_guard(
         ) as staged:
             # Before the commit, which installs the stage where the file lives, and outside its boundary.
             inspected[0] = table_calls.file_inspection(staged.path, filename)
-            return _commit_on_writer(vault_root, writer_lease.UPLOAD_CAPTURE, lambda: add_module.add(
-                vault_root,
-                source_schema,
-                content="",
-                title=title,
-                source_type=source_type,
-                domain=domain,
-                artifact=add_module.SourceArtifact(
-                    staged_path=staged.path,
-                    filename=filename,
-                    content_type=content_type,
-                    staged=staged,
-                    diarize=diarize,
-                ),
-                raw_protection=raw_protection,
-                defer_fanout_to_terminal=True, custody_before_commit=True, corpus_advisories=False,
-            ).as_dict())
+
+            def capture() -> dict:
+                captured[:] = [add_module.add(
+                    vault_root,
+                    source_schema,
+                    content="",
+                    title=title,
+                    source_type=source_type,
+                    domain=domain,
+                    artifact=add_module.SourceArtifact(
+                        staged_path=staged.path,
+                        filename=filename,
+                        content_type=content_type,
+                        staged=staged,
+                        diarize=diarize,
+                    ),
+                    raw_protection=raw_protection,
+                    defer_fanout_to_terminal=True, custody_before_commit=True, corpus_advisories=False,
+                ).as_dict()]
+                return dict(captured[0])
+
+            return _commit_on_writer(vault_root, writer_lease.UPLOAD_CAPTURE, capture)
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
     # A digest lookup cannot recover a Source capture's page: every upload writes its own page
-    # even for bytes already stored, so a digest hit names another capture. Answer the honest unknown.
-    receipt = _committed_reply_receipt(result, recover=lambda: None)
+    # even for bytes already stored, so a digest hit names another capture. The capture itself says what
+    # it filed, and the receipt takes only the closed upload fields from it, as where no release runs.
+    receipt = _committed_reply_receipt(result, recover=lambda: (
+        _source_upload_receipt(vault_root, captured[0], inspected[0]) if captured else None))
     if receipt is None:
         receipt = _source_upload_receipt(vault_root, result, inspected[0])
     return {**receipt, "derived_sync": fanout.derived_sync}
