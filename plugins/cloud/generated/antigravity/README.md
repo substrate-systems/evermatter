@@ -12,7 +12,7 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 1. Remove any older Evermatter entry from your MCP server settings, so Antigravity holds one connection.
 2. Delete the rule file `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.
-3. Download `evermatter-antigravity.zip` from the release `v0.259.2` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`.
+3. Download `evermatter-antigravity.zip` from the release `v0.260.0` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`.
 4. In the CLI, run `agy plugin install <folder>` with the path of that folder. In the App, copy the folder into `~/.gemini/config/plugins/`.
 5. Run `agy plugin list` and check that `evermatter` is enabled.
 6. Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access.
