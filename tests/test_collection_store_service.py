@@ -8106,8 +8106,10 @@ def test_a_create_that_walks_changes_no_answer_about_another_collection(walking_
 def test_a_row_for_a_stored_collection_ignores_a_save_that_would_create_its_name(service, monkeypatch, selector):
     """A row save that may start a collection walks too, also where the collection is there already."""
     root = service.root
+    create_daily(root)
+    _until_routed(root, seconds=30)
     monkeypatch.setattr(save_answer, "awaits_create", lambda name, *, queued=True: True)
-    names = "Work" if selector == "title" else manifest_path()
+    names = "Daily" if selector == "title" else DAILY_PATH
     judge = commands._unknown_collection_title_refusal("records")
     row = {"action": "append", "collection": names, "item": {"title": "Not held up"}, "why": "row"}
     assert judge(root, row, SimpleNamespace(remaining=lambda: 5.0)) is None
