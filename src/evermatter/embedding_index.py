@@ -717,12 +717,12 @@ _UNIT_COLUMNS = (
 
 def _catchup_delta(
     conn: sqlite3.Connection, log: sidecar_store.PathChangeLog, cached, epoch: int, generation: int,
-    instance: int, *, max_paths: int, max_generations: int = CATCHUP_MAX_GENERATIONS,
+    instance: int, *, max_paths: int, max_generations: int | None = None,
 ) -> list[str] | None:
     """`sidecar_store.catchup_paths` under the one generation bound, which chunk and unit deltas share."""
     return sidecar_store.catchup_paths(
         conn, log, cached, epoch, generation, instance,
-        max_generations=max_generations, max_paths=max_paths,
+        max_generations=CATCHUP_MAX_GENERATIONS if max_generations is None else max_generations, max_paths=max_paths,
     )
 
 
