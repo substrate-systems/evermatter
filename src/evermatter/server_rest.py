@@ -492,7 +492,8 @@ def register_rest_facade(
             # presented and refused, never its text.
             presented = (request.headers.get("authorization", "").startswith("Bearer ")
                          or bool(request.headers.get("cf-access-jwt-assertion")))
-            _log.info("event=rest_key_presented outcome=%s", "rejected" if presented else "missing")
+            if not _unrecorded():  # the door passes such a request, and the worker logs it
+                _log.info("event=rest_key_presented outcome=%s", "rejected" if presented else "missing")
             return (
                 _rest_err("UNAUTHORIZED", "missing or invalid REST API key", 401),
                 None,

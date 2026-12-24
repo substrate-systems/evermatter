@@ -416,7 +416,7 @@ def _entry(value: Any) -> str | None:
 def _stated(key: str, value: Any) -> bool:
     """Whether an entry states a fact here, rather than hold more entries or say how it was found."""
     plain = not isinstance(value, dict) and (not isinstance(value, list) or all(isinstance(item, str) for item in value))
-    return plain and (key in reply_judge.TRUTH_FIELDS or reply_judge.names_a_page(key))
+    return plain and (key in reply_judge.TRUTH_FIELDS or reply_judge.names_a_page(key, value))
 
 
 def _beyond(its: Any, carried: Any, left: list[str] | None) -> list[str]:

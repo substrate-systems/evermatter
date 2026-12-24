@@ -590,10 +590,11 @@ def test_a_door_that_cannot_warm_names_the_fault_in_the_status_and_once_in_the_l
     """Catches a door that waits for ever without a name, and a log that fills with one traceback for each new try."""
     tries, seen = iter(range(3)), []
 
-    def prime() -> None:
+    def prime() -> str:
         seen.append(door.status()["waiting"])
         for _again in tries:
             ask(tmp_path)
+        return "warmed"
 
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(read_door_process, "WAIT_SECONDS", 0)
@@ -602,7 +603,7 @@ def test_a_door_that_cannot_warm_names_the_fault_in_the_status_and_once_in_the_l
     door = Door()
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
         door.warm()
-    assert seen == ["starting", named, named, named] and door.waiting is None
+    assert seen == ["starting", named, named, named] and door.waiting is None and door.status()["listing"] == "warmed"
     assert [record.getMessage() for record in caplog.records] == [f"the read door did not warm: {named}"]
 
 

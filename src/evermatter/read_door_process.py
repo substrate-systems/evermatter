@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from collections import Counter, OrderedDict, deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -55,6 +55,11 @@ UNREADABLE = "withdrawals_unreadable"
 FINISH_SECONDS = max(read_door.budget_ms(name) + read_door.silence_ms(name) for name in read_door.COMMANDS) / 1000
 #: How long the whole end may take, which is less than the manager waits before it kills the door.
 LEAVE_SECONDS = STOP_SECONDS - 0.3
+#: What the end keeps of that time for the receipt lock.
+LOCK_SECONDS = 0.2
+#: How long a door that ends because its worker is busy waits for the worker to take the records of its replies. Nobody
+#: waits for that end, and no door serves beside such a worker.
+BUSY_SECONDS = 30.0
 
 
 #: How many replies wait for the worker's answer at most: the copies of recalls that the ingress sends at a time, and one
@@ -103,6 +108,8 @@ class Door:
         self._running = 0
         self._started = time.monotonic()
         self._ready_after: float | None = None
+        #: What became of the engine's listing of the vault's folders at the start (``read_door_serve.prime``).
+        self.listing: str | None = None
         self._lock = threading.Lock()
         self._windows: list[float] = []
         self._passes: Counter[str] = Counter()
@@ -117,7 +124,7 @@ class Door:
 
         while True:
             try:
-                read_door_serve.prime()
+                listing = read_door_serve.prime()
                 from . import read_door_shadow, vault
 
                 routes = read_door_serve.routes()
@@ -146,7 +153,7 @@ class Door:
             if self._ending:
                 return
             self.routes, self.shadowed, self.shadow, self.waiting = routes, shadowed, shadow, None
-            self.withdrawn = withdrawn
+            self.withdrawn, self.listing = withdrawn, listing
             self._ready_after = time.monotonic() - self._started
         if withdrawn:
             log.warning("event=read_door_still_withdrawn commands=%s", json.dumps(withdrawn))
@@ -302,6 +309,7 @@ class Door:
                 # Those of them that the store has not taken: a door that starts again would serve them.
                 "withdrawn_unkept": sorted(self._unkept),
                 "ready_after_seconds": None if self._ready_after is None else round(self._ready_after, 2),
+                "listing": self.listing,
                 "served": self._served,
                 "passes": dict(sorted(self._passes.items())),
                 "records_dropped": 0 if self.link is None else self.link.dropped,
@@ -368,7 +376,7 @@ class Gate:
             await self._shadow(scope, receive, send, *copy.decode("ascii").split())
             return
         sample = read_door.header(scope, read_door.SAMPLE_HEADER)
-        attempt = read_door.Attempt(sampled=sample is not None)
+        attempt = read_door.Attempt(sampled=sample is not None, until=read_door.waits_until(scope))
         reply: list[dict[str, Any]] = []
         body = await _body(receive)
         # Only a request the routes name reaches the application, so no write and no other route ever runs here.
@@ -387,11 +395,12 @@ class Gate:
                 start["headers"].append((read_door.SAMPLE_HEADER, self._hold(sample, attempt, reply, before)))
             for message in reply:
                 await send(message)
+            if DOOR.link is not None:
+                # A sampled read also noted its receipt, which it has written itself. An end waits for this read, so it
+                # finds these in the queue.
+                DOOR.link.record([intent for intent in attempt.intents if intent["kind"] != "receipt"])
         finally:
             DOOR.finished(attempt, taken=taken)
-        if DOOR.link is not None:
-            # A sampled read also noted its receipt, which it has written itself.
-            DOOR.link.record([intent for intent in attempt.intents if intent["kind"] != "receipt"])
 
     @staticmethod
     def _moment() -> tuple[Any, ...]:
@@ -413,6 +422,10 @@ class Gate:
         self, attempt: read_door.Attempt, scope: Any, body: bytes, receive: Any,
     ) -> list[dict[str, Any]]:
         reply: list[dict[str, Any]] = []
+        if attempt.late():
+            # This process stood still, and the worker has the request by now.
+            attempt.reason = "late"
+            return reply
         pending = [{"type": "http.request", "body": body, "more_body": False}]
 
         async def replay() -> dict[str, Any]:
@@ -434,7 +447,7 @@ class Gate:
         if attempt.served and sum(len(message.get("body", b"")) for message in reply) > read_door.REPLY_BYTES:
             # Close to the limit only, so with a receipt that over-reports: `read_door_serve` passes before it writes one.
             attempt.served, attempt.reason = False, "reply_too_large"
-        if attempt.served and attempt.remaining_ms() < -read_door.silence_ms(attempt.command):
+        if attempt.served and attempt.late(read_door.SEND_MS):
             # The ingress stopped waiting and the worker answers; the receipt over-reports, which is safe.
             attempt.served, attempt.reason = False, "late"
         if not attempt.served:
@@ -621,6 +634,8 @@ def _exit_with_the_manager() -> None:
 
 
 _ENDING = threading.Lock()
+#: Set once somebody waits for the end of this process: its manager, or a worker that is gone.
+_AWAITED = threading.Event()
 
 
 def _end(status: int = 0) -> None:
@@ -629,14 +644,27 @@ def _end(status: int = 0) -> None:
     ``status`` is what the manager reads: ``read_door.WORKER_SLOW`` for a worker that is only busy.
 
     A process that ends inside an append leaves a receipt that is written and not counted, and every later receipt of
-    the vault is refused. So nothing else ends a door that serves.
+    the vault is refused. So nothing else ends a door that serves. The callers of the replies that have left were
+    answered, so the worker gets their records first.
     """
+    if status != read_door.WORKER_SLOW:
+        _AWAITED.set()
     with _ENDING:  # The first caller ends the process while any other waits.
         started = time.monotonic()
         DOOR.close()
         while not DOOR.idle() and time.monotonic() - started < FINISH_SECONDS:
             time.sleep(0.01)
+        if status == read_door.WORKER_SLOW:
+            _hand_over(started + BUSY_SECONDS, unless=_AWAITED.is_set)
+            started = time.monotonic() - FINISH_SECONDS
+        _hand_over(started + LEAVE_SECONDS - LOCK_SECONDS)
         _leave(started + LEAVE_SECONDS, status)
+
+
+def _hand_over(until: float, *, unless: Callable[[], bool] = lambda: False) -> None:
+    """Wait until the worker has the record of each reply that left."""
+    while DOOR.link is not None and not DOOR.link.handed_over() and time.monotonic() < until and not unless():
+        time.sleep(0.01)
 
 
 def _leave(deadline: float, status: int) -> None:

@@ -203,12 +203,15 @@ _STATE_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed
 })
 
 
-def names_a_page(key: Any) -> bool:
-    """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, or the
-    reference by which a recall names each of its leads. The key of the vault's state is none, and moves with each save."""
+def names_a_page(key: Any, value: Any) -> bool:
+    """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, the reference
+    by which a recall names each of its leads, or the one of a profile, which holds the page that it is about. A
+    collection says under that key which kind it is. The key of the vault's state is none, and moves with each save."""
+    from .context_refs import parse_ref
     from .governance import egress  # the one definition of a path-bearing key
 
-    return key == "ref" or key != "freshness_key" and egress._is_identifier_key(key)
+    return (key == "ref" or key != "freshness_key" and egress._is_identifier_key(key)
+            or key == "profile" and isinstance(value, str) and parse_ref(value) is not None)
 
 
 def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
@@ -217,7 +220,7 @@ def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
     if isinstance(value, dict):
         state = _STATE_FIELDS if path.endswith(".generation") else ()
         for key, item in value.items():
-            if key not in state and names_a_page(key):
+            if key not in state and names_a_page(key, item):
                 yield from ((f"{path}.{key}", text) for text in _strings(item) if text)
             else:
                 yield from _identifiers(item, f"{path}.{key}")
