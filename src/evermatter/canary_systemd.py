@@ -516,7 +516,7 @@ def _retain_environments(current_python: Path, previous_python: Path) -> dict:
             elif not _owned_directory(info):
                 report["kept"][entry.name] = "not an owned directory"
             elif time.monotonic() >= deadline:
-                report["later"].append(release)
+                report["later"].append(entry.name)
             elif entry.name == release and not _is_observer_environment(Path(entry.path), release):
                 report["kept"][entry.name] = "not proved an observer environment"
             else:
@@ -527,9 +527,9 @@ def _retain_environments(current_python: Path, previous_python: Path) -> dict:
                     shutil.rmtree(leaving)
                 except Exception as error:  # noqa: BLE001 - a removal failure never fails the refresh
                     reason = getattr(error, "strerror", None) or type(error).__name__
-                    report["failures"].append({"environment": release, "error": reason})
+                    report["failures"].append({"environment": entry.name, "error": reason})
                 else:
-                    report["removed"].append(release)
+                    report["removed"].append(entry.name)
     except Exception as error:  # noqa: BLE001 - retention is best effort after a completed refresh
         report["skipped"] = getattr(error, "strerror", None) or type(error).__name__
     return report

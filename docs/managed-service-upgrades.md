@@ -1567,6 +1567,9 @@ It removes every other release-named environment in the same directory that it c
 Such an environment is an owned directory, never a symlink, with a `pyvenv.cfg` and an installed, noneditable package that reports the directory's own release.
 It keeps any other release-named directory and names it, with its reason, under `retention` in the result.
 It never touches a name that is not a release, such as the case files.
+Before a removal it renames the environment to `.removing-<release>`; the next refresh removes such a leftover without a new proof.
+It starts no further removal after 45 seconds and names the rest under `later`; the next refresh goes on with them.
+It removes nothing when the unit already used the target environment, because no earlier one is named then.
 A removal failure appears under `retention` too and never fails the refresh.
 It skips retention when the unit's two environments do not share one directory that only its owner can write.
 

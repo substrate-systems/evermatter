@@ -143,7 +143,8 @@ _CLAIM_READ_PAUSE_SECONDS = 0.025
 _CLAIM_ANSWER_SECONDS = 0.25
 _STORE_TIMEOUT_SECONDS = 5.0
 #: One `unsettled_writes` read opens the store and runs a few bounded seeks; a miss shows unknown.
-#: It leaves room for a loaded host to open the store.
+#: It leaves room for a loaded host to open the store. The look for saves that a call touched has the
+#: same bound, and a recall reads twice, so it can wait for two of them.
 _UNSETTLED_READ_SECONDS = 0.5
 #: Reads that fail in a row log one warning per this many seconds, however many replies they reach.
 _UNSETTLED_WARNING_SECONDS = 60.0
@@ -4782,7 +4783,7 @@ _SPOKEN = "spoken_summary"
 _UNKNOWN_UNSETTLED: dict[str, Any] = {
     "state": "unknown",
     "summary": ("Evermatter could not check your earlier saves just now. "
-                "If this reply reports a save, that save is not in doubt."),
+                "This says nothing about a save in this reply."),
     _SPOKEN: "",
 }
 

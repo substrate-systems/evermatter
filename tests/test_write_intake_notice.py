@@ -150,12 +150,10 @@ def _released(vault: Path, sender, **options) -> dict:
 
 
 def test_a_committed_save_waits_for_a_slow_valid_login_check(
-    vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
+    vault: Path, managers, drainer, monkeypatch,
 ) -> None:
     """Defect: the final login check of a committed save had a fraction of the time that a receipt read gets, so a
     busy host turned the caller's list of earlier saves into an unknown one."""
-    monkeypatch.setattr(
-        write_intake, "_UNSETTLED_READ_SECONDS", _intake_bounds_off_the_runner_clock["unsettled_read"])
     sender = _login("login-a")
     _keep_as(vault, sender, "Field notes")
     _end_every_grace(vault)
@@ -204,17 +202,21 @@ def test_a_committed_save_of_an_ended_login_still_names_no_earlier_save(
     assert "Field notes" not in json.dumps(reply)
 
 
-def test_an_unknown_block_adds_no_doubt_to_a_committed_save() -> None:
+@pytest.mark.parametrize("reply", [
+    {"success": True, "user_summary": "Saved the note."},
+    {"success": True, "committed": None, "user_summary": "Queued the note."},
+], ids=["committed", "queued"])
+def test_an_unknown_block_says_nothing_about_the_save_in_the_reply(reply) -> None:
     """Defect: the reply to a save that landed ended "Do not tell the user they are saved", which read as if it spoke
-    of that save."""
-    reply = write_intake.render_unsettled_writes(None, {"success": True, "user_summary": "Saved the note."})
+    of that save. A queued save gets the same block, so the text must not call the save certain either."""
+    rendered = write_intake.render_unsettled_writes(None, dict(reply))
 
-    assert reply["unsettled_writes"] == {
+    assert rendered.pop("unsettled_writes") == {
         "state": "unknown",
         "summary": "Evermatter could not check your earlier saves just now. "
-                   "If this reply reports a save, that save is not in doubt.",
+                   "This says nothing about a save in this reply.",
     }
-    assert reply["user_summary"] == "Saved the note."
+    assert rendered == reply
 
 
 def test_a_failed_read_of_earlier_saves_warns_once_a_minute_without_private_text(

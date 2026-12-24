@@ -531,7 +531,7 @@ def test_the_next_update_finishes_a_removal_that_stopped_half_way(installed, env
     left = environments.root / ".removing-0.1.0"
     (left / "lib").mkdir(parents=True)  # Its interpreter is gone, so it can prove nothing any more.
     retention = monitor.refresh(observer_python=environments.python, unit_dir=installed.units)["retention"]
-    assert (retention["removed"], left.exists()) == (["0.1.0"], False)
+    assert (retention["removed"], left.exists()) == ([".removing-0.1.0"], False)
 
 
 def test_old_environments_wait_for_the_next_update_when_the_time_is_up(

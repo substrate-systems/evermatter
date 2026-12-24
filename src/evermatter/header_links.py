@@ -108,7 +108,7 @@ class LinkQuoting:
         base, stop = self._span
         try:
             tokens = list(yaml.scan(self._text[base:stop], Loader=_SCANNER))
-        except yaml.YAMLError:
+        except (yaml.YAMLError, UnicodeError):  # The C scanner refuses a lone surrogate with its own error.
             return []
         found: list[Value] = []
         opened: list[int] = []
