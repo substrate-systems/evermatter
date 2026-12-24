@@ -3644,6 +3644,9 @@ def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_q
 
     with monkeypatch.context() as nothing_derives:
         nothing_derives.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        # Not the drain alone: it is what forgets the owed work, so a turn that owes it would find it again at once
+        # and the thread would look busy without end.
+        nothing_derives.setattr(server, "_derive_owed", lambda: None)
         commit_backlog(stored, monkeypatch, 1)  # one acknowledged save that nothing derives while the test looks
         queued = object()
 
