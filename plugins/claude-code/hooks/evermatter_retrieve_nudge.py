@@ -143,7 +143,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -235,6 +235,10 @@ MCP_ACTIVATION_RULE = " ".join(
         "At `balanced` and `maximal`, also:",
         _MCP_REPO_TASK + _MCP_CAPTURE,
     )
+)
+# Where that rule stands before every model call, a hook adds only the level, once it is known and when it changes.
+LEVEL_LINE = (
+    "[Evermatter activation] The user's level is `{level}`. Follow it as you would the level that read_instructions returns."
 )
 _STUB_MODE = "stub"
 _OFF_MODE = "off"
@@ -6253,12 +6257,13 @@ def _fetch_session_profile(data: dict, deadline: float, held: dict) -> tuple[int
     return status, reply if isinstance(reply, dict) else None, time.monotonic()
 
 
-def _print_session_profile(data: dict, started: float) -> None:
+def _print_session_profile(data: dict, started: float, deliver: Callable[[str], bool] | None = None) -> None:
     """The `--session-profile` entry: print the whole profile of the session's product as soon as it is held.
 
     It runs beside the `--session-start` entry and waits for nothing of it. It stores no continuity token and touches
     no back-off record: only the printed domains, after the print, so that the other entry leaves them out. Each run
-    that had a lane leaves one log row, also when it printed nothing. Never raises.
+    that had a lane leaves one log row, also when it printed nothing. Never raises. `deliver` takes the text of a client
+    that reads another reply, and says whether it reached the client.
     """
     try:
         if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:
@@ -6290,7 +6295,7 @@ def _print_session_profile(data: dict, started: float) -> None:
                     text, outcome, counts, domains = _format_session_profile(reply, HOOK_CONTEXT_MAX_CHARS)
                 except Exception:  # noqa: BLE001 - a malformed reply prints nothing
                     pass
-        if text and not _print_context("SessionStart", text):
+        if text and not (deliver(text) if deliver else _print_context("SessionStart", text)):
             text, outcome, counts = "", "failed", {**counts, "shown": 0}
         if text:
             _record_printed_profiles(str(data.get("session_id") or data.get("sessionId") or ""), domains)

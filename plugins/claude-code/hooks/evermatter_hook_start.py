@@ -13,7 +13,9 @@ import os
 import sys
 
 _RETRIEVE = "evermatter_retrieve_nudge"
-_MODULES = (_RETRIEVE, "evermatter_capture_nudge", "evermatter_continuation_checkpoint")
+_MODULES = (
+    _RETRIEVE, "evermatter_capture_nudge", "evermatter_continuation_checkpoint", "evermatter_tool_result", "evermatter_antigravity",
+)
 
 
 def _is_lane_switch(args: list[str]) -> bool:
