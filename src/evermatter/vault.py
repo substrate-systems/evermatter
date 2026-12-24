@@ -508,8 +508,84 @@ def in_excluded_scan_dir(rel_path: str) -> bool:
     return False
 
 
-# `[[Target]]` or `[[Target|Alias]]`.
+# `[[Target]]` or `[[Target|Alias]]`. Scan a page with `iter_wikilinks`, never `finditer`.
 _WIKILINK_PATTERN = re.compile(r"\[\[([^\]\|\n]+?)(?:\|[^\]\n]*)?\]\]")
+
+
+@functools.lru_cache
+def _wikilink_stop(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    """What no target or alias of `pattern` may hold, so where its links can only close."""
+    return re.compile(r"\]" if pattern.match("[[a\na]]") else r"[\]\n]")
+
+
+def iter_wikilinks(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """`pattern.finditer(text)` for a `[[target]]` pattern, in linear time.
+
+    `finditer` tries every `[[` and reads on to the next `]` or line end each time, so a text of
+    unclosed openers costs the square of its length. `pattern` must let no `]` into a target or an
+    alias, and refuse one only for being empty: then every `[[` before the next stop can only close
+    there.
+    """
+    position, stop, stops = 0, -1, _wikilink_stop(pattern)
+    while (start := text.find("[[", position)) >= 0:
+        if stop < start + 2:
+            found = stops.search(text, start + 2)
+            stop = found.start() if found else len(text)
+        if not text.startswith("]]", stop):
+            position = stop  # No `[[` before it can close.
+        elif match := pattern.match(text, start):
+            yield match
+            position = match.end()
+        else:
+            # An empty target leaves a later `[[` free to open one; else none before the stop can.
+            position = start + 2 if text.startswith("|", start + 2) else stop
+
+
+@functools.lru_cache
+def _markdown_link_stops(pattern: re.Pattern[str]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """What no label, and what no target, of `pattern` may hold."""
+    return (
+        re.compile(r"\]" if pattern.match("[a\na](a)") else r"[\]\n]"),
+        re.compile(r"\)" if pattern.match("[a](a\na)") else r"[)\n]"),
+    )
+
+
+def iter_markdown_links(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """`pattern.finditer(text)` for a `[label](target)` pattern, in linear time.
+
+    As for `iter_wikilinks`, a text of unclosed openers costs `finditer` the square of its length.
+    `pattern` must let no `]` into a label and no `)` into a target, and refuse either only for being
+    empty: then every `[` before the next stop can only close there.
+    """
+    position, target_stop = 0, -1
+    label_stops, target_stops = _markdown_link_stops(pattern)
+    while (start := text.find("[", position)) >= 0:
+        found = label_stops.search(text, start + 1)
+        if found is None:
+            return
+        position = found.start()
+        if not text.startswith("](", position):
+            continue
+        if target_stop < position + 2:
+            found = target_stops.search(text, position + 2)
+            target_stop = found.start() if found else len(text)
+        if text.startswith(")", target_stop) and (match := pattern.match(text, start)):
+            yield match
+            position = match.end()
+
+
+def replace_matches(
+    text: str, matches: Iterable[re.Match[str]], replace: Callable[[re.Match[str]], str],
+) -> str:
+    """`pattern.sub(replace, text)`, over matches that one of the scans above finds."""
+    parts: list[str] = []
+    end = 0
+    for match in matches:
+        parts += (text[end : match.start()], replace(match))
+        end = match.end()
+    return "".join((*parts, text[end:]))
+
+
 # Markdown fences delimit YAML; the optional UTF-8 BOM stays outside the YAML block.
 _FM_OPEN = "(?:\ufeff)?---\\r?\\n"
 # An empty YAML block shares the opening fence's newline with the closing fence.
@@ -9951,7 +10027,7 @@ def _scan_wikilinks(text: str) -> list[tuple[int, str, str]]:
 
     out: list[tuple[int, str, str]] = []
     for lineno, line in enumerate(provenance.without_carriers(text).splitlines(), start=1):
-        for m in _WIKILINK_PATTERN.finditer(line):
+        for m in iter_wikilinks(_WIKILINK_PATTERN, line):
             out.append((lineno, line.strip()[:240], m.group(1).strip()))
     return out
 
@@ -12539,7 +12615,7 @@ def iter_body_wikilinks(
     if "[[" not in text:
         return
     masked = _mask_code_spans(text, check=check)
-    for match in _WIKILINK_PATTERN.finditer(masked):
+    for match in iter_wikilinks(_WIKILINK_PATTERN, masked):
         if check is not None:
             check()
         yield match
