@@ -642,25 +642,21 @@ def prime() -> str | None:
 
 
 def _list_folders(read: Callable[[], str]) -> str | None:
-    """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all,
-    ``unfinished`` where the reads ran out first, else what the engine says of its listing. One that keeps none walks
-    for each read, so it gets one at most. None when it could not be asked."""
-    reason = None
+    """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all, else
+    what the engine says of its listing: ``unfinished`` where the reads ran out first, or where a folder ends each walk.
+    An engine that keeps none walks for each read, so it gets one at most. None when it could not be asked."""
     try:
         engine = read_engine_client.client()
         for _ in range(LISTING_READS):
             if engine.listing() == "walks":
                 break
-            reason = read()
-            if reason != "deadline":
+            if read() != "deadline":
                 break
         listing = engine.listing()
     except Exception:  # noqa: BLE001 - only a warm-up; the first read that needs the listing makes it
         log.warning("the read door could not have the vault's folders listed", exc_info=True)
         return None
-    if listing != "kept":
-        return listing
-    return "warmed" if reason == "name_unresolved" else "unfinished"
+    return "warmed" if listing == "kept" else listing
 
 
 def routes() -> read_door.Routes:

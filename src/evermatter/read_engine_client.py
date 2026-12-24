@@ -492,8 +492,8 @@ class ReadEngineClient:
         )
 
     def listing(self) -> str | None:
-        """What the engine says of the vault's folder listing: ``kept``, also where the walk has not ended yet, ``walks``
-        while every read walks, ``busy`` or ``none``. Raises ``EngineFailure``."""
+        """What the engine says of the vault's folder listing: ``kept``, ``unfinished`` where the last walk did not come to
+        its end, ``walks`` while every read walks, ``busy`` or ``none``. Raises ``EngineFailure``."""
         return probe(self.socket_path).get("listing")
 
     # -- the store grant ---------------------------------------------------------------------------------

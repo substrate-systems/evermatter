@@ -319,12 +319,13 @@ def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
 
 
 @pytest.mark.parametrize(("reasons", "engine_says", "told"), [
-    (["deadline", "deadline", "name_unresolved"], ["none", "kept", "kept", "kept"], "warmed"),
-    (["deadline"] * 5, ["none", *["kept"] * 5], "unfinished"),
+    (["deadline", "deadline", "name_unresolved"], ["none", "unfinished", "unfinished", "kept"], "warmed"),
+    (["deadline"] * 5, ["none", *["unfinished"] * 5], "unfinished"),
+    (["name_unresolved"], ["none", "unfinished"], "unfinished"),
     (["deadline"], ["none", "walks", "walks"], "walks"),
     ([], ["walks", "walks"], "walks"),
     (["governance"], ["none", "none"], "none"),
-], ids=["ends", "never ends", "refused by the system", "refused before", "no read may be answered"])
+], ids=["ends", "never ends", "ended by a folder", "refused by the system", "refused before", "no read may be answered"])
 def test_a_door_that_warms_up_has_the_folders_listed(ask, vault, monkeypatch, reasons, engine_says, told):
     """Catches a start of the door without the listing, one that asks for it without end, and one that has an engine
     without a listing walk the vault for each try."""
