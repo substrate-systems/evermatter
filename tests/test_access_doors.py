@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,10 +17,29 @@ import pytest
 from _vault_backend import backend_writer, page_bytes
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
-from access_door_calls import CALLS, CLOSED, PLACES, SECRET, SKIPPED, TITLE, Call, Door, declared, pages
-from test_derived_identifier_egress import KB, NOTES, _call, _filler, _materialize, _page
+from access_door_calls import (
+    CALLS,
+    CLOSED,
+    PLACES,
+    SECRET,
+    SKIPPED,
+    TITLE,
+    Call,
+    Door,
+    declared,
+    pages,
+)
+from test_derived_identifier_egress import (
+    KB,
+    NOTES,
+    _call,
+    _filler,
+    _materialize,
+    _page,
+    _principal,
+)
 
-from evermatter import delete_directory, originals, page_ids, records
+from evermatter import delete_directory, lexstore, originals, page_ids, records
 from evermatter.domain_packs import source as pack_source
 from evermatter.domain_packs.errors import PackError
 from evermatter.governance.principal import library_scope, owner_principal
@@ -34,7 +53,7 @@ DEEP = f"{NOTES}/Closed/sub/deep.md"
 FROZEN = f"{NOTES}/Frozen/deep/still.md"
 OPEN = f"{NOTES}/lonely.md"
 ID = "6f1f3a52-3c55-4d0b-9a53-0c4f6b0f7a11"
-RULES = "excluded:\n  - Notes/Closed\n  - Sources/Articles/Closed\n  - Outside\nreadonly:\n  - Notes/Frozen\n"
+RULES = "excluded:\n  - Notes/Closed\n  - Sources/Articles/Closed\n  - Outside\n  - Records/Closed\nreadonly:\n  - Notes/Frozen\n"
 
 EXCLUDED = {
     HIDDEN: _page("Hidden", f"{SECRET}\n\n- [fact] {SECRET} ^u1", type="insight", exomem_id=ID),
@@ -328,12 +347,12 @@ NAMED = {
     f"{NOTES}/Closed/tide.md": _page(
         f"{TITLE} Tide", f"{SECRET}\n\n- [fact] {SECRET} ^u1", type="insight", exomem_id=ID, moved_from=[{"path": FORMER}]),
     f"{NOTES}/Closed/other.md": _page(SHARED, SECRET, type="insight"),
+    **{rel: data.decode() for rel, data in pages("records", "ledger").items() if data},
 }
-NAMES = (f"{TITLE} Tide", "tide", FORMER, "before", f"evermatter://memory/{ID}", page_ids.id_head(ID, ""), SHARED)
+NAMES = (f"{TITLE} Tide", "tide", FORMER, "before", f"evermatter://memory/{ID}", page_ids.id_head(ID, ""), SHARED, f"{TITLE} ledger")
 
 
-def _name_doors(name: str, number: int) -> Iterator[tuple[str, dict[str, Any]]]:
-    """Calls that take a page by its name, then writes whose text, sources and title use the name."""
+def _name_reads(name: str) -> Iterator[tuple[str, dict[str, Any]]]:
     for command, field, rest in (
         ("read_memory", "path", {}), ("read_guarded_note", "path", {}), ("ask_memory", "relation_of", {"query": "words"}),
         ("review_memory", "path", {"mode": "evolution"}), ("review_memory", "path", {"mode": "provenance"}),
@@ -342,8 +361,15 @@ def _name_doors(name: str, number: int) -> Iterator[tuple[str, dict[str, Any]]]:
         ("connect_memory", "path", {"operation": "inbound-links"}), ("connect_memory", "target", {"operation": "inbound-links"}),
         ("query_dataset", "path", {}), ("maintain_memory", "refs", {"mode": "curation", "curation_action": "work-item"}),
         ("compile_source", "sources", {}), ("review_memory", "sources", {"mode": "compilation"}),
+        ("record_memory", "collection", {"action": "inspect"}), ("record_memory", "collection", {"action": "query"}),
+        ("transfer_artifact", "artifact", {"operation": "download"}),
     ):
         yield command, {field: [name] if field in ("sources", "refs") else name, **rest}
+
+
+def _name_doors(name: str, number: int) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Calls that take a page by its name, then writes whose text, sources and title use the name."""
+    yield from _name_reads(name)
     yield from _edits(name, SECRET)
     reviewed = {"relation_disposition": "reviewed_none", "relation_review_reason": "none"}
     text = f"# Fresh {number}\n\n- [fact] Words about [[{name}]].\n"
@@ -364,16 +390,127 @@ def test_the_name_of_an_excluded_page_leads_nowhere(tmp_path: Path) -> None:
     vaults = _build(tmp_path / "A" / "vault", shared | NAMED), _build(tmp_path / "B" / "vault", shared)
     before, faults = _state(vaults[0], tuple(NAMED)), []
     for number, name in enumerate(NAMES):
-        for command, arguments in _name_doors(name, number):
-            present, absent = (_RUN_VALUES.sub("#", json.dumps(_owner(vault, command, arguments), sort_keys=True)) for vault in vaults)
-            if present != absent:
-                faults.append((command, arguments, present[:600], absent[:600]))
+        faults += _told(vaults, _name_doors(name, number)) + _told(vaults, _name_reads(name), "external")
         assert _state(vaults[0], tuple(NAMED)) == before, name
     assert "Open words." in json.dumps(_owner(vaults[0], "read_memory", {"path": f"{NOTES}/shared.md"}))
-    assert not faults, "\n\n".join(map(str, faults))
+    assert not faults, "\n\n".join(faults)
     listed = [json.dumps(_owner(vault, "browse_memory", {"path": KB, "mode": "list", "recursive": True})) for vault in vaults]
     pages_of = [sorted(set(re.findall(rf'{KB}/[^"]+?\.md', answer))) for answer in listed]
     assert pages_of[0] == pages_of[1]
     for rel in pages_of[0]:
         texts = [_RUN_VALUES.sub("#", json.dumps(_owner(vault, "read_memory", {"path": rel}), sort_keys=True)) for vault in vaults]
         assert texts[0] == texts[1], rel
+
+
+def _twins(tmp_path: Path, rules: str, closed: dict[str, str], both: dict[str, str] | None = None) -> tuple[Path, Path]:
+    """Two vaults with the same `_access.yaml`, of which the first holds the `closed` pages."""
+    kept = {f"{Path(rel).parent.as_posix()}/.keep": "" for rel in closed} | {f"{KB}/_access.yaml": rules} | (both or {})
+    return _build(tmp_path / "A" / "vault", kept | closed), _build(tmp_path / "B" / "vault", kept)
+
+
+def _told(vaults: tuple[Path, Path], calls: Iterable[tuple[str, dict[str, Any]]], caller: str = "") -> list[str]:
+    """The calls that tell the two vaults apart, or that show a closed page in the first. `caller` is an audience, else the owner."""
+    faults = []
+    principal = _principal(caller) if caller else owner_principal(surface="mcp")
+    for command, arguments in calls:
+        present, absent = (
+            _RUN_VALUES.sub("#", json.dumps(_call(vault, principal, command, **arguments), sort_keys=True)) for vault in vaults)
+        if present != absent or SECRET in present.replace(json.dumps(arguments), ""):
+            faults.append(f"{command} {arguments}\n  present: {present[:600]}\n  absent: {absent[:600]}")
+    return faults
+
+
+def _reads(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    yield "read_memory", {"path": path}
+    yield "read_guarded_note", {"path": path}
+    yield "query_dataset", {"path": path}
+    yield from (("read_media", {"media": media, "path": path}) for media in ("preview", "image", "video", "audio"))
+    yield "transfer_artifact", {"operation": "download", "artifact": path}
+
+
+def test_a_rule_that_names_one_file_holds_for_every_spelling_of_its_name(tmp_path: Path) -> None:
+    """An accent is one character or two and a letter may be full-width: a door finds the same file under each."""
+    folder = f"{NOTES}/Named"
+    on_disk = {f"{folder}/{name}": _page(TITLE, SECRET, type="insight") for name in ("cafe\u0301.md", "tide.md")}
+    on_disk[f"{folder}/table.csv"] = f"name,count\n{SECRET},3\n"
+    rules = "excluded:\n  - Notes/Named/caf\u00e9.md\n  - Notes/Named/tide.md\n  - Notes/Named/table.csv\n"
+    vaults = _twins(tmp_path, rules, on_disk)
+    before, faults = _state(vaults[0], tuple(on_disk)), []
+    for name in ("caf\u00e9.md", "cafe\u0301.md", "\uff43afe\u0301.md", "\uff54ide.md", "\uff54able.csv"):
+        faults += _told(vaults, (*_reads(f"{folder}/{name}"), *_changes(f"{folder}/{name}")))
+        assert _state(vaults[0], tuple(on_disk)) == before, ascii(name)
+    assert not faults, "\n\n".join(faults)
+    (vaults[0] / KB / "_access.yaml").unlink()
+    for command, name in (("read_memory", "caf\u00e9.md"), ("read_memory", "\uff54ide.md"), ("query_dataset", "\uff54able.csv")):
+        assert SECRET in json.dumps(_owner(vaults[0], command, {"path": f"{folder}/{name}"})), ascii(name)
+
+
+def test_the_links_to_a_closed_page_are_those_to_an_absent_one(tmp_path: Path) -> None:
+    linking = {f"{NOTES}/linking.md": _page(
+        "Linking", "See [[tide]], [[Notes/Closed/tide]], [[before]] and [[Notes/before]].", type="insight")}
+    vaults = _twins(tmp_path, RULES, NAMED, linking)
+    faults = _told(vaults, (
+        ("connect_memory", {"operation": "inbound-links", field: name}) for field in ("path", "target")
+        for name in (f"{NOTES}/Closed/tide.md", "Notes/Closed/tide", *NAMES)))
+    assert not faults, "\n\n".join(faults)
+    (vaults[0] / KB / "_access.yaml").unlink()
+    found = _owner(vaults[0], "connect_memory", {"operation": "inbound-links", "path": f"{NOTES}/Closed/tide.md"})
+    assert found.get("count"), found
+
+
+@pytest.mark.parametrize("tier", ["excluded", "readonly"])
+def test_a_protected_folder_does_not_tell_whether_it_holds_a_name(tmp_path: Path, tier: str) -> None:
+    """Every call that files something new names a page or a file that the first vault holds in the folder."""
+    reviewed = {"relation_disposition": "reviewed_none", "relation_review_reason": "none"}
+    failure = {"note_type": "failure", "severity": "minor", "content": "# X\n\n- [fact] Words.", **reviewed}
+    proof = {"scope": "Rental", "category": "Check"}
+    taken = {
+        f"{NOTES}/Failures/Broken pump.md": _page("Broken pump", SECRET, type="failure"),
+        f"{KB}/Entities/Concepts/Tidal.md": _page("Tidal", SECRET, type="entity", entity_type="concept"),
+        f"{KB}/Sources/Articles/broken-pump.md": _page("Broken pump", SECRET, type="source", source_type="article"),
+        f"{KB}/Evidence/Rental/Check/one.md": _page("One", SECRET, type="evidence"),
+        f"{KB}/Evidence/Rental/Check/map.json": "{}",
+    }
+    calls = (
+        *(("remember", {"title": "Broken pump", **failure, **more}) for more in ({"validate_only": True}, {}, {"slug": "Broken pump"})),
+        ("connect_memory", {"operation": "create-entity", "entity_type": "concept", "name": "Tidal", "summary": "Words."}),
+        ("capture_source", {
+            "title": "Broken pump", "slug": "broken-pump", "content": "Words.", "source_kind": "article", "source_schema": None}),
+        ("preserve_evidence", {**proof, "filename": "one.md", "content": "Words."}),
+        ("preserve_evidence", {**proof, "filename": "one.md", "content": "Words.", "title": "One"}),
+        ("adopt_vault", {"mode": "save-manifest", "manifest_path": f"{KB}/Evidence/Rental/Check/map.json"}),
+    )
+    rules = "".join(f"  - {folder}\n" for folder in ("Notes/Failures", "Entities/Concepts", "Sources/Articles", "Evidence/Rental"))
+    vaults = _twins(tmp_path, f"{tier}:\n{rules}", taken)
+    before = _state(vaults[0], tuple(taken))
+    assert not (faults := _told(vaults, calls)), "\n\n".join(faults)
+    for command, arguments in calls:
+        assert "READONLY_PROTECTED" in json.dumps(_owner(vaults[1], command, arguments)), (command, arguments)
+    assert _state(vaults[0], tuple(taken)) == before
+    (vaults[1] / KB / "_access.yaml").unlink()
+    for command, arguments in calls:
+        assert "READONLY_PROTECTED" not in json.dumps(_owner(vaults[1], command, arguments)), (command, arguments)
+
+
+def test_a_web_address_does_not_lead_to_a_closed_source(tmp_path: Path) -> None:
+    address = {"url": "https://example.org/tide"}
+    closed = {f"{KB}/Sources/Articles/Closed/tide.md": _page(
+        f"{TITLE} Tide", f"## Capture\n\n{SECRET}", type="source", source_type="article", url=address["url"], exomem_id=ID, title=TITLE, captured="2026-01-01")}
+    vaults = _twins(tmp_path, RULES, closed)
+    for vault in vaults:
+        assert lexstore.get_store(vault).rebuild_atomic()
+    assert not (faults := _told(vaults, [("inspect_source_url", address)])), faults
+    assert _owner(vaults[0], "inspect_source_url", address)["state"] == "none"
+    (vaults[0] / KB / "_access.yaml").unlink()
+    assert lexstore.get_store(vaults[0]).rebuild_atomic()
+    found = _owner(vaults[0], "inspect_source_url", address)
+    assert found["count"] == 1, found
+
+
+def test_the_owner_approves_no_closed_procedure_by_its_name(tmp_path: Path) -> None:
+    closed = {f"{NOTES}/Closed/tide.md": _page(f"{TITLE} Tide", SECRET, type="procedure", exomem_id=ID)}
+    vaults = _twins(tmp_path, RULES, closed)
+    names = (f"{TITLE} Tide", "tide", f"{NOTES}/Closed/tide.md", "Notes/Closed/tide", page_ids.id_head(ID, ""), f"evermatter://memory/{ID}")
+    calls = [("approve_procedure", {"action": action, "ref": name}) for name in names for action in ("approve", "revoke")]
+    faults = _told(vaults, calls) + _told(vaults, calls, "external")
+    assert not faults, "\n\n".join(faults)
