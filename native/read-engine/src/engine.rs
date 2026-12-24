@@ -17,6 +17,7 @@ use crate::connect;
 use crate::dataset;
 use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
 use crate::listing::KEPT;
+use crate::lists;
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
 use crate::recall;
@@ -257,6 +258,7 @@ impl Engine {
 enum Admitted {
     Browse(Box<browse::Admitted>),
     Connect(Box<connect::Admitted>),
+    Lists(Box<lists::Admitted>),
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
     Search(search::Admitted),
@@ -274,6 +276,7 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
     match request.op {
         Op::Browse => browse::admit(request).map(|admitted| Admitted::Browse(Box::new(admitted))),
         Op::Connect => connect::admit(request, deadline).map(|admitted| Admitted::Connect(Box::new(admitted))),
+        Op::Lists => lists::admit(request).map(|admitted| Admitted::Lists(Box::new(admitted))),
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
         Op::Search => search::admit(request, resident).map(Admitted::Search),
@@ -300,6 +303,7 @@ fn run(
     match admitted {
         Admitted::Browse(admitted) => browse::serve(request, admitted, window),
         Admitted::Connect(admitted) => connect::serve(request, admitted, window),
+        Admitted::Lists(admitted) => lists::serve(request, admitted, window),
         Admitted::Read(admitted) => read::serve(request, admitted, window),
         Admitted::Records(admitted) => records::serve(request, admitted, window),
         Admitted::Search(admitted) => search::serve(request, admitted, window, resident),

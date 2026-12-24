@@ -220,6 +220,7 @@ pub enum Status {
 pub enum Op {
     Browse,
     Connect,
+    Lists,
     Read,
     Dataset,
     Records,

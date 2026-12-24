@@ -24,6 +24,7 @@ mod json;
 mod links;
 mod list;
 mod listing;
+mod lists;
 mod loose;
 mod operand;
 mod page;
