@@ -13,7 +13,10 @@ from evermatter import source_taxonomy
 
 from .cases import (
     _CAPTURED,
+    _OVERTAKEN,
+    _PYTHONS,
     _RECENT,
+    _REFUSED,
     _TIDE,
     GOVERNED,
     READ,
@@ -128,15 +131,15 @@ CASES: tuple[Case, ...] = (
         _keep("Barrel keeping", "Kept for safety.", options={"custody_only": True}),
         _keep("Barrel health", "A sore back.", sensitivity=["health"]),
         _keep("Barrel address", "At the quay.", url="https://[::1]/quay"),
-    )),
+    ), python=_PYTHONS),
     Case("save_source/refused", (
         _keep("Barrel count", "Nine.", "SOURCE_KIND_REQUIRED", kind=None), _keep("Barrel count", "Nine.", "SOURCE_KIND_REQUIRED", kind="other"),
         _keep("Barrel count", "Nine.", "INVALID_SOURCE", kind="article"), _keep("Barrel count", " \n", "INVALID_SOURCE"),
-    )),
+    ), python=_REFUSED),
     Case("save_source/governed", (  # an access policy decides for each page what the answer says of it
         _keep("Lamp glass note", "The glass is thick."), _read("Lamp glass note"),
         _keep("Lamp glass letter", "Someone else wrote.", "WRITE_REFUSED", external=True),
-    ), GOVERNED),
+    ), GOVERNED, python=_PYTHONS),
     Case("save_source/cited", (
         _keep("Caulking letter", "Caulk in May."),
         _create("Caulking method", "Caulk early.\n\n## Observations\n- [finding] May is dry #harbor", sources=["[[Caulking letter]]"]),
@@ -146,7 +149,7 @@ CASES: tuple[Case, ...] = (
     Case("save_source/meanwhile_index_pages", (
         _keep("Ice saw note", "The saw is blunt.", meanwhile=(_letter("Letter on the saw", 0xE8), _RECENT, _CAPTURED)),
         _search("blunt"),
-    )),
+    ), python=_OVERTAKEN),
     Case("save_source/meanwhile_same_page", (  # the first name is free, and the second page of it comes later
         _keep("Ice hook note", "The hook is bent."),
         _keep("Ice hook note", "The hook is straight.", meanwhile=(Edit("%-ice-hook-note", "bent", "lost"),)),

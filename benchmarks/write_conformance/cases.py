@@ -702,7 +702,7 @@ CASES: tuple[Case, ...] = (
              SAVED),
         Step("save_evidence", {"scope": "harbor", "category": "logs", "name": "lamp-hours.txt", "text": "The lamp burned nine hours\n"},
              SAVED),
-    ), python=_PYTHONS),
+    )),
     # The core takes no save on a page that links to something outside its reach, so the cases above that leave such a link
     # in the tide log would take the core out of these. They use pages in which no case above leaves one.
     Case("add_observation/outside_page", (  # in the nested vault the link lands on a page that the store does not hold
