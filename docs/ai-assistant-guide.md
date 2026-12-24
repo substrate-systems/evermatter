@@ -493,6 +493,9 @@ tested in the App.
 First remove any older Evermatter entry from your MCP server settings, and delete
 `~/.gemini/config/rules/evermatter.md` if you made it.
 
+To turn Evermatter off, run `agy plugin disable evermatter`. Disable in the `/mcp` panel turns off only the tools,
+and the hooks go on.
+
 ### Evermatter Cloud
 
 1. Run this line with the newest release in place of `<version>`. It needs `git`.

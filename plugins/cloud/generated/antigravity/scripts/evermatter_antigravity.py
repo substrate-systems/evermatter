@@ -220,15 +220,16 @@ def _place(url: object) -> tuple | None:
     return scheme, host, int(found[3] or {"http": 80, "https": 443}[scheme]), (found[4] or "").rstrip("/").removesuffix("/mcp")
 
 
-def _own_lanes(retrieve):  # noqa: ANN001, ANN202
+def _own_lanes(retrieve, home: Path):  # noqa: ANN001, ANN202
     """The ways to this machine's service, as far as that service is the plugin's own server.
 
     It is for a loopback address on the port that the hook would ask, and for the base URL or the vault that the
-    installer of the service wrote down. Another server has another memory and another level.
+    installer of the service wrote down. Another server has another memory and another level. `home` holds the state
+    of the connection that this run began with: a file edited since names another one, which this run asks nothing.
     """
     with suppress(Exception):
         credentials, server = retrieve._local_credentials(), _own_server()
-        if server.get("disabled") or sum(name in server for name in _ADDRESSES) != 1:
+        if connection_home(home) != home or server.get("disabled") or sum(name in server for name in _ADDRESSES) != 1:
             return
         installed = {
             name: credentials.service_env_value(name, credentials.service_env_path())
@@ -417,7 +418,7 @@ def _texts(argv: list[str]) -> list[str]:
     tries = held.get("start", 0)
     due = args.self_hosted and tries < _START_TRIES and (new or not tries)
     if args.self_hosted:
-        retrieve._credentialed_lanes = lambda: _own_lanes(retrieve)
+        retrieve._credentialed_lanes = lambda: _own_lanes(retrieve, home)
         if level is None:  # until the answer comes, this machine's setting says whether the start context is wanted
             retrieve._account_level = False
     if args.self_hosted and new and (not due or retrieve._prominence() == "off"):

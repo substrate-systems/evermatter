@@ -331,6 +331,38 @@ def test_a_conversation_begun_with_this_machines_service_takes_no_level_to_anoth
     assert "light" in machine.message("And the third?")
 
 
+#: The message hook as installed, with another connection written once it has looked the conversation up.
+EDITED_MIDWAY = """\
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("hook", "scripts/evermatter_antigravity.py")
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+looked = hook.began_elsewhere
+
+def then_edited(home, conversation):
+    answer = looked(home, conversation)
+    hook._CONFIG.write_text({edited!r}, "utf-8")
+    return answer
+
+hook.began_elsewhere = then_edited
+sys.exit(hook.main(sys.argv[1:]))
+"""
+
+
+def test_a_connection_edited_during_a_run_asks_this_machines_service_nothing(machine: Machine, tmp_path: Path) -> None:
+    """The run settled on the state of the server elsewhere, so this machine's service is not the one it may ask."""
+    edited = json.dumps({"mcpServers": {"evermatter": _own(machine)}})
+    driver = tmp_path / "edited_midway.py"
+    driver.write_text(EDITED_MIDWAY.format(edited=edited))
+    hooks = machine.plugin / "hooks.json"
+    hooks.write_text(hooks.read_text().replace("./scripts/evermatter_hook_start.py evermatter_antigravity", driver.as_posix()))
+    machine.connect(OTHERS["a team's server"](machine))
+
+    assert machine.message() == ""
+    assert machine.config.read_text() == edited
+    assert machine.asked == []
+
+
 def test_the_start_context_comes_with_the_next_message_when_the_service_did_not_answer(machine: Machine) -> None:
     machine.connect(SAME["its base URL"](machine))
 

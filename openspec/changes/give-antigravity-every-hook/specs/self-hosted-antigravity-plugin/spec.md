@@ -69,7 +69,7 @@ After a change of the plugin's connection, by hand, by a new install or by the o
 While the plugin's own connection is this machine's service with a credentialed lane, its hooks SHALL add the session context and the whole profile when a conversation starts. When neither came, they SHALL ask once more with the next message, and not again. With any other connection they SHALL add no memory of this machine. After the client shortened the conversation they SHALL add them again before the second model call that follows.
 
 #### Scenario: A new conversation
-- **WHEN** a person sends the first message of a conversation
+- **WHEN** a person sends the first message of a conversation and the service answers
 - **THEN** the session context and the whole profile are present before the first answer, or the text says what could not be read
 
 #### Scenario: The service starts after the conversation
