@@ -1015,3 +1015,20 @@ def test_an_over_limit_content_length_is_refused_before_the_body_is_read_and_kee
     saved = asyncio.run(send(files={"file": ("recording.bin", payload, "application/octet-stream")}))
     assert saved.status_code == 201, saved.text
     assert _stored(upload_env[0], payload)
+
+
+def test_a_refused_source_upload_names_what_to_change(vault, monkeypatch) -> None:
+    """A Source that `add` refuses stored nothing, and the door answered 500 without a reason."""
+    from evermatter import upload_tokens
+
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
+    before = sorted(vault.rglob("*.bin"))
+    refused = client.post(
+        "/upload", files={"file": ("material.bin", b"Raw material.", "application/octet-stream")},
+        data={"source_kind": "---", "title": "Material"},
+        headers={"Authorization": "Bearer " + upload_tokens.mint("sekret", scope="upload:source")},
+    )
+
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["code"] == "INVALID_SOURCE" and refused.json()["missing"] == ["source_type"], refused.text
+    assert sorted(vault.rglob("*.bin")) == before

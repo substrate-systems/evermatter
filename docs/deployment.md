@@ -2359,6 +2359,8 @@ is refused when the archive is unpacked.
 A Source capability does not grant read access to its destination. If governance
 withholds the custody receipt, the session retains the bytes and reports
 `SOURCE_OUTCOME_UNKNOWN`. The canonical commit may already exist.
+A session opened with an upload token still answers the receipt from the commit
+that stores the file; only a later repeat reports the unknown outcome.
 Use an authorized reader to inspect custody and use the same command to check
 the session's receipt.
 
