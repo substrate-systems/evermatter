@@ -593,7 +593,7 @@ def test_the_functions_behind_the_doors_answer_a_closed_place_as_an_absent_one(t
 
     def answers(vault: Path) -> dict[str, str]:
         found = {}
-        with request_scope(owner_principal(surface="mcp")), state_paths.request_memo_scope():
+        with request_scope(owner_principal(surface="mcp")), state_paths.resolution_scope():
             for name, call in calls.items():
                 try:
                     found[name] = repr(call(vault))
