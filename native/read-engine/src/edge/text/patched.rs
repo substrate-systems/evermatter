@@ -50,7 +50,7 @@ impl Value {
     }
 
     /// `vault._format_yaml_line`.
-    fn line(&self, field: &str) -> Option<String> {
+    pub(crate) fn line(&self, field: &str) -> Option<String> {
         Some(match self {
             Value::Text(text) => format!("{field}: {}", scalar(text)?),
             Value::Whole(number) => format!("{field}: {number}"),
@@ -85,10 +85,10 @@ pub fn patched(stored: &str, field: &str, value: &Value, at: &str) -> Option<Bod
 }
 
 /// The time of the last save.
-const UPDATED: &str = "updated";
+pub(crate) const UPDATED: &str = "updated";
 
 /// Every field but the one that is set and the time of the save.
-pub(super) fn others<'a>(fields: &'a V, field: &str) -> Vec<&'a (V, V)> {
+pub(crate) fn others<'a>(fields: &'a V, field: &str) -> Vec<&'a (V, V)> {
     let V::Map(fields) = fields else { return Vec::new() };
     let is_other = |name: &V| name.as_str().is_none_or(|name| name != field && name != UPDATED);
     fields.iter().filter(|(name, _)| is_other(name)).collect()

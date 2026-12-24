@@ -36,7 +36,8 @@ def _closed_heads() -> list[str]:
         for family in reserved_paths.internal_state_registry() for path in (*family.exact, *family.trees)
     )
     return sorted({name.casefold() for name in (
-        *vault.APPEND_ONLY_KB_SUBPATHS, knowledge_packs.PACK_SELECTION_DIR, kbdir.kb_dirname(), managed, *unmanaged, *reserved,
+        *vault.APPEND_ONLY_KB_SUBPATHS, knowledge_packs.PACK_SELECTION_DIR,
+        kbdir.managed_root_key(layout=kbdir.Layout.NESTED), managed, *unmanaged, *reserved,
     ) if name})
 
 

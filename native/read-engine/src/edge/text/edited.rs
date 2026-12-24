@@ -38,7 +38,7 @@ pub fn edited(stored: &str, body: &str, at: &str, tags: Option<&[String]>) -> Op
 }
 
 /// The header without the lines of the field that starts with `field` (`edit._remove_yaml_key`).
-pub(super) fn without(header: &str, field: &str) -> String {
+pub(crate) fn without(header: &str, field: &str) -> String {
     let mut is_inside = false;
     let kept = header.split('\n').filter(|line| {
         let is_item = ["  ", "\t"].iter().any(|blank| line.starts_with(blank))

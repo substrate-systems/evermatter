@@ -9,12 +9,22 @@
 //! or a cursor that Python answers with an error is Python's to answer, because its reply carries the words of the error.
 
 mod archive;
+// No command commits what these three decide yet (`disable`).
+#[cfg_attr(not(test), allow(dead_code))]
+mod disable;
 mod format;
 mod held;
 mod list;
+#[cfg(test)]
+mod proof;
 mod record;
+#[cfg_attr(not(test), allow(dead_code))]
+mod switch;
+#[cfg_attr(not(test), allow(dead_code))]
+mod written;
 mod yaml_text;
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -23,11 +33,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::address::admit_vault;
+use crate::derive::unicode::strip;
 use crate::held::Root;
 use crate::json::J;
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
 use crate::read;
 use crate::store::{Control, Window};
+use crate::yaml::Y;
 
 /// What the engine does not read as Python surely does: a file of another shape, a text that two readers may read
 /// differently, or a pack that Python refuses.
@@ -195,12 +207,25 @@ fn check(packs: &mut Packs, id: &str, version: Option<&str>) -> Result<J, Reason
     {
         return Err(UNPORTED);
     }
-    let installed = record::text(&entry, "version").ok_or(UNPORTED)?;
-    let version = version.unwrap_or(installed);
+    let version = version.or(record::text(&entry, "version")).ok_or(UNPORTED)?;
+    let (_, pack) = confirmed(packs, id, &entry, version)?;
+    Ok(J::obj([
+        ("id", J::str(&pack.id)),
+        ("version", J::str(&pack.version)),
+        ("digest", J::str(&pack.digest)),
+        ("parts", J::Arr(pack.parts.iter().map(format::Part::shown).collect())),
+    ]))
+}
+
+/// `source.read_kept_version`: the files and the pack of a kept archive that is the one that the owner confirmed.
+fn confirmed(
+    packs: &mut Packs, id: &str, entry: &J, version: &str,
+) -> Result<(BTreeMap<String, Vec<u8>>, format::Pack), Reason> {
+    let installed = record::text(entry, "version").ok_or(UNPORTED)?;
     let kept = format!("{}/{}.zip", packs.state.sources, record::key_of(&format!("{id}\0{version}")));
     let digest = if version == installed {
         // An install names the archive as the engine does. Another place is a record that something else wrote.
-        if record::text(&entry, "source") != Some(kept.as_str()) {
+        if record::text(entry, "source") != Some(kept.as_str()) {
             return Err(UNPORTED);
         }
         entry.get("plan").and_then(|plan| record::text(plan, "source_digest"))
@@ -215,12 +240,35 @@ fn check(packs: &mut Packs, id: &str, version: Option<&str>) -> Result<J, Reason
     if pack.digest != digest {
         return Err(UNPORTED);
     }
-    Ok(J::obj([
-        ("id", J::str(&pack.id)),
-        ("version", J::str(&pack.version)),
-        ("digest", J::str(&pack.digest)),
-        ("parts", J::Arr(pack.parts.iter().map(format::Part::shown).collect())),
-    ]))
+    Ok((files, pack))
+}
+
+/// What a switch reads of the pack that an install kept.
+#[cfg_attr(not(test), allow(dead_code))]
+struct Kept {
+    title: String,
+    pack: format::Pack,
+}
+
+impl Kept {
+    fn has(&self, part: &str) -> bool {
+        self.pack.parts.iter().any(|held| held.id == part)
+    }
+
+    /// Whether the pack's own file gives the part this field, also without a value.
+    fn has_field(&self, part: &str, field: &str) -> bool {
+        self.pack.parts.iter().any(|held| held.id == part && held.front.get(field).is_some())
+    }
+}
+
+/// `switch.kept_pack`.
+#[cfg_attr(not(test), allow(dead_code))]
+fn kept(packs: &mut Packs, id: &str, entry: &J) -> Result<Kept, Reason> {
+    let version = record::text(entry, "version").ok_or(UNPORTED)?;
+    let (files, pack) = confirmed(packs, id, entry, version)?;
+    let manifest = files.get(format::PACK_FILE).and_then(|bytes| std::str::from_utf8(bytes).ok()).ok_or(UNPORTED)?;
+    let Some(Y::Str(title)) = yaml_text::load(manifest, packs.control)?.get("title").cloned() else { return Err(UNPORTED) };
+    Ok(Kept { title: strip(&title).to_owned(), pack })
 }
 
 /// Read a plain file with one name that holds still. `step` runs before each part of it is read.

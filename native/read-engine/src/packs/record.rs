@@ -15,7 +15,7 @@ const VERSION: i64 = 1;
 /// `record.PAGE_SIZE`: the records that one page visits.
 const PAGE_SIZE: usize = 16;
 /// The most bytes of a record that this port reads. Python has no bound.
-const MAX_RECORD_BYTES: u64 = 16 << 20;
+pub(super) const MAX_RECORD_BYTES: u64 = 16 << 20;
 /// The deepest JSON that this port reads. Python stops where its own stack does.
 const MAX_DEPTH: usize = 200;
 
@@ -182,7 +182,7 @@ fn is_mapping(value: &J) -> bool {
 }
 
 /// `record.pack_document`: every rule that a record keeps before one of its parts is read.
-fn pack_document(raw: &J) -> Option<()> {
+pub(super) fn pack_document(raw: &J) -> Option<()> {
     let holds = |rule: bool| rule.then_some(());
     let named = ["id", "version", "state", "plan_id", "source"].iter().all(|name| text(raw, name).is_some());
     holds(is_mapping(raw) && named)?;
@@ -337,7 +337,7 @@ pub fn part_page<'a>(pack: &'a J, id: &str) -> Option<&'a str> {
 
 /// Why a text gives no value.
 #[derive(Debug, PartialEq)]
-enum Unread {
+pub(super) enum Unread {
     /// `json.loads` surely refuses it.
     Invalid,
     /// Python may read it, in a way that this port does not hold.
@@ -345,7 +345,7 @@ enum Unread {
 }
 
 /// `json.loads` of a file's bytes, with the keys of each object in the order of the text.
-fn load(bytes: &[u8]) -> Result<J, Unread> {
+pub(super) fn load(bytes: &[u8]) -> Result<J, Unread> {
     // Another encoding shows by its mark, or by a zero byte among the first ones.
     let marked = [&b"\xef\xbb\xbf"[..], b"\xff\xfe", b"\xfe\xff"].iter().any(|mark| bytes.starts_with(mark));
     if marked || bytes.iter().take(4).any(|byte| *byte == 0) {

@@ -20,7 +20,7 @@ use crate::store::Control;
 use crate::yaml::Y;
 
 const FORMAT_VERSION: i64 = 1;
-const PACK_FILE: &str = "pack.yaml";
+pub(super) const PACK_FILE: &str = "pack.yaml";
 const README: &str = "README.md";
 const MAX_TITLE: usize = 80;
 const MAX_PARTS: usize = 64;
@@ -61,7 +61,7 @@ pub struct Rules {
 /// One part as its author wrote it.
 #[derive(Debug)]
 pub struct Part {
-    id: String,
+    pub(super) id: String,
     kind: String,
     file: String,
     path: Option<String>,
@@ -70,7 +70,7 @@ pub struct Part {
     openings: usize,
     /// The size of the part's text.
     bytes: usize,
-    front: Y,
+    pub(super) front: Y,
     body: String,
     /// The keys that a vocabulary part adds.
     entries: Vec<String>,
