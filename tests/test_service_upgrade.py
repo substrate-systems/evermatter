@@ -670,19 +670,35 @@ def test_verified_promotion_keeps_only_serving_rollback_and_recorded_releases(tm
     assert retention["failures"] == []
 
 
-def test_a_staged_release_asks_for_no_read_engine_yet(tmp_path: Path) -> None:
-    """The engine goes beside a release by hand until the installers fetch it (docs/release.md)."""
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_a_staged_release_fetches_its_read_engine_and_goes_on_without_it(tmp_path: Path, exit_code: int) -> None:
+    """Catches a fetch that fails the upgrade, comes after the handoff, or prints into the answer of the operator."""
     uv = _staging_uv(tmp_path)
     uv.write_text(uv.read_text(encoding="utf-8").replace(
-        "exit 0\n", 'echo "$*" >> "$0.calls"\nexit 0\n'), encoding="utf-8")
+        "#!/bin/sh\n" + _NO_RELEASE_LOCK,
+        "#!/bin/sh\n"
+        f'case "$*" in *read_engine_install) echo fetched; echo "$*" > "{tmp_path}/fetch"; exit {exit_code};; esac\n'
+        + _NO_RELEASE_LOCK), encoding="utf-8")
     requests, thread = _control(tmp_path)
     result = _operator(tmp_path, "--package-version", "0.2.0", "--profile", "lean", env={"EVERMATTER_UV": str(uv)})
     thread.join(3)
 
     assert result.returncode == 0, result.stderr
     assert [request["command"] for request in requests] == ["status", "upgrade"]
-    calls = Path(f"{uv}.calls").read_text(encoding="utf-8")
-    assert "pip install" in calls and "evermatter-core" not in calls
+    assert json.loads(result.stdout)["ok"] is True and "fetched" in result.stderr
+    assert (tmp_path / "fetch").read_text(encoding="utf-8") == "-I -m evermatter.read_engine_install\n"
+
+
+def test_a_read_engine_step_that_hangs_ends_in_the_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd) -> None:
+    from evermatter import service_upgrade
+
+    python = tmp_path / "python"
+    python.write_text("#!/bin/sh\nexec sleep 60\n", encoding="utf-8")
+    python.chmod(0o700)
+    monkeypatch.setattr(service_upgrade, "READ_ENGINE_SECONDS", 0.2)
+    service_upgrade._add_read_engine(python)
+    service_upgrade._add_read_engine(tmp_path / "gone")
+    assert capfd.readouterr().err.count("goes on without the read engine") == 2
 
 
 def test_failed_staging_leaves_no_release_directory(tmp_path: Path) -> None:
@@ -977,6 +993,24 @@ def test_uv_stderr_tail_scrubs_token_only_url_userinfo() -> None:
     tail = service_upgrade._uv_stderr_tail(b"error: https://hunter2hunter2@pypi.example.com/simple/")
     assert "hunter2hunter2" not in tail
     assert "pypi.example.com/simple/" in tail
+
+
+@pytest.mark.parametrize(
+    "login", ["user:inven/ted-word", "user:inven@ted-word", "me@example.org:inven/ted-word", "inven/ted-word", "inven?ted#word"]
+)
+def test_uv_stderr_tail_scrubs_a_url_login_that_is_not_escaped(login: str) -> None:
+    from evermatter import service_upgrade
+
+    tail = service_upgrade._uv_stderr_tail(f"error: https://{login}@index.example/simple does not answer".encode())
+    assert "inven" not in tail and "ted" not in tail and "word" not in tail
+    assert tail.startswith("error: https://") and tail.endswith("@index.example/simple does not answer")
+
+
+def test_uv_stderr_tail_keeps_a_line_without_a_login() -> None:
+    from evermatter import service_upgrade
+
+    line = "tried https://a.example/simple, then https://b.example/simple; ask help@example.org about example-pkg @ 1.0"
+    assert service_upgrade._uv_stderr_tail(line.encode()) == line
 
 
 def test_uv_stderr_tail_scrubs_labelled_password_assignments() -> None:

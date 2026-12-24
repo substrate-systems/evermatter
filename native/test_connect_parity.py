@@ -146,10 +146,17 @@ def run(side: Side, scenario) -> None:
     assert side.served, "this test compared nothing"
 
 
-def change(side: Side, sql: str, *values) -> None:
+def change(side, sql: str, *values) -> None:
     """Set a state of the derived rows that only an interrupted pass leaves."""
     with closing(sqlite3.connect(connection.store_path(side.root))) as store, store:
         store.execute(sql, values)
+
+
+def fail_derivation(side, path: str) -> None:
+    """Leave the stored page at `path` as one whose rows the store could not make, and tries to make again much later."""
+    change(side, "INSERT INTO store_derivation_queue(path, revision, operation, queued_at, claim, attempts, failed_code, retry_at) "
+                 "SELECT path, revision, 'derive', '2026-01-01T00:00:00Z', '', 9, 'derivation_failed', '9999-12-31T00:00:00Z' "
+                 "FROM store_pages WHERE path = ?", path)
 
 
 # --- inbound-links ---------------------------------------------------------------------------
@@ -483,6 +490,11 @@ def test_what_the_engine_leaves_to_python(side):
             state["connect"]["overlays"] = [*state["connect"]["overlays"], {"path": "x.yaml", "sha256": None}]
             return state
         await side.refused("registry_skew", operation="inbound-links", target=lamp, frame={"state": moved})
+        # Python says beside its reply that the rows of a page are behind.
+        fail_derivation(side, lamp)
+        assert (await side.oracle({"operation": "inbound-links", "target": lamp}))["notice"]
+        await side.refused("derivation_behind", operation="inbound-links", target=lamp)
+        await side.refused("derivation_behind", operation="resolve-relation", requested_relation="relates_to")
         change(side, "UPDATE store_meta SET value = '0' WHERE key = ?", rederive.OWNER_SCHEMA)
         await side.refused("rows_outdated", operation="inbound-links", target=lamp)
 

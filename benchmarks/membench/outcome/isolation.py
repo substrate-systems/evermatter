@@ -251,7 +251,7 @@ def copy_state(source: Path, target: Path) -> None:
     """Replace ``target``'s vault and state with a copy of ``source``'s, once no server holds either.
 
     Used to snapshot a compiled vault, to hand each f37 case its own copy, and to put a vault back
-    before a retry. The interpreter bytecode cache under the state root is left out: it rebuilds itself.
+    before a retry. A state root of an older run may hold a bytecode cache, which is left out.
     """
     deadline = time.monotonic() + SERVER_EXIT_SECONDS
     while server_alive(source) or server_alive(target):

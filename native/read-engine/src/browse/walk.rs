@@ -1,13 +1,12 @@
 //! The names of a vault, judged as Python judges them, and its files, read without following a link.
 //!
 //! `Rules` ports the path classes of `reserved_paths.py` and the ownership rule of `vault_store/ownership.py`; every
-//! name that they compare with comes in the frame. `Tree` opens each folder from the vault root down, one name at a
-//! time, and never through a link. A name or a file that Python may judge in another way refuses the request.
+//! name that they compare with comes in the frame. `Tree` opens each folder and file as Python's held files do
+//! (`held`): never across a link or a mount. A name or a file that Python may judge in another way refuses the request.
 
-use std::ffi::{CStr, CString};
-use std::fs::File;
+use std::fs::Metadata;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use regex::RegexSet;
@@ -15,7 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::{Family, State};
 use crate::fold;
-use crate::mount;
+use crate::held::Root;
 use crate::protocol::Reason;
 use crate::read::py_strip;
 use crate::store::Control;
@@ -364,7 +363,6 @@ pub struct Stat {
     pub mtime: (i64, i64),
     ctime: (i64, i64),
     dev: u64,
-    mount: u64,
     ino: u64,
 }
 
@@ -375,27 +373,21 @@ pub enum Kind {
 }
 
 impl Stat {
-    #[allow(clippy::unnecessary_cast)] // The width of each field differs between the systems.
-    fn of(raw: &libc::stat, mount: u64) -> Stat {
+    fn of(found: &Metadata) -> Stat {
+        let kind = found.file_type();
         Stat {
-            kind: match raw.st_mode & libc::S_IFMT {
-                libc::S_IFDIR => Some(Kind::Folder),
-                libc::S_IFREG => Some(Kind::File),
+            kind: match (kind.is_dir(), kind.is_file()) {
+                (true, _) => Some(Kind::Folder),
+                (_, true) => Some(Kind::File),
                 _ => None,
             },
-            links: raw.st_nlink as u64,
-            size: raw.st_size as i64,
-            mtime: (raw.st_mtime as i64, raw.st_mtime_nsec as i64),
-            ctime: (raw.st_ctime as i64, raw.st_ctime_nsec as i64),
-            dev: raw.st_dev as u64,
-            mount,
-            ino: raw.st_ino as u64,
+            links: found.nlink(),
+            size: found.size() as i64,
+            mtime: (found.mtime(), found.mtime_nsec()),
+            ctime: (found.ctime(), found.ctime_nsec()),
+            dev: found.dev(),
+            ino: found.ino(),
         }
-    }
-
-    /// Both stand on one mount, below which Python opens a vault's files.
-    fn beside(&self, other: &Stat) -> bool {
-        (self.dev, self.mount) == (other.dev, other.mount)
     }
 
     /// `os.stat_result.st_mtime`.
@@ -410,117 +402,45 @@ pub fn stored_seconds(nanoseconds: i64) -> f64 {
     seconds as f64 + rest as f64 / 1e9
 }
 
-fn stat(fd: &OwnedFd) -> Result<Stat, Reason> {
-    // SAFETY: `libc::stat` is plain data, and the call fills it for a descriptor that is open.
-    unsafe {
-        let mut raw: libc::stat = std::mem::zeroed();
-        if libc::fstat(fd.as_raw_fd(), &mut raw) != 0 {
-            return Err(UNSEEN);
-        }
-        Ok(Stat::of(&raw, mount::of(fd).ok_or(UNSEEN)?))
+/// What was found, or None when nothing has the name.
+fn there<T>(found: io::Result<T>) -> Result<Option<T>, Reason> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(UNSEEN),
     }
 }
 
-fn stat_at(folder: &OwnedFd, name: &str) -> Result<Option<Stat>, Reason> {
-    let name = CString::new(name).map_err(|_| UNSEEN)?;
-    // SAFETY: as in `stat`; the name is a C string that outlives the call.
-    unsafe {
-        let mut raw: libc::stat = std::mem::zeroed();
-        if libc::fstatat(folder.as_raw_fd(), name.as_ptr(), &mut raw, libc::AT_SYMLINK_NOFOLLOW) == 0 {
-            return Ok(Some(Stat::of(&raw, mount::at(folder, &name).ok_or(UNSEEN)?)));
-        }
-    }
-    match io::Error::last_os_error().kind() {
-        io::ErrorKind::NotFound => Ok(None),
-        _ => Err(UNSEEN),
-    }
-}
-
-/// Open one entry of a folder. A link does not open, and a pipe does not wait.
-fn open_at(folder: &OwnedFd, name: &str, flags: libc::c_int) -> Result<Option<OwnedFd>, Reason> {
-    let name = CString::new(name).map_err(|_| UNSEEN)?;
-    let flags = flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-    // SAFETY: the name is a C string that outlives the call, and the descriptor that it returns is owned here alone.
-    let opened = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags) };
-    if opened >= 0 {
-        return Ok(Some(unsafe { OwnedFd::from_raw_fd(opened) }));
-    }
-    match io::Error::last_os_error().kind() {
-        io::ErrorKind::NotFound => Ok(None),
-        _ => Err(UNSEEN),
-    }
-}
-
-fn clear_errno() {
-    // SAFETY: each call returns this thread's own errno.
-    unsafe {
-        #[cfg(target_os = "linux")]
-        let errno = libc::__errno_location();
-        #[cfg(not(target_os = "linux"))]
-        let errno = libc::__error();
-        *errno = 0;
-    }
+/// What an open folder or file is now.
+fn stat(found: io::Result<Metadata>) -> Result<Stat, Reason> {
+    found.map(|found| Stat::of(&found)).map_err(|_| UNSEEN)
 }
 
 /// The names in a folder. A name that is no UTF-8 text refuses.
-fn names(folder: &OwnedFd) -> Result<Vec<String>, Reason> {
-    // A descriptor of its own, since the stream takes it and moves its position.
-    let own = open_at(folder, ".", libc::O_DIRECTORY)?.ok_or(UNSEEN)?;
-    // SAFETY: the stream owns the descriptor from `fdopendir` to `closedir`; each entry is read before the next call.
-    unsafe {
-        let stream = libc::fdopendir(own.as_raw_fd());
-        if stream.is_null() {
-            return Err(UNSEEN);
-        }
-        std::mem::forget(own);
-        let mut found = Ok(Vec::new());
-        loop {
-            clear_errno();
-            let entry = libc::readdir(stream);
-            if entry.is_null() {
-                if io::Error::last_os_error().raw_os_error() != Some(0) {
-                    found = Err(UNSEEN);
-                }
-                break;
-            }
-            match CStr::from_ptr((*entry).d_name.as_ptr()).to_str() {
-                Ok("." | "..") => {}
-                Ok(name) => {
-                    if let Ok(names) = &mut found {
-                        names.push(name.to_owned());
-                    }
-                }
-                Err(_) => {
-                    found = Err(UNSEEN);
-                    break;
-                }
-            }
-        }
-        libc::closedir(stream);
-        found
-    }
+fn names(folder: &Root) -> Result<Vec<String>, Reason> {
+    let entries = folder.list(".").map_err(|_| UNSEEN)?;
+    entries.map(|entry| entry.map_err(|_| UNSEEN)?.file_name().into_string().map_err(|_| UNSEEN)).collect()
 }
 
 /// An open folder of the vault.
 pub struct Folder {
-    fd: OwnedFd,
+    held: Root,
     pub stat: Stat,
 }
 
 /// A vault's files, below a root that stays open.
 pub struct Tree<'a> {
-    root: Folder,
+    root: Root,
     control: &'a Control,
 }
 
 impl<'a> Tree<'a> {
     pub fn open(root: &Path, control: &'a Control) -> Result<Tree<'a>, Reason> {
-        let fd = OwnedFd::from(File::open(root).map_err(|_| Reason::VaultLayout)?);
-        let stat = stat(&fd)?;
-        if stat.kind != Some(Kind::Folder) {
+        let root = Root::open(root).map_err(|_| Reason::VaultLayout)?;
+        if stat(root.metadata())?.kind != Some(Kind::Folder) {
             return Err(Reason::VaultLayout);
         }
-        Ok(Tree { root: Folder { fd, stat }, control })
+        Ok(Tree { root, control })
     }
 
     /// The reason to stop now, if there is one.
@@ -532,18 +452,9 @@ impl<'a> Tree<'a> {
     /// folder on another mount and one that may not be read refuse: Python reports each in a way of its own.
     pub fn folder(&self, path: &str) -> Result<Option<Folder>, Reason> {
         self.check()?;
-        let mut at = open_at(&self.root.fd, ".", libc::O_DIRECTORY)?.ok_or(UNSEEN)?;
-        for part in path.split('/').filter(|part| !part.is_empty()) {
-            match open_at(&at, part, libc::O_DIRECTORY)? {
-                Some(next) => at = next,
-                None => return Ok(None),
-            }
-        }
-        let found = stat(&at)?;
-        if !found.beside(&self.root.stat) {
-            return Err(UNSEEN);
-        }
-        Ok(Some(Folder { fd: at, stat: found }))
+        let Some(held) = there(self.root.folder(path.trim_matches('/')))? else { return Ok(None) };
+        let stat = stat(held.metadata())?;
+        Ok(Some(Folder { held, stat }))
     }
 
     /// Whether the folder at the path is spelled so on the disk. A disk that folds letter case opens another spelling.
@@ -551,7 +462,7 @@ impl<'a> Tree<'a> {
         let mut parent = String::new();
         for part in path.split('/').filter(|part| !part.is_empty()) {
             let Some(folder) = self.folder(&parent)? else { return Ok(false) };
-            if !names(&folder.fd)?.iter().any(|name| name == part) {
+            if !names(&folder.held)?.iter().any(|name| name == part) {
                 return Ok(false);
             }
             parent = join(&parent, part);
@@ -564,7 +475,7 @@ impl<'a> Tree<'a> {
         let (folder, own) = path.rsplit_once('/').unwrap_or(("", path));
         let Some(folder) = self.folder(folder)? else { return Ok(false) };
         let wanted = key(own)?;
-        for name in names(&folder.fd)? {
+        for name in names(&folder.held)? {
             self.check()?;
             if name != own && key(&name)? == wanted {
                 return Ok(true);
@@ -580,15 +491,12 @@ impl<'a> Tree<'a> {
         left_out: impl Fn(&str) -> bool,
     ) -> Result<Vec<(String, Stat)>, Reason> {
         let mut found = Vec::new();
-        for name in names(&folder.fd)? {
+        for name in names(&folder.held)? {
             self.check()?;
             if left_out(&name) {
                 continue;
             }
-            let entry = stat_at(&folder.fd, &name)?.ok_or(UNSEEN)?;
-            if entry.kind.is_some() && !entry.beside(&self.root.stat) {
-                return Err(UNSEEN);
-            }
+            let entry = stat(folder.held.look(&name))?;
             found.push((name, entry));
         }
         self.unchanged(folder)?;
@@ -597,27 +505,27 @@ impl<'a> Tree<'a> {
     }
 
     pub fn unchanged(&self, folder: &Folder) -> Result<(), Reason> {
-        if stat(&folder.fd)? == folder.stat { Ok(()) } else { Err(UNSEEN) }
+        if stat(folder.held.metadata())? == folder.stat { Ok(()) } else { Err(UNSEEN) }
     }
 
     /// The entry of this name now, by itself.
     pub fn entry(&self, folder: &Folder, name: &str) -> Result<Option<Stat>, Reason> {
-        stat_at(&folder.fd, name)
+        Ok(there(folder.held.look(name))?.map(|found| Stat::of(&found)))
     }
 
     /// Open a regular file that the walk saw as `seen`, and read its bytes when `wanted`.
     pub fn file(&self, folder: &Folder, name: &str, seen: &Stat, wanted: bool) -> Result<Vec<u8>, Reason> {
         self.check()?;
-        if seen.kind != Some(Kind::File) || seen.links != 1 || !seen.beside(&self.root.stat) {
+        if seen.kind != Some(Kind::File) || seen.links != 1 {
             return Err(UNSEEN);
         }
-        let fd = open_at(&folder.fd, name, 0)?.ok_or(UNSEEN)?;
-        if stat(&fd)? != *seen {
+        // A pipe that took the place of the file must not hold the engine.
+        let mut file = folder.held.file(name, libc::O_NONBLOCK).map_err(|_| UNSEEN)?;
+        if stat(file.metadata())? != *seen {
             return Err(UNSEEN);
         }
         let mut bytes = Vec::new();
         if wanted {
-            let mut file = File::from(fd.try_clone().map_err(|_| UNSEEN)?);
             let mut chunk = vec![0; 1 << 16];
             loop {
                 self.check()?;
@@ -628,7 +536,7 @@ impl<'a> Tree<'a> {
                     Err(_) => return Err(UNSEEN),
                 }
             }
-            if stat(&fd)? != *seen || bytes.len() as i64 != seen.size {
+            if stat(file.metadata())? != *seen || bytes.len() as i64 != seen.size {
                 return Err(UNSEEN);
             }
         }

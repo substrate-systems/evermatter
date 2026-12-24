@@ -120,11 +120,11 @@ def server_code(response: httpx2.Response) -> str:
     return safe_code(code) or f"HTTP_{response.status_code}"
 
 
-def cloud_oauth(config: CloudImportClientConfig) -> OAuth:
+def cloud_oauth(config: CloudImportClientConfig, provider: type[OAuth] = OAuth) -> OAuth:
     """The one OAuth setup for every `evermatter cloud` command; share it so that a run signs in once."""
-    return OAuth(mcp_url=config.mcp_url, client_id=config.oauth_client_id,
-                 client_name="Evermatter CLI", scopes=["evermatter.read", "evermatter.write", "offline_access"],
-                 callback_host="127.0.0.1", callback_port=None)
+    return provider(mcp_url=config.mcp_url, client_id=config.oauth_client_id,
+                    client_name="Evermatter CLI", scopes=["evermatter.read", "evermatter.write", "offline_access"],
+                    callback_host="127.0.0.1", callback_port=None)
 
 
 def authorized_api_client(config: CloudImportClientConfig, oauth: OAuth | None = None) -> httpx2.AsyncClient:

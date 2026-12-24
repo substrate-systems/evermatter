@@ -19,7 +19,7 @@ use crate::json::J;
 use crate::protocol::{Reason, Record, Reply, Request, Status};
 use crate::read;
 use crate::store::{Window, STORE_FILE};
-use crate::yaml::{self, Mode};
+use crate::yaml;
 use walk::{Rules, Tree, UNSEEN};
 
 #[derive(Debug, Deserialize)]
@@ -439,7 +439,7 @@ pub(crate) fn unclaimed(bytes: &[u8], claim: &str) -> Result<(), Reason> {
     }
     // An escape in a quoted key can spell the claim in another way.
     if header.contains('\\') {
-        let keys = match yaml::parse(&plain_header(header)?, Mode::Frontmatter) {
+        let keys = match yaml::parse(&plain_header(header)?) {
             Ok(yaml::Y::Map(entries)) => entries,
             Ok(_) => Vec::new(),
             Err(_) => return Err(Reason::PageUnported),

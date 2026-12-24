@@ -2,14 +2,15 @@
 //!
 //! Both take seconds to load, so a request that finds one missing starts the load on a thread of its own and
 //! refuses; Python answers until it is there. A small vault's load ends while the request can wait for it. Everything
-//! here together stays within the memory grant.
+//! here together stays within the memory grant: a load starts only when there is room for it, and what a request brings
+//! to a later state of its file is counted anew.
 
 pub mod matrix;
 pub mod pictures;
 pub mod proof;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::encoder::{Encoder, Settings};
-use crate::protocol::{Reason, StoreRef};
+use crate::protocol::{Place, Reason, StoreRef};
 use crate::recall::{Corpora, Corpus, PageLoad, PageWords, Stand, WordLoad, WordRules, World};
 use crate::store::{Control, Store, STORE_FILE};
 use matrix::{Matrix, Partial, Token};
@@ -31,8 +32,9 @@ const LOAD: Duration = Duration::from_secs(180);
 /// waiting would only delay Python's answer.
 const QUICK: u64 = 32 << 20;
 const PATIENCE: Duration = Duration::from_millis(250);
-/// After a load that what the store holds made fail, requests are refused with that reason for so long, and then it is
-/// tried again. Without this pause every request would start the same load, and be told that it is under way.
+/// After a load that what the files hold made fail, requests are refused with that reason for so long, and then it is
+/// tried again, since a repair may have come. Without this pause every request would start the same load, and be told
+/// that it is under way.
 const PAUSE: Duration = Duration::from_secs(30);
 /// How often a load looks whether the store is open again.
 const CLOSED: Duration = Duration::from_millis(250);
@@ -49,9 +51,7 @@ enum State<V> {
     Absent,
     Loading,
     Ready(Arc<V>),
-    /// It cannot be loaded for this key: asking again would only fail again.
-    Failed(Reason),
-    /// It could not be loaded from the store as that was then.
+    /// It could not be loaded from the files as they were then.
     Paused(Reason, Instant),
 }
 
@@ -73,7 +73,6 @@ impl<K: PartialEq, V> Slot<K, V> {
                 self.bytes = bytes;
                 State::Ready(Arc::new(value))
             }
-            Err(reason @ (Reason::MemoryGrant | Reason::VectorLane)) => State::Failed(reason),
             // The store closed or changed under the load, or outgrew its room: the next request tries again.
             Err(Reason::StoreClosed | Reason::IdentityMismatch | Reason::Warming) => State::Absent,
             Err(reason) => State::Paused(reason, Instant::now()),
@@ -90,7 +89,7 @@ impl<K: PartialEq, V> Slot<K, V> {
             State::Absent => "absent",
             State::Loading => "loading",
             State::Ready(_) => "ready",
-            State::Failed(reason) | State::Paused(reason, _) => reason.as_str(),
+            State::Paused(reason, _) => reason.as_str(),
         };
         json!({"state": state, "bytes": self.bytes, "loaded_ms": self.loaded_ms})
     }
@@ -100,10 +99,10 @@ impl<K: PartialEq, V> Slot<K, V> {
 struct Held {
     encoder: Slot<Settings, Encoder>,
     picture_encoder: Slot<Settings, Encoder>,
-    pages: Slot<PathBuf, Matrix>,
-    pictures: Slot<PathBuf, Pictures>,
-    words: Slot<PathBuf, Mutex<Corpora>>,
-    page_words: Slot<PathBuf, Mutex<PageWords>>,
+    pages: Slot<Place, Matrix>,
+    pictures: Slot<Place, Pictures>,
+    words: Slot<Place, Mutex<Corpora>>,
+    page_words: Slot<Place, Mutex<PageWords>>,
 }
 
 impl Held {
@@ -123,10 +122,10 @@ impl Held {
 /// Which of the resident things a function is about.
 type Which<K, V> = fn(&mut Held) -> &mut Slot<K, V>;
 
-const PAGES: Which<PathBuf, Matrix> = |held| &mut held.pages;
-const PICTURES: Which<PathBuf, Pictures> = |held| &mut held.pictures;
-const WORDS: Which<PathBuf, Mutex<Corpora>> = |held| &mut held.words;
-const PAGE_WORDS: Which<PathBuf, Mutex<PageWords>> = |held| &mut held.page_words;
+const PAGES: Which<Place, Matrix> = |held| &mut held.pages;
+const PICTURES: Which<Place, Pictures> = |held| &mut held.pictures;
+const WORDS: Which<Place, Mutex<Corpora>> = |held| &mut held.words;
+const PAGE_WORDS: Which<Place, Mutex<PageWords>> = |held| &mut held.page_words;
 
 pub struct Resident {
     store: Arc<Store>,
@@ -199,9 +198,9 @@ impl Resident {
     ) -> Result<Arc<Matrix>, Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
         let now = Token::read(conn).map_err(fail)?;
-        let path = store.root.join(file);
+        let place = store.place(file);
         let mut read = Partial::new(width);
-        if let Some(matrix) = self.known(PAGES, &path)?.filter(|matrix| matrix.width() == width) {
+        if let Some(matrix) = self.known(PAGES, &place)?.filter(|matrix| matrix.width() == width) {
             if matrix.token == now {
                 return Ok(matrix);
             }
@@ -209,13 +208,14 @@ impl Resident {
                 let next = Arc::new(next);
                 let mut held = self.lock();
                 // Another request may have caught up further meanwhile.
-                if let State::Ready(newest) = &held.pages.state {
-                    if held.pages.key.as_ref() == Some(&path) && next.token.follows(&newest.token) {
-                        held.pages.bytes = next.bytes() as u64;
-                        held.pages.state = State::Ready(next.clone());
-                    }
+                let newer = matches!(&held.pages.state, State::Ready(newest) if next.token.follows(&newest.token));
+                if !newer || held.pages.key.as_ref() != Some(&place) {
+                    return Ok(next);
                 }
-                return Ok(next);
+                held.pages.state = State::Ready(next.clone());
+                if self.recount(&mut held, PAGES, next.bytes() as u64) {
+                    return Ok(next);
+                }
             }
             // This request reads an older state than another one already did: the rows are not at fault.
             if matrix.token.follows(&now) {
@@ -225,7 +225,7 @@ impl Resident {
         }
         let bytes = Matrix::size(conn, width).map_err(fail)?;
         let (store, file) = (only(store, file), file.to_path_buf());
-        Err(self.start(PAGES, path, bytes as u64, move |resident| {
+        Err(self.start(PAGES, place, bytes as u64, move |resident| {
             let matrix = resident.windows(&store, &file, |conn, control| read.read(conn, bytes, control));
             // More rows came meanwhile than the room was made for: the next request makes it anew.
             let matrix = matrix.map_err(|reason| if reason == Reason::MemoryGrant { Reason::Warming } else { reason })?;
@@ -267,7 +267,7 @@ impl Resident {
     ) -> Result<Arc<Pictures>, Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
         let now = Token::read(conn).map_err(fail)?;
-        if let Some(pictures) = self.known(PICTURES, &store.root.join(file))? {
+        if let Some(pictures) = self.known(PICTURES, &store.place(file))? {
             if pictures.token == now {
                 return Ok(pictures);
             }
@@ -324,33 +324,59 @@ impl Resident {
     }
 
     /// What `read` makes of a value of the store that `follow` brings to the request's own state. A value that it
-    /// cannot bring there is loaded anew, by `load`, within the `size` that a request can tell before.
+    /// cannot bring there, or that grew past the grant, is loaded anew, by `load`, within the `size` that a request can
+    /// tell before.
     fn followed<V: Send + 'static, T>(
         self: &Arc<Self>,
-        which: Which<PathBuf, Mutex<V>>,
+        which: Which<Place, Mutex<V>>,
         store: &StoreRef,
         read: impl FnOnce(&V) -> Result<T, Reason>,
         follow: impl FnOnce(&mut V) -> Result<Stand, Reason>,
         size: impl FnOnce() -> Result<u64, Reason>,
         mut load: impl FnMut(&Connection, &Control) -> Result<(u64, V), Reason> + Send + 'static,
     ) -> Result<T, Reason> {
-        let path = store.root.join(STORE_FILE);
-        if let Some(value) = self.known(which, &path)? {
+        let place = store.place(Path::new(STORE_FILE));
+        if let Some(value) = self.known(which, &place)? {
             // The lock is kept while it is read, so that no other recall moves it on meanwhile.
-            let mut value = value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            match follow(&mut value)? {
-                Stand::Current => return read(&value),
+            let mut now = value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match follow(&mut now)? {
+                Stand::Moved(bytes) if !self.counted(which, &value, bytes) => {}
+                Stand::Current | Stand::Moved(_) => return read(&now),
                 Stand::Older => return Err(Reason::Warming),
                 Stand::Lost => {}
             }
         }
         let bytes = size()?;
         let store = only(store, Path::new(STORE_FILE));
-        Err(self.start(which, path, bytes, move |resident| {
+        Err(self.start(which, place, bytes, move |resident| {
             let (held, value) = resident.windows(&store, Path::new(STORE_FILE), &mut load)?;
             // The room was made for so much, and no more.
             if held > bytes { Err(Reason::MemoryGrant) } else { Ok((Mutex::new(value), held)) }
         }))
+    }
+
+    /// Count a held `value` that a request has just changed at its `bytes`. False when it had to go.
+    fn counted<V>(&self, which: Which<Place, V>, value: &Arc<V>, bytes: u64) -> bool {
+        let mut held = self.lock();
+        // A value that another request has let go meanwhile is no longer held, only read.
+        let holds = matches!(&which(&mut held).state, State::Ready(kept) if Arc::ptr_eq(kept, value));
+        !holds || self.recount(&mut held, which, bytes)
+    }
+
+    /// Count what `which` holds at `bytes`. When the grant has no room for so many it is let go, and the answer is
+    /// false: a new load may take less, and it tells the request when there is no room for that either.
+    fn recount<K, V>(&self, held: &mut Held, which: Which<K, V>, bytes: u64) -> bool {
+        which(held).bytes = bytes;
+        let fits = self.fits(held, 0);
+        if !fits {
+            *which(held) = Slot::default();
+        }
+        fits
+    }
+
+    /// Whether the grant has room for `more` bytes beside what is held. An engine without a grant holds nothing.
+    fn fits(&self, held: &Held, more: u64) -> bool {
+        RESERVE + held.bytes() + more <= self.grant.unwrap_or(0)
     }
 
     /// Whether a search has met pictures, so that the next one needs its query among them.
@@ -366,7 +392,6 @@ impl Resident {
             _ if slot.key.as_ref() != Some(key) => Ok(None),
             State::Ready(value) => Ok(Some(value.clone())),
             State::Loading => Err(Reason::Warming),
-            State::Failed(reason) => Err(*reason),
             State::Paused(reason, since) if since.elapsed() < PAUSE => Err(*reason),
             State::Paused(..) | State::Absent => Ok(None),
         }
@@ -375,14 +400,14 @@ impl Resident {
     /// Load `file` on a thread of its own, in a store window of its own.
     fn read<V: Send + Sync + 'static>(
         self: &Arc<Self>,
-        which: Which<PathBuf, V>,
+        which: Which<Place, V>,
         store: &StoreRef,
         file: &Path,
         bytes: usize,
         load: impl FnOnce(&Connection, &Control) -> Result<(u64, V), Reason> + Send + 'static,
     ) -> Reason {
         let (store, file) = (only(store, file), file.to_path_buf());
-        self.start(which, store.root.join(&file), bytes as u64, move |resident| {
+        self.start(which, store.place(&file), bytes as u64, move |resident| {
             let mut window = resident.store.begin(&store, Instant::now() + LOAD, None)?;
             let control = window.control();
             load(window.read(&file)?, &control).map(|(bytes, value)| (value, bytes))
@@ -408,8 +433,7 @@ impl Resident {
         }
         // The old value goes first, so that a new load never holds two.
         *slot = Slot::default();
-        // An engine without a grant holds nothing.
-        if self.grant.unwrap_or(0) < RESERVE + held.bytes() + bytes {
+        if !self.fits(&held, bytes) {
             return Reason::MemoryGrant;
         }
         *which(&mut held) = Slot { key: Some(key.clone()), state: State::Loading, bytes, loaded_ms: 0 };
@@ -434,9 +458,17 @@ fn only(store: &StoreRef, file: &Path) -> StoreRef {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::mpsc::channel;
 
+    use crate::protocol::{FileIdentity, GateRef};
+
+    use super::matrix::tests::{put, sidecar, WIDTH};
     use super::*;
+
+    fn place(ino: u64) -> Place {
+        (PathBuf::from("rows"), Some(FileIdentity { dev: 1, ino }))
+    }
 
     /// A request that does not wait for a small load is lost, and one that waits for a large load only comes late.
     #[test]
@@ -446,7 +478,7 @@ mod tests {
             let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
             assert!(settled(&resident), "nothing loads");
             let (end, wait) = channel::<()>();
-            let started = resident.start(PAGES, PathBuf::from("rows"), bytes, move |_| {
+            let started = resident.start(PAGES, place(1), bytes, move |_| {
                 let _ = wait.recv();
                 Err(Reason::VectorLane)
             });
@@ -459,16 +491,106 @@ mod tests {
         }
     }
 
-    /// A request that is told `warming` asks again, so a load that always fails would run without end behind it.
+    /// A request that is told `warming` asks again, so a load that always fails would run without end behind it. And one
+    /// that is never tried again leaves every search to Python until a restart, also after the bad row is repaired.
     #[test]
-    fn a_load_that_the_stored_rows_make_fail_is_refused_with_its_own_reason() {
-        for reason in [Reason::ProjectionBehind, Reason::StoreClosed, Reason::Warming] {
-            let known = if reason == Reason::ProjectionBehind { Err(reason) } else { Ok(()) };
+    fn a_load_that_the_files_make_fail_is_refused_with_its_own_reason_and_tried_again_later() {
+        let stored = [Reason::ProjectionBehind, Reason::VectorLane, Reason::ImageLane, Reason::MemoryGrant];
+        for reason in stored.into_iter().chain([Reason::StoreClosed, Reason::Warming]) {
+            let known = if stored.contains(&reason) { Err(reason) } else { Ok(()) };
             let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
-            let rows = PathBuf::from("rows");
-            assert_eq!(resident.start(PAGES, rows.clone(), 1, move |_| Err(reason)), Reason::Warming);
+            assert_eq!(resident.start(PAGES, place(1), 1, move |_| Err(reason)), Reason::Warming);
             assert!((0..200).any(|_| resident.settled(Instant::now() + Duration::from_secs(60))));
-            assert_eq!(resident.known(PAGES, &rows).map(|found| assert!(found.is_none())), known);
+            let asked = || resident.known(PAGES, &place(1)).map(|found| assert!(found.is_none()));
+            assert_eq!(asked(), known);
+            if let State::Paused(_, since) = &mut resident.lock().pages.state {
+                *since -= PAUSE;
+            }
+            assert_eq!(asked(), Ok(()));
         }
+    }
+
+    /// The two resident things that follow the store, each as a request reads it, with a grant that has so much room beside
+    /// what was loaded: how many bytes count as loaded, what a read finds before and after a save, and how many count then.
+    fn followed_with(room: u64) -> [(u64, [Result<usize, Reason>; 2], u64); 2] {
+        let control = Control::until(Instant::now() + Duration::from_secs(20));
+        let gate = GateRef { lock: PathBuf::new(), state: PathBuf::new() };
+        let (store_id, instance_id) = (String::new(), String::new());
+        let store = StoreRef { root: PathBuf::from("vault"), store_id, instance_id, gate, files: BTreeMap::new() };
+        let resident = |bytes: u64| Resident::new(Arc::new(Store::new()), Some(RESERVE + bytes + room));
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pages (path TEXT, in_kb INTEGER); CREATE TABLE fts (stemmed TEXT);
+             CREATE TABLE catalogue_changes (seq INTEGER PRIMARY KEY, path TEXT, stamp BLOB DEFAULT x'01');",
+        )
+        .unwrap();
+        for (event, row) in [("insert", "new"), ("update", "new"), ("delete", "old")] {
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER catalogue_change_pages_{event} AFTER {event} ON pages
+                     BEGIN INSERT INTO catalogue_changes (path) VALUES ({row}.path); END;"
+            ))
+            .unwrap();
+        }
+        conn.execute_batch("INSERT INTO pages VALUES ('page 1', 1); INSERT INTO fts VALUES ('tide');").unwrap();
+        let words = PageLoad::new(Vec::new()).read(&conn, &control).unwrap();
+        let bytes = words.pages.bytes();
+        let held = resident(bytes);
+        let (key, state) = (Some(store.place(Path::new(STORE_FILE))), State::Ready(Arc::new(Mutex::new(words))));
+        held.lock().page_words = Slot { key, state, bytes, loaded_ms: 0 };
+        let read = || held.page_words(&conn, &store, &[], &control, |pages| Ok(pages.frequency("ebb")));
+        let before = read();
+        conn.execute_batch("UPDATE fts SET stemmed = 'tide ebb'; UPDATE pages SET in_kb = 1;").unwrap();
+        let found = [before, read()];
+        let words = (bytes, found, held.lock().page_words.bytes);
+
+        let (conn, file) = (sidecar(), Path::new("rows"));
+        let rows = Partial::new(WIDTH).read(&conn, usize::MAX, &control).unwrap();
+        let bytes = rows.bytes() as u64;
+        let held = resident(bytes);
+        let (key, state) = (Some(store.place(file)), State::Ready(Arc::new(rows)));
+        held.lock().pages = Slot { key, state, bytes, loaded_ms: 0 };
+        let read = || {
+            let new = |rows: Arc<Matrix>| rows.spans().filter(|(path, _)| *path == "a new page.md").count();
+            held.pages(&conn, &store, file, WIDTH, &control).map(new)
+        };
+        let before = read();
+        put(&conn, "a new page.md", 0, 5001);
+        conn.execute_batch(
+            "INSERT INTO chunk_path_log VALUES ('a new page.md', 8);
+             UPDATE meta SET value = 8 WHERE key IN ('generation', 'chunk_path_log_upto');",
+        )
+        .unwrap();
+        let found = [before, read()];
+        let rows = (bytes, found, held.lock().pages.bytes);
+        [words, rows]
+    }
+
+    /// A value grows with the saves that it follows. Counted at the size of its load, it takes the engine past its grant,
+    /// and the status shows nothing of it.
+    #[test]
+    fn what_follows_the_store_is_counted_anew_and_goes_when_the_grant_has_no_room_for_it() {
+        if !matrix::halves() {
+            return;
+        }
+        for (loaded, found, counted) in followed_with(1 << 20) {
+            assert_eq!(found, [Ok(0), Ok(1)]);
+            assert!(counted > loaded, "{counted} after {loaded}");
+        }
+        for (_, found, counted) in followed_with(0) {
+            assert_eq!((found, counted), ([Ok(0), Err(Reason::MemoryGrant)], 0));
+        }
+    }
+
+    /// A copy that is renamed into the place of a sidecar can bear the number that the file before it had. Its rows are
+    /// others, so the ones that are kept are not its own.
+    #[test]
+    fn what_is_kept_belongs_to_one_file_and_not_to_its_path() {
+        let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
+        let which: Which<Place, Mutex<Corpora>> = WORDS;
+        which(&mut resident.lock()).key = Some(place(1));
+        which(&mut resident.lock()).state = State::Paused(Reason::VectorLane, Instant::now());
+        assert_eq!(resident.known(which, &place(1)).err(), Some(Reason::VectorLane), "control: the same file");
+        assert!(resident.known(which, &place(2)).is_ok_and(|found| found.is_none()));
     }
 }

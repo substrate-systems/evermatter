@@ -1,15 +1,15 @@
 //! The way to a dataset's bytes: `vault.resolve_under_vault`, `originals.resolve_original_path` and
 //! `media_store.read_original_bytes`, for a path that all of them take as it is written.
 
-use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::fs::{self, Metadata};
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde::Deserialize;
 
 use crate::fold;
-use crate::mount;
+use crate::held::Root;
 use crate::protocol::Reason;
 use crate::read::plain_segment;
 
@@ -77,28 +77,23 @@ pub(super) fn read(root: &str, path: &str, most: usize) -> Result<Vec<u8>, Reaso
     // What Python answers with an error, such as a file that is not there or one with a second link.
     let refused = |_| Reason::ArgsUnported;
     let root = Path::new(root);
-    let target = root.join(path);
     in_place(root, path)?;
-    let vault = File::open(root).map_err(|_| Reason::VaultLayout)?;
-    let file: File = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&target)
-        .map_err(refused)?;
+    let vault = Root::open(root).map_err(|_| Reason::VaultLayout)?;
+    // Python opens no file on another mount.
+    let opened = |error: io::Error| match error.raw_os_error() {
+        Some(libc::EXDEV) => Reason::VaultLayout,
+        _ => Reason::ArgsUnported,
+    };
+    let file = vault.file(path, libc::O_NONBLOCK).map_err(opened)?;
     let before = file.metadata().map_err(refused)?;
     if !before.is_file() || before.nlink() != 1 || before.size() > most as u64 {
         return Err(Reason::ArgsUnported);
-    }
-    // Python opens no file on another mount.
-    let whole = vault.metadata().is_ok_and(|vault| vault.dev() == before.dev());
-    if !whole || mount::of(&file).is_none_or(|own| mount::of(&vault) != Some(own)) {
-        return Err(Reason::VaultLayout);
     }
     let mut bytes = Vec::with_capacity(before.size() as usize);
     (&file).take(most as u64 + 1).read_to_end(&mut bytes).map_err(refused)?;
     let moved = |_| Reason::IdentityMismatch;
     let after = file.metadata().map_err(moved)?;
-    let named = fs::symlink_metadata(&target).map_err(moved)?;
+    let named = vault.look(path).map_err(moved)?;
     if version(&after) != version(&before) || version(&named) != version(&before) || bytes.len() as u64 != before.size() {
         return Err(Reason::IdentityMismatch);
     }

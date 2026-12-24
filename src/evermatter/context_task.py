@@ -30,6 +30,7 @@ from . import (
     memory_refs,
     procedure_approval,
     provenance,
+    read_door,
     request_budget,
     runtime_resources,
     semantic_index,
@@ -245,16 +246,14 @@ def _current_successor(root: Path, path: str, caller: Any, *, basis: lifecycle_s
     while page is not None and (links := getattr(page, "superseded_by", None)):
         if len(seen) > SUCCESSOR_HOPS:
             return None  # a chain longer than the bound names no successor
-        target = next(
-            (written for written in find.successor_link_paths(root, str(links[0]), resolver=resolver,
-                                                              visible=caller.visible)
-             if (root / written).is_file()),
-            None,
-        )
-        if target is None or target in seen:
+        written = find.successor_link_paths(root, str(links[0]), resolver=resolver, visible=caller.visible)
+        # Read, not looked for on the disk: a served store holds a page before its file is written.
+        page = next((found for target in written if (found := _source(root, target, caller)) is not None), None)
+        if page is None and resolver is None:
+            read_door.left_to_record(read_door.COLD_LEADS)
+        if page is None or page.rel_path in seen:
             return None
-        page = _source(root, target, caller)
-        seen.add(target)
+        seen.add(page.rel_path)
     if page is None or page.rel_path == path:
         return None
     frontmatter = page.frontmatter if isinstance(page.frontmatter, Mapping) else {}
@@ -1234,6 +1233,7 @@ def compile_context(
             if resolver_cold:
                 # The miss comes before any page is looked up, so it says nothing of a page the caller may not read.
                 _add_missing(block, "lane_failed")
+                read_door.left_to_record(read_door.COLD_LEADS)
             from . import context_fit
 
             with find_types.timing_span(timings, "working_set.context_fit"):

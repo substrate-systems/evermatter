@@ -2913,6 +2913,8 @@ class StoreServer:
                     request.redeem_owner = write_intake_redeem.detach(self.root)
                     if receipt is not None:
                         request.receipt = receipt
+                        if request.attempt is not None:
+                            request.attempt.receipted = True
                     elif request.attempt is not None:
                         request.attempt.abandoned = True
             if completed and receipt is not None:

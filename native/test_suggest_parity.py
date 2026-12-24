@@ -24,6 +24,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 for entry in (REPOSITORY, REPOSITORY / "native"):
     sys.path.insert(0, str(entry))
 
+from test_connect_parity import fail_derivation  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
     built_engine,  # noqa: F401
     call,
@@ -531,6 +532,10 @@ def test_a_search_that_the_engine_refuses_and_an_empty_one(vault_root, engine, m
             args = {"operation": LINKS, "draft_title": "Kelp \u0301"}
             reply = await asyncio.to_thread(engine_suggest, compared.engine_client, vault_root, args)
             assert (reply.status, reply.reason) == ("not_served", "args_unported"), "a mark that both may read apart"
+            harbor = {"path": note("Harbor tide")}
+            assert await compared.links("a page with links", **harbor)
+            fail_derivation(compared, note("Harbor tide"))
+            await compared.links("a page whose rows are behind", reason="derivation_behind", **harbor)
             with monkeypatch.context() as patch:
                 def failing(*_args, **_kwargs):
                     raise RuntimeError("no search")

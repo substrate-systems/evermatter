@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use super::{reply_of, units_of, Collection, Place, Query, Spec};
+use super::{bounded_json, reply_of, units_of, Collection, Place, Query, Spec};
 use crate::filters::{self, Filter};
 use crate::fold;
 use crate::json::J;
@@ -82,13 +82,15 @@ pub(super) fn serve(
     let values = selected.iter().map(|(_, value)| value);
     let undecided = |_| Reason::ArgsUnported;
     let count = |count: usize| J::Int(count as i64);
+    // As for a row: a reply holds no whole number outside `i64`, and Python does.
+    let sent = |value: &J| if bounded_json(value) { Ok(value.clone()) } else { Err(Reason::PageUnported) };
     let answer = match (function.as_str(), column.as_deref()) {
         ("distinct", Some(_)) => {
             let mut seen = std::collections::HashSet::new();
             let mut shown = Vec::new();
             for value in values {
                 if seen.insert(filters::python_str(value).map_err(undecided)?) && shown.len() < reduction.max_distinct {
-                    shown.push(value.clone());
+                    shown.push(sent(value)?);
                 }
             }
             let truncated = J::Bool(seen.len() > shown.len());
@@ -100,11 +102,11 @@ pub(super) fn serve(
             for value in values {
                 groups.entry(value.canonical()).or_insert((value, 0)).1 += 1;
             }
-            let shown: Vec<J> = groups
+            let shown = groups
                 .values()
                 .take(reduction.max_distinct)
-                .map(|(value, rows)| J::obj([("value", (*value).clone()), ("count", count(*rows))]))
-                .collect();
+                .map(|&(value, rows)| Ok(J::obj([("value", sent(value)?), ("count", count(rows))])))
+                .collect::<Result<Vec<J>, Reason>>()?;
             let truncated = J::Bool(groups.len() > shown.len());
             J::obj([("groups", J::Arr(shown)), ("n", count(groups.len())), ("truncated", truncated)])
         }

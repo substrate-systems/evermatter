@@ -99,7 +99,7 @@ pub fn asked(given: &Given) -> Result<Asked, Reason> {
 
 pub fn serve(reader: &Reader, admitted: &Admitted, config: &Config, asked: &Asked) -> Result<(J, Vec<Record>), Reason> {
     // Python counts the labels in the graph's rows, and says so when it cannot.
-    search::current(reader, &admitted.search)?;
+    search::whole(reader, &admitted.search)?;
     if !admitted.search.graph.enabled {
         return Err(Reason::GraphBehind);
     }

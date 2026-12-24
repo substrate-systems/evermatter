@@ -75,6 +75,8 @@ pub use work::{Corpora, Stand, WordLoad, WordRules};
 #[serde(deny_unknown_fields)]
 pub struct Frame {
     schema: Schema,
+    /// The setting of the worker that leaves every recall to Python (`read_engine_settings.leaves_recall`).
+    left_by: Option<String>,
     files: Files,
     stamp: Stamp,
     /// The language of a turn, as the JSON text of `turn::Sent`: it is read once, not with each frame.
@@ -297,6 +299,9 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     // The hook of a coding agent fetches its session's context over REST.
     let (read, search) = search::open(request, &["mcp", "rest"])?;
     let frame: Frame = Frame::deserialize(sent).map_err(|_| Reason::BadFrame)?;
+    if frame.left_by.is_some() {
+        return Err(Reason::Surface);
+    }
     if search.vectors.is_some() && !frame.shares_encoder {
         return Err(Reason::VectorLane);
     }
@@ -349,6 +354,10 @@ pub fn serve(
     search::current(&reader, search)?;
     frame.schema.unmoved(&reader)?;
     let pages = search.pages(&reader);
+    // Python recalls beside a page whose rows failed. This port does not yet tell what such a page changes in a recall.
+    if !pages.behind()?.is_empty() {
+        return Err(Reason::DerivationBehind);
+    }
     let mut cold = false;
     // Without a turn there is nothing to encode.
     let meaning = match vectors.filter(|_| !asked.turn.is_empty()) {
@@ -369,7 +378,8 @@ pub fn serve(
             }
         }
     };
-    let anchors = anchors::anchors(activation, &frame.anchors)?;
+    let [index_place, catalogue_place] = sidecars.map(|name| request.store.place(name));
+    let anchors = anchors::anchors(activation, &index_place, &frame.anchors)?;
     if anchors.rows.is_empty() {
         return Err(Reason::IndexMissing);
     }
@@ -381,7 +391,7 @@ pub fn serve(
     let stamp = frame.stamp.written(&reader, revision)?;
     let current = catalogue::Current {
         freshness_key: &stamp,
-        activation_token: &anchors.written_token(),
+        activation_token: &anchors.token.written(),
         projects: &frame.stamp.projects,
         rules: &frame.stamp.rules,
     };
@@ -390,7 +400,7 @@ pub fn serve(
         return Err(reason);
     }
     manifests::unmoved(&reader, activation, catalogue)?;
-    let world = catalogue::world(catalogue, &frame.placement, pages.silence()?)?;
+    let world = catalogue::world(catalogue, &catalogue_place, &frame.placement, pages.silence()?)?;
     let recall = Recall {
         client,
         asked,

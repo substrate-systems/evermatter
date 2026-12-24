@@ -12,7 +12,7 @@ use crate::fold;
 use crate::json::{self, J};
 use crate::protocol::{Reason, Record};
 use crate::read::py_strip;
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -281,7 +281,7 @@ fn header_type(bytes: &[u8]) -> Result<Option<String>, Reason> {
     if !header.contains("type") && !header.contains('\\') {
         return Ok(None);
     }
-    let read = yaml::parse(&plain_header(header)?, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+    let read = yaml::parse(&plain_header(header)?).map_err(|_| Reason::PageUnported)?;
     Ok(match read.get("type") {
         None | Some(Y::Null | Y::Bool(false) | Y::Int(0)) => None,
         Some(Y::Bool(true)) => Some("True".to_owned()),

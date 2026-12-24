@@ -21,7 +21,7 @@ use crate::read::{self, Identity, Reader};
 use crate::sha256;
 use crate::silence::Silence;
 use crate::store::{Window, STORE_FILE};
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 /// The most characters of an address that the operation takes (`commands.op_inspect_source_url`).
 const MAX_URL_CHARS: usize = 2048;
@@ -343,7 +343,7 @@ impl Lookup<'_> {
         if !read::plain_text(header) || body.starts_with('\r') {
             return Err(Reason::PageUnported);
         }
-        let front = yaml::parse_while(header, Mode::Frontmatter, &|| !self.reader.control.late())
+        let front = yaml::parse_while(header, &|| !self.reader.control.late())
             .map_err(|_| self.reader.control.stop_reason().unwrap_or(Reason::PageUnported))?;
         // A page from a signed container is released only with that container.
         if front.get("container_member").is_some() {
@@ -456,11 +456,11 @@ mod tests {
             ("[]", ""),
             ("'Tide  table'", "Tide  table"),
         ] {
-            let front = yaml::parse(&format!("title: {written}"), Mode::Frontmatter).unwrap();
+            let front = yaml::parse(&format!("title: {written}")).unwrap();
             assert_eq!(python_text(front.get("title")), Ok(text.to_owned()), "{written}");
         }
         for unported in ["1.5", "[a]", "{a: 1}"] {
-            let front = yaml::parse(&format!("title: {unported}"), Mode::Frontmatter).unwrap();
+            let front = yaml::parse(&format!("title: {unported}")).unwrap();
             assert_eq!(python_text(front.get("title")), Err(Reason::PageUnported), "{unported}");
         }
     }

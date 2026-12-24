@@ -80,7 +80,7 @@ pub fn serve(
     let held = search::snapshots(request, (read, search), false, true, window, resident)?;
     let window = &*window;
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state: read };
-    search::current(&reader, search)?;
+    search::whole(&reader, search)?;
     let pages = search.pages(&reader);
     let from = Snapshot { request, search, held: &held, window, resident, reader: &reader, pages: &pages };
     let (reply, records) = match asked {

@@ -18,7 +18,7 @@ use crate::read::{self, Identity};
 use crate::search::links::{Found, Links};
 use crate::search::query::space;
 use crate::search::{calendar_day, words, Snapshot};
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 use super::coverage::Source;
 use super::related::{self, canon, Draft};
@@ -271,7 +271,7 @@ fn locate(from: &Snapshot, config: &Config, source: &str) -> Result<Option<Held>
     if source.trim_matches(space) != source || name.contains(['#', '[', ']', '\\']) || name.contains("://") || !words::portable(name) {
         return Err(Reason::NameUnresolved);
     }
-    let links = Links::new(from.reader, from.pages.silence()?, from.pages.passages);
+    let links = Links::new(from.reader, from.pages.silence()?, from.pages.behind()?, from.pages.passages);
     let path = match links.resolve(name)? {
         Found::One(page) => page.path,
         Found::Unsure(pages) if !pages.is_empty() => return Err(Reason::NameUnresolved),
@@ -387,7 +387,7 @@ fn header(from: &Snapshot, path: &str) -> Result<Y, Reason> {
     let text = bytes.and_then(|bytes| String::from_utf8(bytes).ok()).ok_or(Reason::PageUnported)?;
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     match read::split_frontmatter(&text) {
-        Some((front, _)) => yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported),
+        Some((front, _)) => yaml::parse(front).map_err(|_| Reason::PageUnported),
         None if text.starts_with("---") || text.starts_with('\u{feff}') => Err(Reason::PageUnported),
         None => Ok(Y::Map(Vec::new())),
     }

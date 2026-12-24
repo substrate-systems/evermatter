@@ -1113,6 +1113,10 @@ TRANSITION_SUCCEEDED=1
 evermatter_sync_managed_manifest_vault "$VENV_PYTHON" "$RENDERED_VAULT" "http://127.0.0.1:${PORT}" \
     || echo "warning: could not check that the managed install manifest names $RENDERED_VAULT; run scripts/upgrade.sh to rewrite it" >&2
 
+# Only now, because the fetch can take minutes and the service was stopped until here. The launcher that was just
+# installed starts an engine that comes later.
+[[ "$MODE" != "release" ]] || evermatter_add_read_engine "$VENV_PYTHON"
+
 echo "Installed and verified '$SERVICE_ID' on $OS at ${BIND_HOST}:${PORT}."
 echo "  mode:       $MODE"
 echo "  package:    $PACKAGE_REQUIREMENT"

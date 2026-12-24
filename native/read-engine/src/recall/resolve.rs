@@ -11,7 +11,7 @@ use crate::protocol::Reason;
 use crate::search::rank::registry_token;
 
 use super::anchors::{Anchor, Anchors};
-use super::tokens::{name, script, tokens, unpossessed};
+use super::tokens::{name, script, tokens, tokens_again, unpossessed};
 use super::turn::{breaking, cased_word, cued, Language, Turn};
 
 type Set = BTreeSet<String>;
@@ -712,7 +712,7 @@ fn literal(turn: &Turn, row: &Anchor, short: Option<&String>) -> Vec<Span> {
     }
     for spelling in [&row.title].into_iter().chain(&row.aliases).chain(short) {
         let name = name(spelling);
-        let words = tokens(&name);
+        let words = tokens_again(&name);
         if words.is_empty() || !(words.iter().any(|word| joins(word)) || breaking(&name)) {
             continue;
         }

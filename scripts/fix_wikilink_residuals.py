@@ -30,6 +30,7 @@ from evermatter.vault import (  # noqa: E402
     _WIKILINK_PATTERN,
     _mask_code_spans,
     batch_atomic_write,
+    iter_wikilinks,
     kb_root,
     resolve_vault,
 )
@@ -53,7 +54,7 @@ def _rewrite_in_text(text: str, replacements: list[tuple[str, str]]) -> tuple[st
     masked = _mask_code_spans(text)
     new_text = text
     total = 0
-    matches = list(_WIKILINK_PATTERN.finditer(masked))
+    matches = list(iter_wikilinks(_WIKILINK_PATTERN, masked))
     # Walk back-to-front so positions don't shift.
     for m in reversed(matches):
         # Preserve alias if present in the actual text.
@@ -84,7 +85,7 @@ def find_trailing_backslash_targets(vault_root: Path) -> list[tuple[str, str]]:
         except (OSError, UnicodeDecodeError):
             continue
         masked = _mask_code_spans(text)
-        for m in _WIKILINK_PATTERN.finditer(masked):
+        for m in iter_wikilinks(_WIKILINK_PATTERN, masked):
             inner = m.group(1).strip()
             if not inner.endswith("\\"):
                 continue
@@ -109,7 +110,7 @@ def find_relative_up_targets(vault_root: Path) -> list[tuple[str, str]]:
         except (OSError, UnicodeDecodeError):
             continue
         masked = _mask_code_spans(text)
-        for m in _WIKILINK_PATTERN.finditer(masked):
+        for m in iter_wikilinks(_WIKILINK_PATTERN, masked):
             inner = m.group(1).strip()
             if not inner.startswith("../"):
                 continue

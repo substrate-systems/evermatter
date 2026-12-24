@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::fold;
 use crate::loose::{self, key_of, stem_of, Files, Title};
 use crate::protocol::{Reason, Record};
-use crate::read::Reader;
+use crate::read::{split_frontmatter, Reader};
 use crate::silence::Silence;
 use crate::store::Control;
 
@@ -74,7 +74,8 @@ struct Waiting {
     title: OnceCell<Title>,
 }
 
-type Manifest = (i64, Option<String>);
+/// A file that the store does not hold: the generation of its collection, if it is a manifest, and its title.
+type Outside = (i64, Option<String>);
 
 /// Paths by the name that a lookup asks for.
 type Named<'a> = HashMap<&'a str, Vec<&'a str>>;
@@ -93,8 +94,8 @@ pub struct Links<'a> {
     loose_stems: Named<'a>,
     loose_titles: Named<'a>,
     loose_unread: Vec<(&'a str, Option<String>)>,
-    /// Each manifest that a link named: the generation of its collection and its title.
-    manifests: RefCell<HashMap<String, Option<Manifest>>>,
+    /// Each such file that a link named.
+    outside: RefCell<HashMap<String, Outside>>,
     found: HashMap<String, Found>,
     /// Each file name's pages by `fold::name_key`, read when a link first gets as far as Obsidian's rule.
     names: Option<HashMap<String, Vec<String>>>,
@@ -121,8 +122,8 @@ impl<'a> Links<'a> {
             loose_paths: by_name(files.paths().map(|path| (key_of(path), path))),
             loose_stems: by_name(files.paths().map(|path| (stem_of(path), path))),
             loose_titles: by_name(files.titles()),
-            loose_unread: files.unread().collect(),
-            manifests: RefCell::default(),
+            loose_unread: files.unread(&|| !control.late())?,
+            outside: RefCell::default(),
             found: HashMap::new(),
             names: None,
         };
@@ -207,7 +208,7 @@ impl<'a> Links<'a> {
     }
 
     fn record(&self, path: String) -> Result<Record, Reason> {
-        let revision = match self.manifest(&path)? {
+        let revision = match self.outside(&path)? {
             Some((generation, _)) => generation,
             None => self
                 .conn
@@ -228,7 +229,7 @@ impl<'a> Links<'a> {
     /// The page's title as the resolver holds it. The catalogue's title leaves out an origin comment and the
     /// resolver's does not, so a page with one is read from its bytes.
     fn title(&self, path: &str) -> Result<Option<String>, Reason> {
-        if let Some((_, title)) = self.manifest(path)? {
+        if let Some((_, title)) = self.outside(path)? {
             return Ok(title.map(|title| strip(&title).to_owned()).filter(|title| !title.is_empty()));
         }
         let (title, body): (Option<String>, Option<Vec<u8>>) = self
@@ -241,8 +242,9 @@ impl<'a> Links<'a> {
             )
             .map_err(self.fail(Reason::DerivationBehind))?;
         let title = title.map(|title| strip(&title).to_owned()).filter(|title| !title.is_empty());
+        let live = || !self.control.late();
         match body {
-            Some(body) if loose::display_of_bytes(path, &body)?.as_deref().map(strip) != title.as_deref() => {
+            Some(body) if loose::display_of_bytes(path, &body, &live)?.as_deref().map(strip) != title.as_deref() => {
                 Err(Reason::PageUnported)
             }
             _ => Ok(title),
@@ -330,28 +332,44 @@ impl<'a> Links<'a> {
         }
     }
 
-    /// The generation and the title of a collection's manifest, which Python reads from its file. None for another file.
-    fn manifest(&self, path: &str) -> Result<Option<Manifest>, Reason> {
-        if !self.loose_paths.contains_key(key_of(path)) {
+    /// The file at a path that the store does not hold: a collection's manifest, or a page outside the managed root. None
+    /// for a stored page. Any other file refuses.
+    fn outside(&self, path: &str) -> Result<Option<Outside>, Reason> {
+        if !self.loose_paths.get(key_of(path)).is_some_and(|paths| paths.contains(&path)) {
             return Ok(None);
         }
-        if let Some(read) = self.manifests.borrow().get(path) {
-            return Ok(read.clone());
+        if let Some(read) = self.outside.borrow().get(path) {
+            return Ok(Some(read.clone()));
         }
+        let titled = |bytes: &[u8]| loose::display_of_bytes(path, bytes, &|| !self.control.late());
         let read = match self.reader.manifest_file(path)? {
-            Some((bytes, _, generation)) => Some((generation, loose::display_of_bytes(path, &bytes)?)),
-            None => None,
+            Some((bytes, _, generation)) => (generation, titled(&bytes)?),
+            None => {
+                let bytes = self.reader.outside_file(path)?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| Reason::PageUnported)?;
+                let front = split_frontmatter(text).map_or(text, |(front, _)| front);
+                self.silence.admit(front, &self.reader.state.names.identity_keys)?;
+                let title = titled(&bytes)?;
+                // Python shows the title of the catalogue, which gets that of an edited file only later.
+                let known: Option<String> = self
+                    .conn
+                    .query_row("SELECT title FROM pages WHERE path = ?", [path], |row| row.get(0))
+                    .map_err(self.fail(Reason::DerivationBehind))?;
+                if known.as_deref().map(strip) != title.as_deref().map(strip) {
+                    return Err(Reason::DerivationBehind);
+                }
+                (0, title)
+            }
         };
-        self.manifests.borrow_mut().insert(path.to_owned(), read.clone());
-        Ok(read)
+        self.outside.borrow_mut().insert(path.to_owned(), read.clone());
+        Ok(Some(read))
     }
 
-    /// The files outside the store that Python counts under a name beside the stored pages. Of these the engine knows a
-    /// collection's manifest, and any other refuses.
+    /// The files outside the store that Python counts under a name beside the stored pages.
     fn beside(&self, files: &Named, name: &str) -> Result<BTreeSet<String>, Reason> {
         let mut found = BTreeSet::new();
         for path in files.get(name).into_iter().flatten() {
-            self.manifest(path)?.ok_or(Reason::PageUnported)?;
+            self.outside(path)?;
             found.insert((*path).to_owned());
         }
         Ok(found)
@@ -380,14 +398,16 @@ impl<'a> Links<'a> {
 
     fn titled(&self, name: &str) -> Result<BTreeSet<String>, Reason> {
         let key = fold::title_key(name).ok_or(Reason::PageUnported)?;
+        for page in self.waiting.iter().filter(|page| page.title.get().is_none()) {
+            let Some(body) = &page.body else { continue };
+            let title = loose::title_of_bytes(&page.path, body, &|| !self.control.late())?;
+            page.title.get_or_init(|| title);
+        }
         let may = |path: &str, text: Option<&str>| text.is_none_or(|text| loose::may_hold(&key, path, text));
-        self.settled(|page| {
-            let body = page.body.as_deref().unwrap_or_default();
-            match page.title.get_or_init(|| loose::title_of_bytes(&page.path, body)) {
-                Title::Key(held) => *held == key,
-                Title::None => false,
-                Title::Unread => may(&page.path, Some(&String::from_utf8_lossy(body))),
-            }
+        self.settled(|page| match page.title.get() {
+            Some(Title::Key(held)) => *held == key,
+            Some(Title::Unread) => may(&page.path, page.body.as_deref().map(String::from_utf8_lossy).as_deref()),
+            Some(Title::None) | None => false,
         })?;
         if self.loose_unread.iter().any(|(path, text)| may(path, text.as_deref())) {
             return Err(Reason::PageUnported);
@@ -469,7 +489,7 @@ impl<'a> Links<'a> {
         }
         let found = if exact.is_empty() { tails } else { exact };
         for path in &found {
-            // `at` refuses a page that waits and a file outside the store.
+            // `at` refuses a page that waits.
             if !self.at(key_of(path))?.contains(path) {
                 return Err(Reason::PageUnported);
             }

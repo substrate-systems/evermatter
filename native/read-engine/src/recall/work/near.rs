@@ -231,7 +231,7 @@ impl Recordings<'_, '_> {
     /// `_from_leads`: refuses when a note that leads cites a recording of which a line may beat chance.
     fn cited(&self, meaning: &Meaning, leads: &[String]) -> Result<(), Reason> {
         let Recall { reader, pages, frame, .. } = self.recall;
-        let links = Links::new(reader, pages.silence()?, pages.passages);
+        let links = Links::new(reader, pages.silence()?, pages.behind()?, pages.passages);
         let recorded = |path: &str| -> Result<bool, Reason> {
             Ok(!meaning.matrix.span(path).is_empty() && pages.speaks(path)? && self.recorded(path)?)
         };

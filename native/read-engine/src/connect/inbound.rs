@@ -12,7 +12,7 @@ use crate::protocol::{Reason, Record};
 use crate::read::{self, Identity, Reader};
 use crate::search;
 use crate::search::pages::Pages;
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 use super::{bytes, front, identity_key, record, Admitted, Front, Given, Lookup};
 
@@ -70,7 +70,7 @@ struct Link {
 
 pub fn serve(reader: &Reader, admitted: &Admitted, asked: &Asked) -> Result<(J, Vec<Record>), Reason> {
     // Python tells of rows that wait beside the links (`commands._store_registry_lag`): such a reply is not ported.
-    search::current(reader, &admitted.search)?;
+    search::whole(reader, &admitted.search)?;
     let config = &admitted.state.links;
     let pages = admitted.search.pages(reader);
     let lookup = Lookup { reader, deadline: admitted.deadline };
@@ -329,7 +329,7 @@ impl Moves {
         let Some(raw) = bytes(reader, &record.path)? else { return Ok(Moves::default()) };
         let text = String::from_utf8(raw).map_err(|_| Reason::PageUnported)?;
         let live = || !reader.control.late();
-        let held = yaml::parse_while(&text, Mode::Frontmatter, &live).map_err(|error| {
+        let held = yaml::parse_while(&text, &live).map_err(|error| {
             if error == yaml::STOPPED { Reason::Deadline } else { Reason::PageUnported }
         })?;
         Moves::of(&held, record.schema)
@@ -507,7 +507,7 @@ mod tests {
         let rows = |reverted: bool| format!(
             "schema_version: 1\nrelayouts:\n  one:\n    reverted: {reverted}\n    rows:\n    - exomem_id: {id}\n      \
              old_path: Old/a.md\n      new_path: New/a.md\n    - exomem_id: null\n      old_path: Old/b.md\n      new_path: New/b.md\n");
-        let read = |text: &str| Moves::of(&yaml::parse(text, Mode::Frontmatter).unwrap(), 1).unwrap();
+        let read = |text: &str| Moves::of(&yaml::parse(text).unwrap(), 1).unwrap();
         let (new, moves) = ("New/b.md".to_owned(), read(&rows(false)));
         assert_eq!(moves.claims(Some(id), std::iter::once(&new)), ["Old/a.md", "Old/b.md"]);
         assert!(read(&rows(true)).is_empty());

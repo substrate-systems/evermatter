@@ -25,7 +25,7 @@ use crate::read::{self, Reader};
 use crate::search;
 use crate::silence::Silence;
 use crate::store::{Control, Window, STORE_FILE};
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 /// The `connect` part of a request's `state`.
 #[derive(Debug, Deserialize)]
@@ -217,7 +217,7 @@ fn front(text: &str, control: &Control) -> Result<Front, Reason> {
     if !read::plain_text(header) {
         return Ok(Front::Unread);
     }
-    match yaml::parse_while(header, Mode::Frontmatter, &|| !control.late()) {
+    match yaml::parse_while(header, &|| !control.late()) {
         Ok(front) => Ok(Front::Held(front)),
         Err(error) if error == yaml::STOPPED => Err(Reason::Deadline),
         Err(_) => Ok(Front::Unread),
@@ -336,7 +336,8 @@ impl Lookup<'_> {
     /// lists the stored pages too, so there it clears a title only when it met no other file.
     fn shadowed(&self, key: &str) -> Result<bool, Reason> {
         let files = Files::list(&self.reader.state.loose_rule(), self.deadline)?;
-        if !files.titled(key) {
+        let live = || !self.reader.control.late();
+        if !files.titled(key, &live)? {
             return Ok(false);
         }
         for path in files.paths() {

@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::fold::is_space;
 use crate::protocol::Reason;
 use crate::records::{child_tables, field_order, header_value};
+use crate::store::Control;
 use crate::yaml::Y;
 
 use super::agenda::rows::FollowUp;
@@ -144,12 +145,19 @@ const MOST_HELD: usize = 4096;
 
 impl Manifest {
     /// The manifest of `hash`, from what is held or from the text and the schema that `read` gives.
-    pub fn held(hash: &str, read: impl FnOnce() -> Result<(String, String), Reason>) -> Result<Arc<Manifest>, Reason> {
+    pub fn held(
+        hash: &str,
+        control: &Control,
+        read: impl FnOnce() -> Result<(String, String), Reason>,
+    ) -> Result<Arc<Manifest>, Reason> {
         if let Some(manifest) = HELD.lock().unwrap_or_else(PoisonError::into_inner).get(hash) {
             return Ok(manifest.clone());
         }
         let (text, schema) = read()?;
-        let manifest = Arc::new(Manifest::parse(&text, &schema).ok_or(Reason::CollectionShape)?);
+        let parsed = Manifest::parse(&text, &schema, control);
+        // A part that the deadline cut short looks like one that this reading is not sure of.
+        control.stop_reason().map_or(Ok(()), Err)?;
+        let manifest = Arc::new(parsed.ok_or(Reason::CollectionShape)?);
         let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
         if held.len() >= MOST_HELD {
             held.clear();
@@ -158,10 +166,10 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// None for a manifest that this reading cannot be sure of.
-    fn parse(text: &str, schema: &str) -> Option<Manifest> {
+    /// None for a manifest that this reading cannot be sure of. After the deadline a part can be missing.
+    fn parse(text: &str, schema: &str, control: &Control) -> Option<Manifest> {
         let schema: Schema = serde_json::from_str(schema).ok()?;
-        let header = |name: &str| header_value(text, name);
+        let header = |name: &str| header_value(text, name, control);
         let Some(Y::Str(title)) = header("title")? else {
             return None;
         };
@@ -178,7 +186,7 @@ impl Manifest {
             return None;
         }
         let columns = field_order(text).filter(|order| {
-            child_tables(text) == Some(false)
+            child_tables(text, control) == Some(false)
                 && order.len() == schema.fields.len()
                 && order.iter().all(|name| schema.fields.contains_key(name))
         });
@@ -367,13 +375,34 @@ fn follow(value: &Y, schema: &Schema, planning: bool) -> Option<FollowUp> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     const SCHEMA: &str = r#"{"fields":{"name":{"type":"string"},"held_on":{"type":"date"},"who":{"type":"string"},
         "stage":{"type":"enum","enum":["new","shut"]},"size":{"type":"number"}},"natural_key":["name"]}"#;
 
     fn parse(header: &str) -> Option<Manifest> {
-        Manifest::parse(&format!("---\ntitle: Harbour works\n{header}---\n\nText.\n"), SCHEMA)
+        let control = Control::until(Instant::now() + Duration::from_secs(60));
+        Manifest::parse(&format!("---\ntitle: Harbour works\n{header}---\n\nText.\n"), SCHEMA, &control)
+    }
+
+    /// Catches a manifest that the deadline cut short and that every later recall then takes for the whole one.
+    #[test]
+    fn a_manifest_that_the_deadline_cuts_short_is_not_held() {
+        let text = "---\ntitle: Harbour works\nsemantic_profile: records\nclaims:\n  terms: [quay]\nviews:\n  all:\n    limit: 5\n---\n";
+        for looks in 0..1000 {
+            let read = || Ok((text.to_owned(), SCHEMA.to_owned()));
+            match Manifest::held(&format!("cut short after {looks} looks"), &Control::after(looks), read) {
+                Err(reason) => assert_eq!(reason, Reason::Deadline, "{looks}"),
+                Ok(whole) => {
+                    assert!(looks > 1 && whole.subject.is_some() && whole.sql_views.is_some());
+                    assert!(whole.claims.is_some() && whole.method.is_some());
+                    return;
+                }
+            }
+        }
+        panic!("the time never lasts for the whole manifest");
     }
 
     /// Catches a declaration that Python drops and that this reading would follow.

@@ -24,7 +24,7 @@ use crate::search::words::{self, Unit};
 use crate::yaml::Y;
 
 use super::resolve::Scope;
-use super::tokens::{normalize, tokens};
+use super::tokens::{normalize, tokens_again};
 use super::turn::{letter, Language};
 use super::work::okapi::Corpus;
 
@@ -598,9 +598,12 @@ impl<'a> Reach<'a> {
         if !path.ends_with(".md") {
             return Ok(String::new());
         }
+        let control = self.reader.control;
         let title = match self.pages.in_layer(path)? {
             // The manifest of a collection has no row among the stored pages.
-            true => match header_value(&self.pages.manifest_text(path)?, "title").ok_or(Reason::PageUnported)? {
+            true => match header_value(&self.pages.manifest_text(path)?, "title", control)
+                .ok_or_else(|| control.refusal(Reason::PageUnported))?
+            {
                 Some(Y::Str(title)) => Some(title),
                 None | Some(Y::Null) => None,
                 Some(_) => return Err(Reason::PageUnported),
@@ -710,7 +713,7 @@ impl<'a> Reach<'a> {
 
     /// The text without its stopwords, for a page: `content_words`.
     fn written(&self, text: &str) -> String {
-        let words: Vec<String> = tokens(&super::tokens::name(text))
+        let words: Vec<String> = tokens_again(&super::tokens::name(text))
             .into_iter()
             .filter(|word| !self.language.stopword(word))
             .collect();
@@ -1065,7 +1068,7 @@ fn sentences(
     let mut before = 0;
     for part in parts {
         let mut words = Vec::new();
-        let written = tokens(&normal(part)?);
+        let written = tokens_again(&normal(part)?);
         for (index, token) in (before..).zip(&written) {
             for part in token.split(['\'', '-']).filter(|part| !part.is_empty()) {
                 words.extend(units(part)?.into_iter().map(|unit| (index, unit)));

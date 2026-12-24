@@ -108,6 +108,8 @@ pub enum Reason {
     Reranker,
     /// A page's file does not hold the store's bytes yet, and Python names a hit by its file.
     ProjectionBehind,
+    /// SQLite would rank by this question for longer than one look at the clock may take (`search::lexical`).
+    QuestionTooLong,
     /// The collection's storage or schema is one the port does not read.
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
@@ -117,8 +119,10 @@ pub enum Reason {
     EpisodeDue,
     /// The due state covers an older commit than the last one that touched a page.
     DueStateBehind,
-    /// The worker did not say in time, or could not say, what is due on the pages that the recall reaches.
+    /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
     DueRowsLate,
+    /// The store holds a link of the unit that is read, or cannot say whether it does. Python shows those links.
+    UnitLinks,
 }
 
 impl Serialize for Reason {
@@ -179,12 +183,14 @@ impl Reason {
             Reason::CollectionPending => "collection_pending",
             Reason::NameUnresolved => "name_unresolved",
             Reason::Citations => "citations",
+            Reason::QuestionTooLong => "question_too_long",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
             Reason::UpkeepDue => "upkeep_due",
             Reason::EpisodeDue => "episode_due",
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
+            Reason::UnitLinks => "unit_links",
         }
     }
 
@@ -260,6 +266,16 @@ pub struct StoreRef {
     pub gate: GateRef,
     /// Each file the request may open, by its name under `root`, with the identity the worker pinned.
     pub files: BTreeMap<PathBuf, FileIdentity>,
+}
+
+/// Where a file lies, and which one it is: a file that is renamed to that path is another one.
+pub type Place = (PathBuf, Option<FileIdentity>);
+
+impl StoreRef {
+    /// The place of the file `name`. What is kept of its rows between requests is kept under it.
+    pub fn place(&self, name: &Path) -> Place {
+        (self.root.join(name), self.files.get(name).copied())
+    }
 }
 
 /// The files of a vault's read gate (`read_gate` in Python).

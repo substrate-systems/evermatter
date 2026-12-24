@@ -2,8 +2,8 @@
 
 ``evermatter-door`` is a process of its own beside the worker (design D10 of
 ``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads,
-records queries and searches through the Rust read engine. The ingress offers it a matching request first. The door either serves
-the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
+records queries, searches and recalls through the Rust read engine. The ingress offers it a matching request first. The door
+either serves the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
 it as if no door existed. So a door that is off, warming, busy or gone costs the caller time at most, never an answer.
 
 A command in ``shadow`` is answered by the worker alone, at once. The ingress sends the door a copy, which the door
@@ -56,6 +56,13 @@ SHADOW_HEADER = b"x-evermatter-internal-shadow"
 #: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
 #: same id when the door keeps it, or ``memory`` when this machine is too short of that.
 SAMPLE_HEADER = b"x-evermatter-internal-sample"
+#: On every request that the ingress offers: it compares some of the replies that the door serves. The ingress runs in the
+#: launcher, and an upgrade replaces only the worker and the door. So an ingress without this may be an older one, under
+#: which a wrong reply would go on unseen, and the door serves nothing for it.
+COMPARES_HEADER = b"x-evermatter-internal-compares"
+
+#: The one class of a command that its owner withdrew. One that the door withdrew has the classes of the wrong reply.
+OWNER = "owner"
 
 #: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting. A caller whose engine
 #: is late waits for both and then for the worker's whole answer, so a longer budget makes the slowest reads slower.
@@ -262,6 +269,10 @@ def mark(intent: Mapping[str, Any]) -> str:
 #: What a worker marks when it holds no current resolver of links: it then shows the stored text of a page's links, and
 #: says that it did not check them for pictures. The engine reads its rows, so it always does both.
 COLD_TITLES = "python_cold_titles"
+#: What a recall marks when it needed that resolver to choose or complete its leads and had none: to put a note ahead of
+#: the Source that it was compiled from, to follow a replaced page to the current one, or to find the method that a
+#: collection names. Its leads may then be other ones than the engine's, or say less.
+COLD_LEADS = "python_cold_leads"
 #: What a worker marks when its own search was cut: it was still starting up, ran out of time, or one of its methods
 #: failed. It says so to its caller, and its hits are then no measure of the engine's.
 CUT_SEARCH = "python_cut_search"
@@ -276,6 +287,11 @@ def left_to_record(kind: str, **intent: Any) -> bool:
     return asked_again()
 
 
+def marking() -> bool:
+    """Whether a shadow asked what this read leaves to record."""
+    return _LEFT.get() is not None
+
+
 def asked_again() -> bool:
     return _AGAIN.get()
 
@@ -283,6 +299,9 @@ def asked_again() -> bool:
 #: The marks of what a release kept back: a page of its reply, or a line that the filter took out of one. The shadow
 #: compares these with the door's own, apart from what the read leaves to record.
 WITHHELD, FILTERED = "withheld", "filtered"
+#: The marks of the pages that a cut to its caller's size took out of the worker's recall. The caller may see them, so an
+#: engine whose own reply was cut elsewhere shows nothing too much with one.
+CUT_OUT = "cut_out"
 #: What a reply says of its own size. A filter counts it again, and two processes may differ in it for another reason.
 SIZES = ("used_chars", "serialized_chars")  # nosemgrep: ep-word-set -- the reply's own field names
 
@@ -320,6 +339,15 @@ def left_filtered(before: Any, after: Any) -> None:
     marks = _LEFT.get()
     if marks is not None:
         marks.extend(filtered(before, after))
+
+
+def left_out(whole: Any, reply: Any) -> None:
+    """Mark each page that ``whole`` names and the worker's ``reply`` no longer does, when a shadow asked."""
+    marks = _LEFT.get()
+    if marks is not None:
+        from .reply_judge import only_named
+
+        marks.extend(mark({"kind": CUT_OUT, "name": name}) for name in only_named(whole, reply))
 
 
 def marks_of(copy: str) -> list[str] | None:

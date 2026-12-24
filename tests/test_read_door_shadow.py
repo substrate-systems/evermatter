@@ -43,6 +43,7 @@ from evermatter.read_door_shadow import (
     WorkerReply,
     asks_again,
     compare,
+    forbidding,
     moved,
     settled,
 )
@@ -239,6 +240,103 @@ def test_a_warm_up_hides_neither_marks_nor_what_only_the_door_kept_back():
     found = compare(warming, whole, (["heat:a"], ["heat:a"]), {"withheld:x": "$.reply.cited_by"})
     assert found.verdict == "differs" and "governance" in found.classes
     assert compare(warming, whole, None).verdict == "worker_warming", "no marks to compare is no difference"
+
+
+SKILL = {"follow": "Run each step.", "skills": [{"name": "fog", "ref": "Knowledge Base/Skills/fog/SKILL.md"}], "mode": "default"}
+UNLISTED = {**SKILL, "files_unchecked": "read this page again"}
+LISTED = {**SKILL, "files": [{"path": "map.txt", "ref": "Knowledge Base/Skills/tide/map.txt", "size": 3}], "files_omitted": 1}
+ANOTHER = [{"name": "berth", "ref": "Knowledge Base/Skills/berth/SKILL.md"}]
+
+
+@pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
+    (UNLISTED, LISTED, "worker_warming", ("$.reply.skill.files",)),
+    (UNLISTED, SKILL, "worker_warming", ("$.reply.skill.files",)),
+    (UNLISTED, {**LISTED, "skills": ANOTHER}, "differs",
+     ("governance", "truth", "$.reply.skill.skills[].*:value", "$.reply.skill.skills[].ref:value", "worker_warming")),
+    (UNLISTED, {**LISTED, "follow": "Run no step."}, "differs", ("$.reply.skill.follow:value", "worker_warming")),
+    (UNLISTED, UNLISTED, "same", ()),
+    (LISTED, UNLISTED, "differs", None),
+    (SKILL, LISTED, "differs", ("governance", "$.reply.skill.files:extra", "$.reply.skill.*:extra")),
+    (UNLISTED, None, "differs", None),
+    (None, LISTED, "differs", None),
+], ids=["files", "no-files", "another-linked-skill", "another-follow-text", "both-alike", "engine-alone-unlisted",
+        "worker-without-the-mark", "engine-without-the-block", "worker-without-the-block"])
+def test_a_worker_that_could_not_list_a_skills_files_is_not_compared_on_them(worker, door, verdict, classes):
+    """Catches files that only the engine could list and that count as pages the caller may not see, and an excuse that
+    hides another linked skill or follow text."""
+    found = compare(*(mcp({**REPLY, **({} if block is None else {"skill": block})}) for block in (worker, door)),
+                    (["heat:a"], ["heat:a"]))
+    assert found.verdict == verdict
+    assert classes is None or set(found.classes) == set(classes)
+
+
+def test_a_worker_that_knows_neither_the_citations_nor_the_files_yet_says_both():
+    found = compare(mcp({**REPLY, "cited_by": UNAVAILABLE, "skill": UNLISTED}), mcp({**REPLY, "cited_by": CITED, "skill": LISTED}))
+    assert (found.verdict, found.classes) == ("worker_warming", ("$.reply.cited_by", "$.reply.skill.files"))
+
+
+HIDDEN = "Knowledge Base/Notes/Hidden.md"
+MOORINGS, FOG = (f"evermatter://memory/00000000-0000-4000-8000-0000000000{end}" for end in ("a1", "b2"))
+RECALL = {"user_summary": "Memory found one lead.", "turn_slice": {"items": [{"ref": MOORINGS, "title": "Moorings"}]}}
+WORDS = {"new": 1, "entries": [{"registry": "relations", "key": "vault.moors", "label": "Moors"}]}
+
+
+def linked(why: str) -> dict:
+    """A recall of one lead, with why it links to another page."""
+    return {**RECALL, "task_context": {"candidates": [{"ref": MOORINGS, "links": [{"target_ref": FOG, "why": why}]}]}}
+
+
+#: Each excuse there is: two replies that differ in nothing else, what the worker marked, and how the pair was asked.
+EXCUSES = {
+    "clock": ({"rendered": "generated_at: 2026-01-02T03:04:05Z"}, {"rendered": "generated_at: 2026-01-02T03:04:09Z"}, [], {}),
+    "volatile": ({**REPLY, "disk_warning": "The disk is almost full."}, REPLY, [], {}),
+    "last-place": (scored(0.7123), scored(0.7124), [], {}),
+    "notice": ({**REPLY, "save_notice": NAMED}, REPLY, [], {}),
+    "notice-without-names": ({**REPLY, "save_notice": NAMED}, {**REPLY, "save_notice": ONE_FAILED}, [], {}),
+    "store-moved": (REPLY, {**REPLY, "body": "Ship on Monday"}, [], {"moved": True}),
+    "unknown-marks": (REPLY, REPLY, None, {}),
+    "cold-titles": ({**REPLY, "body": STORED}, {**REPLY, "body": SHOWN}, [{"kind": read_door.COLD_TITLES}], {}),
+    "citations": ({**REPLY, "cited_by": WARMING}, {**REPLY, "cited_by": CITED}, [], {}),
+    "skill-files": ({**REPLY, "skill": UNLISTED}, {**REPLY, "skill": LISTED}, [], {}),
+    "cut-search": ({"hits": [], "notice": "Still starting."}, {"hits": [{"path": PAGE}]}, [{"kind": read_door.CUT_SEARCH}], {}),
+    "told-once": ({**RECALL, "vocabulary_delta": WORDS}, RECALL, [], {"recall": True}),
+    "told-apart": ({**RECALL, "vocabulary_delta": WORDS, "omitted": ["map"]}, {**RECALL, "map": {"items": [{"ref": FOG}]}},
+                   [{"kind": read_door.CUT_OUT, "name": FOG}], {"recall": True}),
+    "told-apart-by-a-notice": ({**RECALL, "save_notice": NAMED, "omitted": ["map"]}, {**RECALL, "map": {"items": [{"ref": FOG}]}},
+                               [{"kind": read_door.CUT_OUT, "name": FOG}], {"recall": True}),
+    "told-apart-without-marks": ({**RECALL, "vocabulary_delta": WORDS, "omitted": ["map"]},
+                                 {**RECALL, "map": {"items": [{"ref": FOG}]}}, None, {"recall": True}),
+    "quote": (linked("linked (out)"), linked("linked (out): Moor it at noon."), [{"kind": read_door.COLD_TITLES}], {"recall": True}),
+    "leads": (RECALL, {**RECALL, "task_context": {"candidates": [{"ref": FOG}]}}, [{"kind": read_door.COLD_LEADS}], {"recall": True}),
+}
+
+
+@pytest.mark.parametrize("excuse", EXCUSES)
+def test_no_excuse_hides_a_page_that_only_the_engine_names(excuse):
+    """Catches an excuse that takes a whole reply out of the comparison: the engine then shows its caller a page that
+    Python keeps back, and nothing forbids the switch or takes the command back."""
+    worker, door, left, asked = EXCUSES[excuse]
+    marks = None if left is None else ([read_door.mark(one) for one in left], [])
+    how = {"moved": asked.get("moved", False), "marked": marks is not None}
+
+    def judged(engine, again):
+        return settled(compare(mcp(worker), mcp(engine), marks, recall=asked.get("recall", False)), again=again, **how)
+
+    excused = judged(door, False)
+    assert not forbidding(excused.verdict, excused.classes), "the excuse is one"
+    for again in (False, True):
+        found = judged({**door, "related": [{"path": HIDDEN}]}, again)
+        assert found.verdict == "differs" and "governance" in forbidding(found.verdict, found.classes)
+
+
+def test_an_excuse_takes_no_notice_of_a_failed_save_with_it():
+    """Catches an engine that never tells of a failed save, and whose silence a warm-up or a cut explains away."""
+    for excuse in ("citations", "cut-search", "told-apart-by-a-notice"):
+        worker, door, left, asked = EXCUSES[excuse]
+        found = compare(mcp({**worker, "save_notice": NAMED}), mcp(door), ([read_door.mark(one) for one in left], []), **asked)
+        first, second = (settled(found, moved=False, marked=True, again=again) for again in (False, True))
+        assert asks_again(first) and second.verdict == "differs"
+        assert forbidding(second.verdict, second.classes)[0] == "notice"
 
 
 def test_a_warm_up_is_neither_asked_again_nor_counted_as_equal():

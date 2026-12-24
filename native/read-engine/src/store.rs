@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 
@@ -67,11 +68,23 @@ impl Control {
         Control::new(deadline, None, None)
     }
 
+    /// A control whose time ends after `looks` looks at the clock.
+    #[cfg(test)]
+    pub fn after(looks: i64) -> Control {
+        let looks = Some(AtomicI64::new(looks));
+        Control { looks, ..Control::until(Instant::now() + Duration::from_secs(60)) }
+    }
+
     /// Whether the deadline is over: the check between rows, whose short statements end before SQLite calls the
     /// progress handler. Work that stops here refuses, for Python knows no answer from a part.
     pub fn late(&self) -> bool {
         let over = |looks: &AtomicI64| looks.fetch_sub(1, Ordering::Relaxed) <= 0;
         self.looks.as_ref().is_some_and(over) || Instant::now() >= self.deadline
+    }
+
+    /// The reason for a reading that gave no answer: the one to stop now, or `otherwise` while there is time.
+    pub fn refusal(&self, otherwise: Reason) -> Reason {
+        self.stop_reason().unwrap_or(otherwise)
     }
 
     /// The reason to stop now, if any. A cancellation wins: the worker is waiting on it.
@@ -154,6 +167,30 @@ fn current_stop() -> bool {
             .as_ref()
             .is_some_and(|control| control.stop_reason().is_some())
     })
+}
+
+/// The SQL function that a statement asks for each row when one row can take long. SQLite calls the progress handler
+/// only between its steps, and all the work of `bm25` on a row is one step.
+pub const IN_TIME: &str = "evermatter_in_time";
+
+/// Give the connection `IN_TIME`: true, or an error that ends the statement once the time is over.
+pub fn add_clock(connection: &Connection) -> rusqlite::Result<()> {
+    // It is not declared deterministic, so SQLite asks it again for each row.
+    connection.create_scalar_function(IN_TIME, 1, FunctionFlags::SQLITE_UTF8, |_| {
+        match CURRENT.with(|current| current.borrow().as_ref().is_some_and(|control| control.late())) {
+            true => Err(rusqlite::Error::UserFunctionError("the time is over".into())),
+            false => Ok(true),
+        }
+    })
+}
+
+/// Does `work` with the clock of `control`, as a window does.
+#[cfg(test)]
+pub fn during<T>(control: Control, work: impl FnOnce() -> T) -> T {
+    CURRENT.with(|current| *current.borrow_mut() = Some(Arc::new(control)));
+    let done = work();
+    CURRENT.with(|current| *current.borrow_mut() = None);
+    done
 }
 
 struct Pooled {
@@ -365,6 +402,7 @@ fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     connection.pragma_update(None, "query_only", true)?;
     connection.progress_handler(PROGRESS_STEPS, Some(current_stop))?;
+    add_clock(&connection)?;
     // A WAL reader waits only on recovery or a checkpoint's header swap; it waits within its own deadline.
     connection.busy_handler(Some(|_attempt: i32| {
         if current_stop() {

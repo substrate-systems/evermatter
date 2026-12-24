@@ -13,6 +13,7 @@ use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::silence::Silence;
 
+use super::behind::Behind;
 use super::passage::Passages;
 use super::query::space;
 use super::words;
@@ -23,6 +24,7 @@ const TITLE_REFUSED: [char; 8] = ['#', '|', '[', ']', '`', '\r', '\n', '/'];
 pub struct Links<'a> {
     pub reader: &'a Reader<'a>,
     pub silence: &'a Silence,
+    behind: &'a Behind,
     passages: &'a Passages,
     shown: HashMap<String, Option<String>>,
     /// The pages whose title a link shows. The reply names them, so the door decides their release too.
@@ -44,8 +46,14 @@ pub enum Found {
 }
 
 impl<'a> Links<'a> {
-    pub fn new(reader: &'a Reader<'a>, silence: &'a Silence, passages: &'a Passages) -> Links<'a> {
-        Links { reader, silence, passages, shown: HashMap::new(), named: BTreeSet::new(), wide: OnceCell::new() }
+    pub fn new(
+        reader: &'a Reader<'a>,
+        silence: &'a Silence,
+        behind: &'a Behind,
+        passages: &'a Passages,
+    ) -> Links<'a> {
+        let (shown, named, wide) = (HashMap::new(), BTreeSet::new(), OnceCell::new());
+        Links { reader, silence, behind, passages, shown, named, wide }
     }
 
     pub fn render(&mut self, excerpt: &str) -> Result<String, Reason> {
@@ -142,6 +150,9 @@ impl<'a> Links<'a> {
         }
         if !words::portable(key) || key.starts_with("[[") {
             return Err(Reason::PageUnported);
+        }
+        if self.behind.named(self.reader, key)? {
+            return Err(Reason::DerivationBehind);
         }
         let prefix = &self.reader.state.vault.managed_prefix;
         let joined = format!("{prefix}{key}");
