@@ -37,6 +37,10 @@ RELEASE_FORMAT = re.compile(r"[0-9][0-9A-Za-z.+!_-]*")
 # Building an observer environment fetches a release; its final refresh only talks to systemd.
 BUILD_TIMEOUT = 600
 REFRESH_TIMEOUT = 120
+# Proving and removing old environments stops here, well inside the refresh limit; the next update goes on.
+RETENTION_SECONDS = 45
+# An environment takes this name before its files go, so one that a stopped run left half removed is known.
+REMOVING_PREFIX = ".removing-"
 
 
 class _Refusal(ValueError):
@@ -441,7 +445,10 @@ def _environment(python: Path) -> Path | None:
 
 
 def _private_group(gid: int) -> bool:
-    """Whether this user is the only member of a group: systems with a group per user create folders it may write."""
+    """Whether this user is the only member of a group: systems with a group per user create folders it may write.
+
+    Only accounts that the system lists count. A directory service that lists none can hide another member.
+    """
     import grp
     import pwd
 
@@ -479,8 +486,10 @@ def _retain_environments(current_python: Path, previous_python: Path) -> dict:
     Only release-named directories beside them can go, and only when each is an owned
     directory (never a symlink) that proves itself an observer install of its own release.
     Anything else stays and is named. A failure here is reported and never fails the refresh.
+    A unit that did not move names no environment it used before, so nothing goes then.
     """
-    report: dict = {"removed": [], "kept": {}, "failures": [], "skipped": None}
+    report: dict = {"removed": [], "kept": {}, "later": [], "failures": [], "skipped": None}
+    deadline = time.monotonic() + RETENTION_SECONDS
     try:
         current, previous = _environment(current_python), _environment(previous_python)
         if current is None or previous is None or current.parent != previous.parent:
@@ -493,28 +502,34 @@ def _retain_environments(current_python: Path, previous_python: Path) -> dict:
         for reason, path in (("current", current), ("previous", previous)):
             info = path.stat()
             in_use[(info.st_dev, info.st_ino)] = reason
-        unused = []
+        if len(in_use) == 1:
+            report["skipped"] = "the unit already used this environment"
+            return report
         for entry in sorted(os.scandir(current.parent), key=lambda entry: entry.name):
+            release = entry.name.removeprefix(REMOVING_PREFIX)
             # Names outside the release format (case files, credentials) are never candidates.
-            if not RELEASE_FORMAT.fullmatch(entry.name):
+            if not RELEASE_FORMAT.fullmatch(release):
                 continue
             info = entry.stat(follow_symlinks=False)
             if (info.st_dev, info.st_ino) in in_use:
                 report["kept"][entry.name] = in_use[(info.st_dev, info.st_ino)]
             elif not _owned_directory(info):
                 report["kept"][entry.name] = "not an owned directory"
-            elif not _is_observer_environment(Path(entry.path), entry.name):
+            elif time.monotonic() >= deadline:
+                report["later"].append(release)
+            elif entry.name == release and not _is_observer_environment(Path(entry.path), release):
                 report["kept"][entry.name] = "not proved an observer environment"
             else:
-                unused.append(entry)
-        for entry in unused:
-            try:
-                shutil.rmtree(entry.path)
-            except Exception as error:  # noqa: BLE001 - a removal failure never fails the refresh
-                reason = getattr(error, "strerror", None) or type(error).__name__
-                report["failures"].append({"environment": entry.name, "error": reason})
-            else:
-                report["removed"].append(entry.name)
+                try:
+                    leaving = current.parent / f"{REMOVING_PREFIX}{release}"
+                    if entry.name == release:
+                        os.rename(entry.path, leaving)
+                    shutil.rmtree(leaving)
+                except Exception as error:  # noqa: BLE001 - a removal failure never fails the refresh
+                    reason = getattr(error, "strerror", None) or type(error).__name__
+                    report["failures"].append({"environment": release, "error": reason})
+                else:
+                    report["removed"].append(release)
     except Exception as error:  # noqa: BLE001 - retention is best effort after a completed refresh
         report["skipped"] = getattr(error, "strerror", None) or type(error).__name__
     return report

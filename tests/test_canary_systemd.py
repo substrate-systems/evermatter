@@ -451,12 +451,18 @@ def test_refresh_removes_older_observer_environments_and_keeps_the_current_and_p
 
 
 @pytest.mark.parametrize(
-    "mode, members, removed",
-    [(0o775, [], True), (0o775, ["someone-else"], False), (0o777, [], False)],
-    ids=["the user's own group", "a shared group", "everyone"],
+    "mode, members, primary, removed",
+    [
+        (0o775, [], False, True),
+        (0o775, ["someone-else"], False, False),
+        (0o775, [], True, False),
+        (0o775, None, False, False),
+        (0o777, [], False, False),
+    ],
+    ids=["the user's own group", "a shared group", "another's main group", "an unknown group", "everyone"],
 )
 def test_older_environments_go_when_only_this_user_can_change_their_folder(
-    mode, members, removed, installed, environments, monkeypatch
+    mode, members, primary, removed, installed, environments, monkeypatch
 ):
     """Defect: a user with a group of their own has group-writable folders, and no old environment ever went."""
     import grp
@@ -466,8 +472,15 @@ def test_older_environments_go_when_only_this_user_can_change_their_folder(
     gid = older.stat().st_gid
     user = SimpleNamespace(pw_name="this-user", pw_gid=gid)
     monkeypatch.setattr(pwd, "getpwuid", lambda uid: user)
-    monkeypatch.setattr(pwd, "getpwall", lambda: [user, SimpleNamespace(pw_name="another", pw_gid=gid + 1)])
-    monkeypatch.setattr(grp, "getgrgid", lambda wanted: SimpleNamespace(gr_mem=members))
+    another = SimpleNamespace(pw_name="another", pw_gid=gid if primary else gid + 1)
+
+    def group(wanted):
+        if members is None:
+            raise KeyError(wanted)
+        return SimpleNamespace(gr_mem=members)
+
+    monkeypatch.setattr(pwd, "getpwall", lambda: [user, another])
+    monkeypatch.setattr(grp, "getgrgid", group)
     for path in (environments.root, older):
         path.chmod(mode)
     retention = monitor.refresh(observer_python=environments.python, unit_dir=installed.units)["retention"]
@@ -510,7 +523,34 @@ def test_a_failed_removal_is_reported_and_never_fails_the_refresh(
     assert observed["retention"]["failures"] == [
         {"environment": "0.1.0", "error": "Permission denied"}
     ]
+    left = environments.root / ".removing-0.1.0"
+    assert (older.exists(), left.is_dir()) == (False, True)
+
+
+def test_the_next_update_finishes_a_removal_that_stopped_half_way(installed, environments):
+    left = environments.root / ".removing-0.1.0"
+    (left / "lib").mkdir(parents=True)  # Its interpreter is gone, so it can prove nothing any more.
+    retention = monitor.refresh(observer_python=environments.python, unit_dir=installed.units)["retention"]
+    assert (retention["removed"], left.exists()) == (["0.1.0"], False)
+
+
+def test_old_environments_wait_for_the_next_update_when_the_time_is_up(
+    installed, environments, monkeypatch
+):
+    older = environments.create("0.1.0")
+    monkeypatch.setattr(monitor, "RETENTION_SECONDS", 0)
+    observed = monitor.refresh(observer_python=environments.python, unit_dir=installed.units)
+    assert observed["state"] == "scheduled"
+    assert (observed["retention"]["later"], observed["retention"]["removed"]) == (["0.1.0"], [])
     assert older.is_dir()
+
+
+def test_a_refresh_to_the_same_environment_keeps_the_one_before(installed, environments):
+    unit = installed.properties[(monitor.SERVICE, "Service")]["ExecStart"][0]
+    unit[0] = unit[1][0] = str(environments.python)
+    observed = monitor.refresh(observer_python=environments.python, unit_dir=installed.units)
+    assert observed["retention"]["skipped"] == "the unit already used this environment"
+    assert environments.previous.is_dir()
 
 
 @pytest.fixture
