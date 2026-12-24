@@ -10,7 +10,7 @@ The rules of `_access.yaml` hold only while the file at that place is the one th
 
 Two kinds of caller ask it:
 
-- **The write doors**, through `connector_boundary._is_policy_storage`. It stands beside the policy tree and the activation manifest, in the admission of a target and in the last check before the write. A folder that comes back from the trash asks for each file and folder inside it (`connector_boundary.require_no_rules`), because its own admission names the folder alone. It is the only folder that a restricted writer can put in place whole.
+- **The write doors**, through `connector_boundary._is_policy_storage`. It stands beside the policy tree and the activation manifest, in the admission of a target and in the last check before the write. A folder that comes back from the trash asks for each file and folder inside it (`connector_boundary.require_no_rules`), because its own admission names the folder alone.
 - **The jobs that treat a page as the companion of an original**: `originals.bound_companion`, the paired file of a move, the inventory of the conversion, and both loops of `evicted_members`. A page names its original freely, so these jobs would otherwise move, replace or export the access file on behalf of the page's author. They run as the owner, so the write doors do not stop them.
 
 The list of jobs comes from a search for every place that opens, moves, replaces or exports a file because a page names it. Each such place asks `bound_companion` or the rule itself, or it accepts only files that cannot be the access file: a Markdown page, a file in the page's own source folder, a file in the storage folder of a collection, or a name that Evermatter makes.
