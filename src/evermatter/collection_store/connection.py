@@ -391,8 +391,9 @@ class WriterConnection:
         self._inspection_identity = self.writer_identity = object()
         # A checkout wraps this handle anew on each access, so a cache keyed by the wrapper loses every sample.
         self.derivation_page_seconds: float | None = None
-        # The registry pass's own cost per page (``rederive``): its pages re-derive whole, not from intents.
-        self.registry_page_seconds: float | None = None
+        # The registry pass's own pace (``rederive``), as its last piece of pages measured it: the seconds that no page
+        # of the piece added to, and the seconds of each page beside them. Its pages re-derive whole, not from intents.
+        self.registry_pace: tuple[float, float] | None = None
         self._write_scope, self._owns_transaction = None, False
         # Host-local import job facts (``importer``), keyed by job id: this handle's
         # proofs of bound source bytes, the store refusal blocking a running job, and

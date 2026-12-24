@@ -7,8 +7,8 @@ Rows that keep content carry the kept-custody mark: they count in the kept caps,
 cell, and charge nothing to the queue's admission totals (`write_intake_capacity`).
 
 The kept write has its own bound, so a slow store costs a refused save about that long: on a miss
-the reply says `kept: unavailable` and the miss is counted. Creating the store, once per vault, runs
-before that bound starts (`_create_store`).
+the reply says `kept: unavailable` and the miss is counted. Creating the store runs outside that bound
+(`_create_store`): once per vault, and again where a creation was cut short.
 """
 
 from __future__ import annotations
@@ -551,7 +551,8 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
     """Write one exit's row: a new `kept` row, or one more attempt on an identical open row.
 
     `bound` defaults to `WRITE_BOUND_SECONDS`, read when `keep` runs.
-    Never raises for a store fault: a miss within `bound` is `unavailable` and is counted.
+    Never raises for a store fault: a miss within `bound` is `unavailable` and is counted. A store that is still to
+    be created, or whose creation was cut short, is created outside the bound, which then starts again.
     """
     from . import write_intake
 
@@ -579,7 +580,13 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
         encoded, size = None, 0
     limits = limits or Limits.configured()
     try:
-        keeping = _keep(vault_root, attempt, encoded, size, deadline, limits, pinning=pinning)
+        try:
+            keeping = _keep(vault_root, attempt, encoded, size, deadline, limits, pinning=pinning)
+        except sqlite3.OperationalError as error:
+            if not _no_table(error):
+                raise
+            _create_store(vault_root)
+            keeping = _keep(vault_root, attempt, encoded, size, time.monotonic() + bound, limits, pinning=pinning)
         if oversized and keeping.intake_id is not None:
             return replace(keeping, not_kept="too_large")
         return keeping
@@ -667,6 +674,14 @@ def _create_store(vault_root: Path) -> None:
             _index_empty_store(conn)
     except Exception:  # noqa: BLE001 - the bounded keep below tries again and counts its miss
         log.warning("the intake store could not be created before a keep", exc_info=True)
+
+
+def _no_table(error: BaseException) -> bool:
+    """Whether a write failed because the store's file has no intake table: its creation was cut short.
+
+    The failed write itself tells it. A look at the store afterwards can find the table that another keep made since.
+    """
+    return isinstance(error, sqlite3.OperationalError) and str(error) == "no such table: intake"
 
 
 def _index_empty_store(conn: sqlite3.Connection) -> None:
@@ -1700,7 +1715,8 @@ _HOLD_READ_SECONDS = 1.0
 _HOLD_COLUMNS = "id, seq, state, error_code, kept_custody, superseded_at, finished_at, generation, principal"
 
 
-def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any, *, window: float) -> Hold:
+def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any, *, window: float,
+               replay: str | None = None) -> Hold:
     """The intake's answer to a call that the intake can keep when it meets its own unknown claim (decision 2).
 
     Two reads look for a row that holds the call: the newest row that names the claim, by `claim_key` or by an open
@@ -1709,6 +1725,8 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
     the call's window from its settlement answers "Saved", and a claim that may still commit answers "Not confirmed
     yet". Any other row, or none, runs the call. The call's reply then names a possible second copy when the save adds
     content, unless every row found has a known outcome. A read that cannot finish answers busy and runs nothing.
+    `replay` is the row of a queued call that asks in its turn: it holds nothing itself, and it waits while another
+    claim may still commit.
     """
     from . import write_intake, write_intake_access, write_intake_pins, write_intake_unknown
 
@@ -1727,8 +1745,8 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
             named = list(conn.execute(f"SELECT {columns} FROM intake INDEXED BY intake_claim_key "
                                       "WHERE claim_key = ? ORDER BY seq DESC LIMIT 1", (claim_key,)))
             if "replay_key" in present:
-                named += conn.execute(f"SELECT {columns}, replay_key FROM intake WHERE replay_key = ? "
-                                      "ORDER BY seq DESC LIMIT 1", (claim_key,)).fetchall()
+                named += conn.execute(f"SELECT {columns}, replay_key FROM intake WHERE replay_key = ? AND id IS NOT ? "
+                                      "ORDER BY seq DESC LIMIT 1", (claim_key, replay)).fetchall()
             else:
                 named = [{**dict(row), "replay_key": None} for row in named]
             named = sorted(named, key=lambda row: -row["seq"])[:1]
@@ -1762,6 +1780,8 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
                 keys = tuple(key for key in write_intake_unknown.claims_of(root, row, deadline=deadline)
                              if key != claim_key)
                 if keys and write_intake_unknown.stands(root, keys, deadline)[0] == "open":
+                    if replay is not None:
+                        raise _hold_unreadable()
                     return Hold(not_confirmed_yet(title))
             except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
                 raise _hold_unreadable() from error
@@ -1791,7 +1811,7 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
             read_first = row["read_first"] and marked_at is not None and marked_at + window > now
         if read_first:
             ref = None
-            if row["id"] in owned_refs:
+            if replay is None and row["id"] in owned_refs:
                 from .governance.principal import effective_principal
 
                 write_intake._check_login(effective_principal(), write=True, exact=True, record_delivery=True)

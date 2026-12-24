@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import json
 import re
+import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from _vault_backend import backend_writer, prepare_vault
@@ -22,6 +25,8 @@ from evermatter import (
     add,
     capabilities,
     commands,
+    context_catalogue,
+    context_views,
     embeddings,
     episode_capture,
     epistemic_graph,
@@ -34,11 +39,15 @@ from evermatter import (
     memory_refs,
     page_names,
     readiness,
+    scene_frames,
     semantic_contract,
     source_corrections,
     upkeep,
+    working_set,
+    working_set_heat,
     working_set_index,
     working_set_runtime,
+    working_set_state,
 )
 from evermatter import vault as vault_module
 
@@ -383,6 +392,177 @@ def test_a_replaced_recap_leaves_recall_and_its_replacement_takes_its_place(vaul
     if not held:
         assert new in after  # the conversation is still in the recent work
     assert (vault / old).read_text(encoding="utf-8") == text
+
+
+@FILE_MODE
+@pytest.mark.parametrize(("packet", "held"), [("maps", False), ("maps", True), ("anchors", False), ("anchors", True)],
+                         ids=["map", "map held from before", "anchors", "anchors held from before"])
+def test_recall_builds_no_state_and_no_proof_from_a_replaced_source(vault, vault_backend, monkeypatch, packet, held):
+    """Catches the two reads of the pages that link to what a turn names: its state, which quotes the title of the
+    newest of them, also in a map or a reply that is held from before the correction, and its proof, which lists the
+    paths of those in the evidence folder and which a map does not carry."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", packet)
+    sled = "Knowledge Base/Products/Cargo Sled.md"
+    talks = "Knowledge Base/Evidence/Talks/audio"
+    session, note = "Knowledge Base/Sources/Sessions/2026-06-09-sled-talk.md", "Knowledge Base/Notes/sled-care.md"
+    recording, kept = f"{talks}/{SLUG}-evening.wav.md", f"{talks}/sled-morning.wav.md"
+    frame = scene_frames.frames_dir_for(Path(recording).with_suffix("")).joinpath("frame-000001000.jpg.md").as_posix()
+    ids = {page: str(uuid.uuid5(uuid.NAMESPACE_URL, page)) for page in (session, recording)}
+
+    def page(rel: str, title: str, updated: str, fields: str = "type: source\n") -> None:
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        own = f"exomem_id: {ids[rel]}\n" if rel in ids else ""
+        (vault / rel).write_text(
+            f"---\ntitle: {title}\n{own}{fields}updated: {updated}\n---\n\n# {title}\n\nGrease the [[Cargo Sled]].\n",
+            encoding="utf-8",
+        )
+
+    page(sled, "Cargo Sled", "2026-06-01", "type: note\n")
+    page(note, "Sled care", "2026-06-02", "type: note\nstatus: active\n")
+    page(kept, "Sled morning", "2026-06-03", "type: source\nmedia_type: audio\n")
+    page(recording, f"Odile and the {FORGOTTEN}", "2026-06-08", "type: source\nmedia_type: audio\n")
+    page(frame, f"The {FORGOTTEN} on the sled", "2026-06-07")
+    page(session, f"Sled talk at the {FORGOTTEN}", "2026-06-09")
+
+    def recall() -> tuple[dict, list[str], str]:
+        reply = commands.op_activate_context(vault, turn="Where is the cargo sled right now, and what is the proof?")
+        assert not reply.get("abstained"), reply.get("abstention")
+        states = reply["current_state"] if packet == "anchors" else [
+            item["state"] for item in reply["map"]["items"] if item.get("state")
+        ]
+        return reply, [state["path"] for state in states], json.dumps(reply, default=str, ensure_ascii=False)
+
+    working_set_runtime.reset_caches_for_tests()
+    _warm(vault)
+    _, states, text = recall()
+    assert session in states, "control: the newest page that links to the sled is its state"
+    if packet == "anchors":
+        assert recording in text and frame in text, "control: the proof lists the recording and its frame"
+
+    receipts = source_corrections.receipt_root(vault)
+    receipts.mkdir(parents=True, exist_ok=True)
+    for replaced in (session, recording):
+        (receipts / f"{ids[replaced]}.json").write_bytes(b"")  # The file name alone silences the page.
+    if held:  # A managed vault serves the map it holds, and a background pass rebuilds it.
+        monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
+    else:
+        working_set_runtime.reset_caches_for_tests()
+        _warm(vault)
+    reply, states, text = recall()
+    if held and packet == "maps":
+        assert reply["map"]["stale"] is True, "control: the map is the one from before"
+        working_set_runtime.join_builds(vault)
+    assert not [name for name in (session, recording, frame, FORGOTTEN, SLUG) if name in text]
+    assert kept in states  # The next one that speaks takes its place.
+    if packet == "anchors":
+        assert kept in text.partition('"pointers"')[2]
+
+
+def test_a_replaced_session_takes_no_place_in_the_recent_work(vault, source_schema):
+    """Catches a count that is full of replaced sessions before the page that speaks gets its place."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    kept = "Knowledge Base/Notes/sled-care.md"
+    (vault / kept).parent.mkdir(parents=True, exist_ok=True)
+    (vault / kept).write_text("---\ntype: note\ntitle: Sled care\nstatus: active\n---\n\nGrease it.\n")
+    now = time.time_ns()
+    touched = working_set_heat.seed_events({old.path: now, kept: now - 3_600_000_000_000})
+    profile = working_set_heat.build_profile(sorted(touched, key=lambda event: event.ts_ns))
+
+    def recent() -> list[str]:
+        return [entry["path"] for entry in working_set._recent_context(vault, rows=(), profile=profile, limit=1)]
+
+    assert recent() == [old.path], "control: the session is the newest work"
+    _replace(vault, source_schema, old)
+    assert recent() == [kept]
+
+
+@FILE_MODE
+def test_a_session_that_left_the_vault_takes_no_place_in_the_recent_work(vault, source_schema, vault_backend):
+    """Catches the recent work of a request that reads the index and the profile from before the file went away."""
+    gone, kept = (
+        _save(vault, source_schema, title=title, content=BODY).path for title in (f"Odile joins the {FORGOTTEN}", "Sled care")
+    )
+    now = time.time_ns()
+    touched = working_set_heat.seed_events({gone: now, kept: now - 3_600_000_000_000})
+    profile = working_set_heat.build_profile(sorted(touched, key=lambda event: event.ts_ns))
+
+    def recent() -> list[str]:
+        return [entry["path"] for entry in working_set._recent_context(vault, rows=(), profile=profile, limit=2)]
+
+    assert recent() == [gone, kept], "control: both sessions are recent work"
+    (vault / gone).unlink()
+    assert recent() == [kept]
+
+
+@FILE_MODE
+def test_the_replacement_of_a_named_state_page_holds_the_state(vault, source_schema, vault_backend):
+    """Catches a page whose state goes silent because the page that it names for it was replaced."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    hub = "Knowledge Base/Products/Cargo Sled.md"
+    (vault / hub).parent.mkdir(parents=True, exist_ok=True)
+    (vault / hub).write_text(
+        f'---\ntype: note\ntitle: Cargo Sled\ncurrent_state_page: "[[{Path(old.path).stem}]]"\n---\n\nA sled.\n', encoding="utf-8",
+    )
+    anchor = SimpleNamespace(
+        ref=hub, path=hub, kind="entity", title="Cargo Sled",
+        neighbourhood=frozenset({old.path}), evidence=frozenset({"exact_alias"}),
+    )
+
+    def state(visible: Callable[[str], bool] | None = None) -> list[tuple[str, str]]:
+        _publish(vault)
+        found = working_set_state.current_state_for(
+            vault, anchors=(anchor,), state_fields=("state",), date_fields=("as_of",), visible=visible)
+        return [(entry["path"], entry["statement"]) for entry in found]
+
+    assert state() == [(old.path, f"Odile sings in the {FORGOTTEN}.")], "control: the named page holds the state"
+    new = _replace(vault, source_schema, old, content=f"## Observations\n\n- [fact] Dinner was {KEPT}.\n")
+    assert state() == [(new, f"Dinner was {KEPT}.")]
+    assert state(lambda path: path != new) == []
+
+
+def test_a_replaced_source_uses_up_no_place_among_the_links_of_a_page(vault, source_schema, monkeypatch):
+    """Catches a page with many links whose replaced neighbours keep out the ones that speak."""
+    monkeypatch.setattr(working_set_index, "MAX_LINKS_PER_ANCHOR", 1)
+    sled = "Knowledge Base/Products/Cargo Sled.md"
+    (vault / sled).parent.mkdir(parents=True, exist_ok=True)
+    (vault / sled).write_text("---\ntype: note\ntitle: Cargo Sled\n---\n\nA sled.\n", encoding="utf-8")
+    talks = [
+        _save(vault, source_schema, title=title, content="Grease the [[Cargo Sled]].\n")
+        for title in ("Odile on sleds", "Sled care")
+    ]
+
+    def neighbour() -> str:
+        index = working_set_index.WorkingSetIndex(vault)
+        index.rebuild()
+        (page,) = next(row.neighbourhood for row in index.anchors() if row.path == sled)
+        return page
+
+    first = neighbour()  # The walk decides which of the two gets the one place.
+    held, other = sorted(talks, key=lambda talk: talk.path != first)
+    assert held.path == first
+    _replace(vault, source_schema, held, content="Nothing about that.\n")
+    assert neighbour() == other.path
+
+
+@FILE_MODE
+def test_one_pass_over_the_held_maps_asks_once_which_pages_are_replaced(vault, source_schema, vault_backend, monkeypatch):
+    """Catches a background pass that looks the replaced pages up again for each part of the map."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    working_set_runtime.reset_caches_for_tests()
+    _warm(vault)
+    _recall(vault)
+    monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
+    _replace(vault, source_schema, old)
+    monkeypatch.setattr(context_views, "_schedule_pass", lambda _root, **_cold: None)
+    _recall(vault)  # Served from the held map, so the vault's next pass owes a new one.
+    working_set_runtime.join_builds(vault)
+    asked, ask = [], source_corrections.replaced_identities
+    monkeypatch.setattr(source_corrections, "replaced_identities", lambda root: asked.append(root) or ask(root))
+    published, refresh = [], context_views._refresh_owner_map
+    monkeypatch.setattr(context_views, "_refresh_owner_map", lambda *call: published.append(refresh(*call)))
+    context_views._owner_map_pass(vault.absolute())
+    assert (published, len(asked)) == ([True], 1)
 
 
 @FILE_MODE

@@ -934,6 +934,26 @@ def effective_capture(authored_capture: dict[str, str], prominence_level: str) -
     }
 
 
+def link_lead(link_acceptance: str) -> str:
+    """The vault's setting for queued relations as one sentence. No tool refuses an acceptance, so each carrier states it."""
+    from . import envelope
+
+    return f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."
+
+
+def capture_lead(disposition: str) -> dict[str, str]:
+    """The `capture_policy` block in its shortest form: the disposition, what it means and, where it holds back, its precedence.
+
+    The whole block under `off`. A reply without room for the rest carries it at every other disposition, with `link_lead`.
+    """
+    from . import envelope
+
+    meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
+    if disposition != "silent":
+        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
+    return {"disposition": disposition, "say": meaning}
+
+
 def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     """The activation `capture_policy` block: the live capture authority in plain words.
 
@@ -945,18 +965,13 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     `link_acceptance` is required: the queue route is only right for the vault's own setting,
     never a default.
     """
-    from . import envelope
-
-    meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
-    if disposition != "silent":
-        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
+    lead = capture_lead(disposition)
     if disposition == "off":
-        return {"disposition": disposition, "say": meaning}
-    link = f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."
+        return lead
     return {
         "disposition": disposition,
         "link_acceptance": link_acceptance,
-        "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
+        "say": f"{lead['say']} {link_lead(link_acceptance)} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
         CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
     }
 

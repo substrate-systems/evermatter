@@ -30,16 +30,27 @@ before it tags. On main they can be newer than the published ones, so run `readi
 build the ZIPs of your own tree, pass `--output <folder>`. A valid bundle is not proof of native behaviour.
 
 Claude has three editions. The directory edition, `generated/claude`, contains
-skills, the remote MCP connection, the icon, README and LICENSE. The Claude
-directory refuses command hooks and non-text files from publishers that are not
-Verified organizations, so the build fails if a hook or another file type enters
-this edition. The directory also refuses code or instructions from outside the plugin, and holds
-even a pinned package launcher. So `directory_edition.py` gives this edition its own text: the
-uploader ships as `skills/evermatter/scripts/upload-block.sh` and runs in place, imports go through
-the person's Home page, and no skill reads its rules from the server. The build fails when
-it names a package or plugin install, a call for the server's rules or a command of a program that
-it does not ship, and when a scaffold edit moves a passage that it rewrites.
-Its readme says what the plugin runs, reads, sends and writes: keep that section true when the uploader changes.
+skills, the remote MCP connection, the icon, README and LICENSE, and runs nothing. The Claude
+directory accepts scripts, programs and command hooks only from Verified organizations. It also refuses
+code or instructions from outside the plugin, text that reads a credential, and even a pinned package
+launcher. So `directory_edition.py` gives this edition its own text. The edition ships no uploader:
+the assistant keeps text in the call and an attached file through its handle, and the person adds every
+other file on their Home page. `references/upload-block.md` keeps its name, because server replies name it,
+and says this. No skill reads its rules from the server.
+
+The build checks the whole edition in `refuse_barred` and names the file when it fails. It fails when:
+
+- a file stands outside the closed list of places, `_PLACES`, or is not UTF-8 text or the PNG icon;
+- the text holds a shell code block or another known form of a command, an environment variable, a credential to pass on, a package or plugin
+  install, a call for the server's rules, or a command of a program that the edition does not ship;
+- a scaffold edit moves a passage that the edition rewrites.
+
+The check knows forms, not meaning: a command in a plain sentence or in a block without a language can pass. Read the
+changed text yourself before a release.
+
+To admit a new file, add its place to `_PLACES` after you read the directory's current rules.
+`claude plugin validate --profile directory --strict` does not replace this check: it runs only a part of the
+directory's checks. The readme says what the plugin runs, reads, sends and writes: keep that section true.
 
 The hooked edition, `generated/claude-hooks`, is named `evermatter` like the
 directory edition. Claude Code installs it from the separate marketplace
@@ -403,7 +414,7 @@ After operator approval, use the existing Claude listing:
 
 1. Confirm the tracked repository, branch and plugin folder `plugins/cloud/generated/claude`; the existing submission remains identified.
 2. Release the reviewed change through that tracked branch; the portal observes the intended new version.
-3. Inspect its validation, security findings and icon previews; the package contains no hooks, one script (the uploader) and no package install.
+3. Inspect its validation, security findings and icon previews; the package contains no hooks, no script and no package install.
 4. If the listing still shows an older icon, change the listing icon in the portal where it allows that; the package icon cannot change it.
 5. Update the connector tagline where supported; the connector keeps its existing MCP resource and OAuth configuration.
 6. Select the approved review or publication action; the portal records the actual outcome without an automatic withdrawal.

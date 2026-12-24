@@ -20,6 +20,7 @@ The owners' builders do the deriving (``lexstore.page_rows``, ``epistemic_graph.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Iterator, Mapping
 from copy import copy
 from dataclasses import dataclass, field, replace
@@ -44,6 +45,7 @@ from .. import (
     semantic_contract,
     semantic_index,
     semantic_units,
+    sensitivity_classes,
     vault,
 )
 from ..find_types import ParsedPage
@@ -269,6 +271,9 @@ class ResolverDelta:
     )
     pending_dependencies: frozenset[str] = frozenset()
     name_lookup_work: bool = False
+    #: The seconds of the derivation that no page adds to: the registries, the resolver and the claim rules.
+    #: The registry pass takes them off the cost of a page when it sizes its next piece.
+    fixed_seconds: float = field(default=0.0, compare=False)
 
 
 def derive_paths(
@@ -406,6 +411,7 @@ class _Derivation:
         name_walk_step: bool = True,
         give_way: Callable[[], None] | None = None,
     ) -> None:
+        began = time.monotonic()
         self.tx, self.root, self.existing = tx, root, existing
         self.give_way = give_way or (lambda: None)
         self.before_triple = before
@@ -464,6 +470,7 @@ class _Derivation:
         # One basis for the commit, so that the registry loads once and not once per page parse.
         self.type_basis = epistemic_graph.producer_type_basis(root)
         self.fragment_landing = _FragmentLanding(tx, root, self.page_bytes, indexed_names=self.unit_names)
+        self.fixed_seconds = time.monotonic() - began
 
     def _replace_scope_set(self, rel: str, raw: bytes | None, page: ParsedPage | None) -> None:
         """Hold the page's scope-set row until the lineage step has derived the classes the row reads."""
@@ -485,12 +492,18 @@ class _Derivation:
         paths = [*self.written, *self.refreshed, *self.removed]
         if not paths or not self.lineage:
             return
+        began = time.monotonic()
+        rules = sensitivity_lineage.claim_rules(self.root)
+        held = frozenset(sensitivity_classes.held_keys(self.root))
+        self.fixed_seconds += time.monotonic() - began
 
         def source(rel: str) -> bytes | None:
             found = self.source(rel)
             return None if found is None else found[0]
 
-        sensitivity_lineage.derive_pages(self.tx, self.root, paths, source, give_way=self.give_way)
+        sensitivity_lineage.derive_pages(
+            self.tx, self.root, paths, source, rules=rules, held=held, give_way=self.give_way,
+        )
 
     def relayout(self) -> object:
         """The relayout record as this transaction sees it, read once per commit."""
@@ -567,11 +580,13 @@ class _Derivation:
     # ------------------------------------------------------------------ run
 
     def run(self) -> ResolverDelta:
+        began = time.monotonic()
         held = self.carried_catalogue
         if held is None:
             held = resident_catalogue.held(self.root, self.before_triple)
         # The rows and resolver that the catalogue held before this commit: kept ones are read here, never edited.
         before, before_resolver = held if held is not None else (self._resolver_entries(), None)
+        self.fixed_seconds += time.monotonic() - began
         derived = self._write_lexical_and_identity()
         if self.links:
             self._write_inbound()
@@ -582,6 +597,7 @@ class _Derivation:
             tuple(after_entries.items()),
             (*self.removed, *(rel for rel in derived if rel not in after_entries)),
         )
+        began = time.monotonic()
         if before_resolver is None:
             before_resolver = vault.WikilinkResolver.from_entries(self.root, before.items())
         carries = self.before_triple is not None or self.carried_catalogue is not None
@@ -614,6 +630,7 @@ class _Derivation:
             type_basis=self.type_basis,
             entity_names=self._entity_names(),
         )
+        self.fixed_seconds += time.monotonic() - began
         if self.unit_referrer_review and self.removed:
             self.tx.execute(
                 "DELETE FROM store_unit_referrer_reviews WHERE source_path IN (SELECT value FROM json_each(?))",
@@ -635,7 +652,7 @@ class _Derivation:
         self.give_way()
         self._write_scope_sets()
         return replace(delta, pending_dependencies=frozenset(self.pending_dependencies),
-                       name_lookup_work=self.name_lookup_work)
+                       name_lookup_work=self.name_lookup_work, fixed_seconds=self.fixed_seconds)
 
     def _continuation_inputs(self) -> _GraphInputs:
         held = resident_catalogue.held(self.root, self.before_triple)

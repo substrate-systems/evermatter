@@ -2076,9 +2076,13 @@ def discover_served(
     so a caller reports them unevaluated instead of silent.
     """
     from .collection_store import runtime as store_runtime
+    from .governance import artifact_census
+
+    # The walk of the managed folder comes first, so that the slice holds the store only for its own rows.
+    listing = artifact_census.vault_listing(Path(vault_root))
 
     def sweep():
-        return discover_collections_with_errors(Path(vault_root), authorize_path=authorize_path)
+        return discover_collections_with_errors(Path(vault_root), authorize_path=authorize_path, listing=listing)
 
     try:
         return store_runtime.read_slice(vault_root, sweep)
