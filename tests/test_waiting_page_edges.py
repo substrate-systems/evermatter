@@ -18,6 +18,7 @@ from test_pending_recall_delta import _lane2_state, managed_runtime  # noqa: F40
 
 from evermatter import (
     commands,
+    corpus_aware,
     entity_registry,
     epistemic_graph,
     freshness,
@@ -135,6 +136,12 @@ def _brief(vault: Path) -> set[str]:
     return {PAGES[path] + ("?" if brief["stale"] else "") for path in pages}
 
 
+def _suggested(vault: Path) -> set[str]:
+    """The pages that a draft with the page's words should link to."""
+    suggestions = corpus_aware.suggest_related(vault, title="zetanew", body="")
+    return {PAGES[item.path] for item in suggestions if item.path in PAGES}
+
+
 READERS: dict[str, Callable[[Path], set[str]]] = {
     "relation filter": lambda vault: _related(vault, relations=["supersedes"]),
     "relations of the page at the other end": lambda vault: _related(vault, relation_of=PIER),
@@ -148,6 +155,7 @@ READERS: dict[str, Callable[[Path], set[str]]] = {
     "pack with graph": _pack_edges,
     "context of a question": _context,
     "topic brief": _brief,
+    "related pages": _suggested,
 }
 
 
@@ -232,6 +240,7 @@ ABOVE: dict[bool, dict[str, set[str]]] = {
         "pack with graph": set(),
         "context of a question": set(),
         "topic brief": {"index_warming"},
+        "related pages": set(),
     },
 }
 ABOVE[False] = ABOVE[True] | {
@@ -252,9 +261,11 @@ BELOW: dict[bool, dict[str, set[str]]] = {
         "pack with graph": {"harbour > pier"},
         "context of a question": {"harbour > pier"},
         "topic brief": {"harbour?"},
+        "related pages": {"harbour"},
     },
     False: ABOVE[False] | {
         "units not in a dimension": {"harbour", "pier"}, "pack": {"harbour"}, "topic brief": {"harbour?"},
+        "related pages": {"harbour"},
     },
 }
 
@@ -280,6 +291,7 @@ def test_each_reader_answers_from_the_edges_of_a_settled_page(tmp_path: Path) ->
         "graph lane": {"harbour > keeper", "harbour > pier", "pier > harbour"},
         "referents": {"harbour"},
         "topic brief": {"harbour"},
+        "related pages": {"harbour", "keeper", "pier"},
     }
 
 

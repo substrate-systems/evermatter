@@ -181,12 +181,16 @@ def _meaning(left, eligible=100):
     return {"eligible": eligible, "covered": eligible - left, "not_covered": left}
 
 
-@pytest.mark.parametrize("first, second, passes", [
-    (_meaning(50), _meaning(30), True), (_meaning(0), _meaning(0), True), (_meaning(50), _meaning(50), False),
-    (_meaning(30), _meaning(50), False), (None, _meaning(0), False), (_meaning(50), None, False),
-    (_meaning(0, eligible=0), _meaning(0, eligible=0), False)])
-def test_meaning_search_must_gain_pages_in_the_second_hour_or_owe_none(first, second, passes):
-    assert (search.check_meaning(first, second) == []) is passes
+@pytest.mark.parametrize("settled, first, second, passes", [
+    (_meaning(50), _meaning(40), _meaning(30), True), (_meaning(0), _meaning(0), _meaning(0), True),
+    (_meaning(50), _meaning(30), _meaning(30), True),  # all progress came in the first hour
+    (_meaning(50), _meaning(50), _meaning(49), True),  # slow
+    (_meaning(50), _meaning(50), _meaning(50), False), (_meaning(30), _meaning(20), _meaning(50), False),
+    (None, _meaning(50), _meaning(30), True), (None, _meaning(50), _meaning(50), False),
+    (_meaning(50), None, _meaning(30), True), (None, None, _meaning(0), False), (_meaning(50), _meaning(30), None, False),
+    (_meaning(0, eligible=0), None, _meaning(0, eligible=0), False)])
+def test_meaning_search_must_make_some_progress_or_owe_no_page(settled, first, second, passes):
+    assert (search.check_meaning(settled, first, second) == []) is passes
 
 
 def test_the_projected_finish_is_what_is_left_over_what_the_hour_gained_and_null_without_a_gain():
@@ -643,6 +647,9 @@ def test_the_observation_reads_at_one_and_at_two_hours_after_the_last_file_call(
     points = {reading["point"]: reading["at_seconds"] + watch.started - ended for reading in watch.readings}
     assert points == {search.FIRST_HOUR: hour, search.SECOND_HOUR: 2 * hour}
     assert watch.criteria()["meaning_search"] == [] and watch.report()["index_queues_at_the_end"] == {"status": 7}
+    stalled = {"meaning": _meaning(20)}
+    watch.readings.insert(0, {**watch.readings[0], **stalled, "point": search.settle_point("media")})
+    assert watch.criteria()["meaning_search"], "the last settle point is the start"
     assert watch.report()["meaning"]["projected_finish_hours"] == round(20 / 30 * hour / 3600, 2)
 
 

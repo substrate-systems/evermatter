@@ -39,13 +39,13 @@ The metadata cost grows with active pending identities; content reads remain bou
 
 `find` accepts servable degraded coverage and reports it through the existing response envelope.
 `FreshnessSnapshot` removes every custody path before adding proven pending pages; `find` gives it the narrowed copy, the page-vector, image and graph lanes subtract the full footprint again, and the unit-vector lane subtracts the released pages.
-Lexical, keyword, vector, graph, CLIP, browse, filter, and unit paths apply the same suppression before ranking and limits.
+Lexical, keyword, vector, graph, CLIP, browse, filter, and unit paths apply the same suppression before fusion and before the reply is cut to its limit. BM25 is the exception to "before its own limit": `find_candidates.py` takes the best rows of the word index to a fixed depth first and drops the hidden pages from that list afterwards. A hidden page can therefore take a place in the BM25 list, so fewer other pages come from it; no hidden page is served.
 Reference projection removes covered persistent mappings before adding proven mappings.
 Exact identifier resolution retains an explicit unavailable state when incomplete identity coverage prevents uniqueness proof.
 Identity coverage for a pending page whose body is unproven comes from its canonical bytes, read once per lookup with the canonical scan's rule. Only unreadable pages, unknown custody, and more such pages than one hydration holds keep the unavailable state.
 Current access, policy, catalogue identity, and terminal byte checks remain mandatory.
 
-Public diagnostics stay content-free and preserve restricted callers' existing suppression.
+Public diagnostics stay content-free. A restricted caller gets the mark for waiting pages only for a page that it may see (see "The notice for a restricted caller").
 Raw pending paths remain internal; revealing those names would require their own release proof.
 
 ### Release a waiting page that the word index holds exactly
@@ -80,7 +80,12 @@ These readers of edges, unit dimensions and relations can meet a waiting page:
 
 The check of a finished import asks only whether a page is found by its words, so it uses a release. The pointers of a picture come from its current text, citations have their own index, and supersession in a pack comes from the frontmatter, so none of them reads an edge.
 
-**Known gap at or below the limit.** The overlay holds the current text of a waiting page there, so the page is found. It still answers a relation or dimension filter by the edges that the graph holds, which can come from its older text, and a pack can name such an edge. That was so before this change, and the reply says that saved pages are still being indexed.
+**Known gap: an edge of the older text, on both sides of the limit.** The graph holds the edges of a page's older text until the page's index work is done.
+
+- *At or below the limit* the overlay holds the current text of a waiting page, so the page is found. It answers a relation or dimension filter by the edges that the graph holds, and a pack can name such an edge.
+- *Above the limit* the waiting page itself is hidden from these searches. The page at the other end does not wait, so it still answers by the old edge. Example: the newest text of page A drops "supersedes B". Until the graph takes that text, a relation filter still returns B, B still counts as in the dimension, and the group still marks B as replaced.
+
+Both were so before this change. The notice does not cover this gap: it says that saved pages may be missing, and not that a returned hit matched by an old edge.
 
 **One narrowed copy.** `find` keeps the full overlay and makes one copy whose paths leave out the released pages. A consumer gets one of the two. The full overlay is the default: a consumer that asks `pending_recall.overlay()` itself never sees a release.
 
@@ -94,10 +99,10 @@ The check of a finished import asks only whether a page is found by its words, s
 | Unit vectors | released pages left out | One stale unit empties the lane, and a long queue holds many. So the lane subtracts the released pages before it takes the best rows. A waiting page that the overlay holds is not released, and for it the lane works as before: a page that was just saved is found by the meaning of a unit as soon as that unit's vector is current, and until then its stale unit still empties the lane. |
 | Image vectors | full | As for page vectors. |
 | Graph: seeds, edges, link counts and provenance | full | An edge can come from an older text. A waiting page neither starts nor receives graph evidence. A frame or a part that does not wait can put its waiting page back into the vector and BM25 lists after their filter, so the lists that start the graph search leave the waiting pages out again. The page keeps its place in the vector list, because the current text of the frame or part earned it. |
-| Score maps, chunk text and excerpts that come from vectors | full | They describe the vector row and not the page. |
+| Score maps, chunk text and excerpts that come from vectors | full at the source, narrowed afterwards | The page-vector and image lanes leave out every waiting page and the unit-vector lane every released one, so a released page gets no entry from them. `find` then removes from the finished maps only the pages that the narrowed copy still hides. |
 | Exact references, and the `ref` on a hit | full | See "A hit without a `ref`". |
 | Redaction, citation projection and status | full | They ask for the overlay themselves. |
-| The notice, and the choice to cache the reply | full | The page can still be missing from meaning search. |
+| The notice, and the choice to cache the reply | full | The page can still be missing from meaning search. For a restricted caller the notice counts only pages that it may see. |
 
 In hybrid search a released page gets its rank from the word lanes alone. It can be found by its words before it can be found by its meaning.
 
@@ -115,7 +120,14 @@ For a restricted caller, the catalogue keeps a verdict for each exact row, and a
 
 Nothing keeps the result between requests. A row can change while the stored checkpoint stands still, so only `_snapshot_generation` would be a safe key, and that key changes with almost every write of an import.
 
-**Disclosure.** While custody is active the reply stays marked as incomplete and stays out of the shared cache, as today.
+**Disclosure.** While custody is active the reply stays out of the shared cache, as today, and the owner's reply stays marked as incomplete.
+
+**The notice for a restricted caller.** Before this change, a restricted caller never got the notice, because the mark also told it that a withheld page waits. `find` now gives the mark when a waiting page exists that this caller may see (`_reportable_pending`). The check looks at the pages in custody that are not deleted and are still on disk, asks the caller's own release decision, and ends at the first page that it allows, which is normally the first one asked. It decides at most `view_lag.MAX_DECIDED_PATHS` pages in one search, one of each folder first, because rules mostly name folders. So a large private import costs each search a fixed number of decisions.
+
+Two gaps stay for a restricted caller, and in both the reply is silent and names nothing:
+
+- When every page that was decided is withheld, a page beyond them that the caller may see gives no notice. The other choice, a notice whenever the check stops early, would tell the caller that many withheld pages wait.
+- The mark for a word index that lags behind the files, without custody, stays off. It is also set for a change to a withheld page, and by a candidate that dropped out before its release was decided.
 
 Alternatives:
 
@@ -162,7 +174,8 @@ Alternatives: let filing wait longer, which holds the import call open and still
 | A draft note and its Source are found | Test |
 | The pages of a kept transcript have exact rows | Test |
 | Each filed text file is found within five minutes among 21,000 files | Estimate until the rehearsal passes |
-| No restart, and pages without usable vectors become fewer | Estimate until the rehearsal passes |
+| The same after a restart that comes between the filing and the late write of a row | Estimate. The list of owed rows lives in the memory of the process (`_payload_pending`), so a restart loses it. The page then waits for the catch-up at the start or for its own batch in the derived worker, and no test holds either to five minutes |
+| No restart, and meaning search makes progress | Estimate until the rehearsal passes |
 | The comparison is cheap enough for each search | A test of what it reads: no page file, and each path once. Estimate for a loaded cell until the rehearsal passes |
 
 **Not known.** No existing record shows how many pages were waiting when a search missed a filed page. That more than 512 waited is therefore an inference from the code, and the limit may not be the only cause. The rehearsal records the number with each late sample.
@@ -281,7 +294,7 @@ The former protects data and authorization; the latter avoids making unrelated r
 
 - Large active footprints use memory and metadata time. Check their query plan against substantial retired history and measure active backlog cost.
 - A wrong release would show an outdated page. The newest save, the index and the file must hold the same hash, and the tests in `tests/test_pending_catalogue_current.py` cover an older text, a deletion, a move, two waiting saves, a later edit, a private page and a replaced Source.
-- A new reader of edges can meet a released page. The release is asked for and not given, and `tests/test_waiting_page_edges.py` asks every listed reader about a kept, a dropped and a new relation, above and below the limit.
+- A new reader of edges can meet a released page. The release is asked for and not given, and `tests/test_waiting_page_edges.py` asks every reader in the table above about a kept, a dropped and a new relation, above and below the limit.
 - Two footprints can be confused. The full one is the default, the table above names each consumer, and one test for each group of consumers holds an older text in the other index.
 - An omitted pending page reduces answer completeness. Disclose the omission and keep partial answers out of shared caches.
 - Missing reference identity can hide a duplicate. Preserve typed unavailability for exact identifier operations that need a uniqueness proof.
@@ -291,11 +304,11 @@ The former protects data and authorization; the latter avoids making unrelated r
 
 ## Build parts
 
-This delivery has four parts. The pace part follows the release part, because both change `derived_receipts.py` and `pending_recall.py`. The other parts share no product file, so they can be built side by side.
+This delivery has four parts. The pace part follows the release part, because both change `derived_receipts.py` and `pending_recall.py`. The release part and the notice text both change `commands.py`, in different functions. The rehearsal shares no file with the others and can be built beside them.
 
 | Part | Tasks | Files |
 | --- | --- | --- |
-| Release waiting pages | group 5 | `derived_receipts.py`, `pending_recall.py`, `find.py`, `find_candidates.py`, `derived_drain.py`, `lexstore.py`, `adoption_run.py`, `kept_speech.py` |
+| Release waiting pages | group 5 | `derived_receipts.py`, `pending_recall.py`, `find.py`, `find_candidates.py`, `derived_drain.py`, `lexstore.py`, `adoption_run.py`, `kept_speech.py`, `commands.py`, `topic_brief.py` |
 | Pace of a large import | group 8 | `derived_receipts.py`, `pending_recall.py` |
 | Notice text | `return-minimal-agent-replies` 1.6 | `commands.py` |
 | Rehearsal | `scale-agent-led-imports` 5.3 | `infra/cloud-rehearsal`, `cloud-rehearsal.yml` |
@@ -319,7 +332,7 @@ The repair keeps, with each round, the pages that were settled when its target w
 
 ### Finish a started batch in its pass, and check its files once
 
-**Starts when** the number of pages without usable vectors does not fall in the rehearsal. It is then built before the release, because a page with active custody counts as not covered. Expect this: with the repeated work below, the first full run will probably fail this one rule, and this part then comes before the release. It is not built in advance, because the run also shows how many pages the hour gains and so whether this repair is enough.
+**Starts when** meaning search makes no progress at all in the rehearsal (rule 5 of D10 in `scale-agent-led-imports`). It is then built before the release. Slow progress does not start it: the goal is words within minutes and meaning over hours. The run reports the pace, which also shows whether this repair would be enough.
 
 One fan-out writes all indexes of a batch, and the batch's components then complete one by one. Three habits repeat work while a long queue waits:
 

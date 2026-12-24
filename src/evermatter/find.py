@@ -10,12 +10,13 @@ Cached in-process between calls: keyed by file path, invalidated by mtime.
 from __future__ import annotations
 
 import copy
+import heapq
 import json
 import logging
 import os
 import threading
 import time
-from collections import ChainMap, OrderedDict
+from collections import ChainMap, Counter, OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import Future
@@ -1585,6 +1586,35 @@ def graph_walk_follows() -> Iterator[None]:
         _GRAPH_WALK_FOLLOWS.reset(token)
 
 
+def _reportable_pending(vault_root: Path, pending: pending_recall.PendingOverlay) -> bool:
+    """Whether the notice about waiting pages may go to this caller.
+
+    A restricted caller gets it only for a waiting page that it may see, so that the notice says nothing
+    about a withheld one. The first such page ends the check. At most `view_lag.MAX_DECIDED_PATHS` pages
+    are decided, one of each folder first, because rules mostly name folders. If all of them are withheld,
+    the notice is left out.
+    """
+    from .governance import egress
+
+    if not egress.caller_restricted(vault_root):
+        return True
+    visible = egress.visible_page_filter(vault_root)
+    if visible is None:
+        return True
+    in_folder: Counter[str] = Counter()
+    ranked: list[tuple[int, str]] = []
+    # A deleted page is no result that is missing, and the filter keeps a path that names no page.
+    for path in (path for path, after_hash in pending.after_hashes.items() if after_hash is not None):
+        folder = path.rpartition("/")[0]
+        ranked.append((in_folder[folder], path))
+        in_folder[folder] += 1
+    return any(
+        recall_policy.is_recall_candidate(vault_root, vault_root / path)
+        and (vault_root / path).is_file() and visible(path)
+        for _place, path in heapq.nsmallest(view_lag.MAX_DECIDED_PATHS, ranked)
+    )
+
+
 def _released_to_words(
     pending: pending_recall.PendingOverlay, view: Any | None, timings: FindTimings | None,
 ) -> pending_recall.PendingOverlay:
@@ -2393,10 +2423,9 @@ def find(
                 degraded.append(_RECALL_PROJECTION_STALE_COMPONENT)
 
     pending_active = bool(pending.waiting) or not pending.ready
-    if pending_active:
-        # Disclose pending omissions through the existing envelope. Appending
-        # to `degraded` also keeps
-        # the result out of the hot cache, which must not outlive retirement.
+    if pending_active and _reportable_pending(vault_root, pending):
+        # Disclose pending omissions through the existing envelope. The caches below read `pending_active`
+        # themselves, so a result stays out of them also when this caller gets no notice.
         degraded.append(_PENDING_VISIBILITY_COMPONENT)
     if effective_result_level == "unit":
         unit_algebra = structured_filters.plan_index_candidates(filter_plan)

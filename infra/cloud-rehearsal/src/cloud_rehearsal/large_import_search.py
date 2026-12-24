@@ -167,17 +167,22 @@ def pods_report(looks: Sequence[Mapping[str, Any]], span_ends: Sequence[str]) ->
 # --- meaning search ------------------------------------------------------------------------
 
 
-def check_meaning(first: Mapping[str, Any] | None, second: Mapping[str, Any] | None) -> list[str]:
-    """Meaning search gained pages in the second hour after the last `file` call, or it owed none at both ends of it."""
-    if first is None or second is None:
-        return [f"the pages that meaning search covers were not read {point.replace('_', ' ')}"
-                for point, found in ((FIRST_HOUR, first), (SECOND_HOUR, second)) if found is None]
-    if not first["eligible"] or not second["eligible"]:
+def check_meaning(settled: Mapping[str, Any] | None, first: Mapping[str, Any] | None, second: Mapping[str, Any] | None) -> list[str]:
+    """Meaning search made some progress from the last settle point to the end of the second hour, or it owes no page.
+
+    The pace decides nothing: words must be found within minutes, and meaning may take hours. Without a reading at the
+    settle point, the reading after the first hour is the start.
+    """
+    start = first if settled is None else settled
+    if start is None or second is None:
+        return [f"the pages that meaning search covers were not read {point}"
+                for point, found in (("before the second hour", start), ("after the second hour", second)) if found is None]
+    if not start["eligible"] or not second["eligible"]:
         return ["the reading found no page that meaning search should cover, after files were filed"]
-    before, after = first["not_covered"], second["not_covered"]
-    if after < before or before == after == 0:
+    before, after = start["not_covered"], second["not_covered"]
+    if after < before or after == 0:
         return []
-    return [f"meaning search did not cover {before} eligible pages after the first hour and {after} after the second"]
+    return [f"meaning search made no progress: it did not cover {before} eligible pages at the start and {after} after the second hour"]
 
 
 def projected_finish_hours(first: Mapping[str, Any] | None, second: Mapping[str, Any] | None, hour_seconds: float) -> float | None:

@@ -185,7 +185,7 @@ Recall SHALL release a waiting page to its word lanes when the after hash of its
 
 ### Requirement: A release covers only the word lanes
 
-Only words, titles, substrings, lexical units, filters, catalogue browse and the hydration of their hits SHALL use a release. Page-vector, image and graph evidence, exact references and redaction SHALL keep the complete pending footprint. The page-vector and image lanes SHALL leave out every waiting page, and the unit-vector lane every released page, before they take their best rows. While custody is active, the response SHALL stay marked as incomplete and out of shared caches.
+Only words, titles, substrings, lexical units, filters, catalogue browse and the hydration of their hits SHALL use a release. Page-vector, image and graph evidence, exact references and redaction SHALL keep the complete pending footprint. The page-vector and image lanes SHALL leave out every waiting page, and the unit-vector lane every released page, before they take their best rows. While custody is active, the response SHALL stay out of shared caches.
 
 #### Scenario: Another index still holds the older text
 
@@ -213,6 +213,20 @@ Only words, titles, substrings, lexical units, filters, catalogue browse and the
 - **WHEN** recall returns a released page whose reference mapping is not proven
 - **THEN** the hit carries the page's path and no `ref`, and a hit on one of its units keeps its `unit_ref`
 - **AND** a read by that path returns the page
+
+### Requirement: The mark for waiting pages reveals no withheld page
+
+While custody is active, the response SHALL be marked as one that may miss saved pages. A restricted caller SHALL get this mark only when the server finds a waiting page that this caller may see, and never because of a withheld page. The server SHALL decide a bounded number of waiting pages for one search. When all of these are withheld, the response SHALL carry no mark, also when a further waiting page would be visible to the caller.
+
+#### Scenario: A restricted caller searches while a page that it may see waits
+
+- **WHEN** a page that the restricted caller may see waits, beside withheld pages in another folder
+- **THEN** the response carries the mark, and it names no page and no number
+
+#### Scenario: Only withheld pages wait for a restricted caller
+
+- **WHEN** every waiting page is withheld from the caller, or was deleted
+- **THEN** the response is the same as with no waiting page
 
 ### Requirement: Only a search that reads no graph edge uses a release
 

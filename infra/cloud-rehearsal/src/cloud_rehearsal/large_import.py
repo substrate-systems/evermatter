@@ -1676,7 +1676,8 @@ class Watch:
             census.append(f"{len(missing)} text files were never listed as filed, so no reading judged them: {', '.join(missing[:3])}")
         return {"census": census, "sample_words": search.check_samples(self.samples),
                 "no_restart": search.check_restarts(self.pods, self.pod_spans),
-                "meaning_search": search.check_meaning(self.meaning_at(search.FIRST_HOUR), self.meaning_at(search.SECOND_HOUR))}
+                "meaning_search": search.check_meaning(*map(self.meaning_at, (
+                    search.settle_point(list(CELL_COLLECTION)[-1]), search.FIRST_HOUR, search.SECOND_HOUR)))}
 
     def report(self) -> dict[str, Any]:
         def since(moment: float | None) -> float | None:
