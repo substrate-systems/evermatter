@@ -25,6 +25,7 @@ import re
 import sqlite3
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -454,6 +455,101 @@ def vault_listing(vault_root: Path, directory: str | None = None) -> VaultListin
     return VaultListing(listings)
 
 
+class FollowedFiles:
+    """The files called `name` under the managed root as of one walk, and each one that a save put there since.
+
+    The walk runs before a write waits for its turn, and other saves commit meanwhile. Each of them names the
+    files that it placed (`note_placed`), so this answers for the turn as a walk at the turn would. Only the
+    request holds it: it ends with the request.
+    """
+
+    __slots__ = ("key", "name", "whole", "_paths", "_listings", "_placed_in", "__weakref__")
+
+    def __init__(self, key: tuple[str, str], name: str) -> None:
+        self.key = key
+        self.name = os.path.normcase(name)
+        #: False once a note failed: it may lack a file, so its holder walks instead.
+        self.whole = True
+        self._paths: set[str] = set()
+        self._listings: Mapping[str, _Listing] = MappingProxyType({})
+        #: The folders that hold a file which a save placed.
+        self._placed_in: set[str] = set()
+
+    def walked(self, listing: VaultListing) -> None:
+        self._listings = listing.listings
+        self.add(listing.files_named(self.name))
+
+    def add(self, paths: Iterable[str]) -> None:
+        paths = list(paths)
+        found = [path for path in paths if os.path.normcase(path.rpartition("/")[2]) == self.name]
+        folders = {folder for path in paths for folder in _folders_of(path)}
+        with _CENSUS_LOCK:
+            self._paths.update(found)
+            self._placed_in.update(folders)
+
+    def new_folder(self, vault_root: Path, path: str) -> str | None:
+        """The folder at `path` or above it that the walk did not see and no save made, or None.
+
+        It reads only the named folders. Another program made such a folder, so it may have added files too.
+        """
+        for folder in (path, *_folders_of(path)):
+            if folder in self._listings:
+                return None  # the walk saw it, and so each folder above it
+            with _CENSUS_LOCK:
+                placed = folder in self._placed_in
+            if not placed and os.path.isdir(os.path.join(vault_root, folder)):
+                return folder
+        return None
+
+    def files_named(self, name: str) -> tuple[str, ...]:
+        """As `VaultListing.files_named`, for the one name that this follows."""
+        if os.path.normcase(name) != self.name:
+            raise ValueError("this listing follows another file name")
+        with _CENSUS_LOCK:
+            return tuple(self._paths)
+
+
+def _folders_of(path: str) -> tuple[str, ...]:
+    """The folders above a vault-relative path, the nearest first."""
+    return tuple(parent.as_posix() for parent in PurePosixPath(path).parents if parent.name)
+
+
+#: The listings that running requests follow. A request that ends drops its own.
+_FOLLOWED: weakref.WeakSet[FollowedFiles] = weakref.WeakSet()
+
+
+def follow_files(vault_root: Path, name: str) -> FollowedFiles:
+    """Walk the managed root for the files called `name`, and keep the answer current while the caller holds it."""
+    files = FollowedFiles(_vault_key(vault_root), name)
+    # First, so that a file placed behind the walk is named by its save.
+    with _CENSUS_LOCK:
+        _FOLLOWED.add(files)
+    # A page that the store committed earlier can still wait for its file. Read before the walk, as for the census.
+    files.add(_store_page_paths(vault_root))
+    files.walked(vault_listing(vault_root))
+    return files
+
+
+def note_placed(vault_root: Path, paths: Iterable[os.PathLike[str] | str]) -> None:
+    """Name files that a save placed, or committed for the projector to place, to the requests that follow them.
+
+    The writer calls it before it gives up its turn. Never raises: after a note that fails, those requests walk.
+    """
+    with _CENSUS_LOCK:
+        followed = list(_FOLLOWED)
+    if not followed:
+        return
+    try:
+        key = _vault_key(vault_root)
+        relatives = _relatives(vault_root, paths)
+        for files in followed:
+            if files.key == key:
+                files.add(relatives)
+    except Exception:  # noqa: BLE001 - a note that fails must not hide a file
+        for files in followed:
+            files.whole = False
+
+
 def _joined(first: tuple[str, ...], second: tuple[str, ...]) -> tuple[str, ...]:
     if not second:
         return first
@@ -852,6 +948,8 @@ def note_created(vault_root: Path, paths: Iterable[os.PathLike[str] | str]) -> N
     Paths are absolute or vault-relative. Never raises: a note that fails
     withdraws the published census, so requests walk the vault again.
     """
+    paths = list(paths)
+    note_placed(vault_root, paths)
     _note(vault_root, paths, created=True)
 
 

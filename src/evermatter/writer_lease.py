@@ -11830,7 +11830,8 @@ def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
         command, root, arguments
     ):
         return
-    key, work = owed
+    owed = request_side.LookUp(*owed)
+    key = owed.key
     # A replay or a redeem of the intake keeps its claim under an identity of its own, which
     # `replay_origin` refuses to a public caller.
     again = (write_intake._REPLAY.get() is not None  # noqa: SLF001
@@ -11852,8 +11853,8 @@ def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
         # The snapshot that a list of the review queues reads.
         with foreground_scope(root), read.request_snapshot(
             root, catch_up=True, holder="review_decision"
-        ):
-            request_side.keep_sent(key, work())
+        ) if owed.snapshot else nullcontext():
+            request_side.keep_sent(key, owed.work())
     except Exception as error:
         if again:
             request_side.keep_sent(key, _queued_again(error))

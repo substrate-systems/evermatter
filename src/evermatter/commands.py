@@ -8116,11 +8116,9 @@ def op_activate_context(
     # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
-    from . import read_next_action
-    from .vault_store import read as store_read_module
-
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
-    from . import project_binding
+    from . import project_binding, read_next_action
+    from .vault_store import read as store_read_module
 
     if workspace and (folder := project_binding.recall_folder(workspace)):
         workspace, found_repository = folder
@@ -14406,6 +14404,13 @@ def _look_up_leaf_suggestions(vault_root: Path, arguments: Mapping[str, Any]) ->
     return review_ids_module.plan_look_up(vault_root, proposal.get("leaves"))
 
 
+def _look_up_declarations(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the file collections that a new store collection must not overlap."""
+    from .collection_store import runtime as store_runtime
+
+    return store_runtime.create_look_up(vault_root, arguments)
+
+
 def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]:
     """Bind accept-by-id before admission, including the source page's exact version."""
     item_id = arguments.get("item_id")
@@ -20483,6 +20488,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "surface": "primary",
             "actions": ("ask", "review", "save", "update", "record"),
             "first_run_safe": False,
+            "look_up_first": _look_up_declarations,
         },
     ),
     (
@@ -20499,6 +20505,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "surface": "primary",
             "actions": ("ask", "review", "save", "update"),
             "first_run_safe": False,
+            "look_up_first": _look_up_declarations,
         },
     ),
     (

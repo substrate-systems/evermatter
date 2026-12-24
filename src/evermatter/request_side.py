@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .cli_ops import OpError
 
@@ -59,6 +59,15 @@ class _Side:
 
 
 _SIDE: ContextVar[_Side | None] = ContextVar("evermatter_request_side", default=None)
+
+
+class LookUp(NamedTuple):
+    """A read that a write declares (`Command.look_up_first`) and the key under which its leaf asks for it."""
+
+    key: Any
+    work: Callable[[], Any]
+    #: Whether the read joins one snapshot of the store, as a list of the review queues does.
+    snapshot: bool = True
 
 
 #: What the sending thread read for its write, by key. The store thread runs in a copy of its

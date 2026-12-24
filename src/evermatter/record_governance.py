@@ -3058,6 +3058,8 @@ def visible_collection_titles(
         manifests, unreadable = collections.discover_collections_with_errors(
             root, authorize_path=lambda path: _authorize(root, path), ownership_proof=proof,
             reject_duplicates=False, semantic_profile=semantic_profile, title=title,
+            # The create of a collection from its first row looks its title up here on the store thread.
+            listing=collections.handed_declarations(root),
         )
     titles = tuple((manifest.title, manifest.path) for manifest in (*unfinished, *manifests)
                    if manifest.semantic_profile == semantic_profile)
