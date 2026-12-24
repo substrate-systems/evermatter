@@ -9,6 +9,7 @@ import sqlite3
 from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -133,6 +134,7 @@ def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: py
         run = score("open", *_twins({}, {"python_made": python_made}), "served")
         board = report.build([run], {"candidate": "served", "fixtures": ["open"]})
         assert board["silent"] == ({"edit_note/one": why if ROOT in layouts else ""} if python_made else {})
+        assert board["kept"] == (0 if python_made else 1)
         return misdeclared([run])
 
     [silent], [outdated] = told("args_unported", ""), told(None, "not ported yet")
@@ -140,6 +142,10 @@ def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: py
     assert told("args_unported", "not ported yet") == told(None, "") == []
     # What holds in the other layout alone says nothing of this one.
     assert told("args_unported", "not ported yet", (NESTED,)) == [silent] and told(None, "not ported yet", (NESTED,)) == []
+    # One save of Python's is enough: then the case is none of those that the candidate made itself.
+    run = score("open", *_twins({}, {}), "served")
+    run.steps.append(replace(run.steps[-1], at=scoring.At("edit_note/one", 1), python_made="args_unported"))
+    assert scoring.kept([run]) == []
 
 
 def test_no_two_pages_of_another_writer_have_one_id() -> None:

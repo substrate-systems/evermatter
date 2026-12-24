@@ -646,7 +646,7 @@ class Generator:
         assert lost == [], "a page whose last audit row is not about its bytes"
         ((made, kept),) = rig.rows(
             "SELECT (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'core.commits'), "
-            "(SELECT count(*) FROM store_meta WHERE key LIKE 'core.result.%')")
+            "(SELECT count(*) FROM store_meta WHERE key LIKE 'core.result.%' AND json_extract(value, '$.by') IS NULL)")
         assert (made or 0) == kept, "the core's count of its commits is not that of its stored answers"
         for key, (call, mark, end) in self.heard.items():
             self._stands(call, mark, key, end, None)
@@ -722,7 +722,7 @@ def ready(rig: Rig) -> tuple[int, int]:
 
 
 def by_the_core(rig: Rig) -> int:
-    ((kept,),) = rig.rows("SELECT count(*) FROM store_meta WHERE key LIKE 'core.result.%'")
+    ((kept,),) = rig.rows("SELECT count(*) FROM store_meta WHERE key LIKE 'core.result.%' AND json_extract(value, '$.by') IS NULL")
     return kept
 
 
@@ -991,6 +991,10 @@ def test_a_commit_that_the_disk_has_no_room_for_is_settled_before_python_saves(s
         shared.engine.wait()
         time.sleep(0.5)
     warm(shared, PAGES[0])
+    # The daily audit reads that journal too. A sound save must not cost it its `equal` for as long as the text stays.
+    assert shared.ask("settle") is True
+    report = shared.ask("audit", seconds=300)
+    assert report["saves_by_python"] >= 1 and "result_missing" not in report["saves_unread"], report["saves_unread"]
 
 
 def test_two_writers_with_kills_stops_and_resends_save_each_remark_once(nested):

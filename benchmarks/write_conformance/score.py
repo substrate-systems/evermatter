@@ -179,6 +179,14 @@ def unheard(runs: list[Run]) -> dict[str, bool]:
     return found
 
 
+def kept(runs: list[Run]) -> list[str]:
+    """The cases of these runs in which the candidate made every save itself."""
+    found: dict[str, bool] = {}
+    for step in (step for run in runs for step in run.steps if step.at != OPENING and step.python_made != READS):
+        found[step.at.case] = found.get(step.at.case, True) and step.python_made is None
+    return [case for case, own in found.items() if own]
+
+
 def misdeclared(runs: list[Run]) -> list[str]:
     """The cases that compare none of the engine's saves in these runs of one layout and do not say why, and the reverse.
 

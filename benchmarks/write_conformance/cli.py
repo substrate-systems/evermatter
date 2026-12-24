@@ -337,6 +337,7 @@ def _private(args: argparse.Namespace) -> int:
     data, _ = report.write(board, out)
     print(f"cases: {len(compared)} of {asked}; steps: {board['steps']}; different: {board['different']}; "
           f"broken: {len(board['broken'])}")
+    print(f"cases in which the candidate made every save itself: {board['kept']} of {asked}")
     for command, row in board["commands"].items():
         print(f"{command}: {row['matched']} equal, {row['different']} different, {row['uncompared']} made by Python in both")
     for reason, names in board["uncompared_reasons"].items():
