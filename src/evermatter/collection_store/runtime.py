@@ -1970,7 +1970,7 @@ def create_look_up(vault_root, arguments):
     thread that sends the create runs it, and the store thread then only reads the manifests that it names. A row
     save that may start its collection (``creates_from_row``) looks its title up in the same listing.
     """
-    from .. import automatic_collection
+    from .. import automatic_collection, save_answer
     from .. import structured_collections as collections
     from . import authority
 
@@ -1985,6 +1985,7 @@ def create_look_up(vault_root, arguments):
             return None  # A vault without a store creates files, or refuses the enrolment.
     except (connection.CollectionStoreError, held_fs.HeldFsError, OSError):
         return None  # The create itself says what is wrong with the marker.
+    save_answer.note_create(arguments.get("manifest_path"))
     return collections.declarations_look_up(root)
 
 

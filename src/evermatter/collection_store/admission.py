@@ -2260,18 +2260,7 @@ def _require_create_file_ownership(writer, intent):
                 authority.require_new_file_ownership(root, target, entry)
         return
     # An interrupted create may wait behind a new file declaration; retaining its intent costs only C publication.
-    entry = target["collections"][-1]
-    authority.require_new_file_ownership(root, current, entry)
-    if raw != target_raw and collections.handed_declarations(root) is not None:
-        from .. import records
-
-        # The handed listing is older than this turn, so check the disk along the collection's own paths again.
-        try:
-            for path in (entry["manifest_path"], entry["source_path"]):
-                records._assert_portable_absent(root, root / path)
-        except collections.CollectionError as error:
-            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT",
-                                       "the new collection's own paths changed on the disk") from error
+    authority.require_new_file_ownership(root, current, target["collections"][-1])
 
 
 @call_spans.timed("collection_create.marker")

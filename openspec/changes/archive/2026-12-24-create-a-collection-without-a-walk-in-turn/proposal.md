@@ -7,9 +7,11 @@ The create of a collection must not take the place of a file collection. To chec
 ## What Changes
 
 - The thread that sends the create walks once, before the create gets its turn, and hands the listing over. This covers a records collection, a plan collection and a row save that starts its own collection.
-- A save that puts a file collection in place after that walk names it to the listing.
+- A save of the same process that puts a file collection in place after that walk names it to the listing. After a save of another process, and where an unknown folder appears on the new paths, the check walks as before.
+- A save into a collection whose create still walks answers busy, by title and by path.
 - Under one hold of the boundary the chain is proved whole once, and after that only from the head that the hold proved.
 - The checks refuse what they refused before.
+- A pack install creates its collections inside one save of its own, so it still walks in its turn.
 
 ## Capabilities
 
@@ -19,5 +21,5 @@ The create of a collection must not take the place of a file collection. To chec
 
 ## Impact
 
-- `collection_store/admission.py`, `authority.py`, `chain.py`, `runtime.py`, `governance/artifact_census.py`, `structured_collections.py`, `record_governance.py`, `request_side.py`, `writer_lease.py`, `state_migration.py`, `vault_store/batch.py`, `commands.py`.
-- The answers, the stored data and the version lines stay as they are.
+- `collection_store/admission.py`, `authority.py`, `chain.py`, `runtime.py`, `governance/artifact_census.py`, `structured_collections.py`, `record_governance.py`, `request_side.py`, `writer_lease.py`, `save_answer.py`, `collection_refs.py`, `state_migration.py`, `vault_store/projector.py`, `commands.py`.
+- The stored data and the version lines stay as they are. So do the answers, except that a save into a collection whose create still walks answers busy at once, where it waited for the vault before.

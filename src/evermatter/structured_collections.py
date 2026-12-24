@@ -2093,7 +2093,7 @@ def declarations_look_up(vault_root: Path) -> request_side.LookUp:
 def handed_declarations(vault_root: Path) -> FollowedFiles | None:
     """The listing that this request's sending thread handed over (`declarations_look_up`), or None: walk then."""
     files = request_side.sent(_declarations_key(vault_root))
-    return files if files is not None and files.whole else None
+    return files if files is not None and files.is_whole(vault_root) else None
 
 
 def discover_served(

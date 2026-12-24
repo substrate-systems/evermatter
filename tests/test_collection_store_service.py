@@ -20,7 +20,9 @@ import gc
 import hashlib
 import io
 import json
+import multiprocessing
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -7910,12 +7912,14 @@ def test_a_file_collection_that_a_save_adds_after_the_listing_refuses_the_create
     assert done and DAILY not in _collections(root)
 
 
-@pytest.mark.parametrize("change", ["a listed manifest is rewritten", "its own manifest", "in its own source"])
+@pytest.mark.parametrize("change", ["a listed manifest is rewritten", "its own manifest", "in its own source",
+                                    "another letter case of its folder"])
 def test_what_another_program_declares_after_the_listing_refuses_the_create(service, monkeypatch, change):
     """A listed manifest is read again at the turn, and the create's own paths are looked at on the disk."""
     root = service.root
     path = {"a listed manifest is rewritten": OVERLAP_PATH, "its own manifest": DAILY_PATH,
-            "in its own source": f"{DAILY_SOURCE}/_collection.md"}[change]
+            "in its own source": f"{DAILY_SOURCE}/_collection.md",
+            "another letter case of its folder": DAILY_PATH.replace("Daily", "daily")}[change]
     if path == OVERLAP_PATH:
         _another_program_writes(root, path, OVERLAP_TEXT.replace(DAILY_SOURCE, "Items"))
     text = OVERLAP_TEXT if path == OVERLAP_PATH else OVERLAP_TEXT.replace(DAILY_SOURCE, "Items")
@@ -7924,53 +7928,177 @@ def test_what_another_program_declares_after_the_listing_refuses_the_create(serv
     assert DAILY not in _collections(root)
 
 
-def test_a_folder_that_another_program_makes_on_the_new_paths_refuses_the_create_once(service, monkeypatch):
-    """A file collection may own that folder from elsewhere. The next request walks, and finds that none does."""
-    root = service.root
-    after_the_listing(monkeypatch, root, lambda: (root / DAILY_PATH).parent.mkdir(parents=True))
-    walks = file_walks(monkeypatch, root)
+def _save_in_another_process(channel, database, root):
+    """What a command-line save does: a process of its own, with its own manager, under the same vault boundary."""
+    try:
+        with coordinator(database):
+            call(root, "manage_memory_file", operation="create", path=OVERLAP_PATH, content=OVERLAP_TEXT)
+        channel.send(os.getpid())
+    except BaseException as error:  # noqa: BLE001 - reported to the parent assertion
+        channel.send(f"{type(error).__name__}: {error}")
+    finally:
+        channel.close()
+        os._exit(0)  # the service keeps the lease that both use
+
+
+def test_a_file_collection_that_another_process_adds_after_the_listing_refuses_the_create(
+        service, monkeypatch, tmp_path):
+    """Defect: only the saves of this process name their files to the listing, so the create took the place of a
+    file collection that a command-line save had just made."""
+    root, spawn = service.root, multiprocessing.get_context("spawn")
+
+    def add():
+        receiver, sender = spawn.Pipe(duplex=False)
+        process = spawn.Process(target=_save_in_another_process, args=(sender, tmp_path / "coordinator.sqlite", root))
+        process.start()
+        sender.close()
+        assert receiver.poll(90), "the other process did not finish"
+        assert receiver.recv() == process.pid != os.getpid()
+        process.join(30)
+        assert (root / OVERLAP_PATH).is_file()
+
+    done = after_the_listing(monkeypatch, root, add)
     refused(lambda: create_daily(root), "COLLECTION_STORE_MARKER_CONFLICT")
-    assert operational(create_daily(root, "daily-again"))["status"] == "committed"
-    assert walks == [(False, False)] * 2 and DAILY in routed(root)
+    assert done and DAILY not in _collections(root)
 
 
-@pytest.mark.parametrize("first", ["collection", "page"])
-def test_a_folder_that_a_save_makes_on_the_new_paths_does_not_refuse_the_create(service, monkeypatch, first):
+@pytest.mark.parametrize("change", ["advanced elsewhere", "unreadable"])
+def test_a_listing_counts_only_while_this_process_moved_the_generation_alone(service, change):
+    root, manager = service.root, service.manager
+    counter = writer_lease._commit_generation_path(manager.config.state_dir, root)
+    with request_side.before_sending():
+        files = artifact_census.follow_files(root, collections.MANIFEST_FILENAME)
+        request_side.keep_sent(collections._declarations_key(root), files)
+        with manager.mutation_guard(root):
+            assert collections.handed_declarations(root) is files
+        assert collections.handed_declarations(root) is files  # this process ended that write, and counted it
+        counter.write_text(str(int(counter.read_text()) + 1) if change == "advanced elsewhere" else "torn")
+        assert collections.handed_declarations(root) is None
+        with manager.mutation_guard(root):
+            pass
+        assert collections.handed_declarations(root) is None
+
+
+@pytest.mark.parametrize("claimed", [False, True], ids=["empty", "source of a file collection"])
+def test_a_folder_that_another_program_makes_on_the_new_paths_makes_the_check_walk(service, monkeypatch, claimed):
+    """A file collection elsewhere may own that folder. The walk decides: the folder alone refuses nothing."""
+    root = service.root
+
+    def make():
+        (root / DAILY_SOURCE).mkdir(parents=True)
+        if claimed:
+            _another_program_writes(root, OVERLAP_PATH, OVERLAP_TEXT)
+
+    after_the_listing(monkeypatch, root, make)
+    walks = file_walks(monkeypatch, root)
+    if claimed:
+        refused(lambda: create_daily(root), "COLLECTION_STORE_MARKER_CONFLICT")
+        assert DAILY not in _collections(root)
+    else:
+        assert operational(create_daily(root))["status"] == "committed"
+        assert DAILY in routed(root)
+    assert walks[0] == (False, False) and (True, True) in walks
+
+
+@pytest.mark.parametrize("folder", ["linked", "in another letter case"])
+def test_an_odd_folder_on_the_new_paths_gets_the_answer_of_a_walk(service, monkeypatch, folder):
+    """Such a folder is not in the listing under the name that the create gives it. That alone refuses nothing."""
+    root, health = service.root, "Knowledge Base/Records/Health"
+    if folder == "linked":
+        (root / "Knowledge Base/Elsewhere").mkdir()
+        (root / health).symlink_to(root / "Knowledge Base/Elsewhere", target_is_directory=True)
+    else:
+        (root / health.replace("Health", "health")).mkdir()
+    answers = []
+    for look_up in (runtime.create_look_up, lambda *args: None):  # without a listing each check walks
+        monkeypatch.setattr(runtime, "create_look_up", look_up)
+        with pytest.raises((OpError, CollectionStoreError, collections.CollectionError)) as error:
+            call(root, "record_memory", action="create", manifest_path=f"{health}/Daily/_collection.md",
+                 manifest_text=DAILY_TEXT, why="summary", response_detail="full")
+        answers.append(re.sub(r"[0-9a-f-]{36}", "", str(error.value)))
+    assert answers[0] == answers[1]
+
+
+@pytest.mark.parametrize("made_by", ["the view of a collection", "a page save"])
+def test_a_folder_that_a_save_makes_on_the_new_paths_does_not_refuse_the_create(service, monkeypatch, made_by):
     root, folder = service.root, "Knowledge Base/Records/Health"
 
     def save():
-        if first == "collection":
+        if made_by == "a page save":
+            call(root, "manage_memory_file", operation="create", path=f"{folder}/plain.md", content="# Plain\n")
+        else:
             weekly = sqlite_text(manifest_text().replace(CID, WEEKLY).replace("title: Work", "title: Weekly"))
             call(root, "record_memory", action="create", manifest_path=f"{folder}/Weekly/_collection.md",
                  manifest_text=weekly, why="summary")
-        else:
-            call(root, "manage_memory_file", operation="create", path=f"{folder}/plain.md", content="# Plain\n")
         _until(lambda: (root / folder).is_dir(), seconds=30)
 
     done = after_the_listing(monkeypatch, root, save)
+    walks = file_walks(monkeypatch, root)
     created = call(root, "record_memory", action="create", manifest_path=f"{folder}/Daily/_collection.md",
                    manifest_text=DAILY_TEXT, why="summary", response_detail="full")
     assert done and operational(created)["status"] == "committed" and DAILY in routed(root)
+    # The marker names the stored collection whose view made the folder, so that folder needs no walk.
+    assert ((True, True) in walks) is (made_by == "a page save")
 
 
-def test_the_new_collections_own_paths_are_looked_at_again_before_its_marker(service, monkeypatch):
-    """A declaration that arrives there after the commit keeps the marker as it was, and the create pending."""
-    root, recover, wrote = service.root, admission._recover_create, []
-    cutovers_wait(monkeypatch)
+@pytest.fixture
+def walking_create(service, monkeypatch):
+    """A create of Daily that stays in its walk until `go_on()`, which returns its answer."""
+    root, walk = service.root, artifact_census.vault_listing
+    walking, released = threading.Event(), threading.Event()
 
-    def recovered(writer):
-        found = recover(writer)
-        if not wrote:
-            wrote.append(True)
-            _another_program_writes(root, DAILY_PATH, OVERLAP_TEXT.replace(DAILY_SOURCE, "Items"))
-        return found
+    def stopped(*args, **kwargs):
+        if not walking.is_set():  # the create's own walk; the look-up of a row's title may walk too
+            walking.set()
+            assert released.wait(60)
+        return walk(*args, **kwargs)
 
-    monkeypatch.setattr(admission, "_recover_create", recovered)
-    created = create_daily(root)
+    def go_on():
+        assert not creating.done()
+        released.set()
+        return creating.result(60)
 
-    assert wrote and operational(created)["status"] == "committed"
-    assert created["warnings"][0].startswith("collection_publication_pending")
-    assert DAILY not in routed(root) and authority.PENDING_CREATE in store_meta(root)
+    monkeypatch.setattr(artifact_census, "vault_listing", stopped)
+    write_intake.start(root)
+    with ThreadPoolExecutor(1) as pool:
+        creating = pool.submit(create_daily, root)
+        try:
+            assert walking.wait(30)
+            yield SimpleNamespace(root=root, go_on=go_on)
+        finally:
+            released.set()
+            write_intake.stop(root)
+
+
+@pytest.mark.parametrize("selector", ["Daily", DAILY_PATH], ids=["title", "path"])
+@pytest.mark.parametrize("answers", ["within a budget", "with an intake", "neither"])
+def test_rows_that_arrive_during_the_walk_of_their_create_answer_busy(walking_create, monkeypatch, answers, selector):
+    """Defect: nothing listed the create as in flight while it walked, so an agent that sent a create and its first
+    rows together heard for the rows that no such collection exists. A row that queued instead ran before the
+    create, which then queued behind it, and failed."""
+    root = walking_create.root
+    if answers == "within a budget":
+        monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    row = {"action": "append", "collection": selector, "item": {"title": "First row"}, "why": "row",
+           **({"idempotency_key": "first-row"} if answers == "with an intake" else {})}
+
+    refused(lambda: call(root, "record_memory", **row), "COLLECTION_STORE_BUSY")
+    assert operational(walking_create.go_on())["status"] == "committed"
+
+    assert call(root, "record_memory", **row)["outcome"] == "committed"
+    rows = call(root, "record_memory", action="query", collection="Daily", columns=["title"])["rows"]
+    assert [found["title"] for found in rows] == ["First row"]
+
+
+@pytest.mark.parametrize("collection,code", [("Nothing", "INVALID_COLLECTION_PATH"), (manifest_path(), None)],
+                         ids=["unknown", "stored"])
+def test_a_create_that_walks_changes_no_answer_about_another_collection(walking_create, collection, code):
+    row = {"action": "append", "collection": collection, "item": {"title": "Elsewhere"}, "why": "row"}
+    if code is None:
+        assert call(walking_create.root, "record_memory", **row)["outcome"] == "committed"
+    else:
+        refused(lambda: call(walking_create.root, "record_memory", **row), code)
+    walking_create.go_on()
 
 
 def test_the_store_thread_checks_the_files_when_it_finishes_a_create(service, monkeypatch, quick_retry):

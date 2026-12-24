@@ -8116,9 +8116,11 @@ def op_activate_context(
     # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
-    # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
-    from . import project_binding, read_next_action
+    from . import read_next_action
     from .vault_store import read as store_read_module
+
+    # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
+    from . import project_binding
 
     if workspace and (folder := project_binding.recall_folder(workspace)):
         workspace, found_repository = folder
@@ -19621,6 +19623,9 @@ def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[s
         from . import collection_refs, save_answer, write_intake
 
         collection = arguments.get("collection")
+        if isinstance(collection, str) and collection_refs.awaits_create(collection):
+            # Queued, it would run before the create, which is not queued yet, and fail.
+            return collection_refs.create_running()
         if not isinstance(collection, str) or any(arguments.get(name) is not None for name in _OWN_ROUTE_FIELDS):
             return None
         titled = collection_refs.names_a_title(collection)

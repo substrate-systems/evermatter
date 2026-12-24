@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from .. import held_fs, mutation_lock, request_budget, reserved_paths, vault
 from ..collection_store import preview, runtime
+from ..governance import artifact_census
 from . import mode, ownership, read, relationship_files, relationships, write
 
 if TYPE_CHECKING:
@@ -759,10 +760,10 @@ class Projector:
                 if body is None:
                     return  # a commit changed the page meanwhile; its intent comes up next pass
                 installed = self._with_authority(
-                    lambda check: _publish(
+                    lambda check: self._placed(facts.path, _publish(
                         filesystem, facts.path, body, disk, check,
                         allocation_root=self._root if facts.intent and facts.intent.media_allocation else None,
-                    ),
+                    )),
                     after=remember_block,
                 )
             related = self._project_relation_file(filesystem, intent, artifact, report)
@@ -925,6 +926,11 @@ class Projector:
         self._hold_edit(filesystem, report, facts, store_revision=store_revision)
         return False
 
+    def _placed(self, rel: str, installed: OnDisk) -> OnDisk:
+        """Name a page's file as it appears, while the pass still holds the boundary, to the creates that look for it."""
+        artifact_census.note_placed(self._root, [rel])
+        return installed
+
     def _project_move(
         self, filesystem: held_fs.HeldFilesystem, facts: Facts, report: PassReport
     ) -> None:
@@ -979,7 +985,8 @@ class Projector:
             and new_disk is None
         ):
             renamed = self._with_authority(
-                lambda check: _rename(filesystem, old.path, intent.path, old_disk, check, in_place=in_place)
+                lambda check: self._placed(
+                    intent.path, _rename(filesystem, old.path, intent.path, old_disk, check, in_place=in_place))
             )
             self._with_authority(
                 lambda check: _move_parts(filesystem, old.path, intent.path, check)
