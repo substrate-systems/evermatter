@@ -138,7 +138,8 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
         copied(f"{now['name']}.sqlite")
         shutil.rmtree(held / f"{now['name']}.files", ignore_errors=True)
         for folder in (RECORDS, authority.marker_path(vault_root).parent.relative_to(vault_root)):
-            shutil.copytree(vault_root / folder, held / f"{now['name']}.files" / folder)
+            shutil.copytree(vault_root / folder, held / f"{now['name']}.files" / folder,
+                            ignore=shutil.ignore_patterns(".exomem-collection-stage-*"))  # an installation takes these away
 
     def prepare(*args: Any, **named: Any) -> Any:
         if "name" in now:

@@ -221,18 +221,27 @@ fn is_simple(store: &Connection, target: &Target) -> Result<(), Refusal> {
          AND EXISTS(SELECT 1 FROM query_projection_mappings q JOIN collections c USING(collection_id) \
          WHERE c.collection_id=?1 AND q.state='ready' AND q.plan_hash=c.query_plan_hash) \
          AND EXISTS(SELECT 1 FROM query_cursor_state WHERE collection_id=?1) \
-         AND EXISTS(SELECT 1 FROM store_meta WHERE key='sensitivity_links:'||?1 AND value LIKE ?3||':%') \
-         AND NOT EXISTS(SELECT 1 FROM sensitivity_items i JOIN sensitivity_support s ON s.item_id=i.item_id \
-         WHERE s.basis='own' AND s.class=?4 AND i.key IN (\
+         AND EXISTS(SELECT 1 FROM store_meta WHERE key='sensitivity_links:'||?1 AND value LIKE ?3||':%')",
+        params![target.found.id, unmarked, target.manifest_version],
+        |row| row.get(0),
+    )?;
+    let id = &target.found.id;
+    require(is_simple && !keeps_refused(store, id)? && !has_unknown_page(store, id)?, CollectionShape)
+}
+
+/// Whether a page of the collection has a class of its own that nobody knows. Python reads such a page again after a
+/// revision (`sensitivity_lineage.owe_changed_collections`). The store thread marks a page, which moves no counter.
+fn has_unknown_page(store: &Connection, id: &str) -> rusqlite::Result<bool> {
+    store.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sensitivity_items i JOIN sensitivity_support s ON s.item_id=i.item_id \
+         WHERE s.basis='own' AND s.class=?2 AND i.key IN (\
          SELECT path FROM projection_state WHERE collection_id=?1 AND kind!='held' \
          UNION SELECT view_path FROM items WHERE collection_id=?1 AND view_path IS NOT NULL \
          UNION SELECT manifest_path FROM collections WHERE collection_id=?1 \
          UNION SELECT source_path FROM collections WHERE collection_id=?1))",
-        // Python reads a page again that had no known class of its own (`owe_changed_collections`).
-        params![target.found.id, unmarked, target.manifest_version, UNKNOWN_CLASS],
+        params![id, UNKNOWN_CLASS],
         |row| row.get(0),
-    )?;
-    require(is_simple && !keeps_refused(store, &target.found.id)?, CollectionShape)
+    )
 }
 
 /// Whether the plan's rows get another end of their window (`date_index._unchanged`). A field that no row had changes
@@ -317,7 +326,8 @@ impl Revision {
     pub fn commit(self, tx: &Connection, at_ns: i64, asker: &Asker, save: &mut Save) -> Result<(), Refusal> {
         let target = &save.target;
         // A row that is refused and kept moves no counter of the store, so the plan is not made anew for it.
-        if !target.stands(tx)? || keeps_refused(tx, &target.found.id)? {
+        let id = &target.found.id;
+        if !target.stands(tx)? || keeps_refused(tx, id)? || has_unknown_page(tx, id)? {
             return Err(Refusal::Conflict);
         }
         let at = timeline::written(at_ns);
@@ -327,7 +337,6 @@ impl Revision {
         };
         // It proves the heads that the transaction goes on from. The event of a revision has a form of its own.
         let mut link = entry.link(tx)?;
-        let id = &target.found.id;
         let (version, generation) = (target.manifest_version + 1, target.found.revision + 1);
         link.event = digest("exomem-collection-event:v1", &J::obj([
             ("transition_id", J::str(&self.transition)), ("collection_id", J::str(id)), ("operation", J::str(OPERATION)),

@@ -236,6 +236,7 @@ def _parts() -> tuple[_Part, ...]:
         _Part("note", None, _registries, lambda root, _store: notes.rules(root)),
         _Part("note", "editor", _editor, lambda root, _store: notes.editor(root)),
         _Part("note", "loose", _loose, notes.loose),
+        _Part("note", "has_torn_file", _outside, notes.has_torn_file),
         _Part("note", "routing", _routing, notes.routing),
         _Part("note", "new", _new, lambda root, _store: notes.new(root), only_for="new_page"),
         _Part("note", "listing", _listing, notes.listing, only_for="new_page"),

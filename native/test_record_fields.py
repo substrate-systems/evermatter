@@ -386,6 +386,9 @@ def test_a_save_that_adds_fields_stores_what_python_stores(served, binary):  # n
     saves._again(served, "written_page", "two_fields")  # noqa: SLF001
     page = served / "written_page.files" / WORKS
     page.write_bytes(page.read_bytes() + b"I asked Ines.\n")
+    saves._again(served, "unknown_page", "two_fields")  # noqa: SLF001
+    with closing(sqlite3.connect(served / "unknown_page.sqlite")) as conn:
+        conn.executescript(MOVED["a_page_without_a_known_class"])
     asked = [binary, "--exact", DRIVER, "--ignored", "--nocapture"]
     subprocess.run(asked, check=True, env={**os.environ, "EVERMATTER_RECORD_CAPTURES": str(served)})  # noqa: S603
 
@@ -397,6 +400,7 @@ def test_a_save_that_adds_fields_stores_what_python_stores(served, binary):  # n
         assert tables(served / f"moved_{name}.sqlite") == before[name], name
     for name in ("asked_first", "written_page", "no_order", "another_order"):
         assert _made(served, name) == {"refused": "args_unported"}, name
+    assert _made(served, "unknown_page") == {"refused": "collection_shape"}
 
     # What the cases are for: most of the saves that are equal made two transactions, and a few had one to make.
     leaves = {case.name: _made(served, case.name)["terminal"]["leaf_result"] for case in CASES if case.reason is None}

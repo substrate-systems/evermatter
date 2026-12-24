@@ -12,7 +12,7 @@ use crate::model::PageRef;
 use crate::protocol::Reason;
 use crate::sha256::hex_digest;
 
-/// `write.Origin.GOVERNED`.
+/// How the audit row names a governed save (`write.Origin`).
 const ORIGIN: &str = "governed write";
 /// `path_keys.FOLD_VERSION`: the rule of the stored case keys, which the store records with its Unicode version.
 const FOLD: i64 = 2;
