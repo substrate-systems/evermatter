@@ -21,4 +21,4 @@ No writable scope or inbox SHALL admit `_access.yaml` as the target of a restric
 
 #### Scenario: A page is named after the access file
 - **WHEN** a page called `_access.yaml.md` is moved, or describes the access file as its original
-- **THEN** the page moves alone, and no move, offload, conversion or check of the originals replaces the access file or takes it off the disk
+- **THEN** the page moves alone, and no move, offload, conversion or check of the originals replaces the access file or takes it off the disk, and an export adds no access file

@@ -162,7 +162,11 @@ def holds_access_rules(vault_root: Path, rel_path: str) -> bool:
 
 
 def _portable(path: str) -> str:
-    return unicodedata.normalize("NFKC", path).casefold()
+    """`path` as the most lenient disk opens it.
+
+    It folds case, character forms, a backslash for a slash, and `.` and `..` names.
+    """
+    return posixpath.normpath(unicodedata.normalize("NFKC", path).replace("\\", "/")).casefold()
 
 
 def _load_config(vault_root: Path) -> dict[str, list[str]]:

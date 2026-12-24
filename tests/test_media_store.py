@@ -1756,6 +1756,31 @@ def test_a_copy_of_a_companion_page_lists_its_evicted_original_once(vault: Path,
     assert listed == [path.relative_to(vault).as_posix()]
 
 
+@pytest.mark.parametrize(
+    ("name", "listed"), [("_access.yaml", False), ("Notes/spare.yaml", True)]
+)
+def test_a_page_that_names_the_access_file_adds_no_rules_to_an_export(
+    vault: Path, selected_store, name, listed
+):
+    """A page there can carry the stored copy of any original of the vault."""
+    from evermatter import media_store
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    assert media_store.evict(vault, path)
+    original = path.relative_to(vault).as_posix()
+    page = path.with_name(f"{path.name}.md").read_text(encoding="utf-8")
+    named = vault / f"Knowledge Base/{name}.md"
+    named.write_text(page.replace(original, f"Knowledge Base/{name}"), encoding="utf-8")
+    binding = originals.binding_for(vault)
+    assert binding is not None
+
+    members = [member for member, *_rest in media_store.evicted_members(vault, binding)]
+
+    assert original in members
+    assert (f"Knowledge Base/{name}" in members) is listed
+
+
 def test_a_page_recovered_alone_from_its_withheld_original_keeps_offloads_working(
         vault: Path, selected_store, monkeypatch):
     """Catches the same unknown census after a confined recovery brings a companion page back alone: the page

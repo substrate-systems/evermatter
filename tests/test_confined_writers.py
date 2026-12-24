@@ -14,7 +14,7 @@ import dataclasses
 import hashlib
 import json
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -29,6 +29,7 @@ from test_connector_boundary import (
 from granted_writer import grant_writer
 
 from evermatter import (
+    access,
     artifact_lifecycle,
     cli_ops,
     commands,
@@ -45,6 +46,7 @@ from evermatter import (
 )
 from evermatter import schema as schema_module
 from evermatter.governance import connector_boundary, egress, membership, policy, principal
+from evermatter.preserve import _sidecar_paths
 
 RESIDUAL = "01ARZ3NDEKTSV4RRFFQ69G5FAY"
 OWN = "01ARZ3NDEKTSV4RRFFQ69G5FAZ"
@@ -670,6 +672,40 @@ def test_the_conversion_to_shared_originals_leaves_the_access_file(ruled, vault,
         original_conversion.convert(vault, dry_run=False, plan_id=plan["plan_id"])
 
     assert (vault / name).exists() is stays
+
+
+@pytest.mark.parametrize("spelling", [
+    "Knowledge Base\\_access.yaml",
+    "Knowledge Base\\.\\_access.yaml",
+    "Knowledge Base/Notes/../_access.yaml",
+    "knowledge base/_ACCESS.yaml", "Knowledge Base/_access.yaml/rules.md",
+])
+def test_each_spelling_that_a_disk_accepts_is_the_access_file(vault, spelling):
+    assert access.holds_access_rules(vault, spelling)
+    other = spelling.replace("_access", "_accesses").replace("_ACCESS", "_ACCESSES")
+    assert not access.holds_access_rules(vault, other)
+
+
+def test_the_conversion_leaves_the_access_file_that_a_page_names_as_windows_does(
+    ruled, vault, monkeypatch
+):
+    """Windows reads a backslash in a page's pointer as a separator, so the page binds the file."""
+    supported = frozenset(artifact_lifecycle.LIFECYCLE_IDS)
+    monkeypatch.setattr(artifact_lifecycle, "_supported", supported)
+    monkeypatch.setattr(originals, "companion_paths", lambda relative: tuple(
+        found.as_posix() for found in _sidecar_paths(PureWindowsPath(relative), protected=False)))
+    raw = (vault / ACCESS_FILE).read_bytes()
+    (vault / f"{ACCESS_FILE}.md").write_text(
+        "---\ntype: source\nevidence_file: 'Knowledge Base\\_access.yaml'\n"
+        f"binary_sha256: {hashlib.sha256(raw).hexdigest()}\n"
+        f"binary_size: {len(raw)}\n---\nText.\n",
+        encoding="utf-8")
+
+    with principal.library_scope():
+        plan = original_conversion.convert(vault)
+        original_conversion.convert(vault, dry_run=False, plan_id=plan["plan_id"])
+
+    assert (vault / ACCESS_FILE).read_bytes() == raw
 
 
 @pytest.mark.parametrize(("folder", "allowed"), [

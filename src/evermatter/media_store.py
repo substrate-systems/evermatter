@@ -35,6 +35,7 @@ from queue import Empty, Queue
 from typing import TYPE_CHECKING, BinaryIO, Protocol, TypeVar, cast
 
 from . import (
+    access,
     foreground_priority,
     held_fs,
     media_allowance,
@@ -3924,6 +3925,7 @@ def evicted_members(vault: Path, binding: originals.StoreBinding) -> Iterator[tu
     or a Trash payload's path beside its companion. A companion that cannot be read binds nothing, so the ledger, which keeps a row
     for each evicted path, gives the version of an original behind one. Raises `MEDIA_LEDGER_UNRESOLVED`
     when such a row does not hold a version of this store with its size. The caller holds the consistency guard.
+    The access file is no member: a page that names it must not add rules to the exported copy.
     """
     ledger = MediaJobStore(vault)
     counted: set[str] = set()
@@ -3933,7 +3935,8 @@ def evicted_members(vault: Path, binding: originals.StoreBinding) -> Iterator[tu
             vault, binding, unreadable=lambda path, _error: unreadable.add(path)):
         counted.add(ledger._relative(ledger.vault_root / binary.path))
         path = _payload_path(companion, binary, displaced)
-        if path not in yielded and not _on_volume(vault, path) and not _pool_holds(vault, binary):
+        if (path not in yielded and not access.holds_access_rules(vault, path)
+                and not _on_volume(vault, path) and not _pool_holds(vault, binary)):
             yielded.add(path)
             yield path, binary, reference
     if not unreadable:
@@ -3944,7 +3947,9 @@ def evicted_members(vault: Path, binding: originals.StoreBinding) -> Iterator[tu
         members, parameters = _logical_cache_members(vault, conn)
         rows = conn.execute(members, parameters).fetchall()
     for relative, key, sha256, size in rows:
-        if relative in counted or _on_volume(vault, relative) or not any(
+        if relative in counted or access.holds_access_rules(vault, relative):
+            continue
+        if _on_volume(vault, relative) or not any(
                 companion in unreadable for companion, _data in originals.companion_candidates(vault, relative)):
             continue
         try:
