@@ -3590,6 +3590,10 @@ write SHALL admit a span only when it is one of these:
   from either lineage key or any change to `reclassified_from`; an undo's
   removal is checked against the entry its forward move appended.
 
+A link in the frontmatter SHALL be compared as its YAML value reads, not as
+its escaped bytes. When an unquoted value cannot hold the new target, its span
+SHALL cover the whole value, which the write puts in single quotes.
+
 The write SHALL parse the page and compare its before and after spans. A
 collection value's span SHALL end at its last item's line, so a comment or
 blank line after it lies outside every span. Every byte outside an admitted,
@@ -3658,6 +3662,14 @@ the recorded before hash.
   page, so the withheld page holds no name
 - **AND** the preview, the reply and the written bytes are the same as without
   the withheld page
+
+#### Scenario: A new name needs an escape in the frontmatter
+
+- **WHEN** a move gives a page a name with an apostrophe or a quote mark, and
+  an append-only page links the old name inside a quoted frontmatter value
+- **THEN** the write escapes the new name by that value's quoting, and the
+  frontmatter reads as before with the new link
+- **AND** the undo of the move restores the page's bytes
 
 ### Requirement: A pointer field on an append-only page is corrected through a curation plan
 

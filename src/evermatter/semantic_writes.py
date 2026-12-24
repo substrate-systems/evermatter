@@ -27,6 +27,7 @@ from . import (
     capabilities,
     find_corpus,
     freshness,
+    header_links,
     lifecycle_statuses,
     memory_schema,
     metrics,
@@ -150,6 +151,8 @@ def rewrite_wikilinks_for_move(
     holding only such links is neither rewritten nor, when append-only, refused.
     `spellings` are the link keys that name the old path in another letter case
     (`vault.case_link_keys`, `vault.case_spellings`); they count as its exact path.
+    A link in the header is read and written through its value's YAML quoting (`header_links`), so
+    the header reads as before with the new link; an unquoted value that cannot hold it is quoted.
     """
     old_no_ext = obsidian_links.without_suffix(old_rel)
     # The extensionless original stays distinct from a companion ending in .md.md.
@@ -159,21 +162,19 @@ def rewrite_wikilinks_for_move(
     old_stripped = managed_relative(old_full)
     new_stripped = managed_relative(new_full)
     old_basename = old_no_ext.rsplit("/", 1)[-1]
-    if old_basename not in text and not any(key in text for key in spellings):
+    if not any(form in text for name in (old_basename, *spellings) for form in header_links.written_forms(name)):
         # Each target this move rewrites ends in the old basename, so a text without it holds none.
         # A batch asks this of every referring page for every move, and the link grammar below
         # costs more than this check.
         return text, 0
     new_basename = new_text.rsplit("/", 1)[-1]
     renamed = obsidian_links.without_suffix(new_rel).rsplit("/", 1)[-1] != old_basename
-    changed = 0
-    pieces: list[str] = []
-    kept = 0
+    quoting = header_links.LinkQuoting(text)
+    edits: list[tuple[int, int, str]] = []
     for start, end in vault.rewritable_link_ranges(text):
         # A link's target holds no `|`, so the first one starts its alias.
-        target, bar, label = text[start + 2 : end - 2].partition("|")
-        alias = bar + label
-        target = target.strip()
+        raw_target = text[start + 2 : end - 2].partition("|")[0]
+        target = quoting.read(start, raw_target).strip()
         target_path, marker, anchor = target.partition("#")
         anchor_suffix = f"#{anchor}" if marker else ""
         target_path = target_path.rstrip()
@@ -190,13 +191,9 @@ def rewrite_wikilinks_for_move(
             replacement = new_basename
         else:
             continue
-        rewritten = f"[[{replacement}{anchor_suffix}{alias}]]"
-        if rewritten != text[start:end]:
-            changed += 1
-            pieces += (text[kept:start], rewritten)
-            kept = end
-    pieces.append(text[kept:])
-    return "".join(pieces), changed
+        if replacement + anchor_suffix != quoting.read(start, raw_target):
+            edits.append((start + 2, start + 2 + len(raw_target), replacement + anchor_suffix))
+    return (quoting.splice(edits) if edits else text), len(edits)
 
 
 def _bounded_feedback_text(value: str, truncation: dict[str, int]) -> str:

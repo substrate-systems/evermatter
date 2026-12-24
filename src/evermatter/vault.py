@@ -9963,14 +9963,19 @@ def _scan_wikilinks(text: str) -> list[tuple[int, str, str]]:
     lockstep — a patched file's entries are byte-identical to what a fresh
     full rebuild would produce for that same file content. An origin carrier
     is attribution, not a link: its line never becomes a context any reader
-    of the target is shown (`provenance.without_carriers`).
+    of the target is shown (`provenance.without_carriers`). A header link's target is
+    what its value reads as, not its escaped bytes (`header_links`).
     """
-    from . import provenance
+    from . import header_links, provenance
 
     out: list[tuple[int, str, str]] = []
-    for lineno, line in enumerate(provenance.without_carriers(text).splitlines(), start=1):
+    scanned = provenance.without_carriers(text)
+    quoting = header_links.LinkQuoting(scanned)
+    at = 0
+    for lineno, line in enumerate(scanned.splitlines(keepends=True), start=1):
         for m in _WIKILINK_PATTERN.finditer(line):
-            out.append((lineno, line.strip()[:240], m.group(1).strip()))
+            out.append((lineno, line.strip()[:240], quoting.read(at + m.start(), m.group(1)).strip()))
+        at += len(line)
     return out
 
 
@@ -10454,6 +10459,7 @@ def store_inbound_wikilinks(
     before the check reads any of their bytes.
     """
     from .governance import egress, trusted_views
+    from .header_links import written_forms
     from .vault_store import read as store_read
 
     wanted = list(dict.fromkeys(targets))
@@ -10466,8 +10472,15 @@ def store_inbound_wikilinks(
     case_keys = _store_case_keys(
         conn, wanted, underived, visible, failed_only=restricted and omit_waiting,
     )
+    # A row that an earlier release derived keeps a quoted header link's escaped text (`Anna''s page`).
+    # It answers under the name it reads as until its page is derived again.
+    escaped = {
+        spelled: name for form in forms.values() for name in form[1:]
+        for spelled in written_forms(name) if spelled != name
+    }
     keys = list(dict.fromkeys([
         *(key for form in forms.values() for key in form[1:]),
+        *escaped,
         *(key for found in case_keys.values() for key in found),
     ]))
     stems = list(dict.fromkeys(form[3] for form in forms.values()))
@@ -10494,7 +10507,11 @@ def store_inbound_wikilinks(
                 f"SELECT path FROM {names} WHERE stem IN ({', '.join('?' * len(chunk))})",
                 chunk,
             ) if path not in underived)
-    wanted_keys, wanted_stems = set(keys), set(stems)
+    rows = [
+        (*row[:4], row[4].replace(row[5], escaped[row[5]]), escaped[row[5]]) if row[5] in escaped else row
+        for row in rows
+    ]
+    wanted_keys, wanted_stems = set(keys) - escaped.keys(), set(stems)
     for path, given in underived.items():
         if given is None:
             continue
@@ -10910,8 +10927,14 @@ def case_reached(
 
 
 def link_keys(text: str) -> set[str]:
-    """The keys of the live links in `text`."""
-    return {link_page_key(text[start + 2 : end - 2]) for start, end in rewritable_link_ranges(text)}
+    """The keys of the live links in `text`, a header link's as its value reads (`header_links`)."""
+    from .header_links import LinkQuoting
+
+    quoting = LinkQuoting(text)
+    return {
+        link_page_key(quoting.read(start, text[start + 2 : end - 2]))
+        for start, end in rewritable_link_ranges(text)
+    }
 
 
 def dead_case_keys(vault_root: Path, old_rel: str, spellings: Collection[str]) -> frozenset[str]:

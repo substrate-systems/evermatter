@@ -35,7 +35,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from . import obsidian_links, page_fields, page_lineage, private_state, vault
+from . import header_links, obsidian_links, page_fields, page_lineage, private_state, vault
 from .kbdir import managed_form, managed_relative
 
 #: The owner-only store under the vault's state directory that holds the records.
@@ -172,11 +172,14 @@ def _link_spans(
     after: str,
     offsets: tuple[int, int],
     same_page: Callable[[str, str], bool],
+    quoting: tuple[header_links.LinkQuoting, header_links.LinkQuoting] | None = None,
 ) -> list[Span]:
     """The link-target spans by which `after` differs from `before`, or a refusal.
 
     The two texts must hold the same links in the same order with identical bytes between and
-    around their targets; a changed target must name the same page in both forms.
+    around their targets; a changed target must name the same page in both forms. `quoting` reads
+    the links of a header entry of the two pages, which begins at `offsets`: a target is compared as
+    its value reads, and an unquoted value that the new target forced into quotes is one span.
     """
     from .provenance import in_carrier
 
@@ -189,16 +192,39 @@ def _link_spans(
     spans: list[Span] = []
     old_at = new_at = 0
     for old, new in zip(old_links, new_links, strict=True):
+        if old.start() < old_at:
+            continue  # inside the value that the span before this link covers
         old_start, old_end = old.span(1)
         new_start, new_end = new.span(1)
+        if quoting is not None:
+            was, now = (
+                reader.value_at(offset + link.start())
+                for reader, offset, link in zip(quoting, offsets, (old, new), strict=True)
+            )
+            if was is not None and now is not None and was.style in ("", "[") and now.style == "'":
+                old_start, new_start = was.start - offsets[0], now.start - offsets[1]
+                if before[old_at:old_start] != after[new_at:new_start]:
+                    raise _refuse(rel, "text outside a link target")
+                if not _link_spans(rel, was.text, now.text, (0, 0), same_page):
+                    raise _refuse(rel, "text outside a link target")
+                old_at, new_at = was.end - offsets[0], now.end - offsets[1]
+                spans.append(Span(
+                    LINK_SPAN, old.group(1).partition("#")[0].strip(),
+                    was.start, now.start, before[old_start:old_at], after[new_start:new_at],
+                ))
+                continue
         if before[old_at:old_start] != after[new_at:new_start]:
             raise _refuse(rel, "text outside a link target")
         old_target, new_target = old.group(1), new.group(1)
         if old_target != new_target:
             if in_old_carrier(old.start(), old.end()):
                 raise _refuse(rel, "a link inside an origin carrier")
-            old_path, old_mark, old_anchor = old_target.partition("#")
-            new_path, new_mark, new_anchor = new_target.partition("#")
+            old_read, new_read = old_target, new_target
+            if quoting is not None:
+                old_read = quoting[0].read(offsets[0] + old.start(), old_target)
+                new_read = quoting[1].read(offsets[1] + new.start(), new_target)
+            old_path, old_mark, old_anchor = old_read.partition("#")
+            new_path, new_mark, new_anchor = new_read.partition("#")
             if (old_mark, old_anchor) != (new_mark, new_anchor) or not same_page(
                 old_path.strip(), new_path.strip()
             ):
@@ -417,6 +443,7 @@ def prove(
         old_spans, new_spans = frontmatter_entry_spans(old_yaml), frontmatter_entry_spans(new_yaml)
     except FrontmatterSpliceError as error:
         raise PointerWriteError(error.code, error.reason) from error
+    quoting = (header_links.LinkQuoting(before), header_links.LinkQuoting(after))
     pointers = page_fields.pointer_fields(vault_root)
     admitted = {name for name in declared.fields if name in pointers}
     writers = page_fields.writers(vault_root) if admitted else {}
@@ -458,7 +485,7 @@ def prove(
                 _link_spans(
                     rel, old_entry, new_entry,
                     (old_start + old_spans[key][0], new_start + new_spans[key][0]),
-                    matcher,
+                    matcher, quoting,
                 )
             )
         else:
