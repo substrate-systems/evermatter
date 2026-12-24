@@ -208,6 +208,17 @@ def test_the_files_of_a_save_are_held_once_around_both_writers(
                      "only python": ["held", "python", "let go"]}[by]
 
 
+@pytest.mark.parametrize(("size", "is_python"), [("600", True), ("131072", False), ("no number", False)])
+def test_a_log_that_the_owner_keeps_short_is_written_by_python(
+    size: str, is_python: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches an activity log that grows past the size that the owner set, because the core has a size of its own."""
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", size)
+    with pytest.raises(save_route._Passed) as passed:
+        save_route._request(None, tmp_path, "save_evidence", "a token", key=None, public_key=None)
+    assert (str(passed.value) == "log_rotation") is is_python
+
+
 def test_a_text_holds_no_file_and_is_compared_after_its_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Catches a text that the core stored beside one that the person has already, with no word of it."""
     steps: list[object] = []

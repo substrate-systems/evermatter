@@ -449,10 +449,12 @@ def _request(
     manager: LeaseManager, root: Path, public: str, token: str, *, key: str | None, public_key: str | None,
 ) -> tuple[Route, dict[str, Any]]:
     """The route of this save and what it tells the core, once the save's claim holds ``token``."""
-    from . import save_state_rows, write_intake, writer_lease
+    from . import save_state_rows, vault, write_intake, writer_lease
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
+    if vault._log_rotate_bytes() != vault.LOG_ROTATE_BYTES_DEFAULT:
+        raise _Passed("log_rotation")  # the core knows no other size at which the log is rotated
     who, trace = effective_principal(), writer_lease.active_mutation_trace()
     if not raw_protection.is_owner(who):
         raise _Passed("not_owner")
