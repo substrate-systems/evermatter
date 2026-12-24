@@ -427,6 +427,20 @@ from evermatter.collection_store import connection
 store = sqlite3.connect(connection.store_path(Path(os.environ["EVERMATTER_VAULT_PATH"])))
 print(json.dumps(store.execute("SELECT (SELECT value FROM store_meta WHERE key = 'core.commits'), revision FROM store_mode").fetchone()))
 """
+#: Whether another process has a transaction open that writes to the store.
+WRITING = """
+import json, os, sqlite3
+from pathlib import Path
+from evermatter.collection_store import connection
+store = sqlite3.connect(connection.store_path(Path(os.environ["EVERMATTER_VAULT_PATH"])), timeout=0, isolation_level=None)
+try:
+    store.execute("BEGIN IMMEDIATE")
+except sqlite3.OperationalError as error:
+    print(json.dumps(str(error)))
+else:
+    store.execute("ROLLBACK")
+    print(json.dumps("nobody writes"))
+"""
 
 
 def test_a_core_that_the_service_cannot_stop_saves_nothing_once_the_service_is_gone(service: Service) -> None:
@@ -453,8 +467,7 @@ def test_a_core_that_the_service_cannot_stop_saves_nothing_once_the_service_is_g
         while service.left() != [engine] and time.monotonic() < ends:
             time.sleep(0.1)
         assert service.left() == [engine], "the service did not end beside a core that it cannot stop"
-        logs = "".join(log.read_text(errors="replace") for log in (service.log, *(service.root / "logs").glob("*.log")))
-        assert "the save core could not be stopped" in logs, "control: the shutdown did not meet the core"
+        assert service.run(WRITING) == "database is locked", "control: the core stands in no transaction"
 
         before = service.run(MOVED)
         os.kill(engine, signal.SIGCONT)
