@@ -1506,7 +1506,8 @@ def _served_map(
                         _OWNER_MAPS[family] = (held[0], owner)
         elif compiled.view.state_available and catalogue.token() == exact[0]:
             _publish(family, exact, owner)
-    if deferring and not hit and not anew:
+    # A map of older rows can be the one for this key: a request or a pass built it while no fold had come through.
+    if deferring and (not hit or prepared.unlisted) and not anew:
         _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family)
     if stale:
         read_door.left_behind()

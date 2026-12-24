@@ -62,6 +62,8 @@ A row of a page, a collection or a plan item that the reply shows MUST be compar
 
 A reply from older rows MUST say so in both processes, in the same fields and words: `map.stale`, `generation.index_stale`, the state that the older rows were built from, and one sentence in `limits`. That sentence MUST say that entries may be old or missing. No other sentence and no cut to the caller's size may displace it.
 
+After such a reply from either process the worker MUST ask for the builds that would bring the rows forward, unless one of them runs or waits, or the rows have moved on since. No reply of the core waits for that, and a build that keeps failing MUST NOT run more often than its usual gap allows.
+
 #### Scenario: A note that has nothing to do with the turn was saved
 
 - **GIVEN** a note that was saved after the index and the catalogue were built
@@ -80,6 +82,13 @@ A reply from older rows MUST say so in both processes, in the same fields and wo
 - **GIVEN** a page on the map that was deleted, moved or excluded after the catalogue was built
 - **WHEN** a recall comes before the catalogue follows
 - **THEN** no reply of the core names that page
+
+#### Scenario: The build after a save failed
+
+- **GIVEN** a save whose index or catalogue build failed, and no later save
+- **WHEN** a recall is answered from the older rows
+- **THEN** the worker schedules the missing build
+- **AND** once it is done, the next recall no longer says that it is stale
 
 #### Scenario: Four other sentences apply
 
