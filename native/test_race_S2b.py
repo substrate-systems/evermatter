@@ -457,7 +457,9 @@ def _derive_again(vault: Path, store: Path) -> dict[str, list[str]]:
         again = save_audit_child.Again(conn, vault)
         pages = [path for (path,) in conn.execute("SELECT path FROM store_pages ORDER BY path").fetchall()]
         judged = {path: again.page(path) for path in pages}
-        return {path: sorted({*(diff.cls for diff in verdict.diffs), *unjudged}) for path, (verdict, unjudged) in judged.items()}
+        # No row says when a file was written, so its time is never judged. Any other column left out is told.
+        return {path: sorted({*(diff.cls for diff in verdict.diffs), *unjudged} - {"pages.mtime_ns"})
+                for path, (verdict, unjudged) in judged.items()}
 
 
 # --- the runs ---------------------------------------------------------------------------------
