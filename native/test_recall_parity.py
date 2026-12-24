@@ -708,6 +708,7 @@ def store_key(root: Path) -> str:
 def test_a_collection_that_changed_since_the_index_is_left_to_python(vault_root, engine, monkeypatch, register):  # noqa: F811
     """The store's key covers no manifest, so an index at that key can still call a collection by the title of before.
     Catches a recall that repeats it, and a map that lists the collection as it was."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # a page is cited by what the corpus holds
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
     path, turn = f"{LEDGER}/_collection.md", "What does the Beacon ledger say?"
@@ -762,14 +763,15 @@ def test_a_collection_that_changed_since_the_index_is_left_to_python(vault_root,
 def test_a_source_replaced_since_the_index_gives_no_state(vault_root, engine, monkeypatch):  # noqa: F811
     """A receipt alone replaces a Source, and it moves no key. Catches a map whose state still quotes the title of that
     Source, because the index has its link to the page that the state is of."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # a page is cited by what the corpus holds
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
     identity = "5d3c1f0a-7b1e-4c57-9f3b-0000000000b7"
     linking = "\n\n## Summary\n\nThe [[Lantern glassworks]] cuts the panes.\n"
     pages = LOOSE | {
-        "Knowledge Base/Entities/Organizations/Lantern glassworks.md":
-            "---\ntype: entity\nentity_type: organization\nstatus: active\nupdated: 2026-09-01\n---\n\n# Lantern glassworks\n\n"
-            "## Summary\n\nCuts panes for lanterns.\n",
+        # A thing without a status of its own. An entity never takes its state from a note, and a status would be the state.
+        "Knowledge Base/Products/Lantern glassworks.md":
+            "---\ntype: note\nupdated: 2026-09-01\n---\n\n# Lantern glassworks\n\n## Summary\n\nCuts panes for lanterns.\n",
         f"{NOTES}/pane-order.md":
             f"---\ntype: insight\nstatus: active\nupdated: 2026-09-02\n---\n\n# Pane order for the tower{linking}",
         "Knowledge Base/Sources/Articles/pane-talk.md":
