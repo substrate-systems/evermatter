@@ -30,6 +30,9 @@ from . import read_door
 COPIES = 8
 #: What a door does after so many deadlines in a row, or under memory pressure: it rests, and then it tries again.
 DEADLINES = 3
+#: The names that rest after fewer. The hook of a coding agent stops asking for a while after two fetches in a row that
+#: took too long, so it never meets a second slow door.
+_DEADLINES_OF = {read_door.RECALL_REST: 1}
 REST_SECONDS = 600.0
 #: How many times longer than the last comparison of a served reply took the next one of its command waits. One runs at
 #: a time, so for each command they take at most a fiftieth of one worker thread.
@@ -42,7 +45,8 @@ _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
 #: does not even ask an engine again right after it ran out of time.
 _UNASKED_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
     "engine_unavailable", "slots", "surface", "not_owner", "not_dispatched", "not_a_read", "saves_pending",
-    "graph_enrich_unported", "projects_unported", "reranker", "recall_state_behind", "door_unreachable")
+    "graph_enrich_unported", "projects_unported", "reranker", "recall_state_behind", "door_unreachable", "level_alone",
+    "authorization_session")
 
 
 async def held_body(
@@ -66,11 +70,12 @@ async def held_body(
 
 
 class Rest:
-    """Whether a door is left alone for now. ``DEADLINES`` reads in a row that ran out of time, or one that found memory
+    """Whether a door is left alone for now. ``deadlines`` reads in a row that ran out of time, or one that found memory
     short, begin a rest of ``REST_SECONDS``. After it one more such read begins the next rest, and any other answer ends
     it."""
 
-    def __init__(self) -> None:
+    def __init__(self, deadlines: int = DEADLINES) -> None:
+        self._deadlines = deadlines
         #: Why the door rests, until a read after the rest's time says that it need not.
         self.reason: str | None = None
         self.until = 0.0
@@ -99,7 +104,7 @@ class Rest:
             return  # An answer that began before the rest does not shorten it.
         else:
             self._late = 0
-        if reason == "memory" or self._late >= DEADLINES:
+        if reason == "memory" or self._late >= self._deadlines:
             self.reason, self.until = "memory" if reason == "memory" else "deadlines", time.monotonic() + REST_SECONDS
         else:
             self.reason = None
@@ -107,6 +112,19 @@ class Rest:
     def as_json(self) -> dict[str, str]:
         ends = datetime.fromtimestamp(time.time() + self.until - time.monotonic(), UTC)
         return {"reason": self.reason, "until": ends.isoformat(timespec="seconds")}
+
+
+def rests_after(command: str) -> int:
+    """How many reads of a command in a row may run out of time before its callers are spared the door."""
+    return _DEADLINES_OF.get(command, DEADLINES)
+
+
+class _Rests(defaultdict[str, Rest]):
+    """The rest of each command that is on."""
+
+    def __missing__(self, command: str) -> Rest:
+        self[command] = rest = Rest(rests_after(command))
+        return rest
 
 
 @dataclass(frozen=True)
@@ -203,7 +221,7 @@ class DoorUpstream:
         self._handed_back: dict[tuple[str, str], list[float]] = {}
         self._release: str | None = None
         #: The rest of each command that is on. A command whose reads are quick says nothing about a slow one's.
-        self._rests: defaultdict[str, Rest] = defaultdict(Rest)
+        self._rests = _Rests()
         #: The requests a door last asked copies of. They count while no door is ready, too.
         self._shadowed = read_door.Routes()
         self._shadows = False
@@ -243,8 +261,8 @@ class DoorUpstream:
         """The door's whole reply, or the header that tells the worker why there is none, and the copy that times the
         worker's answer. The caller ends that copy in any case.
 
-        A door that is gone or silent past its budget loses its routes until it answers a probe again. A reply that
-        comes later goes nowhere. A command that rests is not asked, so nobody waits for it.
+        A door that is gone or silent past its budget loses its routes until it answers a probe again (but see ``_ask``).
+        A reply that comes later goes nowhere. A command that rests is not asked, so nobody waits for it.
         """
         started, command = time.monotonic(), self.routes.command(scope, body)
         rest, reason = self._rests[command], RESTING
@@ -271,16 +289,19 @@ class DoorUpstream:
         return header, Copy(body, command, reason, self._count_handed_back)
 
     async def _ask(self, command: str, request: httpx.Request) -> tuple[None, DoorReply] | tuple[str, None]:
-        """The door's reply within its budget, or why there is none."""
+        """The door's reply within its budget, or why there is none.
+
+        A door that is silent past a time of the command's own is late for that command alone, which then rests."""
         try:
-            async with asyncio.timeout((read_door.budget_ms(command) + read_door.SILENCE_MS) / 1000):
+            async with asyncio.timeout((read_door.budget_ms(command) + read_door.silence_ms(command)) / 1000):
                 response = await self._client.send(request, stream=True)
                 try:
                     content = b"".join([chunk async for chunk in response.aiter_raw()])
                 finally:
                     await response.aclose()
         except TimeoutError:
-            self.routes = None
+            if command not in read_door.SILENCES_MS:
+                self.routes = None
             return "door_silent", None
         except httpx.HTTPError:
             self.routes = None

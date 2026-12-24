@@ -125,6 +125,13 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 
 **A door that is late again and again** rests, so that a slow engine does not make every read wait. The rule and its numbers are the shadow's: three reads in a row without an answer in time begin a rest of ten minutes. Each command that is `on` rests for itself, because the quick reads of one say nothing about the slow reads of another. During the rest the worker answers the command's reads at once, and each counts as handed back (`resting`). After it, one read tries the door while the worker answers all others. If that read is late too, the next rest begins. If the engine never got it, the next read tries. Any other answer ends the rest, and so does a door of another release. The status names the command, the reason and the end of the rest.
 
+**The hook's recall over REST.** The hook of a coding agent fetches its context by a POST to `/api/recall_context` or `/api/activate_context`.
+- *A name of its own.* For the door these recalls are `activate_context_rest`, with the switch `EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST`, `off` by default. Its counts, its rest and its withdrawal are its own, so neither surface switches the other on or takes it from the door. The command stays `activate_context` in every log row and receipt. Every other read over REST stays with the worker (`surface`).
+- *Time.* The hook waits 800 ms in all, and asks for no context for a while after two fetches in a row that took longer. So the door gets at most half of that: a budget of 300 ms and a silence of 100 ms. Inside the budget 100 ms are kept for the release, and the engine may answer 50 ms late. One read that runs out of time begins the rest of this name, not three. A door that is silent for these 400 ms keeps its routes for the other commands, whose callers wait longer. A copy has the long budget of every recall, and its shadow rests after three.
+- *Passes of its own.* `level_alone`: the hook asks for its person's saved level and nothing else, which Python answers before it reads anything. `authorization_session`: only the worker resolves such a credential. And a request of anyone but the owner goes back (`not_owner`) before the door reads anything for it, so no other caller can take the door's time from the hook.
+- *Without a turn.* The engine is asked with an empty turn, over MCP too. The worker then ranks nothing and writes no receipt for the collections that its reply names, so the door writes none either.
+- *Records.* The door hands the worker the ledger row that the worker writes for a recall over REST, and what the latency watch counts. When the worker answers once more only for a comparison, that read leaves no ledger row and no count, because the caller's request has its own.
+
 **When something fails** while a command is `on`, the worker answers, and the caller loses only time:
 
 | What fails | The worker starts | What the status says |
@@ -138,6 +145,7 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 | The lease coordinator refuses the credential, or does not answer | after 1.2 seconds at most. A door that is still starting asks for no request | `coordinator_refused` or `coordinator_unavailable` |
 | The door is dead | at once | `door_unreachable`. The manager starts another |
 | The door hangs | after 1.2 seconds | `door_silent`. The manager ends it after three probes without an answer |
+| The engine or the door hangs at a recall over REST | after 0.4 seconds at most, and at once for ten minutes from then on | `engine_timeout` or `door_silent`, and then `resting` |
 | Three reads of a command in a row are late | at once, for ten minutes | `resting`, with the reason and the end of the rest |
 | A second read confirms that a served reply was wrong | at once, for the rest of the release or until its owner clears it | `withdrawn`, with the classes and the time |
 | The owner sees a wrong reply and withdraws the command | at once, for as long | `withdrawn`, with the class `owner` and the time |
