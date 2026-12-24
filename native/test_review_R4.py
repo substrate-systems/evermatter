@@ -13,10 +13,12 @@ import io
 import json
 import random
 import re
+import sqlite3
 import struct
 import sys
 import time
 import zlib
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -57,12 +59,14 @@ from test_search_parity import (  # noqa: E402
     linked,
     public_call,
     python_search,
+    same_deep_search,
     serving,
     settled,
 )
 from test_vector_search_parity import embedded, install_encoder, warmed  # noqa: E402
 
 from evermatter import (  # noqa: E402
+    commands,
     find,
     index_paths,
     preserve,
@@ -73,7 +77,8 @@ from evermatter import (  # noqa: E402
     sidecar_store,
     source_corrections,
 )
-from evermatter.vault_store import vectors  # noqa: E402
+from evermatter.vault_store import connection, derive, vectors  # noqa: E402
+from evermatter.vault_store import read as store_read  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -213,14 +218,85 @@ def test_a_search_says_so_when_its_only_note_still_waits_for_its_vectors(vault_r
         early = await python_search(client, search)
         monkeypatch.setattr(vectors, "drain", drain)
         await embedded(vault_root)
-        assert titles(await python_search(client, search)) == ["Quay ladder"], "control: with its vectors the note is found"
+        later = await python_search(client, search)
+        assert titles(later) == ["Quay ladder"] and "notice" not in later, f"control: with its vectors the note is found: {later}"
         assert titles(early) == [], "control: without them it is not"
-        assert early.keys() & {"warming", "degraded"}, early
+        # The public reply says a gap in one sentence, in place of the engine's own keys for it.
+        assert early.get("notice") == commands._SEARCH_NOTICE_WARMING, early  # noqa: SLF001
 
     with_vectors(vault_root, engine, tmp_path, monkeypatch, scenario)
 
 
 @VECTORS
+@BOTH
+def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(side, monkeypatch):  # noqa: F811
+    """The store keeps the bytes of a page that it cannot index and tries again later. Until then Python still searches all
+    the others, and says that a saved page may be missing. An engine that waits for the page leaves every search to Python."""
+    shed, bad = f"{side.folder}/Net shed.md", set()
+    derive_paths = derive.derive_paths
+
+    def failing(tx, root, **named):
+        if bad & {*named["written"], *named["removed"]}:
+            raise RuntimeError("no rows for this page")
+        return derive_paths(tx, root, **named)
+
+    monkeypatch.setattr(derive, "derive_paths", failing)
+    other, itself, link = ({"query": words, "types": ["insight"]} for words in ("ash oars", "cork floats", "hemp rope"))
+
+    def failed() -> bool:
+        with closing(sqlite3.connect(f"file:{connection.store_path(side.root)}?mode=ro", uri=True)) as store:
+            row = store.execute("SELECT failed_code FROM store_derivation_queue WHERE path = ?", (shed,)).fetchone()
+        return row is not None and row[0] is not None
+
+    def waits_again() -> None:
+        """Leave the page as a batch that failed leaves it: it waits, and no reason is known."""
+        with closing(sqlite3.connect(connection.store_path(side.root), timeout=30)) as store, store:
+            store.execute("UPDATE store_derivation_queue SET attempts = 1, failed_code = NULL, retry_at = '9999-12-31T00:00:00Z'")
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await side.write({
+                shed: file_page(51, "Net shed", "Cork floats dry in the shed.", type="insight"),
+                f"{side.folder}/Oar rack.md": file_page(52, "Oar rack", "Ash oars hang here.", type="insight"),
+                f"{side.folder}/Rope list.md": file_page(53, "Rope list", "Hemp rope is in the [[Net shed]].", type="insight"),
+            })
+
+            async def all_served() -> None:
+                for search, title in ((other, "Oar rack"), (itself, "Net shed"), (link, "Rope list")):
+                    served, oracle, logged = await side.ask(client, search)
+                    assert titles(oracle)[0] == title and "notice" not in oracle, f"control: {oracle}"
+                    assert served.status == "served", (search, served)
+                    assert not difference(served, oracle, logged)
+
+            await all_served()
+            bad.add(shed)
+            await asyncio.to_thread(save, side.root, shed, file_page(51, "Net shed", "Cork floats went to the loft.", type="insight"))
+            async with asyncio.timeout(60):
+                while not await asyncio.to_thread(failed):
+                    await asyncio.sleep(0.05)
+            await settled(side.root, [])
+            served, oracle, logged = await side.ask(client, other)
+            assert titles(oracle)[0] == "Oar rack" and oracle["notice"] == store_read._DERIVED_BEHIND_NOTICE, "control"  # noqa: SLF001
+            assert served.status == "served", served
+            assert not difference(served, oracle, logged)
+            deep = await same_deep_search(client, side.engine, side.root, side.log, other)
+            assert deep["notice"] == oracle["notice"], "control"
+            # Python shows the page, and the name of a page that a link means, from the bytes.
+            for search in (itself, link):
+                served, oracle, _ = await side.ask(client, search)
+                assert oracle["hits"], "control"
+                assert (served.status, served.reason) == ("not_served", "derivation_behind"), (search, served)
+            await asyncio.to_thread(waits_again)
+            served = await asyncio.to_thread(engine_search, side.engine, side.root, other)
+            assert (served.status, served.reason) == ("not_served", "derivation_behind"), "a page that waits stops every search"
+            bad.clear()
+            await side.write({shed: file_page(51, "Net shed", "Cork floats are back in the shed.", type="insight")})
+            await all_served()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("chained", [False, True])
 def test_a_page_that_is_its_own_source_does_not_end_the_engine(vault_root, engine, tmp_path, monkeypatch, chained):  # noqa: F811
     """The page of a picture names its own file as the film that it was cut from, or a picture was cut from a picture that

@@ -22,6 +22,7 @@ use crate::sha256;
 use crate::silence::Silence;
 use crate::yaml::{self, Mode, Y};
 
+use super::behind::Behind;
 use super::excerpt::Text;
 use super::passage::Passages;
 use super::query::space;
@@ -117,6 +118,7 @@ pub struct Pages<'a> {
     config: &'a Config,
     pub passages: &'a Passages,
     silence: OnceCell<Silence>,
+    behind: OnceCell<Behind>,
     facts: RefCell<HashMap<String, Rc<Facts>>>,
     pages: RefCell<HashMap<String, Rc<Page>>>,
     recalled: RefCell<HashMap<String, bool>>,
@@ -132,6 +134,7 @@ impl<'a> Pages<'a> {
             config,
             passages,
             silence: OnceCell::new(),
+            behind: OnceCell::new(),
             facts: RefCell::default(),
             pages: RefCell::default(),
             recalled: RefCell::default(),
@@ -191,9 +194,14 @@ impl<'a> Pages<'a> {
             .ok_or(Reason::PageUnported)
     }
 
+    /// The page's text and facts. A page whose rows are behind its bytes refuses, because Python shows the bytes. `facts`
+    /// and `updated` do not: Python ranks by the rows too.
     pub fn page(&self, path: &str) -> Result<Rc<Page>, Reason> {
         if let Some(known) = self.pages.borrow().get(path) {
             return Ok(known.clone());
+        }
+        if self.behind()?.touches(path) {
+            return Err(Reason::DerivationBehind);
         }
         let row: Option<String> = self
             .reader
@@ -344,6 +352,15 @@ impl<'a> Pages<'a> {
         let filed = Rc::new(self.file(path, 0, |hash| hash == read)?);
         self.filed.borrow_mut().insert(path.to_owned(), Rc::clone(&filed));
         Ok(Some(filed))
+    }
+
+    /// The pages whose rows the store could not make.
+    pub fn behind(&self) -> Result<&Behind, Reason> {
+        if let Some(known) = self.behind.get() {
+            return Ok(known);
+        }
+        let read = Behind::read(self.reader)?;
+        Ok(self.behind.get_or_init(|| read))
     }
 
     /// The Sources that another page replaced.
@@ -575,7 +592,11 @@ impl<'a> Pages<'a> {
         }
     }
 
+    /// The revision of a page that the reply names.
     pub fn revision(&self, path: &str) -> Result<i64, Reason> {
+        if self.behind()?.touches(path) {
+            return Err(Reason::DerivationBehind);
+        }
         self.column(path, "SELECT revision FROM store_pages WHERE path = ?")
     }
 

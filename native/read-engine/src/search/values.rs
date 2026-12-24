@@ -87,6 +87,9 @@ pub fn search(
             return Err(Reason::DatasetValues);
         }
     }
+    if pages.behind()?.paths().any(|path| pages.card(path)) {
+        return Err(Reason::DerivationBehind);
+    }
     let held = cards(reader, config, &search.captured, pages)?;
     // Which page recall may show is asked anew: a receipt that silences one is no page of the store.
     let mut cards = Vec::new();

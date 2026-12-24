@@ -512,6 +512,7 @@ def _constants() -> dict[str, Any]:
         vault_skills,
     )
     from .governance import page_admission
+    from .vault_store import read as store_read
     from .vault_store import rederive
 
     return {
@@ -526,6 +527,7 @@ def _constants() -> dict[str, Any]:
             "admission": page_admission.FACTS_VERSION,
             "catalogue_schema": str(lexstore.SCHEMA_VERSION),
         },
+        "behind": store_read._DERIVED_BEHIND_NOTICE,  # noqa: SLF001
         "pages": {
             "navigation": sorted(find_corpus.NAVIGATION_BASENAMES),
             "sources": vault.APPEND_ONLY_KB_SUBPATHS[0].lower(),

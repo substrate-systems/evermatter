@@ -343,14 +343,17 @@ def test_nearest_frame_resolves_by_filename(vault: Path) -> None:
 def test_nearest_frame_passes_over_a_replaced_frame(vault: Path) -> None:
     """A search hit of a film shows this frame, so a picture that a correction replaced would come back beside the film."""
     pairs = scene_frames.write_scene_frames(vault, _video(vault), [(_scene(t), _FakeImg()) for t in (5.0, 60.0)])
-    identity = "00000000-0000-4000-8000-000000000001"
-    page = pairs[1][1]
-    page.write_text(page.read_text(encoding="utf-8").replace("---\n", f"---\nexomem_id: {identity}\n", 1), encoding="utf-8")
+    film = "Knowledge Base/Evidence/Test/clips/demo.mp4"
+    before = scene_frames.nearest_frame(vault, film, 70.0)
+    assert before is not None and before[1] == 60.0, "control: the nearer frame, while nothing replaced it"
+    # The writer gave the page its id, and the correction names that one.
+    identity = memory_refs.identity_from_markdown(pairs[1][1].read_text(encoding="utf-8"))
+    assert identity is not None
     receipts = source_corrections.receipt_root(vault)
     receipts.mkdir(parents=True)
     (receipts / f"{identity}.json").write_text("{}", encoding="utf-8")
 
-    hit = scene_frames.nearest_frame(vault, "Knowledge Base/Evidence/Test/clips/demo.mp4", 70.0)
+    hit = scene_frames.nearest_frame(vault, film, 70.0)
 
     assert hit is not None and hit[1] == 5.0
 
