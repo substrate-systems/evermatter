@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
-from . import context_refs, memory_refs, semantic_units, source_corrections
+from . import access, context_refs, memory_refs, semantic_units, source_corrections
 from . import find as find_module
 from . import get_page as get_page_module
 from .vault import FrontmatterError, kb_root, parse_frontmatter
@@ -793,7 +793,8 @@ def scan_provenance(
 
     Filter by `tag` ("key" or "key:value" shorthand), or explicit `key`/`value`.
     Restrict to one file with `path` (else the whole managed root is walked). A replaced
-    Source gives no finding; a scan of it reads the page that speaks for it.
+    Source gives no finding; a scan of it reads the page that speaks for it. A page that the access
+    rules exclude gives none.
     Line numbers are body-relative (provenance never lives in frontmatter).
     """
     key_f, value_f = _resolve_filter(tag, key, value)
@@ -819,7 +820,7 @@ def scan_provenance(
         except OSError:
             continue
         page = find_module._parse_page(p, mtime, vault_root)
-        if page is None or replaced.covers_page(page):
+        if page is None or replaced.covers_page(page) or not access.is_indexable(vault_root, page.rel_path):
             continue
         findings.extend(_scan_body(page.rel_path, page.body, key_f, value_f))
     findings.sort(key=lambda f: (f.path, f.line_number))
