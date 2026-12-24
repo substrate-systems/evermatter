@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use serde_json::Value;
 
@@ -19,9 +20,16 @@ use crate::store::Window;
 /// no column names and which JSON writes as `"null"`.
 #[derive(Debug, PartialEq)]
 pub(super) struct Row {
-    /// An object.
-    pub fields: J,
+    pub fields: Fields,
     pub rest: Option<J>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Fields {
+    /// A JSON row, which is an object.
+    Own(J),
+    /// A CSV row: one value for each name, and no name twice.
+    Shared { names: Rc<[String]>, values: Vec<J> },
 }
 
 /// A parsed file (`load_rows_bytes`).
@@ -88,8 +96,8 @@ pub(super) fn json(bytes: &[u8], record_path: Option<&str>, state: &State) -> Re
     let rows: Vec<Row> = rows
         .into_iter()
         .map(|row| match row {
-            J::Obj(_) => Row { fields: row, rest: None },
-            single => Row { fields: J::obj([("value", single)]), rest: None },
+            J::Obj(_) => Row { fields: Fields::Own(row), rest: None },
+            single => Row { fields: Fields::Own(J::obj([("value", single)])), rest: None },
         })
         .collect();
     let columns = infer(&rows, state.limits.inference_rows);
@@ -101,8 +109,7 @@ pub(super) fn infer(rows: &[Row], most: usize) -> Vec<Option<String>> {
     let mut seen = HashSet::new();
     let mut columns = Vec::new();
     for row in &rows[..rows.len().min(most)] {
-        let J::Obj(entries) = &row.fields else { continue };
-        for key in entries.iter().map(|(key, _)| Some(key.as_str())).chain(row.rest.iter().map(|_| None)) {
+        for key in row.names().into_iter().map(Some).chain(row.rest.iter().map(|_| None)) {
             if seen.insert(key) {
                 columns.push(key.map(str::to_owned));
             }
@@ -395,19 +402,41 @@ pub(super) fn size(value: &J) -> usize {
 }
 
 impl Row {
+    fn names(&self) -> Vec<&str> {
+        match &self.fields {
+            Fields::Own(J::Obj(entries)) => entries.iter().map(|(name, _)| name.as_str()).collect(),
+            Fields::Own(_) => Vec::new(),
+            Fields::Shared { names, .. } => names.iter().map(String::as_str).collect(),
+        }
+    }
+
+    /// `field` over the row.
+    pub(super) fn field(&self, name: &str) -> Result<&J, Undecided> {
+        match &self.fields {
+            Fields::Own(fields) => field(fields, name),
+            Fields::Shared { names, values } => {
+                let (key, below) = name.split_once('.').map_or((name, None), |(key, below)| (key, Some(below)));
+                let value = names.iter().position(|held| held == key).map_or(&J::Null, |at| &values[at]);
+                below.map_or(Ok(value), |below| field(value, below))
+            }
+        }
+    }
+
     /// The row as JSON shows it.
     pub(super) fn shown(&self) -> Result<J, Reason> {
         const REST: &str = "null";
-        match (&self.fields, &self.rest) {
-            (J::Obj(entries), Some(rest)) => {
-                // Python writes both keys, and a reader keeps one of them.
-                if self.fields.get(REST).is_some() {
-                    return Err(Reason::PageUnported);
-                }
-                Ok(J::Obj(entries.iter().cloned().chain([(REST.to_owned(), rest.clone())]).collect()))
+        let mut shown = match &self.fields {
+            Fields::Own(fields) => fields.clone(),
+            Fields::Shared { names, values } => J::Obj(names.iter().cloned().zip(values.iter().cloned()).collect()),
+        };
+        if let (J::Obj(entries), Some(rest)) = (&mut shown, &self.rest) {
+            // Python writes both keys, and a reader keeps one of them.
+            if entries.iter().any(|(name, _)| name == REST) {
+                return Err(Reason::PageUnported);
             }
-            (fields, _) => Ok(fields.clone()),
+            entries.push((REST.to_owned(), rest.clone()));
         }
+        Ok(shown)
     }
 }
 
@@ -480,7 +509,7 @@ pub(super) fn select<'a>(
             window.check()?;
         }
         for filter in filters {
-            let value = flat(field(&row.fields, &filter.column).map_err(undecided)?)?;
+            let value = flat(row.field(&filter.column).map_err(undecided)?)?;
             if !filter.matches(&value).map_err(undecided)? {
                 continue 'rows;
             }
@@ -497,7 +526,7 @@ pub(super) fn order<'a>(
     let mut keyed = matched
         .into_iter()
         .map(|(at, row)| {
-            let value = flat(field(&row.fields, column).map_err(undecided)?)?;
+            let value = flat(row.field(column).map_err(undecided)?)?;
             Ok((filters::sort_key(&value).map_err(undecided)?, (at, row)))
         })
         .collect::<Result<Vec<_>, Reason>>()?;
@@ -514,7 +543,7 @@ pub(super) fn projected(row: &Row, columns: &[String]) -> Result<J, Reason> {
     let mut entries: Vec<(String, J)> = Vec::new();
     for column in columns {
         if !entries.iter().any(|(name, _)| name == column) {
-            entries.push((column.clone(), field(&row.fields, column).map_err(undecided)?.clone()));
+            entries.push((column.clone(), row.field(column).map_err(undecided)?.clone()));
         }
     }
     Ok(J::Obj(entries))
@@ -522,21 +551,22 @@ pub(super) fn projected(row: &Row, columns: &[String]) -> Result<J, Reason> {
 
 /// `_bounded_response_rows`: the whole rows that fit, and whether one did not.
 pub(super) fn bounded(
-    page: Vec<(usize, J)>, overhead: usize, numbered: bool, most: usize,
-) -> (Vec<(usize, J)>, bool) {
+    page: impl Iterator<Item = Result<(usize, J), Reason>>, overhead: usize, numbered: bool, most: usize,
+) -> Result<(Vec<(usize, J)>, bool), Reason> {
     let mut used = 2 + overhead;
     let mut kept = Vec::new();
-    for (at, row) in page {
+    for row in page {
+        let (at, row) = row?;
         let separator = usize::from(!kept.is_empty());
         let number = if numbered { at.to_string().len() + separator } else { 0 };
         let taken = separator + size(&row) + number;
         if used + taken > most {
-            return (kept, true);
+            return Ok((kept, true));
         }
         used += taken;
         kept.push((at, row));
     }
-    (kept, false)
+    Ok((kept, false))
 }
 
 #[cfg(test)]
@@ -598,5 +628,19 @@ mod tests {
             assert_eq!(field(&row, name), Ok(&value), "{name}");
         }
         assert_eq!(field(&row, "a.b.\u{661}"), Err(Undecided));
+    }
+
+    /// A row that shares its names is read as one that holds them.
+    #[test]
+    fn a_shared_name_leads_as_an_own_one() {
+        let names: Rc<[String]> = ["a", "", "b"].map(str::to_owned).into();
+        let values = vec![J::str("1"), J::str("2"), J::Null];
+        let shared = Row { fields: Fields::Shared { names, values }, rest: None };
+        let own = Row { fields: Fields::Own(parse(r#"{"a": "1", "": "2", "b": null}"#).unwrap()), rest: None };
+        for name in ["a", "", "b", "c", "a.0", ".", "a.", "b.a", "c.d", ".a.b"] {
+            assert_eq!(shared.field(name), own.field(name), "{name}");
+        }
+        assert_eq!(shared.names(), own.names());
+        assert_eq!(shared.shown(), own.shown());
     }
 }

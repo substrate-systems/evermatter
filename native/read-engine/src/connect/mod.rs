@@ -294,7 +294,11 @@ impl Lookup<'_> {
         if titled.len() > 1 {
             // A corrected Source shares its title with its replacement as a rule.
             let silence = Silence::read(reader)?;
-            titled.retain(|path| !silence.covers(path));
+            let spoken: BTreeSet<String> = titled.iter().filter(|path| !silence.covers(path)).cloned().collect();
+            // With each of them replaced the title still means them all.
+            if !spoken.is_empty() {
+                titled = spoken;
+            }
         }
         if let Some(path) = titled.pop_first() {
             // A name that ends in `.md`, or that holds a slash, also asks for what a page has left.

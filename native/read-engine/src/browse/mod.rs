@@ -391,7 +391,7 @@ impl Vault<'_> {
             return Err(Reason::CollectionShape);
         }
         match text {
-            Some(text) => self.unclaimed(text),
+            Some(text) => unclaimed(text, &self.state.names.claim),
             None => self.companion(&format!("{path}.md")),
         }
     }
@@ -400,35 +400,37 @@ impl Vault<'_> {
     fn companion(&self, page: &str) -> Result<(), Reason> {
         if self.rules.look(page)?.page {
             // The store alone says whether there is one.
-            return if self.row(page)?.is_some() { self.unclaimed(&self.body(page)?) } else { Ok(()) };
+            let held = self.row(page)?.is_some();
+            return if held { unclaimed(&self.body(page)?, &self.state.names.claim) } else { Ok(()) };
         }
         let (folder, name) = page.rsplit_once('/').unwrap_or(("", page));
         let Some(folder) = self.tree.folder(folder)? else { return Ok(()) };
         match self.tree.entry(&folder, name)? {
-            Some(seen) => self.unclaimed(&self.tree.file(&folder, name, &seen, true)?),
+            Some(seen) => unclaimed(&self.tree.file(&folder, name, &seen, true)?, &self.state.names.claim),
             None => Ok(()),
         }
     }
+}
 
-    fn unclaimed(&self, bytes: &[u8]) -> Result<(), Reason> {
-        let text = String::from_utf8_lossy(bytes);
-        let Some(header) = header(&text) else { return Ok(()) };
-        if header.contains(&self.state.names.claim) {
+/// The header of a page binds neither the page nor the file beside it to a container. `claim` is the key that does.
+pub(crate) fn unclaimed(bytes: &[u8], claim: &str) -> Result<(), Reason> {
+    let text = String::from_utf8_lossy(bytes);
+    let Some(header) = header(&text) else { return Ok(()) };
+    if header.contains(claim) {
+        return Err(Reason::Governance);
+    }
+    // An escape in a quoted key can spell the claim in another way.
+    if header.contains('\\') {
+        let keys = match yaml::parse(&plain_header(header)?, Mode::Frontmatter) {
+            Ok(yaml::Y::Map(entries)) => entries,
+            Ok(_) => Vec::new(),
+            Err(_) => return Err(Reason::PageUnported),
+        };
+        if keys.iter().any(|(key, _)| *key == claim) {
             return Err(Reason::Governance);
         }
-        // An escape in a quoted key can spell the claim in another way.
-        if header.contains('\\') {
-            let keys = match yaml::parse(&plain_header(header)?, Mode::Frontmatter) {
-                Ok(yaml::Y::Map(entries)) => entries,
-                Ok(_) => Vec::new(),
-                Err(_) => return Err(Reason::PageUnported),
-            };
-            if keys.iter().any(|(key, _)| *key == self.state.names.claim) {
-                return Err(Reason::Governance);
-            }
-        }
-        Ok(())
     }
+    Ok(())
 }
 
 impl Row {

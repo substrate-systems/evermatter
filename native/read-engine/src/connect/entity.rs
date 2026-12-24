@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::fold;
 use crate::json::J;
+use crate::loose::WRITTEN;
 use crate::protocol::{Reason, Record};
 use crate::read::{self, Identity, Reader};
 use crate::yaml::Y;
@@ -274,15 +275,14 @@ fn entity<'a>(reader: &Reader, config: &'a Config, path: &str, needle: &str) -> 
 /// Whether a page whose header, or whose title, this port does not read may have the name.
 ///
 /// YAML keeps each run of letters as written, unless an escape, a tag or a joined line writes it. So the name is ruled
-/// out when one of its runs of letters is in neither the header nor the path. YAML also writes the words below for a
-/// value that is no string.
+/// out when one of its runs of letters is in neither the header nor the path. For a value that is no string, Python also
+/// writes the words of `WRITTEN`, and in a list or a mapping an escape for a character that it does not print.
 fn may_name(needle: &str, path: &str, text: &str) -> bool {
-    const WRITTEN: [&str; 7] = ["true", "false", "none", "inf", "nan", "datetime", "date"];
     let runs = || needle.split(|c: char| !c.is_alphabetic()).filter(|run| run.len() > 2 && !WRITTEN.contains(run));
     let written = |text: &str| fold::label_key(text).is_none_or(|text| runs().all(|run| text.contains(run)));
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let header = read::split_frontmatter(text).map_or(text, |(header, _)| header);
-    header.contains(['\\', '!']) || written(header) || written(path)
+    needle.contains('\\') || header.contains(['\\', '!']) || written(header) || written(path)
 }
 
 #[cfg(test)]
@@ -302,5 +302,11 @@ mod tests {
         // No run of letters is long enough to rule anything out.
         assert!(may("7 of 9", "---\ntitle: [a,\n---\n"));
         assert!(may("true", "---\ntitle: [a,\n---\n"));
+        // What Python writes for a time with a zone, and for a tab, in a list.
+        assert!(may(
+            "[datetime.datetime(2024, 1, 1, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(days=-1, seconds=68400)))]",
+            "---\ntitle: [2024-01-01T00:00:00-05:00]\n---\n",
+        ));
+        assert!(may("['mira\\tvane']", "---\ntitle: [\"Mira\tVane\"]\n---\n"));
     }
 }

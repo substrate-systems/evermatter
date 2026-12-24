@@ -53,4 +53,6 @@ def dataset_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
         },
         # Whether this Python's `sum` carries the low part that a float addition loses, as it does since 3.12.
         "compensated": sum([0.1] * 10) == 1.0,
+        # `document_containers`: a page with this key binds the file beside it to a container.
+        "claim": "container_member",
     }

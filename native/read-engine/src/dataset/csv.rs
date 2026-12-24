@@ -1,8 +1,9 @@
 //! The rows of a CSV or TSV file, as Python's `csv.DictReader` reads them in its default dialect (`load_rows_bytes`).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use super::rows::{Row, Table, MOST_VALUES};
+use super::rows::{Fields, Row, Table, MOST_VALUES};
 use super::Limits;
 use crate::json::J;
 use crate::protocol::Reason;
@@ -96,6 +97,8 @@ pub(super) fn read(bytes: &[u8], delimiter: char, limits: &Limits) -> Result<Tab
             })
         })
         .collect();
+    // The rows share the names: a file of short rows below a long header would else take many times its size.
+    let shared: Rc<[String]> = keys.into_iter().map(str::to_owned).collect();
     let mut rows = Vec::new();
     let mut values = 0;
     while let Some(record) = records.next()? {
@@ -107,13 +110,14 @@ pub(super) fn read(bytes: &[u8], delimiter: char, limits: &Limits) -> Result<Tab
             return Err(Reason::ArgsUnported);
         }
         let mut record = record.into_iter().map(J::Str);
-        let mut entries: Vec<(String, J)> = keys.iter().map(|key| ((*key).to_owned(), J::Null)).collect();
+        let mut held = vec![J::Null; shared.len()];
         // The last value of a key wins, and so does the null of a column that the row does not reach.
         for place in &places {
-            entries[*place].1 = record.next().unwrap_or(J::Null);
+            held[*place] = record.next().unwrap_or(J::Null);
         }
         let rest: Vec<J> = record.collect();
-        rows.push(Row { fields: J::Obj(entries), rest: (!rest.is_empty()).then_some(J::Arr(rest)) });
+        let fields = Fields::Shared { names: shared.clone(), values: held };
+        rows.push(Row { fields, rest: (!rest.is_empty()).then_some(J::Arr(rest)) });
     }
     Ok(Table {
         format: if delimiter == '\t' { "tsv" } else { "csv" },

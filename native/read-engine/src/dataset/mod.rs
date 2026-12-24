@@ -12,16 +12,19 @@ mod rows;
 mod source;
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::browse;
 use crate::filters::Op;
 use crate::json::J;
 use crate::protocol::{Reason, Record, Reply, Request, Status};
 use crate::read;
 use crate::sha256;
-use crate::store::Window;
+use crate::store::{Window, STORE_FILE};
 
 use rows::{Row, Table};
 
@@ -42,6 +45,8 @@ struct State {
     default_operator: Op,
     patterns: Patterns,
     compensated: bool,
+    /// The key by which the page beside a file binds it to a container, which then decides whether it is shown.
+    claim: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,7 +143,7 @@ fn text(given: &Map<String, Value>, name: &str) -> Option<Option<String>> {
 pub struct Admitted {
     state: State,
     args: Args,
-    root: String,
+    vault: read::Vault,
     suffix: source::Suffix,
 }
 
@@ -170,15 +175,35 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     let args = Args::read(&request.args).ok_or(Reason::ArgsUnported)?;
     let suffix = source::admit(&args.path, &vault.managed_prefix, &state.paths)?;
     read::governance_inert(vault)?;
-    Ok(Admitted { state, args, root: vault.root.clone(), suffix })
+    Ok(Admitted { state, args, vault: read.vault, suffix })
+}
+
+/// The page beside the file binds it to no container (`document_containers.parent_binding_for_path`). A page that the
+/// store does not hold is left to Python.
+fn unbound(admitted: &Admitted, window: &mut Window) -> Result<(), Reason> {
+    let page = format!("{}.md", admitted.args.path);
+    let control = window.control();
+    let body: Option<Vec<u8>> = window
+        .read(Path::new(STORE_FILE))?
+        .query_row("SELECT body FROM store_pages WHERE path = ?", [&page], |row| row.get(0))
+        .optional()
+        .map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))?;
+    match body {
+        Some(body) => browse::unclaimed(&body, &admitted.state.claim),
+        None if read::present(&Path::new(&admitted.vault.root).join(page))? => Err(Reason::Governance),
+        None => Ok(()),
+    }
 }
 
 pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Result<Reply, Reason> {
-    let Admitted { state, args, root, suffix } = admitted;
-    let bytes = source::read(root, &args.path, state.limits.file_bytes)?;
+    let Admitted { state, args, vault, suffix } = admitted;
+    let bytes = source::read(&vault.root, &args.path, state.limits.file_bytes)?;
+    unbound(admitted, window)?;
     window.check()?;
     let reply = answer(state, args, *suffix, &bytes, window)?;
     window.check()?;
+    // A tombstone or a policy that landed while the file was read would decide it anew.
+    read::governance_inert(vault)?;
     Ok(Reply {
         id: Some(request.id.clone()),
         status: Status::Served,
@@ -301,9 +326,10 @@ impl Answer<'_> {
         if !columns.is_empty() {
             self.table.columns = columns.iter().cloned().map(Some).collect();
         }
-        let page = page.iter().map(|(at, row)| Ok((*at, shown(row)?))).collect::<Result<Vec<_>, Reason>>()?;
+        // Each row is made when its turn comes: the reply has room for few rows with long names.
+        let page = page.iter().map(|(at, row)| Ok::<_, Reason>((*at, shown(row)?)));
         let numbered = self.provenance.is_some();
-        let (kept, cut) = rows::bounded(page, self.overhead, numbered, limits.response_bytes);
+        let (kept, cut) = rows::bounded(page, self.overhead, numbered, limits.response_bytes)?;
         let (places, kept): (Vec<J>, Vec<J>) = kept.into_iter().map(|(at, row)| (count(at), row)).unzip();
         if let Some((_, numbers)) = self.provenance.as_mut().and_then(|described| described.last_mut()) {
             *numbers = J::Arr(places);

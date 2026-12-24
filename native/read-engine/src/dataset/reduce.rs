@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::rows::{self, field, undecided, Row, ROWS_PER_CHECK};
+use super::rows::{self, undecided, Row, ROWS_PER_CHECK};
 use super::{count, State};
 use crate::filters;
 use crate::fold;
@@ -97,7 +97,7 @@ pub(super) fn values<'a>(
         if at % ROWS_PER_CHECK == 0 {
             window.check()?;
         }
-        field(&row.fields, column).map_err(undecided)
+        row.field(column).map_err(undecided)
     })
 }
 
