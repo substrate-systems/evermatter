@@ -9,8 +9,10 @@ another page replaced, and notes that a newer note replaced.
 from __future__ import annotations
 
 import asyncio
+import functools
 import io
 import json
+import operator
 import random
 import re
 import sqlite3
@@ -69,6 +71,7 @@ from test_vector_search_parity import embedded, install_encoder, warmed  # noqa:
 
 from evermatter import (  # noqa: E402
     commands,
+    dataset_values,
     find,
     index_paths,
     preserve,
@@ -448,6 +451,36 @@ def test_a_change_of_the_captured_types_changes_which_tables_are_searched(side):
                 assert titles(served.reply) == found, captured
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("older", [False, True], ids=["own-sum", "older-sum"])
+def test_half_the_words_of_a_search_are_as_much_as_pythons_sum_says(side, older, monkeypatch):  # noqa: F811
+    """Each of two tables holds three of the six words of a search. The words weigh the same, so that is half of the search
+    and enough for a hit. Python before 3.12 adds the three up to a little less than half and shows no table. An engine
+    with one way to add shows two tables that a Python of the other age does not."""
+    def plain(values, start=0):
+        return functools.reduce(operator.add, values, start)
+
+    if older:
+        for module in (dataset_values, read_engine_search_state):
+            monkeypatch.setattr(module, "sum", plain, raising=False)
+    read_engine_search_state._constants.cache_clear()
+    halves = [] if older or sum([0.1] * 10) != 1.0 else ["Evidence: one.json", "Evidence: two.json"]
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            for name, held in {"one": "heron lantern winch", "two": "barrel copper anchor", "three": "zebra", "four": "yak"}.items():
+                await file_dataset(side, client, f"{name}.json", [{"name": held}])
+            served, oracle, logged = await side.ask(client, {"query": "heron lantern winch barrel copper anchor"})
+            assert sorted(titles(oracle)) == halves, "control: what Python shows"
+            assert served.status == "served", served
+            assert not difference(served, oracle, logged)
+
+    try:
+        asyncio.run(run())
+    finally:
+        read_engine_search_state._constants.cache_clear()
 
 
 def test_a_value_in_a_few_of_many_tables_is_found_and_a_common_one_is_not(side):  # noqa: F811
