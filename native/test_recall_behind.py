@@ -95,8 +95,10 @@ def _page(title: str, body: str, kind: str = "insight", **fields: str) -> str:
 
 
 PAGES = LOOSE | {
+    # An edit can say that a page stands alone only when the page has an identity.
     f"{NOTES}/gull-count.md": _page(
-        "Gull count", "Forty gulls sit on the breakwater.\n\n## Observations\n\n- [finding] They came at dawn #birds"),
+        "Gull count", "Forty gulls sit on the breakwater.\n\n## Observations\n\n- [finding] They came at dawn #birds",
+        exomem_id="7b1d2f3a-5c6e-4d8f-9a0b-1c2d3e4f5a6c"),
     f"{NOTES}/eel-trap.md": _page("Eel trap", "The trap lies under the jetty."),
     f"{NOTES}/peat-stack.md": _page("Peat stack", "The peat dries behind the barn."),
     f"{PRODUCTS}/Tar kettle.md": _page(

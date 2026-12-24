@@ -1695,6 +1695,17 @@ class _Fold:
 FOLD_BASIS = 1
 
 
+def _same_page(held: str, now: str) -> bool:
+    """Whether two signatures that the catalogue keeps of a page stand for one state of it.
+
+    The store writes a page's file after the commit, and then gives the page the time of that file. So where the store
+    has the page, its revision and size decide, and the time does not.
+    """
+    if held == now:
+        return True
+    return held.startswith("store:") and now.startswith("store:") and held.split(":")[2:] == now.split(":")[2:]
+
+
 def pages_behind(vault_root: Path, held: Mapping[str, str]) -> dict[str, bool]:
     """The pages that the vault has moved past since they were read: True for a changed one, False for one that is gone.
 
@@ -1711,7 +1722,7 @@ def pages_behind(vault_root: Path, held: Mapping[str, str]) -> dict[str, bool]:
         if path in stored:
             if stored[path] != manifest:
                 behind[path] = True
-        elif not working_set_index.same_page(page, now[path]):
+        elif not _same_page(page, now[path]):
             behind[path] = bool(now[path])
     return behind
 

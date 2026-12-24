@@ -1177,11 +1177,24 @@ def _source_signature(path: Path, stored: tuple[Any, ...] | None = None) -> str:
     return f"{int(stat.st_mtime_ns)}:{int(stat.st_size)}"
 
 
-def page_signatures(vault_root: Path, paths: Iterable[str]) -> dict[str, str]:
-    """Each page's signature now, as the index and the context catalogue key it; empty for a page that the vault no longer has.
+def _stored_identity(meta: Any) -> tuple[int, str]:
+    """What the index signs a page of the store by: its revision and hash.
 
-    One read answers for all the pages that the store holds, at the request's own snapshot. A page that a file answers
-    for costs one stat.
+    Not its time: the projector moves that after a commit without a change-log row, so a patched listing holds the old
+    one, and nothing derived here reads it.
+    """
+    return meta.revision, meta.sha256
+
+
+def page_signatures(
+    vault_root: Path, paths: Iterable[str], *,
+    identity: Callable[[Any], tuple[Any, ...]] | None = None,
+) -> dict[str, str]:
+    """Each page's signature now; empty for a page that the vault no longer has.
+
+    `identity` says what signs a page that the store holds. The index signs it by `_stored_identity`, and the context
+    catalogue by the default, `find_corpus._stored_signature`. A signature compares only with one of the same kind. One
+    read answers for all those pages, at the request's own snapshot. A page that a file answers for costs one stat.
     """
     from .vault_store import read
 
@@ -1193,26 +1206,15 @@ def page_signatures(vault_root: Path, paths: Iterable[str]) -> dict[str, str]:
         served = read.serves_many(root, wanted)
         with read.snapshot(root) as view:
             metas = view.page_metas(rel for rel in wanted if served[rel])
+    signed = identity or find_corpus._stored_signature  # noqa: SLF001 - the store's page signature
     out: dict[str, str] = {}
     for rel in wanted:
         if served.get(rel):
             meta = metas.get(rel)
-            stored = None if meta is None else find_corpus._stored_signature(meta)  # noqa: SLF001 - the store's page signature
-            out[rel] = "" if stored is None else _source_signature(root / rel, stored)
+            out[rel] = "" if meta is None else _source_signature(root / rel, signed(meta))
         else:
             out[rel] = _source_signature(root / rel)
     return out
-
-
-def same_page(held: str, now: str) -> bool:
-    """Whether two signatures of `page_signatures` stand for one state of a page.
-
-    The store writes a page's file after the commit, and then gives the page the time of that file. So where the store
-    has the page, its revision and size decide, and the time does not.
-    """
-    if held == now:
-        return True
-    return held.startswith("store:") and now.startswith("store:") and held.split(":")[2:] == now.split(":")[2:]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1672,14 +1674,13 @@ def _corpus_items(
 ) -> Iterator[tuple[str, Path | None, tuple[int, str] | None]]:
     """`corpus` in its order as `(vault-relative path, path, stored identity)`.
 
-    A stored page comes with no path, made only when the page is read again, and with its identity:
-    its revision and hash, as the page cache keys a stored page. Not its mtime: the projector moves
-    that after a commit without a change-log row, so a patched listing holds the old one, and
-    nothing derived here reads it. A file comes with its path and no identity.
+    A stored page comes with no path, made only when the page is read again, and with its identity
+    (`_stored_identity`), as the page cache keys a stored page. A file comes with its path and no
+    identity.
     """
     if isinstance(corpus, find_corpus.StoreCorpus):
         for meta in corpus.pages:
-            yield meta.path, None, (meta.revision, meta.sha256)
+            yield meta.path, None, _stored_identity(meta)
         paths: Iterable[Path] = corpus.other_paths()
     else:
         paths = corpus
@@ -3529,12 +3530,13 @@ class WorkingSetIndex:
         ]
         # A manifest that the store holds is signed by its hash (`_collection_candidates`).
         stored = record_governance.stored_manifest_hashes(self.vault_root)
-        now = page_signatures(self.vault_root, (row.path for row in rows if row.path not in stored))
+        now = page_signatures(
+            self.vault_root, (row.path for row in rows if row.path not in stored), identity=_stored_identity)
         self._moved = {}
         read = 0
         for row in rows:
             signature = stored[row.path] if row.path in stored else now[row.path]
-            if same_page(row.source_signature, signature):
+            if row.source_signature == signature:
                 continue
             candidate = None
             if signature and read < READ_AGAIN_MAX:
