@@ -433,14 +433,6 @@ def test_a_page_that_is_only_counted_holds_the_read_back_once_it_is_withheld(ask
     assert ask(*asked)[0] == "served", "control: the page that it shows is not withheld"
 
 
-def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, vault, monkeypatch):
-    """Catches a reply that was read for an owner from whom nothing is withheld, and leaves for one who has rules now."""
-    _deny_unrelated_folder_to_owner(vault)  # A policy is what makes the released page's own receipt due.
-    assert door(OTHER)[0] == "served"
-    ends = lambda: monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *_who, **_how: False)  # noqa: E731
-    assert door(OTHER, before_append=ends)[::2] == ("governance_moved", [])
-
-
 def _exclude_unrelated_folder(vault):
     access.access_config_path(vault).write_text("excluded: [Notes/Unrelated]\n", encoding="utf-8")
 

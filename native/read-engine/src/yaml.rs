@@ -1081,7 +1081,7 @@ mod tests {
     fn a_character_that_libyaml_refuses_is_refused() {
         for c in ['\0', '\u{7}', '\u{b}', '\u{1b}', '\u{7f}', '\u{80}', '\u{9f}', '\u{feff}', '\u{fffe}', '\u{ffff}'] {
             let text = format!("title: Tide{c}log\n");
-            assert!(parse(&text, Mode::Frontmatter).is_err() && lines(&text).is_none(), "{c:?}");
+            assert!(parse(&text).is_err() && lines(&text).is_none(), "{c:?}");
         }
         assert_eq!(load("title: Tide\u{a0}\u{fffd}\u{1f30a}log\n"), load("title: \"Tide\u{a0}\u{fffd}\u{1f30a}log\"\n"));
     }
