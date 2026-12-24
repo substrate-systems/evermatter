@@ -58,6 +58,7 @@ from .vault import (
     in_curated_tree,
     kb_root,
     kept_name_refusal,
+    missing_path_reason,
     parse_frontmatter,
     plan_log_entry,
     resolve_under_vault,
@@ -210,9 +211,15 @@ def _delete_file_local(
                 if path_withheld(vault_root, logical):
                     raise DeleteFileError("NOT_FOUND", f"path does not exist: {logical}")
                 raise DeleteFileError(*refusal)
-            abs_path, rel_path = resolve_under_vault(
-                vault_root, physical or path, must_exist=True, must_be_file=True, refuse_withheld=True
-            )
+            try:
+                abs_path, rel_path = resolve_under_vault(
+                    vault_root, physical or path, must_exist=True, must_be_file=True, refuse_withheld=True
+                )
+            except VaultPathError as e:
+                if e.code != "NOT_FOUND":
+                    raise
+                # The spelling on disk would tell that the file exists.
+                raise VaultPathError(e.code, missing_path_reason(path)) from None
         else:
             abs_path, rel_path = store_targets.resolve_existing(vault_root, path)
     except VaultPathError as e:

@@ -676,6 +676,7 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
             )
         raise EditError(code=refusal[0], missing=["path"], reason=refusal[1])
     found_on_disk = physical is not None
+    named = rel  # A refusal names this one: the spelling on disk would tell that the page exists.
     if physical is not None:
         candidate, rel = Path(vault_root) / physical, physical
     try:
@@ -695,7 +696,7 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
         # Re-rooting the caller's path can miss a page that really exists elsewhere
         # in the vault (#599). `_missing_page_error` picks the refusal; nothing is
         # ever written outside the managed root.
-        raise _missing_page_error(vault_root, path, rel)
+        raise _missing_page_error(vault_root, path, named)
     # Return the rel-form re-spelled to the real on-disk casing, reusing the
     # `resolved` already computed for the escape check above (no extra
     # syscalls). On a case-insensitive filesystem a caller addressing
