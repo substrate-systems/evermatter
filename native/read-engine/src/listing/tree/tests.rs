@@ -264,9 +264,11 @@ fn a_refused_watch_leaves_the_walk() {
     let mut shell = Shell::new(&vault.root);
     shell.make("mkdir -p a/b c/d && true > a/b/x.md && true > c/d/y.md");
     let listing = Listing { most: Some(3), ..Listing::new() };
+    assert_eq!(listing.state(), "none");
     assert_eq!(assert_same(&listing, &vault.root, true, "five folders and three watches"), ["a/b/x.md", "c/d/y.md"]);
     let is_off = |held: &super::super::Held| held.tree.is_none() && held.refused.is_some();
     assert!(is_off(&listing.lock()));
+    assert_eq!(listing.state(), "walks");
     shell.make("mv a/b/x.md c/d/z.md");
     assert_eq!(assert_same(&listing, &vault.root, true, "the refusal"), ["c/d/y.md", "c/d/z.md"]);
 }
@@ -286,7 +288,7 @@ fn a_listing_goes_on_where_the_time_ran_out() {
             if left < 0 { Err(Reason::Deadline) } else { read(folder) }
         })
     });
-    assert_eq!((stopped, count(&listing)), (Err(Reason::Deadline), 5));
+    assert_eq!((stopped, count(&listing), listing.state()), (Err(Reason::Deadline), 5, "kept"));
     // The request ends within a folder.
     let late = {
         let mut held = listing.lock();
