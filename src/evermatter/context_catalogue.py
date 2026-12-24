@@ -925,9 +925,9 @@ class ContextCatalogue:
 
     # -- writes ------------------------------------------------------------- #
 
-    def rebuild(self) -> dict[str, Any]:
+    def rebuild(self, *, freshness_stamp: str | None = None) -> dict[str, Any]:
         """Fold every page and replace what is stored."""
-        return self._write(full=True)
+        return self._write(full=True, freshness_stamp=freshness_stamp)
 
     def update(
         self,
@@ -2136,7 +2136,8 @@ def ensure_unlisted(
             return WARMING, None, False
         with _inline_lock(root.absolute()):
             if not catalogue.built():
-                result = catalogue.rebuild()
+                # With no state recorded, the next recall would call these new rows older than the vault.
+                result = catalogue.rebuild(freshness_stamp=freshness_stamp or None)
                 if result.get("unavailable"):
                     return UNAVAILABLE, None, False
         return READY, catalogue, index_stale

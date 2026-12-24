@@ -94,7 +94,7 @@ def packed(root: Path, answer: read_engine_client.EngineReply, shown: list[str],
     return reply
 
 
-def withheld(root: Path, answer: read_engine_client.EngineReply, _arguments: dict[str, Any]) -> list[str]:
+def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:
     """The pages that the reply names and that may not leave now. A dataset's values are raw content, so they leave at
     the full level or not at all, as ``egress.annotate_hits`` decides it."""
     from .governance import egress

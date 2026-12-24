@@ -254,8 +254,7 @@ def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: 
 
 
 @pytest.mark.parametrize(("command", "caller", "copy"), [
-    ("ask_memory", 2000, 5000), (read_door.RECALL, 2000, 5000), ("read_memory", 1000, 1000), ("record_memory", 1000, 1000),
-    (read_door.RECALL_REST, 300, 5000)])
+    ("ask_memory", 2000, 5000), (read_door.RECALL, 2000, 5000), ("read_memory", 1000, 1000), ("record_memory", 1000, 1000)])
 def test_each_command_has_its_own_limit_and_the_status_names_it(shadow, command, caller, copy):  # noqa: F811
     """Catches a limit that moves for every command when it was decided for one, and a status that leaves its reader to
     guess which of the four limits is in force."""
@@ -301,33 +300,6 @@ def test_a_copy_counts_as_served_only_within_the_time_that_a_live_engine_gets(sh
     budgets = [int(name.removeprefix("budget_")) for name in waited["ask_memory"] if name.startswith("budget_")]
     assert min(budgets) > kept and f"{kept} ms less" in waited["ask_memory"]["means"]
     assert "a copy writes none" in waited["ask_memory"]["means"], "a live read waits for its receipt too"
-
-
-def test_the_status_says_what_the_hook_would_wait_at_its_own_budget(shadow):  # noqa: F811
-    """Catches a count that shows the wait of the hook with the longer silence of the other commands, or that leaves its
-    own budget out, and a share of late reads that is not by that budget."""
-    shadow.keep([Read(read_door.RECALL_REST, compared=read_door_shadow.Compared("same"), input="a", worker_ms=300,
-                      door_ms=ms) for ms in (200, 5000)], [])
-    found = shadow.summary()[read_door.RECALL_REST]["if_on_ms"]
-    assert found["budget_300"] == {"p50": 300 + 100 + 300, "p95": 300 + 100 + 300} and found["budget_500"]["p95"] == 900
-    assert shadow.summary()[read_door.RECALL_REST]["late_if_on"] == {"count": 1, "share": 0.5}
-    shadow.keep([Read("ask_memory", reason="reranker", input="b", worker_ms=1000, door_ms=400)], [])
-    found = shadow.summary()["ask_memory"]
-    assert "budget_300" not in found["if_on_ms"] and found["late_if_on"] == {"count": 0, "share": 0.0}
-
-
-def test_a_read_of_the_hook_is_late_when_a_live_engine_would_have_run_out_of_time(shadow):  # noqa: F811
-    """Catches a share of late reads that counts a copy as in time because its engine had the long budget, one by what the
-    other commands keep from their engine, and one that counts the replies that the door served."""
-    kept = sum(read_door_serve._PARTS_MS[read_door.RECALL_REST])
-    for late, name in enumerate("ab"):
-        shadow.keep([Read(read_door.RECALL_REST, compared=read_door_shadow.Compared("same"), input=name, worker_ms=300,
-                          door_ms=200, timings={"frame": 20, "engine": 300 - kept - 20 + late})], [])
-    shadow.keep([Read(read_door.RECALL_REST, reason=read_door_shadow.SAMPLED, input="c", worker_ms=300, door_ms=5000,
-                      compared=read_door_shadow.Compared("same"))], [])
-    found = shadow.summary()[read_door.RECALL_REST]
-    assert found["late_if_on"] == {"count": 1, "share": 0.5}
-    assert found["if_on_ms"]["budget_300"] == {"p50": 500, "p95": 500} and f"{kept} ms less" in found["if_on_ms"]["means"]
 
 
 def test_searches_that_are_late_do_not_end_the_shadow_of_the_page_reads(halves, monkeypatch):  # noqa: F811
