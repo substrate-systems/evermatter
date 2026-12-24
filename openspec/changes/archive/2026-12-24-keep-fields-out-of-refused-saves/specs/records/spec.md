@@ -26,7 +26,7 @@ A Records add or update with `new_fields` SHALL check its row, with the values i
 ## ADDED Requirements
 
 ### Requirement: A refused save leaves no new field in a store collection
-On a collection that the store serves, the fields that `new_fields` names and the row SHALL commit together, as one event for the fields and one for the row. A save that ends as refused SHALL leave the collection's manifest as it was, whatever refuses it.
+On a collection that the store serves, the fields that `new_fields` names and the row SHALL commit together, as one event for the fields and one for the row. Such a save that ends as refused SHALL leave the collection's manifest as it was, whatever refuses it. The window fields that a Planning write declares first SHALL keep their own commit.
 
 #### Scenario: Only the row's commit refuses the row in the store
 - **WHEN** a caller adds a row to a collection that the store serves, with `new_fields` naming `colour` and an `item_key` that names another row

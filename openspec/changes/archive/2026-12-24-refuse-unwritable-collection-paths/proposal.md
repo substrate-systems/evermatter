@@ -10,6 +10,10 @@ A create accepted a collection folder whose name holds a colon or ends with a do
 - A publication pass leaves out a pending file that can never be written, so it costs other files nothing.
 - `inspect` and `doctor` name such a collection, the character and what to do.
 
+## Alternatives
+
+- One rule for all platforms. Rejected: it would refuse names, such as `A|b` on Linux, whose files this machine writes today.
+
 ## Capabilities
 
 ### Modified Capabilities

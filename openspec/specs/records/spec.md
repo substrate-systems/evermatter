@@ -1188,7 +1188,7 @@ The receipt of an update that "A stale row edit applies when nothing it writes m
 - **THEN** the row's history shows that revision with `named_item_hash` and `before_item_hash`, and they differ
 
 ### Requirement: A refused save leaves no new field in a store collection
-On a collection that the store serves, the fields that `new_fields` names and the row SHALL commit together, as one event for the fields and one for the row. A save that ends as refused SHALL leave the collection's manifest as it was, whatever refuses it.
+On a collection that the store serves, the fields that `new_fields` names and the row SHALL commit together, as one event for the fields and one for the row. Such a save that ends as refused SHALL leave the collection's manifest as it was, whatever refuses it. The window fields that a Planning write declares first SHALL keep their own commit.
 
 #### Scenario: Only the row's commit refuses the row in the store
 - **WHEN** a caller adds a row to a collection that the store serves, with `new_fields` naming `colour` and an `item_key` that names another row

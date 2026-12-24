@@ -12,6 +12,10 @@ A correction of a stored Source read every raw page and card, so one outdated ca
 - A Markdown original that no longer matches its card answers `SOURCE_CARD_OUTDATED`; a binary original keeps `SOURCE_ORIGINAL_CHANGED`.
 - The rules on the fields that a metadata-only correction carries over move, unchanged, into two requirements of their own.
 
+## Alternatives
+
+- Add archived pages to the identity index. Rejected: the index holds the pages that the scan rule admits, and every other reader of it would then have to leave the archived ones out.
+
 ## Capabilities
 
 ### Modified Capabilities

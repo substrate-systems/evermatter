@@ -620,7 +620,7 @@ A correction that hands over a file, or that asks for raw protection, SHALL keep
 
 ### Requirement: A correction decides from the Source's own page and cards
 
-A correction SHALL decide whether its predecessor is canonical from that page and the cards at the names that a card of it can have.
+A correction SHALL decide whether its predecessor is canonical from that page, the cards at the names that a card of it can have, and the originals that those cards record.
 A card or page of another original SHALL NOT refuse it, whatever its state.
 A page at such a name SHALL count as an ordinary page only when it declares no Markdown original.
 
@@ -631,9 +631,10 @@ A page at such a name SHALL count as an ordinary page only when it declares no M
 
 ### Requirement: A correction names the card that the owner repairs
 
-When a card of the predecessor is damaged, is a link or does not match its original, the correction SHALL refuse with `SOURCE_CARD_OUTDATED` and name the card.
-It SHALL advise a new path only when the original stands there with the recorded bytes and the caller may read it.
-An unrestricted caller SHALL get this answer under every policy, also when nothing is stored at a name, except about a name that `_access.yaml` excludes.
+When a card of the predecessor's Markdown original is damaged, a link or does not match it, the correction SHALL refuse with `SOURCE_CARD_OUTDATED` and name the card.
+A binary original's card SHALL get it only when it names another folder and the original stands beside it.
+It SHALL advise an original's new path only where that stands with the recorded bytes and the caller may read it.
+An unrestricted caller SHALL get it under every policy, except for a name that `_access.yaml` excludes.
 
 #### Scenario: The Source's own card names an earlier folder
 
@@ -647,17 +648,18 @@ An unrestricted caller SHALL get this answer under every policy, also when nothi
 
 #### Scenario: Only the card is at the wrong name
 
-- **WHEN** the original is intact at the path that its card records, and the card's own folder or name is wrong
+- **WHEN** the Markdown original is intact at the path that its card records, and the card's own folder or name is wrong
 - **THEN** the refusal names the path to which the owner moves the card
 
 #### Scenario: The owner has a policy that selects by project or tag
 
-- **WHEN** the owner corrects a Source whose card is outdated or a link, or whose original is gone
+- **WHEN** the owner corrects a Source whose card is outdated or a link, or whose Markdown original is gone
 - **THEN** the refusal names the card, as in a vault without a policy
 
 ### Requirement: A refusal about a card tells a restricted caller nothing withheld
 
 A restricted caller SHALL hear about the card of a Markdown original only when the card and the path that it records each hold a file that is released to them.
+For a damaged card, which proves no path, the card's own release SHALL decide.
 Otherwise the correction SHALL answer as for an unknown Source.
 
 #### Scenario: The original is withheld
@@ -697,7 +699,7 @@ An archived copy SHALL NOT be a holder while the index names the predecessor, so
 
 When the receipt's path no longer holds the successor, the resolver SHALL find it by its identity.
 When the identity index names no holder, it SHALL also look in the folders of the raw lanes that the scan rule excludes, such as `_archive`.
-It SHALL read no page outside those folders for this.
+It SHALL read the body of no page outside those folders for this.
 The audit SHALL look the same way, once for all receipts, before it reports that a replacement is gone.
 
 #### Scenario: The successor was archived
@@ -710,7 +712,7 @@ The audit SHALL look the same way, once for all receipts, before it reports that
 ### Requirement: The look into archives tells nothing of a withheld page
 
 An unrestricted caller SHALL cause no look into archive folders when the index names a holder.
-For a restricted caller the look SHALL always run, once for each lookup of a successor, and its result SHALL be dropped when the index named a holder.
+For a restricted caller, the work and the answer SHALL NOT depend on whether a successor that they may not read is live, archived or gone.
 
 #### Scenario: The successor is withheld
 
