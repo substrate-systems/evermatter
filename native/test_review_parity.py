@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import dataclasses
 import json
 import os
 import random
@@ -48,7 +49,11 @@ from evermatter import (  # noqa: E402
     access,
     commands,
     context_pack,
+    evolution,
+    find,
     init,
+    ranking_config,
+    read_door_names,
     read_engine_client,
     read_engine_review_state,
     read_engine_search_state,
@@ -57,7 +62,7 @@ from evermatter import (  # noqa: E402
     vault,
 )
 from evermatter.collection_store import ownership  # noqa: E402
-from evermatter.governance import policy  # noqa: E402
+from evermatter.governance import egress, policy  # noqa: E402
 from evermatter.vault_store import media as store_media  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
@@ -78,6 +83,7 @@ class Side:
     def __init__(self, root: Path, engine_client, managed: str) -> None:
         self.root, self.engine, self.managed = root, engine_client, managed
         self.told: Counter = Counter()
+        self.recorded: set[str] = set()
 
     def path(self, below: str) -> str:
         return self.managed + below
@@ -126,13 +132,16 @@ class Side:
         self.told[reason] += 1
 
     async def same(self, args: dict, refusals: tuple[str, ...] = ()) -> dict | None:
-        """Python's reply, which the engine gives too, or None where it refuses by one of ``refusals``."""
+        """Python's reply, which the engine gives too, or None where it refuses by one of ``refusals``. ``recorded`` holds
+        the files that the engine sent a record for."""
         for attempt in range(3):
             oracle = await asyncio.to_thread(self.python, args)
             served = await asyncio.to_thread(self.ask, args)
             # Work of the service between the two calls can change the vault.
             if served.status == "served" and json.dumps(served.reply, ensure_ascii=False) == oracle:
                 self.told["served"] += 1
+                self.recorded = {record["path"] for record in served.records}
+                assert not read_door_names.unrecorded("review_memory", args, served.reply, served.records), (args, self.recorded, oracle[:2000])
                 return json.loads(oracle)
             if served.status != "served" and served.reason in refusals:
                 self.told[served.reason] += 1
@@ -424,6 +433,34 @@ def test_the_engine_gives_the_versions_of_a_page_exactly_as_python_does(side):
     assert side.told == {"served": len(told)}
 
 
+def test_every_page_that_a_history_speaks_of_has_a_record(side):
+    """The door decides a page by its record. Without one it would not see the page that the caller asked for, or a
+    successor of which the reply gives the reason alone."""
+    async def scenario():
+        async with serving():
+            await side.write({
+                "Shelf/Alone.md": page("Alone", "Nothing replaced it."),
+                # The new stool names the old one, and the old one names the tall stool. So the history of the new stool ends
+                # with the old one, and says why the tall one replaced it.
+                "Shelf/Old stool.md": page("Old stool", "Three legs.", superseded_by="[[Shelf/Tall stool]]"),
+                "Shelf/New stool.md": page("New stool", "Four legs.", supersedes="[[Shelf/Old stool]]"),
+                "Shelf/Tall stool.md": page("Tall stool", "Long legs."),
+                "log.md": "# Log\n\n## [2026-05-03] replace | Shelf/Tall stool\n\nthe bench became higher\n",
+            })
+            told = {}
+            for name in ("Alone", "New stool"):
+                reply = await side.same({"mode": "evolution", "path": side.path(f"Shelf/{name}.md")})
+                told[name] = reply["timelines"], side.recorded
+            return told
+
+    told = asyncio.run(scenario())
+    assert told["Alone"] == ([], {side.path("Shelf/Alone.md")})
+    [timeline], recorded = told["New stool"]
+    assert [(version["title"], version["transition"]) for version in timeline["versions"]] == [
+        ("Old stool", {"reason": "the bench became higher", "date": "2026-05-03"})]
+    assert recorded == {side.path(rel) for rel in ("Shelf/New stool.md", "Shelf/Old stool.md", "Shelf/Tall stool.md", "log.md")}
+
+
 def test_the_state_carries_how_many_versions_a_timeline_shows(side, monkeypatch):
     async def scenario():
         async with serving():
@@ -561,6 +598,49 @@ def test_the_engine_gives_the_chains_of_a_topic_in_a_vault_with_a_collection_too
     assert side.told == {"served": len(found)}
 
 
+def test_a_topic_is_searched_no_deeper_where_the_release_gate_acts(side, monkeypatch):
+    """Catches an engine that ranks the larger pool of `search_memory` for a review. The drawknife ranks behind the first
+    25 pages by its words and before all of them by its status, so the larger pool alone finds it."""
+    # Each lane is read as deep as the pool, so a few pages show the difference.
+    monkeypatch.setattr(ranking_config, "_ACTIVE_RANKING_LOADED", True)
+    monkeypatch.setattr(ranking_config, "_ACTIVE_RANKING", dataclasses.replace(
+        ranking_config.DEFAULT_RANKING, candidate_multiplier=1, candidate_floor=1))
+    # No page holds the words as they are asked, so their stems alone find one.
+    asked = {"mode": "evolution", "query": "spokeshaves handles", "limit": 1}
+    words = "The handle of a spokeshave. "
+
+    async def scenario():
+        async with serving() as client:
+            await side.opened(client)
+            # The rasp comes after the 20 pages whose links a search follows too.
+            pages = {f"Shelf/Offcut {at}.md": page(f"Offcut {at}", f"{words * 14}{'Oak plank. ' * at}\n", status="superseded")
+                     for at in range(21)}
+            pages |= chain("Rasp", 2, lambda at: f"{words * 3}Rasp {at}.\n", status="superseded")
+            pages |= {f"Shelf/Shaving {at}.md": page(f"Shaving {at}", f"{words}{'Ash curl. ' * at}\n", status="superseded")
+                      for at in range(10)}
+            pages |= chain("Drawknife", 2, lambda at: f"{words}{'Pine shelf and beech floor. ' * 60}\n", status="active")
+            await side.write(pages)
+            made = await client.call_tool("manage_memory", {"operation": "records.create", "arguments": {
+                "manifest_path": side.path("Records/Cargo/_collection.md"), "manifest_text": CARGO,
+                "why": "Invented sightings.", "scaffold": True}})
+            assert "error" not in made.structured_content, made
+            await settled(side.root, [])
+            assert (await asyncio.to_thread(side.frame))["state"]["search"]["release_gate"], "the gate does not act"
+            reply = await side.same(asked)
+
+            search = find.find
+            def deeper(*args, limit: int, **rest):
+                return search(*args, limit=egress.pool_limit(limit), **rest)[:limit]
+            with monkeypatch.context() as patch:
+                patch.setattr(evolution.find_module, "find", deeper)
+                return reply, json.loads(await asyncio.to_thread(side.python, asked))
+
+    shown, deeper = (
+        [timeline["chain_id"].rsplit("/")[-1] for timeline in reply["timelines"]] for reply in asyncio.run(scenario()))
+    assert deeper == ["Drawknife 2.md"] and shown == ["Rasp 2.md"], "the larger pool would change nothing"
+    assert side.told == {"served": 1}
+
+
 def test_a_topic_whose_search_can_differ_stays_with_python(side):
     """`search_memory` lifts a transcript that it quotes above the note that cites it. The search of a review does not."""
     async def scenario():
@@ -570,10 +650,16 @@ def test_a_topic_whose_search_can_differ_stays_with_python(side):
             await side.write(chain("Hoist rule", 2, lambda at: f"The foreman hoist waits. The foreman wants a second hoist {at}.\n",
                                    sources=["[[Sources/Talks/Hoist call]]"]) | chain("Dovetail", 2) | {
                 # The words of a Source that no time marks are quoted too, and they lift nothing.
-                "Sources/Notes/Glue.md": page("Glue", f"# Glue\n\n{extracted('The dovetail needs glue.')}", type="source")})
+                "Sources/Notes/Glue.md": page("Glue", f"# Glue\n\n{extracted('The dovetail needs glue.')}", type="source"),
+                # So does a page with times that is no Source by its type.
+                "Sources/Talks/Joint list.md": page("Joint list", "# Joint list\n\n" + extracted(
+                    "[00:00] Mira: The dovetail holds.\n[00:20] Tam: The dovetail is slow."))})
             asked = {"mode": "evolution", "query": "foreman wants a second hoist"}
             await side.same(asked)
             assert (await side.same({"mode": "evolution", "query": "dovetail"}))["timelines"]
+            found = await asyncio.to_thread(find.find, side.root, query="dovetail")
+            assert {hit.path for hit in found if hit.passage} == {
+                side.path("Sources/Notes/Glue.md"), side.path("Sources/Talks/Joint list.md")}
             await side.write({"Sources/Talks/Hoist call.md": page("Hoist call", f"# Hoist call\n\n{extracted(call)}", type="source")})
             await side.refused(asked, "page_unported")
             await side.same({"mode": "evolution", "query": "dovetail"})

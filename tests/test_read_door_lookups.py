@@ -23,6 +23,7 @@ from test_read_door_shadow import halves, mcp, shadow  # noqa: F401 - the fixtur
 from evermatter import (
     commands,
     read_door,
+    read_door_names,
     read_door_search,
     read_door_serve,
     read_door_shadow,
@@ -212,12 +213,12 @@ def test_what_a_lookup_cannot_be_served_for_is_known_before_the_engine_works(loo
     ("browse_memory", BROWSE, listing((f"{SHELF}/tools", "directory")), []),
     ("browse_memory", BROWSE, {**listing(), "diagnostics": {"skipped_entries": [{"name": "a", "path": f"{SHELF}/a", "code": "GONE"}]}}, []),
     ("browse_memory", OVERVIEW, overview(), below("oak.md", "tools/saw.md")),
-    ("connect_memory", INBOUND, {"target": PAGE, "inbound": [], "count": 0}, []),
-    ("connect_memory", {"operation": "resolve-relation", "query": "holds"},
+    ("connect_memory", INBOUND, {"target": "Oak", "inbound": [], "count": 0}, []),
+    ("connect_memory", {"operation": "resolve-relation", "query": "holds", "path": PAGE, "target": "Oak"},
      {"candidates": [{"key": "part_of"}], "context": {"path": PAGE, "target": "Oak"}}, []),
     ("inspect_source_url", URL, {"state": "none", "url": URL["url"], "sources": [], "count": 0}, []),
     ("connect_memory", LINKS, [], []),
-    ("review_memory", CHANGED, {"target_path": PAGE, "timelines": [], "truncation": []}, []),
+    ("review_memory", {"mode": "evolution", "query": "oak"}, {"query": "oak", "timelines": [], "truncation": []}, []),
     ("review_memory", TAGS, tagged(), []),
 ], ids=["a folder", "a file that no process could open", "an overview", "no link", "no page", "no Source", "no link to suggest",
         "no history", "no tag"])
@@ -269,16 +270,79 @@ def test_a_page_that_only_decided_a_reply_holds_it_back_once_it_is_withheld(
     ("inspect_source_url", URL, {"state": "found", "sources": [], "same_bytes": {"path": OTHER}}, []),
     ("connect_memory", LINKS, suggested(PAGE, OTHER), [{"path": PAGE}]),
     ("review_memory", CHANGED, history(OTHER, PAGE), [{"path": PAGE}]),
+    ("review_memory", CHANGED, {**history(PAGE), "target_path": OTHER}, [{"path": PAGE}]),
+    ("review_memory", CHANGED, {"target_path": PAGE, "timelines": [], "truncation": []}, []),
+    ("review_memory", CHANGED, {"target_path": PAGE, "timelines": [{**history(PAGE)["timelines"][0], "chain_id": OTHER}]}, [{"path": PAGE}]),
+    ("review_memory", CHANGED, {"target_path": PAGE, "timelines": [{**history(PAGE)["timelines"][0], "topic_anchor": OTHER}]}, [{"path": PAGE}]),
     ("review_memory", TAGS, tagged(PAGE, OTHER), [{"path": PAGE}]),
+    ("connect_memory", INBOUND, {"target": OTHER, "inbound": [], "count": 0}, []),
+    ("connect_memory", INBOUND, {"target": "Oak", "derived_mentions": {"mentions": [], "continuation": OTHER}}, []),
+    ("connect_memory", {"operation": "resolve-relation", "query": "holds", "path": PAGE}, {"context": {"path": OTHER}}, []),
+    ("compile_source", NOTE, prepared([PAGE], [], semantic_compilation={"full_source_reads": [{"args": {"path": OTHER}}]}), [{"path": PAGE}]),
+    ("compile_source", NOTE, prepared([PAGE], [], semantic_compilation={"preparation_route": {"args": {"sources": [OTHER]}}}),
+     [{"path": PAGE}]),
     ("compile_source", NOTE, prepared([PAGE], [OTHER]), [{"path": PAGE}]),
     ("compile_source", NOTE, prepared([PAGE], [], suggested_sources=[OTHER.removesuffix(".md")]), [{"path": PAGE}]),
     ("compile_source", NOTE, prepared([OTHER], [PAGE], suggested_sources=[]), [{"path": PAGE}]),
 ], ids=["a file", "a sample", "a sample of another folder", "the largest", "the oldest", "an empty file", "a dataset", "a link",
-        "a mention", "an entity", "an example", "a Source", "the same bytes", "a link to suggest", "an earlier version", "a tag",
-        "a page to cite", "a Source of a note", "an excerpt"])
+        "a mention", "an entity", "an example", "a Source", "the same bytes", "a link to suggest", "an earlier version", "the page of a history",
+        "a page without a history",
+        "the head of a chain", "the page that a topic was found by", "a tag", "the page that is linked to", "where to go on",
+        "the page of a relation", "a Source to read whole", "a Source to prepare again", "a page to cite", "a Source of a note", "an excerpt"])
 def test_a_file_that_no_record_names_never_leaves(look, command, arguments, reply, records):
     """Catches a name that the engine shows and that nobody decided the release of."""
     assert look(command, arguments, reply, records)[::2] == ("unrecorded", [])
+
+
+#: A reply of each kind, with the arguments that it answers and its records.
+REPLIES = {
+    "a list": ("browse_memory", BROWSE, listing((PAGE, "file")), [{"path": PAGE}]),
+    "an overview": ("browse_memory", OVERVIEW, overview(), below("oak.md", "tools/saw.md")),
+    "a dataset": ("query_dataset", {"path": TABLE}, {"path": TABLE, "provenance": {"size": 9}}, [{"path": TABLE, "whole": True}]),
+    "links to a page": ("connect_memory", INBOUND, {"target": PAGE, "inbound": [{"path": PAGE}], "derived_mentions": {
+        "mentions": [{"path": PAGE}]}}, [{"path": PAGE}]),
+    "an entity": ("connect_memory", ENTITY, {"candidates": [{"path": PAGE}]}, [{"path": PAGE}]),
+    "a relation": ("connect_memory", {"operation": "resolve-relation", "query": "holds"}, {"unregistered_pressure": [{
+        "raw_relation": "holds", "examples": [{"path": PAGE}]}], "extensions": {"total": 1}, "context": {"path": None}}, [{"path": PAGE}]),
+    "links to suggest": ("connect_memory", LINKS, suggested(PAGE), [{"path": PAGE}]),
+    "an address": ("inspect_source_url", URL, {"sources": [{"path": PAGE}], "same_bytes": {"path": PAGE}}, [{"path": PAGE}]),
+    "a history": ("review_memory", CHANGED, history(PAGE), [{"path": PAGE}]),
+    "tags": ("review_memory", TAGS, {"findings": tagged(PAGE)["findings"]}, [{"path": PAGE}]),
+    "a note to prepare": ("compile_source", NOTE, prepared([PAGE], [PAGE]), [{"path": PAGE}]),
+}
+#: The parts whose fields are the owner's own: a tag that a page has.
+OWNERS = ("tags",)
+
+
+def with_a_field(part: object, value: object):
+    """A copy of this part of a reply for each entry in it, where that entry has one field more, which nobody declared."""
+    if isinstance(part, dict):
+        yield {**part, "nobody_declared": value}
+        for field, held in part.items():
+            if field not in OWNERS:
+                yield from ({**part, field: more} for more in with_a_field(held, value))
+    elif isinstance(part, list):
+        for at, held in enumerate(part):
+            yield from ([*part[:at], more, *part[at + 1:]] for more in with_a_field(held, value))
+
+
+@pytest.mark.parametrize(("command", "arguments", "reply", "records"), REPLIES.values(), ids=REPLIES)
+def test_a_text_in_a_field_that_nobody_declared_never_leaves(look, command, arguments, reply, records):
+    """Catches a field that the engine adds to a reply, that names a page, and that the door does not know. A number in such
+    a field names nothing, so the reply leaves."""
+    assert look(command, arguments, reply, records)[0] == "served", "control"
+    for value in (OTHER, "Oak", [OTHER], {"path": OTHER}, [{"target": "Oak"}]):
+        more = list(with_a_field(reply, value))
+        assert more and [look(command, arguments, one, records)[::2] for one in more] == [("unrecorded", [])] * len(more)
+    more = list(with_a_field(reply, 7))
+    assert [look(command, arguments, one, records)[0] for one in more] == ["served"] * len(more)
+
+
+def test_a_reply_without_a_form_is_the_workers():
+    """Catches a lookup that the door offers before anybody said what its fields name."""
+    asked = "connect_memory", {"operation": "an-operation-to-come"}
+    assert read_door_names.unrecorded(*asked, {"note": "Oak"}, [{"path": PAGE}])
+    assert not read_door_names.unrecorded(*asked, {"count": 0, "notes": []}, [])
 
 
 def test_a_page_withheld_while_the_engine_looked_does_not_leave(look, vault):
@@ -420,6 +484,81 @@ def test_a_served_lookup_that_nobody_could_compare_again_stays_a_difference(on, 
     assert list(DOOR.status()["withdrawn"]) == [], "one look proves nothing, as for a page read"
 
 
+def test_what_the_door_keeps_back_the_second_time_explains_no_wrong_reply(on, monkeypatch):  # noqa: F811
+    """Catches a wrong reply that a caller has and that leaves the status, because the door handed the second one back with
+    something that only it kept back. That says as little for the first reply as no second one."""
+    monkeypatch.setenv(SWITCH + "BROWSE_MEMORY", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "browse_memory"}))
+
+    def engine(attempt):
+        attempt.command = "browse_memory"
+        if len(on.in_door) < 2:
+            return mcp(RECOUNTED)
+        attempt.reason, attempt.kept_back = "withheld", {read_door.mark({"kind": "withheld", "path": PAGE}): "withheld $.records[]"}
+        return None
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = engine, lambda: mcp(COUNTED)
+            assert await on.read(gets=RECOUNTED) == "served"
+            return await on.compared("browse_memory")
+
+    found = asyncio.run(scenario())
+    assert len(on.in_door) == 2 and found["differs"]["count"] == 1, found
+    assert "$.reply.totals.files:value" in found["classes"]["differs"]
+
+
+def held(size: int, **more: object) -> dict:
+    """An overview of a folder with one table of this size."""
+    return overview(totals={"files": 2, "dirs": 1, "bytes": size}, largest=[{"path": "oak.md", "bytes": size}], **more)
+
+
+#: An overview with a folder that only the engine names.
+HIDDEN = [*COUNTED["tree"], {"path": "hidden", "depth": 1, "sample_names": []}]
+
+
+@pytest.mark.parametrize(("door", "worker", "moves", "counts", "withdrawn"), [
+    ([held(1), held(3)], [held(2), held(4)], False, {read_door_shadow.FILES_MOVED: 1}, False),
+    ([held(1), held(4)], [held(2), held(3)], False, {read_door_shadow.FILES_MOVED: 1}, False),
+    ([held(1), held(3)], [held(2), held(4)], True, {read_door_shadow.FILES_MOVED: 1}, False),
+    ([held(1), held(2)], [held(2), held(2)], False, {"same": 1}, False),
+    ([held(1), held(1)], [held(2), held(3)], False, {"differs": 1}, True),
+    ([held(1), held(3)], [held(2), held(2)], False, {"differs": 1}, True),
+    ([held(1, warnings=["x"]), held(3, warnings=["x"])], [held(2), held(4)], False, {"differs": 1}, True),
+    ([held(1, tree=HIDDEN), held(3, tree=HIDDEN)], [held(2), held(4)], False, {"differs": 1}, True),
+    ([held(1), held(3)], [held(2), b"no reply"], False, {"differs": 1}, False),
+], ids=["written all the time", "the worker reads first", "beside commits", "written once", "an old size each time",
+        "a size of the engine's own", "a warning that is wrong each time", "a folder that only the engine names each time",
+        "no worker the second time"])
+def test_a_folder_whose_files_change_all_the_time_is_not_compared(  # noqa: PLR0913
+        on, monkeypatch, door, worker, moves, counts, withdrawn):  # noqa: F811
+    """Catches a table in a folder that a device writes all the time and that takes every folder from the engine, or that
+    counts as an equal reply; and an engine whose own fault such a table excuses."""
+    commits = itertools.count()
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits) if moves else 0),))
+    monkeypatch.setenv(SWITCH + "BROWSE_MEMORY", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "browse_memory"}))
+
+    def engine(attempt):
+        attempt.command = "browse_memory"
+        return mcp(door[len(on.in_door) - 1])
+
+    def works():
+        reply = worker[len(on.in_worker) - 1]
+        return reply if isinstance(reply, bytes) else mcp(reply)
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = engine, works
+            assert await on.read(gets=door[0]) == "served"
+            return await on.compared("browse_memory")
+
+    found = asyncio.run(scenario())
+    assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
+    assert list(DOOR.status()["withdrawn"]) == (["browse_memory"] if withdrawn else [])
+    assert len(on.in_door) == len(on.in_worker) == 2
+
+
 def table(read: str, rows: int = 2) -> dict:
     """A reply about a dataset that was read from the bytes ``read``."""
     return {"path": TABLE, "total_rows": rows, "rows": [{"path": f"{read}.md"}], "provenance": {"sha256": read * 64}}
@@ -479,6 +618,29 @@ def test_only_the_second_look_of_a_comparison_waits_for_a_slot(look, monkeypatch
     assert read_door_serve.REPEAT_SECONDS + read_door.budget_ms("browse_memory", copy=True) / 1000 < read_door.SETTLE_SECONDS
     monkeypatch.setattr(read_door_serve, "REPEAT_SECONDS", 0.01)
     assert look(*asked, shadow=True, repeat=True)[0] == "slots"
+
+
+def test_the_two_slots_of_a_second_look_share_one_wait(look, monkeypatch):
+    """Catches a second look that waits for the slot of the long reads and then as long again for the other one: the ingress
+    would give up on it before it ends."""
+    waits = []
+
+    class Slow:
+        """A slot that comes free after most of the wait."""
+
+        def acquire(self, timeout: float) -> bool:
+            waits.append(timeout)
+            time.sleep(timeout * 0.75)
+            return True
+
+        def release(self) -> None:
+            """Nobody else takes it."""
+
+    monkeypatch.setattr(read_door_serve, "REPEAT_SECONDS", 0.2)
+    monkeypatch.setattr(read_door_serve, "_long", Slow())
+    monkeypatch.setattr(read_door_serve, "_slots", Slow())
+    assert look("browse_memory", BROWSE, listing((PAGE, "file")), [{"path": PAGE}], shadow=True, repeat=True)[0] == "served"
+    assert len(waits) == 2 and 0 < waits[1] <= 0.25 * 0.2 + 0.001 < waits[0] <= 0.2
 
 
 def test_the_names_of_a_lookups_fields_are_known_and_the_owners_are_not():

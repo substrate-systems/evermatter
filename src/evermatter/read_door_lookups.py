@@ -7,17 +7,17 @@ function does, and takes that function's arguments.
 Some of what a lookup says is of no single page: the name of a folder, a count over a tree, that nothing was found. No
 record can stand for it. The engine serves a lookup only to an owner who reads the whole vault, so the vault's governance
 decides the release of these parts, and the door compares it again before the reply leaves (``read_door_serve._recheck``).
-A file that the reply names is decided by its record on top of that, and ``withheld`` passes a reply without one.
+A file that the reply names is decided by its record on top of that, and ``withheld`` passes a reply that names one without
+a record (``read_door_names``).
 """
 
 from __future__ import annotations
 
-import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import read_door_search, read_engine_client
+from . import read_door_names, read_door_search, read_engine_client
 from .read_door_serve import _OPERATIONS, Pass
 
 #: The operations of ``connect_memory`` that the engine answers as connections.
@@ -30,9 +30,6 @@ _HISTORY = "evolution"
 _REVIEWS = ("provenance", _HISTORY)  # nosemgrep: ep-word-set -- this tool's own mode names
 #: The operations that read the rows which a search reads. The review of a history does so too.
 _SEARCHING = ("connect", "suggest")  # nosemgrep: ep-word-set -- the engine's own operation names
-#: The parts of a reply in which a path is the caller's own word, or a name that Evermatter reads no file by.
-_NO_FILE = ("context", "diagnostics")  # nosemgrep: ep-word-set -- the replies' own closed field names
-
 
 def question(command: str, given: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """The engine's operation for this lookup, and its arguments: those that the caller ``given`` beside the tool's own
@@ -81,61 +78,9 @@ def frame_state(operation: str, args: dict[str, Any], root: Path) -> tuple[dict[
         raise Pass("store_closed") from None
 
 
-def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:
+def withheld(root: Path, answer: read_engine_client.EngineReply, command: str, arguments: Mapping[str, Any]) -> list[str]:
     """The files that the reply came from and that may not leave now, each at the level that a search decides it at.
     Passes a reply that names a file without a record: nothing here could decide its release."""
-    if _unrecorded(answer.reply, answer.records):
+    if read_door_names.unrecorded(command, arguments, answer.reply, answer.records):
         raise Pass("unrecorded")
     return read_door_search.withheld(root, answer)
-
-
-def _unrecorded(reply: Any, records: list[dict[str, Any]]) -> bool:
-    held = {record["path"] for record in records}
-    if isinstance(reply, list):
-        # Links to suggest: each entry is a page.
-        return not held.issuperset(_files(reply))
-    if "rows" in reply:
-        # A dataset. Its rows are the owner's own words, and all of them leave with their one file.
-        return reply["path"] not in held
-    if "tree" in reply:
-        # An overview names a file by its place below the folder. The fragment of its record says that place.
-        return not {json.loads(record["fragment"]) for record in records}.issuperset(_below(reply))
-    if "source_excerpts" in reply:
-        # A note to prepare names its Sources as a link does, and the pages that it could cite by their paths.
-        return not {_linked(path) for path in held}.issuperset(map(_linked, _of_note(reply)))
-    return not held.issuperset(
-        named for name, part in reply.items() if name not in _NO_FILE for named in _files(part))
-
-
-def _below(overview: Mapping[str, Any]) -> Iterator[str]:
-    """Each file that an overview names, by its place below the folder."""
-    for folder in overview["tree"]:
-        yield from (f"{folder['path']}/{name}" if folder["path"] else name for name in folder["sample_names"])
-    for listed in ("largest", "oldest_unmodified"):
-        yield from (entry["path"] for entry in overview[listed])
-    for listed in ("zero_byte", "sync_conflicts"):
-        yield from overview["junk"][listed]
-
-
-def _of_note(prepared: Mapping[str, Any]) -> Iterator[str]:
-    """Each page that a note to prepare names."""
-    yield from prepared["suggested_sources"]
-    yield from prepared["suggested_connections"]
-    yield from (excerpt["path"] for excerpt in prepared["source_excerpts"])
-
-
-def _linked(path: str) -> str:
-    """The path as a link spells it."""
-    return path.removesuffix(".md")
-
-
-def _files(part: Any) -> Iterator[str]:
-    """The path of each entry in this part of a reply that is of a file. A folder's entry says that it is one."""
-    if isinstance(part, Mapping):
-        if isinstance(path := part.get("path"), str) and part.get("type") != "directory":
-            yield path
-        for value in part.values():
-            yield from _files(value)
-    elif isinstance(part, list):
-        for value in part:
-            yield from _files(value)

@@ -460,11 +460,11 @@ class Gate:
         let go may be newer than the map, so there a commit leaves the pair not compared.
 
         A first difference of a lookup may be the work of a file beside the store, which no moment of the store shows. The
-        second pair decides that one. For a reply that this door has served the difference counts until two equal replies
-        explain it, so a second pair that never came leaves it counted. What the caller may not see withdraws the command
+        second pair decides that one. For a reply that this door has served the difference counts until the second pair
+        explains it, so a pair that never came leaves it counted. What the caller may not see withdraws the command
         as it does for a page read. Of a dataset both replies name the bytes that they were read from. So replies from
         other bytes are not compared, however often, and a difference between two from the same bytes needs no store that
-        rests.
+        rests. Nor are two of a folder compared whose files changed between all four (``read_door_shadow.Held``).
 
         A recall that the worker answered from an earlier map is no wrong reply yet. The worker answers that one again,
         without the map, and the engine's first reply is judged by it: an engine that has caught up meanwhile cannot
@@ -544,11 +544,14 @@ class Gate:
             if gone:
                 compared = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
             # When the first copy's row stands, it says that the read was not compared, or that the served reply was wrong.
-            # Of a lookup, two replies that agree now say that a file explained the first difference.
+            # Of a lookup, two replies that agree now say that a file explained the first difference. So do two of a folder
+            # whose files changed all the time.
             explained = earlier is not None and read_door_shadow.FILES_MOVED in earlier.classes and not wrong
+            decided = compared is not None and (
+                compared.verdict in read_door_shadow.JUDGED
+                or explained and compared.verdict == read_door_shadow.FILES_MOVED)
             stands = first is not None and not gone and (
-                compared is None or compared.verdict not in read_door_shadow.JUDGED
-                or doubted and not confirmed and not explained)
+                not decided or doubted and not confirmed and not explained)
             if stands:
                 pass
             elif attempt.served or attempt.owners and (let_in or worker is None):
@@ -618,7 +621,7 @@ class Gate:
             return compare(worker.body, Gate._body(reply), marks, attempt.kept_back,
                            recall=attempt.command == read_door.RECALL, lets_go=attempt.lets_go,
                            lookup=attempt.command in read_door.LOOKUPS and not again, served=attempt.sampled,
-                           dataset=attempt.command == read_door.DATASET, first=None if earlier is None else earlier.read), marks
+                           folder=attempt.command == read_door.FOLDER, first=earlier), marks
         except ValueError:
             return Compared("unreadable"), marks
 

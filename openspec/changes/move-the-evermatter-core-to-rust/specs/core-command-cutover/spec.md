@@ -25,6 +25,73 @@ Until Python's core paths retire, Python MAY hand the core facts of its own proc
 - **WHEN** the core lists the owner's collections, and Python hands it the count of notes that wait for a row
 - **THEN** the core reads and orders the collections itself, and the release step decides on the finished reply
 
+### Requirement: A page that only decides a reply is released by the governance
+
+The core SHALL name a record of each page and collection that its reply shows or gives a number for, and the door SHALL decide each of them again before the reply leaves. What only decided the reply needs no record: a page that took a place in a ranking, one that was counted beside the listed rows, or one that a chain did not reach. The door SHALL take the digest of the vault's governance when the call begins and compare it when it releases the reply. When it changed, Python SHALL serve the request. Until the policy kernel is in the core, no caller from whom anything may be withheld SHALL get a reply that the core computed.
+
+#### Scenario: A page that is only counted is withheld during the read
+
+- **GIVEN** a page that the core counts in its reply and does not list
+- **WHEN** a rule that withholds this page lands after the core read it and before the reply leaves
+- **THEN** the door does not release the reply, and Python serves the request under the new rule
+
+#### Scenario: A caller with rules
+
+- **WHEN** a caller from whom a rule, a ceiling or an ended session may withhold a page asks for a read, a search, a recall or a lookup
+- **THEN** Python serves the request, and the caller gets nothing that the core computed
+
+### Requirement: The worker names what is due until the core can
+
+Until Python's core paths retire, `recall_context` MAY take the rows of `relevant_due_refs` from the worker. When the rows come late, or do not cover the recall's store snapshot, the core MUST refuse the whole request by name. It MUST NOT leave the block out for that reason.
+
+#### Scenario: The worker does not answer in time
+
+- **GIVEN** a recall that reaches pages, and a worker that does not answer the core's question within its limit
+- **WHEN** the core serves the recall
+- **THEN** the core refuses it with `due_rows_late`
+- **AND** Python serves the same recall from its start
+
+#### Scenario: Something became due since the list was made
+
+- **GIVEN** a list of due items that covers the store up to one commit
+- **WHEN** a later commit adds, changes or deletes a page, a plan item or a record row, and a recall that reaches a page comes before the list covers that commit
+- **THEN** the core refuses the recall with `due_state_behind`, also when the list names nothing about that page, item or row
+- **AND** Python serves the same recall from its start
+
+### Requirement: A recall names collections as they are now
+
+The key by which an index says how current it is covers the pages of the vault and not the manifests of its collections. So before the core serves a recall it MUST compare every collection that the activation index or the catalogue names with the manifest that the store holds, or with the manifest's file where the store holds none. The core MUST refuse the recall when one differs. Python reads such a manifest again and serves the recall.
+
+#### Scenario: A collection was renamed after the index was written
+
+- **GIVEN** an index whose key equals the vault's, and a collection whose manifest was revised since the index read it
+- **WHEN** the core is asked for a recall
+- **THEN** the core refuses it with `index_behind`, or with `catalogue_behind` when only the catalogue names the older manifest
+- **AND** the core serves the same recall with the new title once the index has read the manifest
+
+### Requirement: A caller is told once, whichever process answers
+
+An upkeep item, the advice to save an episode and a new vocabulary entry SHALL reach a caller as often as they would from the worker alone. A worker that starts again beside a door SHALL still know what a caller was told; a worker without a door forgets it. The worker SHALL stay the only owner of the state that decides the first two. A process that holds a copy of that state MUST NOT answer a recall that may carry one of them, or any recall while its copy may be out of date.
+
+#### Scenario: Two recalls open one session together
+
+- **GIVEN** an upkeep item that waits for the caller, and a read door that serves recalls
+- **WHEN** the caller's first two recalls arrive at the same moment
+- **THEN** exactly one of the two replies carries the item
+
+#### Scenario: A process starts again in the middle of a session
+
+- **GIVEN** a session in which the caller was told of an upkeep item and of a new vocabulary entry
+- **WHEN** the read door or the worker starts again, and the caller recalls once more
+- **THEN** the reply carries neither of them again
+
+#### Scenario: The reply has no room for a new vocabulary entry
+
+- **GIVEN** a recall of the core that holds a new vocabulary entry
+- **WHEN** the connector cuts the entry out of the reply to keep to its caller's size
+- **THEN** the entry does not count as told, and a later reply with room for it carries it
+- **AND** the record of what the caller holds names only what the reply kept
+
 ### Requirement: Conformance with Python precedes the switch
 
 A command SHALL switch to the core only after its results match Python's. The comparison SHALL cover the reply and every effect of the command, including receipts. A difference in what a caller may see SHALL block the switch, whatever the overall match rate is. An uncompared or unported case SHALL count as neither matched nor passed.
@@ -43,9 +110,9 @@ A command SHALL switch to the core only after its results match Python's. The co
 ### Requirement: A read command needs three results to switch
 
 A read command SHALL have three results with the core that will serve:
-- Every case of the conformance corpus that the core answers is equal. The baseline names every other case, and that list may only shrink.
-- At least 1,000 comparisons, from the shadow and a replay on a copy of the service's store, are 99.9% equal and hold no blocking difference.
-- The shadow ran on the service over one night and one restart and names nothing against the switch but too few comparisons. The latency row is met.
+- Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
+- At least 1,000 comparisons of at least 100 different requests, from the shadow and a replay on a copy of the store, are 99.9% equal with no blocking difference.
+- The shadow ran on the service over one night and one restart and names no reason but too few comparisons or different requests. The latency row is met.
 
 #### Scenario: The corpus alone is equal
 
@@ -54,17 +121,89 @@ A read command SHALL have three results with the core that will serve:
 
 ### Requirement: A service switches on its own evidence
 
-A switch SHALL belong to one service and rest on that service's own evidence. Every release SHALL ship it `off`. Before the first switch, the service SHALL also compare a sample of the replies that the core has served with Python's, so that every later release is judged on live requests.
+A switch SHALL belong to one service and rest on that service's own evidence. Every release SHALL ship it `off`.
 
 #### Scenario: The evidence comes from another service
 
 - **WHEN** one service has all three results for a command, and another service has none
 - **THEN** only the first may switch, and the default of the next release stays `off`
 
+### Requirement: A sample of what the core serves is compared
+
+While a read command is `on`, the service SHALL compare a sample of the replies that the core has served with Python's, so that every release is judged on live requests. The rules and counts of the shadow SHALL decide. A comparison SHALL begin after the reply has left, and its number and time SHALL be bounded. It SHALL rest as the shadow does. A difference that forbids a switch SHALL show in the status and in the log. The core SHALL serve no reply while the part of the service that takes the sample, or the part that keeps the served reply for it, is missing.
+
+#### Scenario: The core goes wrong while it serves
+
+- **WHEN** a release of the core serves replies with another body than Python's, and the command is `on`
+- **THEN** a sampled reply counts as a difference, and the status names the command and the class of the difference
+- **AND** no caller has waited for that
+
+#### Scenario: One part of the service is of an earlier release
+
+- **WHEN** a command is `on`, and an upgrade or a rollback leaves either the service's launcher or the core's door at a release that takes no sample
+- **THEN** Python answers every read, and the core serves none
+- **AND** the status gives that reason, and says to refresh the launcher when it is the older part
+
+#### Scenario: A save comes between the two replies
+
+- **WHEN** the store changes after the core has served a reply and before Python has read, and again while both read once more
+- **THEN** the pair counts as not compared and not as a difference
+
+#### Scenario: The machine is short of memory
+
+- **WHEN** the service has too little memory for a comparison
+- **THEN** the core goes on to serve, and no comparison runs until the rest is over
+
+### Requirement: A command goes back to Python once a served reply is proven wrong
+
+When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if the first pair differed without a move to explain it and the second one differs in what a caller may see. A move explains no difference in what a caller may see. No other result SHALL do so.
+
+#### Scenario: A second read confirms the difference
+
+- **WHEN** a served reply differs in a class that forbids a switch, and both sides read once more at an unmoved store and differ again
+- **THEN** Python answers every later read of that command, and no read tries the core
+- **AND** the status and the log name the command, the class and the time, and nothing of a reply
+- **AND** the core still serves the other commands
+
+#### Scenario: A second read does not confirm the difference
+
+- **WHEN** the second replies are equal, Python does not answer in time, or the store moves again and the replies do not differ in what a caller may see
+- **THEN** the core goes on to serve the command, and a difference that was found once still counts
+
+#### Scenario: The core shows twice what a caller may not see
+
+- **WHEN** the served reply and the core's second reply both hold a page that Python's hide from the caller, and the store moves during both reads
+- **THEN** Python answers every later read of that command
+
+### Requirement: Only another release or the owner brings a withdrawn command back
+
+A command that went back to Python because of a confirmed difference SHALL stay there for the rest of the release, or until the service's owner clears it. The owner SHALL be able to give a command back to Python in the same way, without a restart of the service, and SHALL be told when a restart of the core's door would undo that. A restart of the core's door SHALL NOT bring it back. When the door cannot read which commands these are, Python SHALL answer every command.
+
+#### Scenario: The door starts again
+
+- **WHEN** Python answers a command because of a confirmed difference, and the core's door ends and starts again in the same release
+- **THEN** Python still answers that command, and the status still names the class and the time
+
+#### Scenario: The owner sees a wrong reply first
+
+- **WHEN** a command is `on` and the service's owner gives it back to Python
+- **THEN** Python answers every later read of that command without a restart of the service, also after the core's door starts again
+- **AND** the status says that the owner asked for it, and since when
+
+#### Scenario: Another release or the owner brings the command back
+
+- **WHEN** Python answers a command because of a confirmed difference, and another release starts or the service's owner clears it
+- **THEN** the core serves the command again, and its replies are compared as before
+
+#### Scenario: Nobody can tell what was proven wrong
+
+- **WHEN** the core's door starts and cannot read the store that keeps the confirmed differences
+- **THEN** Python answers every command, and the status gives that reason
+
 ### Requirement: The status names every reason that forbids a switch
 
 The shadow's status SHALL name every reason that forbids a command's switch, and SHALL do so for the running release apart, which decides:
-- a difference in what a caller may see or in what a reply says, a failed save that only one reply tells of, and any other class of difference that the repository does not explain;
+- a difference in what a caller may see or in what a reply says, a failed save that the two replies tell of differently, and any other class of difference that the repository does not explain;
 - fewer than 1,000 comparisons or 100 different requests, or less than 99.9% equal;
 - more than one in ten of the reads that the core answered without a comparison.
 
@@ -91,7 +230,7 @@ The shadow's status SHALL name every reason that forbids a command's switch, and
 
 ### Requirement: A commit between two reads is no difference
 
-When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same holds when only one of them tells of a failed save. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
+When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. A change of the person's settings, or of the rules of what a caller may see, SHALL count as a change of the store. The same holds when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
 
 #### Scenario: The store changes between the two reads
 
@@ -99,6 +238,99 @@ When the two replies differ and the store changed between the two reads, both SH
 - **THEN** both read once more, and the read counts once, by the second result
 - **AND** a read whose store changed again counts as not compared
 - **AND** a difference in what a caller may see counts in either case
+
+#### Scenario: The person changes the level between the two reads
+
+- **GIVEN** a recall that the core served, and whose reply waits for Python's second answer
+- **WHEN** the person changes the level or an access rule before Python gives that answer, and the two replies differ in what a page says
+- **THEN** the pair counts as not compared, and the core goes on answering the command
+
+### Requirement: A recall that Python answered under other conditions is no measure of the core
+
+The shadow SHALL count a pair of recalls that differ as not compared, by a reason of its own, in two cases: Python's process has no current list of the vault's titles, or a reply was cut to its caller's size while only one of the two had to hold something more, such as a part that the caller is told once or a notice. In the second case, and when Python had to choose its leads without that list, the shadow SHALL ask both again.
+
+Each reason SHALL excuse only the fields that it explains. Every other field of the two replies SHALL still be compared, and a difference there SHALL count. A difference in what a caller may see SHALL count under every reason.
+
+#### Scenario: Only one reply had to make room
+
+- **GIVEN** a recall whose reply is cut to its caller's size
+- **WHEN** Python's reply carries a new vocabulary entry and lost a block to it, and the core's reply kept that block
+- **THEN** the pair counts as not compared, and both are asked again without anything to tell
+
+#### Scenario: The core names a page too many
+
+- **GIVEN** any reason for which the shadow does not compare a part of two replies
+- **WHEN** the core's reply names a page that Python's reply does not name, and that reason does not explain it
+- **THEN** the pair counts as a difference in what a caller may see, on the first read and on the second one
+
+#### Scenario: Python cannot quote from a linked page
+
+- **GIVEN** a recall that Python answered while it had no current list of the vault's titles
+- **WHEN** the core's reply quotes a line behind a link that Python's reply only names, or behind which it quotes another line, and another field differs too
+- **THEN** the quote is excused, and the other field counts as different
+
+#### Scenario: A short reply differs with nothing to tell
+
+- **WHEN** neither reply had to tell its caller anything once, and the two cuts differ
+- **THEN** the pair counts as different
+
+### Requirement: A recall that Python answered from an earlier map is judged by a second answer
+
+After a save, Python serves the map that it built before until its next one is ready, while the core reads the store as it stands. When the two replies to a recall differ and Python's own read says that it served such a map, the shadow SHALL ask Python for the same recall once more without that map, and SHALL compare the core's first reply with that answer. No field is excused there: the second pair SHALL count by the rules of any other pair. Nothing that the core says about itself SHALL start that second read. When the store changed since the core's reply, both SHALL read once more. When the core's first reply is no longer there, because of such a change or a restart, an equal second pair SHALL count as not compared, by a reason of its own, and one that differs SHALL count as different.
+
+The notice of failed saves SHALL be judged apart from the rest. When the first two replies differ in it, the core SHALL answer once more for that notice alone, and its first reply SHALL still be the one that is compared in all else.
+
+Until Python has answered, the difference SHALL neither confirm nor clear a wrong reply. When Python cannot answer without the earlier map, the pair SHALL count as not compared, by a reason of its own. A page that the core's reply names, that Python's reply does not name, and that the release step did not let go SHALL count at once as a difference in what a caller may see. A name in the reply is of no page only when the reply itself shows that: the map and its parts by topic, an entry for a project without the path of a page, and a value in a row of a released collection that is not spelled as a reference or a path of a page. Any other name SHALL count as a page.
+
+The second reads SHALL run after the caller has its reply, and one at a time. Between two of them for recalls that the core did not serve there SHALL be a pause that grows with the time that Python took. A recall that comes within the pause SHALL wait for its turn and SHALL then be compared, and SHALL NOT hold up the second read of another command, or take the place of a copy of one. The second reads SHALL leave the maps that Python holds and builds for its callers as they were.
+
+#### Scenario: A page was saved after the map was built
+
+- **GIVEN** Python still serves the map of before a page was saved
+- **WHEN** the core's reply names that page, and Python's answer without that map equals the core's reply
+- **THEN** the read counts as equal, and the core goes on answering the command
+
+#### Scenario: A fault looks like an earlier map
+
+- **GIVEN** Python still serves an earlier map
+- **WHEN** the core answers from an older state that it calls current, leaves out a live page, or states a wrong current state
+- **THEN** the read counts as different, also when the core would answer right if it were asked again
+
+#### Scenario: A wrong recall also differs in its notice of failed saves
+
+- **GIVEN** Python still serves an earlier map
+- **WHEN** the core's first reply is wrong and lacks the notice, and its second reply is right in both
+- **THEN** the read counts as different for what the first reply said, and not for its notice
+
+#### Scenario: Many recalls follow a save
+
+- **GIVEN** Python still serves an earlier map, and answered one recall of the comparison without it a moment ago
+- **WHEN** the next recall that the core did not serve differs from Python's
+- **THEN** Python is asked again only after the pause, and the core's first reply is compared with that answer
+
+#### Scenario: The reply names a project without a page
+
+- **GIVEN** Python still serves an earlier map
+- **WHEN** only the core's reply names a project, and its entry shows no path
+- **THEN** the pair waits for Python's second answer
+
+#### Scenario: The release step did not let the page go
+
+- **GIVEN** Python still serves an earlier map
+- **WHEN** the core's reply names a page that the release step did not let go
+- **THEN** the pair counts at once as a difference in what a caller may see
+
+#### Scenario: The core restarts while a recall waits for its turn
+
+- **GIVEN** Python answered a recall from an earlier map, and the core's reply differed
+- **WHEN** the core restarts before Python's second answer, and the second replies of both are equal
+- **THEN** the read counts as not compared, by a reason of its own
+
+#### Scenario: Python has no time for another map
+
+- **WHEN** Python answers the second read from the earlier map as well, or not at all
+- **THEN** the read counts as not compared, and the reason says why
+- **AND** an earlier wrong reply of the command still counts
 
 ### Requirement: What the release step keeps back is compared too
 
@@ -123,7 +355,7 @@ While a read command is `on`, the core's reply SHALL leave only after the gate s
 
 - **WHEN** the owner reads a page while page reads are `on`
 - **THEN** the receipt commits before the reply leaves
-- **AND** Python never receives the request
+- **AND** Python receives the request at most later, for a comparison that no caller waits for
 
 #### Scenario: The writer changes during a read
 
@@ -132,7 +364,7 @@ While a read command is `on`, the core's reply SHALL leave only after the gate s
 
 ### Requirement: Python answers when the core does not
 
-While a read command is `on`, Python SHALL answer each request that the core cannot answer, answers late, or gets while it is gone or of another release than the service. The wait before Python starts SHALL have a fixed bound. A request that Python has received SHALL NOT be sent again. A restart with the switch at `off` SHALL bring every request back to Python.
+While a read command is `on`, Python SHALL answer each request that the core cannot answer, answers late, or gets while it is gone or of another release than the service. The wait before Python starts SHALL have a fixed bound. A request that Python has received for its caller SHALL NOT be sent again. A restart with the switch at `off` SHALL bring every request back to Python.
 
 #### Scenario: The core hangs
 
@@ -150,6 +382,73 @@ While a read command is `on`, Python SHALL answer each request that the core can
 
 - **WHEN** the switch goes from `on` to `off` and the service restarts
 - **THEN** Python answers every request, and the store needs no step for it
+
+### Requirement: A wait for the core never costs more than it saves
+
+Each read command SHALL have its own bound on the wait for the core. The shadow's status SHALL give, for several bounds, how long callers would have waited with the command `on`, with Python's own answer after a late core included, next to how long they did wait. The bound of a command that is `on` SHALL come from these times. A request of a form that the core is known to refuse SHALL go to Python before anything waits for the core.
+
+#### Scenario: The core is slower than the bound
+
+- **WHEN** the shadow measures a search that takes the core longer than a bound
+- **THEN** the status counts that bound, the wait for a silent core and Python's own time for this search
+
+#### Scenario: A search that only Python can answer
+
+- **WHEN** the owner asks for a deep search with its graph neighbourhood while searches are `on`
+- **THEN** Python gets the request without a place in the core's queue and without a question to the core
+
+### Requirement: The release of every page that a search names is decided
+
+The core SHALL name each page and file that a search reply shows, a hit or beside one. The release step SHALL decide each of them before the reply leaves. When one of them may not leave, or a hit is not named, Python SHALL serve the request whole. The values of a dataset SHALL leave only when the whole file may. A search that finds nothing SHALL leave too. The receipts of a search SHALL be the ones that Python's own reply would write.
+
+#### Scenario: A page beside a hit is closed
+
+- **WHEN** the owner may see a hit, and not the page whose link led to it
+- **THEN** no part of the core's reply leaves, and Python answers
+
+#### Scenario: A link in an excerpt shows the title of a closed page
+
+- **WHEN** a hit may leave, and an excerpt of it shows a link by the title of a page that may not
+- **THEN** no part of the core's reply leaves, and Python answers
+
+#### Scenario: Only an excerpt of a dataset may leave
+
+- **WHEN** a search finds a value in a file of which the caller may see an excerpt only
+- **THEN** the value does not leave
+
+### Requirement: A search that Python cut short is no measure of the core
+
+When Python tells its caller that a search is incomplete, the shadow SHALL count that search as not compared, by a reason of its own. What both replies say of a hit that both hold SHALL still be compared. A difference in what a caller may see SHALL count in that case too.
+
+#### Scenario: The service has just started
+
+- **WHEN** Python answers a search before its index is ready, and says so, and the core finds more
+- **THEN** the search counts as not compared, and neither as equal nor as different
+
+#### Scenario: A hit that both found has another status
+
+- **WHEN** Python cut its search short, and the core gives another status for a hit that both replies hold
+- **THEN** the search counts as different
+
+#### Scenario: Only one reply says that a page has a successor
+
+- **WHEN** Python cut its search short, and only one of the two replies names the successor of a hit that both hold
+- **THEN** the search counts as different
+
+### Requirement: A core that is late again and again rests
+
+While a read command is `on`, repeated deadlines SHALL begin a rest of that command, by the same rule as in shadow. During the rest Python SHALL answer the command's reads without a wait for the core, and the status SHALL name the rest and its end. After the rest one read SHALL try the core while Python answers all others. That read's end SHALL decide whether the next rest begins.
+
+#### Scenario: An engine is out of time
+
+- **WHEN** three reads of a command in a row get no answer of the core in time
+- **THEN** Python answers the next reads of that command at once, and the status counts them and names the end of the rest
+- **AND** the reads of another command still go to the core
+
+#### Scenario: The engine is quick again
+
+- **WHEN** the rest is over and the read that tries the core gets its answer in time
+- **THEN** the core serves the command's reads again, without a restart or a setting
 
 ### Requirement: A shadowed read costs its caller nothing
 
@@ -200,14 +499,58 @@ Until Python's core paths retire, a setting SHALL bring back Python's implementa
 - **WHEN** the core is the listener, retirement has no approval, and the setting goes back to Python
 - **THEN** Python's listener takes the requests after a restart, and its filter checks every reply
 
+### Requirement: Each release fetches the core of its own version
+
+On a platform that has a build, every install and every upgrade SHALL put the core of exactly its own release into that release's folder, without a build. It SHALL take only a package that the index names as published by this repository's release workflow, with the hash that the index gives. The core SHALL name the same release before the service can find it. The step SHALL start nothing and SHALL change no setting.
+
+#### Scenario: The core cannot be fetched
+
+- **WHEN** the index does not answer, or has no core of this release for this processor
+- **THEN** the install or the upgrade ends as it would without this step
+- **AND** Python serves every command, and the status names the reason
+
+#### Scenario: Somebody else published the package
+
+- **WHEN** the index names another publisher for the core of this release, or none
+- **THEN** the release gets no core, and the status names that reason
+
+#### Scenario: The core names another release
+
+- **WHEN** the fetched program does not start, or names another release than the service
+- **THEN** the service never finds it, and the status names that reason
+
+### Requirement: A failed fetch costs no core that works
+
+A core that is there SHALL stay until another one can take its place, unless it names another release. In one environment one fetch SHALL run at a time, and it SHALL delete no file of another one.
+
+#### Scenario: A core that is there does not say its version
+
+- **WHEN** the step runs again, the core that is there does not answer in time, and the index does not answer either
+- **THEN** that core stays in its place
+
+#### Scenario: Two fetches at once
+
+- **WHEN** an upgrade and a run by hand fetch the core of the same release at the same time
+- **THEN** the second one waits for the first and keeps what it brought
+
+### Requirement: A core that comes after the upgrade starts by itself
+
+While the owner's settings let a core run and the release has none, the service SHALL try to fetch it again, a bounded number of times. It SHALL start the core as soon as it is there, without a restart.
+
+#### Scenario: The core's package comes after the upgrade
+
+- **WHEN** a release is installed before the index has its core, and the owner's settings let a core run
+- **THEN** Python serves every command until the service has fetched the core, and then the core starts
+- **AND** nobody restarts the service or runs a command for that
+
 ### Requirement: No release and no install depends on the core's package
 
 The core's program SHALL ship in a package of its own, at the version of the main package. A build or a publication of that package that fails SHALL NOT delay or fail the main package, the images or the registry entry. No install or upgrade SHALL need it. The service SHALL run only the program in the folder of its own release, and SHALL import nothing from that folder. A later publication for the same release SHALL use the wheels that the first one built.
 
 #### Scenario: A release has no core beside it
 
-- **WHEN** an install or an upgrade finishes, and nobody has put the core of that release into its folder
-- **THEN** Python serves every command, and the status says that the core is not installed
+- **WHEN** an install or an upgrade finishes without the core of its release
+- **THEN** Python serves every command, and the status says that the core is absent and why
 - **AND** the service does not use the core of an earlier release
 
 #### Scenario: The index refuses the first upload

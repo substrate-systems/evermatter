@@ -32,8 +32,8 @@ from typing import Any
 #: an operation of its own (``Routes``).
 LOOKUPS = ("browse_memory", "query_dataset", "connect_memory", "inspect_source_url",  # nosemgrep: ep-word-set -- the commands this protocol ports
            "review_memory", "compile_source")
-#: The one of them whose reply names the bytes of its file (``read_door_shadow.Compared.read``).
-DATASET = "query_dataset"
+#: The one of them that says what a folder holds, also of the files beside the store (``read_door_shadow.Held``).
+FOLDER = "browse_memory"
 #: The commands a door can serve, each with its own switch (``switch``).
 COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context", *LOOKUPS)  # nosemgrep: ep-word-set -- the commands this protocol ports
 #: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).

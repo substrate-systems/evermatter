@@ -245,6 +245,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
                 withheld = (_withheld(root, paths, whole=records) if asks is None
+                            else asks.withheld(root, answer, command.name, arguments) if command.name in read_door.LOOKUPS
                             else asks.withheld(root, answer))
                 replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths)
                 if withheld or replaced:

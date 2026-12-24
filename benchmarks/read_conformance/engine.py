@@ -32,7 +32,7 @@ from evermatter import (
     find_results,
     memory_refs,
     read_door,
-    read_door_lookups,
+    read_door_names,
     read_door_serve,
     read_door_state,
     read_engine_client,
@@ -97,9 +97,10 @@ def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]
             if unresolved is None and path in names:
                 names[path].append(text)
     if isinstance(reply, dict) and "tree" in reply:
-        for place in read_door_lookups._below(reply):  # noqa: SLF001
+        for told, name in read_door_names.named(reply, read_door_names.FORMS[read_door.FOLDER]):
+            place = f"{told.under}{name}" if told is not None and told.what == read_door_names.BELOW.what else None
             path = f"{reply['root']}/{place}".lstrip("/")
-            if path in names:
+            if place is not None and path in names:
                 names[path] += [place, place.rpartition("/")[2]]
     return names
 
