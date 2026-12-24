@@ -2632,19 +2632,21 @@ def owe_changed_collections(
         if stamp is None or stamp.partition(":")[2] != links:
             _owe_rows(tx, cid)
             # What shows the rows of the collection now decides whether a page with its identity is a copy.
-            identity = ref_key(memory_refs.memory_ref(cid))
-            tx.execute(f"INSERT OR IGNORE INTO {OWED}(key) SELECT i.key FROM sensitivity_names n JOIN sensitivity_items i "
-                       "ON i.item_id = n.item_id WHERE n.lookup_key = ? AND i.retired = 0 AND (i.key < '/' OR i.key >= '0')",
-                       (identity,))
+            pages = [key for (key,) in tx.execute(
+                "SELECT i.key FROM sensitivity_names n JOIN sensitivity_items i ON i.item_id = n.item_id "
+                "WHERE n.lookup_key = ? AND i.retired = 0 AND (i.key < '/' OR i.key >= '0')",
+                (ref_key(memory_refs.memory_ref(cid)),),
+            )]
             # So does a page in its folder that names one of its rows and not the collection.
             folder = manifest.rpartition("/")[0]
-            below = [key for (key,) in tx.execute(
+            pages += [key for (key,) in tx.execute(
                 "SELECT key FROM sensitivity_items i WHERE key >= ? AND key < ? AND retired = 0 AND NOT EXISTS("
                 f"SELECT 1 FROM sensitivity_support s WHERE s.item_id = i.item_id AND s.basis = '{OWN}' AND s.class = ?)",
                 (f"{folder}/", f"{folder}0", sensitivity_classes.UNKNOWN),
             )]
+            # A file that a collection keeps is no copy. If it counted as one before, the statement below owes it.
             tx.executemany(f"INSERT OR IGNORE INTO {OWED}(key) VALUES (?)", [
-                (key,) for key in sorted(set(below) - _kept_by_collections(tx, below))
+                (key,) for key in sorted(set(pages) - _kept_by_collections(tx, pages))
             ])
         # A page counted as a copy until its collection came, or moved with its folder, to the page's path. The page of a
         # refused row stays one (`_kept_by_collections`).

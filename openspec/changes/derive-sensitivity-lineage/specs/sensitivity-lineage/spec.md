@@ -499,6 +499,17 @@ Under a class policy, a filtering read SHALL refuse with the retry outcome and s
 - **WHEN** a burst of saves leaves many pages waiting for derivation
 - **THEN** the number of statements that a filtering read runs for its overlay does not grow with the number of pending pages
 
+### Requirement: Unsettled lineage refuses one call and leaves a save retryable
+
+A call that unsettled lineage stops SHALL get a retryable refusal, and the service SHALL keep serving other callers. A save that it stops before the commit SHALL say that nothing was saved and SHALL release its idempotency key. When the commit is not certain, the answer SHALL NOT say that nothing was saved.
+
+#### Scenario: A restricted save meets a page in debt
+
+- **WHEN** a restricted client saves with an idempotency key while a page debt row remains
+- **THEN** the save is refused as retryable, nothing is stored, and the owner's next call is served
+- **WHEN** the debt is paid and the client sends the same request with the same key twice
+- **THEN** the page is stored once, and the second request returns that save
+
 ### Requirement: A store proves that its lineage follows the release's naming rule
 
 A store without the naming proof SHALL name every item again. A transaction SHALL end when its time is over or a request waits, between two items or two groups of one item's citers, and the next SHALL go on there. The pass SHALL NOT wait for an overlay file. When a release with another naming rule derives or removes an item, or retires a name, that transaction SHALL delete the proof, even if it does not know it. A change of the claim rules SHALL make the store derive every page again.
