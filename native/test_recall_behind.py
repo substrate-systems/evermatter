@@ -60,15 +60,19 @@ from evermatter import (
     episode_nudge,
     init,
     kbdir,
+    read_door_recall,
     read_engine_client,
     read_engine_recall_state,
     read_engine_recall_steady,
     readiness,
+    reply_judge,
     reserved_paths,
     working_set_index,
     working_set_runtime,
 )
 from evermatter.collection_store import capability, connection
+from evermatter.governance import policy
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
 
 pytestmark = pytest.mark.timeout(550)
 
@@ -354,6 +358,64 @@ def test_a_new_record_row_leaves_nothing_behind(held, register):  # noqa: F811
             "content": "The heron ladder stands by the lock."})
         await noted("2026-09-03")
         await held.older(turn, key)
+
+    held.run(scenario)
+
+
+def _close_to_everyone(root: Path, pages: list[str]) -> None:
+    """A rule of the owner's by which nobody is shown these pages."""
+    for folder, name, text in (
+        ("scopes", "closed", "id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nname: Closed\npaths: "
+         + json.dumps([page.removeprefix("Knowledge Base/") for page in pages])),
+        ("rules", "closed-owner", 'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]\n'
+         "audience: owner\nceiling: 0"),
+    ):
+        file = policy.governance_root(root) / folder / f"{name}.yaml"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"governance_version: 1\n{text}\n", encoding="utf-8")
+
+
+@ONE
+def test_a_page_closed_after_the_last_fold_leaves_in_no_reply_of_the_engine(held):
+    """Catches a map line, a lead or a count from older rows that still tells of a page which the owner closed after the
+    index and the catalogue were built. Neither of them knows that rule.
+
+    A reply of just before the rule carries a record of each page that it names, so the door keeps the whole of it back
+    for any one of them. A count names no page. For that the governance has moved between the read and the release. And
+    the engine answers nothing more while there is a rule."""
+    root = held.root
+    closed = {"Quillon Vantry window": f"{NOTES}/quillon-window.md", "Tar kettle": f"{PRODUCTS}/Tar kettle.md"}
+    turns = (APART, {"turn": "What are the Cargo Sled constraints?"}, {"turn": "Thanks!"})
+
+    def kept_back(served) -> list[str]:
+        with request_scope(owner_principal(surface="mcp")), library_scope():
+            return sorted(read_door_recall.withheld(root, served))
+
+    async def scenario() -> None:
+        await held.write(PAGES)
+        await asyncio.to_thread(indexed, root)
+        await held.save("create_note", {
+            "title": "Heron ladder", "type": "insight", "unlinked_reason": "standalone",
+            "content": "The heron ladder stands by the lock."})
+        before = await asyncio.to_thread(read_engine_client.governance_digest, root)
+        earlier = []
+        for args in turns:
+            _packet, served = await held.both(args)
+            assert served.status == "served" and served.reply["generation"].get("index_stale") is True, (args, served)
+            lets_go, recorded = read_door_recall.let_go(served), {record["path"] for record in served.records}
+            unplaced = [name for name in reply_judge.only_named(served.reply, {}) if not lets_go(name)]
+            unplaced += [title for title, path in closed.items() if title in compact(served.reply) and path not in recorded]
+            assert not unplaced, f"no record tells the door of {unplaced}"
+            assert await asyncio.to_thread(kept_back, served) == [], "control: nothing is closed yet"
+            earlier.append((args, served, sorted(recorded.intersection(closed.values()))))
+        assert earlier[0][2] == sorted(closed.values()), "control: the first reply names both pages"
+
+        await asyncio.to_thread(_close_to_everyone, root, list(closed.values()))
+        assert await asyncio.to_thread(read_engine_client.governance_digest, root) != before
+        for args, served, named in earlier:
+            assert await asyncio.to_thread(kept_back, served) == named, args
+            now = await asyncio.to_thread(engine_recall, held.engine, root, args)
+            assert (now.status, now.reason, now.reply) == ("not_served", "governance", None), args
 
     held.run(scenario)
 
