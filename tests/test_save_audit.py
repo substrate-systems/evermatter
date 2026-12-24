@@ -382,6 +382,32 @@ def test_a_saved_row_is_judged_by_what_lists_read_of_it(stored, writer):  # noqa
     assert judged() == {"add_record": figures(1, items=1), "edit_record": figures(1, item_dates=1)}
 
 
+def test_a_collection_made_from_a_manifest_is_judged(stored, writer):  # noqa: F811
+    """Catches an audit that calls every create unproved, because it saves no row, one that takes a create without a
+    collection, and a core whose manifest is not the one that its receipt names."""
+    def judged() -> dict:
+        return audited(stored)["commands"]["change_records"]["rows"]
+
+    writer.create_collection(MOORINGS, sqlite_text().replace(CID, MOORINGS_ID), why="an invented collection", scaffold=False)
+    (txn, transition, kept), = rows(
+        stored, "SELECT txn_id, transition_id, receipt_json FROM txns WHERE collection_id = ? AND operation = 'create'", MOORINGS_ID)
+    receipt = json.loads(kept)
+    assert receipt["audit_correlation"] == transition
+    leaf = {"status": "marker_admitted", "collection_id": MOORINGS_ID, "txn_id": txn, "receipt": receipt, "affected_paths": []}
+    told = leave(stored, writer, "change_records", leaf)
+    assert judged() == figures(1)
+    for old, new in ((MOORINGS_ID, CID), (transition, "gone")):
+        change = "UPDATE store_meta SET value = replace(value, ?, ?) WHERE key = ?"
+        spoil(writer, (change, (old, new, save_settle.RESULT + told)))
+        assert judged() == figures(1, unproved=1), old
+        spoil(writer, (change, (new, old, save_settle.RESULT + told)))
+    assert judged() == figures(1)
+    guard = "collection_manifests_append_only_update"
+    spoil(writer, (f"DROP TRIGGER {guard}", ()),
+          ("UPDATE collection_manifests SET manifest_text = manifest_text || ' ' WHERE collection_id = ?", (MOORINGS_ID,)))
+    assert judged() == figures(1, unproved=1)
+
+
 def test_a_row_taken_back_is_judged(stored, writer):  # noqa: F811
     """Catches an audit that calls it unproved, because it has no version after the save, and a core that leaves it in the
     agenda."""

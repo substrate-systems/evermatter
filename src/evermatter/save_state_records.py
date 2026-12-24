@@ -92,7 +92,9 @@ def watch(vault_root: Path) -> Callable[[], bool]:
 
 def _declaring(vault_root: Path, call: Mapping[str, Any]) -> dict[str, object]:
     """For a row that declares fields: the fields as its caller wrote them, whose order the engine's JSON does not keep,
-    and what a collection of its own is made from."""
+    and what a collection of its own is made from. For a whole manifest: what Python says of it."""
+    if call.get("operation") in ("records.create", "plans.create"):
+        return save_state_create.declared(vault_root, call)
     item, options, creates = call.get("item"), call.get("options"), call.get("new_collection") is not None
     if not isinstance(item, Mapping) or not (creates or isinstance(options, Mapping) and options.get("new_fields")):
         return {}

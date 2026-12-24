@@ -20,6 +20,7 @@ here can reach the live store. It reads one JSON order from standard input and w
   transaction of its own that rolls back, so it is judged alone. For a save of a collection's row, which
   writes no page: whether Python's own verifier proves the whole history of its collection, whether the reply names the
   version that is stored, and whether the current row and its dates are the ones that Python makes of its newest version.
+  A create from a whole manifest saves no row, so its receipt, its manifest and its tables are judged instead.
 - `stopped`: the time ran out, or the memory. `end`: the audit reached its end.
 
 A page that could not be judged says why, and never counts as equal. No line carries text of a page.
@@ -301,6 +302,8 @@ class Rows:
     def save(self, save: Save) -> list[str]:
         """How the stored history, version and row differ from the receipt and the reply of ``save``."""
         leaf = save.leaf
+        if isinstance(receipt := leaf.get("receipt"), dict):
+            return self._created(leaf, receipt)
         stored = self._conn.execute(
             "SELECT e.row_id, t.collection_id, e.item_key, e.version_before, e.hash_before, e.version_after, e.hash_after "
             "FROM txns AS t JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
@@ -311,6 +314,24 @@ class Rows:
         said, version = ("before", (before, hash_before)) if after is None else ("after", (after, hash_after))
         is_told = leaf.get(f"{said}_item_hash") == tokens.item_version(*named, *version)
         return self._standing(row) if is_told else [stored_rows.UNPROVED]
+
+    def _created(self, leaf: Mapping[str, Any], receipt: Mapping[str, Any]) -> list[str]:
+        """The same for a collection that was made from its caller's manifest. Its rows have saves of their own."""
+        stored = self._conn.execute(
+            "SELECT t.collection_id, t.txn_id, t.receipt_json, m.manifest_text, m.manifest_hash FROM txns AS t "
+            "JOIN collection_manifests AS m ON m.collection_id = t.collection_id AND m.manifest_version = t.manifest_version_after "
+            "WHERE t.transition_id = ? AND t.operation = 'create'", (receipt.get("audit_correlation"),)).fetchone()
+        if stored is None or not self._proved(stored[0]):
+            return [stored_rows.UNPROVED]
+        collection_id, txn, kept, text, stated = stored
+        is_told = (leaf.get("collection_id"), leaf.get("txn_id"), receipt) == (collection_id, txn, json.loads(kept))
+        if not is_told or hashlib.sha256(text.encode()).hexdigest() != stated:
+            return [stored_rows.UNPROVED]
+        try:
+            typed_storage.require_layout(self._conn, collection_id)
+        except typed_storage.TypedStorageError:
+            return ["items"]
+        return []
 
     def _standing(self, row: int) -> list[str]:
         """The tables whose entry for the row is not the one that Python makes of its newest version.

@@ -50,11 +50,13 @@ CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
     ("supersede_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported", "vault_layout",
                         "Python: create_note vault_layout"}),
     ("save_episode", {"args_unported", "derivation_behind", "registry_skew", "Python: add_observation args_unported"}),
-    ("add_record", {"args_unported", "path_held"}),  # one case asks for a new collection in a folder that has one
-    ("edit_record", {"args_unported"}),
+    # One case asks for a new collection in a folder that has one. A case that makes its collection from a manifest with
+    # totals or with a class leaves the create to Python, and so does one whose plans may have a parent.
+    ("add_record", {"args_unported", "path_held", "Python: change_records collection_shape"}),
+    ("edit_record", {"args_unported", "Python: change_records collection_shape"}),
     ("add_plan_item", {"args_unported", "registry_skew"}),
-    ("edit_plan_item", set()),
-    ("change_records", {"args_unported", "Python: add_record args_unported"}),
+    ("edit_plan_item", {"Python: add_plan_item args_unported"}),
+    ("change_records", {"args_unported", "collection_shape", "Python: add_record args_unported"}),
     # A second append of as many bytes on one day, a page without a header, a source, the index, and an access policy.
     ("manage_memory_file", {"args_unported", "governance", "name_unresolved", "not_owner", "page_unported",
                             "Python: create_note vault_layout"}),
