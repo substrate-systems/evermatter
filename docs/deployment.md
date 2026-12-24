@@ -2132,7 +2132,9 @@ evermatter auth issue-local --client home --output ~/.config/evermatter/home.tok
 
 The command needs the same environment as `evermatter auth sessions`
 (`EVERMATTER_JWT_SIGNING_KEY`, `EVERMATTER_GITHUB_USER_ID` and `EVERMATTER_GITHUB_USERNAME`)
-and prints only the session id. Local tokens do not expire. `evermatter auth
+and prints only the session id. Every `evermatter auth` command finds the local
+session store through `FASTMCP_HOME` in its environment, else in `service.env`,
+and never through a `.env` in the folder it runs in. Local tokens do not expire. `evermatter auth
 sessions` lists them with `ingress: local`; `evermatter auth revoke -- SESSION_ID`
 ends one, and `evermatter auth revoke --all` ends them with every other session.
 A request with a local token acts as the owner and is recorded as
@@ -2189,6 +2191,8 @@ A client then points at `http://127.0.0.1:8764/mcp` with
     as the service's user: unless `service.env` names shared session storage,
     another user keeps its own session store, so the service refuses its
     session even when that user can read `service.env`.
+  - The command never reads a `.env` in the folder it runs in. If the service
+    takes `FASTMCP_HOME` from such a file, export the same value for the command.
   - The signing key can forge any owner session. Use the command's own
     session only for a script that runs as the service's user. Give a script
     under another user, or in a sandbox, a token file instead, never the key.

@@ -10,16 +10,18 @@ Everything stays inside the call's deadline: the setup, the mint and the request
 and the cleanup gets what remains.
 
 It reads the session settings as the service does: each setting from the environment, else from the service's
-`service.env`. It imports the session settings and store, but never vault code: the store holds sessions, not
+`service.env`, and never from a `.env` in the folder it runs in. It imports the session settings and store, but never vault code: the store holds sessions, not
 notes.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from ._hooks import evermatter_local_credentials as credentials
 
@@ -102,7 +104,8 @@ def _authority():
             raise _Unavailable("session_settings", f"the service's settings file {path} sets {names} to different "
                                "values; keep one name for each setting")
         # The environment keeps what it sets, as the port lookup does; the file fills each gap.
-        env_compat.apply_settings(settings, override=False)
+        env_compat.apply_settings(_yield_to_chosen_store(settings), override=False)
+    ignore_working_folder()
     env_compat.promote_legacy()
     try:
         env_compat.refuse_process_conflicts(every_setting=True)
@@ -120,6 +123,47 @@ def _authority():
     except (RuntimeError, ValueError) as error:
         raise _Unavailable("session_settings", f"{error}; {_REMEDY}") from None
     return authority, identity
+
+
+def ignore_working_folder() -> None:
+    """Keep fastmcp from reading a `.env` in the current folder; call it before fastmcp loads.
+
+    fastmcp reads that file unless `FASTMCP_ENV_FILE` names another one, so a `FASTMCP_HOME` in it moved the session
+    store away from the service's. A `FASTMCP_ENV_FILE` that is already set stays, as the caller's own choice.
+    """
+    os.environ.setdefault("FASTMCP_ENV_FILE", os.devnull)
+
+
+def take_service_store() -> str | None:
+    """Find the local session store where the service does, for `evermatter auth`; call it before fastmcp loads.
+
+    It fills only the gaps in the `FASTMCP_*` settings, from `service.env`: that command takes every other setting
+    from its own environment. Returns why the file could not be used, or None.
+    """
+    from . import env_compat
+
+    problem = None
+    try:
+        settings, _ = _read_service_env()
+    except (OSError, UnicodeDecodeError) as error:
+        settings, problem = None, f"cannot read {credentials.service_env_path()} ({type(error).__name__})"
+    store = {name: value for name, value in (settings or {}).items() if is_store_setting(name)}
+    env_compat.apply_settings(_yield_to_chosen_store(store), override=False)
+    ignore_working_folder()
+    return problem
+
+
+def is_store_setting(name: str) -> bool:
+    """Whether fastmcp reads this setting, in any case: its `home` holds the local session store."""
+    return name.upper().startswith("FASTMCP_")
+
+
+def _yield_to_chosen_store(settings: dict[str, str]) -> dict[str, str]:
+    """`settings` without `FASTMCP_HOME` when the file that an exported `FASTMCP_ENV_FILE` names sets it."""
+    chosen = os.environ.get("FASTMCP_ENV_FILE", "").strip()
+    if not chosen or not credentials.service_env_value("FASTMCP_HOME", Path(chosen)):
+        return settings
+    return {name: value for name, value in settings.items() if name != "FASTMCP_HOME"}
 
 
 def _read_service_env():

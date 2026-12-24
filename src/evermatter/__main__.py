@@ -327,6 +327,10 @@ def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
     that a placement setting in conflict always stops the command. The
     comparison uses the `.env`'s names renamed to `EVERMATTER_*`, so an
     `EXOMEM_X` line conflicts with an exported `EVERMATTER_X`.
+
+    With `refuse_conflicts`, the file's `FASTMCP_*` lines are left out: they
+    say where the session store is, which `agenda_session.take_service_store`
+    reads from the environment and the service's `service.env` only.
     """
     from . import cloud_cell
 
@@ -340,6 +344,10 @@ def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
     if dotenv_path is None:
         return
     settings, conflicts = env_compat.dotenv_settings(dotenv_path)
+    if refuse_conflicts:
+        from .agenda_session import is_store_setting
+
+        settings = {key: value for key, value in settings.items() if not is_store_setting(key)}
     env_compat.settle_conflicts(
         conflicts, source="the working-directory .env", refuse_all=refuse_conflicts
     )
@@ -357,6 +365,19 @@ def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
     env_compat.apply_settings(settings, override=True)
 
 
+def _load_session_settings() -> None:
+    """The settings of a command that opens the session store, in place before fastmcp loads and reads its own."""
+    _load_cwd_dotenv(refuse_conflicts=True)
+    from . import cloud_cell, env_compat
+    from .agenda_session import ignore_working_folder, take_service_store
+
+    if cloud_cell.cloud_mode_enabled():
+        ignore_working_folder()
+    elif (problem := take_service_store()) is not None:
+        print(f"warning: {problem}; the session store comes from this environment alone", file=sys.stderr)
+    env_compat.promote_legacy()
+
+
 def _build_auth_session_authority():
     """Load operator configuration and reuse the HTTP auth authority factory.
 
@@ -364,10 +385,7 @@ def _build_auth_session_authority():
     issuer, audience, storage namespace, and local-vs-HA selection without
     importing server auth during unrelated CLI startup.
     """
-    _load_cwd_dotenv(refuse_conflicts=True)
-    from . import env_compat
-
-    env_compat.promote_legacy()
+    _load_session_settings()
     base_url = os.environ.get("EVERMATTER_BASE_URL", "").strip().rstrip("/")
     if not base_url:
         raise ValueError("EVERMATTER_BASE_URL is required for session administration")
@@ -430,23 +448,19 @@ def _issue_local_main(args: argparse.Namespace) -> int:
     no usable session behind: the new session is revoked before returning.
     """
     from .auth_sessions import SessionStoreUnavailable
-    from .local_ingress import LOCAL_SCOPES
 
     output = Path(args.output).expanduser()
     if output.exists() or output.is_symlink():
         print(f"issue-local: {output} already exists; choose a new path", file=sys.stderr)
         return 2
     try:
-        _load_cwd_dotenv(refuse_conflicts=True)
+        _load_session_settings()
     except _DotenvConflict as conflict:
         print(_dotenv_conflict_message("auth issue-local", conflict), file=sys.stderr)
         return 2
-    from . import env_compat
-
-    env_compat.promote_legacy()
     try:
         from .server_auth import build_local_session_authority
-        from .session_settings import local_owner_identity
+        from .session_settings import LOCAL_SCOPES, local_owner_identity
 
         identity = local_owner_identity()
         authority = build_local_session_authority()
