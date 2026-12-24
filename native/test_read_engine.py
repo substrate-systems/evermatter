@@ -209,6 +209,19 @@ def test_a_mismatched_store_epoch_or_file_is_refused_without_reading(engine, sto
     assert read_engine_client.probe(socket_path)["counters"]["not_served"] == {"identity_mismatch": 3}
 
 
+def test_a_request_that_the_engine_cannot_read_leaves_the_engine_to_the_others(engine, store):
+    """Catches one call with a number past the largest float that sends every call of the next second to Python."""
+    _, socket_path = engine
+    _, pin = store
+    client = read_engine_client.ReadEngineClient(socket_path, retry_after=HANG_SECONDS, **PATIENT)
+    client.reopen_store(1)
+    unread = client.request("read", {"page": "Notes/Absent.md", "start": 10**309}, principal=OWNER, budget_ms=20_000,
+                            guard_reserve_ms=100, store=pin(), **page_read())
+    assert (unread.status, unread.reason) == ("fallback", "bad_frame")
+    assert ask(client, pin()).reason == UNREAD
+    assert client.status()["state"] == "healthy"
+
+
 def test_close_ends_every_window_drops_every_connection_and_refuses_until_reopen(engine, store):
     process, socket_path = engine
     path, pin = store

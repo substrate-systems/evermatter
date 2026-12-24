@@ -245,6 +245,8 @@ class _Connection:
             except OSError as error:
                 raise EngineFailure("engine_exit") from error
             reply = _receive(self.sock, deadline)
+            if reply.get("id") is None and reply.get("reason") == "bad_frame":
+                raise EngineFailure("bad_frame")
             if reply.get("id") != frame.get("id"):
                 raise EngineFailure("engine_protocol")
             if answer is None or reply.get("op") != "ask":
@@ -457,7 +459,14 @@ class ReadEngineClient:
             connection = self._checkout(deadline)
             told = connection.call(frame, deadline, answer)
         except EngineFailure as failure:
-            return self._fail(connection, failure.reason)
+            if connection is None or failure.reason != "bad_frame":
+                return self._fail(connection, failure.reason)
+            # This one request is not JSON to the engine, such as one with a number past the largest float. The engine
+            # is well, so the other requests keep it.
+            connection.close()
+            with self._lock:
+                self._counts[failure.reason] += 1
+            return _fallback(failure.reason)
         except OSError:
             return self._fail(connection, "engine_exit")
         status, reason = told.get("status"), told.get("reason")
