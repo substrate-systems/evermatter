@@ -12,6 +12,7 @@ from . import (
     get_page,
     memory_refs,
     note_types,
+    page_ids,
     relation_registry,
     source_corrections,
     topic_carrier_considerations,
@@ -121,6 +122,15 @@ def _observed_item(vault_root: Path, store: VocabularyState, ref: str) -> dict[s
     if item.get("signal") != REGISTRY_PROPOSAL_SIGNAL and not _visible(vault_root, item):
         raise ValueError("VOCABULARY_ITEM_NOT_FOUND: refresh observed work")
     return item
+
+
+def by_id_head(vault_root: Path, head: str) -> dict[str, Any] | None:
+    """The observed item whose short id starts with `head`, or None where this caller may see none."""
+    store = VocabularyState(vault_root)
+    for ref in store.refs():
+        if page_ids.part_head(ref) == head and _visible(vault_root, item := store.get(ref)):
+            return item
+    return None
 
 
 def registry_hashes(vault_root: Path) -> dict[str, str]:

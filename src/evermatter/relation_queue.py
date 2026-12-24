@@ -33,6 +33,7 @@ from . import (
     relation_endpoints,
     relation_options,
     relation_registry,
+    review_lookup,
     semantic_language_registry,
     semantic_units,
     source_corrections,
@@ -1339,6 +1340,13 @@ def open_reviews(
         snapshot.close()
 
 
+def _graph_was_built(vault_root: Path) -> bool:
+    """Whether a list can have shown a suggestion before: a graph that no build published gave none."""
+    return epistemic_graph_module.EpistemicGraphIndex(vault_root).path.exists() or bool(
+        graph_sync_module.status(vault_root).get("generation")
+    )
+
+
 def build_queue(
     vault_root: Path,
     *,
@@ -1377,6 +1385,8 @@ def build_queue(
                 status = "unavailable"
             elif status not in {"warming", "pending", "unavailable"}:
                 status = "warming"
+        if epistemic_graph_module.graph_enabled() and _graph_was_built(vault_root):
+            review_lookup.note_unread()
         return {
             **batch,
             "status": status,

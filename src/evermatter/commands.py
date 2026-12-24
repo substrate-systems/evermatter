@@ -86,6 +86,7 @@ from . import (
     note_types,
     operation_entries,
     query_log,
+    request_side,
     retrieval_models,
     semantic_census,
     serving_vault,
@@ -13958,9 +13959,13 @@ def _effect_block(
 
 def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]:
     """Resolve a review handle without writer admission; commit keeps its fingerprint guard."""
+    def read(**kw: Any) -> Any:
+        return op_review_memory(vault_root, **kw)
+
     item_id = arguments.get("item_id")
     if item_id is None:
-        return arguments
+        # The leaf decides on the store thread, so what this reference names is looked up here.
+        return review_ids_module.bind_reference(vault_root, arguments)
     # The command schema fixes these mutually exclusive selector fields.
     if any(arguments.get(key) is not None for key in ("ref", "expected_fingerprint", "source_path")):
         raise ValueError(
@@ -13986,21 +13991,7 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
             raise OpError("ITEM_NOT_FOUND", f"write advisory {item_id} has not surfaced in this vault.")
         bound = {"ref": item_id, "expected_fingerprint": fingerprint}
     else:
-        from . import due_state as due_state_module
-
-        def read(**kw: Any) -> Any:
-            return op_review_memory(vault_root, **kw)
-
-        if not egress_module.caller_restricted(vault_root):
-            bound = review_ids_module.bind_decision(
-                read,
-                item=item_id,
-                stored=due_state_module.stored_by_head(vault_root, item_id.partition(".")[0]),
-            )
-        else:
-            # A restricted audience is served fingerprints recomposed over what it may see, and the
-            # stored entries are the owner's. Its ids bind only from the queues it can read.
-            bound = review_ids_module.bind(read, item=item_id)
+        bound = review_ids_module.bind_decision(vault_root, read, item=item_id)
     return {**arguments, "item_id": None, **bound}
 
 
@@ -14074,12 +14065,15 @@ def op_triage_memory(
         raise ValueError("INVALID_REVIEW_ACTION: outcome applies to settle on a kept save only")
     if item_id is not None:
         # Direct Python callers share the resolver; dispatched calls already carry bound arguments.
-        bound = _bind_triage_arguments(
-            vault_root, item_id=item_id, ref=ref,
-            expected_fingerprint=expected_fingerprint, source_path=source_path,
-        )
-        ref, expected_fingerprint = bound["ref"], bound["expected_fingerprint"]
-        source_path = bound.get("source_path")
+        with request_side.binding():
+            bound = _bind_triage_arguments(
+                vault_root, item_id=item_id, ref=ref,
+                expected_fingerprint=expected_fingerprint, source_path=source_path,
+            )
+            if bound["item_id"] is None:
+                return op_triage_memory(
+                    vault_root, action=action, until=until, why=why, decision=decision, **bound
+                )
     if ref is None:
         raise ValueError("INVALID_REVIEW_ACTION: a triage decision requires `ref` or `item_id`")
     normalized_action = str(action or "").strip().lower()
@@ -14208,7 +14202,7 @@ def op_triage_memory(
         )
     normalized = str(action or "").strip().lower()
     try:
-        item = attention_module.item_by_ref(
+        item = review_ids_module.item_to_decide(
             vault_root, ref, expected_fingerprint=expected_fingerprint
         )
     except ValueError:
@@ -14327,9 +14321,8 @@ def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any
     # The command schema fixes the explicit guards that item_id replaces.
     if any(arguments.get(key) is not None for key in ("ref", "expected_hash", "expected_fingerprint")):
         raise ValueError("INVALID_MODE: item_id replaces ref, expected_hash and expected_fingerprint")
-    bound = review_ids_module.bind(
-        lambda **kw: op_review_memory(vault_root, **kw), item=item_id,
-        modes=review_ids_module.RELATION_QUEUE_MODES,
+    bound = review_ids_module.bind_relation(
+        vault_root, lambda **kw: op_review_memory(vault_root, **kw), item=item_id
     )
     source_path = bound.get("source_path")
     path = arguments.get("path") or source_path

@@ -20,6 +20,7 @@ from . import (
     note_types,
     project_membership,
     relation_registry,
+    review_lookup,
     semantic_language_registry,
     semantic_units,
     state_paths,
@@ -84,6 +85,7 @@ def scan(vault_root: Path) -> ActivationScan:
     )
     # One unit per page, as in the audit's page walk. A bulk pass holds no snapshot of the store here.
     for page in foreground_priority.yielding_in_bulk(corpus):
+        review_lookup.checkpoint()
         if not is_eligible_governed_page(
             vault_root, page, status_basis=status_basis, type_basis=type_basis
         ):

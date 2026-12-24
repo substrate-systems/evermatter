@@ -5605,11 +5605,98 @@ def stored_identity(vault_root: Path, review_id: str) -> tuple[str, str, str] | 
     """``(fingerprint, category, path)`` of one stored entry, or None. No audit.
 
     Read from the per-projection-file index the carrier already keeps, so a
-    review of one delivered ref costs a dictionary lookup once it is warm.
+    review of one delivered ref costs a dictionary lookup once it is warm. An index
+    that is behind answers what it holds: the caller checks the entry on its page.
     """
-    return _fingerprints_for(vault_root).get(
-        context_refs.stored(review_state_module.review_ref(review_id))
-    )
+    from .governance import egress
+
+    try:
+        # The pages of recent commits are checked as the owner's, so only the owner asks for them.
+        index = (
+            _fingerprints_for(vault_root)
+            if egress.caller_restricted(Path(vault_root))
+            else _current_fingerprints(vault_root)
+        )
+    except IndexBehind:
+        index = _fingerprints_for(vault_root)
+    return index.get(context_refs.stored(review_state_module.review_ref(review_id)))
+
+
+class IndexBehind(Exception):
+    """The stored entries may miss a committed page, so a look-up in them proves nothing yet."""
+
+
+#: How many pages committed after the index's covered point one look-up checks itself. An allowance:
+#: each costs its page-level checks, on the thread that asked.
+_NEWER_PAGES_CAP = 32
+#: The index with the newer pages' own entries, per vault: `(index, audit point, day)` and the result.
+_NEWER: dict[str, tuple[tuple[Any, int, dt.date], dict[str, tuple[str, str, str]]]] = {}
+
+
+def _current_fingerprints(vault_root: Path) -> dict[str, tuple[str, str, str]]:
+    """`_fingerprints_for`, with the entries of pages committed after the point that it covers.
+
+    Where a projection queue serves the vault, a page's entries reach the index some time after its
+    commit. The pages of those commits are checked here instead, and what they yield replaces what
+    the index holds of them. Raises `IndexBehind` where that cannot be done: the index covers no
+    point, or too many pages changed since.
+    """
+    from . import due_state_queue
+    from .vault_store import mode as store_mode
+    from .vault_store import read
+
+    root = Path(vault_root)
+    # Before the index, so an index published in between is newer than its point, never older.
+    held = due_state_queue.published_points(root)
+    index = _fingerprints_for(root)
+    if held is None or not store_mode.store_mode_active(root):
+        return index
+    covered, queued = held
+    if covered is None:
+        due_state_queue.request_rebuild(root)
+        raise IndexBehind
+    with read.snapshot(root) as view:
+        now = due_state_queue.points_of(view.connection)
+        changed = view.pages_changed_since(covered.audit) if now.store == covered.store else None
+    if changed is None or len(changed[1]) > _NEWER_PAGES_CAP:
+        if not queued:
+            # No queued update will move the point, so only a rebuild lets a later call succeed.
+            due_state_queue.refresh(root)
+        raise IndexBehind
+    pages = changed[1]
+    if not pages:
+        return index
+    moment = dt.datetime.now(dt.UTC)
+    key, stamp = str(root), (index, now.audit, moment.date())
+    with _FINGERPRINTS_LOCK:
+        hit = _NEWER.get(key)
+    if hit is not None and hit[0][0] is index and hit[0][1:] == stamp[1:]:
+        return hit[1]
+    checked = _page_rechecks()
+    merged = {
+        ref: entry for ref, entry in index.items() if entry[2] not in pages or entry[1] not in checked
+    }
+    merged.update(_entries_of_pages(root, sorted(pages), today=moment.date(), now=moment))
+    with _FINGERPRINTS_LOCK:
+        if len(_NEWER) >= _FINGERPRINTS_CAP:
+            _NEWER.pop(next(iter(_NEWER)), None)
+        _NEWER[key] = (stamp, merged)
+    return merged
+
+
+@_owner_local
+def _entries_of_pages(
+    vault_root: Path, pages: list[str], *, today: dt.date, now: dt.datetime
+) -> dict[str, tuple[str, str, str]]:
+    """What each page's own checks yield now, in the shape of `_fingerprints_by_ref`."""
+    found: dict[str, dict[str, dict[str, list[dict[str, Any]]]]] = {}
+    for page in pages:
+        for category in _page_rechecks():
+            for finding in recheck_page(vault_root, category, page, today=today, now=now) or ():
+                entry = entry_for(vault_root, finding)
+                if entry is not None:
+                    found.setdefault(category, {}).setdefault(page, {"open": []})["open"].append(entry)
+    return _fingerprints_by_ref({"categories": found})
 
 
 #: `short-id head -> refs` per vault, valid for the one `_fingerprints_for` index it was built from.
@@ -5621,9 +5708,9 @@ def stored_by_head(vault_root: Path, head: str) -> list[tuple[str, str]]:
 
     A short id cannot be decoded, so a decision that names one needs this index to find the entry
     without rebuilding a review queue. Two refs share a head only by hash collision; the caller
-    picks the one whose whole id matches.
+    picks the one whose whole id matches. Raises `IndexBehind` while the entries may miss a page.
     """
-    fingerprints = _fingerprints_for(vault_root)
+    fingerprints = _current_fingerprints(vault_root)
     key = str(vault_root)
     with _FINGERPRINTS_LOCK:
         hit = _HEADS.get(key)

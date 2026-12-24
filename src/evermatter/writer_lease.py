@@ -54,6 +54,7 @@ from . import (
     read_door,
     read_gate,
     request_budget,
+    request_side,
     save_answer,
     sidecar_store,
     write_advice,
@@ -9060,10 +9061,20 @@ class LeaseManager:
                 nonlocal kwargs
                 wide_hold["timing"] = None
                 prepare = getattr(command, "prepare_arguments", None)
-                if prepare is not None:
+                if prepare is None:
+                    with admitted_operation():
+                        yield
+                    return
+                with request_side.binding() as bound:
                     # Replay uses the original request identity and skips binding a changed handle.
                     # A fresh execution resolves handles before either writer guard takes the boundary.
                     kwargs = prepare(*injected, **kwargs)
+                    bound()
+                    with admitted_operation():
+                        yield
+
+            @contextmanager
+            def admitted_operation() -> Iterator[None]:
                 # Wide guards outlive invoke_leaf; retain the session until
                 # their outer hold has handed off its committed receipts.
                 token = _ACTIVE_FAST_ACK_SESSION.set(fast_ack_session)
@@ -9224,6 +9235,9 @@ class LeaseManager:
                         )
                     except Exception:  # noqa: BLE001 - correlation recovery is advisory
                         pass
+        except request_side.HandedBack:
+            # No outcome: the request thread runs one read, then attempts this write again.
+            raise
         except BaseException as error:
             if isinstance(error, OpError):
                 if error.code == "MUTATION_BUSY":
@@ -9858,14 +9872,15 @@ class LeaseManager:
             call = (server.call_record_request if needs_acquisition_request(command.name, kwargs)
                     else partial(server.call, read_only=False, client_write=True,
                                  collection=kwargs.get("collection")))
-            return call(
+            return request_side.serve(server.root, lambda: call(
                 run,
                 wake_maintenance=True,
                 extend=extension,
                 # The queue refuses a write it never took, or still holds, before `invoke` can
                 # journal it.
                 on_refusal=partial(_record_store_queue_refusal, command, call_kwargs, server.root),
-            )
+                # The read can take seconds, and the writes in line do not need it.
+            ), before_read=wait.release_turn)
 
         if keep_store and not _writes_absorb_contention():
             return call_server(routed)
@@ -11864,20 +11879,23 @@ def _collection_store_thread(func):
                         from .collection_store import connection as store_connection
 
                         store_connection.note_read_exit(queued_because)
+                    if not read_only:
+                        return request_side.serve(server.root, lambda: server.call(
+                            lambda: func(command, *injected, **kwargs),
+                            wake_maintenance=not import_status, client_write=not import_status,
+                            collection=kwargs.get("collection"),
+                            # The queue refuses before `invoke` runs, so a refused write records itself here.
+                            on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),
+                        ))
                     return server.call(
                         lambda: func(command, *injected, **kwargs),
                         # A read hands the proof that routed it to the store thread, which skips its own.
-                        initial=routing.proof if read_only else None,
+                        initial=routing.proof,
                         # A read cannot start a job, revise a declaration or leave views pending; waking
                         # every tick after it kept the store thread busy beside the next request.
-                        wake_maintenance=not (read_only or import_status),
-                        read_only=read_only,
-                        client_write=not (read_only or import_status),
+                        wake_maintenance=False,
+                        read_only=True,
                         collection=kwargs.get("collection"),
-                        # The queue refuses before `invoke` runs, so a refused write records itself here.
-                        on_refusal=None if read_only else partial(
-                            _record_store_queue_refusal, command, kwargs, server.root
-                        ),
                     )
         return func(command, *injected, **kwargs)
 
@@ -12323,8 +12341,13 @@ def invoke_command(
 
                 def run(_command, *_injected, **_kwargs):
                     leaf_started.append(True)
-                    with foreground_priority.request_foreground():
-                        return _invoke_leaf()
+                    try:
+                        with foreground_priority.request_foreground():
+                            return _invoke_leaf()
+                    except request_side.HandedBack:
+                        # The attempt ended before its leaf.
+                        leaf_started.clear()
+                        raise
 
                 return get_manager()._attempt_store_write(
                     run,
@@ -12421,6 +12444,9 @@ def invoke_command(
                         if converted is error:
                             raise
                         raise converted from error
+            except request_side.HandedBack:
+                # It carries no payload and never leaves this process's own dispatch.
+                raise
             except BaseException as error:
                 with call_spans.span("command.terminal_filter"):
                     postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)

@@ -23,15 +23,15 @@ import datetime as dt
 import logging
 import os
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import activation as activation_module
 from . import audit as audit_module
-from . import call_spans, context_refs, fusion, request_budget, review_pass
+from . import call_spans, context_refs, fusion, request_budget, review_lookup, review_pass
 from . import contradiction_stance as contradiction_stance_module
 from . import review_state as review_state_module
 from .audit import AuditFinding
@@ -260,22 +260,16 @@ class AttentionReport:
         return out
 
 
-#: True while a caller reads the review surfaces to look an item up rather than to show them.
-_LOOKUP: ContextVar[bool] = ContextVar("attention_lookup", default=False)
-
-
-@contextmanager
-def lookup() -> Iterator[None]:
-    """Read the review surfaces to find one item: nothing read inside records a surfacing.
-
-    A decision that names an item by id reads every queue whole to find it. Stamping that read
-    would record a first surfacing, and arm a quiet offer, for items nobody was shown.
-    """
-    token = _LOOKUP.set(True)
-    try:
-        yield
-    finally:
-        _LOOKUP.reset(token)
+def _held_pass(vault_root: Path, part: str, **selection: Any) -> review_pass.View | None:
+    """The held pass that answers this read, or None where the read runs its own."""
+    finding = review_lookup.current()
+    if finding is not None and finding.own_pass:
+        return None
+    held = review_pass.view(vault_root, part, **selection)
+    if held is not None and (held.refreshing or held.changed):
+        # A page written after the pass can hold an item that the pass does not list.
+        review_lookup.note_older_pass()
+    return held
 
 
 def _from_pass(report: AttentionReport, held: review_pass.View | None) -> AttentionReport:
@@ -499,7 +493,7 @@ def attention(
     # A pinned day or moment asks for its own pass, and the held pass covers the
     # triageable queues only.
     held = (
-        review_pass.view(vault_root, review_pass.AUDIT, categories=resolved)
+        _held_pass(vault_root, review_pass.AUDIT, categories=resolved)
         if today is None and now is None and resolved <= set(_TRIAGEABLE_CATEGORIES)
         else None
     )
@@ -582,7 +576,7 @@ def attention(
             today=today,
             payload=state_payload,
             annotations=annotations,
-            record_surfacing=record_surfacing and not _LOOKUP.get(),
+            record_surfacing=record_surfacing and review_lookup.current() is None,
         ),
         held,
     )
@@ -800,7 +794,7 @@ def activation(
         state=state,
     )
     # The scan reads no date, so a pinned `today` still ranks the held pass.
-    held = review_pass.view(vault_root, review_pass.ACTIVATION)
+    held = _held_pass(vault_root, review_pass.ACTIVATION)
     scan = activation_module.scan(vault_root) if held is None else held
     findings = [f for f in scan.findings if f.category not in excluded]
     findings = _decided_findings(vault_root, findings)
@@ -829,7 +823,7 @@ def activation(
             identity_namespace="activation",
             payload=state_payload,
             annotations=annotations,
-            record_surfacing=record_surfacing and not _LOOKUP.get(),
+            record_surfacing=record_surfacing and review_lookup.current() is None,
         ),
         held,
     )
@@ -849,6 +843,18 @@ _TRIAGEABLE_CATEGORIES: tuple[str, ...] = (
     # Opt-in, and dismissable by design: a value that is no family role is put down here.
     audit_module.RELATIONSHIP_ROLE_UNMAPPED,
 )
+
+
+#: The attention queues that a look-up of one item reads: every family a decision can put down. A
+#: held pack part is found by its own reference (`_resolve_item_by_ref`), never by a queue read.
+DECIDABLE_CATEGORIES: tuple[str, ...] = tuple(
+    category for category in _TRIAGEABLE_CATEGORIES if category != HOLD_REVIEW_CATEGORY
+)
+
+
+def decidable(categories: Collection[str]) -> bool:
+    """Whether a decision can put down an item of these queues."""
+    return set(categories) <= {*_TRIAGEABLE_CATEGORIES, *activation_module.ACTIVATION_CATEGORIES}
 
 
 def _item_by_ref_fallback(
@@ -949,6 +955,15 @@ def _item_from_projection(
     return None
 
 
+def item_from_page(
+    vault_root: Path, reference: str, *, expected_fingerprint: str | None = None
+) -> AttentionItem | None:
+    """The item of a stored entry, checked again on its own page now, or None. It reads no queue."""
+    return _item_from_projection(
+        vault_root, review_state_module.parse_review_ref(reference), expected_fingerprint
+    )
+
+
 def entity_candidate_by_ref(
     vault_root: Path,
     reference: str,
@@ -966,7 +981,7 @@ def entity_candidate_by_ref(
     wanted = review_state_module.parse_review_ref(reference)
     # An entity candidate's id is partitioned by its identity, so a ref that a page's own check
     # reproduces is no candidate: say so without the whole-vault pass that would say the same.
-    with _whole_lookup(vault_root):  # the page check reads under the budget too, so its stop refuses as warming
+    with whole_lookup(vault_root):  # the page check reads under the budget too, so its stop refuses as warming
         if _item_from_projection(vault_root, wanted, None, today=today) is not None:
             raise _no_entity_candidate(reference)
         return _entity_candidate(vault_root, wanted, reference, expected_fingerprint, today)
@@ -1035,7 +1050,7 @@ def record_refused(vault_root: Path, reference: str, refused: Sequence[Mapping[s
 
 
 #: How long a caller waits before it asks again for an item the request could not finish looking up.
-_QUEUES_WARMING_RETRY_MS = 5000
+QUEUES_WARMING_RETRY_MS = 5000
 
 
 def item_by_ref(
@@ -1046,10 +1061,35 @@ def item_by_ref(
     today=None,
 ) -> AttentionItem:
     """Resolve one current review item by its stable review reference, within the request budget."""
-    with _whole_lookup(vault_root):
+    with whole_lookup(vault_root):
         return _resolve_item_by_ref(
             vault_root, reference, expected_fingerprint=expected_fingerprint, today=today
         )
+
+
+def item_for_decision(
+    vault_root: Path, reference: str, *, expected_fingerprint: str | None = None
+) -> AttentionItem:
+    """`item_by_ref` for a decision: it calls an item missing only after a complete read.
+
+    A held pass can predate the page that raised the item. Where it does, a miss is read again
+    without that pass, within the same request budget.
+    """
+    with review_lookup.lookup() as seen:
+        try:
+            return item_by_ref(vault_root, reference, expected_fingerprint=expected_fingerprint)
+        except ValueError:
+            if not seen.older_pass:
+                if seen.unread:
+                    raise queues_warming(vault_root) from None
+                raise
+    with review_lookup.lookup(own_pass=True) as seen:
+        try:
+            return item_by_ref(vault_root, reference, expected_fingerprint=expected_fingerprint)
+        except ValueError:
+            if seen.unread:
+                raise queues_warming(vault_root) from None
+            raise
 
 
 def continue_unit_referrers(vault_root: Path, reference: str, continuation: str) -> dict:
@@ -1064,7 +1104,7 @@ def continue_unit_referrers(vault_root: Path, reference: str, continuation: str)
         owner = egress.unrestricted_content_access(vault_root, effective_principal())
         family = audit_module.RELATIONSHIP_ORPHAN
         excluded, _ = _excluded_families(_review_state_payload(vault_root), requested={family}, state="all")
-        with _whole_lookup(vault_root), read.request_snapshot(vault_root), read.snapshot(vault_root) as snapshot:
+        with whole_lookup(vault_root), read.request_snapshot(vault_root), read.snapshot(vault_root) as snapshot:
             if not referrer_review.ready(snapshot.connection):
                 raise OpError(read.DERIVED_BEHIND, "the unit references are being derived", "Retry this review read.")
             page = next(referrer_review.pages(
@@ -1094,7 +1134,7 @@ def continue_unit_referrers(vault_root: Path, reference: str, continuation: str)
 
 
 @contextmanager
-def _whole_lookup(vault_root: Path) -> Iterator[None]:
+def whole_lookup(vault_root: Path) -> Iterator[None]:
     """Run a lookup of one item over the review queues inside the request budget, or refuse it.
 
     With no held review pass a lookup reads every queue itself. A lookup whose read the deadline
@@ -1113,13 +1153,13 @@ def _whole_lookup(vault_root: Path) -> Iterator[None]:
             with request_budget.checking_budget(lookup):
                 yield
         except request_budget.ReadBudgetExhausted:
-            raise _queues_warming(vault_root) from None
+            raise queues_warming(vault_root) from None
         except ValueError:
             if lookup.yielded():
-                raise _queues_warming(vault_root) from None
+                raise queues_warming(vault_root) from None
             raise
         if lookup.yielded():
-            raise _queues_warming(vault_root)
+            raise queues_warming(vault_root)
 
 
 def _about(seconds: float) -> str:
@@ -1132,7 +1172,7 @@ def _about(seconds: float) -> str:
     return f"about {round(seconds / 3600)} hours"
 
 
-def _queues_warming(vault_root: Path) -> OpError:
+def queues_warming(vault_root: Path) -> OpError:
     """The retryable refusal of a lookup that could not read every queue, with what is true of the review pass.
 
     A retry advice is promised only where a retry can find the lookup faster: a pass runs or is due
@@ -1156,7 +1196,7 @@ def _queues_warming(vault_root: Path) -> OpError:
         )
     lead = "This review item could not be opened in time, so nothing was decided."
     coming = reading.running_for is not None or (
-        reading.next_pass_in is not None and reading.next_pass_in * 1000 <= _QUEUES_WARMING_RETRY_MS
+        reading.next_pass_in is not None and reading.next_pass_in * 1000 <= QUEUES_WARMING_RETRY_MS
     )
     if not reading.serves_caller or reading.state in (review_pass.UNAVAILABLE, review_pass.HELD):
         # No pass answers this call, so its own lookup is all there is, as before.
@@ -1164,12 +1204,12 @@ def _queues_warming(vault_root: Path) -> OpError:
         summary, fix, retry = (
             "That review item could not be opened in time.",
             "Retry the same call with the same arguments.",
-            _QUEUES_WARMING_RETRY_MS,
+            QUEUES_WARMING_RETRY_MS,
         )
     elif coming:
         why = "A review pass is running or due now, and the lookup answers at once when it finishes."
         summary = "That review item could not be opened yet. A background review of your memory is under way."
-        fix, retry = "Retry the same call with the same arguments.", _QUEUES_WARMING_RETRY_MS
+        fix, retry = "Retry the same call with the same arguments.", QUEUES_WARMING_RETRY_MS
     else:
         wait = _about(reading.next_pass_in or 0.0)
         ended = {
@@ -1185,7 +1225,7 @@ def _queues_warming(vault_root: Path) -> OpError:
         fix = "Retry the same call with the same arguments after that time."
         # A pass due within a minute is worth one timed retry; an agent is not asked to wait out a longer one.
         due = reading.next_pass_in
-        retry = max(_QUEUES_WARMING_RETRY_MS, round(due * 1000)) if due is not None and due < 60 else None
+        retry = max(QUEUES_WARMING_RETRY_MS, round(due * 1000)) if due is not None and due < 60 else None
     return OpError(
         "REVIEW_QUEUES_WARMING",
         f"{lead} {why}",
