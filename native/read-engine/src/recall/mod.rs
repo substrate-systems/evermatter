@@ -30,7 +30,6 @@ mod slice;
 mod state;
 mod text;
 mod tokens;
-mod trail;
 mod turn;
 mod units;
 mod work;
@@ -61,9 +60,8 @@ use map::State;
 use parts::{Draft, Parts};
 use reach::Words;
 use resolve::Names;
-use slice::{Lead, Leads, Match};
+use slice::Leads;
 use state::States;
-use trail::Trail;
 use turn::Language;
 use work::Claims;
 
@@ -89,7 +87,6 @@ pub struct Frame {
     states: state::Rules,
     leads: leads::Rules,
     room: Bounds,
-    behind: trail::Rules,
     conversation: Conversation,
     token: Token,
     host: Host,
@@ -190,8 +187,6 @@ struct Recall<'a> {
     filed: bool,
     /// The state of the corpus that this snapshot has, as the reply and the sidecars write it (`FreshnessSnapshot`).
     stamp: String,
-    /// What the anchors and the world are behind by. None when they are current.
-    trail: Option<Trail>,
     graph: String,
     meaning: Option<Meaning<'a>>,
     resident: &'a Arc<Resident>,
@@ -225,17 +220,12 @@ impl Recall<'_> {
             return Ok(Leads::default());
         }
         let turn = self.language.analyse(&self.asked.turn)?;
-        let resolution = self.frame.leads.resolution();
-        let said = || self.frame.conversation.phrases(&turn, &self.language);
-        if let Some(trail) = &self.trail {
-            trail.unnamed(&said()?, &self.language, resolution)?;
-        }
         // The worker gives a short name back where it looks at the anchors for the caller once more.
         let short = match self.asked.refresh {
-            true => short_name::restored(&self.anchors, &said()?, &self.language),
+            true => short_name::restored(&self.anchors, &self.frame.conversation.phrases(&turn, &self.language)?, &self.language),
             false => HashMap::new(),
         };
-        let names = Names::of(&self.anchors, &short, &self.language, resolution);
+        let names = Names::of(&self.anchors, &short, &self.language, self.frame.leads.resolution());
         let claims = Claims::of(self)?;
         let basis = Basis {
             reader: self.reader,
@@ -249,30 +239,9 @@ impl Recall<'_> {
             claims: &claims,
             meaning: self.meaning.as_ref(),
             conversation: &self.frame.conversation,
-            trail: self.trail.as_ref(),
             refresh: self.asked.refresh,
         };
-        let leads = basis.leads(&self.asked.turn, &turn)?;
-        if let Some(trail) = &self.trail {
-            leads.leads.iter().try_for_each(|lead| self.leads_now(trail, lead))?;
-        }
-        Ok(leads)
-    }
-
-    /// Refuse a lead that is not as the store has it, also one that the slice has no room for: the slice counts it.
-    fn leads_now(&self, trail: &Trail, lead: &Lead) -> Result<(), Reason> {
-        trail.unmoved(&lead.reference)?;
-        match self.world.named.get(&lead.reference) {
-            Some(row) => self.stands(row),
-            // The index has an anchor that the catalogue does not have yet. Python leaves it out without a word.
-            None if lead.matched == Match::Resolved => Err(trail.reason),
-            None => Ok(()),
-        }
-    }
-
-    /// Refuse an entry that is not as the store has it.
-    fn stands(&self, row: &Row) -> Result<(), Reason> {
-        self.trail.as_ref().map_or(Ok(()), |trail| trail.stands(row, self.catalogue, &self.anchors))
+        basis.leads(&self.asked.turn, &turn)
     }
 
     /// The words that the parts rank by: the turn's, and those of the focus that its caller gave it.
@@ -283,9 +252,6 @@ impl Recall<'_> {
     /// What stands for a page's revision. A collection's manifest has none among the pages: its rows report the
     /// generation of the collection.
     fn revision(&self, path: &str) -> Result<i64, Reason> {
-        if let Some(trail) = &self.trail {
-            trail.unmoved(path)?;
-        }
         if !self.pages.in_layer(path)? {
             return self.pages.revision(path);
         }
@@ -302,7 +268,6 @@ impl Recall<'_> {
         if row.path.is_empty() {
             return Ok(());
         }
-        self.stands(row)?;
         if let Some(path) = state.and_then(|state| state.path.as_ref()).filter(|path| **path != row.path) {
             draft.records.push(Record {
                 path: path.clone(),
@@ -429,9 +394,10 @@ pub fn serve(
         projects: &frame.stamp.projects,
         rules: &frame.stamp.rules,
     };
-    let lag = catalogue::lag(catalogue, activation, &frame.placement, &current)?;
-    let read = trail::Files { reader: &reader, pages: &pages, activation, catalogue, anchors: &anchors };
-    let trail = Trail::of(lag, &frame.behind, &stamp, &read)?;
+    // Python serves a lagging catalogue from the map it held before, and says so. Nothing here does that yet.
+    if let Some(reason) = catalogue::lag(catalogue, activation, &frame.placement, &current)?.reason() {
+        return Err(reason);
+    }
     manifests::unmoved(&reader, activation, catalogue)?;
     let world = catalogue::world(catalogue, &catalogue_place, &frame.placement, pages.silence()?)?;
     let recall = Recall {
@@ -447,7 +413,6 @@ pub fn serve(
         filed: filed(&reader, &world.records)?,
         world,
         stamp,
-        trail,
         graph: catalogue::meta(catalogue, "graph_state").map_err(reader.fail(Reason::StoreError))?.unwrap_or_default(),
         anchors,
         meaning,
@@ -470,10 +435,6 @@ pub fn serve(
     }
     let mut draft = Draft::new(asked.limit);
     parts::run(parts, &recall, &mut draft)?;
-    // A part may name a page by a row of its own, or by what the store says of it now. Python's row may differ.
-    if let Some(trail) = &recall.trail {
-        draft.records.iter().try_for_each(|record| trail.unmoved(&record.path))?;
-    }
     let (reply, records, intents) = draft.packet();
     Ok(Reply {
         id: Some(request.id.clone()),

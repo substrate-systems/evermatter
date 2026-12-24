@@ -43,13 +43,6 @@ pub struct Rules {
     bare_name_kinds: Vec<String>,
 }
 
-impl Rules {
-    /// Whether one of these phrases names a relationship to the owner.
-    pub fn speaks_of_kin(&self, phrases: &HashSet<String>) -> bool {
-        phrases.iter().any(|phrase| self.kin.contains_key(phrase))
-    }
-}
-
 /// Kinds of evidence, one bit each, in the order of `EVIDENCE_KINDS`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Evidence(u16);

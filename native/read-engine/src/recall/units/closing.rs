@@ -57,23 +57,17 @@ fn admit(asked: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
 impl Part for Packet {
     fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
         let map = draft.get("map").and_then(|map| map.get("generation")).ok_or(Reason::NotPorted)?.clone();
-        // A map from older rows names their state, and says that it is behind (`context_views._built_at`).
-        let (state, built, behind) = match &recall.trail {
-            Some(trail) => (&trail.freshness_key, trail.index_generation, Some(("index_stale", J::Bool(true)))),
-            None => (&recall.stamp, recall.anchors.token.generation(), None),
-        };
         // The four that `_op_activate_context_body` starts from. The roles' own block then says two of them again.
         let mut generation: Vec<(String, J)> = Vec::new();
         let opened = [
-            ("freshness_key", J::str(state)),
-            ("index_generation", J::Int(built)),
+            ("freshness_key", J::str(&recall.stamp)),
+            ("index_generation", J::Int(recall.anchors.token.generation())),
             ("roles_hash", J::Null),
             ("continuity", J::str(&recall.asked.token.state)),
         ];
         let closed = [("map_generation", map), ("continuity_thread", J::str("absent")), ("conversation", J::str(&recall.frame.conversation.state))];
         let named = |entry: (&str, J)| (entry.0.to_owned(), entry.1);
-        let closed = behind.into_iter().chain(closed);
-        for (key, value) in opened.into_iter().map(named).chain(self.generation.clone()).chain(closed.map(named)) {
+        for (key, value) in opened.into_iter().map(named).chain(self.generation.clone()).chain(closed.into_iter().map(named)) {
             match generation.iter_mut().find(|(known, _)| *known == key) {
                 Some((_, held)) => *held = value,
                 None => generation.push((key, value)),

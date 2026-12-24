@@ -260,6 +260,19 @@ def test_the_status_says_what_a_caller_would_wait_with_the_door_on(shadow):  # n
     assert found["budget_2000"] == {"p50": 1500, "p95": 1500} and found["budget_250"]["p50"] == 250 + read_door.SILENCE_MS + 1000
 
 
+def test_the_status_says_what_the_hook_would_wait_at_its_own_budget(shadow):  # noqa: F811
+    """Catches a count that shows the wait of the hook with the longer silence of the other commands, or that leaves its
+    own budget out, and a share of late reads that is not by that budget."""
+    shadow.keep([Read(read_door.RECALL_REST, compared=read_door_shadow.Compared("same"), input="a", worker_ms=300,
+                      door_ms=ms) for ms in (200, 5000)], [])
+    found = shadow.summary()[read_door.RECALL_REST]["if_on_ms"]
+    assert found["budget_300"] == {"p50": 300 + 100 + 300, "p95": 300 + 100 + 300} and found["budget_500"]["p95"] == 900
+    assert shadow.summary()[read_door.RECALL_REST]["late_if_on"] == {"count": 1, "share": 0.5}
+    shadow.keep([Read("ask_memory", reason="reranker", input="b", worker_ms=1000, door_ms=400)], [])
+    found = shadow.summary()["ask_memory"]
+    assert "budget_300" not in found["if_on_ms"] and found["late_if_on"] == {"count": 0, "share": 0.0}
+
+
 def test_searches_that_are_late_do_not_end_the_shadow_of_the_page_reads(halves, monkeypatch):  # noqa: F811
     monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY", "shadow")
     monkeypatch.setattr(DOOR, "shadowed", read_door.Routes({"read_page": "read_memory", "search_memory": "ask_memory"}))
