@@ -2201,7 +2201,9 @@ def test_a_legacy_source_is_previewed_moved_twice_and_reverted_through_the_opera
                for event in events)
 
 
-def test_a_source_that_links_itself_in_another_letter_case_is_refused_as_with_its_exact_path(vault: Path) -> None:
+def test_a_source_that_links_itself_in_another_letter_case_is_refused_as_with_its_exact_path(
+    vault: Path,
+) -> None:
     source = _legacy_source(vault)
     page = vault / source
     link = source.removesuffix(".md").replace("/Sources/", "/sources/")

@@ -1538,8 +1538,8 @@ def _write_correction(
         return _Written(rel)
     if not paged:
         outcome = _referrer_outcome(
-            vault_root, rel, text, destination, _visible_inbound(vault_root, rel), undo=undo_lineage,
-            visible=egress.visible_page_filter(vault_root),
+            vault_root, rel, text, destination, _visible_inbound(vault_root, rel),
+            undo=undo_lineage, visible=egress.visible_page_filter(vault_root),
         )
         if outcome.refusals:
             refusal = outcome.refusals[0]
