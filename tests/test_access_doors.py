@@ -17,7 +17,7 @@ import pytest
 from _vault_backend import backend_writer, page_bytes
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
-from access_door_calls import CALLS, CLOSED, PLACES, SECRET, TITLE, Call, Door, pages
+from access_door_calls import CALLS, CLOSED, PLACES, SECRET, SKIPPED, TITLE, Call, Door, declared, pages
 from test_derived_identifier_egress import KB, NOTES, _call, _filler, _materialize, _page
 
 from evermatter import delete_directory, originals, page_ids, records
@@ -25,7 +25,7 @@ from evermatter.domain_packs import source as pack_source
 from evermatter.domain_packs.errors import PackError
 from evermatter.governance.principal import library_scope, owner_principal
 from evermatter.structured_collections import CollectionError
-from evermatter.vault_store import read
+from evermatter.vault_store import mode, read
 
 HIDDEN = f"{NOTES}/Closed/hidden.md"
 SOURCE = f"{KB}/Sources/Articles/Closed/hidden.md"
@@ -275,10 +275,16 @@ def _answer(vault: Path, call: Call, arguments: dict[str, Any]) -> str:
     return json.dumps(_owner(vault, call.command, arguments), sort_keys=True)
 
 
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The registry is the same on both.
+def test_every_declared_path_argument_has_a_call_or_a_reason() -> None:
+    called = {(call.command, call.action, call.argument) for call in CALLS}
+    assert called | set(SKIPPED) == declared() and not called & set(SKIPPED)
+
+
 @pytest.mark.timeout(900)
 @pytest.mark.parametrize("command", sorted({call.command for call in CALLS}))
 def test_every_path_argument_of_a_command_answers_a_closed_place_as_an_absent_one(tmp_path: Path, command: str) -> None:
-    """The same calls succeed when the rules are gone, so no refusal here comes from a wrong argument."""
+    """The same calls find the place when the rules are gone, so no refusal here comes from a wrong argument."""
     calls = [call for call in CALLS if call.command == command]
     files: dict[bool, dict[str, bytes]] = {True: {}, False: {}}
     for call in calls:
@@ -290,25 +296,29 @@ def test_every_path_argument_of_a_command_answers_a_closed_place_as_an_absent_on
             (vault / rel).parent.mkdir(parents=True, exist_ok=True)
             (vault / rel).write_bytes(body)
         keep = {f"{folder}/.keep": "" for folder in {str(Path(place).parents[1]) for place in PLACES.values()}}
-        _materialize(vault, _filler() | {rel: text for rel, text in keep.items() if "Closed" in rel}, "external")
+        keep = {rel: text for rel, text in keep.items() if "Closed" in rel} | {f"{KB}/log.md": "# Activity\n"}
+        _materialize(vault, _filler() | keep, "external")
     doors = {call: Door(with_pages, call.name, _owner) for call in calls}
     arguments = {call: call.arguments(door) for call, door in doors.items()}
     rules = "excluded:\n" + "".join(f"  - {folder}\n" for folder in CLOSED)
     for vault in (with_pages, without):
         (vault / KB / "_access.yaml").write_text(rules, encoding="utf-8")
     before = _state(with_pages, tuple(files[True]))
-    faults = []
+    faults, closed = [], {}
     for call in calls:
         present, absent = (_answer(vault, call, arguments[call]) for vault in (with_pages, without))
         told = present.replace(json.dumps(arguments[call]), "")
         if _RUN_VALUES.sub("#", present) != _RUN_VALUES.sub("#", absent) or SECRET in told or TITLE in told:
             faults.append((call.name, arguments[call], "present:", present[:600], "absent:", absent[:600]))
         assert _state(with_pages, tuple(files[True])) == before, (call.name, present[:600])
+        closed[call] = present
     (with_pages / KB / "_access.yaml").unlink()
     for call in calls:
-        answer = _owner(with_pages, call.command, arguments[call])
-        if isinstance(answer, dict) and "__error__" in answer:
-            faults.append((call.name, "OPEN", answer))
+        answer = _answer(with_pages, call, arguments[call])
+        if call.store_only and call.store_only in answer and not mode.store_mode_for_reads(with_pages):
+            continue
+        if ('"__error__"' in answer and not (call.late and call.late in answer)) or answer == closed[call]:
+            faults.append((call.name, "OPEN", answer[:600]))
     assert not faults, "\n\n".join(map(str, faults))
 
 

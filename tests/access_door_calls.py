@@ -6,11 +6,9 @@ folder is still open, so its hashes, units and item versions are true ones, and 
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import io
 import json
-import time
 import uuid
 import wave
 from collections.abc import Callable, Iterable
@@ -23,7 +21,7 @@ from record_presentation_fixtures import values as _record_values
 from test_derived_identifier_egress import KB, NOTES, _page
 from test_planning_mutation import _manifest as _plans_manifest
 
-from evermatter import commands, compiled_history, epistemic_graph, graph_sync, operation_entries, reserved_paths, semantic_index
+from evermatter import commands, compiled_history, operation_entries, reserved_paths, semantic_index
 from evermatter.edit_operations import OPERATION_MODELS
 from evermatter.governance.principal import library_scope
 
@@ -129,6 +127,8 @@ class Call:
     build: Callable[[Door], dict[str, Any]]
     #: The refusal of a step that comes after the place was found, for a call that this suite cannot take to its end.
     late: str = ""
+    #: The refusal of a vault of files, which has no such operation and says so before it looks at the place.
+    store_only: str = ""
 
     @property
     def name(self) -> str:
@@ -159,15 +159,19 @@ def _edit(kind: str, **fields: Any) -> Call:
         "kind": kind, **fields, **REVIEWED, **({"expected_hash": door.hash("note")} if kind == "replace_body" else {})}})
 
 
-def _unit(action: str, late: str = "", **fields: Any) -> Iterable[Call]:
-    """One operation of `observe_memory`, by the path of its page and by the reference of one unit of it."""
+def _unit(action: str, *, late: str = "", store_only: str = "", **fields: Any) -> Iterable[Call]:
+    """One operation of `observe_memory`, by the path of its page and by the reference of one unit of it.
+
+    `late` is the refusal of the call that names the unit.
+    """
     def by_path(door: Door) -> dict[str, Any]:
         return {"path": door.note, **({} if action in ("add", "insert", "validate") else door.unit()), **fields, **REVIEWED}
 
     def by_unit(door: Door) -> dict[str, Any]:
         return {**by_path(door), "path": door.ref("note"), "unit_ref": door.unit()["unit_ref"]}
 
-    return tuple(Call("observe_memory", action, argument, ("note",), build, late) for argument, build in (("path", by_path), ("unit_ref", by_unit)))
+    return (Call("observe_memory", action, "path", ("note",), by_path, store_only=store_only),
+            Call("observe_memory", action, "unit_ref", ("note",), by_unit, late, store_only))
 
 
 def _file(action: str, argument: str = "path", needs: tuple[str, ...] = ("note",), **fields: Any) -> Call:
@@ -207,26 +211,6 @@ def _revision(door: Door) -> str:
         return compiled_history.read(door.vault, path=door.note)["revisions"][0]["version"]
 
 
-def _relation(door: Door) -> dict[str, Any]:
-    """The relation that the queue offers for the link on the page of this call."""
-    with library_scope():
-        for _attempt in range(200):
-            with contextlib.suppress(graph_sync.GraphRebuildInProgress):
-                epistemic_graph.EpistemicGraphIndex(door.vault).rebuild_all()
-                break
-            time.sleep(0.1)
-    queue = door.ask("review_memory", mode="relation-queue", limit=100)
-    for _attempt in range(3):
-        if queue["status"] != "warming":
-            break
-        time.sleep(0.1)
-        queue = door.ask("review_memory", mode="relation-queue", limit=100)
-    group = next(group for group in queue["groups"] if group["path"] == door.note)
-    item = group["items"][0]
-    return {"expected_hash": group["content_hash"], "requested_relation": item["options"][0]["key"], "why": "w",
-            "expected_fingerprint": item["fingerprint"], "ref": item["ref"]}
-
-
 def _review(door: Door, mode: str = "attention", kind: str = "source") -> dict[str, Any]:
     """The review item about the page of this call."""
     items = door.ask("review_memory", mode=mode, limit=100)["items"]
@@ -251,15 +235,15 @@ CALLS: tuple[Call, ...] = (
     Call("edit_memory", "revert", "path", ("note",), lambda door: {"path": door.note, "why": "w", "operation": {
         "kind": "revert", "revision": _revision(door), **REVIEWED}}),
     *_unit("validate", category="fact", content="Third words."),
-    *_unit("add", category="fact", content="Third words."),
-    *_unit("insert", "UNIT_STORE_MODE_REQUIRED", category="fact", content="Third words."),
+    *_unit("add", late="DUPLICATE_SEMANTIC_ANCHOR", category="fact", content="Third words."),
+    *_unit("insert", store_only="UNIT_STORE_MODE_REQUIRED", category="fact", content="Third words."),
     *_unit("update", category="fact", content="Changed words."),
     *_unit("remove"),
     *_unit("assess", kind="claim", relations=[{"kind": "supports", "target": "#u2"}], reason="r"),
     *_unit("supersede", category="fact", content="Newer words.", reason="r"),
-    *(Call("observe_memory", action, "path", ("note", "own"), late="UNIT_STORE_MODE_REQUIRED", build=lambda door: {
+    *(Call("observe_memory", action, "path", ("note", "own"), store_only="UNIT_STORE_MODE_REQUIRED", build=lambda door: {
         "path": door.note, "unit_ref": door.unit("own")["unit_ref"]}) for action in ("embed", "move")),
-    *(Call("observe_memory", action, "unit_ref", ("note", "own"), late="UNIT_STORE_MODE_REQUIRED", build=lambda door: {
+    *(Call("observe_memory", action, "unit_ref", ("note", "own"), store_only="UNIT_STORE_MODE_REQUIRED", build=lambda door: {
         "path": door.own, "unit_ref": door.unit()["unit_ref"]}) for action in ("embed", "move")),
     Call("replace_memory", "", "old_path", ("note",), lambda door: {
         "old_path": door.note, "content": FRESH, "title": f"Fresh {door.name}", "reason": "r", **REVIEWED}),
@@ -310,9 +294,6 @@ CALLS: tuple[Call, ...] = (
     Call("connect_memory", "inbound-links", "target", ("note",), lambda door: {"target": door.note}),
     Call("connect_memory", "resolve-relation", "path", ("note",), lambda door: {"path": door.note, "query": "supports"}),
     Call("connect_memory", "resolve-relation", "target", ("note",), lambda door: {"target": door.note, "query": "supports"}),
-    Call("connect_memory", "accept-relation", "path", ("note",), lambda door: {
-        **{name: value for name, value in _relation(door).items() if name != "ref"}, "path": door.note}),
-    Call("connect_memory", "accept-relation", "ref", ("note",), _relation),
     Call("connect_memory", "create-entity", "ref", ("note",), lambda door: {
         "entity_type": "concept", "name": f"Tidal {door.name}", "summary": "Words.", "ref": door.note}),
     Call("adopt_vault", "scan-only", "path", ("loose",), lambda door: {"path": door.folder("loose")}),
@@ -404,6 +385,9 @@ SKIPPED: dict[tuple[str, str, str], str] = {
     ("adoption_studio", "file", "path"): "a file that the client sends, by its name in the import and not in the vault",
     ("adoption_studio", "acknowledge", "paths"): "a file that the client sent, by its name in the import and not in the vault",
     ("review_memory", "adoption", "ref"): _RUN,
+    **{("connect_memory", "accept-relation", argument): (
+        "tested by test_a_relation_of_a_closed_page_is_not_accepted, because the queue answers for pages with ids only in a running service")
+       for argument in ("path", "ref")},
     ("preserve_artifacts", "", "files"): "a file that the client sends; test_filing_tells_nothing_about_a_closed_folder names the folder",
     ("process_media", "status", "paths"): "the operation refuses the argument",
     ("maintain_memory", "tag-variants", "collection"): "the operation refuses the argument",
