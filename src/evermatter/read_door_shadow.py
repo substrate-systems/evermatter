@@ -605,8 +605,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
             excused[read_door.COLD_TITLES] = titles
     if uneven or quotes:
         # Over REST a recall is the whole packet, which says its sizes outside any ``diagnostics``.
-        # nosemgrep: ep-lexical-intent -- a key of the machine's own reply, not a word in a text
         mine, its = (_unsized(reply) if rest
+                     # nosemgrep: ep-lexical-intent -- a key of the machine's own reply, not a word in a text
                      else {**reply, "diagnostics": _unsized(reply["diagnostics"])} if "diagnostics" in reply else reply
                      for reply in (mine, its))
     found = _differences(mine, its, left, kept)
