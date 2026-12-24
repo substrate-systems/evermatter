@@ -5,6 +5,7 @@
 //! refusal of a proposal, so a proposal with a fault goes back before anything is written. The state names the registry,
 //! its keys and its attributes. This module knows only the generic fields of an entry.
 
+pub mod binding;
 mod commit;
 mod delta;
 #[cfg(test)]
@@ -33,6 +34,9 @@ use crate::sha256::hex_digest;
 
 /// The operations of `manage_memory` and `inspect_memory` that this module answers.
 pub fn schema_memory(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    if binding::is_binding(&request.args) {
+        return binding::binding(request, store);
+    }
     let call: Call = serde_json::from_value(request.args.clone()).map_err(|_| back(ArgsUnported))?;
     require(call.other.values().all(Value::is_null), ArgsUnported)?;
     let inputs = request.inputs()?;

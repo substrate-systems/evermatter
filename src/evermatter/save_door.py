@@ -293,7 +293,10 @@ def _follow_registry(root: Path, saved: Mapping[str, Any]) -> None:
     """What `registry.commit` does after its own commit: the new keys are recorded as promotions, and the oldest kept
     versions go, in a commit of their own. Both are best effort. The caches of the registry follow the commit itself.
 
-    The save took the vault's boundary in the core, so this process takes it here, on the thread that commits."""
+    The save took the vault's boundary in the core, so this process takes it here, on the thread that commits. The registry
+    of projects keeps no versions, and no key of it is a promotion."""
+    if "version" not in saved:
+        return
     from . import promotions, registry_history, writer_lease
     from .collection_store import preview, runtime
     from .vocabulary import registry_spec

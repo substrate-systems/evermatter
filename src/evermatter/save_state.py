@@ -209,6 +209,11 @@ def _listings(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     return counted, _files(root, view), owners, entity_types.load_entity_types(root).fingerprint_value
 
 
+def _each_save(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
+    """No mark stays: a small part that rests on more rules than a look at each of them would cost."""
+    return (object(),)
+
+
 @dataclass(frozen=True)
 class _Part:
     """One part of the state: under which name the core reads it, the marks of what it is read from, and how it is read."""
@@ -222,6 +227,7 @@ class _Part:
 
 
 def _parts() -> tuple[_Part, ...]:
+    from . import save_state_binding as binding
     from . import save_state_entity_names as names
     from . import save_state_hub as hub
     from . import save_state_notes as notes
@@ -246,11 +252,12 @@ def _parts() -> tuple[_Part, ...]:
         _Part("source", "on_disk", _source_folders, lambda root, _store: sources.on_disk(root)),
         _Part("source", "listed", _listings, sources.listed),
         _Part("hub", None, hub.basis, hub.state),
+        _Part("binding", None, _each_save, binding.state),
     )
 
 
 #: The names of all parts.
-OWNERS = ("inputs", "note", "new_page", "source", "hub")
+OWNERS = ("inputs", "note", "new_page", "source", "hub", "binding")
 
 
 class Kept:

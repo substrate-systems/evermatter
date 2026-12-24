@@ -18,6 +18,7 @@ use crate::edge::text::relocated::Relocated;
 use crate::edge::text::{Body, Gain, SharedEdit};
 use crate::json::J;
 use crate::model::{HistoryId, Landing, PageRef, RelationChange};
+use crate::schema::binding::edit::Edit;
 
 /// The bytes that the command read at a page. The commit refuses `conflict` when the store holds others in its turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +70,8 @@ pub enum Write {
         /// What the move adds to the page's own text. The transaction makes the text itself.
         text: Relocated,
     },
-    /// One of the two pages that change a registry. The plan holds both or the commit refuses.
+    /// One of the two pages that change a registry, both of which the plan holds or the commit refuses, or the one list that
+    /// a binding changes.
     Registry(RegistryPage),
 }
 
@@ -81,6 +83,9 @@ pub enum RegistryPage {
     Overlay { page: PageRef, base: Option<Base>, body: Body, is_derived_from: bool },
     /// The bytes that the store holds of the overlay until this save.
     Kept(Kept),
+    /// One value that comes into, or goes from, the lists of the registry of projects. Python keeps no version of this page,
+    /// so the plan holds no text: the transaction makes it from the bytes that it finds, and no other page may have this.
+    Listing { page: PageRef, base: Base, edit: Edit },
 }
 
 impl Write {
@@ -95,7 +100,7 @@ impl Write {
             | Write::Superseded { page, .. }
             | Write::State { page, .. }
             | Write::Prepared { page, .. }
-            | Write::Registry(RegistryPage::Overlay { page, .. }) => page,
+            | Write::Registry(RegistryPage::Overlay { page, .. } | RegistryPage::Listing { page, .. }) => page,
             Write::Registry(RegistryPage::Kept(kept)) => kept.page(),
             Write::Moved { to, .. } => to,
         }
@@ -112,8 +117,11 @@ impl Write {
     /// What the command read at the page, or None where it found nothing.
     pub fn base(&self) -> Option<&Base> {
         match self {
-            Write::Replace { base, .. } | Write::Anchors { base, .. } | Write::Superseded { base, .. } => Some(base),
             Write::Moved { base, .. } => Some(base),
+            Write::Replace { base, .. }
+            | Write::Anchors { base, .. }
+            | Write::Superseded { base, .. }
+            | Write::Registry(RegistryPage::Listing { base, .. }) => Some(base),
             Write::State { base, .. }
             | Write::Prepared { base, .. }
             | Write::Registry(RegistryPage::Overlay { base, .. }) => base.as_ref(),

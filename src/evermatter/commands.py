@@ -15867,14 +15867,15 @@ def op_schema_memory(
     operation = operation.strip().lower()
     subject = subject.strip().lower()
     if operation in _PROJECT_BINDING_OPERATIONS:
-        return _project_binding_operation(
-            vault_root, operation, project=project, target=target,
-            unexpected=(
-                name, page_type, expected_hash, compare_to, proposal, why, context, date_from, date_to, continuation,
-                query, requested_type, vocabulary_ref, vocabulary_fingerprint, detail, version, registry_scope, review,
-                save or None, strict or None, include_model_suggestions or None, subject if subject != "contract" else None,
-            ),
+        unexpected = (
+            name, page_type, expected_hash, compare_to, proposal, why, context, date_from, date_to, continuation,
+            query, requested_type, vocabulary_ref, vocabulary_fingerprint, detail, version, registry_scope, review,
+            save or None, strict or None, include_model_suggestions or None, subject if subject != "contract" else None,
         )
+        with _registry_save_boundary(vault_root, operation, subject):
+            return _project_binding_operation(
+                vault_root, operation, project=project, target=target, unexpected=unexpected,
+            )
     if target is not None:
         raise ValueError("INVALID_SCHEMA_ARGUMENT: target is only supported by the project binding operations")
     from .vocabulary import contract as vocabulary_contract
@@ -16746,7 +16747,8 @@ def _document_receipt(vault_root: Path, held: list[tuple[Any, Any]], version: st
 
 
 #: The operations that bind a repository or a working folder to a project (`serve-goals-for-the-working-subject`).
-_PROJECT_BINDING_OPERATIONS = frozenset({"bind-project", "unbind-project", "preview-binding"})  # nosemgrep: ep-word-set -- schema_memory defines these operation tokens.
+_PROJECT_BINDING_SAVES = frozenset({"bind-project", "unbind-project"})  # nosemgrep: ep-word-set -- schema_memory defines these operation tokens.
+_PROJECT_BINDING_OPERATIONS = _PROJECT_BINDING_SAVES | {"preview-binding"}
 
 
 def _project_binding_operation(
@@ -16802,10 +16804,11 @@ _REGISTRY_SAVES = frozenset({"save", "restore"})  # nosemgrep: ep-word-set -- ad
 
 
 def is_registry_save(operation: object, subject: object) -> bool:
-    """Whether a call of `schema_memory` saves or restores one registry. Its leaf then takes the mutation boundary itself."""
+    """Whether a call of `schema_memory` saves or restores one registry, or changes a list of the registry of projects.
+    Its leaf then takes the mutation boundary itself."""
     if not isinstance(operation, str) or not isinstance(subject, str):
         return False
-    return operation in _REGISTRY_SAVES and subject in _registry_subjects()
+    return operation in _PROJECT_BINDING_SAVES or operation in _REGISTRY_SAVES and subject in _registry_subjects()
 
 
 def _registry_save_boundary(vault_root: Path, operation: str, subject: str) -> AbstractContextManager[object]:

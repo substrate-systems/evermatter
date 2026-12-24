@@ -12,6 +12,8 @@ from evermatter import (
     commands,
     context_roles,
     document_forms,
+    project_binding,
+    project_keys,
     promotions,
     registry_history,
     save_door,
@@ -93,6 +95,24 @@ def test_a_save_and_a_restore_start_with_the_boundary_free_and_commit_under_it(
     assert [is_held for where, is_held in held if where == "start"] == [wide, wide]
     batches = [is_held for where, is_held in held if where == "batch"]
     assert len(batches) >= 2 and all(batches)
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_a_binding_starts_with_the_boundary_free_and_commits_under_it(
+    root: Path, manager: writer_lease.LeaseManager, held: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch, wide: bool,
+) -> None:
+    if wide:
+        monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setattr(project_binding, "batch_atomic_write", lambda *given, **named: vault.batch_atomic_write(*given, **named))
+    listed = root / project_keys.registry_relpath(root)
+    listed.parent.mkdir(parents=True)
+    listed.write_text("projects:\n  atlas:\n    folder: Atlas\n", encoding="utf-8")
+    target = "example.org/tools/lantern"
+    _call(manager, root, "bind", operation="bind-project", project="atlas", target=target)
+    assert target in listed.read_text(encoding="utf-8")
+    _call(manager, root, "unbind", operation="unbind-project", target=target)
+    assert target not in listed.read_text(encoding="utf-8")
+    assert held == [("start", wide), ("batch", True)] * 2
 
 
 def test_a_save_reads_the_registry_again_once_it_holds_the_boundary(

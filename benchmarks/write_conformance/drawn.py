@@ -13,7 +13,9 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from evermatter import entity_types
+import yaml
+
+from evermatter import entity_types, project_keys
 from evermatter.stored_rows import reader
 
 from .cases import ANY, READ, CaseError
@@ -31,6 +33,18 @@ def _step(tool: str, arguments: dict[str, Any], expect: str = ANY) -> dict[str, 
 def _reply(step: int, *path: str | int) -> dict[str, Any]:
     """This field of an earlier step's reply, as `cases.saves` reads it."""
     return {"$reply": [step, *path]}
+
+
+def _registered(text: str) -> tuple[list[str], list[str]]:
+    """The projects whose entry Python can edit, a block mapping, and each repository that only such projects list."""
+    registry, root = project_keys._registry_from_data(yaml.safe_load(text)), yaml.compose(text, Loader=yaml.SafeLoader)
+    if registry is None:
+        return [], []
+    blocks = {key.value for name, entries in root.value if name.value == "projects"
+              for key, entry in entries.value if isinstance(entry, yaml.MappingNode) and not entry.flow_style}
+    listings = registry.binding_listings(project_keys.BINDING_REPOSITORIES)
+    return ([key for key in registry.project_to_folder if key in blocks],
+            [f"https://{listed}" for listed, names in listings.items() if blocks.issuperset(names)])
 
 
 class _Draw:
@@ -51,6 +65,9 @@ class _Draw:
                 "FROM collections c JOIN collection_manifests m USING (collection_id, manifest_version) ORDER BY c.collection_id"
             ):
                 self._collections[kind].append((name, json.loads(schema), bool(filled)))
+            registry = conn.execute("SELECT body FROM store_pages WHERE '/' || path LIKE '%/\\_Schema/project-keys.yaml' ESCAPE '\\'").fetchone()
+        self._projects, self._bound = _registered(bytes(registry[0]).decode("utf-8")) if registry else ([], [])
+        self._chance.shuffle(self._bound)
         if not self._pages or not all(self._collections.values()):
             raise CaseError("the copy has no note, no record collection or no plan collection to save in")
 
@@ -183,25 +200,59 @@ class _Draw:
         return [made(kind, name, aliases=[f"Made-up thing {number}"], why_in_kb=f"The invented list has {number} of them.",
                      tags=["invented", f"entry-{number}"])]
 
+    def _target(self, number: int) -> str:
+        """A repository or a folder that no project lists."""
+        return self._chance.choice((
+            f"https://example.org/tools/lantern-{number}.git", f"git@example.org:tools/kite-{number}.git",
+            f"example.org/tools/oar-{number}", f"/srv/work/my lantern {number}", f"D:\\example\\kite {number}"))
+
+    def _bind(self, number: int) -> Steps:
+        """A bind to a project of the store, or to one that a new page brings into a registry without any.
+
+        The reply names no row that could prove the save, so the step claims none. Its rows are compared as those of any step.
+        """
+        steps, project = [], f"invented-{number}"
+        if self._projects:
+            project = self._chance.choice(self._projects)
+        else:
+            [page] = self.note(number)
+            steps = [{**page, "arguments": {**page["arguments"], "project": project}}]
+            self._projects.append(project)  # for the later cases, which so save no page after a binding
+        return [*steps, _step("manage_memory", {"operation": "schema.bind_project", "arguments": {
+            "project": project, "target": self._target(number)}}, READ)]
+
+    def binding(self, number: int) -> Steps:
+        return self._bind(number)
+
+    def binding_removed(self, number: int) -> Steps:
+        """An unbind of what stood in the registry before the run, or of what the step before it bound."""
+        steps = [] if self._bound and self._chance.random() < 0.5 else self._bind(number)
+        target = steps[-1]["arguments"]["arguments"]["target"] if steps else self._bound.pop()
+        return [*steps, _step("manage_memory", {"operation": "schema.unbind_project", "arguments": {"target": target}}, READ)]
+
 
 #: How many saves of each kind a round has. A round begins with one of each, so that a run that is cut short has them too.
 _ROUND: dict[Callable[[_Draw, int], Steps], int] = {
     _Draw.observation: 20, _Draw.record: 5, _Draw.plan: 3, _Draw.note: 5, _Draw.episode: 5, _Draw.note_change: 5,
     _Draw.record_change: 3, _Draw.plan_change: 3, _Draw.record_withdrawn: 1,
     _Draw.entity: 1,
+    _Draw.binding: 1, _Draw.binding_removed: 1,
 }
 ROUND = sum(_ROUND.values())
+#: They come after every other case of a draw. Python re-reads the notes after a change in the schema folder and refuses the
+#: next save of a page once, with `MUTATION_WARMING`. The engine does not, so the twins would part there.
+_LAST = (_Draw.binding, _Draw.binding_removed)
 
 
 def write(store: Path, seed: int, count: int, file: Path) -> None:
     """Write the first ``count`` cases of the ``seed`` into ``file``, one round after the other."""
     draw, chance = _Draw(store, seed), random.Random(seed)
-    lines: list[str] = []
+    lines: list[tuple[bool, str]] = []
     while len(lines) < count:
         rest = [kind for kind, times in _ROUND.items() for _ in range(times - 1)]
         chance.shuffle(rest)
         for kind in (*_ROUND, *rest):
             number = 1000 + len(lines)
             steps = kind(draw, number)
-            lines.append(json.dumps({"id": f"{steps[-1]['tool']}/{number}", "steps": steps}, ensure_ascii=False))
-    file.write_text("\n".join(lines[:count]) + "\n", encoding="utf-8")
+            lines.append((kind in _LAST, json.dumps({"id": f"{steps[-1]['tool']}/{number}", "steps": steps}, ensure_ascii=False)))
+    file.write_text("\n".join(line for _, line in sorted(lines[:count], key=lambda each: each[0])) + "\n", encoding="utf-8")

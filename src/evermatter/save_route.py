@@ -66,7 +66,7 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "change_records": ("record",),
     "manage_memory_file": ("inputs", "note"),
     "connect_memory": ("inputs", "note", "new_page", "hub"),
-    "schema_memory": ("inputs", "schema"),
+    "schema_memory": ("inputs", "schema", "binding"),
 }
 #: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
 _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
@@ -75,6 +75,8 @@ _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that
     "connections.create_entity": "connect_memory",
     "schema.save": "schema_memory",
     "schema.restore": "schema_memory",
+    "schema.bind_project": "schema_memory",
+    "schema.unbind_project": "schema_memory",
 }
 #: The ported commands whose saves may go to the core. Every other one stays off by name until a release adds it here.
 _OPEN: tuple[str, ...] = ("add_observation",)  # nosemgrep: ep-word-set -- the commands that this release may switch on

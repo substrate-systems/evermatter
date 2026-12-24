@@ -7,6 +7,7 @@ use super::plan::{Base, Plan, RegistryPage, Write};
 use super::{moved, names, relations, Refusal};
 use crate::derive::unicode::{casefold, nfc, require_assigned, Version};
 use crate::edge::text::fields::{changed, claim, fields};
+use crate::edge::text::registry::overlay;
 use crate::edge::text::{shared, superseded, Body};
 use crate::model::PageRef;
 use crate::protocol::Reason;
@@ -20,6 +21,8 @@ const FOLD: i64 = 2;
 const AFTER: char = '\u{10ffff}';
 /// The folder of the registries and the policy, where the JSON files of the review state stand too.
 const SCHEMA_FOLDER: &str = "_Schema";
+/// The registry of projects, whose lists a binding changes (`project_keys.registry_relpath`).
+const PROJECTS: &str = "_Schema/project-keys.yaml";
 
 impl From<rusqlite::Error> for Refusal {
     /// A statement that failed before COMMIT: the transaction rolls back whole.
@@ -88,6 +91,10 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
             Write::History(entry) => entry.body().clone(),
             Write::Registry(RegistryPage::Overlay { body, .. }) => body.clone(),
             Write::Registry(RegistryPage::Kept(kept)) => kept.body().clone(),
+            Write::Registry(RegistryPage::Listing { edit, .. }) => {
+                let held = std::str::from_utf8(&before.as_ref().ok_or(Refusal::Conflict)?.body);
+                overlay(&edit.made(held.map_err(|_| Refusal::EdgeCheck)?)?)
+            }
             Write::Shared { edits, .. } => {
                 shared::apply(edits, &before.as_ref().ok_or(Refusal::Conflict)?.body, &mut trim)?
             }
@@ -133,6 +140,8 @@ pub(super) fn in_schema(page: &PageRef) -> bool {
 }
 
 /// Prove that a change of a registry stores the new overlay together with the bytes `before` that the store holds of it.
+///
+/// The lists of the registry of projects have no kept version: that page stands alone, and only its own edit changes it.
 fn keeps_version(plan: &Plan, registry: &RegistryPage, before: Option<&Stored>) -> Result<(), Refusal> {
     let mut pages = plan.writes.iter().filter_map(|write| match write {
         Write::Registry(page) => Some(page),
@@ -143,8 +152,12 @@ fn keeps_version(plan: &Plan, registry: &RegistryPage, before: Option<&Stored>) 
             let is_kept = match registry {
                 RegistryPage::Overlay { .. } => kept.holds(before.map(|held| held.body.as_slice())),
                 RegistryPage::Kept(_) => before.is_none(),
+                RegistryPage::Listing { .. } => false,
             };
             kept.of() == page && is_kept && !page.as_str().ends_with(".json")
+        }
+        (Some(RegistryPage::Listing { page, .. }), None, None) => {
+            page.as_str() == PROJECTS || page.as_str().ends_with(&format!("/{PROJECTS}"))
         }
         _ => false,
     };
@@ -173,7 +186,7 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
         // `Relocated` leaves every byte of the page and adds what it says.
         Write::Moved { .. } => true,
         // `keeps_version` proved it, for an overlay that the store does not hold too.
-        Write::Registry(RegistryPage::Overlay { .. }) => true,
+        Write::Registry(RegistryPage::Overlay { .. } | RegistryPage::Listing { .. }) => true,
         Write::Create { .. } | Write::History(_) | Write::Registry(RegistryPage::Kept(_)) => false,
     };
     if proven { Ok(()) } else { Err(Refusal::BytesUnkept) }
@@ -286,7 +299,8 @@ pub fn write(
         )?;
     }
     let is_overlay = |write: &Write| {
-        matches!(write, Write::Registry(RegistryPage::Overlay { is_derived_from: true, .. }))
+        let is_listing = matches!(write, Write::Registry(RegistryPage::Listing { .. }));
+        is_listing || matches!(write, Write::Registry(RegistryPage::Overlay { is_derived_from: true, .. }))
     };
     if plan.writes.iter().any(is_overlay) {
         // `rederive.record_overlay_change`: Python's pass derives the pages again. The overlay may name the Entity types.
@@ -405,10 +419,14 @@ mod tests {
     use crate::edge::text::registry::Kept;
     use crate::json::J;
     use crate::model::HistoryId;
+    use crate::schema::binding::edit::Edit;
+    use crate::schema::binding::target::Target;
 
     const OLD: &str = "# A\n\nold\n";
     /// A page with a header.
     const HEADED: &str = "---\nstatus: active\n---\n\n# D\n";
+
+    const LISTS: &str = "projects:\n  atlas:\n    folder: Atlas  # the big one\n";
 
     fn page(path: &str) -> PageRef {
         PageRef::new(path).unwrap()
@@ -445,7 +463,8 @@ mod tests {
         let store = Connection::open_in_memory().unwrap();
         store.execute_batch("CREATE TABLE store_pages(path, revision, sha256, body, frontmatter_json)").unwrap();
         let bare = ["Notes/A.md", "Notes/B.md", "Notes/state.json", "_Schema/state.json", "_Schema/kinds.yaml"];
-        for (path, text) in bare.map(|path| (path, OLD)).into_iter().chain([("Notes/D.md", HEADED)]) {
+        let listed = [("Notes/D.md", HEADED), (PROJECTS, LISTS), ("Notes/project-keys.yaml", LISTS), ("_Schema/keys.yaml", LISTS)];
+        for (path, text) in bare.map(|path| (path, OLD)).into_iter().chain(listed) {
             let held = params![path, 3, hex_digest(text.as_bytes()), text.as_bytes()];
             store.execute("INSERT INTO store_pages VALUES (?1, ?2, ?3, ?4, NULL)", held).unwrap();
         }
@@ -558,5 +577,53 @@ mod tests {
         let create = Write::Create { page: page("_Schema/other.yaml"), body: Body::whole("{}") };
         let beside = whole().into_iter().chain([create]).collect();
         assert_eq!(changed(beside), Err(Refusal::PolicyChange));
+    }
+
+    fn listing(path: &str, read: &str, project: &str, is_put: bool) -> Write {
+        let target = Target::parse("example.org/tools/lantern").unwrap();
+        let edit = Edit { target, projects: vec![project.into()], is_put };
+        Write::Registry(RegistryPage::Listing { page: page(path), base: base(read), edit })
+    }
+
+    /// This page keeps no version, so any other page that passes for it, or any other change of it, is lost for good.
+    #[test]
+    fn a_list_of_the_registry_of_projects_changes_alone_and_nothing_else_does() {
+        assert_eq!(planned_as(false, vec![listing(PROJECTS, LISTS, "atlas", true)]), Ok(1));
+        assert_eq!(planned(vec![listing(PROJECTS, LISTS, "atlas", true)]), Err(Refusal::PolicyChange));
+        let kept = Kept::keep(page("_Schema/history/kinds/1.yaml"), page(PROJECTS), &J::Obj(Vec::new()), Some(LISTS));
+        for wrong in [
+            vec![listing("Notes/project-keys.yaml", LISTS, "atlas", true)],
+            vec![listing("_Schema/keys.yaml", LISTS, "atlas", true)],
+            vec![listing(PROJECTS, LISTS, "atlas", true), Write::Registry(RegistryPage::Kept(kept))],
+        ] {
+            assert_eq!(planned_as(false, wrong.clone()), Err(Refusal::BytesUnkept), "{wrong:?}");
+        }
+        assert_eq!(planned_as(false, vec![listing(PROJECTS, OLD, "atlas", true)]), Err(Refusal::Conflict));
+        for (project, is_put) in [("kite", true), ("atlas", false)] {
+            assert!(planned_as(false, vec![listing(PROJECTS, LISTS, project, is_put)]).is_err(), "{project}");
+        }
+    }
+
+    /// Each such page is Python's to save: its file waits for its rename, was changed beside the store, or has no rows.
+    #[test]
+    fn a_registry_that_waits_is_left_alone() {
+        let store = Connection::open_in_memory().unwrap();
+        store
+            .execute_batch(
+                "CREATE TABLE store_held(path); CREATE TABLE store_derivation_queue(path, failed_code);
+                 CREATE TABLE store_projection_queue(operation, path, from_path)",
+            )
+            .unwrap();
+        assert_eq!(free(&store, &page(PROJECTS)), Ok(()));
+        for (row, refusal) in [
+            ("store_held VALUES (?1)", Refusal::PathHeld),
+            ("store_derivation_queue VALUES (?1, 'BROKEN')", Refusal::PathFailed),
+            ("store_projection_queue VALUES ('move', ?1, NULL)", Refusal::MovePending),
+        ] {
+            store.execute_batch("SAVEPOINT one").unwrap();
+            store.execute(&format!("INSERT INTO {row}"), [PROJECTS]).unwrap();
+            assert_eq!(free(&store, &page(PROJECTS)), Err(refusal));
+            store.execute_batch("ROLLBACK TO one").unwrap();
+        }
     }
 }

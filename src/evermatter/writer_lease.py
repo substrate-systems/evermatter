@@ -9257,7 +9257,8 @@ class LeaseManager:
             and kwargs.get("operation") == "save-relations"
             and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
         )
-        # The save and the restore of one registry (`_registry_schema_operation`): the leaf takes the
+        # The save and the restore of one registry (`_registry_schema_operation`), and the binding of a
+        # repository or a folder to a project (`_project_binding_operation`): the leaf takes the
         # boundary around the whole of either, so the native save core meets it free. Every other
         # operation of the command still relies on this outer boundary.
         narrow_registry_save = (
