@@ -550,6 +550,12 @@ CALLS[CREATE] = {
         page("As a mention", f"Seen.\n\n## Relations\n- mentions [[{TIDE}]]", back="args_unported"),
         page("As an answer", f"Seen.\n\n## Relations\n- answers [[{TIDE}]]"),
     ],
+    # A row of relations in which one of them lacks its colon or its target says nothing, and Python refuses the page.
+    "broken_rows": [
+        page(f"Row {number}", back="page_unported", units="\n\n## Decision\n- category: requirement\n"
+             f"- relations:{row}\n\nKeep the quay lit")
+        for number, row in enumerate((f" supports [[{TIDE}]]", "", f" supports: [[{TIDE}]], refines [[{FOG}]]", " supports:"))
+    ],
     # A page that a collection claims as a whole gets a proposal to file it, which Python words.
     "routes": [
         declared("Lamp faults", 1, """claims:
@@ -721,6 +727,13 @@ CALLS[EDIT] = {
         claimed("Belled pier", None, "A bell", "name_unresolved", span="Seen from the pier"),
         claimed("Belled pier", "kept", "A bell", "args_unported", preview=True),
         reworded("Belled pier", "Seen from", "Heard from"),
+    ],
+    "broken_rows": [
+        note("Rowed pier", "Seen from the pier.", "\n\n## Decision\n- category: requirement\n"
+             f"- relations: supports: [[{TIDE}]]\n\nKeep the quay lit"),
+        reworded("Rowed pier", "supports:", "supports", "page_unported"),
+        reworded("Rowed pier", f" supports: [[{TIDE}]]", "", "page_unported"),
+        reworded("Rowed pier", "Seen", "Heard"),
     ],
     # Of equal lines only those without a name are counted, to tell one from another. The place of the last one changes
     # when the one before it gets a name.

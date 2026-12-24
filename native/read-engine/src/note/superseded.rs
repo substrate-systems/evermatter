@@ -14,7 +14,7 @@ use super::links::shown_as;
 use super::logged::Record;
 use super::names::{settled, Resolver};
 use super::page::{check, note_type, stored, with, Side, Stored};
-use super::relations::{stored_edges, told, Fact, Reached, CORE, FILE};
+use super::relations::{loosely, stored_edges, told, Fact, Reached, CORE, FILE};
 use super::review::{QUALIFYING, TYPED, UNREVIEWED};
 use super::rules::Rules;
 use super::stated::rows;
@@ -102,6 +102,7 @@ fn replaceable(store: &Connection, page: &Page, rules: &Rules) -> Result<Side, R
     require(page.field(lineage::FIELD).is_none(), PageUnported)?;
     let side = Side::of(page, rules)?;
     require(!is_shared(store, &side.id, page.path)?, PageUnported)?;
+    require(loosely(store, page.path, &page.title, page.inputs)?.is_empty(), PageUnported)?;
     Ok(side)
 }
 
