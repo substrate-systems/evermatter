@@ -66,6 +66,7 @@ The entries of another memory in a log or a store of replies are not shown eithe
 For each older event that held the words, the removal event records two check numbers: the old one, and one of what the event holds after the cut.
 The checker accepts a named event only if the old number is the named one and the new one fits what is stored. Everything else is proven as before.
 The new number is made for the form that the event has now, so a form that reads less would free what the event wrote. A check with a removal therefore also proves, from the side of the rows, that some event's number reads each version, description and source. An event of a control kind may still be named, because its reason is the person's own text.
+In an imported collection the removal event always names the import as well, because the number of the import covers none of the rows that it wrote.
 A wrong new number would be stored and would then refuse every later read, so the whole history is checked again before the commit, also where the open store has checked it before.
 A second removal from the same old event records another new number, and only the newest is compared.
 Current rows need no exception: they are changed first by an ordinary new version with a correct number.
@@ -220,7 +221,7 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 | Numbers stay true or are named as lost | Old numbers stay true or are named as lost; Origin notes of a cut Source are named as lost; Pointer-write records lose the words and their undo |
 | No new copy | Removal leaves no new copy |
 | Nobody learns of a page they cannot see | Only the owner with full access finds or removes; A secret is compared and never shown; Another memory's words are not shown |
-| No place left out in silence | Finding is read-only and reads every file; What cannot be rebuilt is read first; A long found list comes in parts; A file that cannot be read is counted; Places that cannot be cleaned are named; A secret is compared and never shown; Another memory's words are not shown; Faces, voices and declared names stay and are named |
+| No place left out in silence | Finding is read-only and reads every file; What cannot be rebuilt is read first; Find misses nothing without saying so; A closed folder stays closed to find; A long found list comes in parts; A file that cannot be read is counted; Places that cannot be cleaned are named; A secret is compared and never shown; Another memory's words are not shown; Faces, voices and declared names stay and are named |
 | Done 1: no reply has the words | No reading reply gives the words back; A stored reply keeps its identity; A removal is done only when every cleaner has reported |
 | Done 2: a search finds them only in named places, with the right count | Removal leaves no new copy; Files are rewritten after a cut |
 | Done 3: all else letter for letter, lookalike stays | Only the marked sentence is cut; An unmarked replacement takes whole words only; A longer word that stays is named; Removal acts only on what the caller marked in a list |
@@ -229,7 +230,7 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 | Done 6: planted other words | Findings come as found, to be read and not checked; A long found list comes in parts |
 | Done 7: refusals without list, with old list, of a thing not shown in full, as restricted reader | A removal without a current list is refused; Named things are deleted whole, after they are shown; Only the owner with full access |
 | Done 8: older program | The checker ships one release before any removal |
-| Done 9: waiting save shown first | A waiting save is shown in full before it is dropped |
+| Done 9: waiting save shown first | A waiting save is shown in full before it is dropped; What a closed folder hides can still be removed |
 | Done 10: every other place ends as its requirement says | Letters are compared one way; A title or file name with the words is renamed; A new path is never more open than the old one; Some paths with the words stay and are named; A saved original is never changed inside; Copies in a separate store follow their original; The answer claims only what was done; Archived row files and imported originals lose the words; An original that feeds a derived collection stays and is named; Store pages and the page journal are cleaned as pages are; Stored data built from the words is cleaned; A page deleted whole leaves only the proof of its deletion; Logs, receipts and reasons lose only their words; A review decision outlives the removal; A recap journal is cut and its numbers computed again; Forgetting does not write the words back; A restore says which removals may be back |
 
 ## Risks / Trade-offs

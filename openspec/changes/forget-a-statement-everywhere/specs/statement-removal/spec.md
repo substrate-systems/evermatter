@@ -123,7 +123,7 @@ No reply of find SHALL, as JSON in UTF-8, be larger than 64 KB. A longer list SH
 
 ### Requirement: Find misses nothing without saying so
 
-Before it ends, a search SHALL look over all files once more and read again each that is new or was changed since it was read. A file or folder that cannot be read, or whose reading leaves bytes over or raises an error, SHALL count as not checked, and the search SHALL go on. The reply SHALL say that what is saved or moved during that last look can be missing and, when a database was read, that bytes of deleted rows can still stand in its file, which a removal writes anew.
+Before it ends, a search SHALL look over all files once more and read again each that is new or changed, except what the program can build again; the newer reading counts. A file or folder that cannot be read, a packed text that leaves bytes over and a file that raises an error SHALL count as not checked, and the search SHALL go on. The reply SHALL say that what is saved or moved during that last look can be missing and, when a database was read, that bytes of deleted rows can stand in it.
 
 #### Scenario: A page that moves during the search
 
@@ -136,9 +136,14 @@ Before it ends, a search SHALL look over all files once more and read again each
 - **WHEN** ordinary text with a wording follows the packed part of a file, or a stored reply makes its reader fail
 - **THEN** find searches what it can read, counts the file as not checked and reads the other files
 
+#### Scenario: Rows that were deleted earlier
+
+- **WHEN** a database of the program was read
+- **THEN** the reply of find, and later the answer of the removal, say that bytes of deleted rows can still stand in a database file
+
 ### Requirement: A closed folder stays closed to find
 
-When the owner has closed a folder to assistants, find SHALL show a stored text, title or name of any kind only if the page or collection it belongs to is known, still exists and does not stand in a closed folder now. Any other place that holds a wording SHALL be named without its text, also when a later call asks for it.
+When the owner has closed a folder to assistants, find SHALL show a stored text, title or name only if the page or collection it belongs to does not stand in a closed folder now. What has no live page SHALL be judged by the path it records, such as a bin entry's old path or a save's target. Any other place that holds a wording, also one with no such path, SHALL be named by its kind and folder, or by memory id where its path holds a wording, without its text, also when a later call asks for it.
 
 #### Scenario: A waiting save, a record and a recording in a closed folder
 
@@ -150,6 +155,31 @@ When the owner has closed a folder to assistants, find SHALL show a stored text,
 
 - **WHEN** an earlier version holds a wording and its page now stands in a closed folder
 - **THEN** find names the version without its text
+
+#### Scenario: A page whose file name holds the wording
+
+- **WHEN** the file name of a page in a closed folder holds a wording
+- **THEN** the reply names the page by its memory id and does not hold its file name
+
+#### Scenario: A bin entry from an open folder
+
+- **WHEN** another folder is closed and a bin entry whose page stood in an open folder holds a wording
+- **THEN** find shows the entry
+
+#### Scenario: A linked text in a closed folder
+
+- **WHEN** a page in a closed folder links to a found page and holds no wording
+- **THEN** it is not shown, and the reply counts it as not read
+
+### Requirement: What a closed folder hides can still be removed
+
+A place that find names without its text because of a closed folder SHALL be deleted whole when the call marks it after the person was told that it was not shown. This is the one exception to the rules that a thing or a save is shown in full before it is deleted or dropped.
+
+#### Scenario: A failed save in a closed folder
+
+- **GIVEN** find named a failed save without its text because its folder is closed
+- **WHEN** the person is told so and the call marks the save
+- **THEN** the reply hands over the existing confirmation without the text
 
 ### Requirement: What cannot be rebuilt is read first
 
@@ -343,7 +373,7 @@ A longer word that holds the letters of a wording and that no mark names SHALL s
 
 ### Requirement: Named things are deleted whole, after they are shown
 
-Only what the call marks whole after find showed it in full SHALL be deleted whole: a bin entry; a page; an unfinished upload or downloaded link; text read out of media but never applied; and a waiting save or a saved document that no derived collection needs. Of a saved original longer than one reply, its entries with the words, name, kind and size are enough. A deleted page's history SHALL go with it. Links to it SHALL become plain words, or `removed on request` where they hold a wording.
+Only what the call marks whole after it was shown in full, a closed folder aside, SHALL be deleted whole: a bin entry; a page; an unfinished upload or downloaded link; text read out of media but never applied; a waiting save; a saved document that no derived collection needs. Of an original longer than one reply, its entries with the words, name, kind and size are enough. A page's history SHALL go with it. Links to it SHALL become plain words, or `removed on request` where they hold a wording.
 
 #### Scenario: A page only about the statement
 
@@ -648,7 +678,8 @@ In the record store a removal SHALL be an event in the collection's chain. For e
 #### Scenario: A version put under another event
 
 - **WHEN** a removal names an event whose version was put under the import or under another event of one row
-- **THEN** the checker refuses the history, unless the removal names the import with a number that covers that version
+- **THEN** the checker refuses the history
+- **AND** a version under the import is accepted only when the removal names the import with a number that covers that version
 
 #### Scenario: A second removal from the same row
 
@@ -851,7 +882,7 @@ In a store vault, pages and held pages SHALL be cleaned as pages are. The page j
 
 ### Requirement: A waiting save is shown in full before it is dropped
 
-A waiting, kept or failed save, or a refused draft, that holds the words SHALL be shown in full, because it may be the only copy of other things. The person SHALL choose to save it again without the sentence or to drop it. A failed or kept save SHALL be dropped only by the person's own confirmation, which the server sees; removal SHALL hand it over, SHALL NOT complete it, and SHALL count it as holding the words until then. While a save is under way, removal SHALL wait for it or refuse to start.
+A waiting, kept or failed save, or a refused draft, that holds the words SHALL be shown in full, a closed folder aside: it may be the only copy. The person SHALL choose to save it again without the sentence or to drop it. A failed or kept save SHALL be dropped only by the person's own confirmation, which the server sees; removal SHALL hand it over, SHALL NOT complete it, and SHALL count it as holding the words until then. While a save is under way, removal SHALL wait for it or refuse to start.
 
 #### Scenario: A failed save with the words
 
