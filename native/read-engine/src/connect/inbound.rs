@@ -14,7 +14,7 @@ use crate::search;
 use crate::search::pages::Pages;
 use crate::yaml::{self, Y};
 
-use super::{bytes, front, identity_key, record, Admitted, Front, Given, Lookup};
+use super::{bytes, front, identity_key, record, Admitted, Front, Given, Lookup, Noting};
 
 /// What the port reads of the worker's constants.
 #[derive(Debug, Deserialize)]
@@ -68,7 +68,7 @@ struct Link {
     key: String,
 }
 
-pub fn serve(reader: &Reader, admitted: &Admitted, asked: &Asked) -> Result<(J, Vec<Record>), Reason> {
+pub fn serve(reader: &Noting, admitted: &Admitted, asked: &Asked) -> Result<(J, Vec<Record>), Reason> {
     // Python tells of rows that wait beside the links (`commands._store_registry_lag`): such a reply is not ported.
     search::whole(reader, &admitted.search)?;
     let config = &admitted.state.links;
@@ -77,6 +77,10 @@ pub fn serve(reader: &Reader, admitted: &Admitted, asked: &Asked) -> Result<(J, 
     let path = asked.path.as_deref().map(|name| lookup.page(name)).transpose()?;
     let target = asked.target.as_deref().map(|name| lookup.page(name)).transpose()?;
     let target = target.or(path).ok_or(Reason::ArgsUnported)?;
+    let page = page_of(&target);
+    if reader.stored(&page)? {
+        reader.decides(&page);
+    }
 
     let mut records = Vec::new();
     let mut reply = vec![("target".to_owned(), J::str(&target))];
@@ -108,7 +112,7 @@ pub fn serve(reader: &Reader, admitted: &Admitted, asked: &Asked) -> Result<(J, 
 }
 
 /// The one page below the folder of the entities that the target names.
-fn entity(reader: &Reader, config: &Config, target: &str) -> Result<Option<String>, Reason> {
+fn entity(reader: &Noting, config: &Config, target: &str) -> Result<Option<String>, Reason> {
     let prefix = reader.state.vault.managed_prefix.as_str();
     let short = config.entities.strip_prefix(prefix).unwrap_or(&config.entities);
     let target = if target.starts_with(short) { format!("{prefix}{target}") } else { target.to_owned() };
@@ -131,7 +135,10 @@ fn entity(reader: &Reader, config: &Config, target: &str) -> Result<Option<Strin
     };
     let mut admitted = named.into_iter();
     Ok(match (admitted.next(), admitted.next()) {
-        (Some(page), None) if page.starts_with(&config.entities) => Some(page),
+        (Some(page), None) if page.starts_with(&config.entities) => {
+            reader.decides(&page);
+            Some(page)
+        }
         _ => None,
     })
 }
@@ -144,7 +151,7 @@ fn paths_of(reader: &Reader, sql: &str, key: &str) -> Result<Vec<String>, Reason
 }
 
 /// `vault.find_inbound_wikilinks`: the links to the target, then those to each path that it has left.
-fn inbound_links(reader: &Reader, config: &Config, target: &str) -> Result<Vec<Link>, Reason> {
+fn inbound_links(reader: &Noting, config: &Config, target: &str) -> Result<Vec<Link>, Reason> {
     let mut lookups = vec![links_to(reader, target)?];
     for prior in priors(reader, config, target)? {
         lookups.push(links_to(reader, &prior)?);
@@ -172,7 +179,7 @@ fn merged(lookups: Vec<Vec<Link>>) -> Vec<Link> {
 }
 
 /// `vault.store_inbound_wikilinks` for one target, over rows that are whole.
-fn links_to(reader: &Reader, target: &str) -> Result<Vec<Link>, Reason> {
+fn links_to(reader: &Noting, target: &str) -> Result<Vec<Link>, Reason> {
     let prefix = reader.state.vault.managed_prefix.as_str();
     let page = target.replace('\\', "/");
     let page = page.strip_suffix(".md").unwrap_or(&page);
@@ -209,7 +216,12 @@ fn links_to(reader: &Reader, target: &str) -> Result<Vec<Link>, Reason> {
         path == full || path == stripped
     };
     // A bare name means the page only while no other page has it.
-    let unique = paths_of(reader, "SELECT path FROM inbound_sources WHERE stem = ?", basename)?.len() == 1;
+    let named = paths_of(reader, "SELECT path FROM inbound_sources WHERE stem = ?", basename)?;
+    let unique = named.len() == 1;
+    if rows.iter().any(|link| !spelled(link) && !own(link)) {
+        // Two pages are enough to say that the name is not one page's.
+        named.iter().take(2).for_each(|path| reader.decides(path));
+    }
     let mut found: Vec<Link> = rows.iter().filter(|link| (unique || spelled(link)) && !own(link)).cloned().collect();
     if !target.ends_with(".md") && basename != full && basename != stripped {
         // A name with its extension names a file, which no page shares.
@@ -223,10 +235,15 @@ fn links_to(reader: &Reader, target: &str) -> Result<Vec<Link>, Reason> {
     Ok(found)
 }
 
+/// The page that a target means, which can leave out the extension.
+fn page_of(target: &str) -> String {
+    if target.to_lowercase().ends_with(".md") { target.to_owned() } else { format!("{target}.md") }
+}
+
 /// `vault.lineage_link_targets`: the paths that the page has left, by its own header and by the record of a move of the
 /// whole vault, without one where a page with an identity stands now.
-fn priors(reader: &Reader, config: &Config, target: &str) -> Result<Vec<String>, Reason> {
-    let page = if target.to_lowercase().ends_with(".md") { target.to_owned() } else { format!("{target}.md") };
+fn priors(reader: &Noting, config: &Config, target: &str) -> Result<Vec<String>, Reason> {
+    let page = page_of(target);
     let Some(raw) = bytes(reader, &page)? else { return Ok(Vec::new()) };
     let moves = Moves::read(reader, &config.relayout)?;
     let text = String::from_utf8(raw).unwrap_or_default();
@@ -252,7 +269,9 @@ fn priors(reader: &Reader, config: &Config, target: &str) -> Result<Vec<String>,
     }
     let mut kept = Vec::new();
     for prior in claimed {
-        if !stands(reader, &prior)? {
+        if stands(reader, &prior)? {
+            reader.decides(&prior);
+        } else {
             kept.push(prior);
         }
     }
@@ -382,7 +401,7 @@ impl Moves {
 
 /// `EpistemicGraphIndex.inbound_name_mentions`: a page of the notes whose prose names the entity.
 fn mentions(
-    reader: &Reader,
+    reader: &Noting,
     admitted: &Admitted,
     pages: &Pages,
     entity: &str,
@@ -428,6 +447,8 @@ fn mentions(
                         Cell::Integer(line) => J::Int(line),
                         _ => return Err(Reason::PageUnported),
                     };
+                    // The one past the limit says that there are more.
+                    reader.decides(&path);
                     found.push((path, line));
                 }
             }

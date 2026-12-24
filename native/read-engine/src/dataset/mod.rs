@@ -11,7 +11,7 @@ mod reduce;
 mod rows;
 mod source;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use rusqlite::OptionalExtension;
@@ -97,7 +97,17 @@ struct Args {
     date_column: Option<String>,
 }
 
+/// More columns, filters and listed values than this in one call are left to Python: all of them are read before the
+/// first look at the clock.
+const MOST_GIVEN: usize = 100_000;
+
 impl Args {
+    /// How many columns, filters and values of filters the call names.
+    fn given(&self) -> usize {
+        let listed = |filter: &Value| 1 + filter.get("value").and_then(Value::as_array).map_or(0, Vec::len);
+        self.columns.len() + self.filters.iter().map(listed).sum::<usize>()
+    }
+
     fn read(given: &Value) -> Option<Args> {
         const NAMES: [&str; 12] = [
             "path", "record_path", "filters", "columns", "sort_by", "descending", "limit", "offset", "aggregate",
@@ -172,7 +182,7 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     if !state.patterns.ported() || state.operators.len() != OPERATORS || !state.operators.iter().all(known) {
         return Err(Reason::RegistrySkew);
     }
-    let args = Args::read(&request.args).ok_or(Reason::ArgsUnported)?;
+    let args = Args::read(&request.args).filter(|args| args.given() <= MOST_GIVEN).ok_or(Reason::ArgsUnported)?;
     let suffix = source::admit(&args.path, &vault.managed_prefix, &state.paths)?;
     read::governance_inert(vault)?;
     Ok(Admitted { state, args, vault: read.vault, suffix })
@@ -303,7 +313,7 @@ fn answer(state: &State, args: &Args, suffix: source::Suffix, bytes: &[u8], wind
     let offset = usize::try_from(args.offset).unwrap_or(0);
     let page = matched.get(offset..).unwrap_or_default();
     let page = &page[..page.len().min(limit)];
-    answer.page(page, offset, &args.columns, total_rows, limits)
+    answer.page(page, offset, &args.columns, total_rows, limits, window)
 }
 
 fn count(count: usize) -> J {
@@ -320,9 +330,12 @@ impl Answer<'_> {
     /// `present_rows`.
     fn page(
         mut self, page: &[(usize, &Row)], offset: usize, columns: &[String], total_rows: usize, limits: &Limits,
+        window: &Window,
     ) -> Result<J, Reason> {
         self.truncated |= offset.saturating_add(page.len()) < self.total_matched;
-        let shown = |row: &Row| if columns.is_empty() { row.shown() } else { rows::projected(row, columns) };
+        let mut named = HashSet::new();
+        let once: Vec<&String> = columns.iter().filter(|name| named.insert(*name)).collect();
+        let shown = |row: &Row| if once.is_empty() { row.shown() } else { rows::projected(row, &once, window) };
         if !columns.is_empty() {
             self.table.columns = columns.iter().cloned().map(Some).collect();
         }

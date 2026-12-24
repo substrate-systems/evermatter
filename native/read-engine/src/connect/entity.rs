@@ -15,7 +15,7 @@ use crate::protocol::{Reason, Record};
 use crate::read::{self, Identity, Reader};
 use crate::yaml::Y;
 
-use super::{bytes, front, identity_key, record, Front, Given};
+use super::{bytes, front, identity_key, record, Front, Given, Noting};
 
 /// The registry of the entity types, and what makes a page an active entity.
 #[derive(Debug, Deserialize)]
@@ -86,7 +86,7 @@ pub fn asked(given: &Given) -> Result<Asked, Reason> {
     })
 }
 
-pub fn serve(reader: &Reader, config: &Config, asked: &Asked) -> Result<(J, Vec<Record>), Reason> {
+pub fn serve(reader: &Noting, config: &Config, asked: &Asked) -> Result<(J, Vec<Record>), Reason> {
     let mut found = Vec::new();
     let mut shown = |matches: &[J]| {
         let status = match matches.len() {
@@ -123,6 +123,7 @@ pub fn serve(reader: &Reader, config: &Config, asked: &Asked) -> Result<(J, Vec<
             if wanted.is_none_or(|wanted| wanted.id == entity.kind.id)
                 && family.as_ref().is_none_or(|family| *family == entity.kind.family)
             {
+                reader.decides(&path);
                 matches.push(entity.shown(reader, path));
             }
         }

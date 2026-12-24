@@ -9,7 +9,9 @@ mod entity;
 mod inbound;
 mod relation;
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::ops::Deref;
 use std::path::Path;
 use std::time::Instant;
 
@@ -119,7 +121,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let revision = window.revision;
     let conn = window.read(Path::new(STORE_FILE))?;
     let reader = Reader { conn, control: &control, state: &admitted.read };
-    let (reply, records) = match &admitted.asked {
+    let reader = Noting { reader, decided: RefCell::default() };
+    let (reply, shown) = match &admitted.asked {
         Asked::Inbound(asked) => inbound::serve(&reader, admitted, asked)?,
         Asked::Entity(asked) => {
             overlays_held(&reader, &admitted.state.overlays)?;
@@ -130,6 +133,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             relation::serve(&reader, admitted, config, asked)?
         }
     };
+    let records = reader.records(shown)?;
+    // A policy or a tombstone that landed while the pages were read would decide them anew.
+    read::governance_inert(&admitted.read.vault)?;
     control.stop_reason().map_or(Ok(()), Err)?;
     Ok(Reply {
         id: Some(request.id.clone()),
@@ -141,6 +147,41 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         revision,
         timings: Timings::default(),
     })
+}
+
+/// A reader that notes each page whose row decides something in the reply, also one that the reply only counts or never
+/// names. The door asks for the release of every such page. The note is made where the row is read, since a list made
+/// where the reply is built would have to be kept equal to the reads by hand.
+struct Noting<'a> {
+    reader: Reader<'a>,
+    decided: RefCell<BTreeSet<String>>,
+}
+
+impl<'a> Deref for Noting<'a> {
+    type Target = Reader<'a>;
+
+    fn deref(&self) -> &Reader<'a> {
+        &self.reader
+    }
+}
+
+impl Noting<'_> {
+    fn decides(&self, path: &str) {
+        self.decided.borrow_mut().insert(path.to_owned());
+    }
+
+    /// The records of the parts that the reply shows, and one without a part for each other page that was noted.
+    fn records(&self, mut shown: Vec<Record>) -> Result<Vec<Record>, Reason> {
+        let mut decided = self.decided.take();
+        for record in &shown {
+            decided.remove(&record.path);
+        }
+        for path in decided {
+            self.control.stop_reason().map_or(Ok(()), Err)?;
+            shown.push(Record { fragment: String::new(), ..record(self, &path, &J::Null)? });
+        }
+        Ok(shown)
+    }
 }
 
 /// The store holds the overlay files that the vocabularies were read from. `search::current` asks this too, with the

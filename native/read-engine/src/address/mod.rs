@@ -163,6 +163,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         };
         reply.push(("same_bytes", same));
     }
+    // A policy or a tombstone that landed while the pages were read would decide them anew.
+    read::governance_inert(&admitted.read.vault)?;
     control.stop_reason().map_or(Ok(()), Err)?;
     Ok(Reply {
         id: Some(request.id.clone()),

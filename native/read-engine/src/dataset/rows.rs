@@ -504,11 +504,17 @@ pub(super) fn select<'a>(
     rows: &'a [Row], filters: &[Filter], window: &Window,
 ) -> Result<Vec<(usize, &'a Row)>, Reason> {
     let mut matched = Vec::new();
+    let mut compared = 0;
     'rows: for (at, row) in rows.iter().enumerate() {
         if at % ROWS_PER_CHECK == 0 {
             window.check()?;
         }
         for filter in filters {
+            compared += 1;
+            if compared >= ROWS_PER_CHECK {
+                window.check()?;
+                compared = 0;
+            }
             let value = flat(row.field(&filter.column).map_err(undecided)?)?;
             if !filter.matches(&value).map_err(undecided)? {
                 continue 'rows;
@@ -538,13 +544,14 @@ pub(super) fn order<'a>(
     Ok(keyed.into_iter().map(|(_, row)| row).collect())
 }
 
-/// `{column: get_field(row, column) for column in columns}`.
-pub(super) fn projected(row: &Row, columns: &[String]) -> Result<J, Reason> {
-    let mut entries: Vec<(String, J)> = Vec::new();
-    for column in columns {
-        if !entries.iter().any(|(name, _)| name == column) {
-            entries.push((column.clone(), row.field(column).map_err(undecided)?.clone()));
+/// `{column: get_field(row, column) for column in columns}`. No name comes twice in `columns`.
+pub(super) fn projected(row: &Row, columns: &[&String], window: &Window) -> Result<J, Reason> {
+    let mut entries = Vec::with_capacity(columns.len());
+    for (at, column) in columns.iter().enumerate() {
+        if at % ROWS_PER_CHECK == 0 {
+            window.check()?;
         }
+        entries.push(((*column).clone(), row.field(column).map_err(undecided)?.clone()));
     }
     Ok(J::Obj(entries))
 }

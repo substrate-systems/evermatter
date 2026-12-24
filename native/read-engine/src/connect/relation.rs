@@ -18,7 +18,7 @@ use crate::search::pages::Pages;
 use crate::search::units;
 use crate::search::words;
 
-use super::{record, Admitted, Given};
+use super::{record, Admitted, Given, Noting};
 
 /// The status of a label that the registry has no entry for.
 const UNREGISTERED: &str = "unregistered";
@@ -97,7 +97,7 @@ pub fn asked(given: &Given) -> Result<Asked, Reason> {
     })
 }
 
-pub fn serve(reader: &Reader, admitted: &Admitted, config: &Config, asked: &Asked) -> Result<(J, Vec<Record>), Reason> {
+pub fn serve(reader: &Noting, admitted: &Admitted, config: &Config, asked: &Asked) -> Result<(J, Vec<Record>), Reason> {
     // Python counts the labels in the graph's rows, and says so when it cannot.
     search::whole(reader, &admitted.search)?;
     if !admitted.search.graph.enabled {
@@ -314,7 +314,7 @@ struct Metadata {
 }
 
 /// Every label that the registry lacks, the most frequent first.
-fn observations(reader: &Reader, admitted: &Admitted, config: &Config) -> Result<Vec<Unregistered>, Reason> {
+fn observations(reader: &Noting, admitted: &Admitted, config: &Config) -> Result<Vec<Unregistered>, Reason> {
     let pages = admitted.search.pages(reader);
     let graph = &admitted.search.graph;
     let lost = reader.fail(Reason::GraphBehind);
@@ -352,6 +352,7 @@ fn observations(reader: &Reader, admitted: &Admitted, config: &Config) -> Result
         let label = label(authored(line).unwrap_or(&raw))?;
         let held = found.entry(label.clone()).or_insert_with(|| Unregistered { label, count: 0, places: BTreeSet::new() });
         held.count += 1;
+        reader.decides(&path);
         held.places.insert((path, anchor));
     }
     let mut found: Vec<Unregistered> = found.into_values().collect();
