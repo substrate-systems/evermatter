@@ -830,7 +830,8 @@ class _Projection:
     def request_rebuild(self, *, inline: bool = True) -> None:
         """Start the rebuild, unless it runs: then it builds again for a loss that its build does not answer.
 
-        A caller that never waits for it, whatever the mode, says ``inline=False``."""
+        A caller that never waits for it, whatever the mode, says ``inline=False``.
+        """
         from . import due_state
         from .request_budget import ReadBudgetExhausted
 

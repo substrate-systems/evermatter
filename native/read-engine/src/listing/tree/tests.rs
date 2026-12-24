@@ -289,7 +289,7 @@ fn a_listing_goes_on_where_the_time_ran_out() {
             if left < 0 { Err(Reason::Deadline) } else { read(folder) }
         })
     });
-    assert_eq!((stopped, count(&listing), listing.state()), (Err(Reason::Deadline), 5, "kept"));
+    assert_eq!((stopped, count(&listing), listing.state()), (Err(Reason::Deadline), 5, "unfinished"));
     // The request ends within a folder.
     let late = {
         let mut held = listing.lock();
@@ -300,7 +300,7 @@ fn a_listing_goes_on_where_the_time_ran_out() {
     assert_eq!((late, count(&listing)), (Some(Reason::Deadline), 5));
     shell.make("mv 9 10 && rm 0/x.md");
     assert_eq!(assert_same(&listing, &vault.root, true, "a walk that stopped").len(), 9);
-    assert_eq!(count(&listing), 11);
+    assert_eq!((count(&listing), listing.state()), (11, "kept"));
 }
 
 /// Catches a second request that reads the vault while the first one does, or that waits past its own deadline.
@@ -330,8 +330,10 @@ fn a_new_root_and_a_name_that_is_no_text_are_seen() {
     assert_eq!(assert_same(&listing, &vault.root, true, "a root that is a link"), ["a/x.md"]);
     shell.make("true > \"vault/a/$(printf 'z\\377')\"");
     assert_eq!(both(&listing, &vault.root, true), [Err(Reason::NameUnresolved), Err(Reason::NameUnresolved)]);
+    assert_eq!(listing.state(), "unfinished");
     shell.make("rm vault/a/z*");
     assert_eq!(assert_same(&listing, &vault.root, true, "the name went"), ["a/x.md"]);
+    assert_eq!(listing.state(), "kept");
     shell.make("mv -T old older");
     assert_eq!(both(&listing, &vault.root, true), [Err(Reason::NameUnresolved), Err(Reason::NameUnresolved)]);
     shell.make("mv -T older old && mv old/a/x.md old/w.md");
@@ -353,23 +355,37 @@ fn nothing_is_kept_on_another_file_system_or_above_a_mount() {
     }
 }
 
-/// Catches a mount below the root that is overlooked, and one elsewhere that costs a walk.
+/// Catches a mount below the root that is overlooked, also while a folder above the root has another name, and one
+/// elsewhere that costs a walk.
 #[test]
 fn only_a_mount_below_the_root_counts() {
     let table = b"21 1 8:1 / / rw - ext4 /dev/a rw\n\
         22 21 0:5 / /srv/tide\\040log/Pictures rw shared:1 - fuse.x x rw\n\
-        23 21 0:6 / /srv/quay rw - tmpfs tmpfs rw\n";
-    for (root, is_above) in [
-        ("/", true),
-        ("/srv", true),
-        ("/srv/tide log", true),
-        ("/srv/tide log/Pictures", false),
-        ("/srv/tide", false),
-        ("/srv/qua", false),
-        ("/srv/quay", false),
+        23 21 0:6 / /srv/quay rw - tmpfs tmpfs rw\n\
+        24 23 0:7 / /srv/quay/pier/inner rw - tmpfs tmpfs rw\n";
+    for (root, number, is_above) in [
+        ("/", 21, true),
+        ("/srv", 21, true),
+        ("/srv/tide log", 21, true),
+        ("/renamed/tide log", 21, true),
+        ("/srv/tide log/Pictures", 22, false),
+        ("/srv/tide", 21, false),
+        ("/srv/qua", 21, false),
+        ("/srv/quay", 23, true),
+        ("/srv/quay/pier", 23, true),
+        ("/srv/quay/inner", 23, false),
+        // The folder that the mount 23 hides.
+        ("/srv/quay/pier", 21, false),
     ] {
-        assert_eq!(names_below(Path::new(root), table), is_above, "{root}");
+        assert_eq!(is_above_a_mount(Path::new(root), number, table), is_above, "{root} on {number}");
     }
+}
+
+/// Catches a listing of a vault whose mounts the table does not tell of.
+#[test]
+fn a_mount_is_named_by_its_own_number_alone() {
+    let table = b"21 1 8:1 / / rw - ext4 /dev/a rw\n22 21 0:5 / /srv rw - tmpfs tmpfs rw\n";
+    assert_eq!([1, 2, 21, 22, 8].map(|number| is_named(number, table)), [false, false, true, true, false]);
 }
 
 /// Catches a listing that holds a folder of the vault open between two requests: its drive could not be taken out.

@@ -83,7 +83,7 @@ pub struct Reading {
     pub statuses: BTreeSet<String>,
     pub agreed_values: Vec<String>,
     pub open_statuses: Vec<String>,
-    /// The collections of the rows that it names: the path of each manifest, the id and the generation.
+    /// Each collection that the block can name or count a row of: the path of its manifest, its id and its generation.
     pub from: Vec<(String, String, i64)>,
 }
 

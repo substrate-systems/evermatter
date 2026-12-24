@@ -171,6 +171,26 @@ def test_a_folder_that_the_owner_closes_leaves_the_search_at_once(service):
     assert way == "served" and result_of(again) == result_of(found)
 
 
+def test_every_search_is_the_workers_while_the_access_file_has_a_fault(service):
+    """Catches a search without the warning that the owner gets on each reply then. Only the worker adds it. And a door that
+    hands every search back for good once the file had a fault."""
+    service.running(**ON)
+    calls = {name: call for name, (way, call) in searches(service).items() if way == "served"}
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    for name, call in calls.items():
+        assert pages.in_time(service, call)[1] == "served", name
+    try:
+        for fault in ("mine: 1", ": ["):  # a line that is no rule, and no YAML at all; neither closes a folder
+            rules.write_text(f"{fault}\n", encoding="utf-8")
+            for name, call in calls.items():
+                reply, way = pages.in_time(service, call)
+                assert way != "served" and "access_warning" in reply.text, (fault, name, way)
+    finally:
+        rules.unlink()
+    for name, call in calls.items():
+        assert pages.in_time(service, call)[1] == "served", name
+
+
 def test_the_title_of_a_closed_page_does_not_leave_in_a_link(service):
     """Catches a title that only a link in an excerpt shows. The hit's own page is open, and the text links the other page
     by its file name, so the title is all that this reply would give away."""
