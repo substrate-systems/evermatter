@@ -490,7 +490,8 @@ class Gate:
             attempt.served, attempt.reason = False, "error"
         finally:
             read_door.ATTEMPT.reset(token)
-        if attempt.served and (not reply or reply[0].get("status") != 200 or self._refusal(self._body(reply))):
+        if attempt.served and (not reply or reply[0].get("status") != 200
+                               or self._refusal(self._body(reply), rest=scope["path"] != "/mcp")):
             attempt.served, attempt.reason = False, "reply_failed"
         if attempt.served and sum(len(message.get("body", b"")) for message in reply) > read_door.REPLY_BYTES:
             # Close to the limit only, so with a receipt that over-reports: `read_door_serve` passes before it writes one.
@@ -547,7 +548,7 @@ class Gate:
         if held is None or without_a_map and held.notice:
             if media_brakes.short_of_memory():
                 later.reason = "memory"
-            elif scope["path"] != "/mcp":
+            elif scope["path"] != "/mcp" and command != read_door.RECALL_REST:
                 later.reason = read_door_serve.unserved_surface(command, arguments)
             else:
                 # The application may listen for the caller's end while it answers. A copy has no caller.
@@ -567,7 +568,7 @@ class Gate:
             tallies = [read_door_shadow.Tally(told, why, count)
                        for told, why, count in (() if worker is None else worker.unasked)]
             if attempt.served or attempt.kept_back and let_in:
-                compared, marks = self._compare(attempt, reply, worker, copy)
+                compared, marks = self._compare(attempt, reply, worker, copy, rest=scope["path"] != "/mcp")
                 if compared is not None:
                     behind = compared.verdict == read_door_shadow.WORKER_BEHIND
                     uneven, again = compared.notice is not None, first is not None
@@ -576,7 +577,7 @@ class Gate:
                         again = held.notice
                         if again:
                             compared = dataclasses.replace(compared, notice=read_door_shadow.told_of_saves(
-                                worker.body, self._body(newer) if later.served else None))
+                                worker.body, self._body(newer) if later.served else None, rest=scope["path"] != "/mcp"))
                     # Nobody got this reply, so a second read may decide whether a change explains a page too many.
                     at_once = sampled or first is not None or not let_in
                     compared = read_door_shadow.settled(
@@ -637,7 +638,7 @@ class Gate:
             else read_door.pass_header(attempt.reason, took)])
 
     @staticmethod
-    def _refusal(body: bytes) -> bool:
+    def _refusal(body: bytes, *, rest: bool = False) -> bool:
         """Whether the reply says an error, which MCP sends with the status 200. The flow never releases one, so something
         failed after the release: the tool's own wrapper, or the server that puts the reply into its frame."""
         if not _ERROR.search(body):
@@ -645,7 +646,7 @@ class Gate:
         from .read_door_shadow import Answer
 
         try:
-            return Answer.read(body).refused is not None
+            return Answer.read(body, rest=rest).refused is not None
         except ValueError:
             return True
 
@@ -654,11 +655,12 @@ class Gate:
         return b"".join(message.get("body", b"") for message in reply if message["type"] == "http.response.body")
 
     @staticmethod
-    def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str) -> tuple[Any, Any]:
+    def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str, *,
+                 rest: bool = False) -> tuple[Any, Any]:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
         was nothing to compare with. And the marks of what both reads leave to record."""
         from . import reply_judge
-        from .read_door_shadow import Compared, compare, handed_back
+        from .read_door_shadow import Answer, Compared, compare, handed_back
 
         if worker is None or not worker.whole:
             return Compared("worker_unfinished"), None
@@ -668,16 +670,23 @@ class Gate:
             # The door released a read to a caller whom the worker refused.
             return Compared("differs", (reply_judge.GOVERNANCE, f"$.status.{worker.status}:value")), None
         if worker.status != 200:
-            return Compared("worker_failed"), None
+            # Over REST a refusal has a status of its own, and says its code in the envelope.
+            try:
+                refused = Answer.read(worker.body, rest=True).refused if rest else None
+            except ValueError:
+                refused = None
+            if refused is None:
+                return Compared("worker_failed"), None
         left = None if DOOR.link is None else DOOR.link.marks(copy)
         ours = [read_door.mark({name: value for name, value in intent.items() if name not in ("request_id", "client")})
                 for intent in (attempt.intents if attempt.noted is None else attempt.noted) if intent["kind"] != "call"]
         marks = None if left is None else (left, ours)
         try:
             if not attempt.served:
-                return handed_back(worker.body, left, attempt.kept_back), marks
+                return handed_back(worker.body, left, attempt.kept_back, rest=rest), marks
             return compare(worker.body, Gate._body(reply), marks, attempt.kept_back,
-                           recall=attempt.command == read_door.RECALL, lets_go=attempt.lets_go), marks
+                           recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
+                           lets_go=attempt.lets_go), marks
         except ValueError:
             return Compared("unreadable"), marks
 

@@ -20,14 +20,13 @@ use crate::search::ties::NEAR;
 use crate::shown;
 use crate::store::Control;
 
-use super::anchors::{Anchor, Anchors};
+use super::anchors::Anchors;
 use super::band::{self, Scores};
 use super::conversation::{self, Conversation, Heard, Origins, TURN};
 use super::reach::{self, Contacts, Hits, Reach};
 use super::resolve::{self, candidates, places, resolve, says_title, scopes, Evidence, Lanes, Names, Status};
 use super::slice::{Leads, Match};
 use super::tokens::{name, run, tokens_again, tokens_of};
-use super::trail::Trail;
 use super::turn::{Language, Turn};
 use super::work::{ClaimWords, Claims};
 
@@ -179,8 +178,6 @@ pub struct Basis<'a> {
     /// None when the worker ranks without vectors.
     pub meaning: Option<&'a Meaning<'a>>,
     pub conversation: &'a Conversation,
-    /// The pages that changed since the anchors were read, if any did.
-    pub trail: Option<&'a Trail>,
     /// Whether the focus takes the turn's place (`trigger=task_refresh`).
     pub refresh: bool,
 }
@@ -203,8 +200,6 @@ impl Basis<'_> {
         let claimed = self.claimed(turn);
         let lanes = Lanes { near, found, used: self.used()?, claimed, without: &mut without };
         let reached = candidates(turn, self.anchors, self.names, self.language, &self.rules.resolution, lanes)?;
-        // The names were asked before (`Trail::unnamed`). This is for the anchors that a vector or a page's text found.
-        reached.iter().try_for_each(|item| self.unmoved(item.row))?;
         let mut halves = Halves::new();
         for item in reached.iter().filter(|item| !item.partial.is_empty() && !item.row.path.is_empty()) {
             halves.entry(item.partial.clone()).or_default().insert(item.row.path.clone());
@@ -219,9 +214,6 @@ impl Basis<'_> {
             let heard = self.conversation.heard(self, Some(turn), focus.as_ref(), reached)?;
             return self.reached(turn, &reach, heard, &halves, leads);
         }
-        if let Some(trail) = self.trail {
-            reached.iter().try_for_each(|item| trail.linked(item.row))?;
-        }
         // The turn only says how its own words resolve. What the agent looks for is the focus alone.
         let resolution = resolve(reached, &turn.tokens, turn, self.language, &self.rules.resolution)?;
         leads.intent = Some(resolution.status);
@@ -234,11 +226,6 @@ impl Basis<'_> {
         let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners).over(self.words);
         let heard = self.conversation.heard(self, None, Some(focus), Vec::new())?;
         self.reached(focus, &reach, heard, &BTreeMap::new(), leads)
-    }
-
-    /// Refuse an anchor whose page changed since the index read it.
-    fn unmoved(&self, row: &Anchor) -> Result<(), Reason> {
-        self.trail.map_or(Ok(()), |trail| trail.unmoved(&row.path))
     }
 
     /// The collection whose claims a text covers, by its manifest's path (`_claims_winner`).
@@ -416,7 +403,6 @@ impl Basis<'_> {
             });
             let mut names: Vec<Vec<String>> = Vec::new();
             for (at, row) in linked {
-                self.unmoved(row)?;
                 for name in [&row.title].into_iter().chain(&row.aliases).chain(self.names.short(at)) {
                     names.push(apart(name)?);
                 }

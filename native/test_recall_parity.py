@@ -310,13 +310,6 @@ FOLLOWED = frozenset({  # nosemgrep: ep-word-set -- the engine's closed set of r
 })
 
 
-def behind(served: read_engine_client.EngineReply) -> bool:
-    """Whether a pass of the service had yet to follow a save. Python then answers from the map that it held before,
-    which is not always the one that the engine answers from."""
-    return served.reason in FOLLOWED or (
-        served.status == "served" and bool(served.reply.get("generation", {}).get("index_stale")))
-
-
 def indexed(root: Path) -> None:
     """Fold every page into the two sidecars that index what exists, with the stamp of the store's state."""
     stamp = working_set_runtime._key_text(find.FreshnessSnapshot(root).projection_key("kb"))
@@ -396,20 +389,26 @@ def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.E
     return engine_client.request("recall", args, answer=answer, **recall_frame(root, args))
 
 
+class Unnamed(dict):
+    """A recall over REST that does not name itself as a session fetch. The hook's other mode sends one with the turn."""
+
+
 async def hook_fetch(client, args: dict) -> None:
     """The session fetch of a coding agent's hook, at the service's REST door."""
     transport = httpx.ASGITransport(app=client.transport.server.http_app())
-    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}", hook_cadence_carrier.HEADER: "1"}
+    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}"}
+    if not isinstance(args, Unnamed):
+        headers[hook_cadence_carrier.HEADER] = "1"
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver", headers=headers) as door:
         reply = await door.post("/api/recall_context", json=args)
     assert reply.status_code == 200, reply.text
 
 
-def engine_fetch(served: dict, *asked: Any) -> read_engine_client.EngineReply:
+def engine_fetch(served: dict, engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
     """Ask the engine within the scope that the REST door opened for the hook's fetch that Python ``served``."""
     with (capabilities.active_surface(served["surface"]), request_scope(served["principal"]),
-          hook_cadence_carrier.session_fetch(True)):
-        return engine_recall(*asked)
+          hook_cadence_carrier.session_fetch(not isinstance(args, Unnamed))):
+        return engine_recall(engine_client, root, args)
 
 
 def difference(theirs: dict, ours: dict) -> str:
@@ -537,7 +536,7 @@ def same_parts(
                         if served.reason != "warming":
                             break
                         await asyncio.sleep(0.1)
-                    if behind(served):
+                    if served.reason in FOLLOWED:
                         # A pass of the store that ended late leaves the two indexes behind, and only a service folds them
                         # again.
                         await asyncio.sleep(0.5)
