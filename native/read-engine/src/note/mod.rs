@@ -21,7 +21,7 @@ mod linked;
 pub(crate) mod links;
 mod logged;
 pub mod names;
-mod naming;
+pub(crate) mod naming;
 pub mod page;
 #[cfg(test)]
 mod proof;

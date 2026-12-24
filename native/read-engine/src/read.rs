@@ -71,7 +71,7 @@ const NANOS: i64 = 1_000_000_000;
 pub struct State {
     pub(crate) surface: Surface,
     pub(crate) vault: Vault,
-    store: StoreNames,
+    pub(crate) store: StoreNames,
     pub(crate) names: Names,
     links: shown::Rules,
     skills: skill::Rules,
@@ -174,7 +174,7 @@ impl Access {
 pub(crate) struct StoreNames {
     parser_version_key: String,
     parser_version: i64,
-    deferred_index: String,
+    pub(crate) deferred_index: String,
     visibility_generation_key: String,
     /// `session_emission.custody_mark_file`: the file that holds the worker's mark that it saw pending
     /// custody for this vault, so an empty generation-0 snapshot means custody was lost, not that none
@@ -881,7 +881,7 @@ struct Page {
 
 /// Characters that Python reads differently from a byte-exact reader: newline translation
 /// (`markdown_lf`), a byte-order mark, line separators that `str.splitlines` breaks on, and controls.
-fn plain_text(text: &str) -> bool {
+pub(crate) fn plain_text(text: &str) -> bool {
     !text.chars().any(|c| {
         matches!(c, '\r' | '\u{feff}' | '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}')
             || (c.is_control() && c != '\t' && c != '\n')
@@ -1310,7 +1310,7 @@ impl Reader<'_> {
     }
 
     /// Every derived page is in the index of titles.
-    fn titles_whole(&self) -> Result<(), Reason> {
+    pub(crate) fn titles_whole(&self) -> Result<(), Reason> {
         let whole: bool = self
             .conn
             .query_row("SELECT (SELECT count(*) FROM pages) = (SELECT count(*) FROM wikilink_keys)", [], |row| row.get(0))
@@ -1514,7 +1514,7 @@ impl Reader<'_> {
 ///
 /// A write that waits changes no page read. Python takes the id of its page from the bytes that the page holds now
 /// (`memory_refs._settled_projection`), and the reader does the same for each page whose derivation has not run.
-fn custody_known(window: &mut Window, state: &State, control: &Control) -> Result<(), Reason> {
+pub(crate) fn custody_known(window: &mut Window, state: &State, control: &Control) -> Result<(), Reason> {
     let name = Path::new(&state.store.deferred_index);
     let generation = match window.granted(name) {
         false => Some("0".to_owned()),

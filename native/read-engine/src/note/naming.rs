@@ -20,13 +20,13 @@ pub struct Naming {
     link_marks: String,
     /// The names that a system keeps for its devices.
     devices: BTreeSet<String>,
-    max_chars: usize,
+    pub(crate) max_chars: usize,
     /// How many bytes a name takes at most, with its ending.
     max_bytes: usize,
     /// The endings that make a page an overview, which other rules read.
     breadth: Vec<String>,
     /// Whether no two pages of the vault may have one name, whatever their folders.
-    is_vault_wide: bool,
+    pub(crate) is_vault_wide: bool,
 }
 
 /// The name of a new page, and what Python tells the caller of a name that is not the title.
@@ -100,7 +100,7 @@ impl Naming {
     }
 
     /// `corrected_title_name`: the same without the marks of a link and without dots at the start.
-    fn corrected(&self, title: &str) -> String {
+    pub(crate) fn corrected(&self, title: &str) -> String {
         let mut name = self.sanitized(title, self.max_chars);
         if name.contains(|c| self.link_marks.contains(c)) {
             name = self.sanitized(&name.replace(|c| self.link_marks.contains(c), " "), self.max_chars);
@@ -112,7 +112,7 @@ impl Naming {
     }
 
     /// `fit_filename`: the name with its number under the cap, and whether the name was cut. None where nothing fits.
-    fn fitted(&self, name: &str, number: usize) -> Option<(String, bool)> {
+    pub(crate) fn fitted(&self, name: &str, number: usize) -> Option<(String, bool)> {
         let tail = match number {
             1 => String::new(),
             _ if self.is_vault_wide => format!(" ({number})"),
@@ -163,7 +163,7 @@ impl Naming {
 }
 
 /// The pages anywhere in the vault that have this file name.
-fn named(store: &Connection, stem: &str) -> Result<Vec<String>, Refusal> {
+pub(crate) fn named(store: &Connection, stem: &str) -> Result<Vec<String>, Refusal> {
     let mut rows = store.prepare("SELECT path FROM store_path_keys WHERE name_key = ?")?;
     let rows = rows.query_map([casefold(&nfc(stem))], |row| row.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -171,7 +171,7 @@ fn named(store: &Connection, stem: &str) -> Result<Vec<String>, Refusal> {
 
 /// The names in `folder`, whichever way the store spells the folder, and the ones that its moved pages left, in the
 /// form in which a path check reads them.
-fn beside(store: &Connection, folder: &str) -> Result<BTreeSet<String>, Refusal> {
+pub(crate) fn beside(store: &Connection, folder: &str) -> Result<BTreeSet<String>, Refusal> {
     let folder = casefold(&nfc(folder));
     let mut found = BTreeSet::new();
     let mut rows = store.prepare(

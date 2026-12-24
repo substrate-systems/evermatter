@@ -213,6 +213,7 @@ pub enum Status {
 #[serde(rename_all = "snake_case")]
 pub enum Op {
     Progress,
+    Drift,
     Read,
     Records,
     Recall,

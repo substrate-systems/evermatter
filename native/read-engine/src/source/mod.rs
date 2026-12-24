@@ -7,7 +7,7 @@
 mod listing;
 pub(crate) mod recap;
 mod rules;
-mod slug;
+pub(crate) mod slug;
 
 pub use self::listing::Census;
 

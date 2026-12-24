@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::ask::{self, Asked, Asks, Client};
+use crate::drift;
 use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
 use crate::progress;
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
@@ -265,6 +266,7 @@ impl Engine {
 
 /// An operation whose decisions before any store work are taken.
 enum Admitted {
+    Drift(Box<drift::Admitted>),
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
     Search(search::Admitted),
@@ -276,6 +278,7 @@ enum Admitted {
 /// shape the port renders, refuses here.
 fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
     match request.op {
+        Op::Drift => drift::admit(request).map(|admitted| Admitted::Drift(Box::new(admitted))),
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
         Op::Search => search::admit(request, resident).map(Admitted::Search),
@@ -294,6 +297,7 @@ fn run(
 ) -> Result<Reply, Reason> {
     window.check()?;
     match admitted {
+        Admitted::Drift(admitted) => drift::serve(request, admitted, window),
         Admitted::Read(admitted) => read::serve(request, admitted, window),
         Admitted::Records(admitted) => records::serve(request, admitted, window),
         Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
