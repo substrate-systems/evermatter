@@ -308,7 +308,7 @@ def test_the_shadow_names_what_a_caller_is_told_once_and_compares_the_rest(shado
     assert found == Compared("same", ("not_compared:episode_due", "not_compared:vocabulary_delta"))
     assert compare(mcp(told), mcp(plain)).verdict == "differs", "no other read may leave a part out"
     assert compare(mcp(plain), mcp(plain), recall=True) == Compared("same")
-    wrong = compare(mcp(told), mcp({**plain, "limits": ["Recent changes may not be searchable yet."]}), recall=True)
+    wrong = compare(mcp(told), mcp({**plain, "limits": ["Recent changes may be missing, or shown as they were before."]}), recall=True)
     assert wrong.verdict == "differs" and "$.reply.limits:extra" in wrong.classes
     full = {"diagnostics": {"budget": {"limit_chars": 6000, "used_chars": 1000}}}
     fuller = {"diagnostics": {"budget": {"limit_chars": 6000, "used_chars": 1090}, "upkeep": {"items": []}}}

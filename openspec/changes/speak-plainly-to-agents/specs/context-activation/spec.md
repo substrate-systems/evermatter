@@ -39,7 +39,8 @@ A recall reply SHALL carry `limits` when part of memory was not checked: one pla
 
 #### Scenario: Recent changes are not indexed yet
 - **WHEN** the packet reports a stale index or a stale map
-- **THEN** `limits` says that recent changes may not be searchable yet
+- **THEN** `limits` says that recent changes may be missing or shown as they were before
+- **AND** no other sentence and no cut to the caller's size takes its place
 
 ### Requirement: Recall machinery travels behind response_detail
 
