@@ -5870,7 +5870,7 @@ def _creation_origin(vault_root: Path, ref: str | None) -> dict[str, str | None]
         resolved = _resolve_memory_identifier(vault_root, ref)
         if (Path(vault_root) / resolved).is_file() and promotions_module.page_visible(
             vault_root, resolved
-        ):
+        ) and not excluded_path(vault_root, resolved):
             path = resolved
     except Exception:  # noqa: BLE001 - what cannot be read is an unknown origin, whatever the cause
         path = None

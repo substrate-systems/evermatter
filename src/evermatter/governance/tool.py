@@ -1668,7 +1668,10 @@ def _standing_grant(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
                 or raw_release.get("includes_location") is not True
                 or not isinstance(kwargs.get("path"), str)):
             raise GovernanceError("INVALID_RAW_RELEASE", "an explicit recipient and included-location acknowledgment are required")
-        bound = raw_protection.binding(vault_root, kwargs["path"])
+        # An original in an `excluded` folder is no original for anybody, so nobody releases it.
+        bound = None if vault.excluded_path(Path(vault_root), kwargs["path"]) else raw_protection.binding(
+            vault_root, kwargs["path"]
+        )
         if bound is None:
             raise GovernanceError("INVALID_RAW_RELEASE", "protected original is unavailable")
         block, companion, snapshot_hash = bound

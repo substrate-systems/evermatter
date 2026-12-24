@@ -1,0 +1,81 @@
+"""No reply names, counts or imports a file in a folder that `_access.yaml` excludes, for the owner too.
+
+The vaults of a pair have the same rules. Only the first one holds the closed files.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from _vault_backend import coordinator_url as coordinator_url
+from _vault_backend import vault_backend as vault_backend
+from test_access_doors import _logged, _owner, _told, _twins
+from test_derived_identifier_egress import KB, NOTES, _page
+
+from evermatter import context_views
+
+SECRET = "tidemarkword"
+CLOSED = f"{NOTES}/Closed/harbour.md"
+OPEN = f"{NOTES}/lantern.md"
+RULES = "excluded:\n  - Notes/Closed\n  - Attic\n  - .attic\n  - .hold/Attic\n  - Loose/shut.md\n"
+
+
+def _closed() -> dict[str, str]:
+    return {CLOSED: _page("Harbour", f"{SECRET} is the first line.", type="entity", entity_type="organization", aliases=["Quay"])}
+
+
+def _open() -> dict[str, str]:
+    body = "See [[harbour]] and [[Notes/Closed/harbour]].\n\n## Relations\n\nIt follows [[Closed/harbour]]."
+    return {OPEN: _page("Lantern", body, type="insight")}
+
+
+def _check(vaults: tuple[Path, Path], calls: list[tuple[str, dict[str, Any]]]) -> None:
+    for caller in ("", "external"):
+        faults = _told(vaults, calls, caller)
+        assert not faults, f"caller {caller or 'owner'}\n" + "\n\n".join(faults)
+
+
+def test_a_draft_or_a_page_gets_no_suggestion_that_leads_to_a_closed_page(tmp_path: Path) -> None:
+    vaults = _twins(tmp_path, RULES, _closed(), _open())
+    _check(vaults, [
+        ("connect_memory", {"operation": "suggest-relations", "path": OPEN}),
+        ("connect_memory", {"operation": "suggest-relations", "draft_title": "Pier", "draft_body": "See [[harbour]] and [[Quay]]."}),
+        ("review_memory", {"mode": "relation-queue", "limit": 50}),
+    ])
+
+
+MAP = [
+    *(("read_memory", {"path": ref}) for ref in (context_views.MAP_REF, context_views.UNFILED_REF)),
+    ("activate_context", {"turn": "What about the harbour and the quay?"}),
+]
+
+
+def test_the_map_and_the_context_hold_no_page_of_a_folder_that_was_closed_later(tmp_path: Path) -> None:
+    vaults = _twins(tmp_path, "readonly: []\n", _closed(), _open())
+    for command, arguments in MAP:
+        for vault in vaults:
+            _owner(vault, command, arguments)
+    assert SECRET in json.dumps([_owner(vaults[0], *call) for call in MAP]), "the map must know the page before"
+    for vault in vaults:
+        (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+    _check(vaults, MAP)
+
+
+def test_a_creation_names_no_closed_origin(tmp_path: Path) -> None:
+    vaults = _twins(tmp_path, RULES, _closed(), _open())
+    asked = {"operation": "create-entity", "entity_type": "organization", "name": "Pier", "summary": "A pier.", "ref": CLOSED}
+    for vault in vaults:
+        assert "__error__" not in (answer := _owner(vault, "connect_memory", asked)), answer
+        assert "harbour" not in _logged(vault)
+
+
+def test_an_import_scan_lists_no_closed_file(tmp_path: Path) -> None:
+    closed = {name: f"# Draft\n\n{SECRET}\n" for name in ("Attic/draft.md", ".attic/draft.md", ".hold/Attic/x.md", "Loose/shut.md")}
+    vaults = _twins(tmp_path, RULES, closed, {"Loose/open.md": "# Open\n\nOpen words.\n"})
+    _check(vaults, [
+        ("adoption_studio", {"action": "start", "path": "", "response_detail": "full"}),
+        ("adoption_studio", {"action": "start", "path": "Loose", "response_detail": "full"}),
+    ])

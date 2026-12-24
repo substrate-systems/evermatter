@@ -14742,7 +14742,7 @@ def suggest_relations(
         candidates.extend(
             _draft_wikilink_candidates(vault_root, draft_body, draft_title=draft_title)
         )
-    candidates = _speaking_candidates(candidates, replaced)
+    candidates = _speaking_candidates(indexable_candidates(vault_root, candidates), replaced)
     if path and candidates:
         candidates = _without_settled_generics(vault_root, _page_rel(path), registry, candidates)
     if include_model_suggestions:
@@ -19937,11 +19937,13 @@ def _one_resolver(vault_root: Path) -> Callable[[], vault_module.WikilinkResolve
 def _wikilink_candidates(vault_root: Path, body: str, rel_path: str) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     resolver_factory = _one_resolver(vault_root)
+    # A page in an `excluded` folder is no page, so a link to it proposes nothing.
+    indexable = access.outside_excluded(vault_root, None)
     for match in vault_module.find_body_wikilinks(body):
         target = match.group(1).strip()
         try:
             canonical, warning = vault_module.normalize_wikilink(
-                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory
+                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
             )
         except Exception:  # noqa: BLE001 - malformed links are ignored
             continue
@@ -20909,11 +20911,13 @@ def _draft_wikilink_candidates(
     pseudo = f"draft:{draft_title or 'untitled'}"
     candidates: list[dict[str, Any]] = []
     resolver_factory = _one_resolver(vault_root)
+    # A page in an `excluded` folder is no page, so a link to it proposes nothing.
+    indexable = access.outside_excluded(vault_root, None)
     for match in vault_module.find_body_wikilinks(body):
         target = match.group(1).strip()
         try:
             canonical, warning = vault_module.normalize_wikilink(
-                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory
+                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
             )
         except Exception:  # noqa: BLE001 - malformed links are ignored
             continue
@@ -20942,6 +20946,14 @@ def _dedupe_edges(edges: list[GraphEdge]) -> list[GraphEdge]:
         seen.add(edge.edge_key)
         out.append(edge)
     return out
+
+
+def indexable_candidates(vault_root: Path, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The candidates without those that name a page in an `excluded` folder, which the graph can still hold."""
+    indexable = access.indexable_filter(vault_root)[1]
+    if indexable is None:
+        return candidates
+    return [candidate for candidate in candidates if indexable(str(candidate.get("to") or ""))]
 
 
 def _dedupe_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
