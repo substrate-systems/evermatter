@@ -257,7 +257,7 @@ def test_hidden_items_change_nothing_in_the_reply_to_a_caller_who_may_read_their
     plan, path = PLANS[strategy], _path(bare, strategy)
     hidden = dict(zip((plan.finished, plan.added), KEYS, strict=True))
     _withhold_beforehand(bare, strategy, hidden)
-    _pass(bare)
+    bare.warm()
     if not built:
         _forget_what_was_read(bare)
     store = _Bound(bare.root)
@@ -319,8 +319,10 @@ def test_an_index_without_a_record_is_behind_for_a_caller_only_in_what_he_may_re
         with monkeypatch.context() as held:
             _freeze(held)
             _change(kept, strategy, title, status="completed")
-            told = _asked(kept, monkeypatch, store)
-        assert shown or told == before
+            for files in kept.states_of_files():
+                told = _asked(kept, monkeypatch, store)
+                assert shown or told == before, files
+    # An item with a page of its own is told of once that page is written: until then it is released to nobody.
     assert "map" not in told or told["map"]["stale"] is True
 
 
