@@ -51,6 +51,8 @@ CALLERS = 4
 BURST_EACH = 300
 BURST_GAP_MS = 200
 HOUR_MS = 3_600_000
+#: The most characters that a recall takes as its `max_chars`.
+ROOM = 8_000
 SAVE_GAP_MS = 3_000
 #: Folders whose pages are kept as they came: a save does not go there.
 _ORIGINALS = frozenset({"Sources", "Evidence"})
@@ -98,9 +100,14 @@ class Requests:
         changing = changing[: max(2, len(changing) // 4)]
         taken = {page["path"] for page in changing}
         self._read = [page for page in pages if page["path"] not in taken]
-        self._observed, self._edited = changing[::2], changing[1::2]
+        # Rust gives an observation on a page that cites a Source back to Python. So observations go to the other pages, or
+        # no arm would measure one in Rust.
+        self._observed = [page for page in changing if not page.get("cites")][: max(1, len(changing) // 2)]
+        observed = {page["path"] for page in self._observed}
+        self._edited = [page for page in changing if page["path"] not in observed]
         if not (self._read and self._observed and self._edited):
-            raise PlanError("the catalogue has too few pages with a title of their own and a line that can be edited")
+            raise PlanError("the catalogue has too few pages with a title of their own and a line that can be edited, "
+                            "or too few of them that cite no Source")
         self._made: dict[str, Iterator[tuple[Any, Arguments]]] = {
             kind: make() for kind, make in self._makers().items()
         }
@@ -172,9 +179,12 @@ class Requests:
             "Which notes say how the {0} goes with the {1}?",
             "I am working on the {0} today, what did we decide about the {1}?",
         )
-        while True:
+        # Every second one asks for all the room there is, as a reply that was cut tells the caller to. Python adds the advice
+        # to save a recap to a recall now and then, and until a reply has room for it, it keeps every recall for itself.
+        for turn in itertools.count(1):
             words = rng.sample(self._words, 2)
-            yield frozenset(words), {"turn": rng.choice(sentences).format(*words)}
+            room = {} if turn % 2 else {"max_chars": ROOM}
+            yield frozenset(words), {"turn": rng.choice(sentences).format(*words), **room}
 
     def _observations(self) -> Iterator[tuple[Any, Arguments]]:
         rng = self._random("observation")

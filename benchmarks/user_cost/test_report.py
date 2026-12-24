@@ -547,6 +547,36 @@ def test_python_noise_excuses_only_the_same_place_and_never_a_page_that_python_d
     assert verdict == "wrong" and "governance" in classes
 
 
+def test_the_hash_of_a_saved_page_is_no_difference_and_its_name_is():
+    """Catches an edit that counts as wrong because its page holds another second, and one of another page that does not."""
+    def judged(mine, kind="edit"):
+        replies = {"w": {"id": "abcdefg.aaaa", "after_hash": "1", "path": "Notes/rake.md"}, "m": mine}
+        requests = {name: {"n": 1, "kind": kind, "status": "ok", "reply": json.dumps(reply)} for name, reply in replies.items()}
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(report, "_reply", lambda run, n: replies[run["name"]])
+            return report._judge({"name": "m"}, requests["m"], [({"name": "w"}, requests["w"])])[0]
+
+    assert judged({"id": "abcdefg.bbbb", "after_hash": "2", "path": "Notes/rake.md"}) == "same"
+    assert judged({"id": "gfedcba.aaaa", "after_hash": "1", "path": "Notes/rake.md"}) == "wrong"
+    assert judged({"id": "abcdefg.bbbb", "after_hash": "2", "path": "Notes/saw.md"}) == "wrong"
+    # A read has no such excuse: both arms read one version of the page.
+    assert judged({"id": "abcdefg.bbbb", "after_hash": "1", "path": "Notes/rake.md"}, "page_read") == "wrong"
+
+
+def test_what_a_search_finds_while_an_arm_still_loads_is_not_judged():
+    """Catches an arm that is out because its index was ready at another moment of the warm-up than Python's."""
+    def judged(phase, kind):
+        runs = [{"run": arm, "arm": arm, "set": "store", "block": 1, "valid": True, "folder": "x", "requests": [
+            {"n": 1, "phase": phase, "kind": kind, "status": "ok", "reply": arm}]} for arm in ("worker", "mix")]
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(report, "_reply", lambda run, n: {"hits": [{"path": f"Notes/{run['arm']}.md"}]})
+            row = report.judge_replies(runs)[0]["mix"][kind]
+        return row["wrong"], row["not_compared"]
+
+    assert judged("warm", "search") == judged("warm", "recall") == (0, 1)
+    assert judged("hour", "search") == judged("warm", "page_read") == (1, 0)
+
+
 def test_too_much_noise_leaves_a_kind_unknown():
     row = {"compared": 100, "same": 95, "python_differs": 5, "wrong": 0, "not_compared": 0}
     assert report.reply_verdict(row) == "in"

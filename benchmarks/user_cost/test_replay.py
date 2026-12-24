@@ -320,9 +320,9 @@ def test_only_the_named_fields_of_a_frame_change(made, tmp_path):  # noqa: F811
         lay_out(made.folder, "store", record.PLACE)
     seen = set()
     for line in made.lines(record.FRAMES):
-        frame = line["frame"]
         if line["n"] is None:
             continue
+        frame = line["frame"]
         before = copy.deepcopy(frame)
         found, names = replay.rewritten(frame, vault, tmp_path, "f" * 32)
         assert frame == before, "the recorded frame itself was changed"

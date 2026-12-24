@@ -291,9 +291,11 @@ def test_no_secret_comes_into_the_raw_data():
     """Catches a credential, also an invented one, in what a session prints and somebody stores."""
     given = {"EVERMATTER_LEASE_TOKEN": "a-token", "EVERMATTER_REST_API_KEY": "a-key", "EVERMATTER_LOG_DIR": "/logs",
              "SESSION_NOTE": "not ours", "PATH": "/bin:/usr/bin"}
-    with subprocess.Popen(["sh", "-c", "echo up; exec sleep 60"], env=given, stdout=subprocess.PIPE) as process:
+    # The child stays one program: while it becomes another one, its settings in /proc read as empty for a moment.
+    with subprocess.Popen(["sh", "-c", "echo up; read line"], env=given, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as process:
         try:
-            assert process.stdout.readline() == b"up\n"  # its settings stand in /proc a moment after it began
+            assert process.stdout.readline() == b"up\n"
             assert arms.environment_of(process.pid) == {
                 "EVERMATTER_LEASE_TOKEN": "(kept back)", "EVERMATTER_LOG_DIR": "/logs", "EVERMATTER_REST_API_KEY": "(kept back)"}
         finally:

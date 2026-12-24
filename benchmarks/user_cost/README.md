@@ -114,6 +114,8 @@ runs copy what they made. `run`, `block` and `pairs` are started as root, make t
 - A reply is wrong when `evermatter.reply_judge` finds a difference that forbids a switch, against every run of the base in
   its block, and the twin runs of the base do not differ at the same place for the same request. A page that the base does not
   name is always wrong. Over 5% of such noise leaves a kind unknown. The base is `worker`, and `cell` for `cell-lean`.
+  Two things are not compared: the hash of a page that was just saved, because the page holds the second of its save, and the
+  searches and recalls of the warm-up, because they find what is loaded by then.
 - Each machine builds the store, the engine and the small encoder itself, from one commit and one seed. Their hashes are
   equal inside a block and may differ between two; the report names them all.
 - Only a larger vault can undo a decision. A smaller one is shown.
@@ -121,6 +123,8 @@ runs copy what they made. `run`, `block` and `pairs` are started as root, make t
 ## What the measurement cannot say
 
 - What a user really asks for. The mix and the pace are invented.
+- What an observation costs on a page that cites a Source. Rust gives it back to Python, so the observations of the plan go
+  to pages that cite none. Every second page of the vault cites one.
 - What a full Rust stack costs. The arm `engine` leaves out the door, publishing, the file watcher and upkeep, so its
   number is no upper limit, also with the door added.
 - What a sleeping cell costs. The part "on demand" is calculated: the front was not measured, the share of cells that is

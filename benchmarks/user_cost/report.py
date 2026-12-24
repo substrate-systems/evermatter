@@ -53,6 +53,10 @@ AWAKE = (Fraction(10, 100), Fraction(30, 100), Fraction(1))
 JUDGED = {"mix": "worker", "service": "worker", "worker-lean": "worker", "cell-lean": "cell"}
 #: How many replies of each verdict a bundle keeps for each arm, kind and block, with the replies they were held against.
 KEPT = {"wrong": 10, "python_differs": 3}
+#: What a search or a recall finds while an arm still loads its indexes depends on how far it has come, in Python alone too.
+WARMING = ("search", "recall")
+#: A page's short id: seven characters of its identity and four of its content's hash.
+SHORT_ID = re.compile(r"^([a-z2-7]{7})\.[a-z2-7]{4}$")
 #: The hash of a reply is cut to this many digits: it tells two replies apart, and thousands of them leave the machine.
 REPLY_HASH = 16
 #: Why `requests.jsonl` names nobody for a request of `mix`, as `arms.py` writes it.
@@ -798,6 +802,8 @@ def judge_replies(runs: Iterable[dict[str, Any]]) -> tuple[dict[str, Any], set[s
                 row = out.setdefault(run["arm"], {}).setdefault(request["kind"], {
                     "compared": 0, "same": 0, "python_differs": 0, "wrong": 0, "not_compared": 0, "examples": []})
                 pairs = [(base, seen[request["n"]]) for base, seen in zip(bases, by_n, strict=True) if request["n"] in seen]
+                if request["phase"] == "warm" and request["kind"] in WARMING:
+                    pairs = []
                 verdict, classes = _judge(run, request, pairs)
                 row[verdict] += 1
                 row["compared"] += verdict != "not_compared"
@@ -832,6 +838,19 @@ def wrong_replies(runs: Iterable[dict[str, Any]]) -> tuple[dict[str, Any], list[
     return out, unknown
 
 
+def _of_a_save(reply: Any) -> Any:
+    """A reply to a save without the hash of the page. The page holds the second in which it was saved, so two right runs
+    never have the same one. A short id ends with four characters of it; the seven before them name the page and stay."""
+    if not isinstance(reply, dict):
+        return reply
+    told = {name: value for name, value in reply.items() if name != "after_hash"}
+    if isinstance(told.get("id"), str):
+        told["id"] = SHORT_ID.sub(r"\1", told["id"])
+    if isinstance(told.get("result"), dict):
+        told["result"] = _of_a_save(told["result"])
+    return told
+
+
 def _judge(run: Mapping[str, Any], request: Mapping[str, Any], pairs: list[tuple[dict[str, Any], dict[str, Any]]]
            ) -> tuple[str, set[str]]:
     from evermatter.reply_judge import GOVERNANCE
@@ -846,6 +865,8 @@ def _judge(run: Mapping[str, Any], request: Mapping[str, Any], pairs: list[tuple
     mine = _reply(run, request["n"])
     if mine is None or any(reply is None for _, reply in replies):
         return "not_compared", set()
+    if request.get("kind") in plan.SAVING:
+        mine, replies = _of_a_save(mine), [(name, _of_a_save(reply)) for name, reply in replies]
     found = [_differs(reply, mine) for _, reply in replies]
     if not all(found):
         return "same", set()

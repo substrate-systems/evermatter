@@ -107,6 +107,26 @@ def test_the_product_takes_the_shapes():
     assert checked == set(plan.TOOLS.values())
 
 
+def test_observations_go_to_pages_that_cite_no_source_and_edits_to_the_others_too():
+    """Catches a plan whose observations Rust gives back one by one, so that no arm measures a save in Rust."""
+    pages = [{**page, "cites": place % 2 == 0} for place, page in enumerate(CATALOGUE["pages"])]
+    cites = {page["title"]: page["cites"] for page in pages}
+    made = plan.make({**CATALOGUE, "pages": pages}, 7, burst_each=1)
+    on = {kind: {cites[line["arguments"]["note"]] for line in made if line["kind"] == kind} for kind in ("observation", "edit")}
+    assert on["observation"] == {False} and True in on["edit"]
+    with pytest.raises(plan.PlanError, match="cite no Source"):
+        plan.make({**CATALOGUE, "pages": [{**page, "cites": True} for page in pages]}, 7, burst_each=1)
+
+
+def test_every_second_recall_asks_for_all_the_room():
+    """Catches a plan in which no reply has room for the advice of a recap: Python then keeps each later recall."""
+    from evermatter import working_set
+
+    rooms = [line["arguments"].get("max_chars") for line in _made() if line["kind"] == "recall"]
+    assert Counter(rooms) == {None: (len(rooms) + 1) // 2, plan.ROOM: len(rooms) // 2}
+    assert plan.ROOM == working_set.MAX_BUDGET_CHARS
+
+
 def test_saves_go_to_pages_that_nothing_reads_and_an_edit_changes_a_sentence_of_the_page():
     made = _made()
     pages = {page["title"]: page for page in CATALOGUE["pages"]}

@@ -58,6 +58,9 @@ def test_both_forms_hold_the_same_pages(built):
     with closing(sqlite3.connect(f"file:{store_file(built / 'store/root')}?mode=ro", uri=True)) as link:
         held = {path for (path,) in link.execute("SELECT path FROM store_pages")}
     assert listed <= held, sorted(listed - held)[:5]
+    # The product takes a save of an insight only in a folder of notes, and Rust only on a page that cites no Source.
+    assert {path.removeprefix("Knowledge Base/").rpartition("/")[0] for path in listed} == set(stores.FOLDERS)
+    assert [page["cites"] for page in files["pages"]] == [number % 2 == 0 for number in range(NOTES)]
 
 
 def test_a_plan_asks_for_what_the_vault_holds(built):

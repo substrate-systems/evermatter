@@ -32,9 +32,14 @@ MODES = ("files", "store")
 ROWS = 200
 #: A sentence that an edit can replace: a line of prose without a link, of a length that stands only once.
 LINE = re.compile(r"[A-Z][^\[\]\n]{11,}")
+#: The Source that a page cites, in its header.
+CITED = re.compile(r'^sources:\n  - "\[\[[^\n]*\]\]"\n', re.MULTILINE)
 #: How long a store may take to come to rest, and for how long nothing may move then.
 REST_SECONDS, STILL_SECONDS = 1800.0, 2.0
 _QUEUES = ("store_derivation_queue", "store_projection_queue", "scope_set_queue", "sensitivity_owed")
+#: Where the pages lie. `synth_vault.py` makes each one an insight, and the product takes a save only of an insight that lies
+#: in a folder of notes. In its other folders each save would be refused, in every arm.
+FOLDERS = ("Notes/Insights", "Notes/Patterns", "Notes/Failures")
 #: The two collections: a register of what a workshop lends, and one of what lies in the beds of a garden.
 COLLECTIONS = (
     {"name": "Tool loans", "key": "loan", "text": "tool", "number": "days", "prefix": "loan"},
@@ -188,19 +193,25 @@ def sentences(notes: int, seed: int) -> list[str]:
 
 def _write(root: Path, notes: int, seed: int) -> None:
     """In a process of its own: the scaffold of a cell, and its pages. Each gets a sentence of its own, because the pages
-    of `synth_vault.py` are all of the same few words: a search would find nothing, or every page alike."""
+    of `synth_vault.py` are all of the same few words: a search would find nothing, or every page alike. Every second page
+    cites no Source."""
     sys.path.insert(0, str(REPOSITORY / "scripts"))
-    from synth_vault import gen_dense_vault
+    import synth_vault
 
     from evermatter import cell_init
 
     cell_init.run_cell_init(root / "vault", host_root=root / "home")
-    pages = gen_dense_vault(root / "vault", notes, seed=seed, ids=True, observations=True, sources=max(1, notes // 20))
-    for path, sentence in zip(pages, sentences(notes, seed), strict=True):
+    synth_vault.FOLDERS = FOLDERS
+    pages = synth_vault.gen_dense_vault(
+        root / "vault", notes, seed=seed, ids=True, observations=True, sources=max(1, notes // 20))
+    for number, (path, sentence) in enumerate(zip(pages, sentences(notes, seed), strict=True)):
         page = root / "vault" / path
         head, above, rest = page.read_text(encoding="utf-8").partition("\n## Related\n")
+        if number % 2:
+            head, cited = CITED.subn("", head, count=1)
+            above = above if cited else ""
         if not above:
-            raise RuntimeError(f"{path} has no place for its sentence")
+            raise RuntimeError(f"{path} has no place for its sentence, or cites no Source")
         page.write_text(f"{head}\n{sentence}\n{above}{rest}", encoding="utf-8")
     (root / "pages.json").write_text(json.dumps(pages))
 
@@ -336,14 +347,16 @@ def line_of(body: str) -> str:
     raise RuntimeError("a page has no line of prose that stands only once")
 
 
-def pages(root: Path) -> list[dict[str, str]]:
-    """The notes, by the path that a tool takes and the title that they have, with the line that an edit replaces."""
+def pages(root: Path) -> list[dict[str, Any]]:
+    """The notes, by the path that a tool takes and the title that they have, with the line that an edit replaces, and
+    whether the page cites a Source."""
     import yaml
 
     found = []
     for path in json.loads((root / "pages.json").read_text()):
         _, head, body = (root / "vault" / path).read_text(encoding="utf-8").split("---\n", 2)
-        found.append({"path": path, "title": yaml.safe_load(head)["title"], "line": line_of(body)})
+        about = yaml.safe_load(head)
+        found.append({"path": path, "title": about["title"], "line": line_of(body), "cites": bool(about.get("sources"))})
     return found
 
 
