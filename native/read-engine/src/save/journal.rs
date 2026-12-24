@@ -38,9 +38,19 @@ impl Journal {
         let file = boundary::private(OpenOptions::new().append(true), &path).map_err(failed)?;
         let start = file.metadata().map_err(failed)?.len();
         let request = format!("{}\n", json!({"token": token.as_str(), "command": command, "args": args}));
-        let mut journal = Journal { path, file, request, kept: BTreeMap::new(), start };
-        journal.anew()?;
-        Ok(journal)
+        Journal { path, file, request, kept: BTreeMap::new(), start }.begun()
+    }
+
+    /// The journal with its request in it. Where the disk has no room for that, no part of it stays: the audit takes a
+    /// journal without an outcome for a save that may be lost.
+    fn begun(mut self) -> Result<Journal, Refusal> {
+        match self.anew() {
+            Ok(()) => Ok(self),
+            Err(refusal) => {
+                self.discard();
+                Err(refusal)
+            }
+        }
     }
 
     /// Begin for another plan, which may leave alone a page that is kept already.
@@ -124,5 +134,23 @@ mod tests {
         let last = lines.iter().rposition(|line| line["command"] == "save_episode").unwrap();
         assert_eq!(lines[last]["args"]["title"], "Fog at the pier");
         assert_eq!(lines[last + 1..].iter().map(|line| &line["path"]).collect::<Vec<_>>(), ["log.md"]);
+    }
+
+    /// A file that stays is read as a save that may be lost, for a save that never began.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_disk_leaves_no_journal_of_the_save_that_it_stopped() {
+        let path = std::env::temp_dir().join(format!("evermatter-journal-full-{}.jsonl", std::process::id()));
+        let on_a_full_disk = |start| {
+            fs::write(&path, "").unwrap();
+            let file = OpenOptions::new().append(true).open("/dev/full").unwrap();
+            let journal = Journal { path: path.clone(), file, request: "{}\n".into(), kept: BTreeMap::new(), start };
+            assert!(matches!(journal.begun(), Err(Refusal::Journal)));
+            path.exists()
+        };
+        assert!(!on_a_full_disk(0));
+        // The lines of an earlier attempt under the same token are not this one's to remove.
+        assert!(on_a_full_disk(3));
+        fs::remove_file(&path).unwrap();
     }
 }

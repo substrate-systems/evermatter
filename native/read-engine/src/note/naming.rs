@@ -26,7 +26,7 @@ pub struct Naming {
     /// The endings that make a page an overview, which other rules read.
     breadth: Vec<String>,
     /// Whether no two pages of the vault may have one name, whatever their folders.
-    pub is_vault_wide: bool,
+    is_vault_wide: bool,
 }
 
 /// The name of a new page, and what Python tells the caller of a name that is not the title.
@@ -163,7 +163,7 @@ impl Naming {
 }
 
 /// The pages anywhere in the vault that have this file name.
-pub fn named(store: &Connection, stem: &str) -> Result<Vec<String>, Refusal> {
+fn named(store: &Connection, stem: &str) -> Result<Vec<String>, Refusal> {
     let mut rows = store.prepare("SELECT path FROM store_path_keys WHERE name_key = ?")?;
     let rows = rows.query_map([casefold(&nfc(stem))], |row| row.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)

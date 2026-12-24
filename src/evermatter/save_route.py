@@ -57,6 +57,7 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "add_observation": ("inputs", "note"),
     "create_note": ("inputs", "note", "new_page"),
     "edit_note": ("inputs", "note", "new_page"),
+    "supersede_note": ("inputs", "note", "new_page"),
     "save_episode": ("inputs", "source"),
     "add_record": ("record",),
     "edit_record": ("record",),
@@ -75,6 +76,7 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "observe_memory": ("add_observation", "edit_note"),
     "remember": ("create_note",),
     "edit_memory": ("edit_note",),
+    "replace_memory": ("supersede_note",),
     "episode_memory": ("save_episode",),
     "record_memory": ("add_record", "edit_record", "change_records"),
     "plan_memory": ("add_plan_item", "edit_plan_item"),
@@ -431,10 +433,12 @@ def _request(
     """The route of this save and what it tells the core, once the save's claim holds ``token``.
 
     The third part tells of a row whether what its state was read from beside the store is still the same."""
-    from . import save_state_records, save_state_rows, write_intake, writer_lease
+    from . import save_state_records, save_state_rows, vault, write_intake, writer_lease
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
+    if vault._log_rotate_bytes() != vault.LOG_ROTATE_BYTES_DEFAULT:  # the only size that the core knows
+        raise _Passed("log_rotation")
     who, trace = effective_principal(), writer_lease.active_mutation_trace()
     if not raw_protection.is_owner(who):
         raise _Passed("not_owner")

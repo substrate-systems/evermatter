@@ -7,6 +7,7 @@ equal, 1 when one of these fails, and 2 when a run could not be made at all.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pickle
 import shutil
@@ -21,13 +22,15 @@ from pathlib import Path
 from read_conformance.fixtures import LAYOUTS, ROOT
 from recall_parity import private
 
-from . import change_capture, report
+from . import change_capture, histories, report
 from .cases import BY_ID, CASES, CaseError, saves
 from .score import Run, idle, misdeclared, score
 from .sources import START
 
 PACKAGE = Path(__file__).resolve().parent
 CHILD_SECONDS = 1800
+#: What a twin of a history may take beyond that, for each of its saves.
+SAVE_SECONDS = 60
 COPY = "copy"
 PYTHON, DOCTORED, PLANNED, SERVED = "python", "doctored", "planned", "served"
 # The twins hash strings differently, so an order that leaks from a set shows up as a difference.
@@ -38,22 +41,26 @@ class RunError(RuntimeError):
     """A process of the run failed; the message says which, and where its log is."""
 
 
-def _child(arguments: list[str], log: Path, hash_seed: str) -> None:
+def _child(arguments: list[str], log: Path, hash_seed: str, seconds: int = CHILD_SECONDS) -> None:
     path = os.pathsep.join([str(PACKAGE.parent), *filter(None, [os.environ.get("PYTHONPATH")])])
     env = {**os.environ, "PYTHONPATH": path, "PYTHONHASHSEED": hash_seed}
     command = [sys.executable, "-m", "write_conformance", "child", *arguments]
     with log.open("w", encoding="utf-8") as stream:
         try:
-            done = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=CHILD_SECONDS, check=False)
+            done = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=seconds, check=False)
         except subprocess.TimeoutExpired:
-            raise RunError(f"{log.stem} ran past {CHILD_SECONDS} s; see {log}") from None
+            raise RunError(f"{log.stem} ran past {seconds} s; see {log}") from None
     if done.returncode:
         tail = "\n".join(log.read_text(encoding="utf-8").splitlines()[-12:])
         raise RunError(f"{log.stem} exited {done.returncode}; see {log}\n{tail}")
 
 
-def run_fixture(fixture: str, layout: str, cases: list[str], candidate: str, out: Path) -> Run:
+def run_fixture(
+    fixture: str, layout: str, cases: list[str], candidate: str, out: Path, *,
+    history: histories.History | None = None, fault: str | None = None,
+) -> Run:
     """Build the fixture once in this layout, then serve the cases on two copies of it, one after the other at one path.
+    A ``history`` is served in place of the cases, and its doctored core has this ``fault``.
 
     The path has to be the same: the product names a vault's state after it.
     """
@@ -65,11 +72,15 @@ def run_fixture(fixture: str, layout: str, cases: list[str], candidate: str, out
         shutil.copytree(base, work, symlinks=True)
         file = out / f"{role}.pickle"
         arguments = ["--work", str(work), "--out", str(file), *(part for name in cases for part in ("--case", name))]
+        seconds = CHILD_SECONDS
+        if history:
+            arguments += ["--history", str(history.seed), "--steps", str(len(history.saves))]
+            seconds += SAVE_SECONDS * len(history.saves)
         if candidate == SERVED:
             arguments += ["--unadvised"]
         if role == "candidate" and candidate != PYTHON:
-            arguments += [f"--{candidate}", "--reference", str(out / "reference.pickle")]
-        _child(arguments, out / f"{role}.log", seed)
+            arguments += [f"--{candidate}", "--reference", str(out / "reference.pickle"), *(["--fault", fault] if fault else [])]
+        _child(arguments, out / f"{role}.log", seed, seconds)
         recorded[role] = pickle.loads(file.read_bytes())
         shutil.rmtree(work)
     shutil.rmtree(base)
@@ -181,6 +192,55 @@ def _fixtures(args: argparse.Namespace, out: Path) -> list[Run]:
     return runs
 
 
+def _histories(args: argparse.Namespace, out: Path) -> int:
+    """Run each history in each layout, print what each showed, and return the exit code."""
+    if args.case or args.command or args.saves or args.captured or args.candidate == PLANNED:
+        raise RunError("a history runs alone, and with the candidates python, served and doctored")
+    made = {seed: histories.history(seed, args.steps) for seed in dict.fromkeys(args.history)}
+    commands: list[str] = []
+    if args.candidate == SERVED:
+        from evermatter import save_route
+
+        commands = save_route.commands()
+    doctored = args.candidate == DOCTORED
+    faults = [*histories.FAULTS] if doctored else [None]
+    if absent := [name for name in faults if name and not all(histories.FAULTS[name].saves(each) for each in made.values())]:
+        raise RunError(f"no save of a history of {args.steps} has the fault {', '.join(absent)}: ask for more --steps")
+
+    def served(job: tuple[int, str, str | None]) -> Run:
+        seed, layout, fault = job
+        place = out / layout / "-".join(filter(None, ("history", str(seed), fault)))
+        place.mkdir(parents=True)
+        try:
+            return run_fixture(made[seed].case.fixture, layout, [], args.candidate, place, history=made[seed], fault=fault)
+        except RunError as error:
+            return Run(made[seed].case.fixture, layout, broken=[f"seed {seed}, layout {layout}: {error}"])
+
+    layouts = [args.layout] if args.layout else [ROOT] if doctored else LAYOUTS
+    jobs = [(seed, layout, fault) for seed in made for layout in layouts for fault in faults]
+    with ThreadPoolExecutor(2) as pool:
+        runs = [*pool.map(served, jobs)]
+    if not any(run.steps for run in runs):
+        raise RunError(runs[0].broken[0])
+    told = [report.history(made[seed], run, args.candidate, commands) for (seed, _, _), run in zip(jobs, runs, strict=True)]
+    text = report.histories_markdown(told, args.candidate)
+    (out / "histories.json").write_text(json.dumps(told, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out / "histories.md").write_text(text, encoding="utf-8")
+    report.write(report.build(runs, {"candidate": args.candidate, "fixtures": list(dict.fromkeys(run.fixture for run in runs))}), out)
+    print(text)
+    print(f"report: {out / 'histories.json'}")
+    if not doctored:
+        return 1 if any(one["red"] for one in told) else 0
+    missed = False
+    for (seed, _, fault), one in zip(jobs, told, strict=True):
+        first = histories.FAULTS[str(fault)].saves(made[seed])[0]
+        found = one["first"] and one["first"]["window"] == made[seed].window(first.step) + 1
+        missed |= not found
+        print(f"seed {seed}, {histories.FAULTS[str(fault)].name}, first at save {first.number}: "
+              + (f"named in comparison {one['first']['window']}" if found else "NOT CAUGHT there"))
+    return 1 if missed else 0
+
+
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="write_conformance", description=__doc__)
     parser.add_argument("--candidate", choices=(PYTHON, DOCTORED, PLANNED, SERVED), default=PYTHON,
@@ -188,6 +248,9 @@ def main(argv: Sequence[str]) -> int:
                              "the core's transaction with the plans that Python made, or the engine itself")
     parser.add_argument("--case", action="append", default=[], metavar="ID", help="run only this case (repeatable)")
     parser.add_argument("--command", action="append", default=[], help="run only the cases of this command (repeatable)")
+    parser.add_argument("--history", action="append", default=[], type=int, metavar="SEED",
+                        help="run the long history of this seed instead of the cases (repeatable)")
+    parser.add_argument("--steps", type=int, default=200, help="how many saves each --history has (default: 200)")
     parser.add_argument("--layout", choices=LAYOUTS,
                         help="where the fixture vaults keep their pages: at the root or in a folder (default: a run of each)")
     parser.add_argument("--captured", action="store_true",
@@ -207,6 +270,8 @@ def main(argv: Sequence[str]) -> int:
             return _private(args)
         out = (args.out or Path(tempfile.mkdtemp(prefix="wc-"))).resolve()
         out.mkdir(parents=True, exist_ok=True)
+        if args.history:
+            return _histories(args, out)
         runs = _fixtures(args, out)
     except (RunError, change_capture.CopySpent, private.PrivateDirError, CaseError, OSError) as error:
         print(f"write_conformance: {error}", file=sys.stderr)

@@ -54,14 +54,12 @@ def _plan(vault: Path, writer: Any, change: Any) -> dict[str, Any]:
     with mock.patch.multiple(planned, _index=lambda _old, new: [new], _log=lambda _old, new: new):
         made = planned.plan(vault, writer.connection, marked)
     del made["landings"][len(change.anchor_landings):], made["inputs"]  # the call's own state holds the inputs
-    from evermatter.vault_store import relationships
-
-    if made["relations"] and (check := change.relationship_change.supersession_check):
-        # Python looks for another successor of the older claim. No relation leads to a claim that the store does not
-        # know, and a second save that names it first keeps this one out.
-        place = check.parent_path, check.anchor, check.parent_ref
-        known = relationships.identities_at(writer.connection, {place})
-        made["relations"]["seen"] += [unit.id for unit in known.values()]
+    if made["relations"]:
+        # The engine also holds each unit that the store knew before a new relation led to it: another save may relate to
+        # it in the meantime. The older claim of a supersession is one of them.
+        related = change.relationship_change
+        new = {None, *(unit.id for unit in related.identities)}
+        made["relations"]["seen"] += sorted({edge.target_unit_id for edge in related.added} - new)
     texts = {put.rel: put.body.decode() for put in cited}
     for write in made["writes"]:
         if write["kind"] == "anchors":
@@ -173,6 +171,10 @@ class Recorder:
         (self.out / f"{held['name']}.json").write_text(json.dumps(held, ensure_ascii=False), encoding="utf-8")
         self.made["captures"] += 1
 
+    def unprepared(self, at: Any, says: str) -> None:
+        """A step that only prepares the vault failed: the calls after it are recorded, and a test names it."""
+        (self.out / f"{len(list(self.out.iterdir()))}.unprepared").write_text(json.dumps([*at, says]), encoding="utf-8")
+
 
 def main() -> int:
     recorder = Recorder()
@@ -189,7 +191,7 @@ def main() -> int:
             outcome = await served(self, at, step, arguments)
             says = child.answered(step, outcome.error, outcome.reply)
             if "--saves" in sys.argv and says not in {child.SAVED, child.READ}:
-                raise RuntimeError(f"a step that only prepares the vault failed: {step.tool}: {says}")
+                recorder.unprepared(at, f"{step.tool}: {says}: {outcome.error}")
             if isinstance(outcome.reply, dict):
                 # What a reader calls a unit without a name holds the version of its page.
                 units = outcome.reply.get("units", ())
@@ -208,6 +210,16 @@ def main() -> int:
             outcome.reply["review_token"] = semantic["review_token"]
         return outcome
 
+    asked = child._asked
+
+    def named(at: candidate.At, step: Any, replies: list[Any]) -> Any:
+        try:
+            return asked(at, step, replies)
+        except LookupError as absent:
+            recorder.unprepared(at, str(absent))  # the case ends here, and no later call of it is recorded
+            raise
+
+    child._asked = named
     child.Sources, candidate.Python.call, planned.Transaction = Kept, call, lambda: recorder
     return child.main([*sys.argv[1:], "--planned"])
 

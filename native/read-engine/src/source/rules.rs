@@ -41,6 +41,8 @@ pub struct Rules {
     /// The header fields that hold a page's id and its classes.
     pub id_field: String,
     pub class_field: String,
+    /// None while a recap with a class is Python's.
+    pub classes: Option<crate::classes::Rules>,
     pub secrets: Secrets,
     /// The ids of the sources that a correction replaced. No answer shows one of them.
     pub corrected: BTreeSet<String>,

@@ -329,6 +329,13 @@ fn headings(text: &str, lines: &[Line]) -> Result<Vec<Heading>, Halt> {
     Ok(out)
 }
 
+/// `semantic_blocks.body_offset`: the text of a section below its heading and its rows, as written.
+pub fn body_of(section: &str) -> &str {
+    let lines = lines(section);
+    let (_, _, body) = split_metadata(lines.get(1..).unwrap_or(&[]), 2);
+    lines.get(lines.len() - body.len()).map_or("", |line| &section[line.byte..])
+}
+
 /// `_split_metadata`: the metadata rows at the head of a section, its `relations` values, and the rest.
 fn split_metadata<'a>(lines: &[Line<'a>], first: usize) -> (Metadata, Vec<(String, usize)>, Vec<&'a str>) {
     let mut metadata = Metadata::default();

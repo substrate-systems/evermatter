@@ -6,14 +6,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use rusqlite::Connection;
 
 use super::names::waiting;
-use super::page::{check, fingerprint, note_type, stored};
-use super::relations::{citations, cites, citing, only_stored, stored_edges, unit_at, Added, Edge, Others, Relations};
+use super::page::{self, check, fingerprint, note_type, stored, Side};
+use super::relations::{relating, stored_edges, unit_at, Added, Edge, Others, Relations};
 use super::review::{self, Previewed, Reviews, Standing, Transition, Version};
 use super::routing::Basis;
 use super::rules::Rules;
+use super::stated::{rows, stated, Row};
 use super::terminal::{self, name, Note, Route};
 use super::{back, clock, intents, is_reserved, is_shared, links, require, units, Vault};
 use crate::derive::inputs::Inputs;
+use crate::derive::land::unit_key;
 use crate::derive::page::Page;
 use crate::derive::parse;
 use crate::derive::resolve::Names;
@@ -34,9 +36,7 @@ pub struct Held {
     pub path: String,
     pub base: Base,
     pub text: parse::Reading,
-    edges: Vec<Edge>,
-    /// The pages that cite the note.
-    citing: BTreeSet<String>,
+    pub(super) edges: Vec<Edge>,
 }
 
 /// The new text of the note.
@@ -50,16 +50,19 @@ impl Held {
         let held = stored(store, &path)?.ok_or_else(|| back(NameUnresolved))?;
         let text = reading(store, inputs, &path, held.text)?;
         let edges = stored_edges(store, &path)?;
-        let citing = only_stored(store, &path, &edges)?;
-        Ok(Held { path, base: held.base, text, edges, citing })
+        Ok(Held { path, base: held.base, text, edges })
     }
 
-    /// The note with a new text, which keeps its title: a new one gives the file another name.
+    /// The note with a new text, which keeps its title: a new one gives the file another name. The first heading is
+    /// the title only of a page whose header names none.
     pub fn with(&self, store: &Connection, inputs: &Inputs, body: Option<Body>) -> Result<New, Refusal> {
         let body = body.ok_or_else(|| back(PageUnported))?;
         let text = std::str::from_utf8(body.bytes()).map_err(|_| back(PageUnported))?.to_owned();
         let text = reading(store, inputs, &self.path, text)?;
-        require(parse::first_heading(&self.text.body) == parse::first_heading(&text.body), PageUnported)?;
+        let title = |text: &parse::Reading| {
+            Ok::<_, Refusal>(parse::declared_title(&text.fields, false)?.or_else(|| parse::first_heading(&text.body)))
+        };
+        require(title(&self.text)? == title(&text)?, PageUnported)?;
         Ok(New { body, text })
     }
 
@@ -85,15 +88,26 @@ impl Held {
     }
 }
 
-/// Whether the units `after` keep every name of the units `before`. Refuses to drop a unit that `related` names.
-pub fn keeps_all(before: &[&Unit], after: &[&Unit], related: &HashSet<&str>) -> Result<bool, Refusal> {
+/// A unit that a save drops, or only the names of it that it drops.
+pub type Dropped<'a> = (&'a Unit, Option<HashSet<&'a str>>);
+
+/// What of the units `before` the units `after` leave out (`unit_references.removed_names`). Refuses to drop a unit
+/// that `related` names.
+pub fn dropped<'a>(
+    before: &[&'a Unit],
+    after: &[&'a Unit],
+    related: &HashSet<&str>,
+) -> Result<Vec<Dropped<'a>>, Refusal> {
     work::add(before.len() + after.len());
-    let after: HashMap<_, _> = after.iter().filter_map(|unit| Some((unit.anchor.as_deref()?, *unit))).collect();
-    let mut is_whole = true;
-    for (unit, anchor) in before.iter().filter_map(|unit| Some((unit, unit.anchor.as_deref()?))) {
-        let Some(kept) = after.get(anchor) else {
+    let mut kept = HashMap::<&str, Vec<&Unit>>::new();
+    for (unit, anchor) in after.iter().filter_map(|unit| Some((unit, unit.anchor.as_deref()?))) {
+        kept.entry(anchor).or_default().push(unit);
+    }
+    let mut dropped = Vec::new();
+    for (unit, anchor) in before.iter().filter_map(|unit| Some((*unit, unit.anchor.as_deref()?))) {
+        let [kept] = kept.get(anchor).map_or(&[][..], Vec::as_slice) else {
             require(!related.contains(anchor), PageUnported)?;
-            is_whole = false;
+            dropped.push((unit, None));
             continue;
         };
         let names: HashSet<&str> = match kept.form {
@@ -101,9 +115,13 @@ pub fn keeps_all(before: &[&Unit], after: &[&Unit], related: &HashSet<&str>) -> 
             Form::Rich => kept.block_names.iter().map(String::as_str).collect(),
         };
         work::add(names.len() + unit.block_names.len());
-        is_whole &= unit.block_names.iter().all(|name| names.contains(name.as_str()));
+        let lost = unit.block_names.iter().map(String::as_str).filter(|name| !names.contains(name));
+        let lost: HashSet<_> = lost.collect();
+        if !lost.is_empty() {
+            dropped.push((unit, Some(lost)));
+        }
     }
-    Ok(is_whole)
+    Ok(dropped)
 }
 
 fn reading(store: &Connection, inputs: &Inputs, path: &str, text: String) -> Result<parse::Reading, Refusal> {
@@ -141,6 +159,8 @@ pub struct Edit<'a> {
     /// The preview that the caller commits.
     pub review: Option<&'a Previewed>,
     pub relations: Option<Added>,
+    /// Whether `stated::gained` judged the relations that the new text states. Without it the text states no new one.
+    pub has_judged: bool,
     /// The unit that had no name before, and the references that led to it.
     pub named: Option<(String, Vec<String>)>,
     /// What the caller learns of the links in the new text.
@@ -192,10 +212,25 @@ impl Sides<'_> {
             [(&source.0, Some(source.1.as_str())), (&target.0, target.1.as_deref())]
         });
         let related = ends.filter_map(|(path, name)| name.filter(|_| *path == held.path)).collect();
-        if !keeps_all(before, units, &related)? {
-            let link = "SELECT 1 FROM graph_unit_links WHERE target_path = ? AND resolution = 'unit'";
-            let is_linked = store.prepare(link)?.exists([&held.path])?;
-            require(waiting(store, &self.vault.rules)?.is_empty() && !is_linked, PageUnported)?;
+        let dropped = dropped(before, units, &related)?;
+        if !dropped.is_empty() {
+            // A page whose rows are still to come may hold a link that the store does not know yet.
+            require(waiting(store, &self.vault.rules)?.is_empty(), PageUnported)?;
+            let dropped: HashMap<_, _> =
+                dropped.into_iter().map(|(unit, names)| (unit_key(&held.path, unit), names)).collect();
+            let links = "SELECT dst_key, fragment FROM graph_unit_links WHERE target_path = ? AND resolution = 'unit'";
+            let mut links = store.prepare(links)?;
+            let mut links = links.query([&held.path])?;
+            while let Some(link) = links.next()? {
+                work::add(1);
+                let (key, fragment): (String, String) = (link.get(0)?, link.get(1)?);
+                let is_dropped = dropped.get(&key).is_some_and(|names| {
+                    names.as_ref().is_none_or(|names| {
+                        fragment.strip_prefix('^').is_some_and(|name| names.contains(name))
+                    })
+                });
+                require(!is_dropped, PageUnported)?;
+            }
         }
         let names = |units: &[&Unit]| -> BTreeSet<String> {
             units.iter().flat_map(|unit| unit.anchor.iter().chain(&unit.block_names)).cloned().collect()
@@ -204,6 +239,15 @@ impl Sides<'_> {
             require(!is_reserved(store, note, name)?, ArgsUnported)?;
         }
         Ok(())
+    }
+
+    /// Whether something connected the note before the save, also a relation that the save retires.
+    fn was_connected(&self, relating: &BTreeSet<String>, names: &Names, others: &mut Others) -> Result<bool, Refusal> {
+        let (store, rules) = (self.store, &self.vault.rules);
+        let note = Side::of(self.before, rules)?;
+        let stated = stated(store, (self.before, &note), relating, names, others)?;
+        let relations = Relations::of(stored_edges(store, &self.held.path)?.iter(), stated, &note, others)?;
+        Ok(!relations.connecting().1.is_empty() || links::connecting(store, self.before, rules, names)? > 0)
     }
 
     /// `leaf` makes the command's own answer around the part that every save of a note has.
@@ -218,26 +262,43 @@ impl Sides<'_> {
     ) -> Result<Plan, Refusal> {
         let Sides { request, store, held, .. } = *self;
         let Note { side: note, units, .. } = self.note;
-        let (inputs, rules, given) = (&*self.vault.inputs, &*self.vault.rules, &request.given);
+        let (inputs, rules, given) = (&*self.vault.inputs, &self.vault.rules, &request.given);
         require(!is_shared(store, &note.id, &held.path)?, PageUnported)?;
         // The owner sees a change of a profile before it is saved.
         let is_profile = note_type(self.after, rules)?.1.is_profile;
         require(edit.review.is_some() || !is_profile, PageUnported)?;
+        // The rules of the caller's reason and of the relations are those of a note that Python asks for a relation.
+        // A note that becomes one of them is judged by the reviews it had, which stays with Python.
+        let is_reviewed = page::is_reviewed(self.after, rules)?;
+        require(!is_reviewed || page::is_reviewed(self.before, rules)?, PageUnported)?;
         let gained = edit.relations.as_ref().map_or(&[][..], |change| &change.edges);
+        require(is_reviewed || edit.reason.is_none() && (gained.is_empty() || note.is_eligible), ArgsUnported)?;
         let affected = self.affected(gained)?;
-        let citing = citing(store, &held.citing, &held.path, names, inputs, rules)?;
-        let cited = citations(&citing, &cites(store, self.after, names, rules)?, note, inputs, rules)?;
-        let relations = Relations::of(held.edges.iter().chain(gained), cited, note, &mut others)?;
-        let connecting = relations.connecting();
+        // Python also judges a relation that the new text states and the old one did not.
+        let written = |page: &Page| Ok::<Vec<Row>, Refusal>(rows(page, rules)?.0.iter().map(Row::unplaced).collect());
+        require(edit.has_judged || written(self.before)? == written(self.after)?, PageUnported)?;
+        // What other pages say of the note stands only in the answer of a note that is reviewed.
+        let relating =
+            if is_reviewed { relating(store, &held.path, &self.after.title, inputs)? } else { BTreeSet::new() };
+        let stated = stated(store, (self.after, note), &relating, names, &mut others)?;
+        let edges = held.edges.iter().filter(|edge| is_reviewed || edge.source.0 == held.path);
+        let relations = Relations::of(edges.chain(gained), stated, note, &mut others)?;
         let (route, basis) = rules.routing.advice(store, self.after, note, units, rules)?;
 
         let fingerprints = [self.before, self.after].map(|side| review::fingerprint(&note.id, &side.reading.stored));
         let was = Version { path: &held.path, sha256: &held.base.sha256, fingerprint: &fingerprints[0] };
         let is = Version { path: &held.path, sha256: &self.after.source_hash, fingerprint: &fingerprints[1] };
-        let reviews = Reviews::load(store, rules, &note.id, &was)?;
-        let connected =
-            if connecting.1.is_empty() { links::connecting(store, self.after, rules, names)? } else { 0 };
-        let standing = Standing::of(store, &reviews, connecting, connected, is.fingerprint, edit.reason)?;
+        let reviewed = is_reviewed.then(|| {
+            let reviews = Reviews::load(store, rules, &note.id, &was)?;
+            let connecting = relations.connecting();
+            let connected =
+                if connecting.1.is_empty() { links::connecting(store, self.after, rules, names)? } else { 0 };
+            let was_connected = || self.was_connected(&relating, names, &mut others);
+            let (after, reason) = (is.fingerprint, edit.reason);
+            let standing = Standing::of(store, &reviews, connecting, connected, after, reason, was_connected)?;
+            Ok::<_, Refusal>((reviews, standing))
+        });
+        let reviewed = reviewed.transpose()?;
 
         let [now, _] = clock(given)?;
         let (at, id) = match edit.review {
@@ -258,7 +319,6 @@ impl Sides<'_> {
         let token = transition.token();
         // Python refuses a preview of another save.
         require(edit.review.is_none_or(|preview| preview.token == token), ArgsUnported)?;
-        let slot = transition.slot(note, &token, &standing);
         let named = |path: &str| PageRef::new(path).ok_or_else(|| back(PageUnported));
         let entry = HistoryEntry::keep(
             Change {
@@ -285,14 +345,16 @@ impl Sides<'_> {
         let logged = SharedEdit::Log { heading, text: told, names_trim: false };
         let covers = vec![log.clone(), entry.page().clone()];
         let mut writes = Vec::new();
-        if let Standing::Stated { page, body } = &standing {
-            writes.push(Write::State { page: page.clone(), base: None, body: body.clone() });
+        if let Some((reviews, standing)) = &reviewed {
+            if let Standing::Stated { page, body } = standing {
+                writes.push(Write::State { page: page.clone(), base: None, body: body.clone() });
+            }
+            writes.push(Write::Prepared {
+                page: reviews.slot_page()?,
+                base: reviews.slot.clone(),
+                record: Prepared::new(transition.slot(note, &token, standing), covers),
+            });
         }
-        writes.push(Write::Prepared {
-            page: reviews.slot_page()?,
-            base: reviews.slot.clone(),
-            record: Prepared::new(slot, covers),
-        });
         writes.push(Write::Shared { page: log, edits: vec![logged] });
         writes.push(Write::History(entry));
         let kept_by = HistoryId(id.clone());
@@ -303,9 +365,8 @@ impl Sides<'_> {
             note: self.note,
             after: &self.after.source_hash,
             written: writes.iter().map(|write| write.page().as_str().to_owned()).collect(),
-            standing: &standing,
+            standing: reviewed.as_ref().map(|(reviews, standing)| (standing, reviews.slot.is_none())),
             relations: &relations,
-            is_first: reviews.slot.is_none(),
             token: &token,
         };
         let answer = |route: &Route| -> Result<J, Refusal> {
@@ -322,7 +383,7 @@ impl Sides<'_> {
             reads.extend(change.reads);
             change.change
         });
-        reads.extend(reviews.read());
+        reads.extend(reviewed.as_ref().and_then(|(reviews, _)| reviews.read()));
         // The commit gives the old references to the unit that a relation registers at this place, if there is one.
         let landing = edit.named.map(|(name, old_refs)| {
             let unit = unit_at(note, &name, UnitId(ids.take()?.to_owned()))?;
@@ -340,7 +401,7 @@ impl Sides<'_> {
             records,
             derived: Some(self.vault.inputs.clone()),
             collection_free: true,
-            intents: intents(&[], links::named_before(Some(self.before), self.after, names)?),
+            intents: intents(&[], links::named_before(Some(self.before), self.after, rules, names)?),
             finish: Box::new(move |committed| if committed.records == J::Bool(false) { moved } else { known }),
         })
     }

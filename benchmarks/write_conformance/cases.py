@@ -9,7 +9,6 @@ Everything here is invented.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
@@ -27,6 +26,7 @@ _ROSTER, _UNICODE, _LONG, _CHECKLIST = (
 )
 _DELIVERIES = "Harbor deliveries"
 _DREDGING = "Dredging season"
+_BUOY = "Bell buoy watch"
 _AGREED = {"status": "planned", "commitment": "committed", "horizon": "quarter"}
 
 KEPT_ORIGINAL = "bell-count.csv"
@@ -175,31 +175,6 @@ def _episode(subject: str, summary: str, expect: str = SAVED, *, meanwhile: Sequ
         return {name: value(replies) if callable(value) else value for name, value in given.items()}
 
     return Step("save_episode", arguments, expect, meanwhile=meanwhile)
-
-
-_CLASS_POLICY = {
-    "scopes/tar-ledgers.yaml": "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD0\nname: Tar ledgers\nsensitivity: [financial]\n",
-    "rules/tar-ledgers.yaml": "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD1\n"
-                              'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FD0"]\naudience: external\nceiling: 0\n',
-}
-
-
-def _govern_a_class() -> Step:
-    """The owner's editor keeps the pages of one class from outside readers, and the owner reads a page.
-
-    No public call does it here: `governance.propose` refuses a scope of a class in this vault, whose attachments have no
-    class to go by. An `Edit` adds pages only.
-    """
-    def arguments(_replies: Replies) -> dict[str, Any]:
-        from evermatter.governance import policy
-
-        for name, text in _CLASS_POLICY.items():
-            file = policy.governance_root(Path(os.environ["EVERMATTER_VAULT_PATH"])) / name
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(text, encoding="utf-8")
-        return {"page": TIDE}
-
-    return Step("read_page", arguments, READ)
 
 
 def _deliver(
@@ -362,7 +337,7 @@ CASES: tuple[Case, ...] = (
         _observe(_ROSTER, "The rota follows the tide", kind="hypothesis", verdict="confirmed", as_of="2026-02-01",
                  links=[{"relation": "supports", "page": _TIDE}]),
         _read(_ROSTER, "units"), _read(_TIDE),
-    ), python=_PYTHONS),
+    )),
     Case("add_observation/linked_unit", (
         _read(_TIDE, "units"),
         Step("add_observation", lambda replies: {
@@ -455,7 +430,7 @@ CASES: tuple[Case, ...] = (
         _read(_TIDE),
     )),
     Case("edit_note/set_tags", (_edit(_TIDE, "set_tags", tags=["harbor", "tides", "gezeiten"]), _read(_TIDE))),
-    Case("edit_note/set_fields", (_edit(_TIDE, "set_fields", fields={"severity": "low"}), _read(_TIDE)), python=_PYTHONS),
+    Case("edit_note/set_fields", (_edit(_TIDE, "set_fields", fields={"severity": "low"}), _read(_TIDE))),
     Case("edit_note/edit_observation", (
         _read(_ROSTER, "units"),
         _edit(_ROSTER, "edit_observation", observation=_unit(0), text="The keeper rota was set for summer"),
@@ -470,11 +445,48 @@ CASES: tuple[Case, ...] = (
         _edit(_LONG, "supersede_observation", span="Fog came in at dusk", text="Fog came in before dusk"),
         _read(_LONG, "units"),
     )),
+    # A page says in its header and in lines of its prose what it relates to. The answer to an edit of it, and to one of a
+    # page at the other end, has every one of these, although the save changes none. Another hand wrote relations that a save
+    # of Python's would refuse.
+    Case("edit_note/stated", (
+        _observe(_ROSTER, "The gauge rota was agreed", meanwhile=(_page("Gauge repair log", 0xEE, front=(
+            'evidence: "[[Harbor tide log]]"\nrelated:\n  - Gauge reading method\n  - "[[No such gauge]]"\n'),
+            text=f"Another hand wrote this page.\n\n## Relations\n- relates_to [[{_TIDE}]]\n- mentions [[Dockside memo]]"),)),
+        _create("Gauge reading method", f"Read it at dawn.\n\n## Relations\n- supports [[{_TIDE}]]\n"
+                "- cites [[Gauge repair log]]\n- depends_on [[No such gauge]]\n\n"
+                "## Observations\n- [finding] The gauge reads low #harbor"),
+        _edit("Gauge reading method", "replace_text", old_text="at dawn", new_text="at dusk"),
+        _edit("Gauge repair log", "set_tags", tags=["harbor"]), _observe(_TIDE, "The gauge agreed with the log"),
+        _read("Gauge reading method"), _read("Gauge repair log"),
+    )),
+    # One page's claims from the first save to the last, while another page builds on two of them.
+    Case("edit_note/claim_by_claim", (
+        _create(_BUOY, "The buoy was watched by night.\n\n## Observations\n- [finding] The bell rang twice #harbor ^twice\n"
+                "- [finding] The lamp was dim ^dim\n- [finding] A gull sat there ^gull"),
+        _observe(_LONG, "The watch heard the buoy", links=[{"relation": "supports", "page": f"{_BUOY}#twice"}]),
+        _observe(_LONG, f"The lamp is told in [[{_BUOY}#^dim]]"),
+        _edit(_BUOY, "assess_observation", unit="twice", kind="hypothesis", verdict="confirmed"),
+        _read(_BUOY, "units"),
+        _edit(_BUOY, "edit_observation", observation=_unit(0), text="The lamp was dim at dusk", as_of="2026-02-01"),
+        _edit(_BUOY, "supersede_observation", unit="twice", text="The bell rang three times", kind="hypothesis"),
+        _edit(_BUOY, "replace_text", old_text="\n- [finding] A gull sat there ^gull", new_text=""),
+        _edit(_BUOY, "replace_text", old_text=f"# {_BUOY}", new_text="# The bell buoy by night"),
+        _read(_BUOY), _read(_BUOY, "units"), _read(_BUOY, "history"), _read(_LONG, "units"), _search("bell rang three times"),
+    )),
+    # A page of an Entity needs no relation, and its answers say nothing of one.
+    Case("edit_note/entity_page", (
+        _edit("Marlowe Tide Cooperative", "replace_text", old_text="fishes", new_text="dredges", replace_all=True),
+        _observe("Marlowe Tide Cooperative", "It owns six boats"),
+        _observe("Marlowe Tide Cooperative", "It keeps the tide log", links=[{"relation": "supports", "page": _TIDE}]),
+        _edit("Marlowe Tide Cooperative", "set_tags", tags=["harbor"]),
+        _read("Marlowe Tide Cooperative"), _read("Marlowe Tide Cooperative", "units"),
+        _read("Marlowe Tide Cooperative", "history"), _read(_TIDE), _search("cooperative owns six boats"),
+    )),
     Case("edit_note/revert", (
         _read(_TIDE, "history"),
         _edit(_TIDE, "revert", revision=lambda replies: replies[0]["revision_history"]["revisions"][0]["version"]),
         _read(_TIDE), _read(_TIDE, "history"),
-    ), python=_PYTHONS),
+    )),
     Case("edit_note/text_not_found", (
         _edit(_TIDE, "replace_text", old_text="No such words stand here", new_text="Other words", expect="STRING_NOT_FOUND"),
     ), python=_REFUSED),
@@ -559,12 +571,7 @@ CASES: tuple[Case, ...] = (
     Case("save_episode/outside_page", (  # in the nested vault a page outside the knowledge folder has the recap's title
         _episode("Boat shed inventory", "Counted the oars", worked_on=["Set [[Harbor budget]] beside the shed"]),
         _observe(_TIDE, "The oars stand in [[Boat shed inventory]]"), _read(_TIDE),
-    ), python=_PYTHONS),
-    Case("save_episode/policy_of_a_class", (  # the recap waits for its classes before it is in the caller's ledger
-        _govern_a_class(), _episode("Tar brush round", "Tar brushes were counted, round 1", worked_on=["Read page 1"]),
-        _episode("Tar brush round", "Tar brushes were counted, round 2", worked_on=["Read page 2"], episode=_reply(1, "episode")),
-        _read("Tar brush round"),
-    ), GOVERNED, python=_PYTHONS),
+    ), python=_PYTHONS, python_in=(NESTED,)),
     Case("save_episode/blank_summary", (_episode("Bell repair", " ", expect="EPISODE_INVALID"),), python=_REFUSED),
     # create_note
     Case("create_note/plain", (
@@ -586,6 +593,12 @@ CASES: tuple[Case, ...] = (
         _create("Tide and rota", f"Compares [[{_TIDE}]] with [[{_ROSTER}]].\n\n## Observations\n- [finding] They agree #harbor",
                 linked=True),
         _read(_TIDE), _read("Tide and rota"),
+    )),
+    Case("create_note/related", (  # the text states what connects the page: to a page, twice to one and to none
+        _create("Tide before rota", f"The tide sets the rota.\n\n## Observations\n- [finding] The tide sets it #harbor\n\n"
+                f"## Relations\n- supports [[{_TIDE}]]\n- depends_on [[{_ROSTER}]]\n- depends_on [[{_ROSTER}]]\n"
+                "- refines [[A page nobody wrote]]", linked=True),
+        _read(_TIDE), _read("Tide before rota"), _edit("Tide before rota", "set_tags", tags=["harbor"]),
     )),
     Case("create_note/pattern", (
         _create("Storm lashing pattern", "Lash twice.\n\n## Observations\n- [finding] Two lashings held #harbor", type="pattern"),
@@ -844,11 +857,18 @@ CASES: tuple[Case, ...] = (
 # Below the helpers and the names above, which each file of further cases takes from here.
 from .cases_changes import CASES as _CHANGES  # noqa: E402
 from .cases_create import CASES as _CREATES  # noqa: E402
+from .cases_entity_links import CASES as _ENTITY_LINKS  # noqa: E402
 from .cases_fields import CASES as _FIELDS  # noqa: E402
 from .cases_fields import FIRST as _FIRST  # noqa: E402
 from .cases_links import CASES as _LINKED  # noqa: E402
+from .cases_note_fields import CASES as _NOTE_FIELDS  # noqa: E402
+from .cases_revert import CASES as _REVERT  # noqa: E402
+from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
+from .cases_small_edits import CASES as _SMALL_EDITS  # noqa: E402
 from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
+from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
-CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_SUPERSEDE, *_TOTALS)
+CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
+         *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT)
 BY_ID = {case.id: case for case in CASES}

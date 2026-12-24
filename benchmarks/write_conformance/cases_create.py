@@ -51,6 +51,6 @@ CASES: tuple[Case, ...] = (
         _first("Pier versions", ["buoy"], {"buoy": "north", "schema_version": 3}, expect="RESERVED_RECORD_FIELD"),
     ), python=_REFUSED),
     Case("add_record/new_collection_meanwhile_page", (
-        _first("Anchor yards", ["yard"], {"yard": "east"}, meanwhile=(_page("Anchor yard notes", 0xE2),)), _rows("Anchor yards"),
+        _first("Anchor yards", ["yard"], {"yard": "east"}, meanwhile=(_page("Anchor yard notes", 0xED),)), _rows("Anchor yards"),
     )),
 )

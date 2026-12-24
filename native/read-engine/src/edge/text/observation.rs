@@ -24,13 +24,16 @@ pub const ROWS: [&str; 8] = ["category", "id", "tags", "context", "verdict", "ch
 /// own; `is_nested` puts the heading into the section. None for a page whose text Python would write in another way or
 /// not at all.
 pub fn added(stored: &str, observation: &Observation, is_nested: bool, anchor: &str, day: &str) -> Option<Body> {
-    let body = parse::split(stored).body;
-    let body = match &observation.kind {
+    rebuilt(stored, &placed(parse::split(stored).body, observation, is_nested, anchor)?, day)
+}
+
+/// The body of a page with a new observation, as `added` has it.
+pub fn placed(body: &str, observation: &Observation, is_nested: bool, anchor: &str) -> Option<String> {
+    Some(match &observation.kind {
         None => with_line(body, &line(observation, anchor))?,
         Some(kind) if is_nested => in_section(body, &block(observation, kind, anchor, LEVEL + 1)?)?,
         Some(kind) => appended(body, &block(observation, kind, anchor, LEVEL)?),
-    };
-    rebuilt(stored, &body, day)
+    })
 }
 
 /// The page `stored` with another body and the day of the change (`_rebuild_source`). None as for `added`.
@@ -90,19 +93,42 @@ fn with_line(body: &str, line: &str) -> Option<String> {
     Some(inserted(body, headings.get(index + 1).map_or(body.len(), |&(start, ..)| start), line))
 }
 
-/// `_place_dated_block`: the unit at the end of the section. None where Python's two readers of headings do not agree
-/// on the section or could take a line of the unit for a heading, and for a page whose Markdown hides the unit.
-fn in_section(body: &str, block: &str) -> Option<String> {
+/// Whether no line of the unit below its heading can be a heading or open another block (`_fits_nested_block`).
+pub fn is_closed(block: &str) -> bool {
     let opens = |text: &str| {
         let text = text.trim_start();
         let is_underline = |mark: char| !text.is_empty() && text.trim_end().chars().all(|c| c == mark);
         text.starts_with(['#', '`', '~', '<']) || is_underline('=') || is_underline('-')
     };
-    if lines(block).iter().skip(1).any(|line| opens(line.text())) {
+    !lines(block).iter().skip(1).any(|line| opens(line.text()))
+}
+
+/// Whether the section of the observations holds what stands at `at` (`_observation_section_containing`).
+pub fn is_held(body: &str, at: usize) -> bool {
+    read(body).iter().any(|(start, end)| (start + 1..*end).contains(&at))
+}
+
+/// Whether a reader of the page sees the heading of the unit in `place`, and no other one there that is not deeper
+/// (`_guard_nested_observation_span`).
+pub fn is_whole(body: &str, [start, end]: [usize; 2], depth: usize) -> bool {
+    let seen = seen(body);
+    let is_other = |(at, level, _): &(usize, usize, String)| (start + 1..end).contains(at) && *level <= depth;
+    seen.iter().any(|(at, level, _)| (*at, *level) == (start, depth)) && !seen.iter().any(is_other)
+}
+
+/// The sections of the observations as the lines of the page show them (`_observation_sections`).
+fn read(body: &str) -> Vec<(usize, usize)> {
+    let headings = headings(body).into_iter().map(|(start, level, title)| (start, level, title.to_owned()));
+    sections(&headings.collect::<Vec<_>>(), body.len())
+}
+
+/// `_place_dated_block`: the unit at the end of the section. None where Python's two readers of headings do not agree
+/// on the section or could take a line of the unit for a heading, and for a page whose Markdown hides the unit.
+fn in_section(body: &str, block: &str) -> Option<String> {
+    if !is_closed(block) {
         return None;
     }
-    let read = headings(body).into_iter().map(|(start, level, title)| (start, level, title.to_owned()));
-    let [read, shown] = [read.collect(), seen(body)].map(|headings: Vec<_>| sections(&headings, body.len()));
+    let (read, shown) = (read(body), sections(&seen(body), body.len()));
     let (from, placed) = match (read.as_slice(), shown.as_slice()) {
         ([], []) => (body.len(), appended(body, &format!("## {SECTION}\n\n{block}"))),
         ([read], [shown]) if read == shown => (read.1, inserted(body, read.1, block)),

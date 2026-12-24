@@ -6,6 +6,7 @@ import hashlib
 import json
 import pickle
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from pathlib import Path
@@ -16,7 +17,7 @@ import pytest
 from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
 from write_conformance import cli, compare, report
 from write_conformance import score as scoring
-from write_conformance.cases import SAVED, Case, CaseError, saves
+from write_conformance.cases import CASES, SAVED, Case, CaseError, Edit, saves
 from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy
 from write_conformance.image import STORE, Address, Camera, Whole, taken_apart
 from write_conformance.score import READS, Run, idle, misdeclared, score
@@ -128,6 +129,14 @@ def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: py
     assert told("args_unported", "not ported yet") == told(None, "") == []
     # What holds in the other layout alone says nothing of this one.
     assert told("args_unported", "not ported yet", (NESTED,)) == [silent] and told(None, "not ported yet", (NESTED,)) == []
+
+
+def test_no_two_pages_of_another_writer_have_one_id() -> None:
+    """The cases share a vault, and two branches that each add some take the same free numbers."""
+    pages = [edit.new for case in CASES for step in case.steps for edit in step.meanwhile
+             if isinstance(edit, Edit) and edit.old is None and edit.new]
+    ids = [line for page in pages for line in page.splitlines() if line.startswith("evermatter_id: ")]
+    assert [number for number, times in Counter(ids).items() if times > 1] == [] != ids
 
 
 def test_a_case_with_a_refused_step_says_what_python_said_and_leaves_the_others_standing() -> None:

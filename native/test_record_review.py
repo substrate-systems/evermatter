@@ -738,12 +738,12 @@ def _child(arguments: list[str]) -> int:
     return child.main(arguments)
 
 
-def _start(arguments: list[str], log: Path, hash_seed: str) -> None:
+def _start(arguments: list[str], log: Path, hash_seed: str, seconds: int) -> None:
     source = Path(cli.PACKAGE).parent
     path = os.pathsep.join([str(source), str(source.parent / "src"), *filter(None, [os.environ.get("PYTHONPATH")])])
     with log.open("w", encoding="utf-8") as stream:
         done = subprocess.run([sys.executable, __file__, *arguments], env={**os.environ, "PYTHONPATH": path, "PYTHONHASHSEED": hash_seed},
-                              stdout=stream, stderr=subprocess.STDOUT, timeout=cli.CHILD_SECONDS, check=False)
+                              stdout=stream, stderr=subprocess.STDOUT, timeout=seconds, check=False)
     if done.returncode:
         raise cli.RunError(f"{log.stem} exited {done.returncode}; see {log}\n{log.read_text(encoding='utf-8')[-3000:]}")
 

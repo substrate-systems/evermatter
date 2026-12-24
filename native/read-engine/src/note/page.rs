@@ -7,9 +7,10 @@ use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension};
 
+use super::entity::Kind;
 use super::rules::{Class, NoteType, Rules};
 use super::{back, require};
-use crate::derive::inputs::Inputs;
+use crate::derive::inputs::{Direction, Inputs};
 use crate::derive::interpret::recognised;
 use crate::derive::page::{Page, MEMORY, STORED_MEMORY};
 use crate::derive::text::{lines, Fence};
@@ -53,19 +54,13 @@ pub fn with<T>(
     read(&Page::new(path, place, &reading, inputs)?)
 }
 
-/// The header field that names the pages that a note draws from.
-pub const SOURCES: &str = "sources";
-
 /// Whether the page's own text relates it or one of its units to another page.
 pub fn relates(page: &Page) -> bool {
-    relates_in_header(page, |_| true) || relates_in_prose(page)
-}
-
-fn relates_in_header(page: &Page, counts: impl Fn(&str) -> bool) -> bool {
     let mut fields = page.inputs.relations.fields.iter().map(|(field, ..)| field);
-    fields.any(|field| counts(field) && page.field(field).is_some_and(V::truthy))
+    fields.any(|field| page.field(field).is_some_and(V::truthy)) || relates_in_prose(page)
 }
 
+/// Whether a line of the page's prose, or a row under one of its units, relates it to another page.
 fn relates_in_prose(page: &Page) -> bool {
     page.reading.semantics.as_ref().map(|semantics| &semantics.units).is_none_or(|units| {
         !units.notes.is_empty()
@@ -74,28 +69,25 @@ fn relates_in_prose(page: &Page) -> bool {
     })
 }
 
-/// What the page's relations name, but for its citations.
-pub fn related(page: &Page) -> Result<Vec<String>, Refusal> {
-    let units = &page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?.units;
-    let fields = page.inputs.relations.fields.iter().filter(|(field, ..)| field != SOURCES);
-    let in_header = fields.filter_map(|(field, ..)| page.field(field)).flat_map(graph::field_links);
-    let on_lines = units.headings.iter().flat_map(|heading| &heading.relations).map(|relation| &relation.target);
-    let in_prose = on_lines.chain(units.notes.iter().map(|note| &note.target)).cloned();
-    Ok(in_header.map(|link| link.target).chain(in_prose).collect())
-}
-
 /// What a relation between two pages takes from one of them.
 pub struct Side {
     pub path: String,
     pub id: String,
     pub note_type: String,
+    /// Empty for a page whose type has none.
     pub role: String,
+    /// What the page is where a relation takes only some types of Entity.
+    pub kind: Kind,
     pub projects: BTreeSet<String>,
     /// Whether a typed relation can connect the page and another one (`eligible_governed`).
     pub is_eligible: bool,
-    /// Whether a plain link to the page connects the page that links.
-    pub is_connectable: bool,
+    /// Whether a plain link to the page connects the page that links. None where the engine cannot say.
+    pub is_connectable: Option<bool>,
+    /// What a page that is no longer current names as its successors.
+    pub successors: Vec<String>,
     units: Vec<Named>,
+    /// Whether `units` has every unit of the page that has a name.
+    is_whole: bool,
 }
 
 /// A unit with a name of its own.
@@ -106,42 +98,61 @@ pub struct Named {
 }
 
 impl Side {
-    /// Refuses a page that no typed relation connects.
+    /// Refuses a page whose type has no role.
     pub fn of(page: &Page, rules: &Rules) -> Result<Side, Refusal> {
-        let side = Side::other(page, rules)?;
-        require(side.is_eligible, PageUnported)?;
+        let side = Side::any(page, rules)?;
+        require(page.place.placed && page.reading.semantics.is_some() && !side.role.is_empty(), PageUnported)?;
         Ok(side)
     }
 
-    /// The page at the other end of a relation: also one that the note replaced, or that somebody else wrote.
-    pub fn other(page: &Page, rules: &Rules) -> Result<Side, Refusal> {
+    pub fn any(page: &Page, rules: &Rules) -> Result<Side, Refusal> {
         let (note_type, meaning) = note_type(page, rules)?;
-        require(meaning.qualifies || meaning.is_raw, PageUnported)?;
         let id = page.identity.id.clone().filter(|_| page.identity.status == VALID);
-        let semantics = page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?;
-        let mut units = Vec::new();
-        for unit in recognised(&semantics.units, &page.inputs.headings) {
-            if let (Some(anchor), Some(kind)) = (&unit.anchor, kind(unit, page.inputs, rules)) {
-                let (anchor, kind) = (anchor.clone(), kind.to_owned());
-                units.push(Named { anchor, kind, fingerprint: fingerprint(unit)?.to_owned() });
-            }
+        let class = class(page, rules)?;
+        let (mut units, mut is_whole) = (Vec::new(), page.reading.semantics.is_some());
+        for unit in page.reading.semantics.iter().flat_map(|found| recognised(&found.units, &page.inputs.headings)) {
+            let Some(anchor) = &unit.anchor else { continue };
+            let Some(kind) = kind(unit, page.inputs, rules) else {
+                is_whole = false;
+                continue;
+            };
+            let (anchor, kind) = (anchor.clone(), kind.to_owned());
+            units.push(Named { anchor, kind, fingerprint: fingerprint(unit)?.to_owned() });
         }
+        let fields = page.inputs.relations.fields.iter().filter(|(_, relation, direction)| {
+            let is_replacing = rules.replacement.relations.contains(relation);
+            class == Class::Superseded && is_replacing && *direction == Direction::Reverse
+        });
+        let successors = fields.filter_map(|(field, ..)| page.field(field)).flat_map(targets).collect();
         Ok(Side {
             path: page.path.to_owned(),
             id: id.ok_or_else(|| back(PageUnported))?,
             note_type,
-            role: meaning.role.clone().ok_or_else(|| back(PageUnported))?,
+            kind: Kind::of(page, meaning, rules),
+            role: meaning.role.clone().unwrap_or_default(),
             projects: page.projects()?,
             is_eligible: page.place.placed && meaning.qualifies && is_current(page, rules)?,
-            is_connectable: is_connectable(page, rules)?,
+            is_connectable: is_connectable(page, rules).ok(),
+            successors,
             units,
+            is_whole,
         })
     }
 
     /// The one unit with this name.
     pub fn unit(&self, anchor: &str) -> Result<&Named, Refusal> {
-        let mut named = self.units.iter().filter(|unit| unit.anchor == anchor);
-        named.next().filter(|_| named.next().is_none()).ok_or_else(|| back(PageUnported))
+        self.at(anchor)?.ok_or_else(|| back(PageUnported))
+    }
+
+    /// The unit to which a link with this fragment leads, or None for a fragment that names no unit
+    /// (`SemanticUnitDocument.resolve_fragment`).
+    pub fn at(&self, fragment: &str) -> Result<Option<&Named>, Refusal> {
+        let mut named = self.units.iter().filter(|unit| unit.anchor == fragment);
+        let (first, second) = (named.next(), named.next());
+        // A fragment may also name a block, or a unit by its fingerprint.
+        let is_plain = self.is_whole && !fragment.starts_with(['#', '^']) && !fragment.starts_with("unit-");
+        require(second.is_none() && (first.is_some() || is_plain), PageUnported)?;
+        Ok(first)
     }
 
     /// The reference of the page, or of one of its units, as an answer names it.
@@ -153,6 +164,38 @@ impl Side {
     pub fn stored_ref(&self) -> String {
         reference(STORED_MEMORY, &self.id, None)
     }
+}
+
+/// What a header field names: the text of each link in it, or the value itself
+/// (`semantic_contract._frontmatter_targets`).
+pub fn targets(value: &V) -> Vec<String> {
+    match value {
+        V::Str(text) => {
+            let links = links_in(text);
+            let plain = Some(strip(text)).filter(|text| links.is_empty() && !text.is_empty());
+            links.into_iter().chain(plain).map(str::to_owned).collect()
+        }
+        V::Seq(items) => items.iter().flat_map(targets).collect(),
+        V::Map(entries) => entries.iter().flat_map(|(_, value)| targets(value)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The text of each `[[...]]` on one line.
+pub fn links_in(text: &str) -> Vec<&str> {
+    let (mut found, mut rest) = (Vec::new(), text);
+    while let Some(at) = rest.find("[[") {
+        let inner = &rest[at + 2..];
+        let end = inner.find([']', '\n']).filter(|end| *end > 0 && inner[*end..].starts_with("]]"));
+        match end {
+            Some(end) => {
+                found.push(strip(&inner[..end]));
+                rest = &inner[end + 2..];
+            }
+            None => rest = &rest[at + 1..],
+        }
+    }
+    found
 }
 
 pub fn reference(scheme: &str, id: &str, anchor: Option<&str>) -> String {
@@ -167,15 +210,25 @@ pub fn note_type<'r>(page: &Page, rules: &'r Rules) -> Result<(String, &'r NoteT
     Ok((written, found.ok_or_else(|| back(PageUnported))?))
 }
 
-/// Whether the page's status and tags leave it among the vault's current knowledge.
-fn is_current(page: &Page, rules: &Rules) -> Result<bool, Refusal> {
+/// What the page's status lets it do.
+fn class(page: &Page, rules: &Rules) -> Result<Class, Refusal> {
     let status = match page.field("status") {
         None | Some(V::Null) => None,
         Some(V::Str(status)) => Some(status.as_str()),
         Some(_) => return Err(back(PageUnported)),
     };
-    let class = rules.class(status).ok_or_else(|| back(PageUnported))?;
-    Ok(class == Class::Live && !graph::is_broad(page)?)
+    rules.class(status).ok_or_else(|| back(PageUnported))
+}
+
+/// Whether the page's status and tags leave it among the vault's current knowledge.
+fn is_current(page: &Page, rules: &Rules) -> Result<bool, Refusal> {
+    Ok(class(page, rules)? == Class::Live && !graph::is_broad(page)?)
+}
+
+/// Whether Python asks for a relation of the note and keeps its reviews (`requires_semantic_unit`): not for the page
+/// of an Entity, and not for a note that is no longer among the current knowledge.
+pub fn is_reviewed(page: &Page, rules: &Rules) -> Result<bool, Refusal> {
+    Ok(note_type(page, rules)?.1.is_compiled && page.place.placed && is_current(page, rules)?)
 }
 
 /// Whether a plain link to the page connects the page that links (`connectable_target`).
@@ -187,12 +240,12 @@ pub fn is_connectable(page: &Page, rules: &Rules) -> Result<bool, Refusal> {
     Ok(is_connectable && page.place.linkable && is_current(page, rules)?)
 }
 
-/// The type and the id of a page that a note may cite (`source_closure._resolve_one`).
-pub fn cited(page: &Page, rules: &Rules) -> Result<(String, String), Refusal> {
-    let (written, meaning) = note_type(page, rules)?;
+/// The id of a page that a note may cite (`source_closure._resolve_one`).
+pub fn cited(page: &Page, rules: &Rules) -> Result<String, Refusal> {
+    let meaning = note_type(page, rules)?.1;
     let id = page.identity.id.clone().filter(|_| page.identity.status == VALID && page.reading.is_strict);
     require(meaning.is_raw && !meaning.qualifies && page.place.admitted && is_current(page, rules)?, PageUnported)?;
-    Ok((written, id.ok_or_else(|| back(PageUnported))?))
+    id.ok_or_else(|| back(PageUnported))
 }
 
 /// The kind that a unit has, or None for a heading that names none that a new unit could have.
@@ -210,15 +263,16 @@ pub fn fingerprint(unit: &Unit) -> Result<&str, Refusal> {
     own.map(String::as_str).ok_or_else(|| back(PageUnported))
 }
 
-/// Refuses a page that Python would not let this save write, or that its contract finds a fault in. Its header may cite
-/// pages, which `relations::cites` reads.
+/// Refuses a page that Python would not let this save write, or that its contract finds a fault in. `stated::rows`
+/// reads what the page relates to, and finds the faults there.
 pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     let place = page.place;
     let is_note = place.tier == READ_WRITE && place.lane.is_none() && !place.structured && page.skill.is_none();
-    require(is_note && place.routed && !relates_in_prose(page), PageUnported)?;
-    require(!relates_in_header(page, |field| field != SOURCES), PageUnported)?;
     let (_, meaning) = note_type(page, rules)?;
-    require(meaning.is_compiled && meaning.takes_units, PageUnported)?;
+    // Only a folder of notes holds notes, and it holds nothing else.
+    require(is_note && place.routed == meaning.is_compiled && meaning.takes_units, PageUnported)?;
+    // A page that another one replaced is history, which Python refuses to change (`edit.load_editable`).
+    require(class(page, rules)? != Class::Superseded, PageUnported)?;
     let reading = page.reading;
     require(reading.is_valid && reading.is_strict && !carriers::may_carry(&reading.stored), PageUnported)?;
     require(!rules.foreign_fields.iter().any(|field| reading.fields.has(field)), PageUnported)?;

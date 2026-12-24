@@ -31,6 +31,7 @@ from evermatter import (
     save_state_notes,
     save_state_rows,
     semantic_contract,
+    semantic_language_registry,
     structured_collections,
 )
 from evermatter.collection_store import admission, capability, connection, replica, runtime
@@ -226,6 +227,34 @@ def test_a_change_of_any_registry_or_of_the_access_rules_is_one_that_the_core_lo
     assert len([rule for rule in rules if rederive.is_overlay_source(stored, rule)]) > 1
     assert {rule for rule in rules if not rule.startswith(tuple(trail["read_from"]))} == set()
     assert not any(rule.startswith(tuple(trail["not_from"])) for rule in rules)
+
+
+@pytest.mark.parametrize(("words", "is_as_shipped", "warns"), [
+    ({}, True, False),
+    ({"categories": {"weather": {"description": "What the sky did"}}}, True, False),
+    ({"categories": {"fact": {"description": "An invented second meaning"}}}, False, True),
+    ({"categories": {"fact": {"traits": ["assertion"]}}}, False, False),
+    ({"kinds": {"field_log": {"description": "A log of the field", "heading_aliases": ["observations"]}}}, False, False),
+    ({"kinds": {"claim": {"labels": {"no": "Fastslått"}}}}, False, False),
+    ({"verdicts": {"refuted": {"labels": {"no": "Tilbakevist"}}}}, False, False),
+])
+def test_the_engine_gets_no_vault_whose_pages_it_reads_otherwise(words, is_as_shipped, warns):
+    """Catches a remark that the engine calls saved below a heading that a kind of the vault owns. Python refuses it."""
+    language = semantic_language_registry.load_registry(proposal={"schema_version": 1, "categories": {}, "kinds": {}, **words})
+    assert bool(language.findings) is warns, language.findings
+    assert save_state_notes._reads_as_shipped(language) is is_as_shipped
+
+
+def test_a_kind_that_the_vault_adds_sends_its_next_save_to_python(door):
+    """Catches a vault that still goes to the engine after its owner gave it a kind of its own."""
+    assert door.settled()["is_sound"]
+    overlay = (kb_root(door.root) / "_Schema/semantic-language-registry.yaml").relative_to(door.root).as_posix()
+    text = b"schema_version: 1\ncategories: {}\nkinds:\n  recipe: {description: A recipe for glue}\n"
+
+    projector.store_thread_runner(door.root, operation="test")(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, WHY, puts=(write.PagePut(overlay, text),))))
+
+    assert not door.now()["is_sound"]
 
 
 def test_the_index_pages_are_the_ones_that_the_last_save_left(door):

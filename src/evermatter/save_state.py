@@ -170,6 +170,13 @@ def _outside(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     return (_files(root, view),)
 
 
+def _sources(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
+    """The registries, and the policy, under which the answer about a page with classes says more than their names."""
+    from .governance import policy
+
+    return policy.load(root).fingerprint, *_registries(root, view)
+
+
 def _source_folders(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     from . import save_state_sources
 
@@ -214,7 +221,7 @@ def _parts() -> tuple[_Part, ...]:
         _Part("note", "routing", _routing, notes.routing),
         _Part("note", "new", _new, lambda root, _store: notes.new(root), only_for="new_page"),
         _Part("note", "listing", _listing, notes.listing, only_for="new_page"),
-        _Part("source", None, _registries, lambda root, _store: sources.state(root)),
+        _Part("source", None, _sources, lambda root, _store: sources.state(root)),
         _Part("source", "corrected", lambda root, _view: tuple(notes.corrected(root)),
               lambda root, _store: notes.corrected(root)),
         _Part("source", "on_disk", _source_folders, lambda root, _store: sources.on_disk(root)),

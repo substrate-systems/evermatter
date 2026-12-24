@@ -40,7 +40,7 @@ STEPS[ADD] = {
     "plain": {0: None},
     "unicode": {0: None},
     "linked": {0: None},
-    "linked_unit": {1: "name_unresolved"},  # a link to a unit, not to a page
+    "linked_unit": {1: "page_unported"},  # the unit has no name yet, and Python writes one into its page
     "twice": {0: None, 1: None},
     "preview": {0: "args_unported"},  # nothing is saved
     "long_page": {0: None},
@@ -66,11 +66,11 @@ STEPS[EDIT] = {
     "replace_body": {1: "args_unported"},  # it says that it may drop lines that other pages link to
     "stale_id": {2: "name_unresolved"},  # the page moved on
     "set_tags": {0: None},
-    "set_fields": {0: "args_unported"},
+    "set_fields": {0: None},
     "edit_observation": {1: None},
-    "remove_observation": {2: "args_unported"},
+    "remove_observation": {2: None},
     "supersede_observation": {0: None},
-    "revert": {1: "args_unported"},
+    "revert": {1: None},
     "text_not_found": {0: "args_unported"},
     "withheld": {0: "governance"},  # another caller sees only a part of the vault
 }
@@ -78,6 +78,7 @@ STEPS[EDIT] = {
 WHY = "An invented page that stands alone."
 UNIT = "\n\n## Observations\n- [finding] One bell #harbor"
 TIDE, FOG = "Harbor tide log", "Long fog watch journal"
+COOP = "Marlowe Tide Cooperative"  # an Entity
 Step = tuple[str, dict[str, Any], str | None]
 
 
@@ -155,6 +156,12 @@ def change(page: str | dict[str, Any], action: str, back: str | None = None, **m
     return tool, {name: value for name, value in arguments.items() if value is not None}, back
 
 
+def change_of(step: Step, **more: Any) -> Step:
+    """The same call with other values, or without the ones that are None."""
+    tool, arguments, back = step
+    return tool, {name: value for name, value in {**arguments, **more}.items() if value is not None}, back
+
+
 def reworded(page: str, old: str, new: str, back: str | None = None, **more: Any) -> Step:
     return change(page, "replace_text", back, old_text=old, new_text=new, **more)
 
@@ -222,7 +229,7 @@ CALLS[ADD] = {
             until="2026-03-01", tags=["a", "b"], context="Stone pier"),
         add("Fenced pier", "A line after a heading"),
         edit("Fenced pier", "set_fields", fields={"status": "archived"}),
-        add("Fenced pier", "Too late", "page_unported"),
+        add("Fenced pier", "Too late"),
     ],
     # A line holds no dates, so a dated one gets a heading of its own in the section, below the lines that come later.
     "dated": [
@@ -240,6 +247,21 @@ CALLS[ADD] = {
         note("Odd pier", "Intro.", UNIT.replace("##", "  ##")),
         add("Odd pier", "One reader sees no section", "page_unported", as_of="2026-02-01"),
     ],
+    # A page that Python asks for no relation keeps no review of one, and its caller learns that the reason went unused.
+    "unreviewed_pages": [
+        add(COOP, "It owns six boats"),
+        change_of(add(COOP, "It owns a seventh boat of the [[Dockside memo|memo]]"), unlinked_reason=None),
+        add(COOP, "It was founded late", as_of="2026-02-01", tags=["harbor"]),
+        add(COOP, "It keeps a log", relation=("supports", TIDE)),
+        add(TIDE, "The other end"),
+        note("Old quay", "Seen from the quay."),
+        edit("Old quay", "set_fields", fields={"status": "archived"}),
+        add("Old quay", "A late bell"),
+        change_of(add("Old quay", "A later bell"), unlinked_reason=None),
+        add("Old quay", "Of the log", "args_unported", relation=("supports", TIDE)),
+        note_of("harbor", "Quays of the harbor", tags=["hub"]),
+        add("Quays of the harbor", "One more quay"),
+    ],
     # The answer shows eight categories that no registry holds, and counts the others.
     "many_categories": [
         note("Barnacle pier", "Intro.", UNIT + "".join(f"\n- [barnacle {n}] Kind {n}" for n in range(9))),
@@ -249,6 +271,24 @@ CALLS[ADD] = {
     "own_relation": [
         add(FOG, "Fog again", "args_unported", relation=("depends_on", FOG)),
         add(FOG, "And after", relation=("supports", TIDE)),
+    ],
+    # A relation to one unit of a page. The unit gets an identity with its first relation and keeps it.
+    "to_units": [
+        note("Belled pier", "Seen from the pier.",
+             UNIT + " ^one\n- [finding] Two bells ^two"),
+        add(TIDE, "As the first bell says", relation=("supports", "Belled pier#one")),
+        add(FOG, "The first bell again", relation=("refines", "[[belled pier#one|the bell]]")),
+        (ADD, {"note": "Dockside memo", "category": "finding", "text": "All of them", "links": [
+            {"relation": "supports", "page": "Belled pier"}, {"relation": "supports", "page": "Belled pier#two"},
+            {"relation": "refines", "page": FOG}, {"relation": "supports", "page": "Belled pier#one"}]}, None),
+        add("Belled pier", "The other end"),
+        add("Belled pier", "Of its own page", relation=("supports", "#two")),
+        add("Belled pier", "And by its name", relation=("supports", "Belled pier#one")),
+        reworded("Belled pier", "Two bells", "No bells"),
+        add(TIDE, "No such bell", "name_unresolved", relation=("supports", "Belled pier#three")),
+        add(TIDE, "As a block", "args_unported", relation=("supports", "Belled pier#^one")),
+        letter("First letter"),
+        add(TIDE, "Of a letter", "name_unresolved", relation=("supports", "First letter#one")),
     ],
     # Python stores a link in the new text as the shortest name of its page, and tells the caller of a link that leads
     # nowhere. A link connects the note that had none, as one in its prose does.
@@ -296,19 +336,26 @@ claims:
         add("Cited pier", "And after", relation=("supports", TIDE)),
     ],
     # A relation that says only where a claim comes from, or that ends at what somebody else wrote, connects a note as a
-    # link does, and the answer says why no more. One that comes in connects nothing.
+    # link does, and the answer says why no more. One that comes in connects nothing. The letter has a title of its own:
+    # a second save of the same letter answers without a path.
     "loose_relations": [
-        letter("First letter"),
+        letter("Signed letter"),
         note("Quoted pier", "Stands alone."),
-        add("Quoted pier", "The lamp is lit", relation=("derived_from", "First letter")),
+        add("Quoted pier", "The lamp is lit", relation=("derived_from", "Signed letter")),
         add("Quoted pier", "And after"),
-        add("Quoted pier", "The letter bears it out", relation=("supports", "First letter")),
+        add("Quoted pier", "The letter bears it out", relation=("supports", "Signed letter")),
         add("Quoted pier", "Seen in the fog", relation=("observed_in", FOG)),
         add(FOG, "The other end"),
         add("Quoted pier", "With a relation of its own", relation=("supports", TIDE)),
         reworded("Quoted pier", "Stands alone.", "Stands beside [[Dockside memo]]."),
         add("Quoted pier", "Both kinds now"),
-        add("Quoted pier", "Instead of the letter", "page_unported", relation=("supersedes", "First letter")),
+        looked_at("Signed letter"),
+        add("Quoted pier", "The letter by its path", relation=("cites", shown(0, "path"))),
+        add("Quoted pier", "The letter by its id", "name_unresolved", relation=("cites", shown(10))),
+        change_of(add("Quoted pier", "Both at once", relation=("derived_from", shown(0, "path"))), kind="decision",
+                  category="requirement", as_of="2026-02-01"),
+        # The last step, because the engine also gives back each later save of a page with such a relation.
+        add("Quoted pier", "Instead of the letter", "page_unported", relation=("supersedes", "Signed letter")),
     ],
     # The answer tells sixteen relations of a kind and counts the others.
     "many_loose_relations": [
@@ -420,6 +467,9 @@ CALLS[CREATE] = {
         page("Padded pier", "\n\n  Body.  \n\n"),
         page("Deep head", "## Part\n\nBody.\n\n# Late title\n\nMore."),
         page("Rich pier", "Intro.", units="\n\n## Hypothesis\n- category: finding\n- tags: harbor\n\nIt will hold.\n"),
+        # The answer counts the units by their kinds, whatever word of a kind the heading has.
+        page("Headed pier", "Intro.", units="\n\n## Decisions\n- category: requirement\n\nKeep the quay lit.\n\n"
+             "## Finding\n- category: finding\n\nIt is lit.\n\n## DECISION:\n- category: requirement\n\nKeep it so.\n"),
         page("Barnacle pier", units=UNIT + "".join(f"\n- [barnacle {n}] Kind {n}" for n in range(9))),
         page("Fenced pier", "Intro.\n\n```\n[[No such page]]\n# not a head\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |"),
         page("Carriage pier", "Line one\r\nline two", back="args_unported"),
@@ -435,7 +485,7 @@ CALLS[CREATE] = {
         page("No reason", why=None, back="page_unported"),
         page("Names a cooperative", "Of [[Marlowe Co-op]] and [[Marlowe Tide Cooperative]]."),
         page("Names a collection", "Of [[mooring inspections]].", back="page_unported"),
-        page("Relates pier", f"Body.\n\n## Relations\n- supports [[{TIDE}]]", why=None, back="page_unported"),
+        page("Relates pier", f"Body.\n\n## Relations\n- supports [[{TIDE}]]", why=None),
     ],
     # A cited source learns which page was written from it. A page without a reason may rest on one.
     "cited": [
@@ -453,6 +503,34 @@ CALLS[CREATE] = {
         page("Lost citation", sources=["Nothing there"], back="name_unresolved"),
         page("Cites a note", sources=[TIDE], back="page_unported"),
         page("Links its source", "Drawn from [[Keeper's letter]].", sources=["Keeper's letter"]),
+        looked_at("Second letter"),
+        page("By its path", sources=[shown(0, "path")]),
+        page("By its id", sources=[shown(13), shown(0, "path")], back="name_unresolved"),
+        page("By another path", f"Beside [[{FOG}]].", sources=[shown(1, "path")], why=None),
+    ],
+    # A new page whose text states relations: the record of the save names each one that the vault did not have, and the
+    # page needs no reason when one of them connects it. Without one, its links do, or its reason.
+    "relates": [
+        letter("Second letter"),
+        page("Kept pier", units=UNIT + " ^kept"),
+        page("Bound pier", f"Seen from the pier.\n\n## Relations\n- supports [[{TIDE}]]\n- supports [[{TIDE}|again]]\n"
+             "- refines [[Kept pier#kept]]\n- refines [[Kept pier#lost]]\n- depends_on [[No such page]]", why=None),
+        page("Bound twice", f"Beside [[{FOG}]].\n\n## Relations\n- supports [[{TIDE}]]\n- supports [[{TIDE}]]"),
+        page("Of the coop", f"Seen from the pier.\n\n## Relations\n- about_entity [[{COOP}]]", why=None),
+        page("Of a letter", f"Beside [[{FOG}]].\n\n## Relations\n- derived_from [[Second letter]]\n"
+             "- cites [[Second letter]]", why=None),
+        page("Of a letter alone", "Seen.\n\n## Relations\n- derived_from [[Second letter]]"),
+        page("Of nothing", "Seen.\n\n## Relations\n- supports [[No such page]]"),
+        page("Of itself", "Seen.\n\n## Relations\n- contradicts [[Of itself]]"),
+        page("In its prose", f"Seen.\n\n- supports: [[{TIDE}]], and [[Kept pier]]\n- see [[Kept pier]]", why=None),
+        page("In a unit", "Seen from the pier.", why=None, units="\n\n## Decision\n- category: requirement\n"
+             f"- relations: depends_on: [[{TIDE}]], refines: [[Kept pier#kept|the bell]]\n\nKeep the quay lit"),
+        page("In a named unit", "Seen from the pier.", why=None, units="\n\n## Decision\n- id: quay\n"
+             f"- category: requirement\n- relations: depends_on: [[{TIDE}]], depends_on: [[{TIDE}]]\n\nKeep the quay lit"),
+        page("Loosely", f"Seen.\n\n## Relations\n- relates_to [[{TIDE}]]", back="args_unported"),
+        page("As a link", f"Seen.\n\n## Relations\n- links_to [[{TIDE}]]", back="args_unported"),
+        page("As a mention", f"Seen.\n\n## Relations\n- mentions [[{TIDE}]]", back="args_unported"),
+        page("As an answer", f"Seen.\n\n## Relations\n- answers [[{TIDE}]]"),
     ],
     # A page that a collection claims as a whole gets a proposal to file it, which Python words.
     "routes": [
@@ -499,7 +577,22 @@ CALLS[EDIT] = {
         reworded("Moored pier", "\n- [finding] Three horns ^three", ""),
         reworded("Moored pier", "A horn, a horn.", "A horn.\n\n\n"),
         reworded("Moored pier", "- [finding] No horn #harbor", "", "page_unported"),
-        reworded("Moored pier", "# Moored pier", "# Another pier", "page_unported"),
+        # The header still names the page.
+        reworded("Moored pier", "# Moored pier", "# Another pier"),
+        reworded("Moored pier", "A horn.", "Two horns."),
+    ],
+    # A unit that no page links to may go. One that a page links to by its name stays.
+    "linked_units": [
+        note("Cited quay", "Seen from the quay.", "\n\n## Observations\n- [finding] One bell ^one\n- [finding] Two bells ^two\n"
+             "- [finding] Three bells ^three\n- [finding] Four bells ^four"),
+        note("Citing pier", "As [[Cited quay#^two]] and [[Cited quay#^four|the last]] say."),
+        reworded("Cited quay", "\n- [finding] One bell ^one", ""),
+        reworded("Cited quay", " ^three", " ^third"),
+        reworded("Cited quay", "Two bells", "No bells"),
+        reworded("Cited quay", "\n- [finding] No bells ^two", "", "page_unported"),
+        reworded("Cited quay", " ^four", "", "page_unported"),
+        reworded("Citing pier", "[[Cited quay#^two]] and ", ""),
+        reworded("Cited quay", "\n- [finding] No bells ^two", ""),
     ],
     # A caller reads a link by its page's title and may write the title back.
     "links": [
@@ -513,6 +606,18 @@ CALLS[EDIT] = {
         reworded("Linked pier", f"Stands beside [[{TIDE}]].", "Stands alone.", "page_unported", unlinked_reason=None),
         reworded("Linked pier", "Stands beside", "Stood beside", unlinked_reason=None),
     ],
+    # The reason of a note that stood alone lapses once a connection comes and goes, and holds as long as none comes.
+    "lapsed": [
+        note("Left pier", "Seen from the pier."),
+        reworded("Left pier", "Seen", "Heard", unlinked_reason=None),
+        reworded("Left pier", "the pier", f"the pier near [[{TIDE}]]"),
+        reworded("Left pier", f" near [[{TIDE}]]", "", "page_unported", unlinked_reason=None),
+        reworded("Left pier", f" near [[{TIDE}]]", ""),
+        reworded("Left pier", "Heard", "Seen", unlinked_reason=None),
+        reworded("Left pier", "the pier", f"the pier near [[{TIDE}]]"),
+        reworded("Left pier", f" near [[{TIDE}]]", " at dusk"),
+        reworded("Left pier", "at dusk", "at dawn", unlinked_reason=None),
+    ],
     "sections": [
         note("Parted pier", "Intro.\n\n## Part one\nFirst.\n\n### Deeper\nDeep.\n\n## Part two\n\nSecond."),
         change("Parted pier", "replace_section", heading="Part one", new_text="More."),
@@ -522,7 +627,7 @@ CALLS[EDIT] = {
         change("Parted pier", "replace_section", "args_unported", heading="No such part", new_text="Lost."),
         change("Parted pier", "replace_section", heading="A new part", new_text="Of [[dockside memo]].",
                create_missing=True),
-        change("Parted pier", "replace_section", "page_unported", heading="Relations",
+        change("Parted pier", "replace_section", heading="Relations",
                new_text=f"- supports [[{TIDE}]]", create_missing=True),
     ],
     # Several changes in one save, each on the text that the one before it left.
@@ -579,6 +684,28 @@ CALLS[EDIT] = {
         claimed("Belled pier", "kept", "A bell", "args_unported", preview=True),
         reworded("Belled pier", "Seen from", "Heard from"),
     ],
+    # A claim that takes another one's place names the source that it rests on, by any of its names.
+    "sourced_claims": [
+        letter("First letter"),
+        looked_at("First letter"),
+        note("Told pier", "Seen from the pier.", UNIT + " ^one\n- [finding] Two bells"),
+        claimed("Told pier", "one", "No bell rings", unlinked_reason=None, as_of="2026-02-01",
+                links=[{"relation": "cites", "page": shown(0, "path")}]),
+        # Python finds no source by its short id.
+        claimed("Told pier", None, "Three bells ring", "name_unresolved", span="Two bells", unlinked_reason=None,
+                links=[{"relation": "cites", "page": shown(1)}]),
+        claimed("Told pier", None, "Three bells ring", span="Two bells", unlinked_reason=None,
+                links=[{"relation": "cites", "page": shown(0, "path")},
+                       {"relation": "derived_from", "page": "First letter"}]),
+        looked_at("Told pier"),
+        # Words do not name a claim with relations: the lines of its list are its fields.
+        claimed(shown(6), None, "Four bells ring", "name_unresolved", span="Three bells", unlinked_reason=None,
+                links=[{"relation": "cites", "page": shown(0, "path")}]),
+        add("Told pier", "Four bells ring"),
+        looked_at("Told pier"),
+        claimed(shown(9), None, "Five bells ring", span="Four bells", unlinked_reason=None, kind="decision",
+                category="requirement", links=[{"relation": "cites", "page": shown(0, "path")}]),
+    ],
     # A line keeps its tags and its context only where nothing but the category changes.
     "corrected": [
         note("Gated pier", "Seen from the pier.",
@@ -597,13 +724,42 @@ CALLS[EDIT] = {
         corrected("Gated pier", shown(5, "named_unit_ref_1"), "Two bells", "args_unported", tags=["quay"], context="at dusk"),
         corrected("Gated pier", shown(5, "named_unit_ref_1"), "Three bells", category="finding", context="at dawn"),
         corrected("Gated pier", "two", "Four bells", "name_unresolved"),
-        corrected("Gated pier", shown(5, "named_unit_ref_1"), "Four bells", "args_unported", as_of="2026-01-02"),
+        corrected("Gated pier", shown(5, "named_unit_ref_1"), "Four bells", "args_unported", verdict="confirmed"),
         # A claim under a heading keeps its kind and its rows, and may take several lines.
         corrected("Gated pier", shown(1, "unit_ref"), f"Keep two bells.\n\nThe [[{TIDE}]] says why.", tags=["pier"]),
         corrected("Gated pier", shown(1, "unit_ref"), "One bell.\n\n## Finding\n\nIt rang", "page_unported"),
         corrected("Gated pier", shown(1, "unit_ref"), "Keep one bell", "args_unported", links=[]),
         add("Gated pier", "A bell with a day", as_of="2026-01-02"),
-        corrected("Gated pier", shown(17, "unit_ref"), "Another day", "page_unported"),
+        corrected("Gated pier", shown(17, "unit_ref"), "Another day"),
+    ],
+    # A claim with another kind, day or verdict. A line that becomes a unit with a heading leaves its place, and only a
+    # day puts it into its section. A unit below that section's heading stays there while its words stay below its own.
+    "another_kind": [
+        note("Turned pier", "Seen from the pier.", UNIT + " ^one\n- [finding] Two bells #quay (at dusk) ^two"
+             "\n- [finding] Three bells ^three\n- [finding] A bell without a name\n- [finding] Another one\n\n## Later\n\nThe end."),
+        ("read_page", {"page": "Turned pier", "part": "units"}, None),
+        corrected("Turned pier", shown(1, "named_unit_ref_0"), "One bell", kind="hypothesis", verdict="confirmed",
+                  as_of="2026-01-02"),
+        corrected("Turned pier", shown(1, "named_unit_ref_1"), "Two bells", as_of="2026-01-02"),
+        corrected("Turned pier", shown(1, "named_unit_ref_2"), "Three bells", "args_unported", as_of="2026-01-02",
+                  verdict="confirmed"),
+        corrected("Turned pier", shown(1, "named_unit_ref_2"), "Three bells", "args_unported", kind="observation",
+                  as_of="2026-01-02"),
+        corrected("Turned pier", shown(1, "named_unit_ref_2"), "Three bells", "args_unported", kind="observation", as_of=""),
+        ("read_page", {"page": "Turned pier", "part": "units"}, None),
+        corrected("Turned pier", shown(7, "unnamed_id"), "A dated bell", category="question", as_of="2026-01-03"),
+        # The unit that a day made: other words, another day, a verdict, another kind, and a line again.
+        corrected("Turned pier", shown(1, "named_unit_ref_1"), "Two bells ring\n\nAt dusk.", tags=["quay"]),
+        corrected("Turned pier", shown(1, "named_unit_ref_1"), "Two bells ring", as_of="2026-01-04", verdict="qualified"),
+        corrected("Turned pier", shown(1, "named_unit_ref_1"), "Two bells ring", "args_unported"),
+        corrected("Turned pier", shown(1, "named_unit_ref_1"), "Two bells\n\n#### Ring", "page_unported"),
+        corrected("Turned pier", shown(1, "named_unit_ref_1"), "Two bells ring", kind="decision"),
+        corrected("Turned pier", shown(1, "named_unit_ref_1"), "Two bells", "args_unported", kind="observation"),
+        assessed("Turned pier", unit="two", verdict=""),
+        corrected("Turned pier", shown(1, "named_unit_ref_1"), "Two bells", kind="observation", as_of=""),
+        corrected("Turned pier", shown(1, "named_unit_ref_0"), "One bell", verdict="", as_of=""),
+        corrected("Turned pier", shown(1, "named_unit_ref_0"), "One bell", kind="observation"),
+        corrected("Turned pier", shown(1, "named_unit_ref_2"), "Three bells", kind="no such kind", back="args_unported"),
     ],
     # A verdict and a day to check a claim by change without its words.
     "assessed": [
@@ -615,17 +771,76 @@ CALLS[EDIT] = {
         assessed("Weighed pier", unit=shown(1, "unit_ref"), verdict="qualified", check_by="2026-02-03"),
         assessed("Weighed pier", unit="kept", check_by=""),
         assessed("Weighed pier", unit="kept", verdict="", check_by="2026-03-04"),
-        assessed("Weighed pier", "page_unported", unit="one", verdict="confirmed"),
         assessed("Weighed pier", "args_unported", unit="kept", verdict="confirmed", links=[]),
         assessed("Weighed pier", "name_unresolved", unit="none", verdict="confirmed"),
+        assessed("Weighed pier", "args_unported", unit="kept", verdict="confirmed", kind="hypothesis"),
+        assessed("Weighed pier", unit="kept", verdict="qualified", kind="Decision"),
+        # A line has no verdict. It takes one with the kind that the caller names, and goes to the end of the page.
+        reworded("Weighed pier", "One bell #harbor ^one", "One bell #harbor (at dusk) ^one\n- [finding, open] Two bells"),
+        assessed("Weighed pier", "args_unported", unit="one", verdict="confirmed"),
+        assessed("Weighed pier", "args_unported", unit="one", verdict="confirmed", kind="observation"),
+        assessed("Weighed pier", unit="one", verdict="confirmed", kind="hypothesis"),
+        assessed("Weighed pier", span="Two bells", check_by="2026-02-03", kind="hypothesis"),
+        add("Weighed pier", "A bell with a day", as_of="2026-01-02", anchor="dated"),
+        assessed("Weighed pier", unit="dated", verdict="confirmed"),
+    ],
+    # A line's name stays on its first paragraph when it gets a heading, and on the same block after that.
+    "block_names": [
+        note("Named pier", "Seen from the pier.", UNIT + " ^one\n- [finding] Two bells ^two\n- [finding] Three bells"),
+        ("read_page", {"page": "Named pier", "part": "units"}, None),
+        corrected("Named pier", shown(1, "named_unit_ref_0"), "One bell\n\n- By day\n- By night\n\nAt dusk.",
+                  kind="hypothesis"),
+        corrected("Named pier", shown(1, "named_unit_ref_0"), "At dawn.\n\nOne bell", kind="hypothesis"),
+        corrected("Named pier", shown(1, "named_unit_ref_0"), "At dawn.\n\nOne bell rings", tags=["quay"]),
+        corrected("Named pier", shown(1, "named_unit_ref_0"), "At dawn.\n\nAt noon.\n\nOne bell rings"),
+        assessed("Named pier", unit="one", verdict="confirmed"),
+        corrected("Named pier", shown(1, "named_unit_ref_0"), "At noon rings one bell."),
+        corrected("Named pier", shown(1, "named_unit_ref_1"), "```\nTwo bells\n```\n\nIn code.", kind="hypothesis"),
+        corrected("Named pier", shown(1, "named_unit_ref_1"), "- Two bells", kind="hypothesis"),
+        ("read_page", {"page": "Named pier", "part": "units"}, None),
+        corrected("Named pier", shown(10, "unnamed_id"), "```\nThree bells\n```", kind="hypothesis"),
+        corrected("Named pier", shown(1, "named_unit_ref_1"), "```\nTwo bells\n```", kind="hypothesis"),
     ],
     # A page that another one replaced is history.
     "superseded": [
         note("Early pier", "Seen from the pier."),
         ("supersede_note", {"note": "Early pier", "title": "Later pier", "why": "An invented change.",
                             "content": "Seen from the quay." + UNIT, "unlinked_reason": WHY}, None),
+        # Python changes no page that another one replaced, and so words these refusals itself.
         reworded("Early pier", "Seen", "Not seen", "page_unported"),
         change("Early pier", "set_tags", "page_unported", tags=["quay"]),
+        # The header of each of the two names the other one, and so connects the page that is current.
+        reworded("Later pier", "Seen", "Heard"),
+        note("Naming pier", "Seen from the pier.\n\n- supports: [[Early pier]]"),
+        reworded("Naming pier", "Seen", "Heard"),
+    ],
+    # What the text of a page relates it to, by a line of its prose, a row of a unit or a field of its header: a page, a
+    # unit, nothing or itself. The page at the other end says it too, and such a line is no plain link beside that.
+    "stated": [
+        note("Kept pier", "Seen from the pier.", UNIT + " ^kept\n- [finding] Two bells"),
+        note("Related pier", f"Seen from the pier.\n\n## Relations\n- supports [[{TIDE}]]\n"
+             f"- cites [[{FOG}|the log]]\n- depends_on [[No such page]]\n- refines [[Kept pier#kept]]\n"
+             "- refines [[Kept pier#lost]]\n- contradicts [[Related pier]]\n- answers [[Dockside memo]]"),
+        reworded("Related pier", "Seen", "Heard"),
+        reworded("Related pier", "- supports", "- refines"),
+        reworded("Kept pier", "Seen", "Heard"),
+        change("Kept pier", "set_tags", tags=["quay"]),
+        note("Loose pier", f"Seen from the pier.\n\n- cites: [[{FOG}]]\n- cites: [[{TIDE}]]\n"
+             "- see [[Kept pier]]"),
+        reworded("Loose pier", "Seen", "Heard"),
+        note("Beside pier", f"Beside [[{FOG}]].\n\n- supports: [[No such page]], and [[{TIDE}]]"),
+        reworded("Beside pier", f"Beside [[{FOG}]]", f"Near [[{FOG}]]"),
+        note("Rowed pier", "Seen from the pier.", "\n\n## Decision\n- category: requirement\n"
+             f"- relations: depends_on: [[{TIDE}]], refines: [[Kept pier#kept|the bell]]\n\nKeep the quay lit"),
+        reworded("Rowed pier", "Seen", "Heard"),
+        change("Rowed pier", "set_fields", "args_unported",
+               fields={"related": [f"[[{FOG}]]", "Kept pier", "Nowhere"]}),
+        change("Rowed pier", "set_fields", "args_unported", fields={"evidence": f"[[{TIDE}]]"}),
+        reworded("Rowed pier", "Heard", "Seen"),
+        reworded("Rowed pier", "refines: [[Kept pier#kept|the bell]]", "supports: [[Kept pier#kept|the bell]]"),
+        reworded("Rowed pier", "- category: requirement", "- id: quay\n- category: requirement"),
+        reworded("Rowed pier", f"depends_on: [[{TIDE}]]", f"depends_on: [[{FOG}]]"),
+        reworded("Kept pier", "Heard", "Seen"),
     ],
     # The owner's rules change only as a preview showed them.
     "reviewed": [
@@ -653,9 +868,33 @@ claims:
     "given_back": [
         reworded(TIDE, "invented harbor", "api_key: abcdef0123456789abcdef", "args_unported"),
         reworded(TIDE, "invented harbor", "old harbor", "args_unported", preview=True),
-        reworded(TIDE, "invented harbor", "invented harbor", "page_unported"),
+        reworded(TIDE, "invented harbor", "invented harbor", "args_unported"),
         reworded("No such page", "invented harbor", "old harbor", "name_unresolved"),
-        reworded("Marlowe Tide Cooperative", "fishes", "dredges", "page_unported", replace_all=True),
+    ],
+    # A page that Python asks for no relation: no review is kept, and the page of an Entity may have no unit.
+    "unreviewed_pages": [
+        reworded(COOP, "fishes", "dredges", replace_all=True),
+        reworded(COOP, "dredges", "fishes", replace_all=True, unlinked_reason=None),
+        change(COOP, "set_tags", tags=["harbor"]),
+        add(COOP, "It owns six boats", anchor="boats"),
+        ("read_page", {"page": COOP, "part": "units"}, None),
+        corrected(COOP, shown(4, "named_id_0"), "It owns seven boats"),
+        claimed(COOP, "boats", "It owns eight boats", unlinked_reason=None),
+        note("Old quay", f"Seen from the quay by [[{TIDE}]].", UNIT + "\n- [decision] Two bells ^two"),
+        claimed("Old quay", "two", "Three bells", unlinked_reason=None),
+        note("New quay", "As the [[Old quay]] says."),
+        # Python drops the reason of a page that it no longer reviews, and says so.
+        change("Old quay", "set_fields", "args_unported", fields={"status": "archived"}),
+        change("Old quay", "set_fields", "page_unported", fields={"status": "active"}, unlinked_reason=None),
+        change("Old quay", "set_fields", fields={"status": "archived"}, unlinked_reason=None),
+        reworded("New quay", "says", "said"),
+        reworded("Old quay", "Seen", "Looked at"),
+        reworded("Old quay", "Looked at", "Seen", unlinked_reason=None),
+        reworded("Old quay", "One bell", "Two bells"),
+        note_of("harbor", "Quays of the harbor", tags=["hub"]),
+        reworded("Quays of the harbor", "Seen", "Looked at"),
+        # The page is reviewed from this save on.
+        change("Quays of the harbor", "set_tags", "page_unported", tags=["harbor"]),
     ],
 }
 for tool, calls in CALLS.items():
@@ -680,7 +919,20 @@ def binary(tmp_path_factory) -> str:
 @pytest.fixture(scope="module")
 def captures(binary, tmp_path_factory) -> Callable[[str, str], dict[tuple[str, int], dict[str, Any]]]:
     """Each call of a tool with what Python made of it, and under ``made`` what the engine did."""
-    return functools.cache(lambda layout, tool: recorded(binary, tmp_path_factory, layout, tool))
+    @functools.cache
+    def held(layout: str, tool: str) -> dict[tuple[str, int], dict[str, Any]] | ChildProcessError:
+        try:
+            return recorded(binary, tmp_path_factory, layout, tool)
+        except ChildProcessError as error:
+            return error  # a recording takes minutes, and another one for the next test would end the same way
+
+    def asked(layout: str, tool: str) -> dict[tuple[str, int], dict[str, Any]]:
+        calls = held(layout, tool)
+        if isinstance(calls, ChildProcessError):
+            raise calls
+        return calls
+
+    return asked
 
 
 def placed(layout: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -689,6 +941,13 @@ def placed(layout: str, arguments: dict[str, Any]) -> dict[str, Any]:
     paths = {key: NESTED[path.partition("/")[0]] + path
              for key, path in named.items() if layout == "nested" and key.endswith("path")}
     return {**arguments, "arguments": {**named, **paths}} if paths else arguments
+
+
+def ran(command: list[str], environment: dict[str, str]) -> None:
+    """A step of the recording. What it printed stands in its failure, which every test of the calls then shows."""
+    step = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=environment)  # noqa: S603
+    if step.returncode:
+        raise ChildProcessError(f"the calls could not be recorded: {step.stdout[-1500:]}")
 
 
 def recorded(binary: str, tmp_path_factory, layout: str, tool: str) -> dict[tuple[str, int], dict[str, Any]]:
@@ -702,17 +961,20 @@ def recorded(binary: str, tmp_path_factory, layout: str, tool: str) -> dict[tupl
     for served in (cases, ["--saves", str(given)]):
         work = tmp_path_factory.mktemp("twin")
         child = [sys.executable, "-m", "write_conformance", "child", "--work", str(work), "--build", "open"]
-        subprocess.run([*child, "--layout", layout], check=True, env=environment)  # noqa: S603
+        ran([*child, "--layout", layout], environment)
         record = [sys.executable, str(HERE / "note_captures.py"), "--work", str(work), "--out", str(work / "twin.pickle")]
-        subprocess.run([*record, *served], check=True, env={**environment, "NOTE_CAPTURES": str(held)})  # noqa: S603
+        ran([*record, *served], {**environment, "NOTE_CAPTURES": str(held)})
     asked = [binary, "--exact", DRIVER, "--ignored", "--nocapture"]
-    subprocess.run(asked, check=True, env={**environment, "EVERMATTER_NOTE_CAPTURES": str(held)})  # noqa: S603
+    ran(asked, {**environment, "EVERMATTER_NOTE_CAPTURES": str(held)})
     calls = {}
     for path in sorted(held.glob("*.json")):
         call = json.loads(path.read_text(encoding="utf-8"))
         call["made"] = json.loads(path.with_suffix(".made").read_text(encoding="utf-8"))
         case, step = call["at"]
         calls[case.removeprefix(f"{tool}/"), step] = call
+    for path in held.glob("*.unprepared"):
+        case, step, says = json.loads(path.read_text(encoding="utf-8"))
+        calls[case.removeprefix(f"{tool}/"), step] = {"unprepared": says}
     return calls
 
 
@@ -731,8 +993,11 @@ PLANNED = [(layout, tool, case, step) for layout, tool, case, step in EVERY if S
 @pytest.mark.parametrize("tool", STEPS)
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_every_call_of_the_cases_is_compared(captures, layout, tool):
-    """Catches a case that the recording no longer serves, or a call of one that nobody looked at."""
-    assert set(captures(layout, tool)) == {(case, step) for case, steps in STEPS[tool].items() for step in steps}
+    """Catches a case that the recording no longer serves, a step before a call that Python refused, or a call that
+    nobody looked at."""
+    calls = captures(layout, tool)
+    assert not [(*at, call["unprepared"]) for at, call in calls.items() if "unprepared" in call]
+    assert set(calls) == {(case, step) for case, steps in STEPS[tool].items() for step in steps}
 
 
 @pytest.mark.parametrize(("layout", "tool", "case", "step"), EVERY)
