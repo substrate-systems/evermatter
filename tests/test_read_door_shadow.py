@@ -242,6 +242,39 @@ def test_a_warm_up_hides_neither_marks_nor_what_only_the_door_kept_back():
     assert compare(warming, whole, None).verdict == "worker_warming", "no marks to compare is no difference"
 
 
+SKILL = {"follow": "Run each step.", "skills": [{"name": "fog", "ref": "Knowledge Base/Skills/fog/SKILL.md"}], "mode": "default"}
+UNLISTED = {**SKILL, "files_unchecked": "read this page again"}
+LISTED = {**SKILL, "files": [{"path": "map.txt", "ref": "Knowledge Base/Skills/tide/map.txt", "size": 3}], "files_omitted": 1}
+ANOTHER = [{"name": "berth", "ref": "Knowledge Base/Skills/berth/SKILL.md"}]
+
+
+@pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
+    (UNLISTED, LISTED, "worker_warming", ("$.reply.skill.files",)),
+    (UNLISTED, SKILL, "worker_warming", ("$.reply.skill.files",)),
+    (UNLISTED, {**LISTED, "skills": ANOTHER}, "differs",
+     ("governance", "truth", "$.reply.skill.skills[].*:value", "$.reply.skill.skills[].ref:value", "worker_warming")),
+    (UNLISTED, {**LISTED, "follow": "Run no step."}, "differs", ("$.reply.skill.follow:value", "worker_warming")),
+    (UNLISTED, UNLISTED, "same", ()),
+    (LISTED, UNLISTED, "differs", None),
+    (SKILL, LISTED, "differs", ("governance", "$.reply.skill.files:extra", "$.reply.skill.*:extra")),
+    (UNLISTED, None, "differs", None),
+    (None, LISTED, "differs", None),
+], ids=["files", "no-files", "another-linked-skill", "another-follow-text", "both-alike", "engine-alone-unlisted",
+        "worker-without-the-mark", "engine-without-the-block", "worker-without-the-block"])
+def test_a_worker_that_could_not_list_a_skills_files_is_not_compared_on_them(worker, door, verdict, classes):
+    """Catches files that only the engine could list and that count as pages the caller may not see, and an excuse that
+    hides another linked skill or follow text."""
+    found = compare(*(mcp({**REPLY, **({} if block is None else {"skill": block})}) for block in (worker, door)),
+                    (["heat:a"], ["heat:a"]))
+    assert found.verdict == verdict
+    assert classes is None or set(found.classes) == set(classes)
+
+
+def test_a_worker_that_knows_neither_the_citations_nor_the_files_yet_says_both():
+    found = compare(mcp({**REPLY, "cited_by": UNAVAILABLE, "skill": UNLISTED}), mcp({**REPLY, "cited_by": CITED, "skill": LISTED}))
+    assert (found.verdict, found.classes) == ("worker_warming", ("$.reply.cited_by", "$.reply.skill.files"))
+
+
 HIDDEN = "Knowledge Base/Notes/Hidden.md"
 MOORINGS, FOG = (f"evermatter://memory/00000000-0000-4000-8000-0000000000{end}" for end in ("a1", "b2"))
 RECALL = {"user_summary": "Memory found one lead.", "turn_slice": {"items": [{"ref": MOORINGS, "title": "Moorings"}]}}
@@ -264,6 +297,7 @@ EXCUSES = {
     "unknown-marks": (REPLY, REPLY, None, {}),
     "cold-titles": ({**REPLY, "body": STORED}, {**REPLY, "body": SHOWN}, [{"kind": read_door.COLD_TITLES}], {}),
     "citations": ({**REPLY, "cited_by": WARMING}, {**REPLY, "cited_by": CITED}, [], {}),
+    "skill-files": ({**REPLY, "skill": UNLISTED}, {**REPLY, "skill": LISTED}, [], {}),
     "cut-search": ({"hits": [], "notice": "Still starting."}, {"hits": [{"path": PAGE}]}, [{"kind": read_door.CUT_SEARCH}], {}),
     "told-once": ({**RECALL, "vocabulary_delta": WORDS}, RECALL, [], {"recall": True}),
     "told-apart": ({**RECALL, "vocabulary_delta": WORDS, "omitted": ["map"]}, {**RECALL, "map": {"items": [{"ref": FOG}]}},
