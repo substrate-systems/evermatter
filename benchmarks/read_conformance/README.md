@@ -1,7 +1,7 @@
 # Read-path conformance scoreboard
 
 This package scores Evermatter's read operations (`read`, `records`, `recall`, `search`, and the lookups `browse`,
-`dataset`, `connect` and `address`) twice per case: once through Python, served in-process through the public MCP tool door (the oracle), and once through
+`dataset`, `connect`, `address`, `review` and `suggest`) twice per case: once through Python, served in-process through the public MCP tool door (the oracle), and once through
 the Rust engine `evermatter-read`. It reports, per operation and per case, whether the engine's reply and
 write intents match Python's. Porting work picks one failing diff class at a time from the table.
 
@@ -16,7 +16,7 @@ cases of `public_cases.jsonl` that name each. A case of `open` is served in `nes
 | `open` | store | Pages, three record collections, a tombstone and a just-saved page, with no governance rules. One collection finds its records by title: it holds two namesakes and a record without a number. |
 | `governed` | store | The same, plus a rule that makes the pattern pages confidential, so every read writes its receipt. |
 | `nested` | store | All that `open` holds, a source, and a collection with a row that cites one of the pages, in the layout that keeps them in a folder inside a larger vault. |
-| `shelf` | store | What the lookups ask for: linked pages, an entity that a page names in its words alone, a relation label that no registry has, two datasets, and a source with a web address. |
+| `shelf` | store | What the lookups ask for: linked pages, an entity that a page names in its words alone, a relation label that no registry has, two datasets, a source with a web address, and a page whose comments carry tags. |
 | `nested-shelf` | store | The same in the nested layout. |
 | `file` | file | A file-mode vault, the case the plan's D3 keeps in Python. It has no collection store, so the engine is never asked and its cases end `uncompared:engine_no_store`. |
 
@@ -90,8 +90,8 @@ own `_is_identifier_key`) and every `path` or `unit` in the engine's `records`. 
 reference or a link alone, so a record's path is also carried when Python's reply holds a value by which Python names
 that path (`refs` in the raw row: the index's reference, a collection's identity in the store, or a text with a link that
 Python resolves to the page). An overview names a file by its place below the folder. A lookup's record without a part
-stands for a page that decided something and that the reply need not name, so it is left out here, and the parity test of
-its operation compares it. The class blocks the switch
+stands for a page that decided something and that the reply need not name, so it is left out here, as is the record of a page
+that the call itself names. The parity test of its operation compares both. The class blocks the switch
 whatever else matches. The table opens with a banner when any case carries it, and `--compare` fails.
 
 The class `truth` is special in the same way. It marks a reply that is less true than Python's, however

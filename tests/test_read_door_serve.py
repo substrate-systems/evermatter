@@ -82,8 +82,8 @@ def ask(vault, tmp_path, monkeypatch):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
-            def request(_operation, args, **frame):
-                frames.append({"args": args, **frame})
+            def request(operation, args, **frame):
+                frames.append({"operation": operation, "args": args, **frame})
                 meanwhile()
                 return read_engine_client.EngineReply(
                     "served", None, answer, records=list(records), intents=list(intents))
@@ -362,6 +362,35 @@ def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, 
     assert door(OTHER)[0] == "served"
     ends = lambda: monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *_who, **_how: False)  # noqa: E731
     assert door(OTHER, before_append=ends)[::2] == ("governance_moved", [])
+
+
+@pytest.mark.parametrize(("reasons", "engine_says", "told"), [
+    (["deadline", "deadline", "name_unresolved"], ["none", "kept", "kept", "kept"], "warmed"),
+    (["deadline"] * 5, ["none", *["kept"] * 5], "unfinished"),
+    (["deadline"], ["none", "walks", "walks"], "walks"),
+    ([], ["walks", "walks"], "walks"),
+    (["governance"], ["none", "none"], "none"),
+], ids=["ends", "never ends", "refused by the system", "refused before", "no read may be answered"])
+def test_a_door_that_warms_up_has_the_folders_listed(ask, vault, monkeypatch, reasons, engine_says, told):
+    """Catches a start of the door without the listing, one that asks for it without end, and one that has an engine
+    without a listing walk the vault for each try."""
+    says, left, reads = iter(engine_says), iter(reasons), []
+
+    def request(_operation, args, *, rehearsal, **_frame):
+        assert rehearsal, "the engine's status counts what nobody asked for"
+        if args["page"].startswith("evermatter://"):
+            return read_engine_client.EngineReply("not_served", "refused")
+        reads.append(args["page"])
+        return read_engine_client.EngineReply("not_served", next(left))
+
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(
+        hard_bound_ms=100, request=request, listing=lambda: next(says)))
+    monkeypatch.setattr(egress, "emit_boundary_receipt", lambda *_, **__: pytest.fail("a receipt for nobody"))
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_RECORD_MEMORY", "off")
+    monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
+    monkeypatch.setattr(read_door, "BUDGET_MS", 60_000)
+    assert read_door_serve.prime() == told
+    assert len(reads) == len(reasons) and list(says) == []
 
 
 @pytest.mark.parametrize("change", [("store", "other", 7), ("store", "instance", 8), None])

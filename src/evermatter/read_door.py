@@ -27,9 +27,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-#: The rare reads: a folder, a dataset, how one page is connected, and which Sources hold a web address. No public tool is
-#: one of them alone, so the public read tool carries them, each as an operation of its own (``Routes``).
-LOOKUPS = ("browse_memory", "query_dataset", "connect_memory", "inspect_source_url")  # nosemgrep: ep-word-set -- the commands this protocol ports
+#: The rare reads: a folder, a dataset, how one page is connected, which Sources hold a web address, what a review finds,
+#: and a note prepared from its Sources. No public tool is one of them alone, so the public read tool carries them, each as
+#: an operation of its own (``Routes``).
+LOOKUPS = ("browse_memory", "query_dataset", "connect_memory", "inspect_source_url",  # nosemgrep: ep-word-set -- the commands this protocol ports
+           "review_memory", "compile_source")
 #: The commands a door can serve, each with its own switch (``switch``).
 COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context", *LOOKUPS)  # nosemgrep: ep-word-set -- the commands this protocol ports
 #: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).

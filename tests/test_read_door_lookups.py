@@ -7,6 +7,7 @@ The engine is the stand-in of ``test_read_door_serve``. ``native/test_read_door_
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 
@@ -18,6 +19,7 @@ from test_read_door_serve import OTHER, PAGE, ask  # noqa: F401 - the fixture is
 from test_read_door_shadow import halves, mcp, shadow  # noqa: F401 - the fixtures are used by name
 
 from evermatter import (
+    commands,
     read_door,
     read_door_search,
     read_door_serve,
@@ -26,7 +28,9 @@ from evermatter import (
     read_engine_browse_state,
     read_engine_connect_state,
     read_engine_dataset_state,
+    read_engine_review_state,
     read_engine_search_state,
+    read_engine_suggest_state,
     reply_judge,
 )
 from evermatter.collection_store import connection
@@ -52,6 +56,8 @@ def look(ask, vault, monkeypatch):  # noqa: F811
     monkeypatch.setattr(read_engine_dataset_state, "dataset_frame_state", lambda _root: {"of": "dataset"})
     monkeypatch.setattr(read_engine_connect_state, "connect_frame_state", lambda _root: {"of": "connect"})
     monkeypatch.setattr(read_engine_address_state, "address_frame_state", lambda _root: {"of": "address"})
+    monkeypatch.setattr(read_engine_suggest_state, "suggest_frame_state", lambda _root: {"of": "suggest"})
+    monkeypatch.setattr(read_engine_review_state, "review_frame_state", lambda: {"of": "review"})
     monkeypatch.setattr(read_door_search, "frame_state", lambda _root: ({"of": "search"}, []))
     return ask
 
@@ -74,10 +80,44 @@ def below(*names: str) -> list[dict]:
     return [{"path": f"{SHELF}/{name}", "fragment": json.dumps(name)} for name in names]
 
 
+def prepared(sources: list[str], connections: list[str], **more) -> dict:
+    """A note to prepare. It names its Sources without the extension, and the pages that it could cite with it."""
+    named = [path.removesuffix(".md") for path in sources]
+    return {
+        "suggested_note_type": "insight", "suggested_title": "Oak", "suggested_sources": named,
+        "suggested_connections": connections, "outline_scope": "optional_single_destination", "candidate_status": "unreviewed",
+        "outline_markdown": "# Oak", "semantic_compilation": {
+            "state": "unassessed", "full_source_reads": [{"tool": "read_memory", "args": {"path": path, "include_raw": True}} for path in sources],
+            "preparation_route": {"tool": "compile_source", "args": {"sources": sources}}},
+        "source_excerpts": [{"path": path, "title": "Oak", "excerpt": "Oak.", "excerpt_scope": "opening_only", "source_kind": "article"}
+                            for path in named], "warnings": [], **more}
+
+
+def history(*paths: str) -> dict:
+    """How a page changed, the oldest version first."""
+    versions = [{"path": path, "title": "Oak", "status": "active", "date": "2026-02-01", "transition": None, "claims": {
+        "title": "Oak", "type": "insight", "lede": "Oak.", "sections": [], "outline": []}} for path in paths]
+    return {"target_path": paths[-1], "truncation": [], "timelines": [{
+        "chain_id": paths[-1], "topic_anchor": paths[-1], "versions": versions,
+        "span": {"from": "2026-01-01", "to": "2026-02-01", "n_versions": len(paths)}}]}
+
+
+def tagged(*paths: str) -> dict:
+    return {"summary": {"shop": len(paths)}, "findings": [
+        {"path": path, "line_number": 3, "row_text": "Oak <!-- shop:quay -->", "tags": {"shop": "quay"}} for path in paths]}
+
+
+def suggested(*paths: str) -> list[dict]:
+    return [{"path": path, "title": "Oak", "type": "insight", "why": "semantic #1", "excerpt": "Oak."} for path in paths]
+
+
 BROWSE, OVERVIEW = {"path": SHELF, "mode": "list"}, {"path": SHELF}
 INBOUND = {"operation": "inbound-links", "target": "Oak"}
 ENTITY = {"operation": "resolve-entity", "name": "Oak"}
 URL = {"url": "https://example.test/oak"}
+LINKS = {"operation": "suggest-links", "path": PAGE}
+NOTE = {"sources": [OTHER]}
+CHANGED, TAGS = {"mode": "evolution", "path": PAGE}, {"mode": "provenance", "key": "shop"}
 
 
 def test_the_public_read_tool_brings_a_lookup_by_its_operation(monkeypatch):
@@ -94,40 +134,64 @@ def test_the_public_read_tool_brings_a_lookup_by_its_operation(monkeypatch):
 
     assert {operation: asked(operation) for operation in (
         "files.folders", "files.overview", "dataset.query", "connections.inbound_links", "connections.resolve_entity",
-        "connections.resolve_relation", "connections.suggest_links", "sources.by_url",
+        "connections.resolve_relation", "connections.suggest_links", "sources.by_url", "sources.compile",
+        "review.evolution", "review.provenance",
     )} == {
         "files.folders": "browse_memory", "files.overview": "browse_memory", "dataset.query": "query_dataset",
         "connections.inbound_links": "connect_memory", "connections.resolve_entity": "connect_memory",
         "connections.resolve_relation": "connect_memory", "connections.suggest_links": "connect_memory",
-        "sources.by_url": "inspect_source_url"}
+        "sources.by_url": "inspect_source_url", "sources.compile": "compile_source",
+        "review.evolution": "review_memory", "review.provenance": "review_memory"}
     assert asked("files.list") is asked("plans.status") is asked("files") is asked(7) is asked(None) is None
     assert asked("files.folders", tool="read_page") == "read_memory", "a tool of one command needs no operation"
+    assert asked(None, tool="list_review_items") == "review_memory", "the lists of a review have a tool of their own"
+    assert asked(None, tool="decide_review_item") is None, "and what decides one of them writes"
     assert asked("files.folders", path="/api/browse_memory") == "browse_memory"
     monkeypatch.setenv(SWITCH + "BROWSE_MEMORY", "off")
     assert "browse_memory" not in {**read_door_serve.shadowed().tools}.values()
 
 
-@pytest.mark.parametrize(("command", "arguments", "reply", "parts"), [
-    ("browse_memory", BROWSE, listing((PAGE, "file")), {"browse"}),
-    ("query_dataset", {"path": TABLE}, {"path": TABLE, "rows": []}, {"dataset"}),
-    ("connect_memory", INBOUND, {"target": PAGE, "inbound": [], "count": 0}, {"search", "connect"}),
-    ("inspect_source_url", URL, {"state": "none", "sources": [], "count": 0}, {"address"}),
-])
-def test_the_engine_gets_the_commands_own_arguments_and_the_state_of_its_operation(look, command, arguments, reply, parts):
-    """Catches a lookup that goes to the engine as the public tool spells it, or without the part that it is decided by."""
+@pytest.mark.parametrize(("command", "arguments", "reply", "operation", "beside"), [
+    ("browse_memory", BROWSE, listing((PAGE, "file")), "browse", set()),
+    ("query_dataset", {"path": TABLE}, {"path": TABLE, "rows": []}, "dataset", set()),
+    ("connect_memory", INBOUND, {"target": PAGE, "inbound": [], "count": 0}, "connect", {"search"}),
+    ("connect_memory", LINKS, suggested(PAGE), "suggest", {"search"}),
+    ("inspect_source_url", URL, {"state": "none", "sources": [], "count": 0}, "address", set()),
+    ("review_memory", CHANGED, history(PAGE), "review", {"search"}),
+    ("review_memory", TAGS, tagged(PAGE), "review", set()),
+    ("compile_source", NOTE, prepared([PAGE], [PAGE]), "suggest", {"search"}),
+], ids=["a folder", "a dataset", "links to a page", "links to suggest", "an address", "a history", "tags", "a note to prepare"])
+def test_the_engine_gets_the_commands_own_arguments_and_the_state_of_its_operation(
+        look, command, arguments, reply, operation, beside):
+    """Catches a lookup that goes to the engine as the public tool spells it, to another operation than the one that
+    answers it, or without the part that it is decided by."""
     records = [{"path": path, "whole": command == "query_dataset"} for path in (PAGE, TABLE)]
     assert look(command, arguments, reply, records)[0] == "served"
     frame = look.frames[-1]
-    assert frame["args"] == arguments
-    assert {name: part["of"] for name, part in frame["state"].items() if name != "read"} == {part: part for part in parts}
+    assert (frame["operation"], frame["args"]) == (operation, arguments)
+    parts = {name: part["of"] for name, part in frame["state"].items() if name != "read"}
+    assert parts == {part: part for part in {operation, *beside}}
     assert "surface" in frame["state"]["read"]
 
 
+def test_links_are_what_the_connections_are_asked_for_without_an_operation(look):
+    """Catches a call whose operation is the tool's own default, which the door leaves out of the frame: the engine would
+    prepare a note. Also a default of this tool that is not the default of the function which answers."""
+    defaults = read_door_serve._defaults("connect_memory")
+    assert defaults["operation"] == "suggest-links"
+    way, reply, _ = look("connect_memory", {**defaults, "path": PAGE}, suggested(OTHER), [{"path": OTHER}])
+    assert (way, reply) == ("served", suggested(OTHER))
+    assert look.frames[-1]["args"] == LINKS and look.frames[-1]["operation"] == "suggest"
+    links = inspect.signature(commands.op_suggest_links).parameters
+    assert {name: defaults[name] for name in ("limit", "scope")} == {name: links[name].default for name in ("limit", "scope")}
+
+
 def test_what_a_lookup_cannot_be_served_for_is_known_before_the_engine_works(look, monkeypatch):
-    """Catches a suggestion of links that waits for the engine's refusal, and a vault that moved while its state was read
-    or whose store is away, which ends as a fault of the door."""
-    assert look("connect_memory", {"operation": "suggest-links", "path": PAGE}, {})[0] == "args_unported"
+    """Catches a graph or a list for review that waits for the engine's refusal, and a vault that moved while its state was
+    read or whose store is away, which ends as a fault of the door."""
     assert look("connect_memory", {"operation": "graph-context", "path": PAGE}, {})[0] == "args_unported"
+    assert look("review_memory", {"mode": "stale"}, {})[0] == "args_unported"
+    assert look("review_memory", {}, {})[0] == "args_unported", "without a mode it lists what needs attention"
     assert look.frames == []
 
     def fails(error):
@@ -150,7 +214,11 @@ def test_what_a_lookup_cannot_be_served_for_is_known_before_the_engine_works(loo
     ("connect_memory", {"operation": "resolve-relation", "query": "holds"},
      {"candidates": [{"key": "part_of"}], "context": {"path": PAGE, "target": "Oak"}}, []),
     ("inspect_source_url", URL, {"state": "none", "url": URL["url"], "sources": [], "count": 0}, []),
-], ids=["a folder", "a file that no process could open", "an overview", "no link", "no page", "no Source"])
+    ("connect_memory", LINKS, [], []),
+    ("review_memory", CHANGED, {"target_path": PAGE, "timelines": [], "truncation": []}, []),
+    ("review_memory", TAGS, tagged(), []),
+], ids=["a folder", "a file that no process could open", "an overview", "no link", "no page", "no Source", "no link to suggest",
+        "no history", "no tag"])
 def test_what_is_of_no_single_page_leaves_while_the_governance_stands(look, vault, command, arguments, reply, records):
     """Catches a folder, a count or "there is none" that the door hands back because no record stands for it, and one that
     it lets go under a policy which changed after the frame was built."""
@@ -165,7 +233,11 @@ def test_what_is_of_no_single_page_leaves_while_the_governance_stands(look, vaul
     ("ask_memory", QUERY, {"user_summary": "Found 1 match.", "hits": [{"path": OTHER, "title": "Deploy"}]}, (logged([OTHER]),)),
     ("connect_memory", {"operation": "inbound-links", "target": "Deploy"}, {"target": OTHER, "inbound": [], "count": 0}, ()),
     ("browse_memory", {"path": SHELF, "mode": "list"}, {**listing((OTHER, "file")), "truncated": True, "next_cursor": "1"}, ()),
-], ids=["a count beside the listed rows", "a place in a ranking", "another page of the name", "a file after the cut"])
+    ("connect_memory", {**LINKS, "limit": 1}, suggested(OTHER), ()),
+    ("review_memory", {"mode": "evolution", "query": "oak", "limit": 1}, history(OTHER), ()),
+    ("compile_source", NOTE, prepared([OTHER], []), ()),
+], ids=["a count beside the listed rows", "a place in a ranking", "another page of the name", "a file after the cut",
+        "a better link", "a longer history", "a page that a note leaves out"])
 def test_a_page_that_only_decided_a_reply_holds_it_back_once_it_is_withheld(
         look, vault, monkeypatch, command, arguments, reply, intents):
     """Catches a reply that a page decided which it does not show. No record names that page. The page that the reply shows
@@ -193,8 +265,15 @@ def test_a_page_that_only_decided_a_reply_holds_it_back_once_it_is_withheld(
      {"unregistered_pressure": [{"count": 1, "examples": [{"path": OTHER, "anchor": None}]}]}, []),
     ("inspect_source_url", URL, {"state": "found", "sources": [{"path": OTHER}], "count": 1}, []),
     ("inspect_source_url", URL, {"state": "found", "sources": [], "same_bytes": {"path": OTHER}}, []),
+    ("connect_memory", LINKS, suggested(PAGE, OTHER), [{"path": PAGE}]),
+    ("review_memory", CHANGED, history(OTHER, PAGE), [{"path": PAGE}]),
+    ("review_memory", TAGS, tagged(PAGE, OTHER), [{"path": PAGE}]),
+    ("compile_source", NOTE, prepared([PAGE], [OTHER]), [{"path": PAGE}]),
+    ("compile_source", NOTE, prepared([PAGE], [], suggested_sources=[OTHER.removesuffix(".md")]), [{"path": PAGE}]),
+    ("compile_source", NOTE, prepared([OTHER], [PAGE], suggested_sources=[]), [{"path": PAGE}]),
 ], ids=["a file", "a sample", "a sample of another folder", "the largest", "the oldest", "an empty file", "a dataset", "a link",
-        "a mention", "an entity", "an example", "a Source", "the same bytes"])
+        "a mention", "an entity", "an example", "a Source", "the same bytes", "a link to suggest", "an earlier version", "a tag",
+        "a page to cite", "a Source of a note", "an excerpt"])
 def test_a_file_that_no_record_names_never_leaves(look, command, arguments, reply, records):
     """Catches a name that the engine shows and that nobody decided the release of."""
     assert look(command, arguments, reply, records)[::2] == ("unrecorded", [])
@@ -203,9 +282,11 @@ def test_a_file_that_no_record_names_never_leaves(look, command, arguments, repl
 def test_a_page_withheld_while_the_engine_looked_does_not_leave(look, vault):
     """Catches a listing whose files are decided by the state that the engine was sent."""
     deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
-    shown = "browse_memory", BROWSE, listing((PAGE, "file")), [{"path": PAGE}]
-    assert look(*shown)[0] == "served"
-    assert look(*shown, meanwhile=deny)[::2] == ("withheld", [])
+    asked = (("browse_memory", BROWSE, listing((PAGE, "file"))), ("connect_memory", LINKS, suggested(PAGE)),
+             ("review_memory", CHANGED, history(PAGE)), ("compile_source", NOTE, prepared([PAGE], [])))
+    assert [look(*shown, [{"path": PAGE}])[0] for shown in asked] == ["served"] * len(asked)
+    assert look(*asked[0], [{"path": PAGE}], meanwhile=deny)[::2] == ("withheld", [])
+    assert [look(*shown, [{"path": PAGE}])[::2] for shown in asked] == [("withheld", [])] * len(asked)
 
 
 def test_the_whole_text_of_a_dataset_is_decided_and_a_list_is_not(look, monkeypatch):
@@ -232,6 +313,8 @@ COUNTED = overview()
 RECOUNTED = overview(totals={"files": 3, "dirs": 1})
 #: A folder that only the engine names.
 FOUND = overview(tree=[*COUNTED["tree"], {"path": "hidden", "depth": 1, "sample_names": []}])
+#: Why a command whose one read was not compared may not be turned on.
+UNCOMPARED = f"too_many_not_compared: 1 of the 1 reads that the engine answered ({read_door_shadow.FILES_MOVED} 1)"
 
 
 @pytest.fixture
@@ -249,8 +332,8 @@ def looked(halves, monkeypatch):  # noqa: F811
     ([RECOUNTED, RECOUNTED], (200, mcp(COUNTED)), {"differs": 1}, "$.reply.totals.files:value"),
     ([FOUND, FOUND], (200, mcp(COUNTED)), {"differs": 1}, "governance"),
     ([FOUND, COUNTED], (200, mcp(COUNTED)), {"same": 1}, None),
-    ([RECOUNTED, None], (200, mcp(COUNTED)), {read_door_shadow.FILES_MOVED: 1}, None),
-    ([FOUND, FOUND], (500, b""), {read_door_shadow.FILES_MOVED: 1}, None),
+    ([RECOUNTED, None], (200, mcp(COUNTED)), {read_door_shadow.FILES_MOVED: 1}, UNCOMPARED),
+    ([FOUND, FOUND], (500, b""), {read_door_shadow.FILES_MOVED: 1}, UNCOMPARED),
 ], ids=["a file that came", "a file that the worker sees next", "a wrong count", "a folder that only the engine names",
         "a folder that went", "no door the second time", "no worker the second time"])
 def test_the_first_difference_of_a_lookup_is_read_once_more(looked, door, again, counts, blocks):
@@ -318,5 +401,6 @@ def test_the_names_of_a_lookups_fields_are_known_and_the_owners_are_not():
             for value in part:
                 yield from keys(value)
 
-    assert [key for key in keys([overview(), listing((PAGE, "file"))]) if reply_judge.name(key) == "*"] == []
+    replies = [overview(), listing((PAGE, "file")), suggested(PAGE), history(PAGE), prepared([PAGE], [PAGE]), tagged(PAGE)]
+    assert {key for key in keys(replies) if reply_judge.name(key) == "*"} == {"shop"}, "the key of a tag is the owner's"
     assert reply_judge.name("blade_width") == "*"

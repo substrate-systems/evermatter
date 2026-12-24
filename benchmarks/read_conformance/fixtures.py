@@ -266,7 +266,7 @@ def _kept(name: str, text: str) -> Step:
 
 
 # What the lookups ask for: a page that others link to, one that names an entity in its words alone, an entity with an
-# alias, a label that no registry has, two datasets, and a Source with a web address. It is a vault of its own, so that
+# alias, a label that no registry has, two datasets, a Source with a web address, and a page whose comments carry tags. It is a vault of its own, so that
 # nothing here moves the rank of a search or the leads of a recall in the others.
 SHELF: Sequence[Step] = (
     _note("Oak plane", "A plane with an oak body.\n\n## Observations\n- [finding] The iron holds its edge #planes"),
@@ -285,6 +285,8 @@ SHELF: Sequence[Step] = (
         "title": "How to set a plane", "source_kind": "article", "url": "https://tools.example/planes?page=2",
         "content": "Set the iron a hair proud of the sole.\n",
     }),
+    _note("Which plane to buy", "The jack plane first. <!-- shop:quayside season:spring -->\n\nThe block plane later. <!-- shop:elm -->"
+          "\n\n## Observations\n- [finding] A jack plane does most of the work #planes"),
 )
 
 

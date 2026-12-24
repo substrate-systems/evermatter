@@ -57,7 +57,8 @@ FINISH_SECONDS = (max(map(read_door.budget_ms, read_door.COMMANDS)) + read_door.
 LEAVE_SECONDS = STOP_SECONDS - 0.3
 
 
-#: How many replies wait for the worker's answer at most: the copies that the ingress sends at a time, and one sample.
+#: How many replies wait for the worker's answer at most: the copies of recalls that the ingress sends at a time, and one
+#: sample.
 HELD_REPLIES = 9
 
 
@@ -87,8 +88,6 @@ class Door:
         #: The replies that wait for their comparison, by the id of their copy: a served one until the worker was asked, and
         #: one that the worker answered from an earlier map until it was asked without that map.
         self._held: OrderedDict[str, Served] = OrderedDict()
-        #: The copy of the last served reply that was wrong, until both sides have read once more.
-        self.doubted: str | None = None
         #: The commands that this release's door leaves to the worker: where a served reply was wrong, and since when.
         #: The shadow's store keeps them for the next door, once it is there and takes them.
         self.withdrawn: dict[str, dict[str, Any]] = {}
@@ -104,6 +103,8 @@ class Door:
         self._running = 0
         self._started = time.monotonic()
         self._ready_after: float | None = None
+        #: What became of the engine's listing of the vault's folders at the start (``read_door_serve.prime``).
+        self.listing: str | None = None
         self._lock = threading.Lock()
         self._windows: list[float] = []
         self._passes: Counter[str] = Counter()
@@ -118,7 +119,7 @@ class Door:
 
         while True:
             try:
-                read_door_serve.prime()
+                listing = read_door_serve.prime()
                 from . import read_door_shadow, vault
 
                 routes = read_door_serve.routes()
@@ -147,7 +148,7 @@ class Door:
             if self._ending:
                 return
             self.routes, self.shadowed, self.shadow, self.waiting = routes, shadowed, shadow, None
-            self.withdrawn = withdrawn
+            self.withdrawn, self.listing = withdrawn, listing
             self._ready_after = time.monotonic() - self._started
         if withdrawn:
             log.warning("event=read_door_still_withdrawn commands=%s", json.dumps(withdrawn))
@@ -303,6 +304,7 @@ class Door:
                 # Those of them that the store has not taken: a door that starts again would serve them.
                 "withdrawn_unkept": sorted(self._unkept),
                 "ready_after_seconds": None if self._ready_after is None else round(self._ready_after, 2),
+                "listing": self.listing,
                 "served": self._served,
                 "passes": dict(sorted(self._passes.items())),
                 "records_dropped": 0 if self.link is None else self.link.dropped,
@@ -451,7 +453,8 @@ class Gate:
         a served read is repeated, so never a write.
 
         A served reply that was wrong is asked about once more, too. If the two differ again while nothing moved, this
-        release's door serves the command no longer. If not, the first result stands: the caller got that reply. A
+        release's door serves the command no longer. If not, the first result stands: the caller got that reply. The row
+        of the first copy says that it was wrong, so a door that has started again since knows it as well. A
         commit excuses no reply that shows what the caller may not see, so one of those confirms a first wrong reply at
         any store. Beside an earlier map that is a page which this door's own release step did not let go. One that it
         let go may be newer than the map, so there a commit leaves the pair not compared.
@@ -464,7 +467,9 @@ class Gate:
         stand in for the one that answered. The notice of failed saves is judged apart. When the first two differed in
         it, the engine answers once more for that alone, so that both were asked twice. Only a commit since then puts a
         new reply of the engine's in the place of the first. The ingress makes such a second read wait for its turn
-        (``read_door_ingress.MAP_PAUSE``), and the first reply waits here.
+        (``read_door_ingress.MAP_PAUSE``), and the first reply waits here. When a commit came meanwhile, or this process
+        never had that reply, two equal ones say nothing of it: an engine that was wrong may be right by now. Such a read
+        counts as not compared (``read_door_shadow.FIRST_REPLY_GONE``). Two that differ still count.
         """
         from . import media_brakes, read_door_serve, read_door_shadow, reply_judge, vault
 
@@ -520,13 +525,21 @@ class Gate:
                     compared = read_door_shadow.settled(compared, moved=moved, marked=marks is not None, again=again)
             wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
                 compared.verdict, compared.classes)
-            doubted = first is not None and first == DOOR.doubted
-            confirmed = first is not None and attempt.served and bool(wrong) and (
-                not moved or doubted and reply_judge.GOVERNANCE in wrong)
+            confirmed = first is not None and attempt.served and bool(wrong) and not moved
             if confirmed:  # before anything that can fail here
                 DOOR.withdraw(command, wrong)
+            earlier = None if first is None else DOOR.shadow.compared(first)
+            doubted = sampled and earlier is not None and bool(
+                read_door_shadow.forbidding(earlier.verdict, earlier.classes))
+            if doubted and not confirmed and attempt.served and reply_judge.GOVERNANCE in wrong:
+                confirmed = True
+                DOOR.withdraw(command, wrong)
+            gone = (earlier is not None and held is None and compared is not None and compared.verdict == "same"
+                    and read_door_shadow.WORKER_BEHIND in (earlier.verdict, *earlier.classes))
+            if gone:
+                compared = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
             # When the first copy's row stands, it says that the read was not compared, or that the served reply was wrong.
-            stands = first is not None and (
+            stands = first is not None and not gone and (
                 compared is None or compared.verdict not in read_door_shadow.JUDGED or doubted and not confirmed)
             if stands:
                 pass
@@ -550,8 +563,6 @@ class Gate:
                 log.warning("event=read_door_served_another_reply command=%s classes=%s", command, json.dumps(wrong))
             if first is not None:
                 return False
-            if sampled:
-                DOOR.doubted = copy if wrong else None
             if behind:  # whatever else explains the difference as well
                 DOOR.hold(copy, Served(attempt, reply, before, took, uneven))
             return bool(wrong) or compared is not None and read_door_shadow.asks_again(compared)

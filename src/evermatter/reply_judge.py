@@ -75,8 +75,8 @@ _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter
     "files_unchecked", "follow", "hash", "incomplete", "message", "pictures", "pictures_unchecked", "ref", "referents",
     "signals", "skill", "skills",
 })
-# The fields of the lookups' replies that no type declares: a folder's overview, the connections of a page, and the Sources
-# that hold a web address.
+# The fields of the lookups' replies that no type declares: a folder's overview, the connections of a page, the Sources
+# that hold a web address, what a review finds, and a note prepared from its Sources.
 _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
     "binary", "bytes", "children_omitted", "counts", "depth", "dirs", "files_direct", "files_recursive", "frontmatter_pct",
     "junk", "kb", "largest", "markdown", "max_depth_seen", "md_links", "modified", "name_patterns", "oldest_unmodified",
@@ -90,6 +90,11 @@ _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own close
     "selected_relation", "target", "unregistered_pressure",
     "captured", "count", "discussion", "holds_content", "keeps_original", "max_upload_bytes", "raw_protected", "same_bytes",
     "url",
+    "chain_id", "claims", "date", "excerpt", "findings", "from", "lede", "n_versions", "outline", "query", "reason", "row_text",
+    "sections", "span", "summary", "tags", "target_path", "timelines", "to", "topic_anchor", "transition", "versions", "why",
+    "args", "candidate_status", "collection_folder", "domain", "excerpt_scope", "full_source_reads", "import_collection",
+    "include_raw", "outline_markdown", "outline_scope", "preparation_route", "semantic_compilation", "source_excerpts",
+    "source_kind", "suggested_connections", "suggested_note_type", "suggested_sources", "suggested_title", "tool", "warnings",
 })
 
 
@@ -225,17 +230,19 @@ _STATE_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed
 
 def names_a_page(key: Any) -> bool:
     """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, or the
-    reference by which a recall names each of its leads. The state of the vault is none."""
+    reference by which a recall names each of its leads."""
     from .governance import egress  # the one definition of a path-bearing key
 
-    return key == "ref" or key not in _STATE_FIELDS and egress._is_identifier_key(key)
+    return key == "ref" or egress._is_identifier_key(key)
 
 
 def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
-    """Every string under a key that names a page, with its collapsed path."""
+    """Every string under a key that names a page, with its collapsed path. What `generation` says of the vault's state is
+    no name. Anywhere else those keys are fields like any other."""
     if isinstance(value, dict):
+        state = _STATE_FIELDS if path.endswith(".generation") else ()
         for key, item in value.items():
-            if names_a_page(key):
+            if key not in state and names_a_page(key):
                 yield from ((f"{path}.{key}", text) for text in _strings(item) if text)
             else:
                 yield from _identifiers(item, f"{path}.{key}")

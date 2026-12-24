@@ -19,10 +19,12 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_service_ingress import _scope
 
 from evermatter import (
     media_brakes,
+    memory_settings,
     read_door,
     read_door_ingress,
     read_door_process,
@@ -34,12 +36,15 @@ from evermatter import (
     service_ingress,
     write_intake_notice,
 )
+from evermatter.governance import principal
 from evermatter.read_door_ingress import Rest
 from evermatter.read_door_process import DOOR, Gate
 from evermatter.service_ingress import ServiceIngress
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
 
+#: What the door asks itself between two reads. Most tests here say it themselves.
+MOMENT = read_door_shadow.moment
 PAGE = "Knowledge Base/Notes/Insights/deploy.md"
 REPLY = {"path": PAGE, "body": "Ship on Friday", "status": "active"}
 
@@ -140,7 +145,6 @@ def on(vault, monkeypatch):
     monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "read_memory", "query_records": "record_memory"}))
     monkeypatch.setattr(DOOR, "withdrawn", {})
     monkeypatch.setattr(DOOR, "_unkept", set())
-    monkeypatch.setattr(DOOR, "doubted", None)
     monkeypatch.setattr(DOOR, "_compares", True)
     service = Service(vault)
     monkeypatch.setattr(DOOR, "link", SimpleNamespace(marks=read_door.marks_of, record=service.recorded.extend, dropped=0))
@@ -607,18 +611,21 @@ EARLIER, LATER = mapped(MOORINGS, stale=True), mapped(MOORINGS, FOG)
 @pytest.fixture
 def recalls(on, monkeypatch):
     """Serve one recall and give the count of its comparison. ``worker`` has its replies in order, and one that is stale
-    has the mark of that. The engine answers ``later`` when it is asked once more: right, if nothing else is said."""
+    has the mark of that. The engine answers ``later`` when it is asked once more: right, if nothing else is said.
+    ``meanwhile`` runs before the worker's second reply."""
     monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "on")
     monkeypatch.setattr(DOOR, "routes", read_door.Routes({"recall_context": "activate_context"}))
     monkeypatch.setattr(DOOR, "_held", type(DOOR._held)())
 
-    def served(engine, *worker, lets_go=(MOORINGS, FOG), later=LATER):
+    def served(engine, *worker, lets_go=(MOORINGS, FOG), later=LATER, meanwhile=lambda: None):
         def in_door(attempt):
             attempt.command, attempt.lets_go = read_door.RECALL, set(lets_go).__contains__
             return mcp(engine if len(on.in_door) == 1 else later)
 
         def in_worker():
             reply = worker[len(on.in_worker) - 1]
+            if len(on.in_worker) == 2:
+                meanwhile()
             assert read_door.asked_again() and read_door.asked_anew() is (len(on.in_worker) == 2)
             if reply["map"]["stale"]:
                 read_door.left_behind()
@@ -670,6 +677,26 @@ def test_a_recall_that_the_worker_cannot_answer_without_its_earlier_map_is_not_c
 def test_an_earlier_map_in_the_second_read_neither_confirms_nor_clears_a_wrong_reply(on, recalls):
     """Catches a doubt that the worker's lag takes out of the count, or that it turns into a proof."""
     assert recalls(mapped(FOG), mapped(MOORINGS), EARLIER) == {"same": 0, "differs": 1}
+    assert DOOR.status()["withdrawn"] == {}
+
+
+@pytest.mark.parametrize("change", ["the level", "a rule of access"])
+def test_a_setting_or_rule_that_changes_before_the_second_answer_takes_no_recall_from_the_door(
+        on, recalls, vault, monkeypatch, change):
+    """Catches a right engine that loses the command because the person changed the level, or what a caller may see, after it
+    had answered: the worker's second answer comes from after that change."""
+    monkeypatch.setattr(read_door_shadow, "moment", MOMENT)
+
+    def changed():
+        if change == "a rule of access":
+            _deny_unrelated_folder_to_owner(vault)
+            return
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            memory_settings.op_memory_settings(vault, change={"involvement": "light"})
+
+    since = mapped(MOORINGS, FOG, state="Moored.")
+    found = recalls(LATER, EARLIER, since, later=since, meanwhile=changed)
+    assert found["same"] == found["differs"] == 0 and sum(found.values()) == 1, found
     assert DOOR.status()["withdrawn"] == {}
 
 
@@ -733,6 +760,29 @@ def next_door(on, monkeypatch):
 def clear(on):
     """What the owner posts: a command to have served again, or one to withdraw."""
     return lambda name: on.door._client.post(read_door.STATUS_PATH, content=name)
+
+
+def test_a_wrong_reply_still_counts_when_the_door_starts_again_before_the_second_read(on, next_door):
+    """Catches a wrong reply that a caller got and that no count shows, because the door that knew of it ended, and the next
+    one compared two right replies."""
+    def in_door(attempt):
+        if len(on.in_door) == 1:
+            return mcp(WRONG)
+        next_door()
+        return mcp(REPLY)
+
+    async def scenario():
+        async with on:
+            on.engine = in_door
+            assert await on.read(gets=WRONG) == "served"
+            await on.compared()
+
+    asyncio.run(scenario())
+    door = read_door_process.DOOR
+    assert door is not DOOR and len(on.in_door) == 2, "control: another door made the second comparison"
+    found = door.shadow.summary()["read_memory"]["this_release"]
+    assert (found["differs"]["count"], found["same"]["count"], found["sampled"]) == (1, 0, 1)
+    assert door.status()["withdrawn"] == {}
 
 
 def test_a_door_that_starts_again_leaves_a_withdrawn_command_to_the_worker(on, next_door, clear, monkeypatch):
