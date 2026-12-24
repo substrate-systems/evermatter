@@ -2140,10 +2140,13 @@ def fitted_recall(
     fitted = fit(size_left - room)
     if room and _finds(fitted) != _finds(recall_fit.Fitted(released, {})):
         # The notices give way to each find without room, and only as far as that lets the reply hold more finds.
-        forms = {level: fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]}
-        most = max(map(_finds, forms.values()))
-        if most > _finds(fitted):
-            form, fitted = next((level, found) for level, found in forms.items() if _finds(found) == most)
+        # A form that takes the room of a longer one gets the same reply, so only the longer one is tried.
+        rooms = {room: form}
+        for level in write_intake_recall.LEVELS[1:]:
+            rooms.setdefault(notices.room(level), level)
+        forms = {level: fitted if level == form else fit(size_left - taken) for taken, level in rooms.items()}
+        form = max(forms, key=lambda level: _finds(forms[level]))
+        fitted = forms[form]
     row = released.get("served_context_id")
     if "episode_due" in released and (fitted is None or "episode_due" in fitted.cut):
         episode_nudge.undelivered(vault_root)

@@ -13,6 +13,8 @@ import json
 import re
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -34,12 +36,14 @@ from test_write_intake_notice import (
 from evermatter import (
     auth_sessions,
     cloud_cell,
+    command_surface,
     disk_report,
     lexstore,
     recall_fit,
     working_set,
     write_intake,
     write_intake_notice,
+    write_intake_recall,
     write_intake_settle,
     writer_lease,
 )
@@ -84,9 +88,37 @@ def _call(server, vault: Path, who, tool: str, **arguments: Any) -> dict[str, An
     return json.loads(sent.content[0].text)
 
 
+@contextmanager
+def _each_room_fitted_once() -> Iterator[None]:
+    """A recall in here is fitted once for each room, and is the reply that wins when every form is tried."""
+    fit, send = recall_fit.fit, write_intake_recall.RecallNotices.send
+    asked, limits, sent = [], [], []
+
+    def fitting(released, added, limit, **options):
+        asked[:] = (released, added), options
+        limits.append(limit)
+        return fit(released, added, limit, **options)
+
+    def sending(self, reply, form):
+        def limit(level: int) -> int:
+            return limits[0] + self.room(write_intake_recall.WHOLE) - self.room(level)
+
+        every = [fit(*asked[0], limit(level), **asked[1]) for level in write_intake_recall.LEVELS]
+        best = max(range(len(every)), key=lambda level: command_surface._finds(every[level]))  # noqa: SLF001
+        sent.append((form, json.dumps(reply)) == (best, json.dumps(every[best].reply)))
+        return send(self, reply, form)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(recall_fit, "fit", fitting)
+        patch.setattr(write_intake_recall.RecallNotices, "send", sending)
+        yield
+    assert len(limits) == len(set(limits)), "a fit ran again for the same room"
+    assert all(sent), "another form lets the reply hold more"
+
+
 def _recall(server, vault: Path, who, packet: dict[str, Any], **arguments: Any) -> dict[str, Any]:
     """The server's recall reply for a released `packet`, beside the saves of `who`."""
-    with pytest.MonkeyPatch.context() as patch:
+    with _each_room_fitted_once(), pytest.MonkeyPatch.context() as patch:
         patch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
             vault, copy.deepcopy(packet)))
         reply = _call(server, vault, who, "recall_context", turn=fits.TURN, **arguments)
