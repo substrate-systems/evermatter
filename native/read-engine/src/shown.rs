@@ -117,7 +117,7 @@ impl<'a> Links<'a> {
             loose_paths: by_name(files.paths().map(|path| (key_of(path), path))),
             loose_stems: by_name(files.paths().map(|path| (stem_of(path), path))),
             loose_titles: by_name(files.titles()),
-            loose_unread: files.unread().collect(),
+            loose_unread: files.unread(&|| !control.late())?,
             manifests: RefCell::default(),
             found: HashMap::new(),
             names: None,

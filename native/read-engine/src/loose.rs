@@ -123,18 +123,27 @@ impl Files {
         })
     }
 
-    /// Each file whose title this port cannot read, with its text. A file that is gone by now has none.
-    pub fn unread(&self) -> impl Iterator<Item = (&str, Option<String>)> {
-        self.kept.iter().filter(|(_, kept)| kept.title == Title::Unread).map(|(path, _)| {
+    /// Each file whose title this port cannot read, with its text, while `live` holds. A file that is gone by now has
+    /// no text.
+    pub fn unread(&self, live: &dyn Fn() -> bool) -> Result<Vec<(&str, Option<String>)>, Reason> {
+        let mut found = Vec::new();
+        for (path, _) in self.kept.iter().filter(|(_, kept)| kept.title == Title::Unread) {
+            if !live() {
+                return Err(Reason::Deadline);
+            }
             let text = fs::read(self.root.join(path)).ok();
-            (path.as_str(), text.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
-        })
+            found.push((path.as_str(), text.map(|bytes| String::from_utf8_lossy(&bytes).into_owned())));
+        }
+        Ok(found)
     }
 
-    /// Whether a file has the title that `key` keys, or may have it.
-    pub fn titled(&self, key: &str) -> bool {
-        let may = |(path, text): (&str, Option<String>)| text.is_none_or(|text| may_hold(key, path, &text));
-        self.titles().any(|(held, _)| held == key) || self.unread().any(may)
+    /// Whether a file has the title that `key` keys, or may have it. The files that may are read while `live` holds.
+    pub fn titled(&self, key: &str, live: &dyn Fn() -> bool) -> Result<bool, Reason> {
+        if self.titles().any(|(held, _)| held == key) {
+            return Ok(true);
+        }
+        let unread = self.unread(live)?;
+        Ok(unread.iter().any(|(path, text)| text.as_deref().is_none_or(|text| may_hold(key, path, text))))
     }
 
     pub fn filed(&self, stem: &str) -> bool {
@@ -156,6 +165,10 @@ fn walk(rule: &Rule, deadline: Instant, before: &Titles, found: &mut Titles) -> 
     let mut folders = vec![(String::new(), true)];
     while let Some((folder, loose)) = folders.pop() {
         for entry in fs::read_dir(rule.root.join(&folder)).map_err(|_| Reason::NameUnresolved)? {
+            // At each name, for a vault can hold far more pictures than pages.
+            if Instant::now() >= deadline {
+                return Err(Reason::Deadline);
+            }
             let entry = entry.map_err(|_| Reason::NameUnresolved)?;
             let name = entry.file_name();
             let name = name.to_str().ok_or(Reason::NameUnresolved)?;
@@ -172,9 +185,6 @@ fn walk(rule: &Rule, deadline: Instant, before: &Titles, found: &mut Titles) -> 
             // No walk of Python's follows a link.
             if !kind.is_file() || !name.to_lowercase().ends_with(".md") || !(outside || name.starts_with('.')) {
                 continue;
-            }
-            if Instant::now() >= deadline {
-                return Err(Reason::Deadline);
             }
             if let Some(kept) = title_of(rule, &path, before.get(&path), deadline)? {
                 found.insert(path, kept);
@@ -293,6 +303,27 @@ mod tests {
         assert!(title == Some(Title::Key("old quay".into())));
     }
 
+    /// Catches a walk through a folder of pictures, or the reading of pages whose title nobody can read, that goes on
+    /// after the caller stopped waiting.
+    #[test]
+    fn a_walk_ends_in_time_where_no_file_is_a_page() {
+        let root = std::env::temp_dir().join(format!("evermatter-late-walk-{}", std::process::id()));
+        fs::create_dir_all(root.join("Pictures")).unwrap();
+        for at in 0..3 {
+            fs::write(root.join(format!("Pictures/{at}.png")), "").unwrap();
+        }
+        let rule = Rule { root: &root, managed: "Base", layers: &[], skipped: &[], append_only: &[] };
+        let later = Instant::now() + Duration::from_secs(60);
+        assert_eq!(Files::list(&rule, Instant::now()).err(), Some(Reason::Deadline));
+        assert_eq!(Files::list(&rule, later).unwrap().paths().count(), 0);
+
+        fs::write(root.join("odd.md"), "---\ntitle: !odd >-\n  Harbour\n  log\n---\n").unwrap();
+        let files = Files::list(&rule, later).unwrap();
+        assert_eq!(files.titled("harbour log", &|| false), Err(Reason::Deadline));
+        assert_eq!(files.titled("harbour log", &|| true), Ok(true));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Catches a lookup that keeps an old title after an edit, that misses a row file or a dot-named note, or that
     /// counts the projected file of a stored page.
     #[test]
@@ -313,7 +344,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(60);
         let ask = |name: &str| {
             let files = Files::list(&rule, deadline).unwrap();
-            (files.titled(&name.to_lowercase()), files.filed(name))
+            (files.titled(&name.to_lowercase(), &|| true).unwrap(), files.filed(name))
         };
         for title in ["Old quay", "High tide", "Draft"] {
             assert_eq!(ask(title), (true, false), "{title}");
