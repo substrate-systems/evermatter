@@ -246,13 +246,14 @@ def _entity(frame: dict[str, Any]) -> None:
     places = frame["save"]["inputs"]["places"]["paths"]
     frame["save"]["writes"].append({"kind": "create", "page": page, "text": text})
     places[page] = places[KELP]
+    del frame["save"]["inputs"]["entity_types"]
 
 
 @pytest.mark.parametrize(("edit", "refusal"), [
     (_entity, "page_unported"),
     (lambda frame: frame["save"]["inputs"]["places"].update(paths={}), "unplaced"),
     (lambda frame: frame["grant"].update(expires_ns=1), "no_lease"),
-], ids=["a new entity, whose name other pages mention", "a page whose place is guessed", "a lease that ended"])
+], ids=["a new entity, and no word of what names one", "a page whose place is guessed", "a lease that ended"])
 def test_a_plan_that_is_not_the_engines_to_commit_leaves_no_row(saves: dict[str, Planned], edit: Edit, refusal: str) -> None:
     """A person would miss the mentions of a new entity, or two computers would write one vault at once."""
     before = saves["note"].fresh()

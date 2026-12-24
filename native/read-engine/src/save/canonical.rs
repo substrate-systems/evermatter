@@ -4,7 +4,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::plan::{Base, Plan, Write};
-use super::{relations, Refusal};
+use super::{names, relations, Refusal};
 use crate::derive::unicode::{casefold, nfc, require_assigned, Version};
 use crate::edge::text::fields::{changed, claim, fields};
 use crate::edge::text::{shared, superseded, Body};
@@ -163,7 +163,9 @@ pub fn write(
             names_entities = true;
             let before = image.before.as_ref().and_then(|before| before.fields.as_deref());
             if image.before.is_none() || changed(before, held.json.as_deref()) {
-                return Err(Reason::PageUnported.into()); // pages that mention its new name then derive again
+                // The pages that mention its names derive again with the save (`super::derived`).
+                unicode.ok_or(Reason::PageUnported)?;
+                names::keep(tx, path, before)?;
             }
         }
         tx.execute(

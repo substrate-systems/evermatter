@@ -63,7 +63,7 @@ STEPS[CREATE] = {
 STEPS[EDIT] = {
     "replace_text": {0: None},
     "replace_section": {0: None},
-    "replace_body": {1: "args_unported"},  # it says that it may drop lines that other pages link to
+    "replace_body": {1: None},
     "stale_id": {2: "name_unresolved"},  # the page moved on
     "set_tags": {0: None},
     "set_fields": {0: None},

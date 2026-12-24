@@ -9,11 +9,12 @@ use super::graph::{lookup_keys, unit_anchor, Dependencies};
 use super::interpret::recognised;
 use super::land::{unit_key, Links};
 use super::markdown::Span;
-use super::names::{core, dash_words, identity_key, trims, visible_words};
+pub use super::names::identity_key;
+use super::names::{core, dash_words, term, trims, visible_words};
 use super::parse::Semantics;
 use super::unicode::{is_space, nfc, strip};
 use super::units::Unit;
-use super::Derived;
+use super::{Derivation, Derived};
 use crate::json::J;
 
 #[derive(Default)]
@@ -89,13 +90,33 @@ impl Index {
         words.split(' ').try_fold(from, |at, word| self.nodes[at].children.get(word).copied())
     }
 
-    fn find(&self, text: &[char], mask: &[Span]) -> Vec<Mention<'_>> {
+    /// `walk_index`: only the names `walks`, each with the spellings given and those that it has here.
+    pub fn of_walks<'w>(&self, walks: impl Iterator<Item = (&'w String, &'w BTreeSet<String>)>) -> Index {
+        let spellings = |(key, held): (&String, &BTreeSet<String>)| {
+            let mut names: BTreeSet<String> = held.clone();
+            if !key.contains(' ') {
+                names.extend(self.forms.get(key).into_iter().flatten().cloned());
+            } else if self.owners.contains_key(key) {
+                names.insert(key.clone());
+            }
+            (key.clone(), names.into_iter().collect())
+        };
+        Index::new(&walks.map(spellings).collect())
+    }
+
+    /// Every name that stands in the text, also one inside another.
+    fn matches(&self, text: &[char], mask: &[Span]) -> Vec<Match<'_>> {
         let words = visible_words(text, mask);
         let mut matches = self.spans(text, &words);
         let separated = dash_words(text, &words);
         if separated != words {
             matches.extend(self.spans(text, &separated));
         }
+        matches
+    }
+
+    fn find(&self, text: &[char], mask: &[Span]) -> Vec<Mention<'_>> {
+        let mut matches = self.matches(text, mask);
         matches.sort_by_key(|found| (found.span.0, std::cmp::Reverse(found.span.1)));
         let mut through = 0;
         let mut mentions = Vec::new();
@@ -185,6 +206,18 @@ impl Index {
 
 fn key(word: &[char]) -> String {
     identity_key(&word.iter().collect::<String>())
+}
+
+/// `name_mentions.keys_in_prose`. None for a page whose text this engine does not read as Python does.
+pub fn keys_in_prose(page: &Derivation, index: &Index) -> Option<BTreeSet<String>> {
+    let found = page.page.as_ref()?.reading.semantics.as_ref()?;
+    let keys = |mask: &[Span]| index.matches(&found.letters, mask).into_iter().map(|found| found.key.to_owned()).collect();
+    Some(found.prose.as_ref().map_or_else(BTreeSet::new, |prose| keys(&prose.mask)))
+}
+
+/// `name_mentions.candidate_query`.
+pub fn candidate_query(key: &str) -> String {
+    key.split(' ').map(term).collect::<Vec<_>>().join(" ")
 }
 
 /// `posixpath.normpath(posixpath.join(posixpath.dirname(path), target))`.

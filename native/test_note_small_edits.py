@@ -175,6 +175,36 @@ CALLS: dict[str, list[Step]] = {
         removed("No such pier", shown(5, "named_id_0"), "name_unresolved"),
         removed("Plain pier", shown(5, "named_id_0")),  # a link to the page alone names no unit
     ],
+    # An edit names the lines that it may drop: some that nobody cites, one that stays, and one that no page has.
+    "retired": [
+        note("Shed pier", "Seen from the pier.", LINES),
+        note("Shedding pier", "As the [[Shed pier]] says."),
+        listed("Shed pier"),
+        looked_at("Shed pier"),
+        change(shown(3), "replace_body", body=f"Seen again.{LINES}\n- [finding] Three bells",
+               retire_units=[shown(2, "named_unit_ref_0"), "*"]),
+        looked_at("Shed pier"),
+        change(shown(5), "replace_body", body="Seen again.\n\n## Observations\n- [finding] Four bells",
+               retire_units=[shown(2, "named_unit_ref_0"), shown(2, "named_unit_ref_1")]),
+        change("Shed pier", "replace_section", heading="Observations", new_text="- [finding] A gong", retire_units=[]),
+        change("Shed pier", "replace_text", edits=[{"old_text": "Four", "new_text": "Five"}], retire_units=["*"]),
+    ],
+    # Python says whose links then lead nowhere, also the page's own, and what becomes of a relation.
+    "retired_back": [
+        note("Torn pier", "Seen from the pier.", LINES),
+        note("Tearing pier", "As the [[Torn pier#^one]] says."),
+        claim("Torn pier", "Tar keeps the rope", "kept", relation=("supports", TIDE)),
+        listed("Torn pier"),
+        change("Torn pier", "replace_text", "args_unported", old_text="Seen", new_text="Heard", retire_units=[""]),
+        change("Torn pier", "set_tags", "args_unported", tags=["quay"], retire_units=["*"]),
+        change("Torn pier", "replace_text", "page_unported", old_text="Hemp rots — 港口 #quay (am späten Abend) ^two",
+               new_text="It was [[Torn pier#^two]]", retire_units=[shown(3, "named_unit_ref_1")]),
+        looked_at("Torn pier"),
+        change(shown(7), "replace_body", "page_unported", body="Seen.\n\n## Observations\n- [finding] One bell #harbor ^one",
+               retire_units=[shown(3, "named_unit_ref_2")]),
+        change("Torn pier", "replace_text", "page_unported", old_text="One bell #harbor ^one", new_text="Two bells #harbor",
+               retire_units=[shown(3, "named_unit_ref_0")]),
+    ],
     "filled": [
         note("Rated pier", f"Seen from [[{TIDE}]]." + ROWS),
         note("Rating pier", "As the [[Rated pier]] and the [[Rated pier#^one]] say."),
@@ -227,8 +257,10 @@ def test_the_engine_stores_and_answers_what_python_does(layout, tmp_path, capsys
     assert (board["different"], board["broken"]) == (0, [])
     assert {audit["state"] for audit in board["audits"].values()} == {"checked_pages_equal"}
     made = board["layouts"][layout]["commits"]
-    assert made.pop("core") == sum(step.expect == SAVED for case in SERVED for step in case.steps) > 0
-    assert made == {f"Python: {EDIT} args_unported": 3, f"Python: {EDIT} name_unresolved": 2}
+    # Python makes the edit that drops a line which a page links to.
+    assert made.pop("core") == sum(step.expect == SAVED for case in SERVED for step in case.steps) - 1 > 0
+    assert made == {f"Python: {EDIT} args_unported": 3, f"Python: {EDIT} name_unresolved": 2,
+                    f"Python: {EDIT} page_unported": 1}
 
 
 @pytest.fixture(scope="module", autouse=True)

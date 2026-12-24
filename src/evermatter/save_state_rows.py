@@ -40,6 +40,7 @@ from . import (
     relation_registry,
     relation_review,
     relayout_record,
+    save_state_entity_names,
     save_state_notes,
     semantic_contract,
     semantic_index,
@@ -521,6 +522,7 @@ def state(vault_root: Path, store: sqlite3.Connection) -> dict[str, object]:
         "relayouts": relayouts(vault_root, store),
         "policy": policy_scopes(vault_root),
         "entity_names": entity_names(vault_root, store),
+        "entity_types": save_state_entity_names.stated(vault_root),
         "loose_files": loose_files(vault_root, store),
         "places": places,
     }

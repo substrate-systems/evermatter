@@ -22,6 +22,7 @@ from .cases import (
     _line,
     _read,
     _reply,
+    _unit,
 )
 
 #: Lines with a name and one without, of which one is not ASCII.
@@ -60,6 +61,12 @@ def _fill(note: Any, row: str, take: str, expect: str = SAVED, **more: Any) -> S
     return _edit(note, "fill_row", expect, row=row, take=take, **more)
 
 
+def _retire(note: str, line: int, text: str) -> Step:
+    """Another line in the place of one, whose reference the third step of the case read."""
+    return _edit(note, "replace_text", old_text=_LINES.splitlines()[line], new_text=f"- [finding] {text} #slipway",
+                 retire_units=lambda replies: [_unit(line, 2)(replies), "*"])
+
+
 CASES: Sequence[Case] = (
     Case("edit_note/link_line", (  # twice in a row, and the second line is not ASCII
         _with_lines(_ROSTER), _link(_ROSTER, _TIDE, unit="planks"),
@@ -88,6 +95,12 @@ CASES: Sequence[Case] = (
     )),
     Case("edit_note/meanwhile_row", (
         _with_rows(_LONG, "- Long oar [take: ]"), _fill(_LONG, "long oar", "fine", meanwhile=(_line(_LONG),)), _read(_LONG),
+    )),
+    Case("edit_note/retired_lines", (  # Python names the page whose link to a line then leads nowhere
+        _create("Boom slip", "The boom is short.\n\n## Observations\n" + _LINES),
+        _create("Boom yard", "As [[Boom slip#^planks]] says.\n\n## Observations\n- [finding] The yard lies west #slipway"),
+        _read("Boom slip", "units"), _retire("Boom slip", 1, "The tar is gone"), _retire("Boom slip", 0, "The planks are gone"),
+        _read("Boom slip"), _read("Boom slip", "history"), _read("Boom yard"),
     )),
     Case("edit_note/small_edits_back", (  # Python words each refusal
         _with_lines(_UNICODE), _with_rows(_UNICODE, "- Hand pump [take: ]\n- Hand saw [take: ]"), _read(_UNICODE),
