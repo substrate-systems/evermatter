@@ -27,9 +27,11 @@ from unittest import mock
 from evermatter import (
     capabilities,
     command_surface,
+    commands,
     find,
     find_results,
     memory_refs,
+    public_surface,
     read_door,
     read_door_serve,
     read_door_state,
@@ -45,9 +47,11 @@ from evermatter.collection_store import connection, schema
 from evermatter.governance import principal
 from evermatter.read_door_process import DOOR
 
-# The surface that serves the public tools: which spelling a reply uses for its links depends on it.
+# The surface that serves the public tools: which spelling a reply uses for its links depends on it. It lists the tools
+# that the server's own surface lists, because a reply words a `next_action` only for a tool that its surface has.
 _PUBLIC = capabilities.ActiveSurfaceDescriptor(
-    surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public")
+    surface="mcp", profile="product", tier2_enabled=True, tool_shape="public",
+    product_commands=public_surface.public_surface().listed_names(commands.product_commands_for("mcp")))
 # The commands whose reads the door gives to an engine, by the engine's name for the operation. It serves no other.
 _COMMANDS = {op: SimpleNamespace(name=name) for name, (op, _) in read_door_serve._OPERATIONS.items()}  # noqa: SLF001
 SERVED = frozenset(_COMMANDS)
