@@ -179,6 +179,22 @@ import that is not finished yet: read its progress first and agree with the pers
 Run no command for an import, install nothing, and never upload a folder's files yourself.
 
 """
+#: The shared step fetches a file with a launcher, which this edition may not name, so it keeps the link alone.
+_RECOVER = """## Recover a stored original
+
+1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
+2. A file has no link when the reply gives none, or gives a `link` that is not a web address, such as a
+   blocked-credential notice. Never pass such a value on. Name the page, say that this file has no link, and say what
+   the person can do: on Evermatter Cloud, "Export everything" under "Your data" on their Home page holds every
+   stored original, when Home offers it; on a personal server, the reply's `path` names the file in their memory
+   folder.
+3. Otherwise give the person the reply's link. It opens while they are signed in: if it asks for sign-in, they sign
+   in, and only if the download does not start do they open the link again. This plugin has no download step, also
+   when a reply names one. When a link fails, read `if_transfer_fails` in the reply before you report it. Evermatter
+   answered the call, so never report it as down.
+
+To look at an image, use `media.image` instead; it needs no download.
+"""
 #: Rules on when to save and how to judge that a reply also carries, copied from the code that serves them.
 _GOAL_TIMING = f"For a goal you offer as a profile line: {domain_profiles.GOAL_WAIT}{domain_profiles.GOAL_MOVE_ON}".rstrip()
 _KEEP_TABLES = "\n".join(f"- {rule}" for rule in table_calls.KEEP_RULE.values())
@@ -270,10 +286,8 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
         (r"Save it with the person's own browser\n   \(the next section\), or save the text",
          "Ask the person for the text or the file,\n   or save the text"),
         (_section("Save the media behind a link"), ""),
-        (r"Give no download command\.",
-         "When a link fails, read `if_transfer_fails` in the\n   reply before you report it. Evermatter answered the call, so "
-         "never report it as down."),
         (r"(?m)^\| Open, check, rotate or close a governed session \|.*\n", ""),
+        (_section("Recover a stored original"), _RECOVER + "\n"),
     ),
     "references/importing.md": (
         (_section("Cloud prerequisites"), _CLOUD_IMPORT),
