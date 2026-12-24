@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::args::{clean_tags, has_plain_lines, is_plain, reason, Detail};
+use super::args::{clean_tags, has_plain_lines, is_plain, reason, retires, Detail};
 use super::edited::{live, replaced, sectioned, Position, View};
 use super::existing::{Edit, Held, Sides};
 use super::names::{settled, Resolver};
@@ -54,6 +54,7 @@ struct Wire {
     create_missing: Option<bool>,
     body: Option<String>,
     tags: Option<Vec<String>>,
+    retire_units: Option<Vec<String>>,
     unlinked_reason: Option<String>,
     review: Option<String>,
     preview: Option<bool>,
@@ -87,6 +88,8 @@ struct Call {
     /// Why the note has no relation (`unlinked_reason`).
     reason: Option<String>,
     review: Option<Previewed>,
+    /// The units that the new text may leave out.
+    retired: Option<Vec<String>>,
 }
 
 enum Change {
@@ -116,6 +119,7 @@ fn read(args: &Value, rules: &Rules) -> Result<Call, Refusal> {
             Change::Body(body)
         }
         (Action::SetTags, ((None, None), None, None), ((None, None, None), None, Some(tags))) => {
+            require(wire.retire_units.is_none(), ArgsUnported)?;
             Change::Tags(clean_tags(tags, rules)?)
         }
         (Action::ReplaceSection, ((None, Some(text)), None, None), ((Some(heading), position, made), None, None)) => {
@@ -139,7 +143,8 @@ fn read(args: &Value, rules: &Rules) -> Result<Call, Refusal> {
     let is_told = !matches!(&change, Change::Section { heading, .. } if !is_line(heading));
     require(is_told && is_line(strip(&wire.why)) && !strip(&wire.why).is_empty(), ArgsUnported)?;
     let review = wire.review.map(Previewed::read).transpose()?;
-    Ok(Call { note: wire.note, why: wire.why, change, reason: reason(wire.unlinked_reason)?, review })
+    let (reason, retired) = (reason(wire.unlinked_reason)?, wire.retire_units);
+    Ok(Call { note: wire.note, why: wire.why, change, reason, review, retired })
 }
 
 /// What the caller's words become on the page, and what the caller sees of the page.
@@ -254,6 +259,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     // An edit that changes nothing has no entry in the history.
     let has_new_tags = new.text.fields.get("tags") != held.text.fields.get("tags");
     require(new.text.body != held.text.body || has_new_tags, PageUnported)?;
+    retires(call.retired.as_deref(), &new.text.body)?;
 
     let (before, after) = (held.page(store, &vault, &held.text)?, held.page(store, &vault, &new.text)?);
     let (note, units) = (Side::of(&after, rules)?, units(&after)?);

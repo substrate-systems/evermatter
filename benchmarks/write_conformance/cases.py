@@ -423,7 +423,7 @@ CASES: tuple[Case, ...] = (
         _edit(_reply(-1, "id"), "replace_body", body="A rewritten memo.\n\n## Observations\n- [finding] Memo is rewritten #harbor\n",
               retire_units=["*"]),
         _read("Dockside memo"),
-    ), python=_PYTHONS),
+    )),
     Case("edit_note/stale_id", (
         _read(_TIDE), _observe(_TIDE, "The page moved on"),
         _edit(_reply(0, "id"), "replace_text", old_text="invented harbor", new_text="old harbor", expect="STALE_EDIT"),
@@ -479,6 +479,7 @@ CASES: tuple[Case, ...] = (
         _observe("Marlowe Tide Cooperative", "It owns six boats"),
         _observe("Marlowe Tide Cooperative", "It keeps the tide log", links=[{"relation": "supports", "page": _TIDE}]),
         _edit("Marlowe Tide Cooperative", "set_tags", tags=["harbor"]),
+        _edit("Marlowe Tide Cooperative", "set_fields", fields={"severity": "low"}, unlinked_reason=None),
         _read("Marlowe Tide Cooperative"), _read("Marlowe Tide Cooperative", "units"),
         _read("Marlowe Tide Cooperative", "history"), _read(_TIDE), _search("cooperative owns six boats"),
     )),
@@ -855,6 +856,7 @@ CASES: tuple[Case, ...] = (
 )
 
 from .cases_entity_links import CASES as _LINKED  # noqa: E402 (they build on the helpers above)
+from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
 from .cases_note_fields import CASES as _FIELDS  # noqa: E402
 from .cases_revert import CASES as _REVERT  # noqa: E402
 from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
@@ -862,5 +864,5 @@ from .cases_small_edits import CASES as _SMALL_EDITS  # noqa: E402
 from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
-CASES += _SUPERSEDE + _FIELDS + _SMALL_EDITS + _TYPED_NOTES + _LINKED + _SENSITIVITY + _REVERT
+CASES += _SUPERSEDE + _FIELDS + _SMALL_EDITS + _TYPED_NOTES + _LINKED + _SENSITIVITY + _REVERT + _NAMED_PAGES
 BY_ID = {case.id: case for case in CASES}

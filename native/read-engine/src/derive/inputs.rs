@@ -39,6 +39,9 @@ pub struct Inputs {
     pub breadth_tags: BTreeSet<String>,
     /// The spellings that name each Entity in prose, by the path of its page.
     pub entity_names: BTreeMap<String, Vec<String>>,
+    /// What makes an Entity of a page. None where Python did not state it, or where the vault has several vocabularies.
+    #[serde(default)]
+    pub entity_types: Option<EntityTypes>,
     /// Markdown files that a link may name though the store does not own them.
     pub loose_files: BTreeSet<String>,
     places: Places,
@@ -46,6 +49,22 @@ pub struct Inputs {
     /// The paths that were asked for and have no stated place.
     #[serde(skip)]
     pub unplaced: Unplaced,
+}
+
+/// Which pages name an Entity (`save_state_entity_names`).
+#[derive(Deserialize)]
+pub struct EntityTypes {
+    /// The folder of all Entities, with its slash, and the folders of the types in it.
+    pub prefix: String,
+    pub folders: BTreeSet<String>,
+    /// The types of an Entity's page.
+    pub hubs: BTreeSet<String>,
+    /// The words that name a type of Entity, and the case-folded names of the folders.
+    pub tokens: BTreeSet<String>,
+    pub names: BTreeSet<String>,
+    /// The field and its value that keep a page's names out of prose, and the field that names a vocabulary.
+    pub skip: (String, String),
+    pub scope_field: String,
 }
 
 /// What the vault's layout and policy say of the paths that the core asked Python for.

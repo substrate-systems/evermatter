@@ -3,7 +3,8 @@
 The core plans a save by what Python's registries, projections, files and decisions say, and it sees none of them change.
 A part that is stated once too often costs time; a part that is stale gives another answer than Python would. So each
 part has a basis here, the marks of all that it is read from, and a part whose marks moved is read again before the next
-save. How a part is read stands with its form: `save_state_rows`, `save_state_notes`, `save_state_sources`.
+save. How a part is read stands with its form: `save_state_rows`, `save_state_entity_names`,
+`save_state_notes`, `save_state_sources`.
 """
 
 from __future__ import annotations
@@ -166,6 +167,21 @@ def _entities(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     return tuple(pages), registry.generation()
 
 
+def _entity_types(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
+    """The types of Entities, the folder that they stand below, and which vocabulary a page of the vault belongs to."""
+    from . import entity_types, kbdir
+    from .governance import connector_boundary
+    from .vocabulary.registry import RegistryError
+
+    requirement = json.dumps(connector_boundary.read_requirement(root), sort_keys=True)  # as text, since dicts are no marks
+    try:
+        # The types themselves: the registries' generation moves only once somebody loads them.
+        types = entity_types.load_entity_types(root).fingerprint_value
+    except RegistryError:
+        types = None  # `save_state_entity_names.stated` then states none
+    return types, kbdir.managed_state(), requirement
+
+
 def _outside(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     return (_files(root, view),)
 
@@ -206,6 +222,7 @@ class _Part:
 
 
 def _parts() -> tuple[_Part, ...]:
+    from . import save_state_entity_names as names
     from . import save_state_notes as notes
     from . import save_state_rows as rows
     from . import save_state_sources as sources
@@ -214,6 +231,7 @@ def _parts() -> tuple[_Part, ...]:
         _Part("inputs", None, _registries, lambda root, _store: rows.rules(root)),
         _Part("inputs", "policy", _scopes, lambda root, _store: rows.policy_scopes(root)),
         _Part("inputs", "entity_names", _entities, rows.entity_names),
+        _Part("inputs", "entity_types", _entity_types, lambda root, _store: names.stated(root)),
         _Part("inputs", "loose_files", _outside, rows.loose_files),
         _Part("note", None, _registries, lambda root, _store: notes.rules(root)),
         _Part("note", "editor", _editor, lambda root, _store: notes.editor(root)),
