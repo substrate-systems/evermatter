@@ -551,6 +551,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         if titles:
             excused[read_door.COLD_TITLES] = titles
     if uneven or quotes:
+        # nosemgrep: ep-lexical-intent -- a key of the machine's own reply, not a word in a text
         mine, its = ({**reply, "diagnostics": _unsized(reply["diagnostics"])} if "diagnostics" in reply else reply
                      for reply in (mine, its))
     found = _differences(mine, its, left, kept)
@@ -999,7 +1000,7 @@ class Shadow:
                 "worker_ms, door_ms, timings",
                 f"AND (reason IS NULL OR reason = '{SAMPLED}') ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
             # A sample holds only replies that the door served, so its reads would show the waits too short.
-            "if_on_ms": self._waits(rows(
+            "if_on_ms": self._waits(values[0], rows(
                 "reason IS NULL, worker_ms, door_ms, timings",
                 f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
                 f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
@@ -1016,7 +1017,7 @@ class Shadow:
         return {phase: _shares(values) for phase, values in found.items()}
 
     @staticmethod
-    def _waits(rows: list[tuple[Any, ...]]) -> dict[str, Any]:
+    def _waits(command: str, rows: list[tuple[Any, ...]]) -> dict[str, Any]:
         """What a caller waits now, and would wait at most for the last reads if the door were asked first, for each budget
         that it could get. A copy has a longer budget than a caller. So it counts as served only if its engine answered in
         what the caller's budget leaves the engine, and the door ended within the whole. Any other read takes the longest
@@ -1028,8 +1029,9 @@ class Shadow:
         kept = RELEASE_MS + read_door.ENGINE_LATE_MS
         reads = [(worker_ms, door_ms, _least(door_ms, json.loads(timings or "{}"), kept) if served else None)
                  for served, worker_ms, door_ms, timings in rows]
-        means = ("the most that a caller would wait with the command on, for each time limit. The engine gets "
-                 f"{kept} ms less than the limit, and a read that is late for it also waits for the worker")
+        means = ("the most that a caller would wait with the command on, for each time limit. The limit of this command in "
+                 f"this release is {read_door.budget_ms(command)} ms. The engine gets {kept} ms less than the limit, and a "
+                 "read that is late for it also waits for the worker")
         return {"means": means, "worker": _shares([worker_ms for worker_ms, _, _ in reads])} | {
             f"budget_{budget}": _shares([
                 door_ms if least is not None and least <= budget

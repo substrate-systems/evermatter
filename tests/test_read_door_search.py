@@ -253,6 +253,17 @@ def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: 
     assert search()[0] == "served", "both slots are free again"
 
 
+@pytest.mark.parametrize(("command", "caller", "copy"), [
+    ("ask_memory", 2000, 5000), (read_door.RECALL, 2000, 5000), ("read_memory", 1000, 1000), ("record_memory", 1000, 1000)])
+def test_each_command_has_its_own_limit_and_the_status_names_it(shadow, command, caller, copy):  # noqa: F811
+    """Catches a limit that moves for every command when it was decided for one, and a status that leaves its reader to
+    guess which of the four limits is in force."""
+    assert (read_door.budget_ms(command), read_door.budget_ms(command, copy=True)) == (caller, copy)
+    shadow.keep([Read(command, compared=read_door_shadow.Compared("same"), input="a", worker_ms=900, door_ms=100)], [])
+    waited = shadow.summary()[command]["if_on_ms"]
+    assert f"in this release is {caller} ms" in waited["means"] and f"budget_{caller}" in waited
+
+
 def test_a_copy_may_take_longer_than_a_caller_waits(monkeypatch):
     """Catches a shadow that learns only that a search was late, and never which budget would do."""
     monkeypatch.setattr(read_door, "BUDGETS_MS", {"ask_memory": (700, 9000)})

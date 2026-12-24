@@ -73,7 +73,9 @@ OWNER = "owner"
 BUDGET_MS = 1000
 #: The commands with a budget of their own: what a caller may wait for, and what a copy may take. A copy keeps nobody
 #: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
-BUDGETS_MS = {"ask_memory": (1000, 5000), RECALL: (1000, 5000)}
+#: A late engine costs its limit and the worker's time, so a search and a recall get a limit well past the engine's own
+#: slow tail.
+BUDGETS_MS = {"ask_memory": (2000, 5000), RECALL: (2000, 5000)}
 SILENCE_MS = 200
 #: What the door leaves of that wait for a finished reply to reach the ingress.
 SEND_MS = 10
