@@ -10921,7 +10921,7 @@ def find_inbound_wikilinks(
 
     `visible` is a reader's view (see `egress.visible_page_filter`; `None`
     for the owner): uniqueness is then counted over the pages it admits, as
-    in a vault without the others. Only a basename that is shared is decided.
+    in a vault without the others.
 
     `target_has_no_file` says the target is a page that the vault holds but has no file yet (a
     store page that the projector has not written): the basename count includes it, so a bare
@@ -11198,7 +11198,7 @@ def _select_inbound_wikilinks(
     )
 
     stem_count = data.stem_counts.get(target_basename, 0)
-    if visible is not None and stem_count > 1:
+    if visible is not None and stem_count:
         stem_count = sum(
             1
             for rel in data.stem_paths.get(target_basename, ())

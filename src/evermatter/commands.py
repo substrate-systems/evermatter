@@ -57,6 +57,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 from typing_extensions import TypedDict
 
+from . import access as access_module
 from . import activation_conventions as activation_conventions_module
 from . import activation_result as activation_result_module
 from . import add as add_module
@@ -7342,8 +7343,9 @@ def op_list_inbound_links(
     relation_vocabulary_module.validate_candidate_limit(limit)
     target = _resolve_memory_identifier(vault_root, target)
     # The caller's view (`None` for the owner): a bare link counts when the
-    # target's basename is unique among the pages the caller may see.
-    visible = egress_module.visible_page_filter(vault_root)
+    # target's basename is unique among the pages the caller may see. A page in an
+    # `excluded` folder is no page for the owner either.
+    visible = access_module.outside_excluded(vault_root, egress_module.visible_page_filter(vault_root))
     try:
         target_norm = list_inbound_links_module.normalize_target(vault_root, target)
     except list_inbound_links_module.ListInboundLinksError as e:
@@ -7386,6 +7388,7 @@ def op_list_inbound_links(
         pages = inbound_pages_named(vault_root, match_target.removesuffix(".md"))
     else:
         pages = []
+    pages = [page for page in pages if not access_module.refuse_if_excluded(vault_root, page)]
     # Only a restricted caller hears a missing target as a withheld one; the filter, which a bound
     # store applies to every caller, decides the target pages that exist.
     restricted = egress_module.caller_restricted(vault_root)
@@ -7402,6 +7405,7 @@ def op_list_inbound_links(
         else:
             result = list_inbound_links_module.list_for_target(
                 vault_root, target_norm, visible=visible, governed=restricted,
+                lineage=not excluded_path(vault_root, target_norm),
             )
             payload = result.as_dict()
             if replaced := source_corrections.silence(vault_root):

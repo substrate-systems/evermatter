@@ -715,13 +715,17 @@ def near_titles(
 def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     """The stable memory ref of the page `value` names, for a parameter that takes only a ref.
 
-    A value that is a ref, or names no page that holds an id, is returned unchanged, so the
-    operation refuses it as before.
+    A value that is a ref, or names no page that holds an id and that the caller may see, is
+    returned unchanged, so the operation refuses it as before.
     """
     raw = str(value or "").strip()
     if memory_refs.names_reference(raw):
         return value
     path = resolve_page(Path(root), raw, field=field)
+    visible = _nameable(Path(root))
+    with egress.decide_without_receipt(Path(root)):
+        if visible is not None and not visible(path):
+            return value
     owner = memory_refs.read_reference_owner(Path(root), Path(root) / path)
     return memory_refs.memory_ref(owner) if owner else value
 
