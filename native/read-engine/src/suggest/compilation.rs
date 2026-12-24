@@ -309,7 +309,7 @@ fn nowhere(from: &Snapshot, links: &Links, name: &str) -> Result<bool, Reason> {
 
 /// Whether the folder of a path holds the path's name in other letters: decomposed as a Mac writes them, or as signs that
 /// stand for them. Python finds the file by any of them (`reserved_paths.resolve_physical_relative`).
-fn spelled_otherwise(path: &Path) -> Result<bool, Reason> {
+pub(crate) fn spelled_otherwise(path: &Path) -> Result<bool, Reason> {
     let folder = path.parent().ok_or(Reason::VaultLayout)?;
     let entries = match std::fs::read_dir(folder) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),

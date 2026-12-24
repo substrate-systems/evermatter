@@ -7,8 +7,8 @@
 //! The door computes the frame's `state.suggest` with the worker's own functions
 //! (`read_engine_suggest_state.suggest_frame_state`), beside the `state.search` of a search.
 
-mod compilation;
-mod coverage;
+pub(crate) mod compilation;
+pub(crate) mod coverage;
 mod links;
 mod related;
 

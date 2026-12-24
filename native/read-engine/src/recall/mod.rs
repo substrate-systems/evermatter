@@ -44,6 +44,8 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
 
+pub(crate) use work::links::{links as body_links, masked as without_code};
+
 use crate::ask::Client;
 use crate::protocol::{Reason, Record, Reply, Request, Status, StoreRef, Timings};
 use crate::read::{self, Reader};

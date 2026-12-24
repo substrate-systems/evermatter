@@ -12,7 +12,7 @@ use crate::read;
 use crate::resident::Resident;
 use crate::store::Window;
 
-use super::{claims, evolution, page, provenance, upkeep};
+use super::{activation, backlog, claims, evolution, page, provenance, stale, upkeep};
 
 /// The doors that a review comes in by.
 pub const DOORS: [&str; 1] = ["mcp"];
@@ -36,6 +36,9 @@ pub enum Admitted {
     Provenance(Box<provenance::Admitted>),
     Evolution(Box<evolution::Admitted>),
     Upkeep(Box<upkeep::Admitted>),
+    Backlog(Box<backlog::Admitted>),
+    Stale(Box<stale::Admitted>),
+    Activation(Box<activation::Admitted>),
 }
 
 /// The decisions that a review takes before its window opens. Each other mode stays with Python.
@@ -45,6 +48,9 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
         Some("provenance") => provenance::admit(request, &args).map(|admitted| Admitted::Provenance(Box::new(admitted))),
         Some("evolution") => evolution::admit(request, &args, resident).map(|admitted| Admitted::Evolution(Box::new(admitted))),
         Some("upkeep") => upkeep::admit(request, &args).map(|admitted| Admitted::Upkeep(Box::new(admitted))),
+        Some("unprocessed-sources") => backlog::admit(request, &args).map(|admitted| Admitted::Backlog(Box::new(admitted))),
+        Some("stale") => stale::admit(request, &args).map(|admitted| Admitted::Stale(Box::new(admitted))),
+        Some("activation") => activation::admit(request, &args).map(|admitted| Admitted::Activation(Box::new(admitted))),
         _ => Err(Reason::ArgsUnported),
     }
 }
@@ -54,6 +60,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window, reside
         Admitted::Provenance(admitted) => provenance::serve(request, admitted, window),
         Admitted::Evolution(admitted) => evolution::serve(request, admitted, window, resident),
         Admitted::Upkeep(admitted) => upkeep::serve(request, admitted, window),
+        Admitted::Backlog(admitted) => backlog::serve(request, admitted, window),
+        Admitted::Stale(admitted) => stale::serve(request, admitted, window),
+        Admitted::Activation(admitted) => activation::serve(request, admitted, window),
     }
 }
 

@@ -1733,7 +1733,7 @@ impl Run<'_> {
 }
 
 /// The page's own id when one valid row holds it and no other page does (`MemoryRefs._store_refs`).
-fn identity(reader: &Reader, path: &str) -> Result<Option<String>, Reason> {
+pub(crate) fn identity(reader: &Reader, path: &str) -> Result<Option<String>, Reason> {
     let (status, id, holders): (String, Option<String>, i64) = reader
         .conn
         .prepare_cached(

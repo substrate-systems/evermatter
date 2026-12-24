@@ -9,6 +9,8 @@ mod entity;
 mod inbound;
 mod relation;
 
+pub(crate) use relation::authored;
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::Deref;

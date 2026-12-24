@@ -19,7 +19,7 @@ const LINE_ENDS: [char; 10] =
 #[serde(deny_unknown_fields)]
 pub struct Config {
     title_chars: usize,
-    field_chars: usize,
+    pub(crate) field_chars: usize,
     /// How much of a Source is read for its excerpt.
     scan_chars: usize,
     /// The heading above the captured text.
@@ -129,7 +129,7 @@ fn routes(paths: &[&String]) -> Vec<(String, J)> {
 }
 
 /// `_clip`, in characters.
-fn clip(text: &str, most: usize) -> String {
+pub(crate) fn clip(text: &str, most: usize) -> String {
     if text.chars().count() <= most {
         return text.to_owned();
     }

@@ -307,7 +307,7 @@ impl<'a> Loader<'a> {
     }
 
     /// The stored pages whose bytes have `mark`.
-    fn marked(&self, mark: &str) -> Result<BTreeMap<String, ()>, Reason> {
+    pub(super) fn marked(&self, mark: &str) -> Result<BTreeMap<String, ()>, Reason> {
         let failed = self.reader.fail(Reason::StoreError);
         let mut pages = self
             .reader

@@ -3,7 +3,7 @@
 mod citations;
 mod continuity;
 pub mod corpus;
-mod links;
+pub(super) mod links;
 pub(super) mod methods;
 mod near;
 pub mod okapi;

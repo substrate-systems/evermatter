@@ -14,7 +14,7 @@ use crate::read;
 /// `context_refs.SCHEMES`. A store keeps a reference in the first one, and a row shows the last one.
 pub(crate) const SCHEMES: [&str; 2] = ["exomem://", "evermatter://"];
 /// `memory_refs.NAMESPACE`.
-const PAGE: &str = "memory/";
+pub(crate) const PAGE: &str = "memory/";
 /// `structured_collections.parse_row_ref`: the namespace of a row's reference, and the collection type of its row.
 const ROWS: [(&str, &str); 2] = [("record/", "records"), ("plan/", "planning")];
 

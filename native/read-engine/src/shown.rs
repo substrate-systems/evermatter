@@ -543,7 +543,7 @@ pub fn without_suffix(text: &str) -> &str {
 }
 
 /// A link target's page as resolution keys it, and its anchor (`vault.split_wikilink_target`, `wikilink_page_key`).
-fn page_key(target: &str) -> (String, &str) {
+pub(crate) fn page_key(target: &str) -> (String, &str) {
     let mut target = strip(target);
     if let Some(inner) = target.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]")) {
         target = strip(inner);
@@ -644,7 +644,7 @@ pub(crate) fn links_outside_code(text: &str) -> Vec<Span> {
 }
 
 /// `vault._mask_code_spans`: the text's bytes with each byte of code blanked, line ends kept.
-fn without_code(text: &str) -> Vec<u8> {
+pub(crate) fn without_code(text: &str) -> Vec<u8> {
     let mut masked = text.as_bytes().to_vec();
     let blank = |masked: &mut [u8]| masked.iter_mut().filter(|byte| **byte != b'\n').for_each(|byte| *byte = b' ');
     // The open fence: its character and length.

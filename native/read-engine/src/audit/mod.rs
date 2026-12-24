@@ -7,9 +7,12 @@
 mod contradictions;
 mod corpus;
 mod dates;
-mod dump;
+pub(crate) mod dump;
+mod fields;
 mod finding;
+mod header;
 mod indexes;
+mod links;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -29,7 +32,7 @@ use crate::search;
 use crate::silence::Silence;
 use crate::store::{Window, STORE_FILE};
 
-use corpus::Corpus;
+use corpus::{Asks, Corpus};
 use finding::{Finding, Outcome};
 
 /// The `audit` part of a request's `state`.
@@ -44,6 +47,10 @@ pub struct State {
     indexes: Option<indexes::State>,
     #[serde(default)]
     contradictions: Option<contradictions::State>,
+    #[serde(default)]
+    links: Option<links::Rules>,
+    #[serde(default)]
+    fields: Option<fields::State>,
 }
 
 /// What every group of checks reads.
@@ -76,39 +83,67 @@ const fn stage(names: &'static [&'static str]) -> Stage {
 }
 
 /// The stages in the order in which `audit.audit` runs them.
-const STAGES: [Stage; 19] = [
+const STAGES: [Stage; 42] = [
+    stage(&["broken_wikilink", "forward_reference"]),
+    stage(&["orphan_entity"]),
     stage(&["uncompiled_episode"]),
+    stage(&["unresolved_source_citation"]),
     stage(&["index_drift"]),
+    stage(&["tag_inconsistency"]),
+    stage(&["frontmatter_compliance"]),
+    stage(&["entity_type_unregistered"]),
+    stage(&["relationship_role_unmapped"]),
+    stage(&["unregistered_project_key"]),
+    stage(&["project_binding"]),
     stage(&["embedding_drift"]),
     stage(&["graph_drift"]),
+    stage(&["reference_identity"]),
     stage(&["relevance_pairs_pending"]),
     stage(&["unfinished_experiments"]),
     stage(&["prediction_window"]),
     stage(&["question_aging"]),
+    stage(&["supersession_integrity"]),
     stage(&[contradictions::CATEGORY]),
+    stage(&["owner_relation_missing"]),
+    stage(&["relation_registry"]),
+    stage(&["relationship_orphan"]),
+    stage(&["relation_generic_share"]),
+    stage(&["missing_sources"]),
+    stage(&["derivation_double_counting"]),
     stage(&["governance_receipts"]),
     stage(&["bridge_review"]),
     stage(&["duplicated_sidecar"]),
     stage(&["semantic_recall_isolation"]),
+    stage(&["path_variants"]),
+    stage(&["outside_name_advice"]),
+    stage(&["owner_identity"]),
     Stage { names: &["skill_findings"], covered_first: true },
     stage(&["duplicate_content", "duplicate_source_url"]),
     stage(&["collection_view_corrections"]),
     stage(&["collection_import_gaps"]),
     stage(&[indexes::HELD]),
     stage(&["original_fixity"]),
+    stage(&["source_pointer_drift"]),
+    stage(&["source_identity_conflict"]),
+    stage(&["source_correction_unanswered"]),
 ];
 
 type Serves = fn(&str) -> bool;
 type Check = fn(&Corpus, &State, &BTreeSet<String>) -> Result<Vec<(&'static str, Outcome)>, Reason>;
 
-/// Each group of checks that reads no vector and no graph: whether it answers a category, and its answer to those of a
+/// Each group of checks that reads no vector: whether it answers a category, and its answer to those of a
 /// call.
-const GROUPS: [(Serves, Check); 2] = [(dates::serves, dates::check), (indexes::serves, indexes::check)];
+const GROUPS: [(Serves, Check); 4] = [
+    (dates::serves, dates::check),
+    (indexes::serves, indexes::check),
+    (links::serves, links::check),
+    (fields::serves, fields::check),
+];
 
 pub struct Admitted {
     read: read::State,
     state: State,
-    /// What the vectors and the graph are read by. None for a call that reads neither.
+    /// What the graph and the vectors are read by. None for a call that reads neither.
     search: Option<search::State>,
     wanted: BTreeSet<String>,
     full: bool,
@@ -147,11 +182,13 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     if !(0..=state.common.most_samples).contains(&samples) {
         return Err(Reason::ArgsUnported);
     }
-    let mut search = None;
-    if wanted.contains(contradictions::CATEGORY) {
-        let (_, opened) = search::open(request, &DOORS)?;
-        state.contradictions.as_ref().ok_or(Reason::BadFrame)?.admit(&state.common.today, &opened)?;
-        search = Some(opened);
+    let swept = wanted.contains(contradictions::CATEGORY);
+    let search = match swept || fields::searches(&wanted) {
+        true => Some(search::open(request, &DOORS)?.1),
+        false => None,
+    };
+    if let Some(search) = search.as_ref().filter(|_| swept) {
+        state.contradictions.as_ref().ok_or(Reason::BadFrame)?.admit(&state.common.today, search)?;
     }
     Ok(Admitted { read, state, search, wanted, full, samples })
 }
@@ -162,9 +199,18 @@ pub fn serve(
     let (read, state) = (&admitted.read, &admitted.state);
     let control = window.control();
     read::custody_known(window, read, &control)?;
-    let swept = state.contradictions.as_ref().zip(admitted.search.as_ref());
+    let swept = state.contradictions.as_ref().filter(|_| admitted.wanted.contains(contradictions::CATEGORY));
+    let swept = swept.zip(admitted.search.as_ref());
     if let Some((rules, search)) = swept {
         rules.open(window, search)?;
+    }
+    // The catalogue of the owner's marks opens before the store, so that no page is older than its row there.
+    let catalogue = state.fields.as_ref().and_then(|fields| fields::catalogue(fields, &admitted.wanted)).map(Path::new);
+    for name in links::sidecars(state, &admitted.wanted).into_iter().chain(catalogue) {
+        if !window.granted(name) {
+            return Err(Reason::IndexMissing);
+        }
+        window.read(name)?;
     }
     window.read(Path::new(STORE_FILE))?;
     for name in state.indexes.iter().flat_map(|indexes| indexes::files(indexes, &admitted.wanted)) {
@@ -175,7 +221,11 @@ pub fn serve(
     let window: &Window = window;
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state: read };
     let loader = Loader::new(&reader, &control)?;
-    let corpus = Corpus::new(&reader, &loader, window, &state.common);
+    let asks = Asks {
+        names: admitted.wanted.iter().any(|name| links::serves(name)),
+        faults: admitted.wanted.iter().all(|name| fields::serves(name)),
+    };
+    let corpus = Corpus::new(&loader, &state.common, window, admitted.search.as_ref(), asks)?;
     let mut found = BTreeMap::new();
     for (serves, check) in GROUPS {
         if admitted.wanted.iter().any(|name| serves(name)) {

@@ -215,7 +215,7 @@ fn label(written: &str) -> Result<String, Reason> {
 
 /// `_authored_note_relation_label`: the label as a list item of the page writes it. The graph's rows keep its hyphens
 /// as underscores.
-fn authored(line: &str) -> Option<&str> {
+pub(crate) fn authored(line: &str) -> Option<&str> {
     // What `[a-z]` takes in a pattern of Python that ignores case.
     let letter = |c: char| c.is_ascii_alphabetic() || matches!(c, '\u{130}' | '\u{131}' | '\u{17f}' | '\u{212a}');
     let item = line.trim_start_matches(fold::is_space).strip_prefix(['-', '*', '+'])?;

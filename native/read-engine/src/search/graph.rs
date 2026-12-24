@@ -30,9 +30,9 @@ pub struct Config {
     /// `epistemic_graph.CANDIDATE_STATUS`.
     pub candidate: String,
     /// Each registered relation by its key.
-    relations: HashMap<String, Relation>,
+    pub(crate) relations: HashMap<String, Relation>,
     /// The key that each other spelling stands for.
-    aliases: HashMap<String, String>,
+    pub(crate) aliases: HashMap<String, String>,
     /// The shipped relations, and what a page can write before one's key.
     core: HashSet<String>,
     core_prefix: String,
@@ -70,7 +70,7 @@ impl Config {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Relation {
+pub(crate) struct Relation {
     label: String,
     /// The `plain_link` trait: the edge says that a link exists, not what it means.
     plain: bool,

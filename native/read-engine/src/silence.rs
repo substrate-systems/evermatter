@@ -61,7 +61,7 @@ pub fn identities(receipts: &str, managed: &str) -> Result<Identities, Reason> {
 /// `uuid.UUID` reads its 32 characters as a number, so it takes a sign, a prefix, underscores and the digits of other
 /// scripts too. No code writes such a name, but a copy made by hand can have one, and the Source that it silences must
 /// not speak: the call goes to Python.
-fn identity(name: &str) -> Result<Option<String>, Reason> {
+pub(crate) fn identity(name: &str) -> Result<Option<String>, Reason> {
     let name = read::py_strip(name).replace("urn:", "").replace("uuid:", "");
     let digits = name.trim_matches(['{', '}']).replace('-', "").to_ascii_lowercase();
     if digits.chars().count() != 32 {
@@ -77,7 +77,7 @@ fn identity(name: &str) -> Result<Option<String>, Reason> {
 
 /// `raw_protection.marked` for one name, which can hold quoted characters (`%5F`). No letter outside ASCII folds to one
 /// of `prefix`.
-fn marked(name: &str, prefix: &str) -> bool {
+pub(crate) fn marked(name: &str, prefix: &str) -> bool {
     let (bytes, prefix) = (name.as_bytes(), prefix.as_bytes());
     let digit = |at: usize| (*bytes.get(at)? as char).to_digit(16);
     let (mut plain, mut at) = (Vec::with_capacity(bytes.len()), 0);
@@ -100,7 +100,7 @@ fn marked(name: &str, prefix: &str) -> bool {
 /// The replaced Sources of the vault that one request reads.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Silence {
-    identities: Identities,
+    pub(crate) identities: Identities,
     pages: BTreeSet<String>,
     /// The folders beside those pages that hold further parts and frames of the same original.
     folders: HashSet<String>,
