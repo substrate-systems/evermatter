@@ -679,19 +679,19 @@ def test_a_notice_added_after_the_projection_counts_in_the_size(
     assert reply["service_notice"] == notice and reply["disk_warning"]
 
 
-def test_room_is_kept_for_the_save_notice_that_the_transport_adds(
+def test_a_fitted_recall_holds_its_save_notice(
     vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from evermatter import write_intake, write_intake_notice
+    from evermatter import write_intake_notice
 
-    notice = "Two saves still wait for you. " * 10
-    monkeypatch.setattr(write_intake, "drainer_for", lambda root: object())
-    monkeypatch.setattr(write_intake_notice, "save_notice", lambda root, who: notice)
+    counts = write_intake_notice.Counts(failed=2, unconfirmed=0, full=True, past_window=2, gather_past=True)
+    monkeypatch.setattr(write_intake_notice, "caller_counts", lambda root, who: counts)
 
-    reply = json.loads(reply_text(_packet(), max_chars=2500))
+    text = reply_text(_packet(), max_chars=2500)
 
-    sent = write_intake_notice.with_save_notice(reply, notice)
-    assert len(default_serializer(sent)) + _line(vault) <= 2500
+    assert len(text) + _line(vault) <= 2500
+    notice = json.loads(text)["save_notice"]
+    assert notice.startswith("2 saves failed; ") and notice.endswith(write_intake_notice.FULL_LINE)
 
 
 def test_an_update_notice_counts_as_told_only_when_the_reply_carries_it(
