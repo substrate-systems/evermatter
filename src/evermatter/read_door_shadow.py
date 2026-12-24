@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, read_door, reply_judge, sidecar_store, state_paths
-from .write_intake_notice import NOTICE_KEY, agree
+from .write_intake_notice import NOTICE_KEY
 
 log = logging.getLogger(__name__)
 
@@ -142,6 +142,8 @@ _NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
 _FILES = ("files", "files_omitted", "files_omitted_exact", "files_unchecked")  # nosemgrep: ep-word-set -- the block's own fields
 #: Stands in the place of a reason in the row of a reply that the door served. No share of the answered reads counts it.
 SAMPLED = read_door.SERVED.decode("ascii")
+#: The block of a recall that tells of its caller's own saves, beside the notice.
+_SAVES = "unsettled_writes"
 #: The class of two replies that tell of failed saves differently, also when both are asked twice.
 NOTICE = "notice"
 #: The parts of a recall that its caller is told once. The worker told them itself, so this door's copy cannot say the
@@ -419,7 +421,7 @@ def _differences(mine: Any, its: Any, left: list[str] | None = None, kept: list[
 class Compared:
     verdict: str
     classes: tuple[str, ...] = ()
-    #: How the two notices of failed saves differ, if they do: ``NOTICE_DIFFERED`` or ``NOTICE_UNKNOWN``.
+    #: How the two replies tell of failed saves differently, if they do: ``NOTICE_DIFFERED`` or ``NOTICE_UNKNOWN``.
     notice: str | None = None
 
 
@@ -469,11 +471,29 @@ def handed_back(worker: bytes, left: list[str] | None, kept_back: dict[str, str]
 
 
 def notices(mine: Any, its: Any) -> str | None:
-    """How two replies tell of failed saves differently, if they do. Each process looks them up for itself, at its own
-    moment and within its own time."""
-    if not (isinstance(mine, dict) and isinstance(its, dict)) or mine.get(NOTICE_KEY) == its.get(NOTICE_KEY):
+    """How two replies tell of failed saves differently, if they do, in the notice or in the block of a recall. Each
+    process looks them up for itself, at its own moment and within its own time."""
+    from .write_intake_recall import agree
+
+    if not (isinstance(mine, dict) and isinstance(its, dict)) or (alike := agree(mine, its)):
         return None
-    return NOTICE_UNKNOWN if agree(mine.get(NOTICE_KEY), its.get(NOTICE_KEY)) is None else NOTICE_DIFFERED
+    return NOTICE_UNKNOWN if alike is None else NOTICE_DIFFERED
+
+
+def _lists_saves(reply: dict[str, Any]) -> tuple[Any, bool]:
+    """Whether a recall could read its caller's saves, and whether it had room for their names."""
+    block = reply.get(_SAVES) or {}
+    return block.get("state"), bool(block.get("saves"))
+
+
+def _names_a_save(name: str) -> bool:
+    """Whether a name is the reference of a save, or stands for one, so no page. Each process tells a
+    caller of their own saves alone."""
+    from .context_refs import parse_ref
+    from .write_intake import NAMESPACE
+    from .write_intake_recall import ANY_REF
+
+    return name == ANY_REF or parse_ref(name, NAMESPACE) is not None
 
 
 def told_of_saves(worker: bytes, door: bytes | None) -> str | None:
@@ -510,8 +530,12 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     cold, led, short, behind = (both and read_door.mark({"kind": kind}) in left for kind in _REASONS)
     cut, short = short and recall, short and not recall
     left = [mark for mark in left if not mark.startswith(tuple(f"{kind}:" for kind in _REASONS))]
+    saves = None
     if (notice := notices(mine, its)) is not None:
-        mine, its = ({name: value for name, value in reply.items() if name != NOTICE_KEY} for reply in (mine, its))
+        saves = its.get(_SAVES)
+        # The summary for the person names the saves that the block lists, and only counts them beside a block with none.
+        told = (NOTICE_KEY, _SAVES) if _lists_saves(mine) == _lists_saves(its) else (NOTICE_KEY, _SAVES, "user_summary")
+        mine, its = ({name: value for name, value in reply.items() if name not in told} for reply in (mine, its))
     apart, uneven, more = [], False, []
     if both and recall:
         mine, its, apart, uneven, more = _once(mine, its)
@@ -532,7 +556,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         # A worker that lost its marks cannot say which pages its cut took out, only from which blocks.
         beside = (*beside, *_omitted(mine))
     alone = _alone(kept_back or {}, known)
-    beyond = _beyond([its, *more], [ours.result, *(its[name] for name in beside if name in its)], known)
+    beyond = [name for name in _beyond([its, *more, saves], [ours.result, *(its[name] for name in beside if name in its)],
+                                       known) if not _names_a_save(name)]
 
     excused: dict[str, list[str]] = {WORKER_WARMING: warming} if warming else {}
     quotes: list[str] = []
