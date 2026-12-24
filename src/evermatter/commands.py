@@ -7829,11 +7829,12 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
             or find_module._RECALL_PROJECTION_STALE_COMPONENT in components
         ):
             return _SEARCH_NOTICE_RECENT
-        return _SEARCH_NOTICE_WARMING
-    # The time limit comes before a failed method: a cut search can fall back to keyword and report it
-    # failed, though time ran out, and retrying is the remedy.
+    # The time limit comes before a component that still warms and before a failed method: a cut search can
+    # report either, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):
         return _SEARCH_NOTICE_BUDGET
+    if components:
+        return _SEARCH_NOTICE_WARMING
     # A parser pass is no failed lane: its own registry notice says it (`envelope["notice"]`).
     if any(lane != PARSER_PASS_LANE for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
@@ -10839,6 +10840,20 @@ def _refuse_upload_extras(sent: Mapping[str, Any], *inputs: str) -> None:
             raise ValueError(f"INVALID_UPLOAD: `upload` keeps one file on your disk and takes no `{field}`; remove it")
 
 
+def _bind_source_correction(vault_root: Path, *_injected: object, **arguments: Any) -> dict[str, Any]:
+    """Name the corrected Source by its path before the save holds the boundary, and refuse a bad correction there.
+
+    A ref or a title resolves by a walk of the vault, which no other save should wait for. The leaf prepares the
+    correction again under the boundary, so `expected_hash` still binds it to the page as it is at the commit. A file
+    capture prepares its correction before its own guard, and a signed upload prepares it when the bytes arrive.
+    """
+    correction = arguments.get("correction")
+    if correction is None or arguments.get("files") or arguments.get("upload") is not None:
+        return arguments
+    plan = source_corrections.prepare_correction(vault_root, correction)
+    return {**arguments, "correction": {**plan.correction, "supersedes": plan.old_path}}
+
+
 def op_capture_source(
     vault_root: Path,
     source_schema: object,
@@ -11530,6 +11545,67 @@ def op_read_agenda(vault_root: Path) -> dict:
     from . import agenda_census
 
     return agenda_census.census(vault_root)
+
+
+def op_session_profile(
+    vault_root: Path,
+    repositories: _TouchedRepositories = None,
+    repository: str | None = None,
+    workspace: str | None = None,
+) -> dict:
+    """Read the whole profile of the product that a session's folder belongs to, for the session-start hook.
+
+    `state` is `ready`, `none`, `unavailable` or `off`. A failure is never `none`.
+
+    Args:
+        repositories: The repositories that the session touches, most recent first, at most four.
+        repository: The repository of the session's folder.
+        workspace: The session's folder, as its key or its absolute path.
+    """
+    from . import domain_profiles, project_binding
+    from .collection_store import ownership
+    from .vault_store import read as store_read
+
+    # Refused before any read, as recall refuses it.
+    touched = repository_identity_module.touched_repositories(repositories)
+    if workspace and (folder := project_binding.recall_folder(workspace)):
+        workspace, found_repository = folder
+        repository = repository or found_repository
+    unread = domain_profiles.session_reply(domain_profiles.SESSION_UNAVAILABLE)
+    with ExitStack() as scope:
+        # The deadline of recall: the door's own in a service, or the nearer one that the request already carries.
+        if request_budget_module.current() is not None:
+            if (seconds := request_budget_module.activation_budget_seconds()) is not None:
+                scope.enter_context(request_budget_module.capped(seconds))
+        elif readiness_module.runtime_managed():
+            scope.callback(request_budget_module.reset_current, request_budget_module.set_current(
+                request_budget_module.RequestBudget(seconds=request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS)
+            ))
+        with egress_module.disclosure_boundary(vault_root, "session_profile", join_existing=True) as collector:
+            try:
+                with (
+                    ownership.read_scope(vault_root, finalize=True),
+                    state_paths_module.resolution_scope(),
+                    working_set_runtime_module.defer_index_refreshes(),
+                    egress_module.proven_withheld_scope(),
+                    store_read.request_snapshot(Path(vault_root)),
+                    store_read.serving_answers(),
+                ):
+                    reply = unread
+                    with request_budget_module.optional_read("session_profile") as run:
+                        if run:
+                            try:
+                                caller = context_views_module.CallerView.current(Path(vault_root))
+                                compiled = domain_profiles.compile_session_profile(
+                                    Path(vault_root), caller, repository=repository, workspace=workspace,
+                                    repositories=touched,
+                                )
+                                reply = egress_module.guard_session_profile(vault_root, compiled, caller)
+                            except Exception:  # noqa: BLE001 - said as `unavailable`, never as `none`
+                                log.warning("session profile unavailable", exc_info=True)
+                    return _in_emitted_scheme(reply)
+            finally:
+                egress_module.emit_boundary_receipt(collector)
 
 
 def op_manage_faces(
@@ -14062,9 +14138,13 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
             "INVALID_REVIEW_ACTION: item_id replaces ref, expected_fingerprint and source_path"
         )
     from . import write_intake
+    from .cli_ops import OpError
 
     if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
         return arguments  # a kept save is on no review queue; the leaf takes its decision itself
+    if review_ids_module.is_item_ref(item_id):
+        # A ref states no version, so the leaf decides the item that the review surface lists.
+        return {**arguments, "item_id": None, "ref": item_id}
     if context_refs.parse_ref(item_id, attention_module.HOLD_REVIEW_NAMESPACE) is not None:
         # A hold can be on a later page. The keyed triage path rechecks both the reference and its signal.
         ref, sep, version = item_id.rpartition("#")
@@ -14076,8 +14156,6 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
             vault_root, corpus_aware_module.parse_write_advisory_ref(item_id)
         )
         if fingerprint is None:
-            from .cli_ops import OpError
-
             raise OpError("ITEM_NOT_FOUND", f"write advisory {item_id} has not surfaced in this vault.")
         bound = {"ref": item_id, "expected_fingerprint": fingerprint}
     else:
@@ -14086,16 +14164,20 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
         def read(**kw: Any) -> Any:
             return op_review_memory(vault_root, **kw)
 
-        if not egress_module.caller_restricted(vault_root):
-            bound = review_ids_module.bind_decision(
-                read,
-                item=item_id,
-                stored=due_state_module.stored_by_head(vault_root, item_id.partition(".")[0]),
-            )
-        else:
-            # A restricted audience is served fingerprints recomposed over what it may see, and the
-            # stored entries are the owner's. Its ids bind only from the queues it can read.
-            bound = review_ids_module.bind(read, item=item_id)
+        # A restricted audience is served fingerprints recomposed over what it may see, and the
+        # stored entries are the owner's. Its ids bind only from the queues it can read.
+        stored = (
+            [] if egress_module.caller_restricted(vault_root)
+            else due_state_module.stored_by_head(vault_root, review_ids_module.head_of(item_id))
+        )
+        try:
+            bound = review_ids_module.bind_decision(read, item=item_id, stored=stored)
+        except OpError as refusal:
+            budget = request_budget_module.current()
+            if refusal.code == "ITEM_NOT_FOUND" and budget is not None and budget.yielded():
+                # The search did not see every queue, so it cannot say that the item is on none.
+                raise attention_module.queues_warming(vault_root) from None
+            raise
     return {**arguments, "item_id": None, **bound}
 
 
@@ -18216,9 +18298,14 @@ def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
     """Whether the call only issues an upload ticket, whose row lives in session-private state.
 
     It stays a write for the tool's effect and the read-only cell, but it commits no page: the file it
-    announces reaches the store on its own send. So it never waits for the store thread.
+    announces reaches the store on its own send. So it never waits for the store thread. A save that
+    carries `upload` issues the same ticket for its file. A correction first plans against the page it
+    corrects, so it keeps its place in the queue.
     """
-    return command.name == "transfer_artifact" and kwargs.get("operation", "upload") == "upload"
+    if command.name == "transfer_artifact":
+        return kwargs.get("operation", "upload") == "upload"
+    takes_upload = getattr(command, "takes_upload", False)
+    return takes_upload and kwargs.get("upload") is not None and kwargs.get("correction") is None
 
 
 def invocation_resolves_held_item(command: Command, kwargs: dict[str, Any]) -> bool:
@@ -19696,6 +19783,10 @@ def declared_refusal_before_queueing(
     """
     from . import request_budget
 
+    # Until the private-path inventory is built, each check that reads a page would wait for that build, and a page
+    # that it cannot prove would count as missing. The save queues now, and its replay gives the refusal.
+    if reserved_paths_module.identity_inventory_warming(vault_root):
+        return None
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
     leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
     target = _TARGET_REFUSALS.get(command.name)
@@ -19835,7 +19926,8 @@ _RC = frozenset({"rest", "cli"})
 # `get_video_frames` returns MCP image content blocks (a FastMCP ToolResult) —
 # meaningless through the REST/CLI JSON envelopes, so it is mcp-only.
 _M = frozenset({"mcp"})
-# `read_agenda` serves a script through the running service; no agent or registry CLI route offers it.
+# `read_agenda` serves a script and `session_profile` the session-start hook, both through the running service; no agent
+# or registry CLI route offers them.
 _R = frozenset({"rest"})
 _SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC),
@@ -19891,6 +19983,7 @@ _SPEC: tuple[tuple, ...] = (
     ("memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M),
     # A leaf, as `record_memory` is: its rows take the content commands' projector and receipt outcome.
     ("read_agenda", op_read_agenda, 1, False, False, None, _R),
+    ("session_profile", op_session_profile, 1, False, False, None, _R),
 )
 
 
@@ -20185,6 +20278,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "mcp_meta": {"openai/fileParams": ("files",),
                          capabilities_module.SERVICE_CAPABILITIES_META_KEY: ("declared_passages", "capture_attempt_commit")},
             "takes_upload": True,
+            "prepare_arguments": _bind_source_correction,
         },
     ),
     (
@@ -20423,6 +20517,17 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _R,
         ("read_agenda",),
         {"public_title": "Read the whole agenda for a script", "surface": "service", "actions": (), "first_run_safe": True},
+    ),
+    (
+        "session_profile",
+        op_session_profile,
+        1,
+        False,
+        False,
+        None,
+        _R,
+        ("session_profile",),
+        {"public_title": "Read a session's whole product profile for the hook", "surface": "service", "actions": (), "first_run_safe": True},
     ),
     (
         "manage_memory_file",

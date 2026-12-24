@@ -15,11 +15,27 @@ Until then, a person who has both registrations switches one off in the client's
 
 Claude Code documents `hookSpecificOutput.additionalContext` on Stop as non-error feedback that continues the conversation. Its changelog lists that output under 2.1.163. The hook reads the client version from the transcript's latest row that carries one, and compares it as numbers. At 2.1.163 or later it uses the channel. An older, absent or unreadable version keeps the block, because an older client could drop the text without a sign.
 
-### The check fires when it did before
+### Outside headless runs, the check fires when it did before
 
 - Rejected: checking only turns that a person started. The transcript does not reliably say who started a turn: the mark is undocumented, has several values, and often lies outside the part of the transcript that the hook reads. Checks after unattended turns also prompt real saves.
 - Rejected: a longer cooldown. It removes a material share of the checks, and a material share of the saves that follow them.
 - Rejected: `next-turn` as the default. That was tried, and the count did not support it.
+
+### A headless run asks nothing
+
+The result of `claude -p` holds only the last message. A Stop that continues the turn makes the agent write one more, so the caller loses the answer it asked for. The client says in `CLAUDE_CODE_ENTRYPOINT` how it was started, and `sdk-cli` stands for `claude -p`. A program on the Agent SDK has another value there. It receives every message, so it keeps the checks.
+
+Cost: nothing reminds the agent of such a run to save. The start instructions still tell it to. The variable `EVERMATTER_CAPTURE_NUDGE_HEADLESS` turns the checks on. A program on the Agent SDK that reads only the result text gets the closing line there, not the report. The hook cannot tell it from a program that shows every message, and a person sits in front of many of those. It can set `EVERMATTER_CAPTURE_NUDGE_DISABLE=1`.
+
+Not covered:
+
+- `claude -p` that is started from the shell of an editor, the desktop app or a program on the Agent SDK. The client replaces an inherited `cli` with `sdk-cli`, but it keeps other inherited values, so the hook takes the run for a person's session. A caller there can unset the variable first.
+- `codex exec`. Whether it has the same fault was not tested.
+
+Rejected:
+
+- A text that asks the agent to repeat its answer. It costs the whole answer again, and the caller depends on the agent's obedience.
+- Next-turn delivery. A headless run mostly has no next turn, so the reminder would be left for nobody.
 
 ### The text names its sources
 

@@ -1,0 +1,29 @@
+## MODIFIED Requirements
+
+### Requirement: A short reply keeps the turn's own skills while they fit after the leads
+
+Without room for the catalogue, a compact connector reply SHALL keep in `turn_items`, while they fit, the items for the turn: those that the engine named, then, within `skills_turn_max_chars`, those whose page it reached or that share its words. From the default size up, it SHALL also name other skills, up to 600 characters. `note` SHALL count the rest with the calls that find them. `turn_items` SHALL yield before anything that the turn reached and before `user_summary` or `limits` shorten.
+
+#### Scenario: A listed skill fits the turn
+
+- **WHEN** the owner asks about a price in lower case, one of many listed skills is about prices, and the reply has no room for the list
+- **THEN** `turn_items` holds that skill with its `ref`, and `note` counts the others that the reply does not name
+
+#### Scenario: A fitting skill and a lead do not both fit
+
+- **WHEN** a reply has room for the leads or for an own item, but not for both
+- **THEN** it holds the leads, and its summary and limits are those of the same packet without own items
+
+#### Scenario: A fitting skill is known by name only
+
+- **WHEN** the catalogue could give a fitting skill by name alone
+- **THEN** `turn_items` holds its kind and name, and `names_advice` says how to open it
+
+#### Scenario: No skill fits the turn
+
+- **WHEN** no listed or named item fits the turn
+- **THEN** the block holds the count and the two calls, and from the default size up the names that fit their bound
+
+#### Scenario: Skills without a description
+- **WHEN** a reply of the default size has no room for the skills' lines
+- **THEN** it names them, and one of the names opens the skill in `read_page`

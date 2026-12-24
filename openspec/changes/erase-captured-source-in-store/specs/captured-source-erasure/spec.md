@@ -18,7 +18,7 @@ The system SHALL retire a store-mode incarnation's page rows, held content, proj
 
 ### Requirement: Dependency and residue evidence resolve through their producers
 
-A dependency reservation that proves no effect or complete rollback SHALL restore the latch state from before it. Another replica SHALL reconcile an incarnation from canonical custody without a local clear latch. Capture producers SHALL reserve pre-reference residue before their bytes can survive.
+A dependency reservation that proves no effect or complete rollback SHALL restore the latch state from before it. Another replica SHALL reconcile an incarnation from canonical custody without a local clear latch. Capture producers SHALL reserve pre-reference residue before their bytes can survive. An attempt with pending residue SHALL NOT be collected, also after its admission or its retention expires. A consumer SHALL read a missing attempt as unknown custody, never as clear.
 
 #### Scenario: Dependency write fails before publication
 - **WHEN** a reserved dependency publication proves no effect or complete rollback
@@ -32,3 +32,7 @@ A dependency reservation that proves no effect or complete rollback SHALL restor
 #### Scenario: Protected staging fails before Source allocation
 - **WHEN** a capture leaves owned staging bytes without allocating a Source reference
 - **THEN** settlement reports that residue and explicit cleanup continues until its producer acknowledges removal
+
+#### Scenario: An attempt with pending residue outlives its retention
+- **WHEN** the admission and the retention of an attempt expired while its residue is pending
+- **THEN** no collection removes the attempt, and a consumer can still settle it

@@ -432,6 +432,7 @@ def test_a_locked_replay_namespace_leaves_the_unknown_save_unresolved(
 ) -> None:
     from evermatter import write_intake_unknown, writer_lease
 
+    monkeypatch.setattr(writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", _intake_bounds_off_the_runner_clock["claim_read"])
     writer, holder = managers
     ref = _a_give_up_whose_request(vault, holder, monkeypatch, commits=False)
     intake_id = ref.removeprefix(write_intake.REF_PREFIX)

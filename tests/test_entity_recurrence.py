@@ -934,7 +934,7 @@ def test_findings_are_identical_across_page_insertion_orders(tmp_path: Path) -> 
     # And the sweep itself, fed the same pages in the opposite order.
     pages = audit_module._parse_all(vault_module.kb_root(forward_root), forward_root)
     assert _shape(audit_module._check_entity_recurrence(forward_root, pages)) == _shape(
-        audit_module._check_entity_recurrence(forward_root, list(reversed(pages)))
+        audit_module._check_entity_recurrence(forward_root, list(pages)[::-1])
     )
 
 
