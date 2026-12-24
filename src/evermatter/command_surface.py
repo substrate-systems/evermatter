@@ -2083,9 +2083,9 @@ def fitted_recall(
         working_set,
         working_set_learning,
     )
-    from .read_door import in_door
+    from .read_door import in_door, left_out
 
-    added = {key: reply[key] for key in appended}
+    whole, added = reply, {key: reply[key] for key in appended}
     pending = None
     try:
         app_id = gateway_app_id()
@@ -2128,6 +2128,7 @@ def fitted_recall(
         reply.pop("vocabulary_delta", None)
     if fitted.cut:
         served_context.restate(vault_root, row, fitted.packet)
+        left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
     return reply

@@ -5,13 +5,16 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
 /// The largest frame a client may send. A request carries tool arguments and small per-request inputs,
 /// never page bodies, so a larger length means a broken or hostile peer.
 pub const MAX_REQUEST_BYTES: usize = 16 << 20;
+
+/// The shortest wait of one read. A socket takes no wait of nothing.
+const SHORTEST: Duration = Duration::from_millis(1);
 
 #[derive(Debug)]
 pub enum FrameError {
@@ -63,7 +66,8 @@ impl Line {
         self.stream.as_raw_fd()
     }
 
-    /// The body of the next frame. Without `until`, it waits until the peer sends one or closes.
+    /// The body of the next frame. Without `until`, it waits until the peer sends one or closes. A frame that has come is
+    /// read even after `until`: whoever waits for it was at other work, and the peer was in time.
     pub fn next(&self, max: usize, until: Option<Instant>) -> Result<Next, FrameError> {
         let mut held = self.held.borrow_mut();
         let mut chunk = [0u8; 1 << 14];
@@ -80,15 +84,14 @@ impl Line {
                 }
             }
             let left = until.map(|until| until.saturating_duration_since(Instant::now()));
-            if left.is_some_and(|left| left.is_zero()) {
-                return Ok(Next::Late);
-            }
-            self.stream.set_read_timeout(left).map_err(FrameError::Io)?;
+            let over = left.is_some_and(|left| left.is_zero());
+            self.stream.set_read_timeout(left.map(|left| left.max(SHORTEST))).map_err(FrameError::Io)?;
             match (&self.stream).read(&mut chunk) {
                 Ok(0) if held.is_empty() => return Ok(Next::Ended),
                 Ok(0) => return Err(FrameError::Truncated),
                 Ok(read) => held.extend_from_slice(&chunk[..read]),
                 Err(error) => match error.kind() {
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut if over => return Ok(Next::Late),
                     io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {}
                     _ => return Err(FrameError::Io(error)),
                 },
@@ -188,10 +191,19 @@ mod tests {
     fn a_read_that_ran_out_of_time_leaves_the_frame_whole() {
         let bytes = framed(br#"{"id":"a"}"#);
         let (line, mut peer) = sent(&bytes[..7]);
-        let soon = || Some(Instant::now() + std::time::Duration::from_millis(5));
+        let soon = || Some(Instant::now() + Duration::from_millis(5));
         assert_eq!(line.next(MAX_REQUEST_BYTES, soon()).unwrap(), Next::Late);
         peer.write_all(&bytes[7..]).unwrap();
         assert_eq!(object(line.next(MAX_REQUEST_BYTES, None).unwrap()), json!({"id": "a"}));
+    }
+
+    /// Catches an answer that came in time and is thrown away, because the request was at other work until its time was over.
+    #[test]
+    fn a_frame_that_has_come_is_read_after_its_time() {
+        let (line, _peer) = sent(&framed(br#"{"id":"a"}"#));
+        let over = Some(Instant::now());
+        assert_eq!(object(line.next(MAX_REQUEST_BYTES, over).unwrap()), json!({"id": "a"}));
+        assert_eq!(line.next(MAX_REQUEST_BYTES, over).unwrap(), Next::Late);
     }
 
     #[test]

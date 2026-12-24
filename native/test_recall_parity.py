@@ -527,6 +527,9 @@ def same_parts(
                     elif served.reason == "due_state_behind":
                         # The harness writes pages beside the service's saves, which bring what is due with them.
                         await asyncio.to_thread(due_state.reconcile, vault_root)
+                    elif served.reason == "due_rows_late":
+                        # The engine waits a moment only for what the worker says is due. On a busy machine it asks again.
+                        await asyncio.sleep(0.2)
                     elif served.status == "served" and unread(packet) - unread(served.reply):
                         # Python's index of names was still cold, or its clock ran out: it says so, and the engine did read.
                         await asyncio.sleep(0.5)
@@ -637,7 +640,7 @@ async def answered(engine_client, root: Path, turn: str) -> read_engine_client.E
         elif reply.reason == "due_state_behind":
             # The harness writes pages beside the service's saves, which bring what is due with them.
             await asyncio.to_thread(due_state.reconcile, root)
-        elif reply.reason != "warming":
+        elif reply.reason not in ("warming", "due_rows_late"):
             break
         await asyncio.sleep(0.1)
     return reply
@@ -705,13 +708,17 @@ def store_key(root: Path) -> str:
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
-def test_a_collection_that_changed_since_the_index_is_left_to_python(vault_root, engine, monkeypatch, register):  # noqa: F811
+def test_a_collection_that_changed_since_the_index_is_left_to_python(
+    vault_root, engine, monkeypatch, packets, register,  # noqa: F811
+):
     """The store's key covers no manifest, so an index at that key can still call a collection by the title of before.
     Catches a recall that repeats it, and a map that lists the collection as it was."""
-    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # a page is cited by what the corpus holds
+    from test_recall_hunt import compared  # that module imports this one
+
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
     path, turn = f"{LEDGER}/_collection.md", "What does the Beacon ledger say?"
+    builds = working_set_runtime._schedule_build
     register(path, ledger("Beacon ledger", "", "a1"), [{"night": "2026-09-01", "keeper": "Marit"}])
     [command] = (one for one in commands.PRODUCT_COMMANDS if one.name == "record_memory")
 
@@ -725,14 +732,18 @@ def test_a_collection_that_changed_since_the_index_is_left_to_python(vault_root,
         guards = ask(action="inspect")["lifecycle_guards"]
         ask(action="revise", manifest_text=ledger("Lantern register", "", "a1"), why="An invented name", **guards)
 
+    def named(reply: dict) -> str:
+        """What a reply says without the collection's folder, which keeps the name of before in the path."""
+        return compact(reply).replace(LEDGER.removeprefix("Knowledge Base/"), "")
+
     async def scenario() -> None:
-        async with serving():
+        async with serving() as client:
             await settled(vault_root, await asyncio.to_thread(seed, vault_root, LOOSE))
             # The service would bring the index up again between two recalls.
             monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_named: None)
             await asyncio.to_thread(indexed, vault_root)
             before = await answered(engine_client, vault_root, turn)
-            assert before.status == "served" and "Beacon ledger" in compact(before.reply), before
+            assert before.status == "served" and "Beacon ledger" in named(before.reply), before
             key = await asyncio.to_thread(store_key, vault_root)
             await asyncio.to_thread(renamed)
             assert await asyncio.to_thread(store_key, vault_root) == key, "control: the key does not tell of the new title"
@@ -744,14 +755,30 @@ def test_a_collection_that_changed_since_the_index_is_left_to_python(vault_root,
             await asyncio.to_thread(indexed, vault_root)
             later = await answered(engine_client, vault_root, turn)
             assert later.status == "served", later
-            assert "Lantern register" in compact(later.reply) and "Beacon ledger" not in compact(later.reply), later.reply
-            # The map comes from the catalogue, which a pass of its own brings up.
+            assert "Lantern register" in named(later.reply) and "Beacon ledger" not in named(later.reply), named(later.reply)
+            # The map comes from the catalogue, which a pass of its own brings up. The row of an earlier manifest has the
+            # digest of that manifest too. With the digest of now, every pass would take the row for current and leave it.
             with closing(sqlite3.connect(context_catalogue.sidecar_path(vault_root))) as sidecar, sidecar:
                 changed = sidecar.execute(
-                    "UPDATE entries SET source_signature = 'earlier' || source_signature WHERE path = ?", (path,))
+                    "UPDATE entries SET source_signature = 'earlier' || source_signature, entry_digest = 'earlier' "
+                    "WHERE path = ?", (path,))
                 assert changed.rowcount == 1
             reply = await answered(engine_client, vault_root, turn)
             assert (reply.status, reply.reason) == ("not_served", "catalogue_behind")
+
+            # Once both followed, the engine says what Python says, whichever of its two names the turn has.
+            monkeypatch.setattr(working_set_runtime, "_schedule_build", builds)
+            await asyncio.to_thread(indexed, vault_root)
+            for asked in (turn, "What does the Lantern register say?"):
+                for _ in range(100):
+                    packet, last, _took = await compared(client, engine_client, vault_root, packets, {"turn": asked})
+                    if packet and packet.get("map", {}).get("stale") is False:
+                        break
+                    await asyncio.sleep(0.2)
+                assert last and last.status == "served", (asked, last)
+                found = difference(packet, at_one_time(packet, last.reply))
+                assert not found, (asked, found[:3000])
+                assert path in compact(packet["map"]) and "Beacon ledger" not in named(packet), named(packet)
 
     try:
         asyncio.run(scenario())
