@@ -10,8 +10,9 @@ A small test gave agents the best word matches of the named pages in place of th
 
 - **A recall gives fitting lines of the first pages that it names.** A new block `page_lines` holds, for each of up to eight named pages, its first lines and the lines that share the rarest words with the request.
 - **A line is a whole list item or paragraph.** One that is too long is cut between sentences and marked. Each page says whether it holds more than is shown.
-- **The skills list makes the room.** When the block has lines, the list takes the short form that a short reply already uses: the items that fit the turn, a count and the calls that list the rest. Rows, positions, rules and leads stay as they are.
-- **The next step points at the lines.** It says to answer from a line that settles the request, and to open the page before relying on a part or saying that memory does not hold it.
+- **The strongest lines come first.** The block holds at most 6,000 characters, 3,000 on a later turn, and gives no line twice in a conversation while it has not changed.
+- **The skills list makes the room.** When lines are left after the last access check, the list takes the short form that a short reply already uses: the items that fit the turn, a count and the calls that list the rest. Rows, positions, rules and leads stay as they are.
+- **The next step points at the lines.** It names a skill that fits the turn first. Then it says to answer from a line that settles the request, and to open the page before relying on a part or saying that memory does not hold it.
 - **A line keeps its standing.** A replaced, expired, unsure or disputed line says so. A caller gets no line that a read of the page would withhold.
 - **It ships off.** One setting switches the block, the short list and the next step together, for both engines.
 
@@ -24,8 +25,9 @@ A small test gave agents the best word matches of the named pages in place of th
 
 ## Impact
 
-- `src/evermatter/page_lines.py` (new) builds the block at the end of the activation, before the terminal filter. `commands.op_activate_context` calls it once.
-- `recall_summary` keeps the block in the compact reply, `recall_fit` gains its place in the order in which blocks yield, and `read_next_action` gains one state.
+- `src/evermatter/page_lines.py` (new) builds the block at the end of the activation, before the terminal filter. `commands.op_activate_context` calls it once. The room is made after the filter.
+- `recall_summary` keeps the block with its marks in the compact reply, `recall_fit` lets it yield before the rows, `read_next_action` gains one state, and the continuity token holds digests of given lines.
+- The hook that prints a recall into a session prints the lines.
 - The engine gains the same part in `native/read-engine/src/recall/lines.rs`. Until it exists there, an activation with the setting on is served by Python.
 - No tool argument and no stored format changes.
 - Out of scope: which pages a recall names, and a search for lines across the whole memory.

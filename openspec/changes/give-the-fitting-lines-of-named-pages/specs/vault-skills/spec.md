@@ -4,7 +4,7 @@
 
 ### Requirement: The catalogue is short on a turn that gives page lines
 
-On a turn whose reply holds `page_lines`, the catalogue SHALL take the form of a reply without room for it: `turn_items` with the items that fit the turn, a count in `note` and the calls that list and find the rest. The reply SHALL NOT record the catalogue as delivered.
+On a turn whose reply still holds `page_lines` after the terminal filter, the catalogue SHALL take the form of a reply without room for it: `turn_items` with the items that fit the turn, a count in `note` and the calls that list and find the rest. The reply SHALL NOT record the catalogue as delivered.
 
 #### Scenario: One listed skill fits
 
