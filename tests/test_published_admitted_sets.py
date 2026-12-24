@@ -400,7 +400,9 @@ def test_a_frame_leaves_the_set_the_next_request_ranks_when_its_video_is_denied(
     def served() -> dict[str, bool]:
         ranked = FRAME in _published(vault)
         with request_scope(_limited_client()):
-            hits = commands.op_find(vault, query="quorvel tansid survey", mode="keyword", scope="kb-only", graph=False)["hits"]
+            hits = commands.op_find(
+                vault, query="quorvel tansid survey", mode="keyword", scope="kb-only", graph=False, include_timings=True,
+            )["hits"]
         return {"ranked": ranked, "found": FRAME in {hit["path"] for hit in hits}}
 
     _write(vault / f"{VIDEO}.md", _video_page())
