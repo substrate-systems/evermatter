@@ -1950,8 +1950,8 @@ def test_an_installed_operator_that_predates_a_staging_step_does_not_stage(tmp_p
 def test_every_release_path_fetches_the_read_engine_and_ends_well_without_it(
     tmp_path: Path, path: str, exit_code: str
 ) -> None:
-    """An install fetches before the start, so that its launcher finds the engine at once. An upgrade in place has no
-    launcher, and a fetch before its start would lengthen the stop."""
+    """The fetch comes after the start on every path, because it can take minutes, and until the start the service is
+    stopped."""
     require_posix_executable_scripts()
     env, service_root, env_file = _fixture(tmp_path)
     if path != "install":
@@ -1974,7 +1974,7 @@ def test_every_release_path_fetches_the_read_engine_and_ends_well_without_it(
     fetch = steps.index("fetch read engine")
     installed = max(i for i, line in enumerate(steps) if line.startswith("uv pip install"))
     started = max(i for i, line in enumerate(steps) if line.startswith("systemctl --user start"))
-    assert installed < fetch and (fetch < started) == (path != "upgrade"), steps
+    assert installed < started < fetch, steps
     assert ("The read engine was not added" in result.stderr) == (exit_code == "1")
 
 
