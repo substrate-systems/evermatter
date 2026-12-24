@@ -1158,7 +1158,7 @@ When a served vault with an enrolled store creates a collection, also one that a
 #### Scenario: A row arrives during the walk of its create
 
 - **WHEN** a save names a collection, by title or by path, whose create still walks
-- **THEN** it answers busy with its input kept, and does not say that the collection is unknown
+- **THEN** it answers busy with its input kept, or queues where the queue applies that create, and does not say that the collection is unknown
 
 #### Scenario: A create waits in the queue
 

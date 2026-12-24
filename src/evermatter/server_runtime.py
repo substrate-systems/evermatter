@@ -755,8 +755,9 @@ class LocalRuntimeActivation:
                 log.warning("face backfill startup failed", exc_info=True)
 
     def _start_media_discovery(self, discover: Callable[[], None]) -> None:
-        self.media_discovery = threading.Thread(target=discover, name="media-discovery", daemon=True)
-        self.media_discovery.start()
+        thread = threading.Thread(target=discover, name="media-discovery", daemon=True)
+        thread.start()  # first: a stop cannot join a thread that never started
+        self.media_discovery = thread
 
     def _start_compute_runtime(self, vault_root: Path) -> None:
         _start_compute_runtime(vault_root, owner=self)
@@ -782,7 +783,7 @@ class LocalRuntimeActivation:
 
         for thread in (
             self.retrieval_warmup, self.recall_seed_follower, self.matrix_warmup, self.recall_reembed,
-            self.upload_session_sweeper, self.claim_sweeper, self.latency_judge,
+            self.upload_session_sweeper, self.claim_sweeper, self.latency_judge, self.media_discovery,
         ):
             if isinstance(thread, threading.Thread) and thread is not threading.current_thread():
                 thread.join()
