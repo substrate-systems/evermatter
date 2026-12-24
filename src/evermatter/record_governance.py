@@ -2905,60 +2905,6 @@ def stored_manifest_hashes(vault_root: Path) -> Mapping[str, str]:
         return view.memo["manifest_hashes"]
 
 
-def stored_plan_heads(vault_root: Path) -> Mapping[str, str] | None:
-    """The last history entry of each Planning collection of the store, by the manifest's path; None in file mode.
-
-    A commit to a collection does not move the store revision that the freshness key is made of. At most, the watcher
-    moves it later, when it reads the files that the commit led to. This is what tells a reader of the plan anchors at
-    once that an item was added, changed or removed.
-    """
-    from .vault_store import read
-
-    root = Path(vault_root)
-    if not find_corpus.store_serves(root):
-        return None
-    with read.snapshot(root) as view:
-        if "plan_heads" not in view.memo:
-            view.memo["plan_heads"] = dict(view.connection.execute(
-                "SELECT manifest_path, COALESCE(audit_head, '') FROM collections WHERE type_name = 'planning'"
-            ).fetchall())
-        return view.memo["plan_heads"]
-
-
-def stored_plan_items(
-    vault_root: Path, path: str, held: Mapping[str, str],
-) -> dict[str, tuple[str, Mapping[str, Any] | None]]:
-    """The items of one stored Planning collection as they are now: `(item version, values)` by the name asked with.
-
-    `held` gives the version that the caller knows, by the item's key or by the path of its own page. The values are
-    None where that version still holds, so only a changed item is decoded. An item that is gone is absent.
-    """
-    from .collection_store import tokens, typed_storage
-    from .vault_store import read
-
-    names = json.dumps(list(held))
-    fields = ("row_id", "collection_id", "encoding", "values_json", "item_key", "view_path", "row_version", "payload_hash")
-    found: dict[str, tuple[str, Mapping[str, Any] | None]] = {}
-    with read.snapshot(Path(vault_root)) as view:
-        rows = [dict(zip(fields, row, strict=True)) for row in view.connection.execute(
-            f"SELECT {', '.join(f'i.{name}' for name in fields)} FROM collections c "
-            "JOIN items i ON i.collection_id = c.collection_id WHERE c.manifest_path = ? "
-            "AND (i.item_key IN (SELECT value FROM json_each(?)) OR i.view_path IN (SELECT value FROM json_each(?)))",
-            (path, names, names),
-        )]
-        changed = []
-        for row in rows:
-            name = row["item_key"] if row["item_key"] in held else row["view_path"]
-            version = tokens.item_version(
-                row["collection_id"], row["item_key"], row["row_version"], row["payload_hash"])
-            found[name] = (version, None)
-            if held[name] != version:
-                changed.append((name, version, row))
-        typed_storage.hydrate(view.connection, [row for _name, _version, row in changed])
-    found.update((name, (version, json.loads(row["values_json"]))) for name, version, row in changed)
-    return found
-
-
 def manifest_now(vault_root: Path, path: str) -> tuple[collections.CollectionManifest, str | None]:
     """One collection's manifest as it is now, and its text where the store holds it, whose file may be older."""
     from .collection_store import runtime

@@ -40,7 +40,7 @@ pub fn admit(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
 }
 
 impl Part for Recurrence {
-    fn attach(&self, _: &Recall, draft: &mut Draft) -> Result<(), Reason> {
+    fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
         if self.groups.is_empty() {
             return Ok(());
         }
@@ -67,7 +67,7 @@ impl Part for Recurrence {
             }
         }
         let (mut items, mut over, mut omitted, mut used) = (Vec::new(), Vec::new(), 0, draft.used);
-        for group in told.into_iter().take(MOST) {
+        for group in told.iter().take(MOST) {
             let pointer = J::from_compact(&group.pointer).ok_or(Reason::BadFrame)?;
             let (whole, short) =
                 (pyjson::sorted_as_written(&pointer)?.chars().count() as i64 + 1, group.reference.chars().count() as i64 + 4);
@@ -85,6 +85,10 @@ impl Part for Recurrence {
             return Ok(());
         }
         draft.used = used;
+        // A group can be told because its collection is served, and then nothing else names its page.
+        for group in told.iter().take(MOST) {
+            super::record(recall, draft, &group.path, &group.reference, String::new())?;
+        }
         draft.put(
             "recurrence",
             J::obj([("items", J::Arr(items)), ("overflow_refs", J::Arr(over)), ("omitted", J::Int(omitted))]),
