@@ -558,7 +558,9 @@ impl<'a> Pages<'a> {
         // The manifest of a collection has no row among the stored pages.
         if self.in_layer(path)? {
             let text = |name| if let Y::Str(name) = name { Ok(name) } else { Err(Reason::PageUnported) };
-            return match header_value(&self.manifest_text(path)?, "aliases").ok_or(Reason::PageUnported)? {
+            let control = self.reader.control;
+            let aliases = header_value(&self.manifest_text(path)?, "aliases", control);
+            return match aliases.ok_or_else(|| control.refusal(Reason::PageUnported))? {
                 None | Some(Y::Null) => Ok(Vec::new()),
                 Some(Y::Seq(names)) => names.into_iter().map(text).collect(),
                 Some(name) => Ok(vec![text(name)?]),

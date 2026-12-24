@@ -176,7 +176,7 @@ fn walk(rule: &Rule, deadline: Instant, before: &Titles, found: &mut Titles) -> 
             if Instant::now() >= deadline {
                 return Err(Reason::Deadline);
             }
-            if let Some(kept) = title_of(rule, &path, before.get(&path))? {
+            if let Some(kept) = title_of(rule, &path, before.get(&path), deadline)? {
                 found.insert(path, kept);
             }
         }
@@ -185,7 +185,7 @@ fn walk(rule: &Rule, deadline: Instant, before: &Titles, found: &mut Titles) -> 
 }
 
 /// The file's title, read again only when its signature changed. None for a file that is gone.
-fn title_of(rule: &Rule, path: &str, before: Option<&Kept>) -> Result<Option<Kept>, Reason> {
+fn title_of(rule: &Rule, path: &str, before: Option<&Kept>, deadline: Instant) -> Result<Option<Kept>, Reason> {
     let file = rule.root.join(path);
     let gone = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound => Ok(None),
@@ -203,31 +203,37 @@ fn title_of(rule: &Rule, path: &str, before: Option<&Kept>) -> Result<Option<Kep
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let settled = u64::try_from(found.ctime()).is_ok_and(|changed| Duration::from_secs(changed) + TICK < now);
     match fs::read(&file) {
-        Ok(bytes) => Ok(Some(Kept { signature, settled, title: key_of_title(title_in(path, &bytes, rule.authored(path))) })),
+        Ok(bytes) => {
+            let title = key_of_title(title_in(path, &bytes, rule.authored(path), &|| Instant::now() < deadline))?;
+            Ok(Some(Kept { signature, settled, title }))
+        }
         Err(error) => gone(error),
     }
 }
 
-/// `vault.title_key_from_bytes`: the key of the title that a page's bytes give.
-pub fn title_of_bytes(path: &str, bytes: &[u8]) -> Title {
-    key_of_title(display_of_bytes(path, bytes))
+/// `vault.title_key_from_bytes`: the key of the title that a page's bytes give. The only refusal is the deadline: a
+/// title that nobody finished reading is not one that this port cannot read.
+pub fn title_of_bytes(path: &str, bytes: &[u8], live: &dyn Fn() -> bool) -> Result<Title, Reason> {
+    key_of_title(display_of_bytes(path, bytes, live))
 }
 
-fn key_of_title(title: Result<Option<String>, Reason>) -> Title {
+fn key_of_title(title: Result<Option<String>, Reason>) -> Result<Title, Reason> {
     match title {
-        Ok(None) => Title::None,
-        Ok(Some(title)) => fold::title_key(&title).map_or(Title::Unread, Title::Key),
-        Err(_) => Title::Unread,
+        Ok(None) => Ok(Title::None),
+        Ok(Some(title)) => Ok(fold::title_key(&title).map_or(Title::Unread, Title::Key)),
+        Err(Reason::Deadline) => Err(Reason::Deadline),
+        Err(_) => Ok(Title::Unread),
     }
 }
 
-/// `vault.display_title_from_bytes`: the title that a page's bytes give, none for bytes that are no UTF-8 text.
-pub fn display_of_bytes(path: &str, bytes: &[u8]) -> Result<Option<String>, Reason> {
-    title_in(path, bytes, false)
+/// `vault.display_title_from_bytes`: the title that a page's bytes give, none for bytes that are no UTF-8 text. It is
+/// read while `live` holds.
+pub fn display_of_bytes(path: &str, bytes: &[u8], live: &dyn Fn() -> bool) -> Result<Option<String>, Reason> {
+    title_in(path, bytes, false, live)
 }
 
 /// `named` says that a skill file at this path takes its title from its name. Without it a skill file refuses.
-fn title_in(path: &str, bytes: &[u8], named: bool) -> Result<Option<String>, Reason> {
+fn title_in(path: &str, bytes: &[u8], named: bool, live: &dyn Fn() -> bool) -> Result<Option<String>, Reason> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Ok(None);
     };
@@ -242,7 +248,8 @@ fn title_in(path: &str, bytes: &[u8], named: bool) -> Result<Option<String>, Rea
     }
     let (header, body) =
         split_frontmatter(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok_or(Reason::PageUnported)?;
-    let frontmatter = yaml::parse(header, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+    let frontmatter = yaml::parse_while(header, Mode::Frontmatter, live)
+        .map_err(|error| if error == yaml::STOPPED { Reason::Deadline } else { Reason::PageUnported })?;
     let name = if skill { skill::name(&frontmatter)? } else { None };
     display_title(path, name.as_deref(), Some(&frontmatter), body).map(Some)
 }
@@ -269,6 +276,22 @@ pub fn may_hold(wanted: &str, path: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Catches a header that is read to its end after the deadline, and a title that is kept although nobody finished
+    /// reading it.
+    #[test]
+    fn a_title_is_read_only_while_there_is_time() {
+        let root = std::env::temp_dir().join(format!("evermatter-late-title-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("quay.md"), "---\ntitle: Old quay\n---\n").unwrap();
+        let rule = Rule { root: &root, managed: "Base", layers: &[], skipped: &[], append_only: &[] };
+        let read = |deadline| title_of(&rule, "quay.md", None, deadline).map(|kept| kept.map(|kept| kept.title));
+        let late = read(Instant::now()).err();
+        let title = read(Instant::now() + Duration::from_secs(60)).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(late, Some(Reason::Deadline));
+        assert!(title == Some(Title::Key("old quay".into())));
+    }
 
     /// Catches a lookup that keeps an old title after an edit, that misses a row file or a dot-named note, or that
     /// counts the projected file of a stored page.
@@ -313,7 +336,7 @@ mod tests {
         let rule = Rule { root: Path::new("/"), managed: "Base", layers: &[], skipped: &[], append_only: &captured };
         let title = |path: &str, header: &str| {
             let text = format!("---\n{header}\n---\n\n# Heading\n");
-            title_in(path, text.as_bytes(), rule.authored(path)).map(|title| title.unwrap())
+            title_in(path, text.as_bytes(), rule.authored(path), &|| true).map(|title| title.unwrap())
         };
         let kept = "Base/Guides/.kept/tides/SKILL.md";
         for (header, wanted) in [
@@ -359,7 +382,7 @@ mod tests {
     #[test]
     fn a_page_with_an_unread_title_is_ruled_out_only_by_a_word_it_lacks() {
         let page = "---\ntitle: !odd >-\n  Harbour\n  log\n---\n";
-        assert_eq!(title_of_bytes("a.md", page.as_bytes()), Title::Unread);
+        assert_eq!(title_of_bytes("a.md", page.as_bytes(), &|| true), Ok(Title::Unread));
         assert!(may_hold("harbour log", "a.md", page));
         assert!(!may_hold("tide table", "a.md", page));
         assert!(may_hold("tide table", "a.md", "---\ntitle: \"T\\x69de table\"\n---\n"), "an escape");
@@ -374,7 +397,7 @@ mod tests {
     fn a_file_that_nests_too_deep_has_an_unread_title() {
         for nested in ["[".repeat(10_000), format!("{}1{}", "{a: ".repeat(10_000), "}".repeat(10_000))] {
             let page = format!("---\ntitle: Deep one\na: {nested}\n---\n");
-            assert_eq!(title_of_bytes("a.md", page.as_bytes()), Title::Unread);
+            assert_eq!(title_of_bytes("a.md", page.as_bytes(), &|| true), Ok(Title::Unread));
             assert!(may_hold("deep one", "a.md", &page));
         }
     }

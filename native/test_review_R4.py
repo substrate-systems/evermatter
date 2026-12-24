@@ -242,7 +242,7 @@ def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(s
         return derive_paths(tx, root, **named)
 
     monkeypatch.setattr(derive, "derive_paths", failing)
-    other, itself, link = ({"query": words, "types": ["insight"]} for words in ("ash oars", "cork floats", "hemp rope"))
+    other, itself, link = ({"query": words, "types": ["insight"]} for words in ("spruce oars", "cork floats", "hemp rope"))
 
     def failed() -> bool:
         with closing(sqlite3.connect(f"file:{connection.store_path(side.root)}?mode=ro", uri=True)) as store:
@@ -259,7 +259,7 @@ def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(s
             await side.begin(client)
             await side.write({
                 shed: file_page(51, "Net shed", "Cork floats dry in the shed.", type="insight"),
-                f"{side.folder}/Oar rack.md": file_page(52, "Oar rack", "Ash oars hang here.", type="insight"),
+                f"{side.folder}/Oar rack.md": file_page(52, "Oar rack", "Spruce oars hang here.", type="insight"),
                 f"{side.folder}/Rope list.md": file_page(53, "Rope list", "Hemp rope is in the [[Net shed]].", type="insight"),
             })
 

@@ -598,7 +598,8 @@ impl Task {
             return Ok(false);
         }
         let text = manifest(recall, path)?.ok_or(Reason::PageUnported)?;
-        let declared = header_value(&text, "capture").ok_or(Reason::CollectionShape)?;
+        let declared = header_value(&text, "capture", recall.control)
+            .ok_or_else(|| recall.control.refusal(Reason::CollectionShape))?;
         Ok(declared.is_some_and(|declared| declared != Y::Null))
     }
 

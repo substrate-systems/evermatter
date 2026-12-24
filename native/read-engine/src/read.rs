@@ -38,6 +38,8 @@ use crate::store::{Control, Window, STORE_FILE};
 use crate::units::{self, Units};
 use crate::yaml::{self, Mode, Y};
 
+mod history;
+
 /// The shipped note-type pack. The frame names the digest of the pack the worker loaded, so an
 /// engine built from another pack refuses (`registry_skew`) rather than typing a page by a stale role.
 const NOTE_TYPES_PACK: &str =
@@ -86,6 +88,8 @@ pub struct State {
     /// The vocabulary of a read that asks for units. Null in the frame of any other read, and where a registry cannot be
     /// read.
     units: Option<units::Vocabulary>,
+    /// What a read of a page's history goes by. Null in the frame of any other read.
+    history: Option<history::Rules>,
 }
 
 /// What a read asks of its page (`public_tools.ReadPage`).
@@ -97,6 +101,8 @@ enum Part {
     Raw,
     /// The frontmatter alone.
     Header,
+    /// The text, and beside it the page's history.
+    History,
     /// The text, and the page's units.
     Units,
     /// The unit at this address alone.
@@ -249,7 +255,10 @@ pub(crate) struct Sources {
     /// `source_corrections.receipt_root`: a replaced Source has a receipt here, named by its id.
     pub(crate) corrections: String,
     /// The ends of the names of the folders that hold further pages of one original: its parts and its frames.
-    pub(crate) beside: Vec<String>,
+    pub(crate) parts: String,
+    pub(crate) frames: String,
+    /// `raw_protection.PREFIX`: the start of the name of a file or a folder that raw protection marks.
+    pub(crate) protected_prefix: String,
     /// `preserve._EXTRACTED_HEADING`, the start of the text that a read cuts into windows.
     extracted: String,
     /// `extraction_parts.WINDOW_CHARS`.
@@ -446,7 +455,9 @@ pub(crate) fn admit_owner(request: &Request, doors: &[&str]) -> Result<State, Re
 pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     let state = admit_owner(request, &["mcp"])?;
     let (page, part) = arguments(&request.args)?;
-    if matches!(part, Part::Units | Part::Unit(_)) && state.units.is_none() {
+    if (matches!(part, Part::Units | Part::Unit(_)) && state.units.is_none())
+        || (part == Part::History && state.history.is_none())
+    {
         return Err(Reason::RegistrySkew);
     }
     admit_vault(&state.vault)?;
@@ -476,10 +487,10 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     Ok(Admitted { state, name, page, part, loose, deadline })
 }
 
-/// `read_page`'s arguments (`public_tools.ReadPage`): `page` with its text, with its units (`part`), for its frontmatter
-/// alone (`options.frontmatter_only`) or for one unit of it (`options.unit_ref`).
-/// `part: brief` stays with Python. A brief ranks the topic's pages with an index that the worker holds, and writes what
-/// it showed to whom.
+/// `read_page`'s arguments (`public_tools.ReadPage`): `page` with its text, with its history or its units (`part`), for
+/// its frontmatter alone (`options.frontmatter_only`) or for one unit of it (`options.unit_ref`).
+/// `part: brief` stays with Python, whole: a brief ranks the topic's pages with an index that the worker holds, signs the
+/// place where the next read goes on, and writes what it showed to whom. So does the history of one unit.
 fn arguments(args: &Value) -> Result<(String, Part), Reason> {
     let args = args.as_object().ok_or(Reason::ArgsUnported)?;
     let given = |name: &str| args.get(name).filter(|value| !value.is_null());
@@ -505,6 +516,7 @@ fn arguments(args: &Value) -> Result<(String, Part), Reason> {
     }
     let part = match (given("part").map(Value::as_str), asked) {
         (None | Some(Some("text")), asked) => asked,
+        (Some(Some("history")), Part::Text(None)) => Part::History,
         (Some(Some("units")), Part::Text(None)) => Part::Units,
         // Python shows the one unit, whatever part the read names beside it.
         (Some(Some("units")), Part::Unit(reference)) => Part::Unit(reference),
@@ -1353,7 +1365,7 @@ impl Reader<'_> {
                 .map_err(self.fail(Reason::StoreError))?;
             // A page that was deleted waits too, with no bytes.
             let Some(body) = body else { continue };
-            match loose::title_of_bytes(&path, &body) {
+            match loose::title_of_bytes(&path, &body, &|| !self.control.late())? {
                 Title::Key(key) if key == wanted.title => {
                     titled.insert(path.clone());
                 }
@@ -1643,7 +1655,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         state.current(id)?;
     }
     let header_only = admitted.part == Part::Header;
-    if manifest && matches!(admitted.part, Part::Units | Part::Unit(_)) {
+    if manifest && matches!(admitted.part, Part::History | Part::Units | Part::Unit(_)) {
         return Err(Reason::PageUnported);
     }
     let raw = raw_page(&page, state)?;
@@ -1761,8 +1773,16 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             ("content_hash".to_owned(), J::str(&page.sha256)),
             mtime,
         ]);
+        let rules = state.history.as_ref().filter(|_| admitted.part == Part::History);
+        if let Some(rules) = rules {
+            fields.push(("history".to_owned(), history::logged(&reader, rules, &page.path)?));
+        }
         fields.extend(content);
         fields.extend(evidence_version(&page).filter(|_| raw));
+        // Python shows the versions only of a page that has a ref (`egress.postfilter`).
+        if let (Some(rules), Some(memory_ref)) = (rules, &memory_ref) {
+            fields.push(("revision_history".to_owned(), history::kept(&reader, rules, memory_ref)?));
+        }
     }
     fields.extend(listed.map(|units| ("units".to_owned(), units)));
     let mut records = shown.records;
@@ -1778,6 +1798,12 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     }
     fields.extend(ocr);
     let mut reply = served(request, &page, memory_ref, fields, records, false, revision);
+    if admitted.part == Part::History {
+        // Python reads the page once more for its versions, and logs both reads.
+        let mut both = left(&page.path, false, true);
+        both.append(&mut reply.intents);
+        reply.intents = both;
+    }
     reply.records[0].fragment = stored;
     Ok(reply)
 }
@@ -2018,24 +2044,24 @@ fn served(
         reason: None,
         reply: J::Obj(fields),
         records,
-        intents: vec![
-            // `query_log.log_get_call` and `working_set_heat.note_selection` (commands.py:5089-5094).
-            J::obj([
-                ("kind", J::str("query_log")),
-                ("tool", J::str("get")),
-                ("read_path", J::str(&page.path)),
-                ("frontmatter_only", J::Bool(header_only)),
-                ("include_history", J::Bool(false)),
-            ]),
-            J::obj([
-                ("kind", J::str("heat")),
-                ("paths", J::Arr(vec![J::str(&page.path)])),
-                ("reason", J::str("read")),
-            ]),
-        ],
+        intents: left(&page.path, header_only, false),
         revision,
         timings: Timings::default(),
     }
+}
+
+/// What a read leaves: `query_log.log_get_call` and `working_set_heat.note_selection` (commands.py:5089-5094).
+fn left(path: &str, header_only: bool, history: bool) -> Vec<J> {
+    vec![
+        J::obj([
+            ("kind", J::str("query_log")),
+            ("tool", J::str("get")),
+            ("read_path", J::str(path)),
+            ("frontmatter_only", J::Bool(header_only)),
+            ("include_history", J::Bool(history)),
+        ]),
+        J::obj([("kind", J::str("heat")), ("paths", J::Arr(vec![J::str(path)])), ("reason", J::str("read"))]),
+    ]
 }
 
 /// The refusal Python answers for a ref no page holds: `memory_refs.ReferenceError`
@@ -2141,7 +2167,8 @@ mod tests {
                 "ref_prefix": "evermatter://memory/",
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
-            "sources": {"corrections": "/none", "beside": [".parts"], "extracted": "## Extracted text", "window": 5, "passage": 3,
+            "sources": {"corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
+                        "extracted": "## Extracted text", "window": 5, "passage": 3,
                         "ends": ["<!-- notes -->", "<!-- artifact -->"], "withheld": "<!-- low -->",
                         "readings": {"open": "## Readings\n\n```json\n", "close": "\n```\n", "note": "Left out."},
                         "ocr_text": "ocr-v1:"},
@@ -2200,6 +2227,20 @@ mod tests {
         ] {
             let asked = read(serde_json::json!({"page": "a", "part": "units", "options": options}));
             assert_eq!(asked, part.map(|part| ("a".to_owned(), part)));
+        }
+        for (options, part) in [
+            (serde_json::json!(null), Ok(Part::History)),
+            (serde_json::json!({"include_raw": false}), Ok(Part::History)),
+            (serde_json::json!({"unit_ref": "u"}), Err(Reason::ArgsUnported)),
+            (serde_json::json!({"frontmatter_only": true}), Err(Reason::ArgsUnported)),
+            (serde_json::json!({"include_raw": true}), Err(Reason::ArgsUnported)),
+            (serde_json::json!({"offset": 0}), Err(Reason::ArgsUnported)),
+        ] {
+            let asked = read(serde_json::json!({"page": "a", "part": "history", "options": options}));
+            assert_eq!(asked, part.map(|part| ("a".to_owned(), part)));
+        }
+        for part in ["brief", "outline"] {
+            assert_eq!(read(serde_json::json!({"page": "a", "part": part})), Err(Reason::ArgsUnported));
         }
     }
 

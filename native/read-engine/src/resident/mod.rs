@@ -9,7 +9,7 @@ pub mod pictures;
 pub mod proof;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::encoder::{Encoder, Settings};
-use crate::protocol::{Reason, StoreRef};
+use crate::protocol::{Place, Reason, StoreRef};
 use crate::recall::{Corpora, Corpus, PageLoad, PageWords, Stand, WordLoad, WordRules, World};
 use crate::store::{Control, Store, STORE_FILE};
 use matrix::{Matrix, Partial, Token};
@@ -98,10 +98,10 @@ impl<K: PartialEq, V> Slot<K, V> {
 struct Held {
     encoder: Slot<Settings, Encoder>,
     picture_encoder: Slot<Settings, Encoder>,
-    pages: Slot<PathBuf, Matrix>,
-    pictures: Slot<PathBuf, Pictures>,
-    words: Slot<PathBuf, Mutex<Corpora>>,
-    page_words: Slot<PathBuf, Mutex<PageWords>>,
+    pages: Slot<Place, Matrix>,
+    pictures: Slot<Place, Pictures>,
+    words: Slot<Place, Mutex<Corpora>>,
+    page_words: Slot<Place, Mutex<PageWords>>,
 }
 
 impl Held {
@@ -121,10 +121,10 @@ impl Held {
 /// Which of the resident things a function is about.
 type Which<K, V> = fn(&mut Held) -> &mut Slot<K, V>;
 
-const PAGES: Which<PathBuf, Matrix> = |held| &mut held.pages;
-const PICTURES: Which<PathBuf, Pictures> = |held| &mut held.pictures;
-const WORDS: Which<PathBuf, Mutex<Corpora>> = |held| &mut held.words;
-const PAGE_WORDS: Which<PathBuf, Mutex<PageWords>> = |held| &mut held.page_words;
+const PAGES: Which<Place, Matrix> = |held| &mut held.pages;
+const PICTURES: Which<Place, Pictures> = |held| &mut held.pictures;
+const WORDS: Which<Place, Mutex<Corpora>> = |held| &mut held.words;
+const PAGE_WORDS: Which<Place, Mutex<PageWords>> = |held| &mut held.page_words;
 
 pub struct Resident {
     store: Arc<Store>,
@@ -197,9 +197,9 @@ impl Resident {
     ) -> Result<Arc<Matrix>, Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
         let now = Token::read(conn).map_err(fail)?;
-        let path = store.root.join(file);
+        let place = store.place(file);
         let mut read = Partial::new(width);
-        if let Some(matrix) = self.known(PAGES, &path)?.filter(|matrix| matrix.width() == width) {
+        if let Some(matrix) = self.known(PAGES, &place)?.filter(|matrix| matrix.width() == width) {
             if matrix.token == now {
                 return Ok(matrix);
             }
@@ -208,7 +208,7 @@ impl Resident {
                 let mut held = self.lock();
                 // Another request may have caught up further meanwhile.
                 if let State::Ready(newest) = &held.pages.state {
-                    if held.pages.key.as_ref() == Some(&path) && next.token.follows(&newest.token) {
+                    if held.pages.key.as_ref() == Some(&place) && next.token.follows(&newest.token) {
                         held.pages.bytes = next.bytes() as u64;
                         held.pages.state = State::Ready(next.clone());
                     }
@@ -223,7 +223,7 @@ impl Resident {
         }
         let bytes = Matrix::size(conn, width).map_err(fail)?;
         let (store, file) = (only(store, file), file.to_path_buf());
-        Err(self.start(PAGES, path, bytes as u64, move |resident| {
+        Err(self.start(PAGES, place, bytes as u64, move |resident| {
             let matrix = resident.windows(&store, &file, |conn, control| read.read(conn, bytes, control));
             // More rows came meanwhile than the room was made for: the next request makes it anew.
             let matrix = matrix.map_err(|reason| if reason == Reason::MemoryGrant { Reason::Warming } else { reason })?;
@@ -265,7 +265,7 @@ impl Resident {
     ) -> Result<Arc<Pictures>, Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
         let now = Token::read(conn).map_err(fail)?;
-        if let Some(pictures) = self.known(PICTURES, &store.root.join(file))? {
+        if let Some(pictures) = self.known(PICTURES, &store.place(file))? {
             if pictures.token == now {
                 return Ok(pictures);
             }
@@ -325,15 +325,15 @@ impl Resident {
     /// cannot bring there is loaded anew, by `load`, within the `size` that a request can tell before.
     fn followed<V: Send + 'static, T>(
         self: &Arc<Self>,
-        which: Which<PathBuf, Mutex<V>>,
+        which: Which<Place, Mutex<V>>,
         store: &StoreRef,
         read: impl FnOnce(&V) -> Result<T, Reason>,
         follow: impl FnOnce(&mut V) -> Result<Stand, Reason>,
         size: impl FnOnce() -> Result<u64, Reason>,
         mut load: impl FnMut(&Connection, &Control) -> Result<(u64, V), Reason> + Send + 'static,
     ) -> Result<T, Reason> {
-        let path = store.root.join(STORE_FILE);
-        if let Some(value) = self.known(which, &path)? {
+        let place = store.place(Path::new(STORE_FILE));
+        if let Some(value) = self.known(which, &place)? {
             // The lock is kept while it is read, so that no other recall moves it on meanwhile.
             let mut value = value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             match follow(&mut value)? {
@@ -344,7 +344,7 @@ impl Resident {
         }
         let bytes = size()?;
         let store = only(store, Path::new(STORE_FILE));
-        Err(self.start(which, path, bytes, move |resident| {
+        Err(self.start(which, place, bytes, move |resident| {
             let (held, value) = resident.windows(&store, Path::new(STORE_FILE), &mut load)?;
             // The room was made for so much, and no more.
             if held > bytes { Err(Reason::MemoryGrant) } else { Ok((Mutex::new(value), held)) }
@@ -372,14 +372,14 @@ impl Resident {
     /// Load `file` on a thread of its own, in a store window of its own.
     fn read<V: Send + Sync + 'static>(
         self: &Arc<Self>,
-        which: Which<PathBuf, V>,
+        which: Which<Place, V>,
         store: &StoreRef,
         file: &Path,
         bytes: usize,
         load: impl FnOnce(&Connection, &Control) -> Result<(u64, V), Reason> + Send + 'static,
     ) -> Reason {
         let (store, file) = (only(store, file), file.to_path_buf());
-        self.start(which, store.root.join(&file), bytes as u64, move |resident| {
+        self.start(which, store.place(&file), bytes as u64, move |resident| {
             let mut window = resident.store.begin(&store, Instant::now() + LOAD, None)?;
             let control = window.control();
             load(window.read(&file)?, &control).map(|(bytes, value)| (value, bytes))
@@ -431,9 +431,16 @@ fn only(store: &StoreRef, file: &Path) -> StoreRef {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::mpsc::channel;
 
+    use crate::protocol::FileIdentity;
+
     use super::*;
+
+    fn place(ino: u64) -> Place {
+        (PathBuf::from("rows"), Some(FileIdentity { dev: 1, ino }))
+    }
 
     /// A request that does not wait for a small load is lost, and one that waits for a large load only comes late.
     #[test]
@@ -443,7 +450,7 @@ mod tests {
             let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
             assert!(settled(&resident), "nothing loads");
             let (end, wait) = channel::<()>();
-            let started = resident.start(PAGES, PathBuf::from("rows"), bytes, move |_| {
+            let started = resident.start(PAGES, place(1), bytes, move |_| {
                 let _ = wait.recv();
                 Err(Reason::VectorLane)
             });
@@ -464,15 +471,26 @@ mod tests {
         for reason in stored.into_iter().chain([Reason::StoreClosed, Reason::Warming]) {
             let known = if stored.contains(&reason) { Err(reason) } else { Ok(()) };
             let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
-            let rows = PathBuf::from("rows");
-            assert_eq!(resident.start(PAGES, rows.clone(), 1, move |_| Err(reason)), Reason::Warming);
+            assert_eq!(resident.start(PAGES, place(1), 1, move |_| Err(reason)), Reason::Warming);
             assert!((0..200).any(|_| resident.settled(Instant::now() + Duration::from_secs(60))));
-            let asked = || resident.known(PAGES, &rows).map(|found| assert!(found.is_none()));
+            let asked = || resident.known(PAGES, &place(1)).map(|found| assert!(found.is_none()));
             assert_eq!(asked(), known);
             if let State::Paused(_, since) = &mut resident.lock().pages.state {
                 *since -= PAUSE;
             }
             assert_eq!(asked(), Ok(()));
         }
+    }
+
+    /// A copy that is renamed into the place of a sidecar can bear the number that the file before it had. Its rows are
+    /// others, so the ones that are kept are not its own.
+    #[test]
+    fn what_is_kept_belongs_to_one_file_and_not_to_its_path() {
+        let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
+        let which: Which<Place, Mutex<Corpora>> = WORDS;
+        which(&mut resident.lock()).key = Some(place(1));
+        which(&mut resident.lock()).state = State::Paused(Reason::VectorLane, Instant::now());
+        assert_eq!(resident.known(which, &place(1)).err(), Some(Reason::VectorLane), "control: the same file");
+        assert!(resident.known(which, &place(2)).is_ok_and(|found| found.is_none()));
     }
 }

@@ -210,6 +210,17 @@ def _cited(at: Folders, title: str) -> Sequence[Step]:
     )
 
 
+def _edited(at: Folders) -> Sequence[Step]:
+    """A page that was changed after its save, so that the store keeps an earlier version of it."""
+    return (
+        _note("Winch care", "Grease the winch in spring.\n\n## Observations\n- [finding] Frost makes the drum stick #winch"),
+        ("edit_note", {
+            "note": f"{at.insights}/Winch care.md", "action": "replace_text", "old_text": "in spring", "new_text": "in autumn",
+            "why": "Invented correction for the conformance fixtures.", "unlinked_reason": _STANDALONE,
+        }),
+    )
+
+
 def _trashed(at: Folders) -> Sequence[Step]:
     """A page moved to the trash through the public delete: a read of its trash path finds a tombstone."""
     return (
@@ -258,12 +269,13 @@ class Fixture:
 
 
 FIXTURES: dict[str, Fixture] = {
-    "open": Fixture(lambda at: (*OPEN_PAGES, *RECORDS, *_charts(at), *_trashed(at), *JUST_SAVED), STORE),
+    "open": Fixture(
+        lambda at: (*OPEN_PAGES, *RECORDS, *_charts(at), *_edited(at), *_trashed(at), *JUST_SAVED), STORE),
     "governed": Fixture(
         lambda at: (*OPEN_PAGES, *RECORDS, *_charts(at), *_trashed(at), *_rules(at), *JUST_SAVED), STORE),
     "nested": Fixture(
-        lambda at: (*OPEN_PAGES, LETTER, *RECORDS, *_charts(at), *_cited(at, "Long fog watch journal"), *_trashed(at),
-                    *JUST_SAVED), STORE, NESTED),
+        lambda at: (*OPEN_PAGES, LETTER, *RECORDS, *_charts(at), *_cited(at, "Long fog watch journal"), *_edited(at),
+                    *_trashed(at), *JUST_SAVED), STORE, NESTED),
     "file": Fixture(lambda at: (*OPEN_PAGES, *RECORDS), FILE),
 }
 

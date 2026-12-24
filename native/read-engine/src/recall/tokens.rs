@@ -11,12 +11,15 @@ use crate::search::query::space;
 use crate::search::words;
 
 /// `normalize`: the one form in which names and turns are compared. Text that the engine folds otherwise than the
-/// worker is not ported.
+/// worker is not ported. Nor is a turn that another fold changes, such as one with an accent on a sharp s: the worker
+/// compares the first fold of it in some places and the second one in others.
 pub fn normalize(text: &str) -> Result<String, Reason> {
-    if !words::portable(text) || !words::portable(&words::folded(text)) {
+    let once = name(text);
+    let settled = once.is_ascii() || name(&once) == once;
+    if !settled || !words::portable(text) || !words::portable(&words::folded(text)) {
         return Err(Reason::NotPorted);
     }
-    Ok(name(text))
+    Ok(once)
 }
 
 /// `normalize` of a name. A character that no readable turn holds may be folded otherwise than in Python: its word then
@@ -83,6 +86,12 @@ pub fn tokens(normal: &str) -> Vec<String> {
         tokens.push(current);
     }
     tokens
+}
+
+/// `tokens_of` of a name that was normalised before, which the worker folds once more. That joins an accent with the
+/// letter that the first fold left before it, as with the second s of a sharp s.
+pub fn tokens_again(normal: &str) -> Vec<String> {
+    if normal.is_ascii() { tokens(normal) } else { tokens(&name(normal)) }
 }
 
 pub fn tokens_of(text: &str) -> Result<Vec<String>, Reason> {
@@ -328,6 +337,13 @@ mod tests {
         assert_eq!(tokens_of(" The Harbor\u{2019}s re\u{2010}opening, S\u{f5}le 3B! ").unwrap(), ["the", "harbor's", "re-opening", "s\u{f5}le", "3b"]);
         assert_eq!(tokens_of("'tis -x x- a'").unwrap(), ["tis", "x", "x-", "a'"]);
         assert_eq!(normalize("\u{3b1}lpha").err(), Some(Reason::NotPorted));
+        assert_eq!(normalize("Stra\u{df}e"), Ok("strasse".to_owned()));
+        // An accent on a sharp s: the first fold leaves it apart, the second one joins it with an s.
+        for accented in ["Ma\u{df}\u{301} kiln", "Mas\u{ad}\u{301} kiln"] {
+            assert_eq!(normalize(accented).err(), Some(Reason::NotPorted), "{accented}");
+        }
+        assert_eq!(tokens(&name("Ma\u{df}\u{301} kiln")), ["mass\u{301}", "kiln"]);
+        assert_eq!(tokens_again(&name("Ma\u{df}\u{301} kiln")), ["mas\u{15b}", "kiln"]);
         for (plural, one) in [("berries", "berry"), ("ties", "tie"), ("classes", "class"), ("aliases", "alia"), ("boats", "boat"), ("bus", "bus"), ("status", "status"), ("gas", "gas")] {
             assert_eq!(singular(plural), one, "{plural}");
         }

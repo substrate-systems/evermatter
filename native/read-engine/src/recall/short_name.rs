@@ -52,7 +52,8 @@ fn of(title: &str, stopword: impl Fn(&str) -> bool) -> Option<String> {
 pub fn restored(anchors: &Anchors, said: &HashSet<String>, language: &Language) -> HashMap<usize, String> {
     let mut owners: HashMap<String, Vec<usize>> = HashMap::new();
     for (at, row) in anchors.rows.iter().enumerate() {
-        if let Some(short) = of(&row.title, |word| language.stopword(word)).filter(|short| said.contains(short)) {
+        let short = of(&row.title, |word| language.stopword(word)).map(|short| name(&short));
+        if let Some(short) = short.filter(|short| said.contains(short)) {
             owners.entry(short).or_default().push(at);
         }
     }

@@ -27,8 +27,12 @@ const FOLLOWED: usize = 256;
 const THREADS: usize = 4;
 
 /// The state of a sidecar (`sidecar_store.read_meta_token`): every change of its rows moves the generation.
+///
+/// Rows that are put back into the file from a copy count on from the copy's generation, to numbers that stood for other
+/// rows before. SQLite then gives the file a new schema number, so a state holds only under its own one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Token {
+    schema: i64,
     epoch: i64,
     generation: i64,
     instance: i64,
@@ -42,7 +46,17 @@ impl Token {
                 .or_else(|error| if error == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(error) })
                 .map(Option::unwrap_or_default)
         };
-        Ok(Token { epoch: value("epoch")?, generation: value("generation")?, instance: value("instance")? })
+        Ok(Token {
+            schema: conn.prepare_cached("PRAGMA schema_version")?.query_row([], |row| row.get(0))?,
+            epoch: value("epoch")?,
+            generation: value("generation")?,
+            instance: value("instance")?,
+        })
+    }
+
+    /// `json.dumps(list(index.token()))`, the form that the catalogue records.
+    pub fn written(&self) -> String {
+        format!("[{}, {}, {}]", self.epoch, self.generation, self.instance)
     }
 
     pub fn generation(&self) -> i64 {
@@ -51,7 +65,8 @@ impl Token {
 
     /// Whether `self` is a later state of the same sidecar.
     pub fn follows(&self, held: &Token) -> bool {
-        self.epoch == held.epoch
+        self.schema == held.schema
+            && self.epoch == held.epoch
             && self.instance == held.instance
             && held.generation > 0
             && self.generation > held.generation
@@ -735,6 +750,25 @@ mod tests {
         // A rebuilt sidecar counts its generations anew.
         conn.execute("UPDATE meta SET value = 4 WHERE key = 'instance'", []).unwrap();
         assert!(matrix.follow(&conn, Token::read(&conn).unwrap(), &control()).unwrap().is_none());
+    }
+
+    /// Rows that are put back from a copy count on to a number that stood for other rows. A matrix that is kept or
+    /// followed by the number alone would never show the pages that were saved since.
+    #[test]
+    fn a_state_is_another_one_once_the_file_was_put_back_from_a_copy() {
+        let conn = sidecar();
+        let held = Token::read(&conn).unwrap();
+        assert_eq!((Token::read(&conn).unwrap(), held.written()), (held, "[0, 7, 3]".to_owned()));
+        let moved = |generation: i64| {
+            conn.execute("UPDATE meta SET value = ? WHERE key = 'generation'", [generation]).unwrap();
+            Token::read(&conn).unwrap()
+        };
+        assert!(moved(8).follows(&held));
+        // What SQLite's backup does to the file that it writes.
+        let schema: i64 = conn.query_row("PRAGMA schema_version", [], |row| row.get(0)).unwrap();
+        conn.execute_batch(&format!("PRAGMA schema_version = {}", schema + 1)).unwrap();
+        assert!(!moved(8).follows(&held));
+        assert_ne!(moved(7), held);
     }
 
     /// On a busy machine every window ends before the last row. A load that started again would never be ready, and one

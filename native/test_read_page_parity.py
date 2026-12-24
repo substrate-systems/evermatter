@@ -219,7 +219,7 @@ async def python_read(client, args: dict, *, current: Path | None = None) -> dic
     return {key: value for key, value in reply.items() if key not in NORMALISED}
 
 
-def owner_frame(root: Path, units: bool = False) -> dict:
+def owner_frame(root: Path, units: bool = False, history: bool = False) -> dict:
     """The frame the door will send for the owner, computed with the worker's own functions."""
     store = connection.store_path(root)
     index = deferred_index.store_path(root)
@@ -230,7 +230,7 @@ def owner_frame(root: Path, units: bool = False) -> dict:
     if index.exists():
         files[index.name] = read_engine_client.file_identity(index)
     with capabilities.active_surface(SURFACE):
-        state = {"read": read_engine_client.read_frame_state(root, units=units)}
+        state = {"read": read_engine_client.read_frame_state(root, units=units, history=history)}
     return {
         "principal": read_engine_client.principal_frame(root, principal.effective_principal()),
         "budget_ms": PATIENT["hard_bound_ms"],
@@ -245,7 +245,7 @@ def owner_frame(root: Path, units: bool = False) -> dict:
 
 
 def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame) -> read_engine_client.EngineReply:
-    request = owner_frame(root, read_engine_unit_state.wanted(args))
+    request = owner_frame(root, read_engine_unit_state.wanted(args), args.get("part") == "history")
     for name, change in frame.items():
         request[name] = change(request[name])
     return engine_client.request(op, args, **request)
@@ -409,7 +409,6 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "missing path": ({"page": f"{INSIGHTS}/No such page.md"}, {}, "name_unresolved"),
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
                 "continuation": ({"page": path, "more": "next"}, {}, "args_unported"),
-                "history": ({"page": path, "part": "history"}, {}, "args_unported"),
                 "units without their vocabulary": ({"page": path, "part": "units"}, {"state": lambda state: {"read": {
                     **state["read"], "units": None}}}, "registry_skew"),
                 "brief": ({"page": path, "part": "brief"}, {}, "args_unported"),

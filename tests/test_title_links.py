@@ -15,6 +15,7 @@ import pytest
 from fastmcp import Client
 
 from evermatter import (
+    access,
     call_ledger,
     capabilities,
     commands,
@@ -135,6 +136,22 @@ def test_a_withheld_target_keeps_the_stored_link_and_shows_no_title(vault: Path)
     view = _view(vault, body, visible=lambda path: "secret-slug" not in path)
 
     assert view.text == f"See [[{withheld}]] and [[Open Title]].\n"
+
+
+def test_an_excluded_target_keeps_the_stored_link_for_the_owner(vault: Path) -> None:
+    """Catches the title of a page that the owner excluded, which a resolver built before the rule still holds."""
+    hidden = _page(vault, "quay-slug", "Hidden Title")
+    shown = _page(vault, "open-slug", "Open Title")
+    body = f"See [[{hidden}]] and [[{shown}]].\n"
+    resolver = WikilinkResolver(vault)
+    control = render_title_links(body, vault, resolver=resolver)
+    assert control.text == "See [[Hidden Title]] and [[Open Title]].\n"
+    rule = f"{hidden.removeprefix('Knowledge Base/')}.md"
+    (vault / "Knowledge Base" / access.ACCESS_FILENAME).write_text(f"excluded: [{rule!r}]\n", encoding="utf-8")
+
+    for held in (resolver, WikilinkResolver(vault)):
+        view = render_title_links(body, vault, resolver=held)
+        assert view.text == f"See [[{hidden}]] and [[Open Title]].\n"
 
 
 def test_a_link_in_code_is_left_as_written(vault: Path) -> None:
