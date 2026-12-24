@@ -85,8 +85,8 @@ def store_mode_service(root, engine, layout: str = "nested") -> Iterator[Service
             shutil.rmtree(found.runtime_dir, ignore_errors=True)
 
 
-#: When a records query was answered, which its REST reply states.
-CLOCK = re.compile(r'generated_at[\\": ]+[0-9T:.-]+Z')
+#: When a records query was answered, which its REST reply states, and when the map was drawn.
+CLOCK = re.compile(r'(?:generated|observed)_at[\\": ]+[0-9T:.-]+(?:Z|\+00:00)')
 
 
 @pytest.fixture(scope="module")

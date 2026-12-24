@@ -76,7 +76,8 @@ _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter
     "signals", "skill", "skills",
 })
 # The fields of the lookups' replies that no type declares: a folder's overview, the connections of a page, the Sources
-# that hold a web address, what a review finds, and a note prepared from its Sources.
+# that hold a web address, what a review finds, a note prepared from its Sources, the trash and the held files, a vocabulary
+# registry, and the map.
 _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
     "binary", "bytes", "children_omitted", "counts", "depth", "dirs", "files_direct", "files_recursive", "frontmatter_pct",
     "junk", "kb", "largest", "markdown", "max_depth_seen", "md_links", "modified", "name_patterns", "oldest_unmodified",
@@ -95,6 +96,34 @@ _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own close
     "args", "candidate_status", "collection_folder", "domain", "excerpt_scope", "full_source_reads", "import_collection",
     "include_raw", "outline_markdown", "outline_scope", "preparation_route", "semantic_compilation", "source_excerpts",
     "source_kind", "suggested_connections", "suggested_note_type", "suggested_sources", "suggested_title", "tool", "warnings",
+    "trash_path", "meta_path", "original_path", "trashed_at", "file_count", "inbound_link_count_at_trash",
+    "force_orphan_used", "force_superseded_used", "allow_curated_used", "orphan_sidecars", "orphan_files",
+    "detected_at", "file", "exists", "store", "resolvable", "not_resolvable_because", "keep_mine_possible", "choices",
+    "item_version", "held_store_revision", "held_sha256", "resolve_with", "returned", "total", "revision",
+    "subject", "content_hash", "effective_digest", "entries", "save", "count_source", "version", "at", "operation",
+    "before_hash", "after_hash", "principal_kind", "principal", "added", "label", "description", "guidance", "parent",
+    "replaced_by", "aliases", "attributes", "verbs", "fields", "fixed_once_saved", "replacement_required",
+    "promotion",
+    "relation_type", "method", "evidence", "relation_label", "bullet", "options", "when_none_is_stated", "field",
+    "cosine", "shared_source", "shared_targets", "unit_ref", "other_unit_ref", "other_anchor", "other_relation",
+    "question", "relation_family", "authoring_units", "units", "matches", "model_suggestions_available", "mutated",
+    "source_path",
+    "available", "seed", "seeds", "documents", "body_truncated", "semantic_blocks", "graph", "provenance",
+    "supersession", "supersedes", "superseded", "superseded_by", "history", "neighborhood", "contradictions",
+    "tension", "truncation", "nodes", "edges", "profile", "included_relation_families", "excluded", "scope_violation",
+    "unregistered", "unit_status", "unit_filter_status", "source_anchor", "source_span", "source_hash", "direction",
+    "referenced_by", "max_nodes", "max_edges", "max_body_chars", "level", "line", "end_line", "start_line",
+    "categories", "kinds", "raw", "relations", "node_key", "src_key", "dst_key", "edge_key", "line_start", "line_end",
+    "metadata", "placeholder", "resolution", "fragment_resolution", "parent_relation", "parent_source_hash",
+    "registry_version", "registry_hash", "registry_findings", "registry_instance", "relation_registry_hash",
+    "relation_findings", "language_registry_hash", "extension_hash", "profile_hash", "entity_type", "entity_family",
+    "entity_type_fingerprint", "core_version", "parser_version", "record_type", "block_kind", "category", "identity",
+    "requested_relations", "resolved_relations", "reasons", "replacement", "terminal_replacement", "schema", "code",
+    "relation", "text",
+    "snapshot", "observed_at", "incoming_edges", "memory_ref", "page_type", "origin_date", "updated_date",
+    "relation_identity", "instance", "definition_key", "family", "presentation_role", "vocabulary", "eligible_nodes",
+    "eligible_edges", "observed_nodes", "observed_edges", "drawn_nodes", "drawn_edges", "ranking_complete", "stage",
+    "limit", "notice", "lag", "degraded",
 })
 
 

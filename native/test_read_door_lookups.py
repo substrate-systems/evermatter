@@ -1,5 +1,5 @@
 """The rare reads through the read door, in a real managed service: folders, datasets, connections, Sources by address,
-reviews of tags and of a page's history, and notes prepared from their Sources.
+reviews of tags and of a page's history, notes prepared from their Sources, the trash, vocabulary registries, and the map.
 
 Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest native/test_read_door_lookups.py``.
 """
@@ -33,8 +33,8 @@ URL = "https://tools.example/gauges?page=2"
 
 @pytest.fixture(scope="module")
 def service(tmp_path_factory, built_engine):  # noqa: F811
-    """A service that holds two linked notes, one with a tag, an entity, a dataset, one under raw protection, and a Source
-    with an address."""
+    """A service that holds two linked notes, one with a tag, an entity, a dataset, one under raw protection, a Source
+    with an address, and a note in the trash."""
     with store_mode_service(tmp_path_factory.mktemp("door-lookups"), built_engine) as found:
         found.running(**SHADOW)
         found.owner = found.token()
@@ -42,6 +42,9 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
             "entity_type": "organization", "name": MAKER, "summary": "An invented workshop that makes gauges."}}, found.owner)
         found.page = pages.created(found, "Retry policy", "Keep retries bounded #reliability")
         found.linked = pages.created(found, "Backoff policy", "Cap the wait as in [[Retry policy]] #reliability\n\nAgreed. <!-- team:quay -->")
+        worn = pages.created(found, "Worn policy", "Retry at once #reliability")
+        found.mcp("manage_memory", {
+            "operation": "files.delete", "arguments": {"path": worn["path"], "confirm": True}}, found.owner)
         found.table = uploaded(found, "levels.csv", "station,level,read_on\nHeron gauge,4.2,2026-01-04\nGrebe gauge,3.1,2026-02-11\n")
         found.protected = uploaded(found, "depths.json", '[{"station": "Plover marker", "depth": 5.1}]', raw_protection="1")
         found.mcp("save_source", {
@@ -110,7 +113,22 @@ def lookups(service) -> dict:
         "links for a draft": ("connect_memory", "served", lookup(
             service, "connections.suggest_links", draft_title="Waiting", draft_body="Cap the wait before each retry.")),
         "the graph of a page": (
-            "connect_memory", "args_unported", lookup(service, "connections.graph_context", path=service.page["path"])),
+            "connect_memory", "served", lookup(service, "connections.graph_context", path=service.page["path"])),
+        "the context of a page": (
+            "connect_memory", "served", lookup(service, "connections.context", path=service.page["path"])),
+        "relations to suggest": (
+            "connect_memory", "served", lookup(service, "connections.suggest_relations", path=service.linked["path"])),
+        "relations for a draft": ("connect_memory", "served", lookup(
+            service, "connections.suggest_relations", draft_title="Waiting", draft_body="Wait as in [[Retry policy]].")),
+        "files": ("manage_memory_file", "served", lookup(service, "files.list", path=notes)),
+        "files of a tree": (
+            "manage_memory_file", "served", lookup(service, "files.list", path=folder_of(service.table), recursive=True)),
+        "the trash": ("manage_memory_file", "served", lookup(service, "files.trash")),
+        "held files": ("review_memory", "served", lookup(service, "review.held")),
+        "a registry": ("schema_memory", "served", lookup(service, "schema.inspect", subject="relations")),
+        "the versions of a registry": ("schema_memory", "served", lookup(service, "schema.history", subject="relations")),
+        "a contract": ("schema_memory", "args_unported", lookup(service, "schema.inspect", name="none")),
+        "the map": ("viewer_map", "served", lookup(service, "graph.map")),
         "an address": ("inspect_source_url", "served", lookup(service, "sources.by_url", url=URL)),
         "no such address": ("inspect_source_url", "served", lookup(service, "sources.by_url", url="https://tools.example/saws")),
         "tags": ("review_memory", "served", lookup(service, "review.provenance", key="team")),
@@ -221,13 +239,17 @@ def test_a_lookup_through_the_door_is_the_workers_reply(service):
     assert service.source in told["an address"][2] and service.source.removesuffix(".md") in told["a note to prepare"][2]
     assert service.linked["path"] in told["tags"][2] and service.linked["path"] not in told["no such tag"][2]
     assert service.linked["path"] in told["links for a draft"][2]
+    for name in ("the graph of a page", "the context of a page", "the map"):
+        assert service.linked["path"] in told[name][2], name
+    assert service.page["path"] in told["relations for a draft"][2] and "Worn" in told["the trash"][2]
+    assert service.page["path"] in told["files"][2] and "part_of" in told["a registry"][2]
     service.running(**ON)
     receipts = pages.receipt_count(service)
     for name, (way, call) in ways(service).items():
         assert pages.in_time(service, call)[1] == way, name
     assert pages.receipt_count(service) - receipts == left, "the door leaves the receipts that the worker leaves"
     for name in ("a folder of files", "a dataset", "what links a page", "an address", "links for a draft", "tags",
-                 "a note to prepare"):
+                 "a note to prepare", "the context of a page", "files", "a registry", "the map"):
         command, _, call = lookups(service)[name]
         found = compared(service, command, call, "same", "differs")["this_release"]
         assert found["sampled"] >= 1 and found["differs"]["count"] == 0, ("a served lookup and the worker's own", name, found)
@@ -245,12 +267,15 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
         "links for a draft": service.linked["path"],
         "tags": service.linked["path"],
         "a note to prepare": "Read the gauge at the lower edge",
+        "the context of a page": service.linked["path"],
+        "files": service.page["path"],
+        "the map": service.linked["path"],
     }
     before = {}
     for name, word in shown.items():
         found, way = pages.in_time(service, ways(service)[name][1])
         assert way == "served" and word in found.text, name
-        before[name] = result_of(found)
+        before[name] = answered(ways(service)[name][1])
     closed = sorted({folder_of(path).removeprefix("Knowledge Base/")
                      for path in (service.page["path"], service.linked["path"], service.table, service.source)})
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
@@ -262,5 +287,5 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
     finally:
         rules.unlink()
     for name in shown:
-        again, way = pages.in_time(service, ways(service)[name][1])
-        assert way == "served" and result_of(again) == before[name], name
+        assert pages.in_time(service, ways(service)[name][1])[1] == "served", name
+        assert answered(ways(service)[name][1]) == before[name], name

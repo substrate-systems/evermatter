@@ -209,6 +209,9 @@ class Answer:
         content = [
             {**part, "text": _same_or_text(part["text"], structured)} if isinstance(part, dict) and "text" in part
             else part for part in result.get("content") or ()]
+        if isinstance(structured, dict) and "ranking_complete" in structured:
+            # The map says when it was drawn, and each process draws its own.
+            structured = {name: value for name, value in structured.items() if name != "observed_at"}
         return cls(structured, {**message, "result": {**result, "structuredContent": None, "content": content}}, None)
 
 

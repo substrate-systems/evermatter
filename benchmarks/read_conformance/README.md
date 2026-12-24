@@ -1,7 +1,7 @@
 # Read-path conformance scoreboard
 
 This package scores Evermatter's read operations (`read`, `records`, `recall`, `search`, and the lookups `browse`,
-`dataset`, `connect`, `address`, `review` and `suggest`) twice per case: once through Python, served in-process through the public MCP tool door (the oracle), and once through
+`dataset`, `connect`, `address`, `review`, `suggest`, `lists`, `registry_reads` and `map`) twice per case: once through Python, served in-process through the public MCP tool door (the oracle), and once through
 the Rust engine `evermatter-read`. It reports, per operation and per case, whether the engine's reply and
 write intents match Python's. Porting work picks one failing diff class at a time from the table.
 

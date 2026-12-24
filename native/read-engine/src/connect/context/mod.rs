@@ -197,7 +197,13 @@ pub fn serve(reader: &Noting, admitted: &Admitted, state: &graph::State, asked: 
     let mut records = Vec::new();
     for (page, shown) in told {
         if !shown.is_empty() || reader.stored(&page)? {
-            records.push(record(reader, &page, &J::Arr(shown))?);
+            let counted = shown.is_empty();
+            let mut record = record(reader, &page, &J::Arr(shown))?;
+            if counted {
+                // The reply has no part that is of this page.
+                record.fragment.clear();
+            }
+            records.push(record);
         }
     }
     Ok((reply, records))
