@@ -11,6 +11,7 @@ cargo, or uses the one that ``EVERMATTER_SAVE_TEST_BINARY`` names.
 
 from __future__ import annotations
 
+import copy
 import difflib
 import functools
 import json
@@ -1147,6 +1148,14 @@ def semantic(terminal: dict[str, Any], tool: str) -> dict[str, Any]:
     return terminal["leaf_result"]["creation" if tool == CREATE else "semantic"]
 
 
+def without_slot(terminal: dict[str, Any], tool: str) -> dict[str, Any]:
+    """A copy of a stored result of Python's without the place of its advice. The tests share the recording, and they run
+    in any order, so none may change it."""
+    copied = copy.deepcopy(terminal)
+    del semantic(copied, tool)["_advice_slot"]
+    return copied
+
+
 @pytest.mark.parametrize(("layout", "tool", "case", "step"), PLANNED)
 def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, tool, case, step):
     """Catches a field of the result that a caller reads and that the engine words otherwise, and advice that Python gave
@@ -1155,8 +1164,7 @@ def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, to
     Whether a linked name deserves a page is Python's to ask after the commit, of the names that the page did not link
     before. A name missing there asks the caller again at each edit, and one too many never asks."""
     call = captures(layout, tool)[case, step]
-    theirs, ours = call["terminal"], call["made"]["terminal"]
-    del semantic(theirs, tool)["_advice_slot"]
+    theirs, ours = without_slot(call["terminal"], tool), call["made"]["terminal"]
     assert ours.pop("_worker_advice_unavailable") == "advice_skipped"
     route = semantic(ours, tool).pop("records_routing", None)
     same(theirs, ours)
@@ -1193,8 +1201,7 @@ def test_the_line_of_the_write_log_names_the_sources_in_the_calls_words(captures
 def test_a_route_is_left_out_when_its_rows_moved_before_the_turn(captures, layout, tool, case, step):
     """Catches a route that the answer gives as current although another save changed the rows that it rests on."""
     call = captures(layout, tool)[case, step]
-    theirs, late = call["terminal"], call["made"]["late"]
-    semantic(theirs, tool).pop("_advice_slot", None)
+    theirs, late = without_slot(call["terminal"], tool), call["made"]["late"]
     unverified = late.pop("_worker_advice_unavailable") == "records_routing_unverified"
     same(theirs, late)
     assert unverified or call["route"] is None

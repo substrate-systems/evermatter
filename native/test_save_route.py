@@ -430,8 +430,9 @@ print(json.dumps(store.execute("SELECT (SELECT value FROM store_meta WHERE key =
 
 
 def test_a_core_that_the_service_cannot_stop_saves_nothing_once_the_service_is_gone(service: Service) -> None:
-    """Catches a save that nobody follows, and whose caller was told that its outcome is not known. The core stands in
-    the middle of its transaction, the service can neither close nor kill it and shuts down, and then the core runs on."""
+    """Catches a save that nobody follows, and that the next service makes a second time, because its caller was told that
+    it waits in the queue. The core stands in the middle of its transaction, the service can neither close nor kill it and
+    shuts down, and then the core runs on."""
     page, text, key = service.pages[0], "The invented pump met a core that nobody could stop.", "pump-unstoppable"
     _on_core(service, page)
     engine, unkillable = service.pid("engine"), service.root / "unkillable"
@@ -441,7 +442,7 @@ def test_a_core_that_the_service_cannot_stop_saves_nothing_once_the_service_is_g
         said = service.mcp("add_observation", {
             "note": page, "category": "finding", "text": text, "unlinked_reason": "An invented remark stands alone.",
         }, service.owner, key=key)
-        assert "error" in said, said
+        assert said.get("state") == "queued", said
 
         service.process.kill()  # the manager, which would start the worker again
         service.process.wait()
@@ -466,7 +467,8 @@ def test_a_core_that_the_service_cannot_stop_saves_nothing_once_the_service_is_g
         (service.root / "fault").unlink(missing_ok=True)
         service.stop()
     _on_core(service, page)
-    assert _times(service, page, text) == 0
+    _until_none_waits(service, 120)
+    assert _times(service, page, text) == 1
     _observe(service, page, text, key)
     _until_none_waits(service)
     assert _times(service, page, text) == 1

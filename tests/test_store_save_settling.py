@@ -156,6 +156,14 @@ def test_a_core_that_keeps_the_boundary_and_the_turn_is_killed_and_the_save_land
     landed_once(running, token, NOTE, reply)
 
 
+def sent_after_a_start(service: Process, call: tuple) -> Any:
+    """The answer of a process that has just started. A client sends a save again that it refuses until it is warm."""
+    ends = time.monotonic() + 60
+    while refusal(answer := service.ask("call", *call)) == "MUTATION_WARMING" and time.monotonic() < ends:
+        time.sleep(0.2)
+    return answer
+
+
 @pytest.mark.parametrize("call", [NOTE, RECORD], ids=["page", "row"])
 @pytest.mark.parametrize("point", ["before", "whole", "committed"])
 def test_a_service_that_dies_serving_a_cancelled_save_leaves_it_to_the_next_one(service, point, call):
@@ -168,7 +176,7 @@ def test_a_service_that_dies_serving_a_cancelled_save_leaves_it_to_the_next_one(
         running.ask("call", *call)
     running = restarted()
     assert outcome(running, token) == ["saved" if point == "committed" else "cancelled"]
-    landed_once(running, token, call, running.ask("call", *call), reply_lost=point == "committed")
+    landed_once(running, token, call, sent_after_a_start(running, call), reply_lost=point == "committed")
 
 
 T, T2 = save_protocol.new_token(), save_protocol.new_token()
