@@ -82,12 +82,6 @@ def test_public_recall_work_does_not_scale_with_unrelated_pages(
     counts = RequestCounts(root, monkeypatch)
     public_limit = 4
     observations = {}
-    # The reader may see the page that waits, so from its first save each search says that pages may be missing.
-    waits = False
-
-    def components(reply: dict) -> list[str]:
-        return reply.get("warming", {}).get("components", [])
-
     for size in (400, 1600):
         start = 0 if size == 400 else 375
         stop = 375 if size == 400 else 1575
@@ -152,8 +146,7 @@ def test_public_recall_work_does_not_scale_with_unrelated_pages(
 
                 # Maintained indexes alone do not warm the caller's application caches.
                 # The result cache stays disabled so the measured call still executes its queries.
-                assert components(invoke()) == ([find_module._PENDING_VISIBILITY_COMPONENT]
-                                                if waits and operation != "activate" else [])
+                assert "warming" not in invoke()
                 # The Source pages here are a backlog: the first call builds their due-state
                 # projection and the second reuses it, so the measured call is the third.
                 invoke()
@@ -176,12 +169,10 @@ def test_public_recall_work_does_not_scale_with_unrelated_pages(
                             changes=((relative, before, before + "\n静かな変更。\n", None),),
                         )
                         assert pending_recall.overlay(root).covers(relative)
-                    waits = True
                 with counts.request():
                     result = invoke()
                 sample = counts.snapshot()
-            assert components(result) == ([find_module._PENDING_VISIBILITY_COMPONENT]
-                                          if waits and operation != "activate" else []), result
+            assert "warming" not in result, result
             rows = result.get("units", []) if operation == "activate" else result.get("hits", [])
             paths = {row["provenance"]["path"] if operation == "activate" else row["path"]
                      for row in rows}

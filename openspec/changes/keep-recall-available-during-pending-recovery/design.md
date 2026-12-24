@@ -45,7 +45,7 @@ Exact identifier resolution retains an explicit unavailable state when incomplet
 Identity coverage for a pending page whose body is unproven comes from its canonical bytes, read once per lookup with the canonical scan's rule. Only unreadable pages, unknown custody, and more such pages than one hydration holds keep the unavailable state.
 Current access, policy, catalogue identity, and terminal byte checks remain mandatory.
 
-Public diagnostics stay content-free. A restricted caller gets the mark for waiting pages only for a page that it may see (see "The notice for a restricted caller").
+Public diagnostics stay content-free. A restricted caller gets no mark for waiting pages (see "Known gap: no notice for a restricted caller").
 Raw pending paths remain internal; revealing those names would require their own release proof.
 
 ### Release a waiting page that the word index holds exactly
@@ -99,10 +99,10 @@ Both were so before this change. The notice does not cover this gap: it says tha
 | Unit vectors | released pages left out | One stale unit empties the lane, and a long queue holds many. So the lane subtracts the released pages before it takes the best rows. A waiting page that the overlay holds is not released, and for it the lane works as before: a page that was just saved is found by the meaning of a unit as soon as that unit's vector is current, and until then its stale unit still empties the lane. |
 | Image vectors | full | As for page vectors. |
 | Graph: seeds, edges, link counts and provenance | full | An edge can come from an older text. A waiting page neither starts nor receives graph evidence. A frame or a part that does not wait can put its waiting page back into the vector and BM25 lists after their filter, so the lists that start the graph search leave the waiting pages out again. The page keeps its place in the vector list, because the current text of the frame or part earned it. |
-| Score maps, chunk text and excerpts that come from vectors | full at the source, narrowed afterwards | The page-vector and image lanes leave out every waiting page and the unit-vector lane every released one, so a released page gets no entry from them. `find` then removes from the finished maps only the pages that the narrowed copy still hides. |
+| Score maps, chunk text and excerpts that come from vectors | full at the source, narrowed afterwards | The page-vector and image lanes leave out every waiting page and the unit-vector lane every released one, so a released page gets no entry of its own from them. `find` then removes from the finished maps only the pages that the narrowed copy still hides. |
 | Exact references, and the `ref` on a hit | full | See "A hit without a `ref`". |
 | Redaction, citation projection and status | full | They ask for the overlay themselves. |
-| The notice, and the choice to cache the reply | full | The page can still be missing from meaning search. For a restricted caller the notice counts only pages that it may see. |
+| The notice, and the choice to cache the reply | full | The page can still be missing from meaning search. A restricted caller gets no notice. |
 
 In hybrid search a released page gets its rank from the word lanes alone. It can be found by its words before it can be found by its meaning.
 
@@ -122,12 +122,11 @@ Nothing keeps the result between requests. A row can change while the stored che
 
 **Disclosure.** While custody is active the reply stays out of the shared cache, as today, and the owner's reply stays marked as incomplete.
 
-**The notice for a restricted caller.** Before this change, a restricted caller never got the notice, because the mark also told it that a withheld page waits. `find` now gives the mark when a waiting page exists that this caller may see (`_reportable_pending`). The check looks at the pages in custody that are not deleted and are still on disk, asks the caller's own release decision, and ends at the first page that it allows, which is normally the first one asked. It decides at most `view_lag.MAX_DECIDED_PATHS` pages in one search, one of each folder first, because rules mostly name folders. So a large private import costs each search a fixed number of decisions.
+**Known gap: no notice for a restricted caller.** A restricted caller's search can miss a waiting page, and the reply does not say so. That covers waiting pages, a word index that lags behind the files, and an offline search whose list of waiting pages cannot be read. It was so before this change.
 
-Two gaps stay for a restricted caller, and in both the reply is silent and names nothing:
+The reason is privacy. Any mark whose presence or absence depends on withheld pages tells the caller about them. A mark for every waiting page says that a withheld page waits. A mark that only a visible page can set leaks too when the search decides a limited number of waiting pages: withheld pages use up the places, so a missing mark also says something about them. A caller that can add pages of its own could count the withheld ones that way and find out their names. To decide every waiting page would remove the limit and cost one decision for each page of a large import, at every search.
 
-- When every page that was decided is withheld, a page beyond them that the caller may see gives no notice. The other choice, a notice whenever the check stops early, would tell the caller that many withheld pages wait.
-- The mark for a word index that lags behind the files, without custody, stays off. It is also set for a change to a withheld page, and by a candidate that dropped out before its release was decided.
+One later way is open: a mark built only from verdicts that the search already holds for pages that the caller may see. This delivery does not build it.
 
 Alternatives:
 

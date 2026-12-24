@@ -133,7 +133,7 @@ The vault-wide scans that build search, recall and their catalogues SHALL skip e
 
 A plain `search_memory` call SHALL find a text file that Adoption Studio filed by a word in its text within five minutes after the call that filed it, on a served runtime, also while other files of the import still wait for their indexes. Search by meaning MAY follow later.
 
-A search that may miss waiting pages SHALL say so, to a restricted caller only for a page that `recall-read-path` lets it learn about.
+A search that may miss waiting pages SHALL say so, except to a restricted caller, which gets no such mark (`recall-read-path`).
 
 #### Scenario: A file of a large import is searched while the import still indexes
 

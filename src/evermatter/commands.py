@@ -3650,9 +3650,9 @@ def op_find(
         degraded.append(find_module._STORE_UNAVAILABLE_COMPONENT)
     registry_lag = _store_registry_lag(vault_root, restricted)
     if restricted:
-        # This token can come from a change to a withheld page. `find` decides the one about waiting pages
-        # on the pages that this caller may see.
-        degraded = [part for part in degraded if part != find_module._RECALL_PROJECTION_STALE_COMPONENT]
+        # These internal status tokens disclose pending writes before RAW admission.
+        hidden_freshness = {find_module._PENDING_VISIBILITY_COMPONENT, find_module._RECALL_PROJECTION_STALE_COMPONENT}
+        degraded = [component for component in degraded if component not in hidden_freshness]
     if degraded:
         warming = {"components": sorted(set(degraded))}
         if projection_runtime is None:

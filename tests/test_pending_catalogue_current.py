@@ -41,13 +41,11 @@ from evermatter import (
     pending_recall,
     semantic_index,
     source_corrections,
-    view_lag,
     writer_lease,
 )
 from evermatter import (
     find as find_module,
 )
-from evermatter.governance import egress
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.published_admission import Admission
 
@@ -805,7 +803,8 @@ def test_the_proof_over_a_large_import_opens_no_file_and_asks_for_each_page_once
     assert {Path(path) for path, _stage in reads.read} == {(tmp_path / REL).resolve()}
 
 
-def test_a_private_page_that_waits_alone_gives_a_restricted_caller_no_notice(tmp_path: Path) -> None:
+@pytest.mark.parametrize("pages", [1, 40])
+def test_private_pages_that_wait_alone_give_a_restricted_caller_no_notice(tmp_path: Path, pages: int) -> None:
     def replies() -> tuple[str, str]:
         with library_scope():
             owner = _reply(tmp_path, "ordinary operations")
@@ -816,69 +815,13 @@ def test_a_private_page_that_waits_alone_gives_a_restricted_caller_no_notice(tmp
     delta._seed_corpus(tmp_path)
     delta._prime(tmp_path)
     owner, restricted = replies()
-    _publish(tmp_path, "batch-private", ("Knowledge Base/Notes/Withheld/harbour.md", None, _text("The muprivate berth.")))
+    _publish(tmp_path, "batch-private", *(
+        (f"Knowledge Base/Notes/Withheld/harbour-{index:02d}.md", None, _text(f"The muprivate berth {index}."))
+        for index in range(pages)
+    ))
     owner_later, restricted_later = replies()
     assert find_module._PENDING_VISIBILITY_COMPONENT in owner_later and owner_later != owner
     assert restricted_later == restricted
-
-
-@pytest.mark.parametrize("burst", [1, 40])
-def test_a_restricted_caller_is_told_about_a_waiting_page_that_it_may_see(tmp_path: Path, burst: int) -> None:
-    """Withheld pages neither give the notice nor hide one that a page in another folder gives."""
-    withheld = {
-        f"Knowledge Base/Notes/Withheld/berth-{index:02d}.md": _text(f"The muprivate berth {index}.")
-        for index in range(burst)
-    }
-    readable = "Knowledge Base/Notes/Yard/crane.md"
-    _govern(tmp_path, "external")
-    delta._seed_corpus(tmp_path)
-    delta._prime(tmp_path)
-
-    def reply() -> str:
-        pending_recall.reset()
-        with request_scope(_principal("external")):
-            return _reply(tmp_path, "ordinary operations")
-
-    before = reply()
-    _publish(tmp_path, "batch-private", *((rel, None, text) for rel, text in withheld.items()))
-    assert reply() == before
-    for rel in withheld:
-        (tmp_path / rel).unlink()
-    assert reply() == before, "a page that left the disk names nothing"
-    _publish(tmp_path, "batch-readable", (readable, None, _text("The crane is new.")))
-    told = reply()
-    assert find_module._PENDING_VISIBILITY_COMPONENT in told and "Withheld" not in told
-    _publish(tmp_path, "batch-readable-gone", (readable, _text("The crane is new."), None))
-    assert reply() == before
-
-
-def test_the_notice_decides_few_pages_of_a_large_private_import(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    waiting = {f"Knowledge Base/Notes/Withheld/berth-{index:03d}.md": "hash" for index in range(200)}
-    _govern(tmp_path, "external")
-    delta._seed_corpus(tmp_path)
-    for rel in waiting:
-        delta._write(tmp_path, rel, _text("The muprivate berth."))
-    asked: list[str] = []
-    build = egress.visible_page_filter
-
-    def counted(root: Path):
-        visible = build(root)
-        assert visible is not None
-        return lambda rel: (asked.append(rel), visible(rel))[1]
-
-    monkeypatch.setattr(egress, "visible_page_filter", counted)
-    pending = pending_recall.PendingOverlay(
-        outcome="degraded", failure_code=None, snapshot_generation=1, rows={},
-        paths=frozenset(waiting), after_hashes=waiting,
-    )
-    with request_scope(_principal("external")):
-        assert find_module._reportable_pending(tmp_path, pending) is False
-    assert len(asked) == view_lag.MAX_DECIDED_PATHS
-    with library_scope():
-        assert find_module._reportable_pending(tmp_path, pending) is True
-    assert len(asked) == view_lag.MAX_DECIDED_PATHS
 
 
 def test_a_page_in_an_excluded_folder_gets_no_word_index_row(tmp_path: Path, low_limit: None) -> None:

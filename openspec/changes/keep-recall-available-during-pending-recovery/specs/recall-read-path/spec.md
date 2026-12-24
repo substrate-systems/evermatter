@@ -216,17 +216,17 @@ Only words, titles, substrings, lexical units, filters, catalogue browse and the
 
 ### Requirement: The mark for waiting pages reveals no withheld page
 
-While custody is active, the response SHALL be marked as one that may miss saved pages. A restricted caller SHALL get this mark only when the server finds a waiting page that this caller may see, and never because of a withheld page. The server SHALL decide a bounded number of waiting pages for one search. When all of these are withheld, the response SHALL carry no mark, also when a further waiting page would be visible to the caller.
+While custody is active, the response SHALL be marked as one that may miss saved pages, except for a restricted caller. A restricted caller SHALL get no such mark, whatever waits, and also when the word index lags or the list of waiting pages cannot be read. Its search MAY therefore miss a waiting page without saying so.
 
-#### Scenario: A restricted caller searches while a page that it may see waits
+#### Scenario: Withheld pages wait
 
-- **WHEN** a page that the restricted caller may see waits, beside withheld pages in another folder
-- **THEN** the response carries the mark, and it names no page and no number
+- **WHEN** no page, one page or many pages that a restricted caller may not see wait
+- **THEN** the caller's response is the same in each case
 
-#### Scenario: Only withheld pages wait for a restricted caller
+#### Scenario: A page that a restricted caller may see waits
 
-- **WHEN** every waiting page is withheld from the caller, or was deleted
-- **THEN** the response is the same as with no waiting page
+- **WHEN** a page that the restricted caller may see waits
+- **THEN** the response carries no mark
 
 ### Requirement: Only a search that reads no graph edge uses a release
 
@@ -245,7 +245,7 @@ A search SHALL use a release only when neither the search nor its caller reads a
 
 ### Requirement: An offline search says when the waiting list cannot be read
 
-A search without a running service whose list of waiting pages cannot be read SHALL answer from the indexes, SHALL mark the reply as one that may miss saved pages, and SHALL NOT enter shared caches.
+A search without a running service whose list of waiting pages cannot be read SHALL answer from the indexes, SHALL mark the reply as one that may miss saved pages, except for a restricted caller, and SHALL NOT enter shared caches.
 
 #### Scenario: The waiting list is damaged
 
