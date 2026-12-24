@@ -527,7 +527,7 @@ def proofs(store: Path) -> dict[str, Any]:
     """SQLite's own check, and Python's verifier over the chain of the records, which raises for a broken one."""
     from write_conformance.child import _proofs
 
-    return _proofs(store)
+    return _proofs(store, whole=True)
 
 
 # --- the generator ------------------------------------------------------------------------------

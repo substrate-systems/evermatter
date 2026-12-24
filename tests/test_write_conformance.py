@@ -18,9 +18,18 @@ from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
 from write_conformance import cli, compare, report
 from write_conformance import score as scoring
 from write_conformance.cases import CASES, SAVED, Case, CaseError, Edit, saves
-from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy, note
+from write_conformance.change_capture import (
+    Captured,
+    CopySpent,
+    Recorded,
+    Undo,
+    Watch,
+    kept_copy,
+    note,
+)
 from write_conformance.declared import entries
 from write_conformance.image import NOTED, STORE, Address, Camera, Whole, taken_apart
+from write_conformance.parts import new_bytes, told
 from write_conformance.score import READS, Run, idle, misdeclared, score
 from write_conformance.served import advise_as_the_engine
 from write_conformance.served import made as made_so_far
@@ -36,6 +45,7 @@ COLUMNS = {
 }
 OLD, NEW = b"# Tide log\n- it was high\n", b"# Tide log\n- it was low\n"
 TOKEN = Address(STORE, "store_meta", ("revision_token",))
+PAGE_AT = Address(STORE, "store_pages", (PAGE,))
 
 
 def _page(path: str, body: bytes, revision: int) -> tuple[Address, tuple[Any, ...]]:
@@ -451,23 +461,111 @@ def test_the_capture_reads_what_a_whole_image_reads_and_the_undo_returns_every_b
         conn = ours if watched else theirs
         whole = Whole(Camera(places, store))
         captured = Captured(Camera(places, store), store, watch, kept_copy(keep, [vault, state]))
+        so_far = Recorded(Camera(places, store))
         captured.ready()
         _save(conn, vault, state)
         seen = captured.look()
         assert seen == whole.look()
+        assert so_far.add(seen, captured.before) == (seen, [])
         assert {address.table for address in seen} >= {"pages", "fts", "cells", "item_rows", "typed", "file", "line"}
         assert seen[Address(STORE, "cells", ("c/k2", "f"))] == ("c/k2", "f", "three")
         assert bool(watch.keys()) == watched
         # The table that the last save made has no trigger yet.
         captured.ready()
         conn.execute("INSERT INTO typed VALUES ('made by the next save')")
-        assert captured.look() == whole.look() != {}
+        seen = captured.look()
+        assert seen == whole.look() != {}
+        assert (so_far.add(seen, captured.before)[1], so_far.end()) == ([], [])
         # What the product does when it closes or settles: with the reader held, nothing reaches the main file.
         conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
     undo()
     undo.prove()
     assert {path: path.read_bytes() for root in (vault, state) for path in root.rglob("*") if path.is_file()} == was
     assert not (vault / "folder").exists()
+
+
+def test_a_change_that_no_look_saw_is_named_at_the_next_one_of_its_row_or_at_the_end(
+    copy: tuple[Path, Path, Path], tmp_path: Path,
+) -> None:
+    """A row that the capture misses is one that a run on a real store calls equal."""
+    vault, state, store = copy
+    keep, watch, places = tmp_path / "kept", Watch(), {"vault": vault, "state": state}
+    Undo([vault, state], store, keep)
+    pages = {name: Address(STORE, "pages", (name,)) for name in ("a.md", "b.md")}
+    with closing(_writer(store, watch)) as conn:
+        captured = Captured(Camera(places, store), store, watch, kept_copy(keep, [vault, state]))
+        checked, bare = Recorded(Camera(places, store)), Recorded()
+
+        def rename(name: str, title: str) -> None:
+            conn.execute("UPDATE pages SET title = ? WHERE path = ?", (title, name))
+
+        def missed(title: str) -> list[list[Address]]:
+            captured.ready()
+            rename("a.md", title)
+            (vault / "a.md").write_text(title, encoding="utf-8")
+            moved = captured.look()
+            assert pages["a.md"] in moved and Address("vault", "file", ("a.md",)) in moved
+            return [record.add(moved, captured.before)[1] for record in (checked, bare)]
+
+        assert missed("A2") == [[], []] == [checked.end(), bare.end()]
+        for name in pages:
+            rename(name, "between two looks")
+        assert missed("the third title") == [[pages["a.md"]], [pages["a.md"]]]
+        assert checked.end() == [pages["b.md"]]
+
+
+def test_a_database_beside_the_store_is_read_by_table_as_a_whole_image_reads_it(tmp_path: Path) -> None:
+    file = tmp_path / ".working-set.sqlite"
+    with closing(sqlite3.connect(file)) as conn:
+        conn.executescript("""
+            CREATE TABLE kept(place INTEGER, key TEXT, value BLOB, PRIMARY KEY(key, place)) WITHOUT ROWID;
+            CREATE TABLE empty_keys(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE keyless(value TEXT);
+            CREATE TABLE counted(id INTEGER PRIMARY KEY, value TEXT, twice TEXT AS (value || value));
+            CREATE VIRTUAL TABLE words USING fts5(line);
+            CREATE TABLE catalogue_changes(seq INTEGER PRIMARY KEY, path TEXT);
+            INSERT INTO kept VALUES (2, 'a', x'00ff'), (1, 'a', 'text');
+            INSERT INTO empty_keys VALUES (NULL, 'one'), (NULL, 'two'), ('c', 'three');
+            INSERT INTO keyless VALUES ('same'), ('same');
+            INSERT INTO counted(value) VALUES ('x'), (NULL);
+            INSERT INTO words VALUES ('alpha beta');
+            INSERT INTO catalogue_changes VALUES (1, 'a.md');
+        """)
+    whole, by_table = (Camera({"state": tmp_path}, tmp_path / "collections.sqlite") for _ in range(2))
+    rows = whole.file("state:.working-set.sqlite", file)
+    assert {Address(*table, key): row for table, held in by_table.by_table("state:.working-set.sqlite", file).items()
+            for key, row in held.items()} == rows
+    assert by_table.columns == whole.columns and len(rows) == 10
+
+
+def test_a_long_value_is_recorded_by_its_new_bytes_alone() -> None:
+    """A real store has state files of many megabytes, and a save changes an entry of one."""
+    at, drawn = Address("state", "file", ("due.json",)), b"\x01\n}\n}\x02" + bytes(range(20, 30))
+    old = json.dumps({f"note-{number}": {"due": number, "words": "harbor " * 9} for number in range(2000)}).encode()
+    new = old.replace(b'"due": 1000', b'"due": "' + drawn.hex().encode() + b'"').replace(b'"note-7"', drawn) + b" "
+    moved = told({at: (new,)}, {at: (old,)})
+    assert len(pickle.dumps(moved)) < 2000 < len(old) / 50
+    # The run finds what a step drew at random by looking for it in the new bytes.
+    assert drawn in new_bytes(moved.values()) and drawn.hex().encode() in new_bytes(moved.values())
+    twin = compare.Twin({("state", "file"): ("bytes",)}, {at: (old,)})
+    twin.advance(moved)
+    assert twin.rows == {at: (new,)}
+    with pytest.raises(ValueError, match="another one"):
+        twin.advance(moved)
+    assert told({at: ("short",), PAGE_AT: None}, {at: (old,), PAGE_AT: ("x",)}) == {at: ("short",), PAGE_AT: None}
+
+
+def test_what_one_twin_stored_in_a_step_of_its_own_is_there_before_its_next_one() -> None:
+    # One twin refuses what a later step of a drawn case goes on from. The other one's next change is told by that step's.
+    at, texts = Address("state", "file", ("notes.txt",)), [(b"- one line\n" * 1000 + b"- %d\n" % number,) for number in range(3)]
+    reference, candidate = twins = _twins({}, {}, {**COLUMNS, ("state", "file"): ("bytes",)})
+    for twin in twins:
+        twin.update(real=True, opening={**OPENING, at: texts[0]})
+    for twin, steps in ((reference, [(1, 0, 1), (2, 1, 2)]), (candidate, [(2, 0, 2)])):
+        twin["steps"] += [{**twin["steps"][0], "at": ("edit_note/one", number), "claims": False,
+                           "changed": told({at: texts[new]}, {at: texts[old]})} for number, old, new in steps]
+    run = score("open", *twins, "served")
+    assert [(step.at.step, step.diffs) for step in run.steps] == [(0, []), (0, []), (2, [])]
 
 
 def test_the_store_notes_nothing_of_a_watched_connection(copy: tuple[Path, Path, Path]) -> None:

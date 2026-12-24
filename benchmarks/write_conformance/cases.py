@@ -353,6 +353,12 @@ CASES: tuple[Case, ...] = (
         _observe(_TIDE, "A first bell rang", category=["finding", "decision"]),
         _observe(_TIDE, "A second bell rang"), _read(_TIDE, "history"),
     )),
+    # Of equal lines only those without a name are counted, to tell one from another.
+    Case("add_observation/equal_to_a_named_line", (
+        _create("Twin bell buoy", "Two buoys ring.\n\n## Observations\n- [finding] One bell rang #harbor ^one"),
+        _observe("Twin bell buoy", "One bell rang", tags=["harbor"]),
+        _read("Twin bell buoy", "units"), _read("Twin bell buoy", "history"),
+    )),
     Case("add_observation/standing", (  # the second reply names the first rule, whose page the last step opens
         _observe(_TIDE, "The harbor bell rings at noon", category="decision"),
         _observe(_ROSTER, "The harbor bell rings at dusk", category="decision"),

@@ -35,6 +35,7 @@ from evermatter.stored_rows import STORE
 from . import between, planned
 from .candidate import At, Python
 from .cases import Edit, Row, Step
+from .parts import new_bytes
 from .score import READS
 from .sources import ANOTHER
 
@@ -62,8 +63,7 @@ _SPARE = 8
 
 def stored_ids(step: Mapping[str, Any]) -> list[str]:
     """The ids that a recorded step of Python's twin drew for its save, in the order in which it drew them."""
-    rows = b"\n".join(value if isinstance(value, bytes) else str(value).encode()
-                      for address, row in step["changed"].items() if address.sink == STORE and row for value in row)
+    rows = new_bytes(row for address, row in step["changed"].items() if address.sink == STORE)
     dashed = lambda value: "-".join((value[:8], value[8:12], value[12:16], value[16:20], value[20:]))  # noqa: E731
     # The transition of a row is the first 24 digits of an id.
     return [value for site, value in step["mints"] if len(value) == 32 and not site.startswith(_OUTSIDE)

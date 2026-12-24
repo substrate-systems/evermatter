@@ -3,9 +3,10 @@
 A real store is too large to read whole around each save. Here every writer connection reports the key of each row
 that it touches, through TEMP triggers that live and die with the connection. A reader opened before the save and
 held open still sees the state before it, and a reader opened after it sees the state after it, so the changed rows
-are read by key from both. The saves stay in the write-ahead log: no connection copies it into the main file, because
-the automatic checkpoint is off and the held reader blocks every other one. Dropping the log is then the whole undo
-of the store, and `Undo` proves by the main file's hash that nothing got through.
+are read by key from both. Every other file that moved is read whole, a database table by table. The saves stay in the
+write-ahead log: no connection copies it into the main file, because the automatic checkpoint is off and the held reader
+blocks every other one. Dropping the log is then the whole undo of the store, and `Undo` proves by the main file's hash
+that nothing got through.
 
 The engine saves on a connection of its own, which holds no trigger of this process. For it `note` puts triggers into the
 copy's store itself, which write each key into a table there. They stay silent on the connections that `Watch` watches.
@@ -39,7 +40,8 @@ from evermatter.stored_rows import (
     trigger_statements,
 )
 
-from .image import NOTED, Camera, change_journal, changed
+from .image import NOTED, Camera, Tables, change_journal, changed
+from .parts import told
 
 _SIDES = ("-wal", "-shm", "-journal")
 
@@ -119,11 +121,11 @@ class Captured:
         self._camera, self._store, self._watch, self._kept = camera, store, watch, kept
         self._signs = camera.signs()
         # The files that this run changed, as last read. One that stands as it was before the run is in its copy.
-        self._read: dict[str, Rows] = {}
+        self._read: dict[str, Tables] = {}
         for label, sign in self._signs.items():
             path = camera.path(label)
             if path != store and Signature.of(kept(path)) != sign:
-                self._read[label] = camera.file(label, path)
+                self._read[label] = camera.by_table(label, path)
         # The rows that the run touched, as they were before their first change.
         self.opening: Rows = {}
         self.before: Rows = {}
@@ -157,13 +159,16 @@ class Captured:
             before = self._camera.read(held, STORE, wanted) | self._camera.journal()
             after = self._camera.read(now, STORE, {**wanted, change_journal(): None})
         signs = self._camera.signs()
-        paths = dict(self._camera.files())
         for label in signs.keys() | self._signs.keys():
-            if signs.get(label) == self._signs.get(label) or paths.get(label) == self._store:
+            if signs.get(label) == self._signs.get(label) or (path := self._camera.path(label)) == self._store:
                 continue
-            before |= self._read[label] if label in self._read else self._camera.file(label, self._kept(self._camera.path(label)))
-            self._read[label] = self._camera.file(label, paths[label]) if label in paths else {}
-            after |= self._read[label]
+            earlier = self._read[label] if label in self._read else self._camera.by_table(label, self._kept(path))
+            self._read[label] = later = self._camera.by_table(label, path) if label in signs else {}
+            for table in earlier.keys() | later.keys():
+                gone, here = earlier.get(table, {}), later.get(table, {})
+                if gone != here:
+                    before.update((Address(*table, key), row) for key, row in gone.items() if here.get(key) != row)
+                    after.update((Address(*table, key), row) for key, row in here.items() if gone.get(key) != row)
         self._signs = signs
         moved = changed(before, after)
         for address in moved:
@@ -171,7 +176,6 @@ class Captured:
                 self.opening.setdefault(address, before[address])
         self.before = before
         return moved
-
 
     def _keys_noted(self, conn: sqlite3.Connection) -> dict[str, set[Row]]:
         """The keys that the store noted since `ready`, by table. SQLite reads back what its `quote` wrote."""
@@ -181,6 +185,41 @@ class Captured:
                 table, *parts = json.loads(line)
                 found.setdefault(table, set()).add(conn.execute(f"SELECT {', '.join(parts)}").fetchone())
         return found
+
+
+class Recorded:
+    """What a run has recorded of a copy, which says whether the capture missed a change.
+
+    Each change has to start from the row that the last one of the same row left. With ``images`` it also has to start from a
+    whole image that is taken now, and all changes together have to give a second one, which `end` takes. So a change that
+    no look saw shows at the next change of its row, or at the end. Only one that was also taken back unseen stays unknown.
+    """
+
+    def __init__(self, images: Camera | None = None) -> None:
+        self._images = images
+        self._opening: Rows = images.shoot() if images else {}
+        self._rows: dict[Address, Row | None] = {}
+
+    def add(self, moved: dict[Address, Row | None], before: Rows) -> tuple[dict[Address, Row | None], list[Address]]:
+        """The change as it is kept (`parts.told`), and the rows of it that were not as they had been recorded."""
+        was = {address: self._rows.get(address, before.get(address)) for address in moved}
+        missed = [address for address, row in was.items() if row != before.get(address) or not self._opened_with(address, row)]
+        self._rows.update(moved)
+        return told(moved, was), missed
+
+    def _opened_with(self, address: Address, row: Row | None) -> bool:
+        # The capture begins the journal anew at each step, so that it has none of its opening.
+        return (self._images is None or address in self._rows or address.table == change_journal()
+                or self._opening.get(address) == row)
+
+    def end(self) -> list[Address]:
+        """The rows of the store and the files that are not as the opening and the changes since say."""
+        if self._images is None:
+            return []
+        self._images.step = 1  # the journal's paths that a step named, whichever it was
+        named = {address: (1,) for address in self._rows if address.table == change_journal()}
+        rows = {address: row for address, row in {**self._opening, **self._rows, **named}.items() if row is not None}
+        return [*changed(rows, self._images.shoot())]
 
 
 def _definitions(conn: sqlite3.Connection) -> dict[str, str]:
