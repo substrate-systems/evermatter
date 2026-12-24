@@ -108,7 +108,7 @@ Find SHALL reply with three lists. Found: a page in full, any other place by the
 
 ### Requirement: A long found list comes in parts
 
-No reply of find SHALL be larger than 64 KB. A longer list SHALL come in parts, each with the number of places not shown yet and a way to fetch the next ones. A text shown for its words SHALL hold a wording. A page longer than one part SHALL go on in the next. A call SHALL be able to fetch one listed place in full, in parts where it is long, except a place that is listed without its text.
+No reply of find SHALL, as JSON in UTF-8, be larger than 64 KB. A longer list SHALL come in parts, each with the number of places not shown yet and a way to fetch the next ones. A text shown for its words SHALL hold a wording. A page longer than one part SHALL go on in the next. A call SHALL be able to fetch one listed place in full, in parts where it is long, except a place that is listed without its text.
 
 #### Scenario: A long page with many earlier versions
 
@@ -120,6 +120,36 @@ No reply of find SHALL be larger than 64 KB. A longer list SHALL come in parts, 
 
 - **WHEN** a stored reply keeps 180 texts and one of them holds a wording
 - **THEN** find shows that text
+
+### Requirement: Find misses nothing without saying so
+
+Before it ends, a search SHALL look over all files once more and read again each that is new or was changed since it was read. A file or folder that cannot be read, or whose reading leaves bytes over or raises an error, SHALL count as not checked, and the search SHALL go on. The reply SHALL say that what is saved or moved during that last look can be missing and, when a database was read, that bytes of deleted rows can still stand in its file, which a removal writes anew.
+
+#### Scenario: A page that moves during the search
+
+- **GIVEN** a page that holds a wording stands in a folder that was not read yet
+- **WHEN** it is moved into a folder that was already read, and the search goes on to its end
+- **THEN** find reports the page
+
+#### Scenario: A stored file that cannot be read to its end
+
+- **WHEN** ordinary text with a wording follows the packed part of a file, or a stored reply makes its reader fail
+- **THEN** find searches what it can read, counts the file as not checked and reads the other files
+
+### Requirement: A closed folder stays closed to find
+
+When the owner has closed a folder to assistants, find SHALL show a stored text, title or name of any kind only if the page or collection it belongs to is known, still exists and does not stand in a closed folder now. Any other place that holds a wording SHALL be named without its text, also when a later call asks for it.
+
+#### Scenario: A waiting save, a record and a recording in a closed folder
+
+- **GIVEN** a failed save, a row of a collection and the text read out of a recording hold a wording, and their folder is closed
+- **WHEN** find runs and each place is asked for in full
+- **THEN** each is named without its text
+
+#### Scenario: A page that was moved into a closed folder
+
+- **WHEN** an earlier version holds a wording and its page now stands in a closed folder
+- **THEN** find names the version without its text
 
 ### Requirement: What cannot be rebuilt is read first
 
@@ -597,7 +627,7 @@ No reply to a reading call made after a removal SHALL give the words from a plac
 
 ### Requirement: A removal is its own event in the record history
 
-In the record store a removal SHALL be an event in the collection's chain. For each older event and each collection description that held the words, it SHALL keep the old check number and one of what is stored after the cut. The checker SHALL accept a named event or description only when the old number is the named one and the new one fits what is stored; the newest removal counts. Every other event SHALL be checked as before.
+In the record store a removal SHALL be an event in the collection's chain. For each older event and collection description that held the words, and always for a collection's import, it SHALL keep the old check number and one of what is stored after the cut. The checker SHALL accept a named event or description only when the old number is the named one and the new one fits what is stored; the newest removal counts. Every other event SHALL be checked as before.
 
 #### Scenario: Writing works after a removal
 
@@ -614,6 +644,11 @@ In the record store a removal SHALL be an event in the collection's chain. For e
 
 - **WHEN** a removal names an event that was given another operation, lost one of its effects, or wrote a description and was put under an earlier one, with the number of that form
 - **THEN** the checker refuses the history, because no event's number reads what the event had written
+
+#### Scenario: A version put under another event
+
+- **WHEN** a removal names an event whose version was put under the import or under another event of one row
+- **THEN** the checker refuses the history, unless the removal names the import with a number that covers that version
 
 #### Scenario: A second removal from the same row
 

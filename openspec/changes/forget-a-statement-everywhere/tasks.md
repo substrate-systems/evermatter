@@ -20,7 +20,8 @@
 - [x] 2.8 Give the found list in parts of 64 KB with the passage that holds the words, put what else a version, recap, row, save or draft says into the list to read, keep every reply under the limit, and let a call fetch one place in full.
 - [x] 2.9 Let the owner module declare a field or file whose text is not for a reply, and prove one invented secret for each such store beside words that are shown, the settings of a version control tool, a `.env` file, a page version that is shown and one whose page is closed, a shared store with one memory, with two, and with two state roots, and a moved memory folder.
 - [x] 2.10 Compare each row by its decoded values, for every field type and row form, and count a store's own keys as read.
-- [ ] 2.11 Get two independent reviews.
+- [ ] 2.11 Look over all files once more before a search ends, judge every text by the present place of its page or collection, and let no stored file end a search.
+- [ ] 2.12 Get two independent reviews.
 
 ## 3. Piece 2: remove
 

@@ -171,7 +171,8 @@ def effects(conn, txn, *, removed=False, check=None):
         return {"old_path": receipt["affected_paths"][0], "path": receipt["affected_paths"][1],
                 "generation": txn["generation_before"], "version": first[0]}
     material = _effect_material(conn, txn, removed=removed, check=check)
-    if removed and txn["operation"] != "bulk_upsert" and len(material) > 1:
+    if txn["operation"] != "bulk_upsert" and len(material) > 1:
+        # Its number reads the first one only, so a second one would be proven by nothing.
         _fail(txn, "an event that changes one row has several effects")
     return material if txn["operation"] == "bulk_upsert" else material[0] if material else None
 
@@ -325,7 +326,7 @@ def _verify_description(conn, txn, version):
 
 
 #: What a named event may have written, and the rows of it that no event's number reads. Each takes the collection, the
-#: transaction that is not stored yet, and the operations that read no version.
+#: transaction that is not stored yet, the operations that read no version, and the numbers of the named events.
 _UNREAD = {
     "a stored version": (
         "SELECT 1 FROM item_rows i JOIN version_identity v ON v.row_id=i.row_id "
@@ -333,6 +334,7 @@ _UNREAD = {
         "LEFT JOIN audit_effects e ON e.txn_id=v.txn_id AND e.row_id=v.row_id AND e.version_after=v.row_version "
         "WHERE i.collection_id=:cid AND v.txn_id IS NOT :unstored AND NOT CASE WHEN t.operation IS NULL THEN 0 "
         "WHEN t.operation='legacy_import' THEN t.legacy_event_json IS NULL "
+        "AND t.event_hash IN (SELECT value FROM json_each(:named)) "
         "ELSE e.txn_id IS NOT NULL AND t.operation NOT IN (SELECT value FROM json_each(:blind)) END LIMIT 1"),
     "a stored description": (
         "SELECT 1 FROM collection_manifests m LEFT JOIN txns t ON t.txn_id=m.txn_id AND t.collection_id=m.collection_id "
@@ -342,20 +344,34 @@ _UNREAD = {
         "SELECT 1 FROM item_rows i JOIN version_source_bindings b ON b.row_id=i.row_id "
         "LEFT JOIN txns t ON t.txn_id=b.auth_txn_id AND t.collection_id=i.collection_id "
         "WHERE i.collection_id=:cid AND b.auth_txn_id IS NOT :unstored AND t.event_version IS NOT 2 LIMIT 1"),
+    # A row that is away names the event that took it out, and one that came back names the version that was out.
+    "a retraction": (
+        "SELECT 1 FROM item_rows i WHERE i.collection_id=:cid AND i.retracted_txn IS NOT NULL "
+        "AND i.retracted_txn IS NOT :unstored AND NOT EXISTS (SELECT 1 FROM txns t JOIN audit_effects e "
+        "ON e.txn_id=t.txn_id AND e.row_id=i.row_id WHERE t.txn_id=i.retracted_txn AND t.operation='retract') "
+        "UNION ALL SELECT 1 FROM item_rows i JOIN audit_effects e ON e.row_id=i.row_id "
+        "WHERE i.collection_id=:cid AND e.effect='insert' AND e.version_before IS NOT NULL AND NOT EXISTS ("
+        "SELECT 1 FROM audit_effects b JOIN txns t ON t.txn_id=b.txn_id WHERE b.row_id=e.row_id "
+        "AND b.txn_id<e.txn_id AND b.version_before=e.version_before AND t.operation='retract') LIMIT 1"),
+    "a stored effect": (
+        "SELECT 1 FROM txns t JOIN audit_effects e ON e.txn_id=t.txn_id WHERE t.collection_id=:cid "
+        "AND t.operation NOT IN ('retract','view_move') AND t.operation IN (SELECT value FROM json_each(:blind)) LIMIT 1"),
 }
 
 
-def _verify_read(conn, cid, commit_seq, pending=None):
+def _verify_read(conn, cid, commit_seq, named, pending=None):
     """Prove that an event's number reads each version, description and source that the collection holds.
 
     A named event is proven in the form it has now. One that was given another operation, lost an effect or stands
     under an earlier description would still fit a number made for that form, and what it wrote would be free.
+    The own number of an import does not cover the versions that it wrote, so a removal in an imported collection
+    has to name the import too: its new number covers them, and a version moved under the import is not free.
     What the ``pending`` transaction writes is read here only once that transaction is stored.
     """
     blind = json.dumps(sorted((*mutation_terminal.CONTROL_OPERATIONS, *_READ_NO_VERSION)))
     for what, statement in _UNREAD.items():
         if conn.execute(statement, {"cid": cid, "unstored": None if pending is None else pending["txn_id"],
-                                    "blind": blind}).fetchone() is not None:
+                                    "blind": blind, "named": json.dumps(sorted(named))}).fetchone() is not None:
             raise chain.StoreChainError(commit_seq, f"no event's number reads {what}")
 
 
@@ -363,7 +379,7 @@ def _verify_removed(conn, cid, removed, *, pending=None, check=None):
     """Prove every event and description that a complete removal names against its newest number."""
     if removed.events or removed.descriptions:
         _verify_read(conn, cid, max(
-            named.commit_seq for named in (*removed.events.values(), *removed.descriptions.values())), pending)
+            named.commit_seq for named in (*removed.events.values(), *removed.descriptions.values())), removed.events, pending)
     if removed.events:
         found = {}
         for txn in _rows(conn.execute(

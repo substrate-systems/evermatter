@@ -132,7 +132,10 @@ def forget(writer, cid=CID, old=WORDS, new=LEFT, *, step=lambda: None):
         conn.execute("ROLLBACK TO trial")
         conn.execute("RELEASE trial")
         step()
-        events, descriptions = ([f"{key}:{number}" for key, number in now.items() if number != then[key]]
+        # An import's own number covers none of the rows that it wrote, so the list of a removal always names it.
+        imports = {digest for digest, in conn.execute("SELECT event_hash FROM txns WHERE collection_id=? AND "
+                   "operation='legacy_import' AND legacy_event_json IS NULL", (cid,))}
+        events, descriptions = ([f"{key}:{number}" for key, number in now.items() if number != then[key] or key in imports]
                                 for then, now in zip(before, after, strict=True))
         name(writer, events, descriptions, cid=cid)
         step()
@@ -367,7 +370,7 @@ def test_the_original_text_of_an_imported_event_is_cut_and_then_guarded(tmp_path
     reason = "invented migration history"
     assert reason in held(conn)
     events, _ = forget(store, old=reason)
-    assert len(events) == 3 and reason not in held(conn)
+    assert len(events) == 3 + 1 and reason not in held(conn)  # The import itself is always named.
     assert store.inspect_collection(CID)["audit"]["status"] == "gap"  # The imported gap, as before the removal.
     conn.execute("SAVEPOINT tamper")
     lifted(conn, "txns", "UPDATE txns SET legacy_event_json=replace(legacy_event_json,?,'other') "
@@ -540,7 +543,7 @@ def test_a_large_collection_with_a_list_past_one_receipt_verifies(store, tmp_pat
     conn.set_trace_callback(statements.append)
     cold(conn)
     conn.set_trace_callback(None)
-    assert sum("event_hash IN" in statement for statement in statements) == 1
+    assert sum("AND event_hash IN" in statement for statement in statements) == 1
     verified_everywhere(store, tmp_path)
 
 
@@ -755,6 +758,93 @@ def test_a_removal_does_not_free_what_an_event_wrote_by_giving_it_another_form(
         removals.EVENTS: [f"{txn['event_hash']}:{number}"]}})
     chain.verify_store_chain(conn)
     with pytest.raises(chain.StoreChainError, match=reason):
+        cold(conn)
+
+
+def test_a_version_moved_under_the_import_is_not_free(store, tmp_path):
+    """The number of an import covers none of its versions, so what is moved under it would be proven by nothing."""
+    conn = wrote(store, tmp_path, "legacy_import")
+    add(store, "Paid 100", key="6f1c2f0e-3f43-4a0c-9d52-1f3a0f6f7b11")
+    txn = dict(next(history._rows(conn.execute("SELECT * FROM txns WHERE operation='append'"))))
+    checkpoint, = conn.execute("SELECT txn_id FROM txns WHERE operation='legacy_import' AND legacy_event_json IS NULL").fetchone()
+    old, = conn.execute("SELECT event_hash FROM txns WHERE txn_id=?", (checkpoint,)).fetchone()
+    cold(conn)
+    conn.execute("PRAGMA foreign_keys=OFF")
+    for table, one in (("version_source_bindings", "auth_txn_id"), ("audit_effects", "txn_id")):
+        lifted(conn, table, f"DELETE FROM {table} WHERE {one}=?", (txn["txn_id"],), verb="DELETE")
+    lifted(conn, "item_versions", "UPDATE item_versions SET txn_id=? WHERE txn_id=?", (checkpoint, txn["txn_id"]))
+    lifted(conn, "version_identity", "UPDATE version_identity SET txn_id=? WHERE txn_id=?", (checkpoint, txn["txn_id"]))
+    conn.execute("SAVEPOINT before")
+    forged(conn, removals.OPERATION, {"counts": {"format": removals.FORMAT}, "ids": {
+        removals.EVENTS: [f"{txn['event_hash']}:{history.removed_event_number(conn, txn)}"]}})
+    chain.verify_store_chain(conn)
+    with pytest.raises(chain.StoreChainError, match="reads a stored version"):
+        cold(conn)
+    conn.execute("ROLLBACK TO before")
+    imported = dict(next(history._rows(conn.execute("SELECT * FROM txns WHERE txn_id=?", (checkpoint,)))))
+    forged(conn, removals.OPERATION, {"counts": {"format": removals.FORMAT}, "ids": {removals.EVENTS: [
+        f"{txn['event_hash']}:{history.removed_event_number(conn, txn)}",
+        f"{old}:{history.removed_event_number(conn, imported)}"]}})
+    cold(conn)
+    lifted(conn, "item_versions", "UPDATE item_versions SET values_json=replace(values_json,'100','999')")
+    with pytest.raises(chain.StoreChainError, match="differs from what its removal left"):
+        cold(conn)
+
+
+@pytest.mark.parametrize("operation", ["store_reconcile", "rebaseline"])
+@pytest.mark.parametrize("effect,back,reason", [
+    ("kept", False, "reads a retraction"), ("gone", False, "reads a retraction"), ("gone", True, "reads a retraction"),
+    ("moved", False, "reads a stored effect"),
+])
+def test_a_retraction_cannot_be_given_another_form(store, operation, effect, back, reason):
+    """The number of a control event reads no effect, so the history would no longer say who took the row out."""
+    create(store, "summary")
+    add(store, "First")
+    add(store, "Second", key="6f1c2f0e-3f43-4a0c-9d52-1f3a0f6f7b11")
+    retract(store)
+    if back:
+        add(store, "First")
+    conn = store.connection
+    row = "SELECT * FROM txns WHERE operation='retract' ORDER BY txn_id LIMIT 1"
+    if effect == "moved":
+        # The first retraction stays whole, and a second one takes the form of a control event with its effect.
+        retract(store, key="6f1c2f0e-3f43-4a0c-9d52-1f3a0f6f7b11")
+        row = row.replace("txn_id LIMIT", "txn_id DESC LIMIT")
+        first, = conn.execute("SELECT min(txn_id) FROM txns WHERE operation='retract'").fetchone()
+        conn.execute("UPDATE item_rows SET retracted_txn=NULL WHERE retracted_txn<>?", (first,))
+    txn = dict(next(history._rows(conn.execute(row))))
+    cold(conn)
+    conn.execute("PRAGMA foreign_keys=OFF")
+    if effect == "gone":
+        lifted(conn, "audit_effects", "DELETE FROM audit_effects WHERE txn_id=?", (txn["txn_id"],), verb="DELETE")
+    facts = ("counts", "ids", "acknowledged_gap_codes", "gap_fingerprint", "checkpoint_snapshot_hash")
+    lifted(conn, "txns", "UPDATE txns SET operation=?,receipt_json=? WHERE txn_id=?",
+           (operation, json.dumps(dict.fromkeys(facts, {})), txn["txn_id"]))
+    txn = dict(next(history._rows(conn.execute("SELECT * FROM txns WHERE txn_id=?", (txn["txn_id"],)))))
+    forged(conn, removals.OPERATION, {"counts": {"format": removals.FORMAT}, "ids": {
+        removals.EVENTS: [f"{txn['event_hash']}:{history.removed_event_number(conn, txn)}"]}})
+    chain.verify_store_chain(conn)
+    with pytest.raises(chain.StoreChainError, match=reason):
+        cold(conn)
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_second_effect_on_an_event_of_one_row_is_refused(store, named):
+    """The number of such an event reads its first effect, so a version moved under it would be proven by nothing."""
+    create(store)
+    add(store, "First")
+    add(store, "Paid 100", key="6f1c2f0e-3f43-4a0c-9d52-1f3a0f6f7b11")
+    conn = store.connection
+    first, second = (dict(row) for row in history._rows(conn.execute(
+        "SELECT * FROM txns WHERE operation='append' ORDER BY txn_id")))
+    conn.execute("PRAGMA foreign_keys=OFF")
+    lifted(conn, "audit_effects", "UPDATE audit_effects SET txn_id=?,ordinal=1 WHERE txn_id=?", (first["txn_id"], second["txn_id"]))
+    for table in ("item_versions", "version_identity"):
+        lifted(conn, table, f"UPDATE {table} SET txn_id=? WHERE txn_id=?", (first["txn_id"], second["txn_id"]))
+    if named:
+        forged(conn, removals.OPERATION, {"counts": {"format": removals.FORMAT}, "ids": {
+            removals.EVENTS: [f"{second['event_hash']}:{history.removed_event_number(conn, second)}"]}})
+    with pytest.raises(chain.StoreChainError, match="several effects"):
         cold(conn)
 
 
