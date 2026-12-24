@@ -456,7 +456,8 @@ def _derive_again(vault: Path, store: Path) -> dict[str, list[str]]:
     with library_scope(), connection.staging_store(store) as conn:
         again = save_audit_child.Again(conn, vault)
         pages = [path for (path,) in conn.execute("SELECT path FROM store_pages ORDER BY path").fetchall()]
-        return {path: sorted({diff.cls for diff in again.page(path).diffs}) for path in pages}
+        judged = {path: again.page(path) for path in pages}
+        return {path: sorted({*(diff.cls for diff in verdict.diffs), *unjudged}) for path, (verdict, unjudged) in judged.items()}
 
 
 # --- the runs ---------------------------------------------------------------------------------
