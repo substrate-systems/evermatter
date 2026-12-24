@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_collection_store_writer import CID, KEY, OTHER, manifest_text
@@ -27,6 +28,7 @@ from evermatter import (
     private_state,
     save_audit,
     save_audit_child,
+    save_audit_saves,
     save_protocol,
     save_settle,
 )
@@ -194,6 +196,14 @@ def test_a_page_that_links_a_file_is_judged_with_the_classes_that_follow_a_save(
             pass
     assert bool(sensitivity_lineage._binary_debt(writer.connection, -1)) is not is_settled
     assert audited(stored)["commands"] == {"create_note": {"rows": figures(1), "text": figures(1)}}
+
+
+def test_a_line_of_the_journal_ends_only_where_the_core_ended_it(tmp_path):
+    """Catches a save of a text copied from a web page that the audit leaves out as unreadable, and is incomplete each day."""
+    body = "The tide\u2028is low\u2029and the\x85boats\x1c rest.\n"
+    lines = [{"token": "t", "command": "edit_note", "args": {"text": body}}, {"path": GAMMA, "body": body}]
+    (tmp_path / "t.jsonl").write_text("".join(f"{json.dumps(line, ensure_ascii=False)}\n" for line in lines), "utf-8")
+    assert save_audit_saves._lines(SimpleNamespace(journals=str(tmp_path)), "t") == lines
 
 
 @pytest.mark.parametrize("later_ns", [5_000_000, -5_000_000], ids=["a new file", "the file of the same bytes"])
