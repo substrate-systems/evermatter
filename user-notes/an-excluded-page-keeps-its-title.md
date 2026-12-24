@@ -1,4 +1,4 @@
 ---
-title: An excluded page keeps its title private
+title: Titles of excluded pages are not looked up
 ---
-When a page links to one that you have excluded, your assistant no longer sees the excluded page's title in that link.
+A link to a page that you have excluded now stays as it was saved: your assistant no longer looks up the page's title for it. The saved link still shows the page's file name.
