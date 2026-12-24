@@ -30,6 +30,7 @@ from test_note_plans import (
     note,
     page,
     reworded,
+    shown,
 )
 from write_conformance import cli, served
 from write_conformance.cases_own_categories import CASES, OTHERS, registered
@@ -79,9 +80,10 @@ CALLS: dict[str, dict[str, list[Step]]] = {
             reworded("Gauge pier", "Seen", "Heard"),
             reworded("Gauge pier", "[ebb_mark] Three", "[slack water] Two"),
             change("Gauge pier", "set_tags", tags=["quay"]),
-            # A corrected claim loses its name, so each claim is asked for once by it.
-            corrected("Gauge pier", "gauge", "Three feet"),
-            corrected("Gauge pier", "marks", "Four marks", category="ebb_mark"),
+            # A correction takes the reference that a read gives, and no name alone.
+            ("read_page", {"page": "Gauge pier", "part": "units"}, None),
+            corrected("Gauge pier", shown(6, "named_unit_ref_0"), "Three feet"),
+            corrected("Gauge pier", shown(6, "named_unit_ref_1"), "Four marks", category="ebb_mark"),
             claimed("Gauge pier", "hour", "Two hours", category="low_water"),
             assessed("Gauge pier", span="Four marks", check_by="2026-02-03", kind="hypothesis"),
         ],
@@ -113,7 +115,9 @@ def test_the_calls_are_planned_as_python_plans_them_or_given_back(
     for (case, step), call in made.items():
         proofs = [plans.test_a_call_is_planned_as_python_plans_it_or_given_back]
         if STEPS[tool][case][step] is None:
-            assert "plan" in call, f"Python itself saves nothing in {case} {step}: {call['error']} {call['reply']}"
+            if "plan" not in call:
+                faults.append(f"Python itself saves nothing in {case} {step}: {call['error']} {call['reply']}")
+                continue
             proofs.append(plans.test_the_stored_result_is_pythons_apart_from_its_advice)
         for proof in proofs:
             try:
