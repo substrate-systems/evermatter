@@ -416,6 +416,19 @@ def test_the_doctor_message_is_one_line_and_names_the_ten_busiest_pairs(ledger_d
     assert len(check.details["clients"]) == 12
 
 
+def test_a_recall_over_rest_is_no_client_of_the_census(ledger_dir: Path) -> None:
+    # The hooks' recalls come without a handshake, so they would read as a client that declares nothing.
+    _write_rows(ledger_dir / "ledger.jsonl", [
+        _ledger_row(1, age=dt.timedelta(minutes=9), client="live-client"),
+        {**_ledger_row(2, age=dt.timedelta(minutes=5), client="hook-client"), "transport": "rest"},
+    ])
+
+    check = doctor._check_mcp_clients()
+
+    assert check.message.startswith("1 tool call(s) since ")
+    assert "live-client" in check.message and "hook-client" not in check.message
+
+
 def test_the_census_reads_the_archived_ledger_to_reach_the_start_of_the_day(ledger_dir: Path) -> None:
     # A busy install rotates its live ledger within hours; reading only the live file would
     # report a partial day on every run.

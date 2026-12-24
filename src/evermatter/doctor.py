@@ -4188,8 +4188,7 @@ def _check_latency() -> DoctorCheck:
                       "Fix the slow command, or go back to a release that met the limit. "
                       + latency_watch.CLOSING_RULE,
                       details=details, blocks_start=False)
-    # nosemgrep: ep-word-set -- two of the judge's closed states.
-    if warnings or any(row["verdict"] in ("slow", "slow in bursts") for row in core):
+    if warnings or any(row["verdict"] not in latency_watch.QUIET_VERDICTS for row in core):
         return _check("latency", "warn", "; ".join([*warnings, core_text]),
                       "Read the independent source coverage and dominant spans in docs/observability.md.",
                       details=details)
@@ -4277,6 +4276,8 @@ def _check_mcp_clients() -> DoctorCheck:
                 reached_floor = True
                 break
             oldest = at
+            if row.get("transport") == "rest":
+                continue  # a call without a handshake, so it declares no feature
             key = (
                 _printable(row.get("client_name") or "unknown client"),
                 _printable(row.get("protocol_version") or "unknown revision"),

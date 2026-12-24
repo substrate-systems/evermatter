@@ -1200,9 +1200,7 @@ def _record_ledger_row(
             pass
 
     if background:
-        from .governance.authorization_transport import submit_exact_observation
-
-        submit_exact_observation(record)
+        call_ledger.write_later(record)
     else:
         _emit_tool_diagnostics(record)
 

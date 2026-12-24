@@ -138,35 +138,55 @@ pub fn lower(text: &str) -> Option<String> {
 }
 
 /// `vault.title_key`: NFC, trimmed, lower-case. None where the supported Pythons do not agree: as `lower`, and for
-/// a character newer than `OLDEST`, which may compose. A newer pictograph does not.
+/// a character newer than `OLDEST`, which may compose.
 pub fn title_key(text: &str) -> Option<String> {
-    let may_compose = |character: char| {
-        OLDEST.predates(character) && !('\u{1f000}'..='\u{1faff}').contains(&character)
-    };
-    if text.chars().any(may_compose) {
+    if newer(text) {
         return None;
     }
     lower(text.nfc().collect::<String>().trim_matches(is_space))
 }
 
-/// `held_fs.vault_name_key`: NFC, then `str.casefold()`. None as for `title_key`, and for a Cherokee letter, whose
-/// case folds upwards.
+/// Whether the supported Pythons may not agree on a composition or a case of the text: it holds a character newer than
+/// `OLDEST`. A newer pictograph has neither.
+fn newer(text: &str) -> bool {
+    text.chars().any(|character| OLDEST.predates(character) && !('\u{1f000}'..='\u{1faff}').contains(&character))
+}
+
+/// `held_fs.vault_name_key`: NFC, then `str.casefold()`. None as for `title_key` and for `casefold`.
+pub fn name_key(text: &str) -> Option<String> {
+    if newer(text) {
+        return None;
+    }
+    casefold(&text.nfc().collect::<String>())
+}
+
+/// `unicodedata.normalize("NFKC", text)`, or none where the supported Pythons do not agree.
+pub fn nfkc(text: &str) -> Option<String> {
+    if text.is_ascii() {
+        return Some(text.to_owned());
+    }
+    (!newer(text)).then(|| text.nfkc().collect())
+}
+
+/// The key under which a registry of labels keeps a spelling (`semantic_labels.fold`): NFKC, then
+/// `str.casefold()`.
+pub fn label_key(text: &str) -> Option<String> {
+    casefold(&nfkc(text)?)
+}
+
+/// `str.casefold()`. None for a character newer than `OLDEST`, and for a Cherokee letter, whose case folds upwards.
 ///
 /// The fold of any other character is the lower case of the upper case of its lower case, but for the dotless i.
 /// Checked against every code point of Python 3.12.
-pub fn name_key(text: &str) -> Option<String> {
+pub fn casefold(text: &str) -> Option<String> {
     if text.is_ascii() {
         return Some(text.to_ascii_lowercase());
     }
-    let unsettled = |character: char| {
-        matches!(character, '\u{13a0}'..='\u{13ff}' | '\u{ab70}'..='\u{abbf}')
-            || (OLDEST.predates(character) && !('\u{1f000}'..='\u{1faff}').contains(&character))
-    };
-    if text.chars().any(unsettled) {
+    if newer(text) || text.contains(|c| matches!(c, '\u{13a0}'..='\u{13ff}' | '\u{ab70}'..='\u{abbf}')) {
         return None;
     }
     let mut folded = String::with_capacity(text.len());
-    for character in text.nfc() {
+    for character in text.chars() {
         match character {
             'ı' => folded.push(character),
             _ => folded.extend(
@@ -240,6 +260,14 @@ mod tests {
             assert_eq!(name_key(name).as_deref(), Some(key), "{name}");
         }
         assert_eq!(name_key("Ꭰ"), None);
+    }
+
+    /// Catches a label key without its compatibility forms: a full-width heading names the same kind.
+    #[test]
+    fn a_label_key_joins_compatibility_forms_that_a_name_key_keeps() {
+        assert_eq!(label_key("Ｃｌａｉｍ ﬁ ①").as_deref(), Some("claim fi 1"));
+        assert_eq!(name_key("Ｃｌａｉｍ").as_deref(), Some("ｃｌａｉｍ"));
+        assert_eq!(casefold("Cafe\u{301}").as_deref(), Some("cafe\u{301}"));
     }
 
     #[test]

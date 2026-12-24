@@ -46,6 +46,45 @@ time.sleep(600)
 """
 
 
+#: A door that starts three children where it would connect to its worker, and prints what each of them inherited.
+_PARENT = """
+import asyncio, json, os, subprocess, sys
+from evermatter import read_door_process as process
+from evermatter.writer_lease import LeaseConfig
+
+child = [sys.executable, "-I", "-c", "import json, os; print(json.dumps(dict(os.environ)))"]
+
+async def through_asyncio():
+    started = await asyncio.create_subprocess_exec(*child, stdout=subprocess.PIPE)
+    return (await started.communicate())[0]
+
+def start_children(control):
+    found = [subprocess.run(child, stdout=subprocess.PIPE).stdout, asyncio.run(through_asyncio()),
+             subprocess.run(child, stdout=subprocess.PIPE, env=dict(os.environ)).stdout]
+    print(json.dumps([bool(LeaseConfig.from_env().token), *map(json.loads, found)]), flush=True)
+
+process._connect = start_children
+sys.exit(process.main(["--socket", "s", "--runtime-dir", "r", "--host", "127.0.0.1", "--port", "1"]))
+"""
+
+
+def test_a_child_of_the_door_starts_without_the_lease_settings(tmp_path):
+    """Catches a program that the door starts and that could take the writer's lease."""
+    lease = {"EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host", "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:1",
+             "EVERMATTER_WRITER_LEASE_VAULT_ID": "main", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+             "EVERMATTER_WRITER_LEASE_TOKEN": "invented", "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN": "invented"}
+    kept = {"EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path), "EVERMATTER_BASE_URL": "http://127.0.0.1:2"}
+    door = subprocess.Popen([sys.executable, "-c", _PARENT], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=tmp_path,
+                            env={**os.environ, **lease, **kept, read_door.CONTROL_ENV: str(tmp_path / "control")})
+    with door:
+        holds, *children = json.loads(door.stdout.readline())
+        door.wait(timeout=60)  # While its stdin is open: a door whose manager is gone ends with another status.
+    assert (door.returncode, holds, len(children)) == (3, True, 3)
+    for inherited in children:
+        assert not lease.keys() & inherited.keys()
+        assert inherited.items() >= kept.items()
+
+
 def _append(vault: Path) -> int:
     return receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})["seq"]
 
@@ -153,9 +192,9 @@ def test_the_worker_checks_the_receipts_unless_the_door_said_goodbye(vault: Path
 def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs() -> None:
     door = Door()
     door.routes = SimpleNamespace(command=lambda _scope, _body: "read_memory")
-    assert door.takes({}, b"") and not door.idle()
+    assert door.takes(read_door.Attempt(), {}, b"", compares=True) and not door.idle()
     door.close()
-    assert not door.takes({}, b"") and not door.idle()
+    assert not door.takes(read_door.Attempt(), {}, b"", compares=True) and not door.idle()
     door.finished(SimpleNamespace(served=False, reason="late"), taken=True)
     assert door.idle()
     assert FINISH_SECONDS < LEAVE_SECONDS
@@ -246,3 +285,18 @@ def test_the_status_counts_each_restart_of_a_door_by_its_reason(tmp_path) -> Non
     assert found["restarts_by_reason"] == {"worker_slow": 2, "exited": 1}
     assert found["last_exit"] == {"reason": "worker_slow", "returncode": read_door.WORKER_SLOW}
     assert set(advertised) == {(None,)}, "the ingress sends such a door nothing"
+
+
+@pytest.mark.parametrize(("says", "offered"), [({}, False), ({"keeps_samples": True}, True)], ids=["earlier", "this one"])
+def test_a_door_of_an_earlier_release_is_offered_no_read_to_serve(tmp_path, says, offered) -> None:
+    """Catches a worker that went back to a release whose door keeps no served reply: a wrong one would go on unseen."""
+    advertised = []
+    door = ReadDoorSupervisor(
+        tmp_path, python=lambda: sys.executable, environment=dict, memory_bytes=1, command=lambda python: [python],
+        advertise=lambda *routes: advertised.append(routes))
+    asks = read_door.Routes({"read_page": "read_memory"})
+    door._answered({"release": "1.0.0", "waiting": None, "routes": asks.as_json(), "shadowed": asks.as_json(), **says})
+    assert advertised == [(asks if offered else None, asks, "1.0.0")], "the copies beside the worker go on"
+    assert door.reason == (None if offered else "door_keeps_no_samples")
+    door._answered({"release": "1.0.0", "waiting": None, "routes": read_door.Routes().as_json(), "shadowed": None})
+    assert door.reason is None, "with no command on there is nothing to compare"
