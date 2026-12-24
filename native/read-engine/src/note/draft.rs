@@ -8,10 +8,10 @@ use serde_json::{json, Map, Value};
 
 use super::args::{self, NewCall};
 use super::created::Ground;
-use super::links::{self, connecting, named_before, shown_as, targets, written};
+use super::links::{self, connecting, named_before, names_itself, shown_as, targets, written};
 use super::names::{referred, settled, Resolver};
 use super::naming::Named;
-use super::page::{self, check, stored, Side};
+use super::page::{self, check, is_reviewed, stored, Side};
 use super::relations::{naming, Cited, Direction, Others, Relations};
 use super::review::{base64url, fingerprint};
 use super::routing::Basis;
@@ -216,6 +216,10 @@ pub fn draft<'a>(
     let linked = if related.1.is_empty() { connecting(store, &page, rules, names.names())? } else { 0 };
     let is_connected = older.is_some() || !related.1.is_empty() || linked > 0;
     require(is_connected || call.reason.is_some(), PageUnported)?;
+    // Python asks for no relation of a page whose tags say that it is broad, and drops the reason with a word about it.
+    require(is_reviewed(&page, rules)?, PageUnported)?;
+    // Python looks for the names in the text among the pages from before the save, and so asks about the note's own title.
+    require(!names_itself(&page, rules, names.names())?, NameUnresolved)?;
     let token = json!({
         "version": TOKEN_VERSION, "writer": "note", "operation": operation, "destination": path,
         "render_date": given.day, "render_stamp": second, "registrations": [], "vocabulary_binding": null,

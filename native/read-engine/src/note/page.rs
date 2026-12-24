@@ -286,9 +286,11 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     let body = lines(&reading.body);
     let is_sound = body.iter().all(|line| fence.covers(line.body) || reads_whole(line.text(), page.inputs));
     require(is_sound, PageUnported)?;
-    let mut anchors = BTreeSet::new();
+    let mut names = BTreeSet::new();
     for unit in recognised(found, &page.inputs.headings) {
-        let is_named_once = unit.anchor.as_ref().is_none_or(|anchor| anchors.insert(anchor));
+        // A unit with an id may also name its blocks, and one of these names may be the id.
+        let own: BTreeSet<&String> = unit.anchor.iter().chain(&unit.block_names).collect();
+        let is_named_once = own.into_iter().all(|name| names.insert(name));
         let is_known = kind(unit, page.inputs, rules).is_some()
             && unit.categories.iter().all(|(_, key)| rules.category(key).is_some());
         require(is_named_once && is_known && has_plain_rows(unit, page.inputs), PageUnported)?;

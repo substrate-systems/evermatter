@@ -898,11 +898,11 @@ def advisory(
     *,
     page_state: Any = None,
     corpus: Any = None,
-    names_seconds: float | None = None,
+    names_limit: request_budget.RequestBudget | None = None,
 ) -> dict[str, Any] | None:
     """The advisory of a write that `note_write` recorded, or None. Decides what it may name.
 
-    It goes without `unpaged_mentions` when they are not ready within `names_seconds`; `None` waits for them.
+    It goes without `unpaged_mentions` when they are not ready before `names_limit` ends; `None` waits for them.
     """
     try:
         if recorded is None:
@@ -927,7 +927,9 @@ def advisory(
             from .vault import writer_link_visibility
 
             visible = writer_link_visibility(Path(vault_root))
-        mentions = _names_within(names_seconds, page_state, corpus, visible)
+        mentions: list[str] = []
+        with names_within(names_limit):
+            mentions = hints(page_state, corpus, visible).get("unpaged_mentions") or []
         if mentions:
             payload["unpaged_mentions"] = mentions
         return payload
@@ -936,20 +938,21 @@ def advisory(
         return None
 
 
-def _names_within(seconds: float | None, page_state: Any, corpus: Any, visible: Any) -> list[str]:
-    """The names that `hints` finds, or none of them after `seconds` of wall time. `None` waits for them.
+@contextmanager
+def names_within(limit: request_budget.RequestBudget | None) -> Iterator[None]:
+    """Leave the block, which looks for names that no page answers to, when `limit` ends. `None` lets it finish.
 
     The limit is a read checkpoint, not a nearer deadline of the call: a reader that cuts its answer at the call's
-    deadline would make a short list look whole. The call ledger names what was left out.
+    deadline would make a short list look whole. The call ledger says that names were left out.
     """
-    if seconds is None:
-        return hints(page_state, corpus, visible).get("unpaged_mentions") or []
+    if limit is None:
+        yield
+        return
     try:
-        with request_budget.checking_budget(request_budget.RequestBudget(seconds=seconds)):
-            return hints(page_state, corpus, visible).get("unpaged_mentions") or []
+        with request_budget.checking_budget(limit):
+            yield
     except request_budget.ReadBudgetExhausted:
         request_budget.note_truncated(NAMES_STAGE)
-        return []
 
 
 def reset_state() -> None:

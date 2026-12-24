@@ -43,8 +43,8 @@ class Core(Protocol):
         """Kill the core, and return only once its process has exited."""
 
 
-#: How long the reply to a save waits for the names in its reminder, in seconds of wall time. The first save after a pause
-#: is no rare one, so what it waits for shows in how long saves take.
+#: How long the reply to a save waits for all its advice on names that no page answers to, in seconds of wall time: whether
+#: one deserves a page, and those in its reminder. A name that is not ready by then waits for the audit.
 NAMES_SECONDS = 0.2
 
 _LOCK = threading.Lock()
@@ -140,21 +140,30 @@ class _Advice:
             _ask_whose(self.vault_root, path)
 
     def inside(self) -> dict[str, Any]:
-        from . import call_spans, capture_sweep, find_corpus, semantic_writes, write_advice
+        from . import (
+            call_spans,
+            capture_sweep,
+            find_corpus,
+            request_budget,
+            semantic_writes,
+            write_advice,
+        )
 
         blocks: dict[str, Any] = {write_advice.SKIPPED_KEY: True}
         if self._pause is None and self.named_before is None:
             return blocks
         corpus = _corpus_at_hand(self.vault_root) if self.path else None
         state = None if corpus is None else corpus.pages.get(self.path)
+        limit = request_budget.RequestBudget(seconds=NAMES_SECONDS)
         if state is not None and self.named_before is not None:
             # Of the page before the save the advice reads its links alone.
             before = SimpleNamespace(body_wikilinks=[(name, 0) for name in self.named_before])
-            candidate = blocks["entity_candidate"] = semantic_writes._entity_candidate_block(
-                self.vault_root, state, corpus, previous_state=before)
-            if not write_advice.out_of_time():
-                blocks["undeclared_referents"] = semantic_writes._undeclared_referents_block(
-                    self.vault_root, state, corpus, previous_state=before, candidate=candidate)
+            with capture_sweep.names_within(limit):
+                candidate = blocks["entity_candidate"] = semantic_writes._entity_candidate_block(
+                    self.vault_root, state, corpus, previous_state=before)
+                if not write_advice.out_of_time():
+                    blocks["undeclared_referents"] = semantic_writes._undeclared_referents_block(
+                        self.vault_root, state, corpus, previous_state=before, candidate=candidate)
         if self._pause is not None:  # last, because the names above share their index of the Entities with it
             page: Any = state
             if page is None and self.path:
@@ -162,7 +171,7 @@ class _Advice:
                 page = find_corpus.parse_page(self.vault_root / self.path, 0, self.vault_root)
             with call_spans.span("post_commit.capture_sweep"):
                 blocks["capture_sweep"] = capture_sweep.advisory(
-                    self.vault_root, self._pause, page_state=page, corpus=corpus, names_seconds=NAMES_SECONDS)
+                    self.vault_root, self._pause, page_state=page, corpus=corpus, names_limit=limit)
         return blocks
 
     def due(self) -> dict[str, Any]:

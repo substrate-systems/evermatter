@@ -266,7 +266,8 @@ fn projects(
 pub fn clean_tags(written: Vec<String>, rules: &Rules) -> Result<Vec<String>, Refusal> {
     let mut tags = Vec::new();
     for raw in written {
-        require(is_plain(&raw, rules), ArgsUnported)?;
+        // The log lists the tags of a new note, and Python writes a link anew there.
+        require(is_plain(&raw, rules) && !raw.contains("[["), ArgsUnported)?;
         let tag = lower(strip(&raw)).replace([' ', '_'], "-");
         if !tag.is_empty() && !tags.contains(&tag) {
             tags.push(tag);
@@ -293,9 +294,10 @@ pub fn retires(units: Option<&[String]>, text: &str) -> Result<(), Refusal> {
     require(!text.split("[[").skip(1).any(has_part), PageUnported)
 }
 
-/// Whether Python stores the text as it is: it takes a secret out, and reads an origin comment as attribution.
+/// Whether Python stores the text as it is: it takes a secret out, reads an origin comment as attribution, and refuses a
+/// new note with a NUL.
 pub fn is_plain(text: &str, rules: &Rules) -> bool {
-    !rules.may_hold_a_secret(text) && !carriers::may_carry(text)
+    !text.contains('\0') && !rules.may_hold_a_secret(text) && !carriers::may_carry(text)
 }
 
 /// A value that Python counts as absent when it is blank (`_resolve_governed_value` without a unit to keep it from).

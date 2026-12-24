@@ -413,6 +413,12 @@ claims:
         add("Quay rules", "Ring at night", "args_unported", review=shown(3, "review_token")),
         add("Quay rules", "Ring at noon", review=shown(3, "review_token")),
     ],
+    # A name is taken by a block, too. Python keeps a NUL that it would refuse in a new note, so that call comes last.
+    "taken_by_a_block": [
+        note("Crane pier", "Seen from the pier.", "\n\n## Decision\n- id: quay\n\nPaint it red. ^crane"),
+        add("Crane pier", "The crane is green", "page_unported", anchor="crane"),
+        add("Crane pier", "The crane\0 is green", "args_unported"),
+    ],
 }
 CALLS[CREATE] = {
     # The kinds of page that people write, with the fields that each one takes.
@@ -429,6 +435,10 @@ CALLS[CREATE] = {
         # Python may tell the caller of the form that more pages use.
         page("Outer rail", tags=["harbors"], back="args_unported"),
         page("Inner rail", tags=["harbor", "harbor_watch"]),
+        # Nobody reviews the links of a broad page. The log takes the brackets from a tag.
+        page("Broad pier", tags=["harbor", "Hub"], back="page_unported"),
+        page("Pier as it was", tags=["#snapshot"], back="page_unported"),
+        page("Bracketed pier", tags=["[[tide]]"], back="args_unported"),
     ],
     # A title is stored as it is given. The file name leaves out what a file or a link cannot hold.
     "titles": [
@@ -477,12 +487,18 @@ CALLS[CREATE] = {
         page("Carriage pier", "Line one\r\nline two", back="args_unported"),
         page("Unitless pier", units="", back="page_unported"),
         page("Doubled pier", units=UNIT + " ^one\n- [finding] Two bells ^one", back="page_unported"),
+        page("Cut pier", "Seen\0 from the pier.", back="args_unported"),
+        # A unit may name its block as itself, but not as another unit.
+        page("Crane pier", "The crane stands here.", units="\n\n## Decision\n- id: quay\n\nPaint it red. ^quay"),
+        page("Green crane", units=UNIT + " ^crane\n\n## Decision\n- id: quay\n\nPaint it red. ^crane", back="page_unported"),
     ],
     # A link to a page connects the note, and one that leads nowhere is told to the caller.
     "links": [
         page("Tide and rota", f"Compares [[{TIDE.lower()}]] with [[{FOG}|the watch]].", why=None),
         page("Has reason and link", f"See [[{TIDE}]]."),
-        page("Lost pier", "See [[No such page]] and [[Lost pier]]."),
+        page("Lost pier", "See [[No such page]] and [[lost bell]]."),
+        # Python asks whether the note's own title deserves a page, because none has it before the save.
+        page("Found pier", f"See [[{TIDE}]] and [[found pier]].", back="name_unresolved"),
         page("Only itself", "See [[Only itself]].", why=None, back="page_unported"),
         page("No reason", why=None, back="page_unported"),
         page("Names a cooperative", "Of [[Marlowe Co-op]] and [[Marlowe Tide Cooperative]]."),
@@ -917,6 +933,13 @@ claims:
         reworded("Quays of the harbor", "Seen", "Looked at"),
         # The page is reviewed from this save on.
         change("Quays of the harbor", "set_tags", "page_unported", tags=["harbor"]),
+    ],
+    # As in a new note. Python keeps a NUL that it would refuse there, so that call comes last.
+    "names_and_marks": [
+        note("Crane pier", "Seen from the pier.", UNIT + " ^crane\n\n## Decision\n- id: quay\n\nPaint it red."),
+        reworded("Crane pier", "Paint it red.", "Paint it red. ^crane", "page_unported"),
+        change("Crane pier", "set_tags", "args_unported", tags=["[[tide]]"]),
+        reworded("Crane pier", "Paint it red.", "Paint\0 it red.", "args_unported"),
     ],
 }
 for tool, calls in CALLS.items():

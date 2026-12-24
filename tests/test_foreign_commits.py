@@ -325,13 +325,15 @@ def test_a_page_that_the_core_created_has_its_question_whose_it_is_opened(follow
 
 
 @pytest.mark.parametrize("linked", [
-    "for the first time", "before the save too", "while no corpus is at hand", "before, and the names take long"])
+    "for the first time", "before the save too", "while no corpus is at hand",
+    "for the first time, and names take long", "before, and names take long"])
 def test_a_name_without_a_page_that_a_core_save_links_is_offered(followed, writer, monkeypatch, linked):  # noqa: F811
     """The core asks nobody whether a name deserves a page, so a question that the door drops is lost, and one without a
     record cannot be dismissed. A page that linked the name before would ask again at each edit. Without a corpus the
     reply must say that advice is missing, or it passes for one with nothing to ask.
 
-    It is the first save after a pause, so the reply reminds, and names what it can in its time. No later save would."""
+    It is the first save after a pause, so the reply reminds, which no later save would. It waits for its names together,
+    and only for a short time."""
     root, _dropped = followed
     worker_writes(monkeypatch)
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
@@ -345,16 +347,20 @@ def test_a_name_without_a_page_that_a_core_save_links_is_offered(followed, write
                 "leaf_result": {"path": tide, "semantic": {"kept": True}}}
     said = {"wrote": [tide], "created": [], "page_ref": REFERENCE,
             "named_before": ["lantern ferry"] if linked == "before the save too" else []}
-    if linked == "before, and the names take long":
+    if linked == "before, and names take long":
         del said["named_before"]  # as the engine says of a save that links no new name
-        scan = capture_sweep._registry_index
+    scan, scans, is_slow = capture_sweep._registry_index, [], linked.endswith("take long")
+    if not is_slow:
+        monkeypatch.setattr(save_door, "NAMES_SECONDS", 60.0)  # a busy machine must not leave a name out
 
-        def slowly(*asked):
+    def scanned(*asked):
+        scans.append(asked)
+        if is_slow:
             time.sleep(2 * save_door.NAMES_SECONDS)
             request_budget.checkpoint()
-            return scan(*asked)
+        return scan(*asked)
 
-        monkeypatch.setattr(capture_sweep, "_registry_index", slowly)
+    monkeypatch.setattr(capture_sweep, "_registry_index", scanned)
     reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=terminal, intents=[said])
 
     def answered() -> dict:
@@ -374,6 +380,7 @@ def test_a_name_without_a_page_that_a_core_save_links_is_offered(followed, write
     offered = given["leaf_result"]["semantic"].pop("undeclared_referents", {"names": []})["names"]
     recorded = [row["family"] for row in review_state.ReviewStateStore(root).load()["surfaced"].values()]
     is_new = linked == "for the first time"
+    assert not is_slow or len(scans) == 1, "advice that comes after the limit starts no other scan"
     assert [(name["name"], name["origin"]) for name in offered] == [("Lantern ferry", tide)] * is_new
     assert recorded == ["undeclared_referents"] * is_new
     assert given["_worker_advice_unavailable"] == write_advice.ADVICE_SKIPPED

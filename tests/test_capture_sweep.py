@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import capture_sweep
+from evermatter import capture_sweep, request_budget
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -320,8 +320,8 @@ def test_the_reminder_leaves_without_names_that_are_not_ready_in_time(
     def reminder(name: str, seconds: float | None) -> tuple[dict, int]:
         read.clear()
         page = _page("Knowledge Base/Notes/Insights/Harbour.md", ((name, 4),))
-        return capture_sweep.advisory(
-            tmp_path, pause, page_state=page, corpus=corpus, names_seconds=seconds), len(read)
+        limit = None if seconds is None else request_budget.RequestBudget(seconds=seconds)
+        return capture_sweep.advisory(tmp_path, pause, page_state=page, corpus=corpus, names_limit=limit), len(read)
 
     bare, unread = reminder("Tide table", None)
     assert (bare["boundary"], bare["written_recently"]) == ("quiet-interval", [ref])
