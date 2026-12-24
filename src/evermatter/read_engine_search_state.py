@@ -413,6 +413,58 @@ def _moves(_surface: Any) -> dict[str, Any]:
     }
 
 
+#: What decides a ranking and so goes into the digest that a `more` value carries, by the argument's own name
+#: (`listing_request` in `commands.op_find`, and what `ranked_paging.request_digest` is given beside it there).
+_DIGESTED = (  # nosemgrep: ep-word-set -- parameter names of `op_find`, which builds the digest from a literal
+    "query", "types", "projects", "tags", "speakers", "file_types", "exclude_file_types", "categories", "kinds",
+    "source_kinds", "domains", "relations", "relation_of", "relation_direction", "filters", "people", "result_level",
+    "limit", "scope", "mode", "prefer_compiled", "prefer_active", "prefer_used", "widen_outside_kb", "purpose",
+    "temporal", "graph", "rerank", "rerank_max_candidates", "explain",
+)
+#: How many hits the sample of a cut page holds. No other number in the step's text is the same.
+_SHOWN = 97
+
+
+@functools.lru_cache(maxsize=8)
+def _paging(_surface: Any) -> dict[str, Any]:
+    """The depth of a continued page's ranking, what a request that names nothing digests, and the next step of a cut page.
+
+    A step is a JSON text, or None when the surface cannot call the search. The text of a ranked page's next one is cut
+    where the count of the hits stands.
+    """
+    from . import commands, ranked_paging, read_next_action
+
+    asked = inspect.signature(commands.op_ask_memory).parameters
+    defaults = {name: asked[name].default for name in _DIGESTED}
+    # `op_ask_memory` hands these three on in another form.
+    prefer_compiled = defaults["prefer_compiled"]
+    defaults |= {
+        "prefer_compiled": prefer_compiled is not False,
+        "prefer_source_passages": prefer_compiled is None,
+        "mode": inspect.signature(commands.op_find).parameters["mode"].default,
+    }
+
+    def step(shown: int = 1, **fields: Any) -> str | None:
+        move = read_next_action.move({"hits": [{}] * shown, **fields}, search=True)
+        return None if move is None else json.dumps(move)
+
+    def more(**fields: Any) -> list[str] | None:
+        text = step(_SHOWN, more_may_match=True, continuation="", **fields)
+        return None if text is None else text.split(str(_SHOWN))
+
+    listed = {"total": 1, "total_exact": True}
+    return {
+        "depth": ranked_paging.POOL_DEPTH,
+        "defaults": defaults,
+        "more": more(),
+        "more_changed": more(list_changed=True),
+        "narrow": step(more_may_match=True),
+        "list_more": step(**listed, continuation=""),
+        "list_more_changed": step(**listed, continuation="", list_changed=True),
+        "list_changed": step(**listed, list_changed=True),
+    }
+
+
 def _pictures() -> dict[str, Any]:
     """How a picture's label reads, and how many linked pictures the hits of a search may point at."""
     from . import picture_pointers, picture_terms, preserve
@@ -587,6 +639,11 @@ def _settings(root: Path) -> dict[str, Any]:
 
 def search_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
     """The frame's ``state.search``."""
+    from . import capabilities
+
     root = Path(vault_root)
     overlays, vocabulary = _kept_vocabulary(root)
-    return {"overlays": overlays, **vocabulary, **_constants(), **_settings(root)}
+    return {
+        "overlays": overlays, **vocabulary, **_constants(), **_settings(root),
+        "paging": _paging(capabilities.current_active_surface()),
+    }

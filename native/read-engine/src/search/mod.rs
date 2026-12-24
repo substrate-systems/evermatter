@@ -37,7 +37,7 @@ pub mod words;
 
 pub use rank::calendar_day;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -127,6 +127,29 @@ pub struct State {
     visual_kinds: HashSet<String>,
     /// Whether the vocabularies are bound to instances (`vocabulary.instances.configuration`).
     instances: bool,
+    #[allow(dead_code)] // no page is cut yet
+    paging: Paging,
+}
+
+/// What the pages of a search are cut by, and the step that each names, as the JSON text of the step. None when the
+/// caller's surface cannot search.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Paging {
+    /// How deep the ranking of a continued page is read, which is also the largest page (`ranked_paging.POOL_DEPTH`).
+    depth: i64,
+    /// What a request that names no argument digests, by the name of the argument.
+    defaults: BTreeMap<String, J>,
+    /// The step to the next page of a ranking, cut where the count of the hits stands, and the same when it changed.
+    more: Option<Vec<String>>,
+    more_changed: Option<Vec<String>>,
+    /// The step when the ranking has no deeper pool.
+    narrow: Option<String>,
+    /// The steps of a complete list.
+    list_more: Option<String>,
+    list_more_changed: Option<String>,
+    list_changed: Option<String>,
 }
 
 impl State {
