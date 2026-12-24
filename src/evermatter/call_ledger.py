@@ -113,7 +113,10 @@ _lock = threading.Lock()
 _state: dict[str, Any] = {"sequence": None, "prev_hash": None, "path": None}
 #: When this process last failed to append a call's row. A call with no row
 #: leaves no gap in the sequence, so only this record shows it is missing.
-_append_failure: dict[str, dt.datetime | None] = {"at": None}
+#: `unmarked` is the same time until the marker beside the ledger holds it.
+_append_failure: dict[str, dt.datetime | None] = {"at": None, "unmarked": None}
+#: Guards `_append_failure`. No holder writes or reads a file under it, unlike `_lock`.
+_failure_lock = threading.Lock()
 
 
 def enabled() -> bool:
@@ -151,19 +154,30 @@ def gap_marker_path() -> Path:
     return ledger_dir() / _GAP_MARKER_FILENAME
 
 
-def _note_append_failure() -> None:
-    """Record that a call has no row: in memory, and beside the ledger if possible.
-
-    Memory keeps the latest failure time. The marker's modification time is set
-    explicitly to the failure time rounded up to the next millisecond, unless it
-    already holds a later time: Linux stamps a plain touch from a coarse clock,
-    which can be earlier than the failure. The marker write is best effort;
-    design.md states what a reader in another process misses when it fails too.
-    """
+def note_lost_row() -> None:
+    """Keep in memory that a call has no row. It takes no file and no lock that a stalled append
+    holds, so the event loop may call it. The next `record_call` marks the loss beside the ledger
+    (`_mark_lost_rows`)."""
     at = dt.datetime.now(dt.UTC)
-    with _lock:
+    with _failure_lock:
         seen = _append_failure["at"]
-        _append_failure["at"] = at if seen is None else max(seen, at)
+        _append_failure["at"] = _append_failure["unmarked"] = at if seen is None else max(seen, at)
+
+
+def _mark_lost_rows() -> None:
+    """Mark a loss that only memory holds beside the ledger, if possible. It writes, so never on
+    the event loop.
+
+    The marker's modification time is set explicitly to the failure time rounded up
+    to the next millisecond, unless it already holds a later time: Linux stamps a
+    plain touch from a coarse clock, which can be earlier than the failure. The
+    marker write is best effort; design.md states what a reader in another process
+    misses when it fails too.
+    """
+    with _failure_lock:
+        at, _append_failure["unmarked"] = _append_failure["unmarked"], None
+    if at is None:
+        return
     try:
         path = gap_marker_path()
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))  # keeps an existing time
@@ -175,13 +189,22 @@ def _note_append_failure() -> None:
         pass
 
 
+def write_later(write: Callable[[], None]) -> None:
+    """Hand `write`, which records a call, to the thread that writes after the replies. It never
+    waits: a call that finds no room there has no row, and the gap is noted."""
+    from .governance.authorization_transport import submit_exact_observation
+
+    if not submit_exact_observation(write) and enabled():
+        note_lost_row()
+
+
 def last_append_failure() -> dt.datetime | None:
     """The latest failed append that this process saw or that any process marked.
 
     Raises `OSError` when the marker exists but cannot be stat'ed: a reader then
     cannot know whether a call is missing.
     """
-    with _lock:
+    with _failure_lock:
         seen = _append_failure["at"]
     try:
         marked = _EPOCH + dt.timedelta(microseconds=gap_marker_path().stat().st_mtime_ns // 1000)
@@ -482,6 +505,7 @@ def build_row(
     cpu_sample: Mapping[str, Any] | None = None,
     refusal_holder: Mapping[str, Any] | None = None,
     implementation: str = "python",
+    hook_fetch: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble one complete, self-hashing ledger row."""
     from .cloud_cell import canonical_app_id
@@ -625,6 +649,11 @@ def build_row(
         # What held the store when a busy refusal fired. Absent on every other row, so a row from
         # before this field keeps the shape it was hashed with.
         row["refusal_holder"] = holder
+    if hook_fetch is not None:
+        # Which of the retrieve hook's fetches a REST recall was, and how that hook's earlier ones
+        # ended for it: closed kinds, random ids and times (`hook_cadence_carrier.fetch_note`).
+        # Absent on every other row.
+        row["hook_fetch"] = dict(hook_fetch)
     from .activation_result import project_block
 
     observation = project_block(activation_result)
@@ -971,12 +1000,13 @@ def record_call(
     client_capabilities: Sequence[str] | None = None,
     client_extensions: Sequence[str] | None = None,
     refusal_holder: Mapping[str, Any] | None = None,
+    hook_fetch: Mapping[str, Any] | None = None,
     facts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Append exactly one ledger row. Never raises into the call path.
 
-    `facts` are the call's facts when another process, the read door, served the
-    call and collected them; this process then has none of its own.
+    `facts` are the call's facts when the caller collected them: the read door, which
+    served the call in another process, or the REST door, which writes after the reply.
 
     Returns the row for tests and callers that want it; `None` when the ledger
     is disabled or the append could not be made. A ledger that breaks a call it
@@ -1028,13 +1058,16 @@ def record_call(
                 cpu_sample=facts["cpu_sample"],
                 refusal_holder=refusal_holder,
                 implementation=facts["implementation"],
+                hook_fetch=hook_fetch,
             )
             append_row(row, path=path)
             _state.update(sequence=row["sequence"], prev_hash=row["row_hash"])
             return row
     except Exception:  # noqa: BLE001 - a ledger write must never break a call
-        _note_append_failure()
+        note_lost_row()
         return None
+    finally:
+        _mark_lost_rows()
 
 
 def _int_env(name: str, default: int) -> int:
@@ -1050,7 +1083,8 @@ def reset_chain_cache() -> None:
     has them. For tests that move the ledger path or start a new process."""
     with _lock:
         _state.update(sequence=None, prev_hash=None, path=None)
-        _append_failure["at"] = None
+    with _failure_lock:
+        _append_failure.update(at=None, unmarked=None)
 
 
 def verify(path: Path | None = None) -> list[str]:

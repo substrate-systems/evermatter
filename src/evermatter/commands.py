@@ -11047,6 +11047,7 @@ def op_capture_source(
                 domain=domain, url=url, slug=slug,
             )
             add_module.capture_classification(vault_root, sensitivity, prepared.kind, plan)
+            add_module.plan_projects(vault_root, projects)
         except add_module.AddError as error:
             raise ValueError(f"{error.code}: {error.reason}") from error
         # Planning checks the supplied form before any bytes move. The arriving save plans it again.

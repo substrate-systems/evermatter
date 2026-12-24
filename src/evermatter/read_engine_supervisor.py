@@ -64,6 +64,7 @@ class ReadEngineSupervisor:
         *,
         binary: Callable[[], Path | None],
         memory_bytes: int,
+        absence: Callable[[], str] = lambda: "not_installed",
         probe_seconds: float = PROBE_SECONDS,
         ready_seconds: float = READY_SECONDS,
         backoff_first: float = BACKOFF_FIRST_SECONDS,
@@ -72,6 +73,7 @@ class ReadEngineSupervisor:
     ):
         self.socket_path = socket_path
         self._binary = binary
+        self._absence = absence
         self.memory_bytes = memory_bytes
         self.probe_seconds = probe_seconds
         self.ready_seconds = ready_seconds
@@ -97,21 +99,29 @@ class ReadEngineSupervisor:
     def for_service(
         cls, runtime_dir: Path, *, release: Callable[[], tuple[str | None, str | None]], **options: Any
     ) -> ReadEngineSupervisor | None:
-        """The service's supervisor, or None when no engine may run: absent, switched off or granted no memory.
+        """The service's supervisor, or None when no engine may run: switched off, granted no memory, or on a platform
+        without a build. Of a release that has none it waits for one, because the next release may bring it.
 
         ``release`` names the serving release's interpreter and version; the engine comes from that release, so its
         protocol always matches the worker's client.
         """
         found, policy = _availability(*release())
+        if found.state == "absent" and found.reason != "platform":
+            found = read_engine_client.permission(policy=policy)
         if found.state is not None:
             log.info("read engine %s: %s", found.state, found.reason)
             return None
         return cls(
             runtime_dir / read_engine_client.SOCKET_NAME,
             binary=lambda: _installed(read_engine_client.engine_binary(*release())),
+            absence=lambda: read_engine_client.absence(read_engine_client.engine_binary(*release())),
             memory_bytes=policy.read_engine_memory_bytes,
             **options,
         )
+
+    def installed(self) -> bool:
+        """Whether the serving release has the program."""
+        return self._binary() is not None
 
     @property
     def pid(self) -> int | None:
@@ -193,8 +203,8 @@ class ReadEngineSupervisor:
         while True:
             binary = self._binary()
             if binary is None:
-                # The serving release ships no engine; check again when the release may have changed.
-                self.state, self.reason = "absent", "not_installed"
+                # The serving release has no engine. The next one may, or this one's is fetched later.
+                self.state, self.reason = "absent", self._absence()
                 await asyncio.sleep(self.probe_seconds)
                 continue
             self.state, self.reason = ("starting" if self.restarts == 0 else "restarting"), None
@@ -340,7 +350,7 @@ def unsupervised_status(python: str | None, version: str | None = None) -> dict[
     """The manager's report when it runs no engine: why not, for the serving release."""
     found = _availability(python, version)[0]
     if found.state is None:
-        # The manager decides once, when it starts; a setting or release that allows an engine since then
-        # takes effect at the next service start.
+        # The manager decides once, when it starts; a setting that allows an engine since then takes effect at the
+        # next service start.
         found = read_engine_client.Availability("off", "decided_at_service_start")
     return found.status()
