@@ -269,8 +269,8 @@ def test_a_redeem_while_the_same_save_waits_in_the_queue_writes_nothing(
         assert queued["status"] == "accepted"
         write_intake.stop(vault)  # the vault is free before the queue gets to this save
     with sqlite3.connect(write_intake.store_path(vault)) as conn:  # a damaged row in front of it
-        conn.execute("INSERT INTO intake (id, command, arguments, principal, state, accepted_at, updated_at, "
-                     "next_attempt_at) VALUES ('damaged', ?, '{', '{', 'queued', 0, 0, 0)", (command,))
+        conn.execute("INSERT INTO intake (seq, id, command, arguments, principal, state, accepted_at, updated_at, "
+                     "next_attempt_at) VALUES (0, 'damaged', ?, '{', '{', 'queued', 0, 0, 0)", (command,))
     try:
         with pytest.raises(OpError) as refused:
             _redeem(vault, ref)
