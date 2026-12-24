@@ -357,7 +357,7 @@ def _relation_candidates(
     for ref in refs:
         if (item := listed.get(ref)) is not None:
             found[ref] = {
-                "ref": ref,
+                "ref": str(item["ref"]),  # as the list spells it: a caller can hold the older scheme
                 "expected_fingerprint": str(item["fingerprint"]),
                 "source_path": str(item["from"]),
             }

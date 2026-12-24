@@ -733,8 +733,10 @@ def _suggested(root: Path, name: str = "5d1") -> dict:
 
 
 def _accept(root: Path, item: dict, *, by: str = "id", **arguments) -> dict:
-    """`by` "handle" gives the ref where the id is taken, as a client does that keeps only one of them."""
-    named = {"item_id": item["id"] if by == "id" else item["ref"]} if by != "ref" else {
+    """`by` "handle" gives the ref where the id is taken, as a client does that keeps only one of them.
+    "older handle" gives it in the scheme of an earlier release."""
+    older = item["ref"].replace("evermatter://", "exomem://")
+    named = {"item_id": {"id": item["id"], "handle": item["ref"], "older handle": older}[by]} if by != "ref" else {
         "ref": item["ref"], "expected_fingerprint": item["fingerprint"], "expected_hash": item["content_hash"],
     }
     return call(
@@ -984,7 +986,7 @@ def _stating(related: str, *, target: str = "seasonal-fare-scouting", name: str 
     )
 
 
-@pytest.mark.parametrize("by", ["id", "ref", "handle"])
+@pytest.mark.parametrize("by", ["id", "ref", "handle", "older handle"])
 def test_a_page_that_states_a_relation_takes_a_suggestion(corpus, served, by: str) -> None:
     """The stated relation was read by a proof that only a file vault has, so every acceptance was refused."""
     item = _suggested_beside_a_relation(served.root)

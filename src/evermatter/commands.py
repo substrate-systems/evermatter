@@ -14060,6 +14060,10 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
         if fingerprint is None:
             raise OpError("ITEM_NOT_FOUND", f"write advisory {item_id} has not surfaced in this vault.")
         bound = {"ref": item_id, "expected_fingerprint": fingerprint}
+    elif (str(arguments.get("action") or "").strip().lower() == "reopen"
+          and context_refs.parse_ref(item_id, review_state_module.REVIEW_NAMESPACE) is not None):
+        # The ref of a pair that left every queue still clears its stance, so only the leaf can say that it names nothing.
+        return review_ids_module.bind_reference(vault_root, {**arguments, "item_id": None, "ref": item_id})
     else:
         bound = review_ids_module.bind_decision(vault_root, read, item=item_id)
     return {**arguments, "item_id": None, **bound}
