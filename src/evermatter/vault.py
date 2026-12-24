@@ -12778,10 +12778,12 @@ def render_title_links(
     same order and stem priority as a write (`normalize_wikilink`), to that same page. A duplicate
     title, a title that is another page's filename stem, and a withheld page therefore stay as
     stored, and a withheld page's title is never read. So does a link to a Source that a correction
-    replaced: its title can hold what the replacement leaves out. Skips code, fences and origin
-    carriers, as a write does. The cost is one pass over the body and in-memory lookups.
+    replaced: its title can hold what the replacement leaves out. And so does a link to a page that the
+    access rules exclude, for the owner too: the resolver holds its title, and the exclusion covers it.
+    Skips code, fences and origin carriers, as a write does. The cost is one pass over the body and
+    in-memory lookups.
     """
-    from . import source_corrections
+    from . import access, source_corrections
 
     admitted: dict[str, bool] = {}
 
@@ -12803,6 +12805,11 @@ def render_title_links(
 
     shown_by_target: dict[str, str | None] = {}
     replaced = functools.cache(lambda: source_corrections.silence(vault_root))
+    indexable = functools.cache(lambda: access.indexable_filter(vault_root)[1])
+
+    def excluded(path: str) -> bool:
+        admits = indexable()
+        return admits is not None and not admits(path)
 
     def shown(target: str) -> str | None:
         if target not in shown_by_target:
@@ -12811,7 +12818,7 @@ def render_title_links(
             title = candidate.display_title if candidate is not None else None
             if (
                 candidate is not None and title and _LINK_TITLE_REFUSED.isdisjoint(title)
-                and not replaced().covers(candidate.path)
+                and not excluded(candidate.path) and not replaced().covers(candidate.path)
             ):
                 link = f"[[{title}]]"
                 # A writer reads the link through the same masking, so it must come out whole.
