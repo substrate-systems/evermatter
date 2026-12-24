@@ -55,6 +55,7 @@ from test_search_parity import (  # noqa: E402
     PAGES,
     SIGHTINGS,
     engine_search,
+    extracted,
     file_page,
     filed,
     linked,
@@ -398,6 +399,37 @@ def test_a_replaced_film_stops_no_search_with_a_filter(side):  # noqa: F811
                 assert "Tide" not in json.dumps(oracle), "control: Python shows nothing of the film"
                 assert served.status == "served", (asked, served)
                 assert not difference(served, oracle, logged)
+
+    asyncio.run(run())
+
+
+@BOTH
+def test_a_film_shows_no_scene_that_was_replaced(side):  # noqa: F811
+    """A line spoken at one second finds a film, and the hit shows the kept scene nearest to that moment. A person then
+    replaces the page of that scene. The hit must go on to the nearest scene that is left, and to none after the last."""
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            film = under(side, "Evidence/harbor/tides.mp4")
+            scenes = [f"{film}.frames/scene-{at:03d}-t{at * at}000ms.jpg" for at in (1, 3)]
+            await side.write({
+                f"{film}.md": file_page(21, "Tide film", extracted("[00:01] The yawl capsizes.\n[00:20] Applause."),
+                                        media_type="video", evidence_file=film),
+                **{f"{scene}.md": file_page(at, f"Tide scene {at}", extracted("Spray."), media_type="image", parent_media=film,
+                                            evidence_file=scene) for at, scene in enumerate(scenes, 22)}})
+            for scene in scenes:
+                (side.root / scene).write_bytes(b"")
+            folder = source_corrections.receipt_root(side.root)
+            folder.mkdir(parents=True, exist_ok=True)
+            for replaced, shown in enumerate([*scenes, None]):
+                if replaced:
+                    (folder / f"00000000-0000-4000-8000-{21 + replaced:012d}.json").write_text("{}", encoding="utf-8")
+                served, oracle, logged = await side.ask(client, {"query": "yawl capsizes"})
+                assert [hit.get("scene_frame") for hit in oracle["hits"]] == [shown], "control: what Python shows"
+                assert served.status == "served", (replaced, served)
+                assert not difference(served, oracle, logged)
+                released = {record["path"] for record in served.records}
+                assert not released & {f"{scene}.md" for scene in scenes[:replaced]}, "no old scene is released"
 
     asyncio.run(run())
 
