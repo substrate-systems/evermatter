@@ -20,6 +20,7 @@ from pathlib import Path
 from textwrap import dedent
 
 import pytest
+from lifecycle_fixtures import PLANNING_PATH, seed_vault
 from record_fixtures import (
     LEDGER_COLLECTION_PATH,
     LEDGER_MANIFEST_TEXT,
@@ -209,6 +210,106 @@ def test_a_record_key_redeem_whose_keep_read_no_version_is_held_to_the_filled_id
     assert saved["redeemed"] == {"ref": ref, "state": "applied"}
     assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
     assert _rows(vault) == [("applied", 1, 0)]
+
+
+def test_a_kept_record_edit_is_not_redeemed_as_a_retraction(vault: Path, monkeypatch) -> None:
+    """Defect: overrides that name the row's other action ran the kept change of one field as a retraction of the
+    whole row, and marked the kept save as applied."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises((ValueError, OpError)):
+        writer_lease.invoke_command(
+            _command("record_memory"), vault, implicit_idempotency_scope="principal:grouped", action="update",
+            collection=LEDGER_COLLECTION_PATH, item_id=added["id"], changes={"word_count": 60},
+            why="Correct the count", effective_at="not a date")
+    before = _ledger_rows(mcp)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        ((row, form),) = conn.execute("SELECT id, argument_form FROM intake").fetchall()
+    assert form == "leaf"
+
+    reply = _mcp_call(mcp, "manage_memory", _redeem(
+        write_intake.ref_for(row), {"action": "retract", "changes": None, "effective_at": None}))
+
+    assert "Overrides must keep the original collection edit operation" in reply["error"]["message"], reply
+    assert _ledger_rows(mcp) == before
+    ((state, _attempts, input_kept),) = _rows(vault)
+    assert (state, input_kept) == ("kept", 1)
+
+
+def _inbox_item(mcp) -> tuple[dict, str]:
+    """One plan item with the shipped defaults: its add reply, and its plan id."""
+    added = _mcp_call(mcp, "add_plan_item", {
+        "collection": PLANNING_PATH, "item": {"title": "Return the ladder"}, "why": "keep it"})
+    return added, added["plan_id"]
+
+
+def _plan_row(mcp) -> dict:
+    reply = _mcp_call(mcp, "query_plan_items", {"collection": PLANNING_PATH, "options": {"lifecycle": "all"}})
+    return next(row for row in reply["rows"] if "ladder" in row["title"])
+
+
+@pytest.mark.parametrize("by_key", [False, True], ids=["row-id", "key"])
+@pytest.mark.parametrize(("moved", "field", "value"), [
+    ({"changes": {"title": "Return both ladders"}}, "title", "Return both ladders"),
+    ({"status": "cancelled"}, "status", "cancelled"),
+], ids=["changes", "status"])
+def test_a_plan_edit_refused_at_the_door_is_redeemed_with_the_corrected_field(
+    vault: Path, monkeypatch, moved: dict, field: str, value: str, by_key: bool,
+) -> None:
+    """Defect: a plan edit has two routes, so the kept call's own operation read as unknown, and its redeem was
+    refused for changing the operation though its overrides only repaired the refused field."""
+    mcp = _mcp(monkeypatch)
+    seed_vault(vault)
+    added, plan_id = _inbox_item(mcp)
+    refused = _mcp_call(mcp, "edit_plan_item", {
+        "collection": PLANNING_PATH, "plan_item": plan_id if by_key else added["id"], "why": "it changed",
+        **moved, "colour": "green"})["error"]
+    if by_key:
+        assert "set `plan_item` to the row's current id" in refused["message"]
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(
+        refused["kept"]["ref"], {"colour": None, "plan_item": added["id"]}))
+
+    assert "error" not in saved, saved["error"]["message"]
+    assert saved["redeemed"]["state"] == "applied"
+    assert _plan_row(mcp)[field] == value
+
+
+def test_a_refused_status_move_is_redeemed_with_the_changes_that_it_lacked(vault: Path, monkeypatch) -> None:
+    """The refusal names the fields that the status needs, so a redeem that adds them repairs the kept move."""
+    mcp = _mcp(monkeypatch)
+    seed_vault(vault)
+    added, _ = _inbox_item(mcp)
+    refused = _mcp_call(mcp, "edit_plan_item", {
+        "collection": PLANNING_PATH, "plan_item": added["id"], "why": "it is back", "status": "completed"})["error"]
+    assert refused["code"] == "INVALID_PLAN"
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(refused["kept"]["ref"], {
+        "changes": {"commitment": "committed", "horizon": "week", "lifecycle": "archived"}}))
+
+    assert "error" not in saved, saved["error"]["message"]
+    assert saved["redeemed"]["state"] == "applied"
+    assert (_plan_row(mcp)["status"], _plan_row(mcp)["lifecycle"]) == ("completed", "archived")
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["title", "page-id"])
+def test_a_refused_page_edit_is_redeemed_with_the_corrected_text(vault: Path, monkeypatch, by_id: bool) -> None:
+    """Defect: an edit of a page has several routes, so its redeem was refused for changing the operation."""
+    mcp = _mcp(monkeypatch)
+    created = _mcp_call(mcp, "create_note", {
+        "title": "Ladder", "content": "# Ladder\n\n## Observations\n\n- [finding] It leans on the shed. #shed\n",
+        "unlinked_reason": "a page of its own"})
+    assert "error" not in created, created
+    refused = _mcp_call(mcp, "edit_note", {
+        "note": created["id"] if by_id else "Ladder", "action": "replace_text", "old_text": "No such line.",
+        "new_text": "Tamlin borrowed it.", "why": "it was lent", "unlinked_reason": "a page of its own"})["error"]
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(refused["kept"]["ref"], {"old_text": "It leans on the shed."}))
+
+    assert "error" not in saved, saved["error"]["message"]
+    assert saved["redeemed"]["state"] == "applied"
+    assert "Tamlin borrowed it." in _mcp_call(mcp, "read_page", {"page": "Ladder"})["body"]
 
 
 def test_a_superseded_record_key_edit_whose_keep_read_no_version_is_not_redeemed_over_the_later_save(
@@ -769,6 +870,8 @@ _REDEEM_THEN_DIE = dedent(
     from evermatter.governance.principal import local_owner_principal, request_scope
 
     root, cut, ref, overrides = Path(sys.argv[1]), sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
+    # As `_intake_bounds_off_the_runner_clock` does for the test process: a slow runner must not refuse this redeem.
+    writer_lease._FOREGROUND_CLAIM_READ_SECONDS = 5.0
 
     def die(*_args, **_kwargs):
         os._exit(70)
