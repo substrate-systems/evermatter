@@ -680,6 +680,32 @@ def test_a_withdrawal_that_the_store_does_not_take_holds_and_is_tried_again(on, 
     asyncio.run(scenario())
 
 
+def test_the_owner_hears_that_the_store_did_not_take_a_withdrawal(on, next_door, clear, monkeypatch):
+    """Catches a 200 for a decision that the next door does not know, and a repeated call that does not keep it."""
+    def full(*_):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    async def scenario():
+        async with on:
+            with monkeypatch.context() as disk:
+                disk.setattr(DOOR.shadow, "_decide", full)
+                for _ in range(2):
+                    told = await clear(b"withdraw read_memory")
+                    assert told.status_code == 503 and told.json()["withdrawn_unkept"] == ["read_memory"]
+                    assert await on.read() == "withdrawn" and on.in_door == [], "this door stops at once all the same"
+                said = read_door_supervisor.status(SimpleNamespace(
+                    read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": told.json()}),
+                    ingress=on.ingress))
+                assert "a door that starts again serves it" in said["summary"]
+            assert next_door().status()["withdrawn"] == {}, "what the 503 means"
+
+            done = await clear(b"withdraw read_memory")
+            assert done.status_code == 200 and done.json()["withdrawn_unkept"] == []
+            assert list(next_door().status()["withdrawn"]) == ["read_memory"] and await on.read() == "withdrawn"
+
+    asyncio.run(scenario())
+
+
 def test_one_served_reply_at_a_time_is_compared_and_the_next_much_later(on):
     """Catches a sample that takes the worker's time from the reads beside it."""
     async def scenario():

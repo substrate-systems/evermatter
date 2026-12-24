@@ -110,7 +110,7 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 
 ### Requirement: Only another release or the owner brings a withdrawn command back
 
-A command that went back to Python because of a confirmed difference SHALL stay there for the rest of the release, or until the service's owner clears it. The owner SHALL be able to give a command back to Python in the same way, without a restart of the service. A restart of the core's door SHALL NOT bring it back. When the door cannot read which commands these are, Python SHALL answer every command.
+A command that went back to Python because of a confirmed difference SHALL stay there for the rest of the release, or until the service's owner clears it. The owner SHALL be able to give a command back to Python in the same way, without a restart of the service, and SHALL be told when a restart of the core's door would undo that. A restart of the core's door SHALL NOT bring it back. When the door cannot read which commands these are, Python SHALL answer every command.
 
 #### Scenario: The door starts again
 

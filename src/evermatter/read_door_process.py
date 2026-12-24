@@ -162,21 +162,24 @@ class Door:
             attempt.reason = reason
         return taken
 
-    def withdraw(self, command: str, classes: list[str]) -> None:
+    def withdraw(self, command: str, classes: list[str]) -> bool:
         """Leave every read of the command to the worker for the rest of this release, or until ``serve_again``. A door
         starts again without anybody's doing, so its end changes nothing here. No read tries whether the engine is right
-        again: what it says about one page says nothing about the others."""
+        again: what it says about one page says nothing about the others. The result says whether the next door will know
+        it: this one stops at once either way."""
+        since = datetime.now(UTC).isoformat(timespec="seconds")
         with self._lock:
-            if command in self.withdrawn:
-                return
-            since = datetime.now(UTC).isoformat(timespec="seconds")
-            self.withdrawn[command] = {"classes": classes, "since": since}
-            self._unkept.add(command)
-        log.warning("event=read_door_withdrew command=%s classes=%s since=%s", command, json.dumps(classes), since)
+            new = command not in self.withdrawn
+            if new:
+                self.withdrawn[command] = {"classes": classes, "since": since}
+                self._unkept.add(command)
+        if new:
+            log.warning("event=read_door_withdrew command=%s classes=%s since=%s", command, json.dumps(classes), since)
         try:
             self._keep_withdrawn()
         except Exception:  # noqa: BLE001 - this door knows it all the same, and each status tries to keep it again
             log.warning("the read door could not keep that it gave %s back", command, exc_info=True)
+        return command not in self._unkept
 
     def _keep_withdrawn(self) -> None:
         """Write what the store does not have yet, for the next door."""
@@ -190,15 +193,14 @@ class Door:
     def decide(self, asked: list[str]) -> int:
         """What the service's owner posts, at once and without a restart: ``withdraw <command>`` leaves a command that is
         on to the worker, and its name alone has a withdrawn one served again. The HTTP status for it, as for
-        ``serve_again``."""
+        ``serve_again``: 503 asks for the same call again."""
         match asked:
             case ["withdraw", command]:
                 if self.shadow is None:
                     return 503  # it serves nothing yet, and would forget this once it reads the store
                 if command not in read_door.commands_in("on"):
                     return 404
-                self.withdraw(command, [read_door.OWNER])
-                return 200
+                return 200 if self.withdraw(command, [read_door.OWNER]) else 503
             case [command]:
                 return self.serve_again(command)
         return 404
@@ -291,6 +293,8 @@ class Door:
                 "keeps_samples": True,
                 # None while the store has not said it yet: no command is served then either.
                 "withdrawn": None if self.shadow is None else dict(self.withdrawn),
+                # Those of them that the store has not taken: a door that starts again would serve them.
+                "withdrawn_unkept": sorted(self._unkept),
                 "ready_after_seconds": None if self._ready_after is None else round(self._ready_after, 2),
                 "served": self._served,
                 "passes": dict(sorted(self._passes.items())),

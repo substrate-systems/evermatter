@@ -550,7 +550,7 @@ then says `absent` with the reason:
 | Reason | Meaning |
 | --- | --- |
 | `no_wheel` | PyPI has no wheel of this release for this processor. The wheels follow the main package, so an upgrade right after a release can come too early, and the service then tries again. |
-| `index_unavailable` | PyPI could not be reached, or gave no usable answer. |
+| `index_unavailable` | PyPI could not be reached, or gave no usable answer, or the proxy's setting is no valid URL. |
 | `publisher_unproven` | PyPI does not name this repository's release workflow as the publisher of the wheel. Find out who published it before you use it. |
 | `install_failed` | uv could not fetch or unpack the wheel, or its hash differs. The output of the upgrade has uv's message. |
 | `wrong_version` | The program does not start, or it names another release. |
@@ -571,11 +571,14 @@ The engine runs only once the service's owner has switched it on. That takes two
 
 - **The launcher's version.** The launcher starts the engine and the door, and an upgrade with a handoff replaces only
   the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later for `shadow`, and a release after
-  0.259.0 for `on`. The status of a launcher before 0.259.0 has no `read_engine` entry. With 0.259.0 and a command that
-  is `on`, the worker answers every read, and the status says to refresh the launcher. Once the worker serves the release
-  that you need, `bash scripts/upgrade.sh --refresh-launcher` gives the launcher the same one
-  ([refresh the launcher](managed-service-upgrades.md#refresh-the-launcher-unattended)). An upgrade alone leaves the
-  launcher one release behind.
+  0.259.0 for `on`. The status of a launcher before 0.259.0 has no `read_engine` entry. With a launcher of 0.259.0, a
+  worker of a later release and a command that is `on`, the worker answers every read, and the status says to refresh the
+  launcher. Once the worker serves the release that you need, `bash scripts/upgrade.sh --refresh-launcher` gives the
+  launcher the same one ([refresh the launcher](managed-service-upgrades.md#refresh-the-launcher-unattended)). An upgrade
+  alone leaves the launcher one release behind.
+
+  When both are of 0.259.0, nothing holds `on` back: the engine's replies are served, and nobody compares them. So before
+  you roll the worker back to 0.259.0 under such a launcher, set both commands to `shadow` and restart the service.
 - **The settings.** They belong in [the service environment file](managed-service-upgrades.md#the-service-environment-file):
 
   ```ini
@@ -609,6 +612,10 @@ with the next try or upgrade.
    `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other command is
    `record_memory`. The answer lists the command under `withdrawn`. This holds after a restart too, but only for the
    running release. The service does the same by itself when it finds and confirms a wrong reply.
+
+   A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
+   has stopped serving it, or serves nothing yet. The status names the command under `withdrawn_unkept` as long as that
+   lasts. Repeat the call until it succeeds.
 3. *On again.* Post the name alone: `-d 'read_memory'`.
 4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
 5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the words and paths of

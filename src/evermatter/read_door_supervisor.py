@@ -146,9 +146,10 @@ def status(manager: Any) -> dict[str, Any]:
         for command, gone in (door.get("withdrawn") or {}).items():
             why = "its owner asked for that" if gone["classes"] == [read_door.OWNER] else (
                 f"a served reply was wrong and a second read confirmed it ({'; '.join(gone['classes'])})")
-            found["summary"] += (
-                f"; the worker answers {command} since {gone['since']}, because {why}: the door serves it again in another"
-                " release, or once the owner clears it")
+            until = "the door serves it again in another release, or once the owner clears it"
+            if command in (door.get("withdrawn_unkept") or ()):
+                until = "the store did not take that, so a door that starts again serves it"
+            found["summary"] += f"; the worker answers {command} since {gone['since']}, because {why}: {until}"
         ingress = manager.ingress.door.status()
         for command, rest in (ingress.get("resting") or {}).items():
             found["summary"] += (
