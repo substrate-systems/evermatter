@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_write_intake import _command, _Hold, _send
+from test_write_intake import _command, _Hold, _send, _wait_for_state
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 from test_write_intake_files import _kept_row, _pinned_files
 from test_write_intake_files import (
@@ -250,6 +251,27 @@ def test_a_redeem_while_the_resend_still_runs_writes_nothing(vault: Path, manage
         resend.join(60)
 
     assert (refused.value.code, refused.value.details["status"]) == ("MUTATION_BUSY", "retryable")
+    assert _redeem(vault, ref)["outcome"] == "already_applied"
+    assert _times_written(vault) == 1
+
+
+@pytest.mark.parametrize("save", SAVES)
+def test_a_redeem_while_the_same_save_waits_in_the_queue_writes_nothing(
+    vault: Path, managers, drainer, monkeypatch, save: str,
+) -> None:
+    """A queued save takes its claim only when it runs, so the redeem saw no resend and both were written."""
+    _writer, holder = managers
+    ref = _refused(vault, holder, save)
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "1")
+    command, sent = SAVES[save]
+    with _Hold(holder, vault):
+        queued = _send(_command(command), vault, sent)["queued_write"]
+        assert queued["status"] == "accepted"
+        with pytest.raises(OpError) as refused:
+            _redeem(vault, ref)
+
+    assert (refused.value.code, refused.value.details["status"]) == ("MUTATION_BUSY", "retryable")
+    _wait_for_state(vault, queued["ref"], write_intake.APPLIED)
     assert _redeem(vault, ref)["outcome"] == "already_applied"
     assert _times_written(vault) == 1
 

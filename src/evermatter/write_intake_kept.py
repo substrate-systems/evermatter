@@ -1718,6 +1718,8 @@ def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> str | 
     cannot be read, so a redeem sends nothing on a guess. For a row that a later save replaced, the time of that
     save stands in for the refusal's: no column keeps the refusal's own.
     """
+    if _waits_in_queue(conn, intake_id):
+        return "open"
     row = conn.execute(f"SELECT resend_claim, updated_at FROM intake WHERE id = ? AND {_LANDABLE}",
                        (intake_id,)).fetchone() if _names_resend_claims(conn) else None
     standing = None if row is None else idempotency.standings([row["resend_claim"]]).get(row["resend_claim"])
@@ -1731,6 +1733,22 @@ def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> str | 
             return None
         _close_as_landed(conn, intake_id, _LANDABLE, ())
     return stands
+
+
+def _waits_in_queue(conn: sqlite3.Connection, intake_id: str) -> bool:
+    """Whether the row's own call was sent again and is queued. A queued save takes its claim only when it runs."""
+    from . import write_intake
+    from .writer_lease import intake_key_of
+
+    claim = "resend_claim" if _names_resend_claims(conn) else "NULL"
+    row = conn.execute(f"SELECT origin, {claim} AS claim FROM intake WHERE id = ?", (intake_id,)).fetchone()
+    if row is None:
+        return False
+    origin = row["origin"] or (intake_key_of(row["claim"]) if row["claim"] else None)
+    return origin is not None and conn.execute(
+        f"SELECT 1 FROM intake WHERE origin = ? AND state IN ('{write_intake.QUEUED}', '{write_intake.APPLYING}') "
+        "AND id != ?", (origin, intake_id),
+    ).fetchone() is not None
 
 
 def files_sent(conn: sqlite3.Connection, intake_id: str) -> tuple[int, bool]:

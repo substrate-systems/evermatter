@@ -6473,6 +6473,16 @@ def _claim_name(digest: str, key: str | None) -> str | None:
     return None if key is None else f"{digest}:{key}"
 
 
+def _intake_key(digest: str, key: str) -> str:
+    return hashlib.sha256(f"{key}\0{digest}".encode()).hexdigest()
+
+
+def intake_key_of(claim: str) -> str:
+    """The identity under which the intake queues the call that takes this claim (`_claim_name`)."""
+    digest, _, key = claim.partition(":")
+    return _intake_key(digest, key)
+
+
 def replay_origin(
     command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
 ) -> ReplayOrigin | None:
@@ -6501,7 +6511,7 @@ def replay_origin(
     )
     if key is None or expires_after is None:
         return None
-    return ReplayOrigin(hashlib.sha256(f"{key}\0{digest}".encode()).hexdigest(), key, digest, float(expires_after))
+    return ReplayOrigin(_intake_key(digest, key), key, digest, float(expires_after))
 
 
 def _resend_claim(
