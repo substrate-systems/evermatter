@@ -6,6 +6,7 @@ compile_error!("the read engine serves over a Unix domain socket; Windows has no
 
 mod address;
 mod ask;
+mod audit;
 mod browse;
 mod calendar;
 mod cells;

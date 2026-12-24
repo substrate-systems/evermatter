@@ -1,5 +1,5 @@
 """The rare reads through the read door, in a real managed service: folders, datasets, connections, Sources by address,
-reviews of tags and of a page's history, and notes prepared from their Sources.
+reviews of tags, of a page's history and of the worker's proposals, and notes prepared from their Sources.
 
 Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest native/test_read_door_lookups.py``.
 """
@@ -7,7 +7,9 @@ Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest nativ
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Iterator
+from contextlib import closing
 
 import pytest
 import test_read_door_service as pages
@@ -21,7 +23,7 @@ from test_read_door_service import (
 )
 from test_read_page_parity import built_engine  # noqa: F401 - the fixture is used by name
 
-from evermatter import access, kbdir, read_door, reply_judge
+from evermatter import access, dreamer_store, kbdir, read_door, reply_judge
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -121,6 +123,8 @@ def lookups(service) -> dict:
         "a history by its words": ("review_memory", "served", lookup(service, "review.evolution", query="retry policy")),
         "a list for review": ("review_memory", "args_unported", lambda: service.post_mcp(
             "list_review_items", {"queue": "stale"}, service.owner)),
+        "an upkeep list without a worker": ("review_memory", "index_missing", lambda: service.post_mcp(
+            "list_review_items", {"queue": "upkeep"}, service.owner)),
         "a note to prepare": ("compile_source", "served", lookup(service, "sources.compile", sources=[service.source])),
         "a stranger": ("browse_memory", "not_owner", lookup(service, "files.folders", path=notes, stranger=True)),
     }
@@ -264,3 +268,39 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
     for name in shown:
         again, way = pages.in_time(service, ways(service)[name][1])
         assert way == "served" and result_of(again) == before[name], name
+
+
+def proposals(service) -> int:
+    """How many proposals the background worker has written, or none while no pass of it has ended."""
+    file = service.state() / dreamer_store.SIDECAR_NAME
+    if not file.exists():
+        return 0
+    try:
+        with closing(sqlite3.connect(f"file:{file}?mode=ro", uri=True, timeout=5)) as conn:
+            return conn.execute("SELECT count(*) FROM candidates WHERE state = 'open'").fetchone()[0]
+    except sqlite3.OperationalError:
+        return 0  # the worker is making the file
+
+
+def test_what_the_worker_proposes_through_the_door_is_the_workers_reply(service):
+    """Catches an upkeep list that the real door never gets served: a file that it does not grant, a page without a record,
+    or a call that it spells for another set of tools than the caller has."""
+    worker = {"EVERMATTER_DREAMER": "on"}
+    service.running(**worker, **SHADOW)
+    for title, words in (("Water gauge", "Read it at the lower edge."), ("Morning round", "Clean the [[Water gauges]] first."),
+                         ("Evening round", "Cover the [[Water gauges]] last.")):
+        pages.created(service, title, words)
+    # The worker waits until the vault is quiet, so nothing asks the service meanwhile.
+    service.until(lambda: proposals(service), 600)
+
+    def call():
+        return service.post_mcp("list_review_items", {"queue": "upkeep"}, service.owner)
+
+    listed = said(call())
+    assert listed["status"] == "available" and "upkeep_alias" in {item["family"] for item in listed["items"]}, listed
+    assert [key for key in keys({**listed, "families": 0, "evidence_complete": 0, "integrity": 0}) if reply_judge.name(key) == "*"] == []
+    found = compared(service, "review_memory", call, "same", "differs")
+    assert found["differs"]["count"] == 0, found
+    service.running(**worker, **ON)
+    reply, way = pages.in_time(service, call)
+    assert way == "served" and said(reply)["items"] == listed["items"]

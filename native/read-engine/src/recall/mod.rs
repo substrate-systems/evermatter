@@ -29,10 +29,12 @@ mod short_name;
 mod slice;
 mod state;
 mod text;
-mod tokens;
+pub(crate) mod tokens;
 mod turn;
 mod units;
 mod work;
+
+pub(crate) use work::methods::quoted;
 
 use std::collections::HashMap;
 use std::path::Path;

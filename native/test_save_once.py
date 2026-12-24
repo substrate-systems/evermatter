@@ -486,7 +486,9 @@ def test_only_the_commit_that_was_asked_for_makes_a_save_saved(requested, outcom
                 save_settle.turn(store, requested=requested)
         finally:
             writer_lease._ACTIVE_MUTATION_TRACE.reset(bound)
-        assert store.execute("SELECT value FROM store_meta").fetchall() == [(outcome,)]
+        # The commit also says who made it, or the audit misses the result of a save whose journal the core left behind.
+        assert store.execute("SELECT value FROM store_meta ORDER BY key").fetchall() == (
+            [(outcome,), (save_settle.BY_PYTHON,)] if requested else [(outcome,)])
 
 
 def test_the_core_holds_its_grant_no_longer_than_the_worker_holds_the_lease():

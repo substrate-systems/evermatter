@@ -8,7 +8,7 @@
 //! The door computes the frame's `state.search` with the worker's own registries and settings
 //! (`read_engine_search_state.search_frame_state`): vocabulary and constants, never a stage's result.
 
-mod behind;
+pub(crate) mod behind;
 mod dataset;
 mod excerpt;
 mod filters;
@@ -19,7 +19,7 @@ mod lexical;
 pub mod links;
 pub mod pages;
 mod parents;
-mod passage;
+pub(crate) mod passage;
 mod pointers;
 pub mod query;
 pub mod rank;

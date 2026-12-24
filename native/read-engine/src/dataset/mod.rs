@@ -8,7 +8,7 @@
 mod csv;
 mod profile;
 mod reduce;
-mod rows;
+pub(crate) mod rows;
 mod source;
 
 use std::collections::{BTreeSet, HashSet};

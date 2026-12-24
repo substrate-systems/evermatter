@@ -23,10 +23,10 @@ use crate::store::Control;
 #[serde(deny_unknown_fields)]
 pub struct Walk {
     /// `EXCLUDED_DIR_NAMES` and `EXCLUDED_DIR_PREFIXES`.
-    skipped: Vec<String>,
-    skipped_prefixes: Vec<String>,
+    pub skipped: Vec<String>,
+    pub skipped_prefixes: Vec<String>,
     /// `kbdir.IMPORT_STAGE_DIRNAME`, which a vault without a managed folder leaves out at its top.
-    staging: String,
+    pub staging: String,
     /// The key of the managed folder's name. Python reads a path below it again from there.
     wrapper: String,
     /// The registry's paths, trees and patterns, each for a path below the managed folder.
@@ -39,11 +39,11 @@ pub struct Walk {
 }
 
 /// The compiled patterns of the registry, in the order alone, heads, leaves, components.
-type Patterns = Arc<[RegexSet; 4]>;
+pub type Patterns = Arc<[RegexSet; 4]>;
 
 impl Walk {
     /// The release fixes the patterns, so they are compiled once.
-    fn patterns(&self) -> Result<Patterns, Reason> {
+    pub fn patterns(&self) -> Result<Patterns, Reason> {
         type Known = (Vec<String>, Patterns);
         static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
         let sent = [&self.alone, &self.heads, &self.leaves, &self.components];
@@ -64,7 +64,7 @@ impl Walk {
     }
 
     /// `reserved_paths.classify_logical(below).blocked`.
-    fn blocked(&self, below: &str, patterns: &Patterns) -> Result<bool, Reason> {
+    pub fn blocked(&self, below: &str, patterns: &Patterns) -> Result<bool, Reason> {
         let refused = |path: &str| {
             path.trim_matches(fold::is_space) != path
                 || path.contains(':')
@@ -163,7 +163,7 @@ impl<'a> Loader<'a> {
         Ok(Some((text.replace("\r\n", "\n").replace('\r', "\n"), revision)))
     }
 
-    fn row(&self, path: &str) -> Result<Option<(Vec<u8>, i64)>, Reason> {
+    pub(crate) fn row(&self, path: &str) -> Result<Option<(Vec<u8>, i64)>, Reason> {
         self.reader
             .conn
             .prepare_cached("SELECT body, revision FROM store_pages WHERE path = ?")
@@ -275,7 +275,7 @@ impl<'a> Loader<'a> {
 
     /// `vault_store.ownership.classify` for a Markdown file that the walk takes: a page of the store, unless a part of
     /// its path starts with a dot or a collection layer holds it.
-    fn owned(&self, below: &str, path: &str) -> Result<bool, Reason> {
+    pub fn owned(&self, below: &str, path: &str) -> Result<bool, Reason> {
         let layered = read::layered(path, self.reader.state).ok_or(Reason::NameUnresolved)?;
         Ok(!layered && !below.split('/').any(|part| part.starts_with('.')))
     }

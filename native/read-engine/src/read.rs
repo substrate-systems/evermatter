@@ -45,7 +45,7 @@ pub const HEAD_CHARS: usize = 7;
 const VERSION_CHARS: usize = 4;
 
 /// The file and the type of a collection's manifest (`structured_collections.MANIFEST_FILENAME`).
-const MANIFEST_FILE: &str = "_collection.md";
+pub(crate) const MANIFEST_FILE: &str = "_collection.md";
 const MANIFEST_TYPE: &str = "collection";
 
 const NANOS: i64 = 1_000_000_000;
@@ -67,7 +67,7 @@ pub struct State {
     /// Those of them that also change a read of the frontmatter alone.
     pub(crate) refuse_header_keys: Vec<String>,
     reserved: Reserved,
-    scan_skip: ScanSkip,
+    pub(crate) scan_skip: ScanSkip,
     /// The vocabulary of a read that asks for units. Null in the frame of any other read, and where a registry cannot be
     /// read.
     units: Option<units::Vocabulary>,
@@ -116,7 +116,7 @@ pub(crate) struct Vault {
     /// The store's file says nothing by existing, because the receipts are in it too.
     policy_empty: bool,
     /// `policy._CONFLICT_MARKERS`, lower-case.
-    conflict_markers: Vec<String>,
+    pub(crate) conflict_markers: Vec<String>,
     access: Access,
     /// The folder of the approval ledgers, which a page read shows and a search does not (`unapproved`).
     approvals: String,
@@ -125,7 +125,7 @@ pub(crate) struct Vault {
     /// ledger reads as unavailable and Python reports an `approval` field the engine does not render.
     pub(crate) held_fs: bool,
     /// `vault.APPEND_ONLY_KB_SUBPATHS`, the folders of captured text.
-    append_only: Vec<String>,
+    pub(crate) append_only: Vec<String>,
     /// `collection_store.ownership.layer_folders()`: vault-relative roots of the collection layers.
     pub(crate) layer_roots: Vec<String>,
 }
@@ -202,9 +202,9 @@ struct Reserved {
 /// `vault.VAULT_SCAN_SKIP_DIRS` and `VAULT_SCAN_SKIP_DIR_PREFIXES`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ScanSkip {
-    names: Vec<String>,
-    prefixes: Vec<String>,
+pub(crate) struct ScanSkip {
+    pub(crate) names: Vec<String>,
+    pub(crate) prefixes: Vec<String>,
 }
 
 /// What the caller named, by the first rule of `page_names.resolve_page` that can take it.
@@ -846,7 +846,7 @@ fn device_name(name: &str, state: &State) -> bool {
 
 /// Whether Evermatter keeps its own state at `path`, which is `below` the managed root. So does a name that no fold is
 /// known for.
-fn reserved(path: &str, below: &str, state: &State) -> bool {
+pub(crate) fn reserved(path: &str, below: &str, state: &State) -> bool {
     let under = |base: &str, value: &str| {
         value == base || value.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
     };
@@ -859,7 +859,7 @@ fn reserved(path: &str, below: &str, state: &State) -> bool {
 }
 
 /// A file or folder name below a skill's folder that this port serves. Python lists a conflict copy of a page as a file.
-fn plain_file(name: &str, state: &State) -> bool {
+pub(crate) fn plain_file(name: &str, state: &State) -> bool {
     plain_name(name.trim_start_matches('_')) && !device_name(name, state) && !name.contains(".sync-conflict-")
 }
 
@@ -1197,7 +1197,7 @@ impl Reader<'_> {
     }
 
     /// The stored pages below a folder, by their path relative to it.
-    fn below(&self, folder: &str) -> Result<BTreeMap<String, Stored>, Reason> {
+    pub(crate) fn below(&self, folder: &str) -> Result<BTreeMap<String, Stored>, Reason> {
         let prefix = format!("{folder}/");
         let mut pages = self
             .conn

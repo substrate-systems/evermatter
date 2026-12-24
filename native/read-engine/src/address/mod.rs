@@ -30,9 +30,9 @@ const MAX_URL_CHARS: usize = 2048;
 /// store, each value from the function or the constant that Python's own lookup reads.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct State {
+pub(crate) struct State {
     /// `lexstore._duplicate_index_store` answers for this vault. Without it Python says that it does not know.
-    indexed: bool,
+    pub(crate) indexed: bool,
     /// `lexstore.SCHEMA_VERSION`.
     catalogue_schema: String,
     /// `duplicates.SOURCES`: the folder of the captured Sources.
@@ -180,22 +180,22 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
 }
 
 /// One stored page with what its bytes say that it holds (`duplicates.PagePayload`).
-struct Source {
+pub(crate) struct Source {
     path: String,
     /// The canonical memory ref of the page.
-    reference: String,
+    pub(crate) reference: String,
     revision: i64,
-    front: Y,
+    pub(crate) front: Y,
     protected: bool,
     /// None for a page whose own text is what it holds.
-    original: Option<Original>,
+    pub(crate) original: Option<Original>,
 }
 
 /// The file that a page keeps, as the page states it.
-struct Original {
+pub(crate) struct Original {
     /// Its path in the vault.
-    path: String,
-    sha256: String,
+    pub(crate) path: String,
+    pub(crate) sha256: String,
 }
 
 impl Source {
@@ -210,17 +210,17 @@ impl Source {
     }
 }
 
-struct Lookup<'a> {
-    reader: Reader<'a>,
-    state: &'a State,
-    silence: Silence,
+pub(crate) struct Lookup<'a> {
+    pub(crate) reader: Reader<'a>,
+    pub(crate) state: &'a State,
+    pub(crate) silence: Silence,
 }
 
 impl Lookup<'_> {
     /// The derived rows are whole and of the worker's own parser and schema, so a page that no row names holds nothing.
     /// A page whose derivation failed holds nobody back, as in Python (`derivation.holds_back`): it stays in the queue
     /// until a later try succeeds.
-    fn current(&self) -> Result<(), Reason> {
+    pub(crate) fn current(&self) -> Result<(), Reason> {
         self.reader.parser_current()?;
         let (waiting, schema): (bool, Option<String>) = self
             .reader
@@ -267,7 +267,7 @@ impl Lookup<'_> {
 
     /// Whether the page is one of the captured Sources (`vault.in_append_only_tree`). One whose path Python may read as
     /// another file, or that is released only with the signed container it came from, refuses.
-    fn in_sources(&self, path: &str) -> Result<bool, Reason> {
+    pub(crate) fn in_sources(&self, path: &str) -> Result<bool, Reason> {
         let fold = |name: &str| fold::casefold(name).ok_or(Reason::PageUnported);
         let same = |name: &str, other: &str| Ok(fold(name)? == fold(other)?);
         let managed = self.reader.state.vault.managed_prefix.trim_end_matches('/');
@@ -288,7 +288,7 @@ impl Lookup<'_> {
     }
 
     /// What the page at `path` holds now (`duplicates.readable_page`). None when it holds nothing or has no identity.
-    fn source(&self, path: String) -> Result<Option<Source>, Reason> {
+    pub(crate) fn source(&self, path: String) -> Result<Option<Source>, Reason> {
         self.reader.control.stop_reason().map_or(Ok(()), Err)?;
         let row: Option<(Vec<u8>, String, i64)> = self
             .reader
@@ -340,7 +340,7 @@ impl Lookup<'_> {
     }
 
     /// The header and the body of a page. Python must read the same, and must need nothing else to release the page.
-    fn front<'t>(&self, text: &'t str) -> Result<(Y, &'t str), Reason> {
+    pub(crate) fn front<'t>(&self, text: &'t str) -> Result<(Y, &'t str), Reason> {
         let (header, body) = read::split_frontmatter(text).ok_or(Reason::PageUnported)?;
         if !read::plain_text(header) || body.starts_with('\r') {
             return Err(Reason::PageUnported);
@@ -376,7 +376,7 @@ impl Lookup<'_> {
 }
 
 /// The canonical form of the address that a page's own header states.
-fn address(front: &Y) -> Result<Option<String>, Reason> {
+pub(crate) fn address(front: &Y) -> Result<Option<String>, Reason> {
     let Some(Y::Str(address)) = front.get("url") else { return Ok(None) };
     // Python drops a line break or a tab inside an address before it reads the scheme.
     if address.contains(|c: char| c.is_ascii_control()) {
@@ -387,7 +387,7 @@ fn address(front: &Y) -> Result<Option<String>, Reason> {
 
 /// Whether Python opens the file of exactly this name: it reads names in their NFKC form, a quoted character as the one
 /// it stands for, and a backslash as a slash, and it keeps names with a dot in front for itself.
-fn plain_path(path: &str) -> bool {
+pub(crate) fn plain_path(path: &str) -> bool {
     let hex = |at: Option<&u8>| at.is_some_and(u8::is_ascii_hexdigit);
     let quoted = |name: &[u8]| {
         (0..name.len()).any(|at| name[at] == b'%' && hex(name.get(at + 1)) && hex(name.get(at + 2)))
@@ -403,7 +403,7 @@ fn plain_path(path: &str) -> bool {
 }
 
 /// `str(value or "")` of a header's value. One whose text this port cannot give exactly refuses.
-fn python_text(value: Option<&Y>) -> Result<String, Reason> {
+pub(crate) fn python_text(value: Option<&Y>) -> Result<String, Reason> {
     Ok(match value {
         None | Some(Y::Null | Y::Bool(false) | Y::Int(0)) => String::new(),
         Some(Y::Str(text)) => text.clone(),
@@ -421,13 +421,13 @@ fn python_text(value: Option<&Y>) -> Result<String, Reason> {
 }
 
 /// `originals.is_sha256`.
-fn is_sha256(value: &str) -> bool {
+pub(crate) fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 /// `source_coverage.fenced_capture`: the text that an imported text Source keeps between two fences. The last line of
 /// the page is the closing one, a run of backticks that the text does not hold.
-fn fenced_capture<'t>(page: &'t str, heading: &str) -> Option<&'t str> {
+pub(crate) fn fenced_capture<'t>(page: &'t str, heading: &str) -> Option<&'t str> {
     let head = page.strip_suffix('\n')?;
     let above = head.trim_end_matches('`');
     let fence = &head[above.len()..];

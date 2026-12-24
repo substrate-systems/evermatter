@@ -258,7 +258,7 @@ pub(crate) struct Spec {
     pub(crate) choices: Option<Vec<Value>>,
     pub(crate) items: Option<Box<Spec>>,
     pub(crate) properties: Option<BTreeMap<String, Spec>>,
-    pub(crate) references: Option<Value>,
+    pub(crate) references: Option<Reference>,
     /// The key of its unit in the measurement-units registry. Only a number at the top of a row has one.
     pub(crate) unit: Option<String>,
     #[serde(rename = "units")]
@@ -275,6 +275,17 @@ pub(crate) struct Spec {
     _depends_on: Option<IgnoredAny>,
     #[serde(rename = "description")]
     _description: Option<IgnoredAny>,
+}
+
+/// The rows that a field names (`structured_collections.FieldReference`). An option that this build does not know may
+/// forbid a save that says nothing of the field, so it refuses the collection as an unknown key of the field does.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reference {
+    #[serde(rename = "collection")]
+    _collection: IgnoredAny,
+    #[serde(rename = "key")]
+    _key: Option<IgnoredAny>,
 }
 
 impl Spec {

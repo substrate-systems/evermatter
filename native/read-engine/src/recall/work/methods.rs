@@ -304,7 +304,7 @@ fn vault(path: &str) -> String {
 }
 
 /// `urllib.parse.quote`.
-fn quoted(text: &str, safe: &str) -> String {
+pub(crate) fn quoted(text: &str, safe: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         let c = char::from(byte);

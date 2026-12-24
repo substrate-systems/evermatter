@@ -192,8 +192,8 @@ struct Line {
 
 /// A relation that a unit names in its own rows.
 #[derive(Debug, Deserialize)]
-struct Relation {
-    kind: String,
+pub(crate) struct Relation {
+    pub(crate) kind: String,
     target: String,
     raw: String,
     line: i64,
@@ -209,32 +209,32 @@ struct Identity {
 
 /// How a unit is written: `compact` sorts first, as its name does in Python.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Form {
+pub(crate) enum Form {
     Compact,
     Rich,
 }
 
 /// One unit, as the parser's rows and the vocabulary make it.
-struct Unit {
+pub(crate) struct Unit {
     /// The key of its occurrence on the page.
     key: String,
-    form: Form,
-    kind: String,
+    pub(crate) form: Form,
+    pub(crate) kind: String,
     /// Its heading as written, with the heading's level. None for an observation in one line.
-    heading: Option<(String, i64)>,
+    pub(crate) heading: Option<(String, i64)>,
     /// The name that its author gave it.
-    anchor: Option<String>,
+    pub(crate) anchor: Option<String>,
     /// The names of blocks inside it.
     names: Vec<String>,
     first: usize,
     last: usize,
     rows: BTreeMap<String, String>,
-    relations: Vec<Relation>,
+    pub(crate) relations: Vec<Relation>,
     /// The categories of an observation in one line, each as written and with its key.
     categories: Vec<(String, String)>,
     /// What makes its address on the page (`semantic_units._bind_identities`): its fingerprint among the units that
     /// say the same.
-    fingerprint: String,
+    pub(crate) fingerprint: String,
     /// Which one of those it is. None for a unit with a name.
     occurrence: Option<usize>,
     /// Its first and last character in the page's text.
@@ -363,8 +363,8 @@ pub fn vault_ref(path: &str) -> String {
 }
 
 /// A unit with its author's words.
-struct Shown<'a> {
-    unit: Unit,
+pub(crate) struct Shown<'a> {
+    pub(crate) unit: Unit,
     /// Its lines, as the page has them.
     text: &'a str,
     /// Where they start and end in the page's text, in bytes.
@@ -377,7 +377,7 @@ struct Shown<'a> {
     /// Each category as written and with its key.
     written: Vec<(String, String)>,
     /// What the vault makes of each category.
-    categories: Vec<String>,
+    pub(crate) categories: Vec<String>,
     /// Its address. None when another unit of the page has its name, or a unit of an earlier page had it.
     reference: Option<String>,
 }
@@ -400,7 +400,7 @@ pub struct Units<'a> {
     vocabulary: &'a Vocabulary,
     /// Where each line of the page's text ends, in bytes.
     breaks: Vec<usize>,
-    units: Vec<Shown<'a>>,
+    pub(crate) units: Vec<Shown<'a>>,
     addresses: Addresses,
 }
 
@@ -950,7 +950,7 @@ impl Shown<'_> {
 
     /// The value that a governed row gives the unit, or none where the row is absent or does not hold
     /// (`semantic_units._rich_unit` and `_governed_rows`).
-    fn governed(&self, row: &str, vocabulary: &Vocabulary) -> Result<Option<String>, Reason> {
+    pub(crate) fn governed(&self, row: &str, vocabulary: &Vocabulary) -> Result<Option<String>, Reason> {
         let rows = &self.unit.rows;
         let text = |name: &str| {
             rows.get(name).map(|written| written.trim_matches(is_space)).filter(|text| !text.is_empty()).map(str::to_owned)
@@ -1028,7 +1028,7 @@ fn optional(text: Option<String>) -> J {
 }
 
 /// `str()` of a frontmatter value, or none for null. A number with a point, a timestamp or a collection refuses.
-fn python_str(value: &Y) -> Result<Option<String>, Reason> {
+pub(crate) fn python_str(value: &Y) -> Result<Option<String>, Reason> {
     match value {
         Y::Null => Ok(None),
         Y::Str(text) => Ok(Some(text.clone())),

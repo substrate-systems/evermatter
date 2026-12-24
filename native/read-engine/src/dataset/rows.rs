@@ -120,7 +120,7 @@ pub(super) fn infer(rows: &[Row], most: usize) -> Vec<Option<String>> {
 
 /// `json.loads`, or none for a text that it refuses or that this port does not hold exactly: `NaN`, `Infinity`, a float
 /// past the largest one, a lone surrogate, and JSON of more values or a deeper one than the bounds above.
-fn parse(text: &str) -> Option<J> {
+pub(crate) fn parse(text: &str) -> Option<J> {
     let mut parser = Parser { text, at: 0, values: 0 };
     let value = parser.value(0)?;
     parser.space();
@@ -347,7 +347,7 @@ fn index(part: &str, length: usize) -> Result<Option<usize>, Undecided> {
 }
 
 /// Python's `repr`.
-pub(super) fn repr(value: &J) -> Result<String, Reason> {
+pub(crate) fn repr(value: &J) -> Result<String, Reason> {
     let mut out = String::new();
     spell(value, &mut out).map_err(|_| Reason::PageUnported)?;
     Ok(out)

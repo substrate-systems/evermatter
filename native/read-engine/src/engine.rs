@@ -287,6 +287,7 @@ enum Admitted {
     Suggest(Box<suggest::Admitted>),
     Address(Box<crate::address::Admitted>),
     Review(review::Admitted),
+    Audit(Box<crate::audit::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
@@ -305,6 +306,7 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
         Op::Suggest => suggest::admit(request).map(|admitted| Admitted::Suggest(Box::new(admitted))),
         Op::Address => crate::address::admit(request).map(|admitted| Admitted::Address(Box::new(admitted))),
         Op::Review => review::admit(request, resident).map(Admitted::Review),
+        Op::Audit => crate::audit::admit(request).map(|admitted| Admitted::Audit(Box::new(admitted))),
     }
 }
 
@@ -330,6 +332,7 @@ fn run(
         Admitted::Suggest(admitted) => suggest::serve(request, admitted, window, resident),
         Admitted::Address(admitted) => crate::address::serve(request, admitted, window),
         Admitted::Review(admitted) => review::serve(request, admitted, window, resident),
+        Admitted::Audit(admitted) => crate::audit::serve(request, admitted, window),
     }
 }
 

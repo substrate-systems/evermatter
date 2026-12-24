@@ -408,6 +408,27 @@ def test_a_result_that_lost_its_outcome_and_an_outcome_that_lost_its_result_are_
     assert (made["state"], made["saves_unread"]) == (save_audit.INCOMPLETE, {"outcome_not_saved": 1, "result_missing": 1})
 
 
+def test_a_save_that_python_made_after_the_core_had_failed_misses_no_result(stored, writer, clock):  # noqa: F811
+    """Catches a finding every night about a sound save. A core whose commit fails, on a full disk for example, leaves its
+    journal behind, and Python then makes the save, which turns its outcome to `saved` with no result of the core."""
+    core_save(stored, writer, "edit_note", BETA, body("Beta", "The keeper logs the wind."))
+    ((revision, sha256),) = rows(stored, "SELECT revision, sha256 FROM store_pages WHERE path = ?", ALPHA)
+    token = save_protocol.new_token()
+    lines = [{"token": token, "command": "add_observation", "args": {}},
+             {"path": ALPHA, "revision": revision, "sha256": sha256, "body": ""}]
+    (journals(stored) / f"{token}.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in lines), "utf-8")
+    spoil(writer, ("INSERT INTO store_meta(key, value) VALUES (?, ?)", (save_settle.OUTCOME + token, save_settle.CANCELLED)))
+    with save_settle.serving(token):
+        commit(writer, "a save of Python", ALPHA, body("Alpha", "The keeper logs the tide."))
+    derivation.drain(stored, writer)
+
+    made = night(stored)
+
+    assert rows(stored, "SELECT value FROM store_meta WHERE key = ?", save_settle.OUTCOME + token) == [(save_settle.SAVED,)]
+    assert (made["state"], made["saves"], made["saves_unread"]) == (save_audit.EQUAL, {"edit_note": 1}, {})
+    assert made["saves_by_python"] == 1 and "Python made 1 saves itself" in save_audit.status(stored)["summary"]
+
+
 # --- 7: what Python's own pages excuse ----------------------------------------------------------
 
 

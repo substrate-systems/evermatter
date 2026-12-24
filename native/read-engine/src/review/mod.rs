@@ -7,8 +7,9 @@ mod claims;
 mod copies;
 mod evolution;
 mod markdown;
-mod page;
+pub(crate) mod page;
 mod provenance;
-mod request;
+pub(crate) mod request;
+mod upkeep;
 
 pub use request::{admit, serve, Admitted};

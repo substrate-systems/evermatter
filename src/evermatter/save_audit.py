@@ -178,6 +178,7 @@ class Report:
         self.saves_wait: dict[str, None] | None = None
         self.pages_wait: dict[tuple[str, str], str] = {(token, page): command for command, token, page in past.first_pages}
         self.saves: Counter[str] = Counter()
+        self.saves_by_python = 0
         self.unread: Counter[str] = Counter()
         self.due: Counter[str] = Counter()
         #: How many of the due pages could not be judged when their turn came, and which bound left those that had none.
@@ -224,6 +225,7 @@ class Report:
         if (token := line.get("lost_save")) is not None:
             self._example(None, "outcome_missing", token, None, [])
         self.saves.update(line.get("saves", {}))
+        self.saves_by_python = line.get("saves_by_python", self.saves_by_python)
         self.unread.update(line.get("unread", {}))
         self.due.update(line.get("due", {}))
         if "chain" in line:
@@ -284,7 +286,7 @@ class Report:
         return {
             "since_ms": self.since_ms, "until_ms": self.until_ms, "state": self._state(commands, nameless, kept),
             "stopped": None if self.ended else self.stopped, "saves": dict(self.saves), "saves_unread": dict(self.unread),
-            "commands": commands, "no_journal": nameless, "python": own, "chain": self.chain, "store": self.store,
+            "saves_by_python": self.saves_by_python, "commands": commands, "no_journal": nameless, "python": own, "chain": self.chain, "store": self.store,
             "scope_basis": self.scope_basis, "kept": kept, "is_whole": carry is not None, "is_late": self.past.is_late,
             "carried": {name: number for name, number in waits.items() if number} if carry else {},
             "carry": carry, "examples": self.examples, "not_compared": list(NOT_COMPARED),
@@ -599,6 +601,7 @@ def _summary(
         f"{unchecked} checks and {unread} saves could not be judged.",
         waits and f"It did not reach {waits} saves and pages, which the next audit takes first.",
         last["stopped"] and f"It ended early ({last['stopped']}).",
+        last.get("saves_by_python") and f"Python made {last['saves_by_python']} saves itself after the save core had been asked for them.",
         store.get("lost") and f"{store['lost']} saves left a journal and no outcome, so they may be lost.",
         store.get("store") == AGE_FIRST and "It had no earlier record to tell an older copy of the store by.",
         store.get("store") == AGE_OTHER and "The store is another one than the last audit saw, so its age was not judged.",

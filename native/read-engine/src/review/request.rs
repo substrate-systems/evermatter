@@ -12,7 +12,7 @@ use crate::read;
 use crate::resident::Resident;
 use crate::store::Window;
 
-use super::{claims, evolution, page, provenance};
+use super::{claims, evolution, page, provenance, upkeep};
 
 /// The doors that a review comes in by.
 pub const DOORS: [&str; 1] = ["mcp"];
@@ -35,6 +35,7 @@ impl State {
 pub enum Admitted {
     Provenance(Box<provenance::Admitted>),
     Evolution(Box<evolution::Admitted>),
+    Upkeep(Box<upkeep::Admitted>),
 }
 
 /// The decisions that a review takes before its window opens. Each other mode stays with Python.
@@ -43,6 +44,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     match args.text("mode")? {
         Some("provenance") => provenance::admit(request, &args).map(|admitted| Admitted::Provenance(Box::new(admitted))),
         Some("evolution") => evolution::admit(request, &args, resident).map(|admitted| Admitted::Evolution(Box::new(admitted))),
+        Some("upkeep") => upkeep::admit(request, &args).map(|admitted| Admitted::Upkeep(Box::new(admitted))),
         _ => Err(Reason::ArgsUnported),
     }
 }
@@ -51,6 +53,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window, reside
     match admitted {
         Admitted::Provenance(admitted) => provenance::serve(request, admitted, window),
         Admitted::Evolution(admitted) => evolution::serve(request, admitted, window, resident),
+        Admitted::Upkeep(admitted) => upkeep::serve(request, admitted, window),
     }
 }
 

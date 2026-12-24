@@ -207,6 +207,8 @@ class Declared(NamedTuple):
     moves: bool
     #: Whether a later turn may fill the value in, so that it is still empty in one twin after the step that needs it.
     late: bool = False
+    #: Whether a timer of the store's own thread writes the row, so that it can also move between two saves.
+    by_itself: bool = False
 
 
 class Field(NamedTuple):
@@ -226,9 +228,10 @@ DECLARED: dict[Field, Declared] = {
     Field(STORE, "store_meta", "vault_store_entity_names", "value"): Declared(
         "the commit draws it, Python by uuid4 and the core by randomblob; a reader asks only whether it moved", True),
     Field(STORE, "meta", "frequency_revision", "value"): Declared("a copy of store_meta.revision_token", True),
-    Field(STORE, "store_meta", "*published_replica*", "*"): Declared("the publication timer writes it after the save", False),
+    Field(STORE, "store_meta", "*published_replica*", "*"): Declared(
+        "the publication timer writes it after the save", False, by_itself=True),
     Field(STORE, "store_meta", "vault_store_wal", "*"): Declared(
-        "says how far the write-ahead log has grown, which a run on a copy never empties", False),
+        "says how far the write-ahead log has grown, which a run on a copy never empties", False, by_itself=True),
     Field(STORE, "store_meta", "core.*", "*"): Declared(
         "how the worker's caches follow a commit of the core, and how it settles one; Python's own commit has no such row", False),
     Field(STORE, "projection_state", "*", "stat_identity"): Declared(
@@ -243,6 +246,12 @@ def normalised(
     """The entry of ``held`` that declares this value, or None when it must be equal."""
     where = (sink, table, "|".join(map(str, key)), column)
     return next((field for field in held if all(map(fnmatchcase, where, field))), None)
+
+
+def moves_by_itself(address: Address) -> bool:
+    """Whether the whole row at ``address`` is declared as one that a timer writes, whatever the saves do."""
+    entry = normalised(*address, "")
+    return entry is not None and DECLARED[entry].by_itself
 
 
 # --- comparing --------------------------------------------------------------------------------

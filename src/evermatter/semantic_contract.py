@@ -8296,38 +8296,38 @@ def _conflict_findings(
     ]
 
 
+def registry_finding(reported: Mapping[str, Any], path: str) -> ContractFinding:
+    """What the answer about the page at `path` says of a finding of its relation registry."""
+    relation = reported.get("relation")
+    if relation is not None:
+        relation = str(relation)
+        governed_element_identity = ("relations", relation)
+        resolved_rule = ("relations", relation, "registry")
+    else:
+        governed_element_identity = ("relations", "registry", str(reported.get("path", "registry")))
+        resolved_rule = ("relations", "*", "registry")
+    severity = str(reported.get("severity", "error"))
+    return ContractFinding(
+        code=str(reported.get("code", "invalid_relation_registry")),
+        severity=severity,
+        path=path,
+        span=None,
+        detail=str(reported.get("detail", "invalid relation registry")),
+        remediation=(
+            "Repair the relation registry before validating pages."
+            if severity == "error"
+            else "Review the relation registry when convenient; this never blocks a write."
+        ),
+        governed_element_identity=governed_element_identity,
+        resolved_rule=resolved_rule,
+    )
+
+
 def _registry_findings(
     page: SemanticPageState,
     corpus: SemanticCorpusContext,
 ) -> list[ContractFinding]:
-    findings: list[ContractFinding] = []
-    for registry_finding in corpus.registry_for(page.path).findings:
-        raw = str(registry_finding.get("path", "registry"))
-        relation = registry_finding.get("relation")
-        if relation is not None:
-            relation = str(relation)
-            governed_element_identity = ("relations", relation)
-            resolved_rule = ("relations", relation, "registry")
-        else:
-            governed_element_identity = ("relations", "registry", raw)
-            resolved_rule = ("relations", "*", "registry")
-        severity = str(registry_finding.get("severity", "error"))
-        findings.append(
-            ContractFinding(
-                code=str(registry_finding.get("code", "invalid_relation_registry")),
-                severity=severity,
-                path=page.path,
-                span=None,
-                detail=str(registry_finding.get("detail", "invalid relation registry")),
-                remediation=(
-                    "Repair the relation registry before validating pages."
-                    if severity == "error"
-                    else "Review the relation registry when convenient; this never blocks a write."
-                ),
-                governed_element_identity=governed_element_identity,
-                resolved_rule=resolved_rule,
-            )
-        )
+    findings = [registry_finding(reported, page.path) for reported in corpus.registry_for(page.path).findings]
     for fact in writer_authored_facts(page, corpus):
         code: str | None = None
         detail: str | None = None

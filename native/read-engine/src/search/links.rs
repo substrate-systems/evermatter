@@ -300,7 +300,7 @@ pub fn name_of(path: &str) -> Option<String> {
 
 /// The file at the path `key`, or else each file whose path ends with it (`obsidian_links.IndexResolver.resolve`). None
 /// where this build may fold a name otherwise, and for a file that ends in `.MD`, whose path Python writes in two ways.
-fn ending<'p>(near: &'p [String], key: &str) -> Option<Vec<&'p String>> {
+pub(crate) fn ending<'p>(near: &'p [String], key: &str) -> Option<Vec<&'p String>> {
     let wanted = fold::name_key(key).filter(|wanted| !wanted.ends_with(".md"))?;
     let (mut whole, mut tails) = (Vec::new(), Vec::new());
     // Obsidian lists no file below a folder whose name starts with a dot.
