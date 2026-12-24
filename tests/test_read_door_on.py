@@ -262,6 +262,33 @@ def test_one_late_door_is_enough_for_the_hook(hooks, monkeypatch):
     assert "activate_context_rest rests after deadlines: the worker answers it at once" in said
 
 
+def test_the_first_rest_of_the_hook_is_short_and_a_late_try_after_it_begins_a_long_one():
+    """Catches a hook that loses the door for ten minutes with each late read, although the door keeps up; one that meets
+    a slow door every minute while the machine is overloaded; and a short rest of another command."""
+    rests = read_door_ingress._Rests()
+    rest = rests[read_door.RECALL_REST]
+
+    def after(*ends):
+        for end in ends:
+            assert rest.lets_in()
+            rest.ended(end)
+        return round(rest.until - time.monotonic()) if rest.reason else None
+
+    assert after("deadline") == 60
+    rest.ended("late")
+    assert round(rest.until - time.monotonic()) == 60, "it began before the rest, so it is not the one that tries the door"
+    rest.until = 0.0
+    assert after("slots", "door_silent") == 600, "the first of the two asked no engine"
+    rest.until = 0.0
+    assert after("deadline") == 600
+    rest.until = 0.0
+    assert after(None) is None and after("deadline") == 60
+    rest.until = 0.0
+    assert after("memory") == 600
+    rest = rests["ask_memory"]
+    assert after("deadline", "deadline", "deadline") == 600
+
+
 def test_a_reply_that_leaves_the_door_after_its_silence_is_late(hooks, monkeypatch):
     """Catches a door that records a reply as served which its caller no longer waited for."""
     attempt = read_door.Attempt()

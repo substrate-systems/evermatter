@@ -615,7 +615,7 @@ def test_a_request_over_rest_that_the_door_cannot_answer_is_passed_by_its_reason
 
 
 def test_nothing_is_read_in_the_door_for_a_caller_who_is_not_the_owner(over_rest, monkeypatch):
-    """Catches a slow request of another reader's that takes the door from the owner's hook for ten minutes."""
+    """Catches a slow request of another reader's that takes the door from the owner's hook for a while."""
     read = []
     monkeypatch.setattr(authorization_transport, "connector_release_view", lambda *_, **__: read.append("view") or ((), False))
     monkeypatch.setattr(authorization_request, "verify_authorization_context", lambda *_, **__: read.append("context"))
@@ -729,6 +729,15 @@ def test_leads_whose_digest_is_wrong_are_a_difference():
     engine["task_context"]["generation"] = "0" * 32
     cold = ([read_door.mark({"kind": read_door.COLD_TITLES})], [])
     assert compare(rest(whole_packet(BARE)), rest(engine), cold, recall=True, rest=True).verdict == "differs"
+
+
+def test_a_save_between_the_two_reads_of_a_whole_packet_shows_no_page_that_its_caller_may_not_see():
+    """Catches a hook that loses the door at a save, because only the whole packet says which state of the vault it read."""
+    before, after = (rest(whole_packet(BARE, generation={"freshness_key": f"notes {at}"})) for at in (1, 2))
+    found = compare(before, after, ([], []), recall=True, rest=True)
+    assert found.verdict == "differs" and "governance" not in found.classes
+    assert settled(found, moved=True, marked=True, again=False).verdict == "store_moved"
+    assert settled(found, moved=False, marked=True, again=False).verdict == "differs"
 
 
 def test_a_lead_that_the_quoted_line_left_no_room_for_is_told_apart_over_rest_too():

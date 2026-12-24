@@ -31,9 +31,12 @@ COPIES = 8
 #: What a door does after so many deadlines in a row, or under memory pressure: it rests, and then it tries again.
 DEADLINES = 3
 #: The names that rest after fewer. The hook of a coding agent stops asking for a while after two fetches in a row that
-#: took too long, so it never meets a second slow door.
+#: took too long, so one late door is enough.
 _DEADLINES_OF = {read_door.RECALL_REST: 1}
 REST_SECONDS = 600.0
+#: The names whose rest is shorter unless the read that tries the door after it is late too. One late read in many begins
+#: a rest of theirs, so the long one would leave most of their reads to the worker although the door keeps up.
+_FIRST_REST_SECONDS_OF = {read_door.RECALL_REST: 60.0}
 #: How many times longer than the last comparison of a served reply took the next one of its command waits. One runs at
 #: a time, so for each command they take at most a fiftieth of one worker thread.
 SAMPLE_PAUSE = 50
@@ -71,11 +74,12 @@ async def held_body(
 
 class Rest:
     """Whether a door is left alone for now. ``deadlines`` reads in a row that ran out of time, or one that found memory
-    short, begin a rest of ``REST_SECONDS``. After it one more such read begins the next rest, and any other answer ends
-    it."""
+    short, begin a rest of ``REST_SECONDS``, or of ``first_seconds`` for the first one after deadlines. After it one more
+    such read begins the next rest, and any other answer ends it."""
 
-    def __init__(self, deadlines: int = DEADLINES) -> None:
+    def __init__(self, deadlines: int = DEADLINES, first_seconds: float = REST_SECONDS) -> None:
         self._deadlines = deadlines
+        self._first_seconds = first_seconds
         #: Why the door rests, until a read after the rest's time says that it need not.
         self.reason: str | None = None
         self.until = 0.0
@@ -98,14 +102,14 @@ class Rest:
     def ended(self, reason: str | None) -> None:
         """Take the end of a read that the door got: why it passed, or None when it answered."""
         self._trying = False
-        if reason in _DEADLINE_REASONS:
-            self._late += 1
-        elif reason in _UNASKED_REASONS or self.lasts() and reason != "memory":
-            return  # An answer that began before the rest does not shorten it.
-        else:
-            self._late = 0
-        if reason == "memory" or self._late >= self._deadlines:
-            self.reason, self.until = "memory" if reason == "memory" else "deadlines", time.monotonic() + REST_SECONDS
+        if reason in _UNASKED_REASONS or self.lasts() and reason != "memory":
+            return  # A read that began before the rest neither shortens it nor counts as the one that tries the door.
+        self._late = self._late + 1 if reason in _DEADLINE_REASONS else 0
+        if reason == "memory":
+            self.reason, self.until = "memory", time.monotonic() + REST_SECONDS
+        elif self._late >= self._deadlines:
+            seconds = self._first_seconds if self._late == self._deadlines else REST_SECONDS
+            self.reason, self.until = "deadlines", time.monotonic() + seconds
         else:
             self.reason = None
 
@@ -123,7 +127,7 @@ class _Rests(defaultdict[str, Rest]):
     """The rest of each command that is on."""
 
     def __missing__(self, command: str) -> Rest:
-        self[command] = rest = Rest(rests_after(command))
+        self[command] = rest = Rest(rests_after(command), _FIRST_REST_SECONDS_OF.get(command, REST_SECONDS))
         return rest
 
 

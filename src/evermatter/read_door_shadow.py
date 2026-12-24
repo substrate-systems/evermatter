@@ -871,6 +871,10 @@ class Shadow:
         read = [f"the engine would have answered {answered} of {reads} reads by {reader}"] if reads or not sampled else []
         if sampled:
             read.append(f"the worker also answered {sampled} of the reads that the door had served")
+        # A sample holds only replies that the door served, so its reads would show the waits too short.
+        timed = rows("reason IS NULL, worker_ms, door_ms",
+                     f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
+                     f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")
         return {
             "summary": (
                 f"{'; '.join(read)}; "
@@ -904,11 +908,10 @@ class Shadow:
             "ms": self._times(rows(
                 "worker_ms, door_ms, timings",
                 f"AND (reason IS NULL OR reason = '{SAMPLED}') ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
-            # A sample holds only replies that the door served, so its reads would show the waits too short.
-            "if_on_ms": self._waits(values[0], rows(
-                "reason IS NULL, worker_ms, door_ms",
-                f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
-                f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
+            "if_on_ms": self._waits(values[0], timed),
+            # How many of the same reads took longer than the budget that a caller of this command gets. A late read may
+            # also begin a rest, and the worker answers the reads that come during it.
+            "late_if_on": _part(sum(door_ms > read_door.budget_ms(values[0]) for *_, door_ms in timed), len(timed)),
         }
 
     @staticmethod
