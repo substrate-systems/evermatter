@@ -1475,6 +1475,8 @@ def _move_file_local(
     )
     if pair is not None:
         page_rel, binary_rel = pair
+        if (protected := access.writable_reason_among(vault_root, pair)) is not None:
+            raise MoveFileError("READONLY_PROTECTED", protected)
         if originals.is_note_path(binary_rel):
             # Neither entry point may move a sibling withheld from this caller.
             sibling = page_rel if old_rel == binary_rel else binary_rel

@@ -66,6 +66,7 @@ from .vault import (
     batch_atomic_write,
     content_hash,
     document_newline,
+    excluded_path,
     find_body_wikilinks,
     kb_root,
     kept_name_refusal,
@@ -395,7 +396,7 @@ def _resolve_kb_path(vault_root: Path, path: str) -> tuple[Path, str]:
     from .governance import egress
 
     # A page the caller may not see is answered exactly as a missing one.
-    if not candidate.exists() or egress.write_target_withheld(vault_root, rel):
+    if not candidate.exists() or excluded_path(vault_root, rel) or egress.write_target_withheld(vault_root, rel):
         raise ReplaceError(
             code="OLD_NOT_FOUND",
             missing=["old_path"],

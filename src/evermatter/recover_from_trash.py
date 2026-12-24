@@ -1115,6 +1115,9 @@ def _restore_destination(
 
     if (protected := access.writable_reason(vault_root, restore_rel)) is not None:
         raise RecoverError("READONLY_PROTECTED", protected)
+    if folder and access.protects_below(vault_root, restore_rel):
+        raise RecoverError(
+            "READONLY_PROTECTED", "_access.yaml protects a path inside the restore folder: choose a different `restore_path`")
 
     # Append-only / curated guards on the restore destination.
     append_only = in_append_only_tree(restore_rel)

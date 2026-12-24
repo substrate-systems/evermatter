@@ -63,7 +63,7 @@ def resolve_existing(vault_root: Path, path: str) -> tuple[Path, str]:
     )
     assert isinstance(resolution, vault.VaultPathResolution)
     rel = resolution.relative
-    withheld = vault._write_target_withheld(
+    withheld = vault.excluded_path(vault_root, path) or vault._write_target_withheld(
         vault_root, resolution.resolved, Path(vault_root).resolve()
     )
     in_store = not withheld and stored(vault_root, rel)

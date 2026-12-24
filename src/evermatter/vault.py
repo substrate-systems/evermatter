@@ -8654,6 +8654,18 @@ def _write_target_withheld(vault_root: Path, resolved: Path, vault_resolved: Pat
     return egress.write_target_withheld(vault_root, rel)
 
 
+def excluded_path(vault_root: Path, path: str) -> bool:
+    """Whether `_access.yaml` excludes the place that `path` names, as spelled or as a link leads to it."""
+    from . import access
+
+    try:
+        place = resolve_under_vault(vault_root, path, return_details=True)
+    except VaultPathError:
+        return False
+    assert isinstance(place, VaultPathResolution)
+    return any(access.refuse_if_excluded(vault_root, rel) for rel in (place.relative, place.resolved_relative))
+
+
 def missing_path_reason(path: str) -> str:
     """The NOT_FOUND text for a vault path that does not exist.
 
@@ -8733,7 +8745,8 @@ def resolve_under_vault(
     first, from scope sets alone, so a withheld, an absent and a read-only target
     raise the same `WRITE_REFUSED`. For any other caller, with `must_exist`, an
     existing file it may not see (`egress.write_target_withheld`) raises exactly
-    the NOT_FOUND an absent path raises.
+    the NOT_FOUND an absent path raises; for every caller, so does any path in an
+    `excluded` folder of `_access.yaml`.
 
     Raises VaultPathError with code in {INVALID_PATH, NOT_FOUND,
     NOT_A_FILE, NOT_A_DIR}.
@@ -8814,10 +8827,14 @@ def resolve_under_vault(
             )
         raise VaultPathError(code="INVALID_PATH", reason=reason)
 
+    excluded = False
     if refuse_withheld:
         from . import access
 
         admit_write_target(vault_root, rel, resolved)
+        excluded = any(
+            access.refuse_if_excluded(vault_root, form) for form in (rel, resolved.relative_to(vault_resolved).as_posix())
+        )
     if stored and (must_exist or must_be_file or must_be_dir):
         key = resolved.relative_to(vault_resolved).as_posix()
         with store_read.snapshot(vault_root) as view:
@@ -8827,8 +8844,7 @@ def resolve_under_vault(
         exists = is_file or is_dir
     if must_exist and (
         not (exists if stored else _path_exists(candidate))
-        or (refuse_withheld and (
-            _write_target_withheld(vault_root, resolved, vault_resolved) or access.refuse_if_excluded(vault_root, rel)))
+        or (refuse_withheld and (excluded or _write_target_withheld(vault_root, resolved, vault_resolved)))
     ):
         raise VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
     if must_be_file and (exists if stored else _path_exists(candidate)) and not (

@@ -564,6 +564,9 @@ def _kb_relative(rel_path: str, translated_for: Layout | None = None) -> str:
     ``Reference/x.md``); both normalize to the same KB-relative key.
     """
     rel = rel_path.replace("\\", "/").strip("/")
+    if "//" in rel or "./" in rel or rel.endswith("/."):
+        # A door opens `a/../b` and `./b` as `b`, so the rules judge the place that is opened.
+        rel = posixpath.normpath(rel)
     parts = rel.split("/")
     below = managed_split_parts(parts, key=str.casefold, layout=translated_for)
     if below is not None:
@@ -687,6 +690,16 @@ def writable_reason_among(vault_root: Path, rel_paths: Iterable[str]) -> str | N
         return None
     tiers = (TIER_EXCLUDED if fail_closed else tier_in(cfg, rel_path) for rel_path in rel_paths)
     return next((reason for tier in tiers if (reason := _tier_refusal(tier)) is not None), None)
+
+
+def protects_below(vault_root: Path, folder: str) -> bool:
+    """Whether the policy names a protected path below `folder`.
+
+    The rules alone decide it, so the answer tells nothing about what an excluded folder holds.
+    """
+    _fingerprint, cfg, fail_closed = _policy_state(vault_root)
+    form = folder.replace("\\", "/").strip("/") + "/"
+    return fail_closed or any(matches_below(cfg[tier], form) is not False for tier in ("excluded", "readonly"))
 
 
 def writable_reason(vault_root: Path, rel_path: str) -> str | None:

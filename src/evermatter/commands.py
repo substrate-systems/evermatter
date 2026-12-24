@@ -264,6 +264,7 @@ from .query_compat import public_filter_annotation as _public_filter_annotation
 from .vault import (
     VaultPathError,
     admit_write_target,
+    excluded_path,
     inbound_pages_named,
     latest_operation_id,
     read_bytes_without_pinning,
@@ -7151,6 +7152,8 @@ def op_delete(
         admit_write_target(vault_root, rel)
         # A store-mode folder exists while the store holds a page below it, projected or not.
         is_dir = abs_path.is_dir() or store_read_module.holds_folder(vault_root, rel)
+        if is_dir and excluded_path(vault_root, rel):
+            is_dir = False  # the file backend answers it as a missing path
     except VaultPathError as refusal:
         if refusal.code == "WRITE_REFUSED":
             raise ValueError(f"{refusal.code}: {refusal.reason}") from None

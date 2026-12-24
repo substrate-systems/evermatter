@@ -22,7 +22,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +48,7 @@ from .vault import (
     DIRECTORY_TRANSITION_LIMIT,
     VaultPathError,
     batch_atomic_write,
+    excluded_path,
     find_inbound_wikilinks,
     in_append_only_tree,
     in_curated_tree,
@@ -104,11 +105,10 @@ def _read_tree(vault_root: Path, rel_path: str) -> tuple[reserved_paths.GenericT
         raise DeleteDirectoryError(code=code, reason="directory could not be acquired through the generic boundary") from None
 
 
-def _refuse_protected_members(vault_root: Path, members: Iterable[str]) -> None:
-    """Refuse a folder that holds a file `_access.yaml` protects, before any answer counts its files."""
-    if access.writable_reason_among(vault_root, members) is not None:
-        raise DeleteDirectoryError(
-            "READONLY_PROTECTED", "the folder holds files that _access.yaml protects: delete the other files one by one")
+def _refuse_excluded(vault_root: Path, path: str) -> None:
+    """Answer an excluded path as an absent one, whether a folder, a page or nothing is there."""
+    if excluded_path(vault_root, path):
+        raise DeleteDirectoryError("NOT_FOUND", missing_path_reason(path))
 
 
 def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool) -> str | None:
@@ -118,11 +118,11 @@ def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool) -
     except lifecycle.LifecycleError as error:
         raise DeleteDirectoryError(code=error.code, reason=error.reason, details=error.details) from error
 
-    # An excluded folder is absent for every reader, so it is absent here too.
-    if access.refuse_if_excluded(vault_root, rel_path):
-        raise DeleteDirectoryError("NOT_FOUND", missing_path_reason(rel_path))
     if (protected := access.writable_reason(vault_root, rel_path)) is not None:
         raise DeleteDirectoryError("READONLY_PROTECTED", protected)
+    if access.protects_below(vault_root, rel_path):
+        raise DeleteDirectoryError(
+            "READONLY_PROTECTED", "_access.yaml protects a path inside this folder: delete its other files one by one")
 
     # Don't allow deleting the trash itself, or trash subdirs.
     below = managed_split(rel_path)
@@ -348,6 +348,7 @@ def _delete_directory_local(
             now=now,
         )
     try:
+        _refuse_excluded(vault_root, path)
         abs_path, rel_path = resolve_under_vault(
             vault_root, path, must_exist=True, must_be_dir=True
         )
@@ -377,7 +378,6 @@ def _delete_directory_local(
         (rel_path, *(item.relative_to(vault_root).as_posix() for item in files)),
         DeleteDirectoryError,
     )
-    _refuse_protected_members(vault_root, (item.relative_to(vault_root).as_posix() for item in files))
     if files and not recursive:
         raise _not_empty(rel_path, len(files))
     for item in tree:
@@ -800,6 +800,7 @@ def _delete_in_store(
         # The read phase sees one revision; the commit's expectations recheck all that it read.
         reading.enter_context(store_read.request_snapshot(root))
         try:
+            _refuse_excluded(root, path)
             abs_path, rel_path = resolve_under_vault(root, path)
         except VaultPathError as e:
             raise DeleteDirectoryError(code=e.code, reason=e.reason) from e
@@ -855,7 +856,6 @@ def _delete_in_store(
         collection_authority.refuse_view_paths(
             root, (rel_path, *pages, *listing.files), DeleteDirectoryError
         )
-        _refuse_protected_members(root, (*pages, *listing.files))
         if file_count and not recursive:
             raise _not_empty(rel_path, file_count)
         hashes = {page: hashlib.sha256(body).hexdigest() for page, body in stored.items()}
