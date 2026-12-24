@@ -17,6 +17,7 @@ from .cases import (
     Case,
     Replies,
     Step,
+    _create,
     _edit,
     _line,
     _read,
@@ -73,6 +74,13 @@ CASES: Sequence[Case] = (
         _with_rows(_TIDE, "- Smoked eel (2019) [take: ]\n- Größe Krabbe — 港口 [take:]\n- Old net [take: worn]"),
         _fill(_TIDE, "smoked  EEL", "Mild — naïve ½"), _fill(_TIDE, "größe krabbe - 港口", f"As told in [[{_ROSTER}]]"),
         _fill(_TIDE, "old net", "gone", overwrite=True), _read(_TIDE), _read(_TIDE, "history"), _read(_ROSTER),
+    )),
+    Case("edit_note/lapsed_review", (  # the reason of a note that stood alone does not outlive a link that comes and goes
+        _create("Lone slip", "The planks lie dry.\n\n## Observations\n- [finding] The slip faces north #slipway"),
+        _edit("Lone slip", "replace_text", old_text="lie dry", new_text=f"lie dry, as [[{_TIDE}]] says"),
+        _edit("Lone slip", "replace_text", old_text=f", as [[{_TIDE}]] says", new_text=""),
+        _edit("Lone slip", "replace_text", old_text="lie dry", new_text="lie wet", unlinked_reason=None),
+        _read("Lone slip"), _read("Lone slip", "history"),
     )),
     Case("edit_note/meanwhile_line", (
         _with_lines(_LONG), _link(_LONG, _TIDE, unit="planks", meanwhile=(_line(_LONG),)), _read(_LONG),

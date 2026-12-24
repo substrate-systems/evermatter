@@ -486,7 +486,7 @@ CASES: tuple[Case, ...] = (
         _read(_TIDE, "history"),
         _edit(_TIDE, "revert", revision=lambda replies: replies[0]["revision_history"]["revisions"][0]["version"]),
         _read(_TIDE), _read(_TIDE, "history"),
-    ), python=_PYTHONS),
+    )),
     Case("edit_note/text_not_found", (
         _edit(_TIDE, "replace_text", old_text="No such words stand here", new_text="Other words", expect="STRING_NOT_FOUND"),
     ), python=_REFUSED),
@@ -856,10 +856,11 @@ CASES: tuple[Case, ...] = (
 
 from .cases_entity_links import CASES as _LINKED  # noqa: E402 (they build on the helpers above)
 from .cases_note_fields import CASES as _FIELDS  # noqa: E402
+from .cases_revert import CASES as _REVERT  # noqa: E402
 from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
 from .cases_small_edits import CASES as _SMALL_EDITS  # noqa: E402
 from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
-CASES += _SUPERSEDE + _FIELDS + _SMALL_EDITS + _TYPED_NOTES + _LINKED + _SENSITIVITY
+CASES += _SUPERSEDE + _FIELDS + _SMALL_EDITS + _TYPED_NOTES + _LINKED + _SENSITIVITY + _REVERT
 BY_ID = {case.id: case for case in CASES}

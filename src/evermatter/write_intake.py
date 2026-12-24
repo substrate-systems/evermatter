@@ -5097,6 +5097,24 @@ def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
     return rendered
 
 
+def unsettled_room() -> int:
+    """Characters that the transport adds to this reply for its `unsettled_writes` block, after the tool returned.
+
+    0 when the reply carries no such block. The transport reads the block again at the release and can turn it unknown,
+    so the room covers the longer of the two forms.
+    """
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is None or delivery.unsettled is None:
+        return 0
+    from .recall_fit import added_chars
+
+    try:
+        block = delivery.pending_unsettled()
+    except Exception:  # noqa: BLE001 - the release reads it again and fails there with its own error
+        block = None
+    return max(added_chars(lambda reply, form=form: render_unsettled_writes(form, reply)) for form in (block, None))
+
+
 # --------------------------------------------------------------------------- reads and owner operations
 
 

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use rusqlite::Connection;
 
 use super::names::waiting;
-use super::page::{self, check, fingerprint, note_type, stored};
+use super::page::{self, check, fingerprint, note_type, stored, Side};
 use super::relations::{relating, stored_edges, unit_at, Added, Edge, Others, Relations};
 use super::review::{self, Previewed, Reviews, Standing, Transition, Version};
 use super::routing::Basis;
@@ -241,6 +241,15 @@ impl Sides<'_> {
         Ok(())
     }
 
+    /// Whether something connected the note before the save, also a relation that the save retires.
+    fn was_connected(&self, relating: &BTreeSet<String>, names: &Names, others: &mut Others) -> Result<bool, Refusal> {
+        let (store, rules) = (self.store, &self.vault.rules);
+        let note = Side::of(self.before, rules)?;
+        let stated = stated(store, (self.before, &note), relating, names, others)?;
+        let relations = Relations::of(stored_edges(store, &self.held.path)?.iter(), stated, &note, others)?;
+        Ok(!relations.connecting().1.is_empty() || links::connecting(store, self.before, rules, names)? > 0)
+    }
+
     /// `leaf` makes the command's own answer around the part that every save of a note has.
     pub fn plan<'a>(
         &'a self,
@@ -284,7 +293,9 @@ impl Sides<'_> {
             let connecting = relations.connecting();
             let connected =
                 if connecting.1.is_empty() { links::connecting(store, self.after, rules, names)? } else { 0 };
-            let standing = Standing::of(store, &reviews, connecting, connected, is.fingerprint, edit.reason)?;
+            let was_connected = || self.was_connected(&relating, names, &mut others);
+            let (after, reason) = (is.fingerprint, edit.reason);
+            let standing = Standing::of(store, &reviews, connecting, connected, after, reason, was_connected)?;
             Ok::<_, Refusal>((reviews, standing))
         });
         let reviewed = reviewed.transpose()?;

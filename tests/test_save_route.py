@@ -18,9 +18,11 @@ from evermatter import (
     resource_status,
     save_protocol,
     save_route,
+    vault,
 )
 from evermatter.collection_store import connection
 from evermatter.governance import policy
+from evermatter.governance.principal import owner_principal, request_scope
 
 PORTED = (
     "add_observation", "add_plan_item", "add_record", "create_note", "edit_note", "edit_plan_item", "edit_record", "save_episode",
@@ -138,25 +140,52 @@ def test_a_save_with_links_reaches_the_core_in_the_words_of_its_tool(tool: str, 
     assert public_surface.spelled(grouped, leaf) == (tool, wire)
 
 
-def test_the_core_is_told_the_policy_and_the_lease_that_stand_now(tmp_path: Path) -> None:
-    """Catches a save that lands under a policy that was withdrawn after its request began, and one beside a machine that
-    took the lease over."""
-    def fenced(fencing_token: int) -> None:
-        raise PermissionError(fencing_token)
+def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_still_write(tmp_path: Path) -> None:
+    """Catches a save that lands under a policy that was withdrawn after its request began, one beside a machine that
+    took the lease over, and one into a store that this process may not write any more."""
+    refusals: list[Exception] = []
+
+    def admit(fencing_token: int) -> None:
+        assert fencing_token == 7
+        if refusals:
+            raise refusals.pop()
 
     root = tmp_path / "vault"
     rule = policy.governance_root(root) / "rules/broken.yaml"
     rule.parent.mkdir(parents=True)
-    alone = SimpleNamespace(config=SimpleNamespace(enabled=False), validate_fencing_token=fenced)
+    served = SimpleNamespace(door_state=lambda: ("store", "instance", 7), _admit=admit)
+    manager = SimpleNamespace(_collection_store=served)
     with policy.request_policy_snapshot():
         began = read_engine_client.governance_digest(root)
-        assert save_route._confirm(alone, root, 1) == began
+        assert save_route._confirm(manager, root, 7) == began
         rule.write_text("[", encoding="utf-8")
         assert read_engine_client.governance_digest(root) == began, "a request keeps the policy that it began with"
-        assert save_route._confirm(alone, root, 1) != began
-    alone.config.enabled = True
-    with pytest.raises(PermissionError):
-        save_route._confirm(alone, root, 1)
+        assert save_route._confirm(manager, root, 7) != began
+    # What the runtime's own check raises: a lease taken over, a folder that was replaced, a head that is no commit's.
+    refusals.append(connection.CollectionStoreError("COLLECTION_STORE_CUSTODY_UNVERIFIED", "the folder was replaced"))
+    with pytest.raises(connection.CollectionStoreError):
+        save_route._confirm(manager, root, 7)
+    served.door_state = lambda: None
+    with pytest.raises(save_route._Passed):
+        save_route._confirm(manager, root, 7)
+    manager._collection_store = None
+    with pytest.raises(save_route._Passed):
+        save_route._confirm(manager, root, 7)
+
+
+@pytest.mark.parametrize(("size", "passed"), [
+    (None, "unkeyed"), (str(vault.LOG_ROTATE_BYTES_DEFAULT), "unkeyed"), ("soon", "unkeyed"), ("4096", "log_rotation"),
+])
+def test_python_saves_where_the_owner_chose_another_size_for_the_log(
+    size: str | None, passed: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a log that the core rotates at the shipped size and Python at the owner's, so that lines move twice or never."""
+    monkeypatch.delenv("EVERMATTER_LOG_ROTATE_BYTES", raising=False)
+    if size is not None:
+        monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", size)
+    with request_scope(owner_principal(surface="mcp")), pytest.raises(save_route._Passed) as refused:
+        save_route._request(SimpleNamespace(), tmp_path, "add_observation", "token", key=None, public_key=None)
+    assert str(refused.value) == passed
 
 
 def test_the_status_says_what_the_serving_process_counted(

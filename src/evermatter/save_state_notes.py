@@ -90,6 +90,15 @@ def _dated_kind(language: semantic_language_registry.SemanticLanguageRegistry) -
     return None if is_owned or language.resolve_heading(section).resolved else kind
 
 
+def _reads_as_shipped(language: semantic_language_registry.SemanticLanguageRegistry) -> bool:
+    """Whether the engine reads this vault's pages as Python does: it knows only the shipped kinds, labels and traits.
+
+    Categories that the vault adds change nothing here, because the state names them (`own_categories`).
+    """
+    own = (language.kinds, language.kind_label_entries, language.category_trait_entries, *language.label_entries.values())
+    return not language.findings and not any(own)
+
+
 def _categories(language: semantic_language_registry.SemanticLanguageRegistry) -> dict[str, list[str]]:
     """Each known spelling of a category, with the category it names and how."""
     found = {label: language.resolve_category(label)
@@ -507,7 +516,7 @@ def rules(vault_root: Path) -> dict[str, object]:
     manifest = activation_manifest.manifest_path(vault_root)
     return {
         "vault": str(vault_root),
-        "is_sound": not language._has_error_findings() and not relations.findings
+        "is_sound": _reads_as_shipped(language) and not relations.findings
         and vocabulary_authority.VocabularyAuthority(vault_root).runtime_status().mode == "v1",
         "has_contracts": bool(memory_schema.load_saved_contracts(vault_root)),
         "manifest": manifest.relative_to(vault_root).as_posix(),

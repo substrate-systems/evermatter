@@ -398,9 +398,11 @@ def _ask(
 
 
 def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
-    """What this process's own writer checks again inside its transaction, for the core that asks inside its own."""
-    if manager.config.enabled:
-        manager.validate_fencing_token(fencing_token)
+    """What this process's own writer asks before each transaction, for the core that asks inside its own: whether this
+    process still has its lease, its admission and its folders, and whether the store's head is the last commit's."""
+    if (runtime := manager._collection_store) is None or runtime.door_state() is None:
+        raise _Passed("no_lease")
+    runtime._admit(fencing_token)
     # The request keeps the policy that it began with. The commit needs the one that stands now.
     return Context().run(read_engine_client.governance_digest, root)
 
@@ -409,10 +411,12 @@ def _request(
     manager: LeaseManager, root: Path, public: str, token: str, *, key: str | None, public_key: str | None,
 ) -> tuple[Route, dict[str, Any]]:
     """The route of this save and what it tells the core, once the save's claim holds ``token``."""
-    from . import save_state_rows, write_intake, writer_lease
+    from . import save_state_rows, vault, write_intake, writer_lease
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
+    if vault._log_rotate_bytes() != vault.LOG_ROTATE_BYTES_DEFAULT:  # the only size that the core knows
+        raise _Passed("log_rotation")
     who, trace = effective_principal(), writer_lease.active_mutation_trace()
     if not raw_protection.is_owner(who):
         raise _Passed("not_owner")

@@ -70,7 +70,7 @@ STEPS[EDIT] = {
     "edit_observation": {1: None},
     "remove_observation": {2: None},
     "supersede_observation": {0: None},
-    "revert": {1: "args_unported"},
+    "revert": {1: None},
     "text_not_found": {0: "args_unported"},
     "withheld": {0: "governance"},  # another caller sees only a part of the vault
 }
@@ -349,12 +349,13 @@ claims:
         add("Quoted pier", "With a relation of its own", relation=("supports", TIDE)),
         reworded("Quoted pier", "Stands alone.", "Stands beside [[Dockside memo]]."),
         add("Quoted pier", "Both kinds now"),
-        add("Quoted pier", "Instead of the letter", "page_unported", relation=("supersedes", "Signed letter")),
         looked_at("Signed letter"),
         add("Quoted pier", "The letter by its path", relation=("cites", shown(0, "path"))),
-        add("Quoted pier", "The letter by its id", "name_unresolved", relation=("cites", shown(11))),
+        add("Quoted pier", "The letter by its id", "name_unresolved", relation=("cites", shown(10))),
         change_of(add("Quoted pier", "Both at once", relation=("derived_from", shown(0, "path"))), kind="decision",
                   category="requirement", as_of="2026-02-01"),
+        # The last step, because the engine also gives back each later save of a page with such a relation.
+        add("Quoted pier", "Instead of the letter", "page_unported", relation=("supersedes", "Signed letter")),
     ],
     # The answer tells sixteen relations of a kind and counts the others.
     "many_loose_relations": [
@@ -605,6 +606,18 @@ CALLS[EDIT] = {
         reworded("Linked pier", f"Stands beside [[{TIDE}]].", "Stands alone.", "page_unported", unlinked_reason=None),
         reworded("Linked pier", "Stands beside", "Stood beside", unlinked_reason=None),
     ],
+    # The reason of a note that stood alone lapses once a connection comes and goes, and holds as long as none comes.
+    "lapsed": [
+        note("Left pier", "Seen from the pier."),
+        reworded("Left pier", "Seen", "Heard", unlinked_reason=None),
+        reworded("Left pier", "the pier", f"the pier near [[{TIDE}]]"),
+        reworded("Left pier", f" near [[{TIDE}]]", "", "page_unported", unlinked_reason=None),
+        reworded("Left pier", f" near [[{TIDE}]]", ""),
+        reworded("Left pier", "Heard", "Seen", unlinked_reason=None),
+        reworded("Left pier", "the pier", f"the pier near [[{TIDE}]]"),
+        reworded("Left pier", f" near [[{TIDE}]]", " at dusk"),
+        reworded("Left pier", "at dusk", "at dawn", unlinked_reason=None),
+    ],
     "sections": [
         note("Parted pier", "Intro.\n\n## Part one\nFirst.\n\n### Deeper\nDeep.\n\n## Part two\n\nSecond."),
         change("Parted pier", "replace_section", heading="Part one", new_text="More."),
@@ -685,7 +698,12 @@ CALLS[EDIT] = {
                 links=[{"relation": "cites", "page": shown(0, "path")},
                        {"relation": "derived_from", "page": "First letter"}]),
         looked_at("Told pier"),
-        claimed(shown(6), None, "Four bells ring", span="Three bells", unlinked_reason=None, kind="decision",
+        # Words do not name a claim with relations: the lines of its list are its fields.
+        claimed(shown(6), None, "Four bells ring", "name_unresolved", span="Three bells", unlinked_reason=None,
+                links=[{"relation": "cites", "page": shown(0, "path")}]),
+        add("Told pier", "Four bells ring"),
+        looked_at("Told pier"),
+        claimed(shown(9), None, "Five bells ring", span="Four bells", unlinked_reason=None, kind="decision",
                 category="requirement", links=[{"relation": "cites", "page": shown(0, "path")}]),
     ],
     # A line keeps its tags and its context only where nothing but the category changes.

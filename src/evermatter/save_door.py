@@ -243,6 +243,10 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
     root = Path(vault_root).resolve()
     said: dict[str, Any] = {name: value for intent in reply.intents for name, value in intent.items()}
     terminal, wrote = dict(reply.terminal or {}), said["wrote"]
+    if (read := said.get("read")) is not None:
+        # Python opens the page that it puts back to an earlier text, as a reader does.
+        query_log.log_get_call(read_path=read)
+        working_set_heat.note_selection(root, [read], "read")
     working_set_heat.persist_commit(
         working_set_heat.observe_commit(working_set_heat.begin_commit(root, [root / path for path in wrote])))
     if (recorded := said.get("episode_recorded")) is not None:

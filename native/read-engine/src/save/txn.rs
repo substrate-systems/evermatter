@@ -287,12 +287,36 @@ fn admitted(tx: &Transaction, store: &StoreRef) -> Result<i64, Refusal> {
     if meta("schema_version")?.as_deref() != Some(STORE_SCHEMA) {
         return Err(Refusal::StoreSchema);
     }
-    if meta("replica_divergence")?.is_some() {
-        return Err(Refusal::StoreDiverged);
-    }
+    unfenced(tx)?;
     let (mode, revision): (String, i64) =
         tx.query_row("SELECT mode, revision FROM store_mode WHERE id = 1", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
     if mode == "store" { Ok(revision) } else { Err(Reason::FileMode.into()) }
+}
+
+/// The rows of `store_meta` by which Python's writer refuses every save, each with the value that does it: a replica
+/// that diverged, a view that another copy of the store wrote, the owner's rollback of the collections, and a create, a
+/// migration or an export that owns the store until it ends. A create that adds a collection to a store in use stops no
+/// other save (`authority.routine_create`). `native/test_save_commit.py` sets each of them and asks both writers, and it
+/// fails when Python asks for a row that neither this list nor the test knows.
+const FENCES: [(&str, &str); 4] = [
+    ("replica_divergence", "TRUE"),
+    ("diverged", "value = '1'"),
+    ("records_summary_disabled", "TRUE"),
+    (
+        "pending_collection_create",
+        "json_extract(value, '$.version') IS NOT 1 OR json_extract(value, '$.expected_marker') IS NULL \
+         OR json_extract(value, '$.supersedes') IS NOT NULL",
+    ),
+];
+
+fn unfenced(store: &Connection) -> Result<(), Refusal> {
+    for (key, forbids) in FENCES {
+        let stands = format!("SELECT EXISTS(SELECT 1 FROM store_meta WHERE key = ?1 AND ({forbids}))");
+        if store.query_row(&stands, [key], |row| row.get(0))? {
+            return Err(Refusal::StoreDiverged);
+        }
+    }
+    Ok(())
 }
 
 /// `now`, or the time of the last audit row where a clock was set back since: the audit's times follow its order.
@@ -381,6 +405,27 @@ mod tests {
         let ended = anew(&endless, &store, &stop, Instant::now() + Duration::from_millis(5));
         assert!(ended.is_err_and(|refusal| refusal == Reason::Deadline.into()));
         assert!(!passed(&stop));
+    }
+
+    /// A pending create stops every save or only its own collection's, by what it says of itself. A save that comes
+    /// beside a migration or an export lands in a store that Python is about to replace or to give back to files.
+    #[test]
+    fn a_fence_stands_by_its_value() {
+        let stands = |key: &str, value: &str| {
+            let store = Connection::open_in_memory().unwrap();
+            store.execute_batch("CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT").unwrap();
+            store.execute("INSERT INTO store_meta VALUES (?1, ?2)", [key, value]).unwrap();
+            unfenced(&store) != Ok(())
+        };
+        let create = "pending_collection_create";
+        assert!(stands(create, r#"{"version":2,"kind":"export","expected_marker":"{}"}"#), "an export");
+        assert!(stands(create, r#"{"version":2,"kind":"migrate","expected_marker":"{}"}"#), "a migration");
+        assert!(stands(create, r#"{"version":1,"expected_marker":null}"#), "the first collection of a store");
+        assert!(stands(create, r#"{"version":1,"expected_marker":"{}","supersedes":"{}"}"#), "a new store for an old one");
+        assert!(stands(create, "not json"), "an intent that nobody can read");
+        assert!(!stands(create, r#"{"version":1,"expected_marker":"{}"}"#), "one more collection");
+        assert!(!stands(create, r#"{"version":1,"expected_marker":"{}","supersedes":null}"#), "one more collection");
+        assert!(!stands("diverged", "0"), "a reconcile ended it");
     }
 
     /// A clock that was set back would put a later change before an earlier one for everyone who reads the audit by time.

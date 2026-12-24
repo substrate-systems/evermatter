@@ -92,7 +92,9 @@ def _lines(order: Order, token: str) -> list[dict[str, Any]]:
 
     An attempt that saved nothing may have left its lines before those of the one that saved.
     """
-    lines = [json.loads(line) for line in (Path(order.journals) / f"{token}.jsonl").read_text("utf-8").splitlines()]
+    text = (Path(order.journals) / f"{token}.jsonl").read_text("utf-8")
+    # Not `splitlines`: the core writes a line separator inside a text as it is.
+    lines = [json.loads(line) for line in text.split("\n") if line]
     return lines[max(number for number, line in enumerate(lines) if "command" in line):]
 
 

@@ -25,6 +25,7 @@ pub mod page;
 #[cfg(test)]
 mod proof;
 mod relations;
+mod reverted;
 mod review;
 mod routing;
 mod rules;
@@ -124,7 +125,7 @@ impl Vault {
         request.agrees(inputs.hold(store)?, "a page that the state was read from changed since")?;
         let mut rules: Rules = request.stated("note")?;
         rules.routing.words.unicode = Some(inputs.versions.unicode);
-        request.agrees(rules.is_sound, "the vault's vocabularies have findings")?;
+        request.agrees(rules.is_sound, "the vault's vocabularies have findings, or kinds, labels or traits of their own")?;
         request.agrees(!rules.has_contracts, "the vault has contracts of its own")?;
         request.agrees(rules.routing.fits(store)?, "the store's collections are not the ones of the state")?;
         require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
@@ -167,6 +168,8 @@ fn changed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         unlinked::plan(request, store)
     } else if take::is_asked(&request.args) {
         take::plan(request, store)
+    } else if reverted::is_asked(&request.args) {
+        reverted::plan(request, store)
     } else if Act::of(&request.args).is_some() {
         observed(request, store)
     } else {

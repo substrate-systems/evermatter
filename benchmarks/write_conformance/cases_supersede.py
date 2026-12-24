@@ -55,7 +55,11 @@ def _naming(bell: str, missing: str) -> Step:
 
 
 def _other_hand(bell: str, number: int, *lines: str, without: str = "") -> Step:
-    """The older page of a case as another writer leaves it: an editor, or an older version of the product."""
+    """The older page of a case as another writer leaves it: an editor, or an older version of the product.
+
+    The index pages do not count it, so the next new note is Python's, whatever the older page holds. A case that asks
+    the engine about the older page makes a note in between.
+    """
     held = [f"{field}: {value}" for field, value in _TYPED.items() if field != without]
     front = "\n".join([*held, *lines]) + "\n"
     return _observe(_ROSTER, f"The rota of the {bell.lower()} was agreed", meanwhile=(
@@ -113,7 +117,8 @@ CASES: tuple[Case, ...] = (
     )),
     Case("supersede_note/typed", (
         _older("Cracked bell", tags=["rope"]),
-        _replaced("Cracked bell", type="failure", fields={"severity": "serious", "summary": "It split: twice.", "topics": ["travel"]}),
+        _replaced("Cracked bell", "INVALID_ARGUMENT", type="failure", fields={"severity": "serious", "topics": ["travel"]}),
+        _replaced("Cracked bell", type="failure", fields={"severity": "serious"}),
         _old("Cracked bell"), _new("Cracked bell"),
     )),
     Case("supersede_note/names_an_entity", (
@@ -126,9 +131,11 @@ CASES: tuple[Case, ...] = (
         _old("Third bell"), _new("Third bell"), _read("Third bell wire method"), _search("third bell wire"),
     )),
     Case("supersede_note/without_status", (
-        _other_hand("Bare bell", 0xF1, without="status"), _replaced("Bare bell"), _old("Bare bell"), _new("Bare bell"),
-    ), python=_PYTHONS),
-    Case("supersede_note/without_updated", (_other_hand("Old bell", 0xF2, without="updated"), _replaced("Old bell"), _old("Old bell")), python=_PYTHONS),
+        _other_hand("Bare bell", 0xE8, without="status"), _older("Bare gong"), _replaced("Bare bell"), _old("Bare bell"), _new("Bare bell"),
+    )),
+    Case("supersede_note/without_updated", (
+        _other_hand("Old bell", 0xE9, without="updated"), _older("Old gong"), _replaced("Old bell"), _old("Old bell"),
+    )),
     Case("supersede_note/by_id", (_older("Pier bell"), _old("Pier bell"), _replaced("Pier bell", note=_reply(1, "id")), _old("Pier bell"))),
     Case("supersede_note/by_old_id", (  # Python takes the id of an older version, and replaces the page as it is now
         _older("Late bell"), _old("Late bell"), _observe("Late bell rope method", "One knot slipped"),
@@ -153,11 +160,11 @@ CASES: tuple[Case, ...] = (
         _old("Spent bell"),
     )),
     Case("supersede_note/names_a_successor", (
-        _other_hand("Named bell", 0xF3, 'superseded_by: ["[[Dockside memo]]"]'), _replaced("Named bell"), _old("Named bell"),
-    ), python=_PYTHONS),
+        _other_hand("Named bell", 0xEA, 'superseded_by: ["[[Dockside memo]]"]'), _replaced("Named bell"), _old("Named bell"),
+    )),
     Case("supersede_note/of_a_class", (
-        _other_hand("Sick bell", 0xF4, "sensitivity: health"), _replaced("Sick bell"), _old("Sick bell"), _new("Sick bell"),
-    ), python=_PYTHONS),
+        _other_hand("Sick bell", 0xEB, "sensitivity: health"), _replaced("Sick bell"), _old("Sick bell"), _new("Sick bell"),
+    )),
     Case("supersede_note/entity", (_replaced("Guild bell", note="Marlowe Tide Cooperative"), _new("Guild bell")), python=_PYTHONS),
     Case("supersede_note/source", (_letter_of("Maker bell"), _replaced("Maker bell", "INVALID_REPLACE", note=_reply(0, "path"))), python=_REFUSED),
     Case("supersede_note/withheld", (
@@ -170,7 +177,7 @@ CASES: tuple[Case, ...] = (
         _old("Ice bell"), _new("Ice bell"),
     )),
     Case("supersede_note/meanwhile_same_title", (
-        _older("Frost bell"), _replaced("Frost bell", meanwhile=(_page("Frost bell chain method", 0xF5),)),
+        _older("Frost bell"), _replaced("Frost bell", meanwhile=(_page("Frost bell chain method", 0xEC),)),
         _old("Frost bell"), _search("frost bell chain"),
     )),
 )

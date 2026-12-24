@@ -174,7 +174,8 @@ pub enum Refusal {
     BytesUnkept,
     /// The private journal could not keep the request and the old bytes.
     Journal,
-    /// The store waits for an owner's decision after its replica diverged.
+    /// A row of the store forbids every save, until its owner decides or a change of the whole store ends
+    /// (`txn::FENCES`).
     StoreDiverged,
     /// The save needs more random ids than the door sent.
     NoIds,

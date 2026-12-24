@@ -142,6 +142,15 @@ CALLS: dict[str, list[Step]] = {
         add("Bared pier", "A line in the empty section"),
         removed("Bared pier", shown(5, "named_id_3")),
     ],
+    # The note stood alone before it had the relation, and the reason for that does not come back with the claim gone.
+    "removed_last_relation": [
+        note("Bound pier", "Seen from the pier.", LINES),
+        claim("Bound pier", "Tar keeps the rope", "kept", relation=("supports", TIDE)),
+        listed("Bound pier"),
+        removed("Bound pier", shown(2, "named_id_2"), "page_unported", unlinked_reason=None),
+        removed("Bound pier", shown(2, "named_id_2")),
+        removed("Bound pier", shown(2, "named_id_1"), unlinked_reason=None),
+    ],
     # Lines of the same words, with a name and without one.
     "removed_equal": [
         note("Paired pier", "Seen from the pier.", UNIT + " ^one" + UNIT[17:] * 3 + "\n- [decision] The last one ^last"),

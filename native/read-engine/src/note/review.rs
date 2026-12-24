@@ -184,6 +184,7 @@ impl Standing {
         linked: usize,
         after: &str,
         reason: Option<&str>,
+        was_connected: impl FnOnce() -> Result<bool, Refusal>,
     ) -> Result<Standing, Refusal> {
         let decision = reviews.decision_page(after)?;
         require(stored(store, decision.as_str())?.is_none(), PageUnported)?;
@@ -193,7 +194,9 @@ impl Standing {
         if linked > 0 {
             return Ok(Standing::Linked { pages: linked, is_review_needless: reviews.is_needless() });
         }
-        if reviews.current.is_some() || reviews.creation.as_deref() == Some(REVIEWED_NONE) {
+        // The review lapses with the save that takes the note's last connection (`_relation_disposition`, `prior`).
+        let is_kept = reviews.current.is_some() || reviews.creation.as_deref() == Some(REVIEWED_NONE);
+        if is_kept && !was_connected()? {
             return Ok(Standing::Carried(reviews.current.clone()));
         }
         let reason = reason.ok_or_else(|| back(PageUnported))?;

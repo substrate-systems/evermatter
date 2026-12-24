@@ -21,7 +21,8 @@ use crate::source::Census;
 pub struct Rules {
     /// The vault's root, as an answer names it.
     pub vault: String,
-    /// Whether the registries have no fault to report, and need no approval that a save would have to bind.
+    /// Whether the registries have no fault to report, add no kind, label or trait to the shipped ones, by which this
+    /// engine reads a page, and need no approval that a save would have to bind.
     pub is_sound: bool,
     /// Whether the vault keeps contracts of its own for its pages.
     pub has_contracts: bool,

@@ -1,9 +1,14 @@
 //! The net under a save of a row.
 //!
-//! Before the commit, the new transaction and its links are read again from what is stored, by the rules of Python's
-//! verifier (`collection_store.history.verify`, from the mark of the collection on). Only then does the mark move.
-//! Nothing here calls the code that wrote the rows or takes a value from it. A fault there gives two hashes that differ,
-//! the save rolls back, and Python serves it.
+//! Before the commit, the new transaction and its links to the last one are read again from what is stored, by the rules
+//! of Python's verifier (`collection_store.history.verify`). Only then does the collection's mark move. Nothing here
+//! calls the code that wrote the rows or takes a value from it. A fault there gives two hashes that differ, the save
+//! rolls back, and Python serves it.
+//!
+//! Two things are not proven here. Both sides share the decoder of a row with its memo (`cells::Memo`), the JSON text
+//! (`J::canonical`), `sha256` and `fold::Unicode`: a fault in one of these is in both hashes, and only the comparison with
+//! Python finds it (`native/test_record_save_history.py`). And an older transaction is not read again. A Python that has
+//! just started verifies from the first one and refuses a collection with damage there; the daily audit finds it.
 
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, Params};

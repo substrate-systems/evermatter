@@ -7,6 +7,7 @@ boundary, opens its own write connection without a writer lease, commits through
 leaves the core's witness with each commit. ``derive`` writes the derived rows too, as the core does, and
 ``commit`` leaves their intents to the serving process, as a core that dies between two commits may.
 ``unmarked`` is ``derive`` without the witness: a process that nobody expects to write.
+``watched`` is ``serve`` with every question to `store_meta` kept, for the step ``asked``.
 ``core`` makes one save under a token, as the door asks for it, and can be ended at one point of its transaction.
 Where the environment names the engine's test binary (`write_conformance.planned.BINARY`), the core's own transaction
 commits that save.
@@ -19,6 +20,7 @@ import fcntl
 import inspect
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -199,6 +201,36 @@ def files_before_advice(vault: Path) -> None:
         return work(*arguments)
 
     vocabulary_delivery._carrier_work = waited
+
+
+#: What this process's connections ran, each with its thread and its values, in the role ``watched``.
+RAN: list[tuple[int, str]] = []
+_SAVES = ("INSERT INTO store_audit", "INSERT INTO txns")
+_ASKED = re.compile(r"\bkey\s*(?:=|[<>]=?|LIKE|IN)\s*\(?\s*((?:'(?:[^']|'')*'[\s,]*)+)", re.IGNORECASE)
+
+
+def watch_statements() -> None:
+    connect = sqlite3.connect
+
+    def ran(sql: str) -> None:
+        if "store_meta" in sql or sql == "COMMIT" or sql.startswith(_SAVES):
+            RAN.append((threading.get_ident(), sql))
+
+    def watched(*arguments: Any, **options: Any) -> sqlite3.Connection:
+        made = connect(*arguments, **options)
+        made.set_trace_callback(ran)
+        return made
+
+    sqlite3.connect = watched
+
+
+def keys_asked() -> list[str]:
+    """The keys of `store_meta` that the thread which saved asked for, up to the save's COMMIT."""
+    first, thread = next((at, thread) for at, (thread, sql) in enumerate(RAN) if sql.startswith(_SAVES))
+    last = next(at for at, ran in enumerate(RAN) if at > first and ran == (thread, "COMMIT"))
+    asked = [sql for asker, sql in RAN[:last] if asker == thread and not sql.startswith(("INSERT", "UPDATE", "DELETE"))]
+    return sorted({key.replace("''", "'") for sql in asked for keys in _ASKED.findall(sql)
+                   for key in re.findall(r"'((?:[^']|'')*)'", keys)})
 
 
 def outside_call(vault: Path, name: str, arguments: dict[str, Any]) -> Any:
@@ -443,6 +475,11 @@ async def serve(root: Path, build: bool) -> None:
                 meta = {command_surface.MCP_IDEMPOTENCY_META_KEY: step[3]} if step[3:] else None
                 reply = (await door.call(step[1], step[2], meta=meta)).envelope()
                 answer(await asyncio.to_thread(named, vault, reply))
+            elif kind == "asked":
+                RAN.clear()
+                meta = {command_surface.MCP_IDEMPOTENCY_META_KEY: step[3]}
+                reply = (await door.call(step[1], step[2], meta=meta)).envelope()
+                answer({"reply": reply, "keys": keys_asked()})
             elif kind == "outside":
                 answer(await asyncio.to_thread(outside_call, vault, step[1], step[2]))
             elif kind == "settle":
@@ -545,4 +582,6 @@ if __name__ == "__main__":
     elif role == "core":
         core(workdir)
     else:
+        if role == "watched":
+            watch_statements()
         asyncio.run(serve(workdir, build=role == "build"))

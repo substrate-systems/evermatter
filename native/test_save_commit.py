@@ -31,6 +31,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: E402, F4
 from test_store_save_settling import (  # noqa: E402, F401
     NOTE,
     PAGE,
+    RECORD,
     Process,
     copies,
     landed_once,
@@ -38,11 +39,11 @@ from test_store_save_settling import (  # noqa: E402, F401
     service,
     template,
 )
-from test_store_second_writer import _note, arranged  # noqa: E402
+from test_store_second_writer import _note, arranged, refusal, serve  # noqa: E402
 from write_conformance import planned  # noqa: E402
 
 from evermatter import save_protocol, semantic_units, state_paths  # noqa: E402
-from evermatter.collection_store import connection  # noqa: E402
+from evermatter.collection_store import authority, connection  # noqa: E402
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -163,6 +164,89 @@ def in_store(root: Path, sql: str, *arguments: Any) -> list[tuple]:
     file = root / "state" / state_paths.vault_state_key(root / "vault") / connection.STORE_FILENAME
     with closing(sqlite3.connect(file)) as store, store:
         return store.execute(sql, arguments).fetchall()
+
+
+def an_export(root: Path) -> str:
+    """The intent of an export that was interrupted, as `collection_store.export` leaves it."""
+    file, = (root / "vault").rglob("_Collections/mode.json")  # the service knows the vault's layout, this process does not
+    marker = file.read_text(encoding="utf-8")
+    parts = ("collection_id", "manifest_path", "source_path")
+    return json.dumps({
+        "version": 2, "kind": authority.EXPORT, "request_id": "export:interrupted", "plan_id": "unpublished-export",
+        "expected_marker": marker, "why": "Return to files.", "exported_at": "20260210T000000Z",
+        "collections": [{part: entry[part] for part in parts} for entry in json.loads(marker)["collections"]],
+    })
+
+
+#: The rows of `store_meta` that forbid every save, as `FENCES` of `save/txn.rs` has them: a value that does it, and
+#: the code of Python's refusal.
+FENCES = {
+    "replica_divergence": (lambda _root: '{"reason": "another replica wrote the store"}', "COLLECTION_STORE_DIVERGED"),
+    "diverged": (lambda _root: "1", "COLLECTION_STORE_DIVERGED"),
+    "records_summary_disabled": (lambda _root: "1", "COLLECTION_STORE_DISABLED"),
+    authority.PENDING_CREATE: (an_export, "COLLECTION_STORE_EXPORT_PENDING"),
+}
+#: The rows that a save of Python asks for and that forbid nothing: what the store is, and how far its commits and its
+#: passes have come. The last two are the ends of the range that a read of all the other rows leaves out.
+ASKED_TOO = {
+    "commit_seq", "instance_id", "lease_epoch", "lineage", "schema_version", "store_head_hash", "store_id",
+    "core.commits", "core.revisions", "vault_store_overlay_revision", "vault_store_registry_revision",
+    "legacy-original:", "legacy-original;",
+}
+
+
+def test_no_writer_saves_past_a_row_that_forbids_it(template):  # noqa: F811
+    """Catches a save of the core that lengthens one of two copies of the store while the owner has still to choose, and
+    one into a store that goes back to files. The row comes when the core has its plan and is about to write."""
+    def begin(at: str, value: str) -> None:
+        in_store(root, "INSERT INTO store_meta(key, value) VALUES (?, ?)", at, value)
+
+    def end(at: str) -> None:
+        in_store(root, "DELETE FROM store_meta WHERE key = ?", at)
+
+    def ended(process: Process) -> None:
+        process.child.kill()
+        process.child.wait(60)
+
+    tool, arguments, _key = OBSERVE
+    with arranged(template) as (root, url):
+        running = serve(root, url)
+        try:
+            assert running.ask("settle")
+            before = held(running)
+            for fence, (value, code) in FENCES.items():
+                token, asked = save_protocol.new_token(), (tool, arguments, f"core-{fence}")
+                assert running.ask("core", "late", token, None, *asked) == "late", fence
+                begin(fence, value(root))
+                assert running.ask("go") == {"refused": "store_diverged"}, fence
+                end(fence)
+                assert held(running) == before, fence
+                if fence == authority.PENDING_CREATE:  # a service asks for it when it takes the store
+                    ended(running)
+                begin(fence, value(root))
+                if fence == authority.PENDING_CREATE:
+                    running = serve(root, url)
+                assert refusal(running.ask("call", tool, arguments, f"python-{fence}")) == code, fence
+                end(fence)
+                assert {**held(running), "store_meta": None} == {**before, "store_meta": None}, fence
+            ended(running)
+            running = serve(root, url)
+            landed_once(running, token, call=asked, reply=running.ask("call", *asked))
+        finally:
+            ended(running)
+
+
+@pytest.mark.parametrize("call", [OBSERVE, RECORD], ids=["unit", "row"])
+def test_python_asks_for_no_row_that_the_core_does_not_know(template, call):  # noqa: F811
+    """Catches a new row by which Python refuses a save, which the core would save past. A row that is named here either
+    forbids a save, and then belongs into both lists above and into the core's, or forbids nothing."""
+    with arranged(template) as (root, url), Process("watched", root, url) as process:
+        process.answer()
+        said = process.ask("asked", *call)
+    assert refusal(said["reply"]) is None, said["reply"]
+    asked = set(said["keys"])
+    assert asked >= FENCES.keys() - {authority.PENDING_CREATE}, "the watch does not see what a save asks for"
+    assert asked - FENCES.keys() <= ASKED_TOO, sorted(asked - FENCES.keys() - ASKED_TOO)
 
 
 def test_a_save_leaves_what_the_store_says_about_its_names_as_pythons_save_does(template):  # noqa: F811

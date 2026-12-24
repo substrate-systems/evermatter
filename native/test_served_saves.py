@@ -41,9 +41,10 @@ NESTED = {"save_episode": {"Python: add_observation page_unported"}}
     # A new header of an entity stays with Python, and so does a page that becomes one whose relations are reviewed.
     ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported",
                    "vault_layout", "Python: create_note vault_layout"}),
-    # An older page that another writer left, or that names pages already, stays with Python, and so does an entity.
+    # An older page that another writer left, or that names pages already, stays with Python, and so does an entity. The
+    # index pages do not count such a page, so the next new note is Python's too.
     ("supersede_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported", "vault_layout",
-                        "Python: add_observation page_unported"}),
+                        "Python: add_observation page_unported", "Python: create_note vault_layout"}),
     ("save_episode", {"args_unported", "derivation_behind", "registry_skew", "Python: add_observation args_unported"}),
     ("add_record", {"args_unported"}),
     ("edit_record", {"args_unported"}),
