@@ -366,7 +366,7 @@ _PLANNING_CAPTURE = (
 #: report that the work rests on counts too, because nobody else keeps it. The activation block carries
 #: it with the baseline doctrine; the rest stays in bootstrap.
 _ADOPTION_TRIGGER = (
-    "Keep the exact bytes of every generated file you hand the user or helper report you use under proactive_capture: "
+    "Keep the exact bytes of every generated file you hand the user or helper report used under proactive_capture: "
     "Source/Evidence by role, not MIME; drafts ephemeral."
 )
 

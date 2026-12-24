@@ -121,7 +121,7 @@ SAMPLES = {
         "reason": "The cask count agrees.", "validate_only": True,
     },
     "observe_memory:remove": {
-        "operation": "remove", "path": LAMP, "unit": "oil", "reason": "The keepers retired the lamp.", "validate_only": True,
+        "operation": "remove", "path": LAMP, "unit_ref": "$oil", "reason": "The keepers retired the lamp.", "validate_only": True,
     },
     # A relocation previews with validate_only: the destination page and the home unit's reference.
     "observe_memory:move": {
