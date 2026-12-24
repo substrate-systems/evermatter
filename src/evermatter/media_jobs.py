@@ -24,7 +24,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import cloud_cell, held_fs, media_brakes, media_engines, reserved_paths, speech_tracks
+from . import (
+    __version__,
+    cloud_cell,
+    held_fs,
+    media_brakes,
+    media_engines,
+    reserved_paths,
+    speech_tracks,
+)
 from .asr_facts import AsrFacts
 from .asr_runtime import COMPUTE_RUNTIME_MARKERS, is_compute_runtime_failure
 from .capture_metadata import CaptureFacts
@@ -140,15 +148,19 @@ CHILD_CRASHED = "child_crashed"
 _CHILD_CRASHED_RETURN = "a new Evermatter release retries the file by itself; to try it sooner, "
 CHILD_CRASHED_ACTION = _CHILD_CRASHED_RETURN + "retry it"
 CHILD_CRASHED_REPROCESS_ACTION = _CHILD_CRASHED_RETURN + "reprocess the file again"
-#: No pass could read the picture within its limits in `MAX_UNREAD_TRIES` tries (`ocr_models.OcrStopped`).
-#: It waits for a person: a retry, or a new request for a reprocess row, starts it again.
+#: No pass read the picture or the document within its limits (`ocr_models.OcrStopped`). It waits for a
+#: person: a retry, or a new request for a reprocess row, reads it again with `REQUESTED_TIME`.
 READING_LIMIT = "reading_limit"
-MAX_UNREAD_TRIES = 2
-READING_LIMIT_ERROR = "PictureNotRead: no reading of this picture ended within its time limits, in two tries"
-READING_LIMIT_ACTION = "check that the picture opens and shows text, then retry"
-#: After this many readings that began and never ended, or crashes of the media process, a picture takes the
-#: short way: its next reading leaves out the pass with all listed models.
-_UNENDED_READINGS = 2
+READING_LIMIT_ERROR = "ReadingStopped: no reading of this file ended within its time limits"
+READING_KEPT_ERROR = "ReadingStopped: the new reading was stopped at its time limits, so the earlier, complete text stays"
+_READING_LIMIT_CHECK = "check that the file opens and shows text; to read it with four times the usual time, "
+READING_LIMIT_ACTION = _READING_LIMIT_CHECK + "retry it"
+READING_LIMIT_REPROCESS_ACTION = _READING_LIMIT_CHECK + "reprocess the file again"
+#: A reading that a person asked for has this many times the usual limits.
+REQUESTED_TIME = 4
+#: After this many crashes of the media process a picture takes the short way: its next reading leaves out the
+#: pass with all listed models. It also does after a try in which no pass ended within the limits.
+_CRASHES_TO_SHORT = 2
 #: Reasons a tenant sees only as waiting: nothing for a person to repair or retry.
 _WAITING_REASONS = frozenset({MEMORY_BLOCKED, ENGINE_DISABLED})
 #: Reasons whose rows return by themselves, as a SQL list of these constants.
@@ -725,6 +737,11 @@ class MediaJob:
     preview_receipt_id: str | None = None
     # The failure to retain if a receipt-only claim proves there is no matching record.
     preview_finish_error: str | None = None
+    # How this claim's OCR starts (`ocr_models.ReadingStart`), as the row's counts decide it, so that the reading
+    # itself opens no ledger; and whether an earlier try read nothing within its limits.
+    short_reading: bool = False
+    reading_factor: int = 1
+    reading_stopped: bool = False
     # Why the row's declaration of tracks cannot be read; the worker fails this job with it, and the queue goes on.
     tracks_unreadable: str | None = None
 
@@ -732,6 +749,20 @@ class MediaJob:
 def _tracks_text(tracks: tuple[speech_tracks.Track, ...] | None) -> str | None:
     """A declaration of tracks as a job row keeps it: the same data as the sidecar's (`speech_tracks.as_data`)."""
     return None if tracks is None else json.dumps(speech_tracks.as_data(tracks), ensure_ascii=False)
+
+
+def _reading_start(row: Any) -> dict[str, Any]:
+    """The `MediaJob` fields that say how the OCR of this row's file starts; a row without the counts starts in full."""
+    held = row.keys()
+    full = int(row["full_reading"]) if "full_reading" in held else 0
+    unread = int(row["readings_unread"]) if "readings_unread" in held else 0
+    # As in `record_crash_stop`, only the crashes under this release count.
+    crashes = int(row["crash_stops"]) if "crash_stops" in held and row["crash_release"] == __version__ else 0
+    return {
+        "short_reading": not full and (unread > 0 or crashes >= _CRASHES_TO_SHORT),
+        "reading_factor": max(1, full),
+        "reading_stopped": unread > 0,
+    }
 
 
 @dataclass(frozen=True)
@@ -1406,9 +1437,10 @@ class MediaJobStore:
         `memory_stops` counts consecutive memory stops and `memory_soft_stops` those
         of them that were pressure stops, not the child's own hard-limit failure.
         `timeout_stops` counts the watchdog's stops apart from both, and `crash_stops` the
-        crashes of the media process under the release in `crash_release`. `readings_begun` counts
-        the readings of a picture that ran for a while and never ended, and `readings_unread` the
-        tries in which no pass read it within its limits. `blocked_reason`
+        crashes of the media process under the release in `crash_release`. `readings_unread` counts
+        the tries in which no pass read a picture within its limits. `full_reading` is 0 when those counts
+        decide how the next reading starts; otherwise that reading takes the full way with this many
+        times the usual limits. `blocked_reason`
         and `blocked_context` say why a row is blocked and what that verdict depended on.
         """
         columns = {
@@ -1427,10 +1459,10 @@ class MediaJobStore:
             conn.execute("ALTER TABLE jobs ADD COLUMN crash_stops INTEGER NOT NULL DEFAULT 0")
         if "crash_release" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN crash_release TEXT")
-        if "readings_begun" not in columns:
-            conn.execute("ALTER TABLE jobs ADD COLUMN readings_begun INTEGER NOT NULL DEFAULT 0")
         if "readings_unread" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN readings_unread INTEGER NOT NULL DEFAULT 0")
+        if "full_reading" not in columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN full_reading INTEGER NOT NULL DEFAULT 0")
         if "blocked_context" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN blocked_context TEXT")
         if "blocked_reason" not in columns:
@@ -1592,6 +1624,8 @@ class MediaJobStore:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, NULL)
                     ON CONFLICT(job_key) DO UPDATE SET
                         do_ocr = MAX(jobs.do_ocr, excluded.do_ocr),
+                        readings_unread = CASE WHEN jobs.do_ocr THEN jobs.readings_unread ELSE 0 END,
+                        full_reading = CASE WHEN jobs.do_ocr THEN jobs.full_reading ELSE 0 END,
                         ocr_generation = jobs.ocr_generation + excluded.do_ocr,
                         do_clip = MAX(jobs.do_clip, excluded.do_clip),
                         do_reembed = MAX(jobs.do_reembed, excluded.do_reembed),
@@ -1861,8 +1895,8 @@ class MediaJobStore:
                     INSERT INTO jobs (
                         job_key, binary_rel, sidecar_rel, media_type, do_ocr, state, attempts,
                         ocr_generation, reprocess, language, language_mode, diarize, tracks,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, 1, 'pending', 0, 1, ?, ?, ?, ?, ?, ?, ?)
+                        full_reading, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 1, 'pending', 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         key,
@@ -1874,6 +1908,7 @@ class MediaJobStore:
                         language_mode,
                         job.diarize,
                         _tracks_text(job.tracks),
+                        REQUESTED_TIME,
                         now,
                         now,
                     ),
@@ -1887,10 +1922,11 @@ class MediaJobStore:
                         state = 'pending', ocr_generation = ocr_generation + 1, last_error = NULL,
                         blocked_reason = NULL, blocked_context = NULL, memory_stops = 0,
                         memory_soft_stops = 0, timeout_stops = 0, crash_stops = 0, crash_release = NULL,
-                        readings_begun = 0, readings_unread = 0, updated_at = ?
+                        readings_unread = 0, full_reading = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (int(reprocess), language, language_mode, job.diarize, _tracks_text(job.tracks), now, row_id),
+                    (int(reprocess), language, language_mode, job.diarize, _tracks_text(job.tracks),
+                     REQUESTED_TIME, now, row_id),
                 )
             conn.commit()
             return row_id
@@ -2042,7 +2078,8 @@ class MediaJobStore:
         revision_clause = ""
         state_clause = ""
         params: list[object] = [
-            state, (error or "")[:1000] or None, blocked_reason, blocked_context, time.time(), job_id
+            state, (error or "")[:1000] or None, blocked_reason, blocked_context,
+            blocked_reason == READING_LIMIT, time.time(), job_id
         ]
         if isinstance(job, MediaJob):
             revision_clause = " AND claim_revision = ?"
@@ -2053,7 +2090,8 @@ class MediaJobStore:
             with conn:
                 return conn.execute(
                     "UPDATE jobs SET state = ?, last_error = ?, blocked_reason = ?, "
-                    "blocked_context = ?, updated_at = ? WHERE id = ?"
+                    "blocked_context = ?, readings_unread = CASE WHEN ? THEN 0 ELSE readings_unread END, "
+                    "updated_at = ? WHERE id = ?"
                     + revision_clause
                     + state_clause
                     + " AND NOT EXISTS (SELECT 1 FROM media_job_results "
@@ -2095,12 +2133,14 @@ class MediaJobStore:
 
     def return_for_retry(
         self, job: MediaJob, reason: str | None = None, *, preview_finish_error: str | None = None,
+        reading_stopped: bool = False,
     ) -> bool:
-        """Return a claim whose hydration or preview acknowledgement could not finish.
+        """Return a claim whose hydration, OCR or preview acknowledgement could not finish.
 
         Hydration refusal refunds its attempt and keeps speech progress. A preview
         acknowledgement preserves the codec attempt count and resumes only the receipt.
         Both release the pin, and the row's error explains the wait until the next claim.
+        `reading_stopped` counts a try in which no OCR pass ended within its limits.
         """
         if job.id is None:
             return False
@@ -2111,10 +2151,12 @@ class MediaJobStore:
                 return conn.execute(
                     "UPDATE jobs SET state = 'pending', attempts = MAX(0, attempts - ?), pinned = 0, "
                     f"hydrated = 0, retry_at = ? + {_RETRY_WAIT_SQL}, returns = returns + 1, "
-                    "preview_finish_error = ?, last_error = ?, updated_at = ? "
+                    "preview_finish_error = ?, last_error = ?, updated_at = ?, "
+                    "readings_unread = readings_unread + ?, full_reading = CASE WHEN ? THEN 0 ELSE full_reading END "
                     "WHERE id = ? AND state = 'running' AND claim_revision = ?",
                     (int(preview_finish_error is None), now,
-                     preview_finish_error, (reason or "")[:1000] or None, now, job.id, job.claim_revision),
+                     preview_finish_error, (reason or "")[:1000] or None, now,
+                     int(reading_stopped), reading_stopped, job.id, job.claim_revision),
                 ).rowcount == 1
         finally:
             conn.close()
@@ -2201,7 +2243,7 @@ class MediaJobStore:
                     changed = conn.execute(
                         """
                         UPDATE jobs SET state = ?, last_error = ?, blocked_reason = ?,
-                            blocked_context = ?, updated_at = ?
+                            blocked_context = ?, readings_unread = 0, updated_at = ?
                         WHERE id = ? AND state IN ('running', 'blocked', 'failed')
                             AND claim_revision = ?
                         """,
@@ -2346,15 +2388,16 @@ class MediaJobStore:
 
         A release can carry the fix for what killed the media process, so its first start
         tries each such file once more: the job returns with `stop_limit - 1` crashes counted
-        under `release`, so one more crash under it blocks the job again. Only the crash count
-        changes; the memory, watchdog and return counts stay. A job this release blocked stays
+        under `release`, so one more crash under it blocks the job again. That try reads a picture
+        the full way, which the release may have repaired. The memory, watchdog and return counts stay.
+        A job this release blocked stays
         blocked until a retry: `crash_release` names the release that blocked it.
         """
         conn = self._connect()
         try:
             with conn:
                 return conn.execute(
-                    "UPDATE jobs SET state = 'pending', last_error = NULL, crash_stops = ?, "
+                    "UPDATE jobs SET state = 'pending', last_error = NULL, crash_stops = ?, full_reading = 1, "
                     "crash_release = ?, blocked_reason = NULL, blocked_context = NULL, updated_at = ? "
                     "WHERE state = 'blocked' AND blocked_reason = ? AND crash_release IS NOT ? "
                     "AND NOT EXISTS (SELECT 1 FROM media_job_results "
@@ -2373,7 +2416,8 @@ class MediaJobStore:
     ) -> str | None:
         """Apply a stop's counter `assignments` to the still-claimed running job.
 
-        Every stop refunds the job's attempt. A stop whose `progress` offset is past
+        Every stop refunds the job's attempt and ends the larger limit of a reading that a person
+        asked for: the next try comes by itself. A stop whose `progress` offset is past
         the one recorded at the job's last stop (0 when none) counts nothing and
         leaves the job pending. Returns PENDING or the blocked reason the
         stop left, or None when the claim is no longer this job's.
@@ -2389,7 +2433,7 @@ class MediaJobStore:
             if progress is not None and progress > (0 if previous is None else int(previous[0])):
                 assignments, params = _UNCOUNTED_STOP, ()
             changed = conn.execute(
-                "UPDATE jobs SET attempts = MAX(0, attempts - 1), updated_at = ?, "
+                "UPDATE jobs SET attempts = MAX(0, attempts - 1), updated_at = ?, full_reading = 0, "
                 + assignments
                 + " WHERE id = ? AND state = 'running' AND claim_revision = ? "
                 "AND NOT EXISTS (SELECT 1 FROM media_job_results "
@@ -2416,46 +2460,6 @@ class MediaJobStore:
         if row["state"] == PENDING:
             return PENDING
         return str(row["blocked_reason"])
-
-    def takes_short_reading(self, job: MediaJob) -> bool:
-        """Whether this picture's next reading leaves out the pass with all listed models.
-
-        It does after two readings that began and never ended, by a restart or a crash, and after a
-        try in which no pass ended within its limits.
-        """
-        conn = self._connect(readonly=True)
-        try:
-            row = conn.execute(
-                "SELECT max(readings_begun, crash_stops) AS unended, readings_unread FROM jobs WHERE id = ?", (job.id,)
-            ).fetchone()
-            return row is not None and (row["unended"] >= _UNENDED_READINGS or row["readings_unread"] > 0)
-        finally:
-            conn.close()
-
-    def note_reading_begun(self, job: MediaJob) -> None:
-        """Count a reading that has run for a while; only its end takes the count back."""
-        self._count_reading(job, "readings_begun = readings_begun + 1")
-
-    def note_reading_ended(self, job: MediaJob) -> None:
-        """The reading ended with a text or an error, so no restart, crash or limit cut it off."""
-        self._count_reading(job, "readings_begun = 0, readings_unread = 0", "(readings_begun > 0 OR readings_unread > 0)")
-
-    def note_picture_unread(self, job: MediaJob) -> int:
-        """Count a try in which no pass read the picture within its limits, and return the count."""
-        return self._count_reading(job, "readings_begun = 0, readings_unread = readings_unread + 1")
-
-    def _count_reading(self, job: MediaJob, assignment: str, condition: str = "1") -> int:
-        conn = self._connect()
-        try:
-            with conn:
-                conn.execute(
-                    f"UPDATE jobs SET {assignment} WHERE id = ? AND state = 'running' AND claim_revision = ? AND {condition}",
-                    (job.id, job.claim_revision),
-                )
-                row = conn.execute("SELECT readings_unread FROM jobs WHERE id = ?", (job.id,)).fetchone()
-            return 0 if row is None else int(row[0])
-        finally:
-            conn.close()
 
     def running_jobs(self) -> list[MediaJob]:
         """Claimed jobs whose result the child has not handed to the parent."""
@@ -3425,12 +3429,12 @@ class MediaJobStore:
                     changed += conn.execute(
                         "UPDATE jobs SET state = 'pending', last_error = NULL, updated_at = ?, "
                         "memory_stops = 0, memory_soft_stops = 0, timeout_stops = 0, crash_stops = 0, "
-                        "crash_release = NULL, readings_begun = 0, readings_unread = 0, "
+                        "crash_release = NULL, readings_unread = 0, full_reading = ?, "
                         "returns = 0, retry_at = NULL, blocked_reason = NULL, "
                         "blocked_context = NULL WHERE id = ? AND state = ? AND last_error IS ? "
                         "AND NOT EXISTS (SELECT 1 FROM media_job_results "
                         "WHERE media_job_results.job_id = jobs.id)",
-                        (now, job_id, state, error),
+                        (now, REQUESTED_TIME, job_id, state, error),
                     ).rowcount
             return int(changed)
         finally:
@@ -3784,6 +3788,7 @@ class MediaJobStore:
             preview_sha256=row["preview_sha256"] if "preview_sha256" in row.keys() else None,
             preview_receipt_id=row["preview_receipt_id"] if "preview_receipt_id" in row.keys() else None,
             preview_finish_error=row["preview_finish_error"] if "preview_finish_error" in row.keys() else None,
+            **_reading_start(row),
         )
 
     def _row_to_result(self, row: Any) -> MediaJobResult | None:
@@ -4244,6 +4249,9 @@ def tool_status(vault_root: Path | None, *, path: str | None = None) -> dict[str
                     "source": "job", "freshness": "unknown",
                 }
                 break
+        if "incomplete" in recorded:
+            # The text there is, whatever a job does now.
+            result["processing"]["incomplete"] = recorded["incomplete"]
         result["job_inventory"] = {
             "source": "jobs", "coverage": "exact-path",
             "state": "available" if full["available"] else "unavailable",
@@ -4384,6 +4392,8 @@ def _status_job(row: Any) -> dict[str, Any]:
         actions[BLOCKED] = (
             CHILD_CRASHED_REPROCESS_ACTION
             if reason == CHILD_CRASHED
+            else READING_LIMIT_REPROCESS_ACTION
+            if reason == READING_LIMIT
             else actions[BLOCKED].removesuffix(", then retry") + ", then reprocess the file again"
         )
     multilingual_unsupported = state == FAILED and (error or "").startswith("MultilingualUnsupported:")

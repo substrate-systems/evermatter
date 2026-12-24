@@ -32,9 +32,8 @@ import logging
 import os
 import struct
 import tempfile
-import time
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -78,17 +77,14 @@ _PSM_VERTICAL = "5"
 # the deployment's tessdata paths, never a tenant's file name.
 _ALLOCATOR_TOKENS = ("bad_alloc", "malloc", "calloc", "realloc")
 
-# The limit of one pass in seconds of processor time: a base, an amount for each megapixel, and a ceiling. They leave
-# a healthy pass with many models on a dense page at least three times what it needs.
+# The limit of one pass in seconds of processor time: a base, an amount for each megapixel and model, and a ceiling.
+# They leave the slowest synthetic page that was measured at least four times what it needs, so a processor of a quarter
+# of that speed still finishes a healthy pass.
 _PASS_BASE_SECONDS = 60.0
-_PASS_SECONDS_PER_MEGAPIXEL = 10.0
-_PASS_CEILING_SECONDS = 600.0
+_PASS_SECONDS_PER_MEGAPIXEL_AND_MODEL = 2.0
+_PASS_CEILING_SECONDS = 1800.0
 # A picture has the time of two full passes, so the short way after a stopped pass has as much as that pass had.
 _PICTURE_PASSES = 2
-# The clock allows this many times the processor time, for a pass that hangs without working.
-_WALL_FACTOR = 4
-# A reading counts as begun after this many seconds: a restart in the first seconds of a picture costs it nothing.
-_BEGUN_AFTER_SECONDS = 10.0
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -110,16 +106,18 @@ class OcrStopped(OcrFailed):
 
 @dataclass(frozen=True)
 class ReadingStart:
-    """What earlier tries of a picture decide about this one, and who hears that it takes long."""
+    """What the job says about one reading: how it starts and how much time it has."""
 
     #: Skip the pass with all listed models and read with the models of the detected script only.
     short: bool = False
-    #: Called once, when the reading has run for `_BEGUN_AFTER_SECONDS`.
-    begun: Callable[[], None] | None = None
+    #: The limits of this reading are this many times the usual ones. A reading that a person asked for has more.
+    factor: int = 1
+    #: Where the time for the reading ends, on the monotonic clock; None when nothing outside ends the job.
+    until: float | None = None
 
 
-def _pass_seconds(image: Path) -> float:
-    """The processor time one pass over `image` may take; the ceiling for a file whose size is not read."""
+def _pass_seconds(image: Path, models: int) -> float:
+    """The processor time one pass with `models` models over `image` may take; the ceiling when its size is not read."""
     try:
         with image.open("rb") as handle:
             head = handle.read(24)
@@ -128,46 +126,39 @@ def _pass_seconds(image: Path) -> float:
     if len(head) < 24 or not head.startswith(_PNG_SIGNATURE):
         return _PASS_CEILING_SECONDS
     width, height = struct.unpack(">II", head[16:24])
-    return min(_PASS_CEILING_SECONDS, _PASS_BASE_SECONDS + _PASS_SECONDS_PER_MEGAPIXEL * width * height / 1e6)
-
-
-def picture_wall_seconds(image: Path) -> float:
-    """The time on the clock that all reading of `image` may take, the second reader's included."""
-    return _pass_seconds(image) * _PICTURE_PASSES * _WALL_FACTOR
+    size = width * height / 1e6 * models
+    return min(_PASS_CEILING_SECONDS, _PASS_BASE_SECONDS + _PASS_SECONDS_PER_MEGAPIXEL_AND_MODEL * size)
 
 
 class _Budget:
-    """What is left of one picture's limit, over all its passes and script detection."""
+    """What one picture has used of its limit, over all its passes and script detection.
 
-    def __init__(self, image: Path, begun: Callable[[], None] | None = None) -> None:
-        self._pass = _pass_seconds(image)
-        self._left = self._pass * _PICTURE_PASSES
-        self._started = time.monotonic()
-        self._deadline = self._started + self._left * _WALL_FACTOR
-        self._begun = begun
+    The picture's limit is that of two passes with the most models asked for so far.
+    """
+
+    def __init__(self, image: Path, start: ReadingStart) -> None:
+        self._image = image
+        self._start = start
+        self._longest = 0.0
+        self._spent = 0.0
         #: Whether any pass, detection included, was stopped.
         self.stopped = False
 
-    def run(self, cmd: str, args: list[str]) -> ocr_process.Finished:
-        processor = min(self._pass, self._left)
-        limit = ocr_process.Limit(processor, min(processor * _WALL_FACTOR, self._deadline - time.monotonic()))
-        if limit.processor <= 0 or limit.wall <= 0:
-            self.stopped = True
-            raise OcrStopped("the picture's whole limit is spent")
+    def run(self, cmd: str, args: list[str], models: int = 1) -> ocr_process.Finished:
+        one = _pass_seconds(self._image, models) * self._start.factor
+        self._longest = max(self._longest, one)
+        left = self._longest * _PICTURE_PASSES - self._spent
         try:
-            result = _run(cmd, args, limit, self._tick)
+            if left <= 0:
+                raise OcrStopped("the picture's whole limit is spent")
+            result = _run(cmd, args, ocr_process.Limit(min(one, left), self._start.until))
         except OcrStopped as stop:
             self.stopped = True
             if isinstance(stop.__cause__, ocr_process.Stopped):
-                self._left -= stop.__cause__.processor
+                self._spent += stop.__cause__.processor
             raise
-        self._left -= result.processor
+        self._spent += result.processor
         return result
-
-    def _tick(self) -> None:
-        if self._begun is not None and time.monotonic() - self._started >= _BEGUN_AFTER_SECONDS:
-            begun, self._begun = self._begun, None
-            begun()
 
 
 @dataclass(frozen=True)
@@ -185,13 +176,11 @@ class Model:
         return self.name.rsplit("/", 1)[-1]
 
 
-def _run(
-    cmd: str, args: list[str], limit: ocr_process.Limit | None = None, tick: Callable[[], None] | None = None
-) -> ocr_process.Finished:
+def _run(cmd: str, args: list[str], limit: ocr_process.Limit | None = None) -> ocr_process.Finished:
     """Run Tesseract on one thread within `limit`; without one, a call that reads no picture gets the base."""
-    limit = limit or ocr_process.Limit(_PASS_BASE_SECONDS, _PASS_BASE_SECONDS * _WALL_FACTOR)
+    limit = limit or ocr_process.Limit(_PASS_BASE_SECONDS)
     try:
-        result = ocr_process.run([cmd, *args], limit, env={**os.environ, "OMP_THREAD_LIMIT": "1"}, tick=tick)
+        result = ocr_process.run([cmd, *args], limit, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
     except FileNotFoundError as error:
         raise OcrUnavailable(f"Tesseract binary not found: {cmd}") from error
     except ocr_process.Stopped as stop:
@@ -511,7 +500,7 @@ def _read(cmd: str, image: Path, lang: str | None, psm: str, workdir: Path, budg
     args = [str(image), str(base), "--psm", psm, "-c", "preserve_interword_spaces=1"]
     if lang:
         args[2:2] = ["-l", lang]
-    budget.run(cmd, [*args, "txt", "tsv"])
+    budget.run(cmd, [*args, "txt", "tsv"], (lang or "").count("+") + 1)
     text = base.with_suffix(".txt").read_text(encoding="utf-8", errors="replace").strip()
     words: list[OcrWord] = []
     with base.with_suffix(".tsv").open(encoding="utf-8", errors="replace", newline="") as tsv:
@@ -619,7 +608,7 @@ def read_image(
     `OcrStopped` when no pass ended within the limits.
     """
     start = start or ReadingStart()
-    budget = _Budget(image, start.begun)
+    budget = _Budget(image, start)
     models = installed_models(cmd)
     always = always_read(models).reading if combined else ()  # empty unless the list applies
     readings: list[OcrReading] = []

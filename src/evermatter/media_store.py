@@ -1238,7 +1238,7 @@ def _unavailable_original(path: str) -> dict[str, object]:
 
 
 def _processing_status_row(vault: Path, path: str | Path) -> dict[str, object]:
-    from . import media_processing
+    from . import media_processing, ocr_facts, preserve
     from .vault import parse_frontmatter
 
     try:
@@ -1260,10 +1260,14 @@ def _processing_status_row(vault: Path, path: str | Path) -> dict[str, object]:
             processing = "unknown"
         elif processing is None:
             processing = "completed" if completed else "unknown"
+        incomplete = None
+        if completed and ocr_facts.ocr_text_incomplete(fields.get("extracted_by")):
+            incomplete = ocr_facts.incomplete_reason(preserve.extracted_text(text))
         return {"path": relative, "sidecar_path": snapshot.sidecar_path.relative_to(vault).as_posix(),
                 # 'stored' is the processing-status state fixed by the spec.
                 "state": "stored" if snapshot.state == "evicted" else snapshot.state,
-                "original_state": snapshot.state, "processing_state": processing}
+                "original_state": snapshot.state, "processing_state": processing,
+                **({} if incomplete is None else {"incomplete": incomplete})}
     except (OSError, ValueError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError):
         return _unavailable_original(relative)
 

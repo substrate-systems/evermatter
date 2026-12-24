@@ -1,8 +1,9 @@
 """Run one external reading program inside limits, at a low priority, and end it with every child of its own.
 
-The limit that decides is processor time, so a busy machine does not stop a program that works. A wall-clock
-limit beside it ends one that hangs without working. The program stays in the process group of its caller, so
-whoever stops the media process and its tools as a group still reaches it.
+The limit that decides is processor time, so a busy machine does not stop a program that works. A program that
+hangs is one whose processor time did not grow over many looks in a row. Looks are counted and not the clock, so
+neither a crowded machine nor one that slept ends a healthy program. The program stays in the process group of its
+caller, so whoever stops the media process and its tools as a group still reaches it.
 
 Each platform measures, lowers and ends a process its own way; `_Posix` and `_Windows` hold those parts.
 """
@@ -16,7 +17,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol
@@ -25,8 +26,11 @@ log = logging.getLogger(__name__)
 
 #: The niceness of a reading, the value `runtime_resources.lower_background_priority` gives the media process.
 _LOW_NICENESS = 10
-#: Longest wait between two looks at a running program.
+#: The wait between two looks at a running program.
 _POLL_SECONDS = 1.0
+#: A program that did no work over this many looks in a row hangs: ten minutes of looks. A look that could not
+#: measure counts as one that saw no work, so a program that nobody can measure ends as well.
+_IDLE_LOOKS = 600
 _END_WAIT_SECONDS = 10.0
 _PROC = Path("/proc")
 
@@ -35,8 +39,8 @@ _PROC = Path("/proc")
 class Limit:
     #: Seconds of processor time, over the program and its children.
     processor: float
-    #: Seconds on the clock.
-    wall: float
+    #: Where the caller's own time ends, on the monotonic clock; None when it has no end.
+    until: float | None = None
 
 
 @dataclass(frozen=True)
@@ -44,7 +48,7 @@ class Finished:
     returncode: int
     stdout: str
     stderr: str
-    #: Processor seconds the run took, never less than it really took while the program uses one thread.
+    #: Processor seconds at the last look, so up to one look less than the whole run took.
     processor: float
 
 
@@ -203,44 +207,39 @@ def _descendants(table: Mapping[int, tuple[int, float]], root: int) -> list[int]
     return found
 
 
-def run(
-    command: Sequence[str], limit: Limit, *, env: Mapping[str, str] | None = None, tick: Callable[[], None] | None = None
-) -> Finished:
-    """Run `command` and return what it wrote. Raises `Stopped` when it reached `limit`.
+def run(command: Sequence[str], limit: Limit, *, env: Mapping[str, str] | None = None) -> Finished:
+    """Run `command` and return what it wrote. Raises `Stopped` when it reached `limit` or hangs.
 
-    `tick` is called at each look at the running program, so a caller can note a run that takes long. The output
-    goes to files: a child that outlives the program could hold a pipe open for ever.
+    The output goes to files: a child that outlives the program could hold a pipe open for ever.
     """
     platform = _platform()
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        begun = seen = time.monotonic()
         process = subprocess.Popen(  # noqa: S603 - the caller's resolved program
             list(command), stdout=out, stderr=err, env=None if env is None else dict(env), **platform.options()
         )
-        spent = 0.0
-        poll = min(_POLL_SECONDS, max(0.02, limit.processor / 20))
+        spent, idle = 0.0, 0
         try:
             platform.started(process, limit)
             while True:
+                left = _POLL_SECONDS if limit.until is None else min(_POLL_SECONDS, limit.until - time.monotonic())
                 try:
-                    returncode = process.wait(timeout=max(0.0, min(poll, begun + limit.wall - time.monotonic())))
+                    returncode = process.wait(timeout=max(0.0, left))
                     break
                 except subprocess.TimeoutExpired:
                     pass
-                now = time.monotonic()
                 measured = platform.processor_seconds(process)
-                if measured is not None:
-                    spent, seen = max(spent, measured), now
+                idle = 0 if measured is not None and measured > spent else idle + 1
+                spent = max(spent, measured or 0.0)
                 if spent >= limit.processor:
                     raise Stopped(f"stopped after {spent:.0f} s of processor time, its limit", spent)
-                if now - begun >= limit.wall:
-                    raise Stopped(f"stopped after {now - begun:.0f} s, its limit on the clock", spent)
-                if tick is not None:
-                    tick()
+                if idle >= _IDLE_LOOKS:
+                    raise Stopped(f"stopped because it did no work over {idle} looks", spent)
+                if limit.until is not None and time.monotonic() >= limit.until:
+                    raise Stopped("stopped at the end of the time that its job has", spent)
         except BaseException:
             _end(platform, process)
             raise
-        return Finished(returncode, _text(out), _text(err), spent + time.monotonic() - seen)
+        return Finished(returncode, _text(out), _text(err), spent)
 
 
 def _end(platform: _Platform, process: subprocess.Popen[bytes]) -> None:

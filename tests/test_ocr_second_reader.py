@@ -228,7 +228,7 @@ def test_a_scanned_pdf_page_never_starts_the_reader_process(reader: Harness, tmp
     monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True, start=None: POOR)
     monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", "tesseract")
 
-    assert extract._ocr_pdf_page(SimpleNamespace(close=lambda: None)) == POOR.text
+    assert extract._ocr_pdf_page(SimpleNamespace(close=lambda: None)) == (POOR.text, False)
     assert reader.starts() == 0
 
 

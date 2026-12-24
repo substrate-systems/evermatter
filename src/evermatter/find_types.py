@@ -62,10 +62,16 @@ def without_low_confidence_ocr(body: str, frontmatter: Mapping[str, Any]) -> str
 
 def searched_media_body(body: str, frontmatter: Mapping[str, Any]) -> str:
     """`body` as every search field reads a media page: without the withheld OCR words, and with its current
-    readings beside the text, which no longer holds the base words they correct (`media_readings.searched_body`)."""
-    from . import media_readings
+    readings beside the text, which no longer holds the base words they correct (`media_readings.searched_body`).
+    The lines that say a reading was stopped are no text of the file, so a search finds no page by them."""
+    from . import media_readings, ocr_facts
 
-    return media_readings.searched_body(without_low_confidence_ocr(body, frontmatter), frontmatter)
+    searched = media_readings.searched_body(without_low_confidence_ocr(body, frontmatter), frontmatter)
+    # A note that quotes such a line keeps it: only a media page, a further part of one and a kept older text have them.
+    if not {"media_type", "part_of", "extracted_by"}.isdisjoint(frontmatter):
+        # Last, because the readings count their places in the text with these lines.
+        searched = ocr_facts.without_notices(searched)
+    return searched
 
 
 @dataclass
@@ -291,7 +297,7 @@ class ParsedPage:
 
     @property
     def picture_label(self) -> str | None:
-        """The label a picture's hit reads as (`picture_terms.label`); None for any other page. Never searched."""
+        """The label the hit of a picture or an incomplete document reads as (`picture_terms.label`). Never searched."""
         from . import picture_terms
 
         return picture_terms.label(self.frontmatter, self.rel_path)

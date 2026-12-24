@@ -692,7 +692,7 @@ def test_pdf_text_names_each_page_including_a_page_read_by_ocr(
     pdf = make_pdf(
         tmp_path / "case.pdf", ["The first page holds enough text.", "", "The third page holds more text."]
     )
-    monkeypatch.setattr(extract, "_ocr_pdf_page", lambda _page: "scanned words")
+    monkeypatch.setattr(extract, "_ocr_pdf_page", lambda _page: ("scanned words", False))
 
     result = extract._extract_pdf(pdf)
 
@@ -1451,7 +1451,7 @@ def test_a_scanned_pdf_page_reaches_tesseract_as_dark_text_on_white_at_the_ocr_r
 
     document = pdfium.PdfDocument(pdf)
     try:
-        assert extract._ocr_pdf_page(document[0]) == "harbour lantern"
+        assert extract._ocr_pdf_page(document[0]) == ("harbour lantern", False)
     finally:
         document.close()
 

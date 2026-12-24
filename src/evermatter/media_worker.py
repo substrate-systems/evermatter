@@ -57,6 +57,7 @@ from . import (
     media_publication,
     media_slot_client,
     media_types,
+    ocr_facts,
     ocr_models,
     originals,
     preserve,
@@ -156,6 +157,8 @@ _FOLLOWER_RECHECK_SECONDS = 5.0
 #: enough that a stuck deployment is quiet; short enough that fixing the URL
 #: takes effect without a restart (#550).
 _CONTRACT_ABSENT_RECHECK_SECONDS = 300.0
+#: The part of the watchdog's time (`media_brakes`) that the OCR of one picture may take.
+_READING_SHARE = 0.75
 _TRANSIENT_EXIT_CODE = 75
 _LOCK_UNAVAILABLE_EXIT_CODE = 76
 #: The child hit its data-segment limit. Under the brakes every child runs one job
@@ -445,6 +448,11 @@ class _ProcessOutcome:
     state: str
     error: str | None = None
     blocked_reason: str | None = None
+
+
+def _has_whole_text(completed: str) -> bool:
+    """Whether the text of a completed sidecar comes from a reading that was not stopped."""
+    return not ocr_facts.ocr_text_incomplete(parse_frontmatter(completed)[0].get("extracted_by"))
 
 
 def _settle_known_preview(store: MediaJobStore, job: _Job, error: str | None) -> _ProcessOutcome:
@@ -744,6 +752,8 @@ class MediaWorker:
         self._layout_failure: str | None = None
         self._authority_backoff = _FOLLOWER_RECHECK_SECONDS
         self._child_started_at = 0.0
+        #: Where the time for a picture's OCR ends in this process; None where no watchdog ends the job.
+        self.reading_until: float | None = None
         self._engine_waits: list[_Job] = []
         #: The thread that writes the boot-time diarization readiness line; None before `start`.
         self._readiness_thread: threading.Thread | None = None
@@ -1260,23 +1270,17 @@ class MediaWorker:
             # The second OCR reader never reads a video's scene frame.
             if (accepts_kwargs or "scene_frame" in signature.parameters) and preserve.is_scene_frame(claimed_content):
                 kwargs["scene_frame"] = True
-            start = None
-            if job.media_type == "image" and (accepts_kwargs or "reading_start" in signature.parameters):
-                start = kwargs["reading_start"] = self._reading_start(job)
+            if job.media_type in {"image", "pdf"} and (accepts_kwargs or "reading_start" in signature.parameters):
+                # A document has no end here: its other pages would be rendered and lost after it.
+                kwargs["reading_start"] = ocr_models.ReadingStart(
+                    job.short_reading, job.reading_factor, self.reading_until if job.media_type == "image" else None
+                )
             with media_store.logical_view(self._vault_root, job.binary_path) as view:
                 supplied = self._compare_before_transcription(
                     job, view, claimed_content, reprocessing=reprocessing, diarize=diarize, tracks=tracks
                 )
                 if supplied is None:
-                    try:
-                        result = extract.extract_text(view, **kwargs)
-                    except ocr_models.OcrStopped:
-                        raise  # counted as an unread picture below
-                    except Exception:
-                        # It ended with an error. A stop of this process, as Ctrl-C, is no `Exception` and stays counted.
-                        self._note_reading_ended(job, start)
-                        raise
-                    self._note_reading_ended(job, start)
+                    result = extract.extract_text(view, **kwargs)
                 else:
                     result = extract.ExtractResult(text=supplied.text, media_type=job.media_type, engine=supplied.engine)
                     result.capture = capture_metadata.read(view, job.media_type)
@@ -1351,7 +1355,15 @@ class MediaWorker:
             )
             return self._publication_outcome(committed, FAILED, error)
         except ocr_models.OcrStopped as e:
-            return self._picture_unread(job, e, expected_sidecar, expected_evidence_version, expected_binary)
+            log.warning("no OCR pass read %s within its limits: %s", job.binary_path.name, e)
+            if self._store is not None and job.media_type == "image" and job.reading_factor == 1 and not job.reading_stopped:
+                return _ProcessOutcome(
+                    _RETURNED, "ReadingStopped: the reading reached its time limit; it is tried once more",
+                    media_jobs.READING_LIMIT,
+                )
+            return self._block_stopped_reading(
+                job, claimed_content, expected_sidecar, expected_evidence_version, expected_binary
+            )
         except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy):
             raise
         except MemoryError:
@@ -1403,6 +1415,15 @@ class MediaWorker:
                 retryable=False,
             )
             return self._publication_outcome(committed, FAILED, error)
+        if (
+            reprocessing
+            and ocr_facts.ocr_text_incomplete(ocr_facts.engine_with_ocr_text(result.engine, result.ocr))
+            and _has_whole_text(claimed_content)
+        ):
+            log.warning("reprocess of %s was stopped at its limits; its complete text stays", job.binary_path.name)
+            return self._block_stopped_reading(
+                job, claimed_content, expected_sidecar, expected_evidence_version, expected_binary
+            )
         text = _within_result_limit(result.sidecar_text, job.sidecar_path.name)
         result.capture = capture_metadata.with_name_date(
             self._vault_root, result.capture, job.media_type, capture_metadata.given_name(parse_frontmatter(claimed_content)[0], job.binary_path.name)
@@ -1509,51 +1530,28 @@ class MediaWorker:
         )
         return self._publication_outcome(committed, _COMPLETE, None)
 
-    def _reading_start(self, job: _Job) -> ocr_models.ReadingStart:
-        """What the ledger knows of this picture's earlier tries, and where a long reading is counted."""
-        store = self._store
-        if store is None:
-            return ocr_models.ReadingStart()
-
-        def begun() -> None:
-            try:
-                store.note_reading_begun(job)
-            except sqlite3.Error:
-                log.warning("media worker: could not count the reading of %s", job.binary_path.name, exc_info=True)
-
-        return ocr_models.ReadingStart(short=store.takes_short_reading(job), begun=begun)
-
-    def _note_reading_ended(self, job: _Job, start: ocr_models.ReadingStart | None) -> None:
-        if start is None or self._store is None:
-            return
-        try:
-            self._store.note_reading_ended(job)
-        except sqlite3.Error:
-            log.warning("media worker: could not record the end of a reading of %s", job.binary_path.name, exc_info=True)
-
-    def _picture_unread(
+    def _block_stopped_reading(
         self,
         job: _Job,
-        stop: Exception,
+        claimed_content: str,
         expected_sidecar: str,
         expected_evidence_version: str | None,
         expected_binary: tuple[tuple[int, int, int, int, int], str | None],
     ) -> _ProcessOutcome:
-        """Return a picture that no pass could read within its limits for one more try, then block it for a person."""
-        log.warning("no pass read %s within its limits: %s", job.binary_path.name, stop)
-        if self._store is not None and self._store.note_picture_unread(job) < media_jobs.MAX_UNREAD_TRIES:
-            return _ProcessOutcome(_RETURNED, "PictureNotRead: the reading reached its time limit; it is tried once more")
+        """Block a job whose reading was stopped at its limits, until a person asks for it again."""
+        kept = self._reprocesses_completed(job) and _has_whole_text(claimed_content)
+        error = media_jobs.READING_KEPT_ERROR if kept else media_jobs.READING_LIMIT_ERROR
         committed = self._commit_processing_failure(
             job,
             expected_sidecar=expected_sidecar,
             expected_evidence_version=expected_evidence_version,
             expected_binary=expected_binary,
             state=BLOCKED,
-            error=media_jobs.READING_LIMIT_ERROR,
+            error=error,
             next_action=media_jobs.READING_LIMIT_ACTION,
             blocked_reason=media_jobs.READING_LIMIT,
         )
-        return self._publication_outcome(committed, BLOCKED, media_jobs.READING_LIMIT_ERROR)
+        return self._publication_outcome(committed, BLOCKED, error)
 
     def _fail_unreadable_tracks(
         self,
@@ -4273,11 +4271,15 @@ def run_child(
     # Process mode makes scene-frame follow-up enqueue durable in this same ledger;
     # the nested supervisor is never started because the child calls _process directly.
     worker = MediaWorker(vault_root, execution_mode="process", idle_seconds=idle_seconds)
-    last_work = _clock()
+    started = last_work = _clock()
     idle_signature: tuple[object, ...] | None = None
     forced_recheck_at = 0.0
     brakes = media_brakes.enabled()
     config = media_brakes.settings(cell=media_brakes.read_cell()) if brakes else None
+    if config is not None:
+        # The supervisor's watchdog counts from the start of this process and loses what the job read. A picture's
+        # reading ends before it: the rest of the time starts the process and stores the text.
+        worker.reading_until = started + _READING_SHARE * config.job_timeout_seconds
     refusal: list[int] = []
     #: Set once the speech engine found the GPU busy. This child then leaves speech work pending and
     #: claims the rest, so one busy GPU neither blocks the jobs behind it nor stays on the books.
@@ -4485,7 +4487,9 @@ def run_child(
                 elif outcome.state == FAILED:
                     fail(job, outcome.error)
                 elif outcome.state == _RETURNED:
-                    store.return_for_retry(job, outcome.error)
+                    store.return_for_retry(
+                        job, outcome.error, reading_stopped=outcome.blocked_reason == media_jobs.READING_LIMIT
+                    )
                     log.info("media worker: returned %s to the queue: %s", job.binary_path, outcome.error)
                 elif outcome.state == _STALE:
                     try:
