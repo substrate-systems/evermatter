@@ -661,9 +661,9 @@ def _bodies(conn: Connection, paths: list[str]) -> Iterator[tuple[str, bytes]]:
 #: the page's path: the ``sha256`` of the bytes that were parsed, and the result. A failed page
 #: stays queued for as long as it fails, and every such check would parse it again, so a result is
 #: kept while the page's bytes stay the same. A page that has not failed drains within moments, so
-#: its parse is not kept: the memory follows the failed pages, never a backlog or a large page that
-#: a reader that never drains would hold. Process memory is right for it: a result is a pure
-#: function of the path and the bytes, and a lost entry costs one parse.
+#: its parse is kept only for a check that asks for it (``keep``), and only while the page waits: the
+#: memory never follows a backlog that a reader that never drains would hold. Process memory is right
+#: for it: a result is a pure function of the path and the bytes, and a lost entry costs one parse.
 _PARSED: dict[str, dict[str, tuple[str, object]]] = {}
 _PARSED_LOCK = threading.Lock()
 #: The most results kept per kind. A failed page is rare and its result small, so this holds a
@@ -679,6 +679,7 @@ def underived_parsed(
     parse: Callable[[str, bytes], _Parsed],
     *,
     failed_only: bool = False,
+    keep: bool = False,
 ) -> dict[str, _Parsed | None]:
     """The pages whose derived rows trail their stored bytes at ``conn``'s snapshot, each with what
     ``parse(path, bytes)`` makes of its stored bytes.
@@ -715,22 +716,27 @@ def underived_parsed(
     same, whatever the number of checks that read it: the result is kept by the page's ``sha256``,
     so a page that changed is parsed anew, and it is dropped when the intent leaves the queue
     (``_forget``). The metadata index supplies the hash without fetching the body. A page that
-    has not failed is parsed on every check, as it drains soon.
+    has not failed is parsed on every check, as it drains soon. ``keep`` keeps its parse as well, for
+    a check that every request repeats while a backlog drains; a check of every page then drops what
+    waits no longer.
     """
     pending = _pending_paths(conn, paths, failed_only=failed_only)
     found: dict[str, _Parsed | None] = dict.fromkeys(pending)
-    failed = [path for path, attempts in pending.items() if attempts]
+    kept_paths = [path for path, attempts in pending.items() if keep or attempts]
     hashes: dict[str, str] = {}
     metadata = trusted_views.source(conn, "store_pages_meta")
-    for start in range(0, len(failed), read.KEYS_PER_QUERY):
-        batch = failed[start : start + read.KEYS_PER_QUERY]
+    for start in range(0, len(kept_paths), read.KEYS_PER_QUERY):
+        batch = kept_paths[start : start + read.KEYS_PER_QUERY]
         marks = ", ".join("?" * len(batch))
         hashes.update(
             conn.execute(f"SELECT path, sha256 FROM {metadata} WHERE path IN ({marks})", batch)
         )
-    to_parse = [path for path, attempts in pending.items() if not attempts]
+    to_parse = [path for path, attempts in pending.items() if not (keep or attempts)]
     with _PARSED_LOCK:
         kept = _PARSED.get(kind, {})
+        if keep and paths is None:
+            for path in kept.keys() - pending.keys():
+                del kept[path]
         for path, digest in hashes.items():
             held = kept.get(path)
             if held is not None and held[0] == digest:

@@ -162,7 +162,8 @@ _PLACE_UNPROVEN = "place_unproven"
 class ClassesUnproven(MembershipUnresolved):
     """The store cannot prove the item's sensitivity classes: a class scope cannot place it.
 
-    A decision for a caller from whom nothing is withheld may treat the item as unclassified; any other withholds it.
+    A decision for a caller from whom anything can be withheld withholds the item. Every other decision evaluates it
+    again with the class scopes that it counts under (`unproven_class_scopes`).
     """
 
 
@@ -196,6 +197,21 @@ def class_scopes(policy: Policy, classes: tuple[str, ...] | None) -> frozenset[s
     return frozenset(key for key in policy.class_scope_ids if not held.isdisjoint(policy.scopes[key].sensitivity))
 
 
+def unproven_class_scopes(policy: Policy, audience: str) -> frozenset[str] | None:
+    """The class scopes that an item with unproven classes counts under for the unrestricted caller of `audience`.
+
+    A scope restricts that caller only through a rule that names the audience. Without such a rule the result is
+    None: the item is in no scope at all, whatever else its bytes leave undecided. With one, the item keeps its own
+    scopes. It could hold any class, so it also counts under each class scope that such a rule names, whatever the
+    purpose of the rule. No other class scope can restrict that caller, but its options could lower the level.
+    """
+    rules = [rule for rule in policy.rules
+             if rule.audience == audience and rule.options.get("suspended") is not True]
+    if not rules:
+        return None
+    return policy.class_scope_ids & {scope_id for rule in rules for scope_id in rule.scope_ids}
+
+
 def effective_classes(
     vault_root: Path | None, rel_path: str, policy: Policy, content: str | None = None,
 ) -> tuple[str, ...] | None:
@@ -211,6 +227,20 @@ def effective_classes(
     from ..vault_store import sensitivity_lineage
 
     return sensitivity_lineage.page_classes(Path(vault_root), rel_path, content)
+
+
+def _placing_classes(
+    vault_root: Path | None, rel_path: str, policy: Policy, content: str | None, unproven: frozenset[str] | None,
+) -> tuple[tuple[str, ...] | None, frozenset[str]]:
+    """The classes to place the item with, and the class scopes that it counts under besides.
+
+    `unproven` names the latter for an item whose classes the store cannot prove, which then has no class to place
+    it with. None keeps such classes, so the class scopes raise.
+    """
+    classes = effective_classes(vault_root, rel_path, policy, content)
+    if unproven is not None and (classes is None or sensitivity_classes.UNKNOWN in classes):
+        return (), unproven
+    return classes, frozenset()
 
 
 def prefetch_classes(vault_root: Path | None, rel_paths: Iterable[str], policy: Policy) -> None:
@@ -484,17 +514,21 @@ def subject_inputs(root: Path, policy: Policy) -> tuple:
 
 def _page_membership(
     page: ParsedPage, policy: Policy, assigned: frozenset[str] | None,
-    classes: tuple[str, ...] | None | object = _ASSIGNMENT_UNSET,
+    classes: tuple[str, ...] | None | object = _ASSIGNMENT_UNSET, *, unproven: frozenset[str] | None = None,
 ) -> frozenset[str]:
+    counted: frozenset[str] = frozenset()
     if classes is _ASSIGNMENT_UNSET:
-        classes = effective_classes(page.vault_root, page.rel_path, policy, page.snapshot_hash)
+        classes, counted = _placing_classes(page.vault_root, page.rel_path, policy, page.snapshot_hash, unproven)
     subject = replace(markdown_subject(page), sensitivity=classes)
-    return evaluate_subject(page.vault_root, subject, policy, assigned)
+    return evaluate_subject(page.vault_root, subject, policy, assigned) | counted
 
 
 def _evaluate_markdown_scopes(
     subject: MarkdownSubject, policy: Policy, translated_for: layout.Layout | None = None,
 ) -> frozenset[str]:
+    # Before any other reason, so that the order of the scopes never decides whether the caller learns that the
+    # classes are unproven.
+    of_class = class_scopes(policy, subject.sensitivity)
     if subject.frontmatter_valid:
         if not subject.identity_valid and any(
             memory_refs.parse_memory_ref(ref) is not None
@@ -505,18 +539,15 @@ def _evaluate_markdown_scopes(
             raise MembershipUnresolved("malformed governed identity leaves membership unresolved")
         return evaluate_metadata_selectors(subject, policy, translated_for)
 
-    matched: set[str] = set()
+    matched = set(of_class)
     for scope_id, scope in policy.scopes.items():
-        if _path_ref_excludes(scope, subject.path, translated_for):
+        if scope.sensitivity or _path_ref_excludes(scope, subject.path, translated_for):
             continue
         if any(memory_refs.parse_memory_ref(ref) is not None
                for ref in (*scope.refs, *scope.exclude_refs)):
             raise MembershipUnresolved("malformed frontmatter leaves canonical identity unresolved")
         if _path_ref_matches(scope, subject.path, translated_for):
             matched.add(scope_id)
-            continue
-        if scope.sensitivity:
-            matched.update(class_scopes_of(scope, subject.sensitivity))
             continue
         if _needs_frontmatter(scope):
             raise MembershipUnresolved(
@@ -636,16 +667,18 @@ def evaluate_path_only(
     artifact_copy: reserved_paths.GenericFileCopy | None = None,
     resolve_bytes: bool = True,
     include_possible_scopes: bool = False,
+    unproven: frozenset[str] | None = None,
 ) -> MembershipOutcome:
     """`_path_only_outcome`, plus the class scopes of the item's stored lineage under a class policy.
 
     The class scopes are read from the store, not from the item's bytes, so `resolve_bytes=False` reads them too.
     Unproven classes make the outcome unresolved and retain every class scope: a caller that narrows by the
-    retained scopes then withholds the item, as it would withhold one that holds each class.
+    retained scopes then withholds the item, as it would withhold one that holds each class. With `unproven`, such
+    classes add those class scopes instead, and an outcome that is unresolved for another reason keeps that reason.
     """
     outcome = _path_only_outcome(
         vault_root, rel_path, policy, proposed_companion=proposed_companion, artifact_copy=artifact_copy,
-        resolve_bytes=resolve_bytes, include_possible_scopes=include_possible_scopes,
+        resolve_bytes=resolve_bytes, include_possible_scopes=include_possible_scopes, unproven=unproven,
     )
     # A writer's proposed file is new material: a label must not stop it from being kept (`connector_boundary`).
     if not policy.class_scope_ids or proposed_companion is not None:
@@ -657,6 +690,8 @@ def evaluate_path_only(
     try:
         lineage = class_scopes(policy, sensitivity_lineage.file_classes(Path(vault_root), rel_path))
     except MembershipUnresolved:
+        lineage = unproven
+    if lineage is None:
         return MembershipOutcome(
             "unresolved", outcome.scope_ids | policy.class_scope_ids, _LINEAGE_UNPROVEN,
             possible_scope_ids=(
@@ -675,6 +710,7 @@ def _path_only_outcome(
     artifact_copy: reserved_paths.GenericFileCopy | None = None,
     resolve_bytes: bool = True,
     include_possible_scopes: bool = False,
+    unproven: frozenset[str] | None = None,
 ) -> MembershipOutcome:
     """Classify a non-Markdown item's path/ref membership without reading it.
 
@@ -716,10 +752,13 @@ def _path_only_outcome(
         try:
             dependency = document_containers.parent_for_path(vault_root, rel_path, artifact_copy=artifact_copy)
             inherited = frozenset() if dependency is None else _current_parent_scopes(
-                vault_root, dependency[1], policy
-            ) | evaluate_path_only(vault_root, dependency[0], policy).require_classified()
-        except (ValueError, OSError, reserved_paths.ReservedPathLeafError, MembershipUnresolved):
-            return MembershipOutcome("unresolved", frozenset(), "companion_unsafe")
+                vault_root, dependency[1], policy, unproven
+            ) | evaluate_path_only(vault_root, dependency[0], policy, unproven=unproven).require_classified()
+        except (ValueError, OSError, reserved_paths.ReservedPathLeafError, MembershipUnresolved) as error:
+            # A parent with unproven classes keeps that reason, so that a caller can evaluate both with `unproven`.
+            unproven_parent = isinstance(error, ClassesUnproven) and not isinstance(error, PlaceUnproven)
+            return MembershipOutcome(
+                "unresolved", frozenset(), _LINEAGE_UNPROVEN if unproven_parent else "companion_unsafe")
 
     from ..vocabulary import instances
 
@@ -823,12 +862,16 @@ def _read_parent_path(root: Path, path: str) -> ParsedPage:
     return page
 
 
-def _current_parent_scopes(root: Path, path: str, policy: Policy) -> frozenset[str]:
+def _current_parent_scopes(
+    root: Path, path: str, policy: Policy, unproven: frozenset[str] | None = None,
+) -> frozenset[str]:
     page = _read_parent_path(root, path)
-    return _page_membership(page, policy, _registry_assignment(root, path, policy))
+    return _page_membership(page, policy, _registry_assignment(root, path, policy), unproven=unproven)
 
 
-def _container_membership(page: ParsedPage, policy: Policy) -> frozenset[str] | None:
+def _container_membership(
+    page: ParsedPage, policy: Policy, unproven: frozenset[str] | None = None,
+) -> frozenset[str] | None:
     if page.vault_root is None:
         if "container_member" in page.frontmatter:
             raise MembershipUnresolved("container member has no vault root")
@@ -839,7 +882,9 @@ def _container_membership(page: ParsedPage, policy: Policy) -> frozenset[str] | 
         raise MembershipUnresolved("container parent provenance is unavailable") from error
     if dependency is None:
         return None
-    return _current_parent_scopes(page.vault_root, dependency[1], policy) | evaluate_path_only(page.vault_root, dependency[0], policy).require_classified()
+    return _current_parent_scopes(page.vault_root, dependency[1], policy, unproven) | evaluate_path_only(
+        page.vault_root, dependency[0], policy, unproven=unproven,
+    ).require_classified()
 
 
 #: The two page-to-page inheritance edges that membership reads, named for a caller that reports them.
@@ -926,6 +971,7 @@ class ParentSubjects:
 
     def scopes(
         self, root: Path, parent: str, policy: Policy, *, held_only: bool = False,
+        unproven: frozenset[str] | None = None,
     ) -> frozenset[str]:
         from ..vault import generation_can_bind_bytes
 
@@ -971,7 +1017,7 @@ class ParentSubjects:
                 if held_only:
                     raise MembershipUnresolved("parent has its own inherited scopes")
                 assert page.snapshot_hash is not None
-                scopes = evaluate_snapshot(page, policy, content_hash=page.snapshot_hash)
+                scopes = evaluate_snapshot(page, policy, content_hash=page.snapshot_hash, unproven=unproven)
             else:
                 # No class input: a part or frame claims this parent, so the parent's classes reach the
                 # child through the child's own lineage (`sensitivity_lineage`).
@@ -998,11 +1044,11 @@ _PARENT_SUBJECTS = ParentSubjects()
 
 
 def _inherited_page_scopes(
-    page: ParsedPage, edge: InheritanceEdge, policy: Policy,
+    page: ParsedPage, edge: InheritanceEdge, policy: Policy, unproven: frozenset[str] | None = None,
 ) -> frozenset[str]:
     if page.vault_root is None:
         raise MembershipUnresolved(f"the parent page of {page.rel_path!r} has no vault root")
-    return _PARENT_SUBJECTS.scopes(page.vault_root, edge.parent, policy)
+    return _PARENT_SUBJECTS.scopes(page.vault_root, edge.parent, policy, unproven=unproven)
 
 
 def held_scope_basis(
@@ -1106,18 +1152,22 @@ def live_inherited_scopes(
     raise MembershipUnresolved("unknown inheritance")
 
 
-def evaluate(page: ParsedPage, policy: Policy) -> frozenset[str]:
-    """Return the set of scope ids `page` belongs to under `policy`, memoized."""
+def evaluate(page: ParsedPage, policy: Policy, *, unproven: frozenset[str] | None = None) -> frozenset[str]:
+    """Return the set of scope ids `page` belongs to under `policy`, memoized.
+
+    Unproven classes raise `ClassesUnproven`, or count under the class scopes `unproven` when the caller names them.
+    """
     if policy.empty or not policy.scopes:
         return frozenset()
     _require_current_place(page.rel_path)
     edge = _edge_of(page)
-    inherited = _inherited_page_scopes(page, edge, policy) if edge is not None else frozenset()
-    classes = effective_classes(page.vault_root, page.rel_path, policy, page.snapshot_hash)
+    inherited = _inherited_page_scopes(page, edge, policy, unproven) if edge is not None else frozenset()
+    classes, counted = _placing_classes(page.vault_root, page.rel_path, policy, page.snapshot_hash, unproven)
+    inherited |= counted
     if edge is not None and edge.kind == PART_EDGE:
         # A part claims its scope parent, so its own effective classes already hold the parent's.
         return inherited | class_scopes(policy, classes)
-    inherited |= _container_membership(page, policy) or frozenset()
+    inherited |= _container_membership(page, policy, unproven) or frozenset()
     # `st_size` alongside `st_mtime_ns`, not `st_mtime_ns` alone. Two writes
     # in quick succession can share an identical `st_mtime_ns` — the platform
     # timestamp is not always as fine-grained as the field width suggests
@@ -1160,15 +1210,16 @@ def evaluate(page: ParsedPage, policy: Policy) -> frozenset[str]:
 
 
 def _snapshot_key(
-    vault_root: Path | None, rel_path: str, policy: Policy, content_hash: str,
-) -> tuple[_SelectorKey, str, str, str, frozenset[str] | None, tuple[str, ...] | None]:
+    vault_root: Path | None, rel_path: str, policy: Policy, content_hash: str, unproven: frozenset[str] | None,
+) -> tuple[tuple[_SelectorKey, str, str, str, frozenset[str] | None, tuple[str, ...] | None], frozenset[str]]:
+    """The memo key of the page's membership, and the class scopes that it counts under besides (`_placing_classes`)."""
     assigned = _registry_assignment(vault_root, rel_path, policy)
-    classes = effective_classes(vault_root, rel_path, policy, content_hash)
-    return (_selector_key(policy), rel_path, content_hash, str(vault_root), assigned, classes)
+    classes, counted = _placing_classes(vault_root, rel_path, policy, content_hash, unproven)
+    return (_selector_key(policy), rel_path, content_hash, str(vault_root), assigned, classes), counted
 
 
 def cached_snapshot_membership(
-    vault_root: Path, rel_path: str, policy: Policy, *, content_hash: str,
+    vault_root: Path, rel_path: str, policy: Policy, *, content_hash: str, unproven: frozenset[str] | None = None,
 ) -> frozenset[str] | None:
     """Reuse byte-bound membership, with current registry assignment, or miss."""
     if policy.empty or not policy.scopes:
@@ -1176,13 +1227,15 @@ def cached_snapshot_membership(
     _require_current_place(rel_path)
     if document_containers.in_payload_tree(rel_path):
         return None  # Parent authority is mutable even when child bytes are unchanged.
-    key = _snapshot_key(vault_root, rel_path, policy, content_hash)
+    key, counted = _snapshot_key(vault_root, rel_path, policy, content_hash, unproven)
     # Membership is immutable; later eviction cannot invalidate this result.
-    return _SNAPSHOT_MEMO.get(key)
+    cached = _SNAPSHOT_MEMO.get(key)
+    return None if cached is None else cached | counted
 
 
 def evaluate_snapshot(
-    page: ParsedPage, policy: Policy, *, content_hash: str, authored: bool = False
+    page: ParsedPage, policy: Policy, *, content_hash: str, authored: bool = False,
+    unproven: frozenset[str] | None = None,
 ) -> frozenset[str]:
     """Evaluate membership for immutable bytes already held by the caller.
 
@@ -1191,35 +1244,38 @@ def evaluate_snapshot(
     response must instead bind to the exact representation captured by its
     open file descriptor.  The content hash is that representation identity.
     A part or a scene frame also takes membership from its parent page, read
-    live, so neither is memoized under its own bytes.
+    live, so neither is memoized under its own bytes. `unproven` is as in :func:`evaluate`.
     """
     if policy.empty or not policy.scopes:
         return frozenset()
     _require_current_place(page.rel_path)
     if (edge := _edge_of(page)) is not None:
-        inherited = _inherited_page_scopes(page, edge, policy)
-        classes = () if authored else effective_classes(page.vault_root, page.rel_path, policy, content_hash)
+        inherited = _inherited_page_scopes(page, edge, policy, unproven)
+        classes, counted = ((), frozenset()) if authored else _placing_classes(
+            page.vault_root, page.rel_path, policy, content_hash, unproven)
+        inherited |= counted
         if edge.kind == PART_EDGE:
             # A part claims its scope parent, so its own effective classes already hold the parent's.
             return inherited | class_scopes(policy, classes)
         return inherited | _page_membership(
             page, policy, _registry_assignment(page.vault_root, page.rel_path, policy), classes,
         )
-    inherited = _container_membership(page, policy)
+    inherited = _container_membership(page, policy, unproven)
     if authored:
         # A writer's new bytes have no stored lineage. The existing target has its own release check.
         assigned = _registry_assignment(page.vault_root, page.rel_path, policy)
         return (inherited or frozenset()) | _page_membership(page, policy, assigned, ())
     if inherited is not None:
-        return inherited | _page_membership(page, policy, _registry_assignment(page.vault_root, page.rel_path, policy))
-    key = _snapshot_key(page.vault_root, page.rel_path, policy, content_hash)
+        return inherited | _page_membership(
+            page, policy, _registry_assignment(page.vault_root, page.rel_path, policy), unproven=unproven)
+    key, counted = _snapshot_key(page.vault_root, page.rel_path, policy, content_hash, unproven)
     cached = _SNAPSHOT_MEMO.get(key)
     if cached is not None:
         _SNAPSHOT_MEMO.move_to_end(key)
-        return cached
+        return cached | counted
     result = _page_membership(page, policy, key[-2], key[-1])
     _SNAPSHOT_MEMO[key] = result
     _SNAPSHOT_MEMO.move_to_end(key)
     while len(_SNAPSHOT_MEMO) > _MEMO_MAX:
         _SNAPSHOT_MEMO.popitem(last=False)
-    return result
+    return result | counted
