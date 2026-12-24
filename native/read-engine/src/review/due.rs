@@ -17,7 +17,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 use super::state::{self, Outcome, Place};
-use super::{apply, Decision, Rules};
+use super::{apply, apply_if, at, entries_of, put_off_until, text, Decision, Rules};
 use crate::calendar::Day;
 use crate::derive::inputs::{Headings, Inputs};
 use crate::derive::interpret::recognised;
@@ -270,7 +270,7 @@ pub fn decide(
             return Err(super::Refusal::Reference); // `changed` says why
         }
         reached("confirmed");
-        let mut applied = apply(stored, &decision, rules)?;
+        let mut applied = apply_if(stored, &decision, rules, |records| found.takes(records, rules))?;
         if let J::Obj(reply) = &mut applied.reply {
             let more = [
                 ("path", J::str(&entry.path)),
@@ -437,6 +437,24 @@ struct Found {
     revision: i64,
     sha256: String,
     target_ref: String,
+    /// The ids of all items of the entry's category on the page.
+    items: Vec<String>,
+}
+
+impl Found {
+    /// Python reads how each of these items stands before it decides one of them (`attention._apply_review_state`), and
+    /// refuses a put-off without a day. A put-off of an earlier text of an item is refused here too.
+    fn takes(&self, records: &super::Entries, rules: &Rules) -> Result<(), super::Refusal> {
+        for (key, record) in records {
+            let is_here = key.split_once(':').is_some_and(|(id, _)| self.items.iter().any(|item| item == id));
+            let Some(record) = entries_of(Some(record)).filter(|_| is_here) else { continue };
+            let is_put_off = at(record, "action").and_then(text) == Some(rules.snooze.as_str());
+            if is_put_off && put_off_until(record).is_none() {
+                return Err(super::Refusal::SnoozeDate);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One finding: `signal_version` and `review_partition`.
@@ -461,13 +479,14 @@ fn stands(call: &Call, inputs: &Inputs, store: &Connection, entry: &Entry, today
     let (target_ref, findings) = looked??;
     let review_id = entry.review_id()?;
     let target = stored(&target_ref);
-    let id = |finding: &&Finding| short_hash(&format!("{target}:{}", finding.partition)) == review_id;
-    let mut same = findings.iter().filter(id);
-    let finding = same.next().ok_or(Refusal::EntryNotStanding)?;
+    let item = |finding: &Finding| short_hash(&format!("{target}:{}", finding.partition));
+    let items: Vec<String> = findings.iter().map(item).collect();
+    let mut same = findings.iter().zip(&items).filter(|(_, item)| *item == review_id);
+    let (finding, _) = same.next().ok_or(Refusal::EntryNotStanding)?;
     // Python folds two findings with one id into an item with another fingerprint.
     require(same.next().is_none(), Refusal::EntryNotStanding)?;
     require(fingerprint(&target, &entry.category, &finding.version) == entry.fingerprint, Refusal::SignalChanged)?;
-    Ok(Found { revision: page.base.revision, sha256: page.base.sha256, target_ref })
+    Ok(Found { revision: page.base.revision, sha256: page.base.sha256, target_ref, items })
 }
 
 fn short_hash(text: &str) -> String {
@@ -563,17 +582,21 @@ fn open_units(page: &Page, bears_on: &BTreeSet<String>, is_due: impl Fn(&Unit) -
     let mut twins: BTreeMap<&str, usize> = BTreeMap::new();
     let mut findings = Vec::new();
     for unit in recognised(&found, &inputs.headings) {
-        // A unit without a name is told from its twins by its number among the units that the vocabulary knows.
-        let number = twins.entry(&unit.identity.signature).or_default();
-        *number += 1;
+        // A unit without a name is told from its twins by its number among those that have none either, of the units that
+        // the vocabulary knows (`semantic_units._bind_identities`).
+        let is_named = unit.anchor.as_ref().is_some_and(|anchor| !anchor.is_empty());
+        let mut number = 0;
+        if !is_named {
+            let twins = twins.entry(&unit.identity.signature).or_default();
+            number = *twins;
+            *twins += 1;
+        }
         let is_open = unit.form == Form::Rich
             && is_due(unit)
             && !has_verdict(unit)
             && !unit.relations.iter().any(|relation| bears_on.contains(&relation.kind));
         if is_open {
-            let is_named = unit.anchor.as_ref().is_some_and(|anchor| !anchor.is_empty());
-            let own = unit.identity.fingerprints.get(if is_named { 0 } else { *number - 1 });
-            let own = own.ok_or(Refusal::PageUnported)?;
+            let own = unit.identity.fingerprints.get(number).ok_or(Refusal::PageUnported)?;
             findings.push(Finding { version: own.clone(), partition: own.clone() });
         }
     }

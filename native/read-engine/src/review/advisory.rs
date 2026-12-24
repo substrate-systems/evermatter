@@ -1,9 +1,10 @@
 //! A decision on the advisory of a saved page (`corpus_aware.triage_write_advisory`), named by its reference alone.
 //!
 //! The reference names a pair of pages. What the person decided on is one signal of that pair, and the newest stamp in
-//! the state says which (`review_state.last_surfaced_fingerprint`). It is looked up in the bytes that the decision
-//! replaces, inside the state lock, so a stamp of another writer counts and none can come between. Python has the state
-//! alone to go by here too: it never looks at the pages, which can be moved or gone.
+//! the state says which (`review_state.last_surfaced_fingerprint`). It is looked up before the wait for the state lock,
+//! as Python does: a stamp that another writer makes during the wait is of a text that this person was not shown. The
+//! decision is then made on the state as it is inside the lock. Python has the state alone to go by here too: it never
+//! looks at the pages, which can be moved or gone.
 
 use serde::Deserialize;
 
@@ -106,14 +107,15 @@ pub fn decide(who: &Principal, place: &Place, call: &Call, now: &str, names: &Na
     };
     // What is wrong with the call itself is said before the wait for a lock.
     apply(None, &decision, rules)?;
-    replacing(place, rules, Refusal::State, |stored| {
-        let mut payload = loaded(stored, rules)?;
-        let surfaced = super::object(&mut payload, "surfaced").ok_or(super::Refusal::StateInvalid)?;
-        let (fingerprint, family) = newest(surfaced, &decision.review_id)?.ok_or(Refusal::NoStamp)?;
-        if decision.action != rules.reopen && !is_digest(fingerprint) {
-            return Err(Refusal::Fingerprint);
-        }
-        (decision.fingerprint, decision.family) = (fingerprint.to_owned(), family.map(str::to_owned));
+    let shown = state::read(place, rules.state_read_limit).map_err(Refusal::State)?;
+    let shown = loaded(shown.as_ref().map(|(bytes, _)| bytes.as_slice()), rules)?;
+    let surfaced = entries_of(at(&shown, "surfaced")).ok_or(super::Refusal::StateInvalid)?;
+    let (fingerprint, family) = newest(surfaced, &decision.review_id)?.ok_or(Refusal::NoStamp)?;
+    if decision.action != rules.reopen && !is_digest(fingerprint) {
+        return Err(Refusal::Fingerprint);
+    }
+    (decision.fingerprint, decision.family) = (fingerprint.to_owned(), family.map(str::to_owned));
+    let saved = state::replace(place, rules.state_read_limit, |stored| {
         let mut applied = apply(stored, &decision, rules)?;
         if let J::Obj(reply) = &mut applied.reply {
             for (_, value) in reply.iter_mut().filter(|(key, _)| key == "ref") {
@@ -121,7 +123,8 @@ pub fn decide(who: &Principal, place: &Place, call: &Call, now: &str, names: &Na
             }
         }
         Ok(applied)
-    })
+    });
+    saved.map_err(Refusal::State)
 }
 
 /// `last_surfaced_fingerprint`, with `surfaced_family` of the same stamp. Of two stamps with one time, the greater

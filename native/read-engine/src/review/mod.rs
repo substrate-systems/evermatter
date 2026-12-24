@@ -93,6 +93,16 @@ pub enum Refusal {
 type Entries = Vec<(String, J)>;
 
 pub fn apply(stored: Option<&[u8]>, decision: &Decision, rules: &Rules) -> Result<Applied, Refusal> {
+    apply_if(stored, decision, rules, |_| Ok(()))
+}
+
+/// `apply`, when `check` takes the records that the state holds before the decision.
+fn apply_if(
+    stored: Option<&[u8]>,
+    decision: &Decision,
+    rules: &Rules,
+    check: impl FnOnce(&Entries) -> Result<(), Refusal>,
+) -> Result<Applied, Refusal> {
     let action = lower(strip(&decision.action));
     let state = rules.action_state.get(&action).ok_or(Refusal::Action)?;
     let until = match decision.until.as_deref().filter(|until| !until.is_empty()) {
@@ -108,6 +118,7 @@ pub fn apply(stored: Option<&[u8]>, decision: &Decision, rules: &Rules) -> Resul
     let now = clock(&decision.now, rules)?;
     let mut payload = loaded(stored, rules)?;
     let records = object(&mut payload, "records").ok_or(Refusal::StateInvalid)?;
+    check(records)?;
     let id = &decision.review_id;
     let made = if action == rules.reopen {
         let prefix = format!("{id}:");
@@ -199,6 +210,11 @@ fn loaded(stored: Option<&[u8]>, rules: &Rules) -> Result<Entries, Refusal> {
     Ok(payload)
 }
 
+/// `_parse_until` of what a record holds. An empty value, and one that is no text and no number, spells no day.
+fn put_off_until(record: &Entries) -> Option<Day> {
+    at(record, "until").and_then(spelled).and_then(|until| iso_date(&until))
+}
+
 /// `parse_reason`'s code for a stripped `why`.
 fn reason<'r>(why: Option<&str>, rules: &'r Rules) -> &'r str {
     let code = why.and_then(|why| why.split_once(':')).map(|(head, _)| lower(strip(head)).replace('-', "_"));
@@ -242,9 +258,8 @@ fn compact(payload: &mut Entries, now: i64, rules: &Rules) -> Result<Option<J>, 
     let oldest = now.div_euclid(MICROSECONDS_PER_DAY) + 1 - rules.snooze_retention_days;
     let mut records = object(payload, "records").map(std::mem::take).unwrap_or_default();
     dropped[0].1 = keep(&mut records, |_, record| {
-        let until = entries_of(Some(record)).and_then(|record| at(record, "until")).and_then(spelled);
-        !is(record, "action", &rules.snooze)
-            || until.and_then(|until| iso_date(&until)).is_none_or(|until| until.ordinal() >= oldest)
+        let until = entries_of(Some(record)).and_then(put_off_until);
+        !is(record, "action", &rules.snooze) || until.is_none_or(|until| until.ordinal() >= oldest)
     });
     let horizon = now - rules.ledger_retention_days * MICROSECONDS_PER_DAY;
     let mut spelling = Ok(());

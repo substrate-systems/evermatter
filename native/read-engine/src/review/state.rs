@@ -99,6 +99,15 @@ pub fn decide(place: &Place, decision: &Decision, rules: &Rules) -> Result<Outco
     replace(place, rules.state_read_limit, |stored| apply(stored, decision, rules))
 }
 
+/// The state as it is now, or none when there is no file (`ReviewStateStore.load`). Another writer may replace it at
+/// once. The domain lock keeps out a first file that has two names for a moment.
+pub fn read(place: &Place, limit: usize) -> Result<Option<(Vec<u8>, Signature)>, Refusal> {
+    let _domain = place.domain.hold(Refusal::DomainBusy)?;
+    let stored = Folder::open(&place.file)?.read(limit)?;
+    reached("read");
+    Ok(stored)
+}
+
 /// Replace the state by what `change` makes of its bytes, or of none when there is no file. `change` runs once, inside
 /// the state lock, and so sees every earlier decision.
 pub fn replace(
@@ -112,11 +121,7 @@ pub fn replace(
     unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
     let _state = place.state.hold(Refusal::StateBusy)?;
     reached("locked");
-    let domain = place.domain.hold(Refusal::DomainBusy)?;
-    let stored = Folder::open(&place.file)?.read(read_limit)?;
-    reached("read");
-    drop(domain);
-    let (bytes, before) = stored.unzip();
+    let (bytes, before) = read(place, read_limit)?.unzip();
     let applied = change(bytes.as_deref()).map_err(Refusal::Change)?;
     let _domain = place.domain.hold(Refusal::DomainBusy)?;
     // By its path once more, as Python opens it: a tree that was put in place of this one since the read must get the

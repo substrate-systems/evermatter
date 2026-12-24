@@ -3,7 +3,7 @@
 //! The engine takes only a page on which Python's check reports nothing. A page with any finding, also one that it had
 //! before, gives the call back: its answer repeats the finding in Python's own words.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -203,7 +203,8 @@ pub fn kind<'r>(unit: &Unit, inputs: &'r Inputs, rules: &'r Rules) -> Option<&'r
     }
 }
 
-/// What tells whether a unit changed: of its own words for a named one, and of its place among equals for another.
+/// What tells whether a unit changed: of its own words for a named one, and of its place among equals for another. The
+/// last fingerprint counts every equal unit before this one, and `check` refuses a page where Python counts fewer.
 pub fn fingerprint(unit: &Unit) -> Result<&str, Refusal> {
     let fingerprints = &unit.identity.fingerprints;
     let own = if unit.anchor.is_some() { fingerprints.first() } else { fingerprints.last() };
@@ -233,7 +234,14 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     let is_sound = body.iter().all(|line| fence.covers(line.body) || reads_whole(line.text(), page.inputs));
     require(is_sound, PageUnported)?;
     let mut anchors = BTreeSet::new();
+    let mut twins: BTreeMap<&str, usize> = BTreeMap::new();
     for unit in recognised(found, &page.inputs.headings) {
+        if unit.anchor.is_none() {
+            // Python numbers a unit without a name among the known ones without a name (`semantic_units._bind_identities`).
+            let number = twins.entry(&unit.identity.signature).or_default();
+            *number += 1;
+            require(unit.identity.fingerprints.len() == *number, PageUnported)?;
+        }
         let is_named_once = unit.anchor.as_ref().is_none_or(|anchor| anchors.insert(anchor));
         let is_known = kind(unit, page.inputs, rules).is_some()
             && unit.categories.iter().all(|(_, key)| rules.category(key).is_some());

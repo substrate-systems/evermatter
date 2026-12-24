@@ -597,13 +597,14 @@ CALLS[EDIT] = {
         corrected("Gated pier", shown(17, "unit_ref"), "Another day", "page_unported"),
     ],
     # A claim with a name is no twin of the claims without one: Python counts those among themselves.
+    # The engine counts both, so it leaves a page to Python on which a named claim stands before an equal one without a name.
     "twins": [
         note("Twinned pier", "Seen from the pier.", "\n\n## Observations\n- [finding] The rope holds ^bell-rope\n- [finding] The rope holds"),
         ("read_page", {"page": "Twinned pier", "part": "units"}, None),
-        reworded("Twinned pier", "holds ^bell-rope", "frays ^bell-rope"),
+        reworded("Twinned pier", "holds ^bell-rope", "frays ^bell-rope", "page_unported"),
         reworded("Twinned pier", "frays", "chafes"),
-        reworded("Twinned pier", "chafes", "holds"),
-        corrected("Twinned pier", shown(1, "unnamed_id"), "The second rope frays"),
+        reworded("Twinned pier", "chafes", "holds", "page_unported"),
+        corrected("Twinned pier", shown(1, "unnamed_id"), "The second rope frays", "page_unported"),
         note("Paired pier", "Seen from the pier.", "\n\n## Observations\n- [finding] The rope holds\n- [finding] The rope holds ^bell-rope"),
         reworded("Paired pier", "Seen from", "Heard from"),
         reworded("Paired pier", "holds ^bell-rope", "frays ^bell-rope"),
