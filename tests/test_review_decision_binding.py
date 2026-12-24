@@ -855,6 +855,32 @@ def test_a_suggestion_that_changes_after_the_look_up_is_refused(corpus, served, 
     assert "## Relations" not in _text(served.root, item["from"])
 
 
+@pytest.mark.parametrize("by", ["id", "ref"])
+@pytest.mark.parametrize("target", ["renamed", "gone"])
+def test_a_suggestion_whose_target_goes_after_the_look_up_is_refused(
+    corpus, served, monkeypatch, target: str, by: str,
+) -> None:
+    """The suggestion's own page stays as it was, so only a check of the target can tell."""
+    item = _suggested(served.root)
+    before, keep, moved = _text(served.root, item["from"]), request_side.keep_sent, []
+
+    def keep_then_lose_the_target(key, found):
+        keep(key, found)
+        moved.append(True)
+        if target == "gone":
+            _delete(served.root)
+        else:
+            commit(served.root, moves=(write.PageMove(PAGE, f"{FOLDER}/winter-fare-scouting.md"),))
+
+    monkeypatch.setattr(request_side, "keep_sent", keep_then_lose_the_target)
+    with pytest.raises((OpError, ValueError)) as refused:
+        _accept(served.root, item, by=by)
+
+    code = getattr(refused.value, "code", None) or str(refused.value).partition(":")[0]
+    assert moved and code in {"REVIEW_REFRESH_REQUIRED", "STALE_ITEM", "REVIEW_ITEM_CHANGED"}
+    assert _text(served.root, item["from"]) == before
+
+
 def test_an_id_on_no_list_is_refused_before_the_save_is_sent(corpus, served, monkeypatch, tmp_path) -> None:
     """A wrong id took a turn on the store thread to learn what a read had already shown."""
     _suggestions(served.root)
@@ -1471,40 +1497,85 @@ def test_a_wrong_id_during_another_save_is_not_called_missing(corpus, served, mo
     assert (refused.value.code, refused.value.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
 
 
-@pytest.mark.parametrize("beside", ["a quiet store", "another save"])
-def test_a_queued_acceptance_is_applied(corpus, served, lists, monkeypatch, beside: str) -> None:
-    """The worker reads the list again. It asked for a caller's replay identity, which the key of a queued
-    save never has, so each queued acceptance ended as failed. A save during the list ended it too."""
-    item = _suggested(served.root)
-    real = review_ids.bind_suggestion
+def _by_the_worker() -> bool:
+    return write_intake._REPLAY.get() is not None
 
-    def by_the_worker() -> bool:
-        return write_intake._REPLAY.get() is not None
 
-    def busy_for_the_caller(*args, **kwargs):
-        if not by_the_worker():
-            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Retry shortly.",
-                          details={"committed": False, "status": "retryable"})
-        return real(*args, **kwargs)
+@contextmanager
+def _queueing(monkeypatch, root: Path) -> Iterator[None]:
+    """The store is busy for each caller, so the worker of the write intake applies the acceptance."""
 
-    monkeypatch.setattr(review_ids, "bind_suggestion", busy_for_the_caller)
-    landed = _save_during_the_list(monkeypatch, served.root, *_another_page(), when=lambda: (
-        beside == "another save" and by_the_worker()
-    ))
-    write_intake.start(served.root)
+    def busy_for_the_caller(real):
+        def leaf(*args, **kwargs):
+            if not _by_the_worker():
+                raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Retry shortly.",
+                              details={"committed": False, "status": "retryable"})
+            return real(*args, **kwargs)
+
+        return leaf
+
+    # An acceptance by id asks the first, one by reference the second.
+    monkeypatch.setattr(review_ids, "bind_suggestion", busy_for_the_caller(review_ids.bind_suggestion))
+    monkeypatch.setattr(review_ids, "suggestion_page", busy_for_the_caller(review_ids.suggestion_page))
+    write_intake.start(root)
     try:
-        lists.clear()
-        ref = _accept(served.root, item, implicit_idempotency_scope="principal:queued")["queued_write"]["ref"]
-
-        def outcome() -> dict:
-            return write_intake.read(served.root, ref=ref)["queued_write"]
-
-        _until(lambda: outcome()["state"] in {"applied", "failed"})
-        assert outcome()["state"] == "applied", outcome()
+        yield
     finally:
-        write_intake.stop(served.root)
+        write_intake.stop(root)
+
+
+def _applied(root: Path, ref: str) -> None:
+    def outcome() -> dict:
+        return write_intake.read(root, ref=ref)["queued_write"]
+
+    _until(lambda: outcome()["state"] in {"applied", "failed"})
+    assert outcome()["state"] == "applied", outcome()
+
+
+@pytest.mark.parametrize("sent", [
+    {"idempotency_key": "one-acceptance"}, {"implicit_idempotency_scope": "principal:queued"},
+], ids=["key", "no key"])
+@pytest.mark.parametrize("by", ["id", "ref"])
+@pytest.mark.parametrize("beside", ["a quiet store", "another save"])
+def test_a_queued_acceptance_is_applied(
+    corpus, served, lists, monkeypatch, beside: str, by: str, sent: dict,
+) -> None:
+    """The worker reads the list again. It asked for a caller's replay identity, which the key of a queued
+    save never has, so each queued acceptance ended as failed. A save during the list ended it too. The
+    same call sent again was told that no such item exists, as the list had lost it by then."""
+    item = _suggested(served.root)
+    landed = _save_during_the_list(monkeypatch, served.root, *_another_page(), when=lambda: (
+        beside == "another save" and _by_the_worker()
+    ))
+    with _queueing(monkeypatch, served.root):
+        lists.clear()
+        ref = _accept(served.root, item, by=by, **sent)["queued_write"]["ref"]
+        _applied(served.root, ref)
+        again = _accept(served.root, item, by=by, **sent)
+    assert (again["queued_write"]["ref"], again["queued_write"]["state"]) == (ref, "applied"), again
     assert bool(landed) == (beside == "another save")
     assert len(lists) >= 2 and not any(lists)
+    stated = _text(served.root, item["from"]).partition("## Relations")[2]
+    assert stated.count("seasonal-fare-scouting") == 1
+
+
+@pytest.mark.parametrize("by", ["id", "ref"])
+def test_a_queued_acceptance_waits_for_a_list_that_is_being_built(corpus, served, monkeypatch, by: str) -> None:
+    """A service that starts again has no list at first, and the acceptance that it took over ended as failed."""
+    item = _suggested(served.root)
+    index = relation_queue.epistemic_graph_module.EpistemicGraphIndex
+    real, warming = index.relation_review_batch, []
+
+    def built_later(self, **kwargs):
+        if _by_the_worker() and len(warming) < 2:
+            warming.append(True)
+            return {"status": "warming", "groups": [], "coverage": {}}
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(index, "relation_review_batch", built_later)
+    with _queueing(monkeypatch, served.root):
+        _applied(served.root, _accept(served.root, item, by=by, idempotency_key="one-acceptance")["queued_write"]["ref"])
+    assert len(warming) == 2
     assert "## Relations" in _text(served.root, item["from"])
 
 

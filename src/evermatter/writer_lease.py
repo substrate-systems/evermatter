@@ -11599,8 +11599,8 @@ def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
     """Run the read that this write declares (`Command.look_up_first`) on the thread that sends it.
 
     A refusal ends the write here, before it is timed, queued or sent, unless an earlier attempt of
-    the same write may have committed: the write then has a stored outcome to replay, and its leaf
-    gets the refusal only where it has none.
+    the same write may have committed or been queued: the write then has a stored outcome or a
+    receipt to answer with, and its leaf gets the refusal only where it has none.
     """
     from . import write_intake
     from .collection_store import runtime as store_runtime
@@ -11627,7 +11627,14 @@ def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
         store = get_manager().idempotency
         if store.completed_terminal(origin.key, origin.digest) is not None:
             return
-        again = store.earlier_attempt_committed(origin.key, origin.digest) is not False
+        # A queued save ran under the identity of its row, so only the intake knows its receipt.
+        drainer = write_intake.drainer_for(root)
+        again = store.earlier_attempt_committed(origin.key, origin.digest) is not False or (
+            drainer is not None and (
+                drainer.retained_origin(origin.intake_key) is not None
+                or drainer.retry_index_may_miss(time.time())
+            )
+        )
     started = time.monotonic()
     try:
         # The snapshot that a list of the review queues reads.
@@ -11637,7 +11644,7 @@ def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
             request_side.keep_sent(key, work())
     except Exception as error:
         if again:
-            request_side.keep_sent(key, error)
+            request_side.keep_sent(key, _queued_again(error))
             return
         request_id = kwargs.get("mutation_request_id") or str(uuid.uuid4())
         if isinstance(error, OpError):
@@ -11645,6 +11652,24 @@ def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
         _record_read_refusal(command, {**kwargs, "mutation_request_id": request_id}, root, error,
                              time.monotonic() - started)
         raise
+
+
+def _queued_again(error: Exception) -> Exception:
+    """`error`, or for a queued save that a retry can apply, a refusal that keeps it queued."""
+    from . import write_intake
+
+    details = error.details if isinstance(error, OpError) else {}
+    if write_intake._REPLAY.get() is None or not (  # noqa: SLF001
+        details.get("status") == "retryable" or details.get("retry_after_ms")
+    ):
+        return error
+    warming = OpError(
+        "MUTATION_WARMING", "The list of review items that this save needs is still being built.",
+        "Nothing to do: the queued save is tried again.",
+        details={"committed": False, "status": "retryable"},
+    )
+    warming.__cause__ = error
+    return warming
 
 
 def _record_read_refusal(command, kwargs, root, error, waited_seconds):

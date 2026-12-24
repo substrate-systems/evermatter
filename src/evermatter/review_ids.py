@@ -157,6 +157,8 @@ def bind(
             raise OpError(
                 "REVIEW_REFRESH_REQUIRED",
                 "The relation queue cannot confirm candidates yet. List the relation suggestions again and retry.",
+                # A list that is only being built is ready soon. One that is never built is not.
+                details={"status": "retryable"} if seen.unread is not None else None,
             )
         held = [row for row in _items(reply) if page_ids.part_head(str(row["ref"])) == head]
         if not held:
