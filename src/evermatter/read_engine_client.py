@@ -843,6 +843,9 @@ def _released_whole(root: Path) -> bool:
     from . import access
     from .governance import decisions, egress, policy, principal
 
+    if access.unread_rules(root) is not None:
+        # Beside a fault each process keeps the rules that it knew, so the worker may close a folder that is open here.
+        return False
     who = principal.effective_principal()
     compiled = policy.load(root)
     _fingerprint, rules, blocked = access._policy_state(root)  # noqa: SLF001

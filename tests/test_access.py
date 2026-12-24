@@ -593,6 +593,28 @@ def test_a_link_to_a_missing_file_is_a_file_that_cannot_be_opened(vault: Path) -
     assert disclosure._load_access(vault)[0] == disclosure.STATE_UNKNOWN
 
 
+@pytest.mark.parametrize("missed", ["an exclusion", "all earlier rules"])
+def test_no_row_is_released_by_rules_that_only_this_process_remembers(vault: Path, missed: str) -> None:
+    """Catches the read door, which releases rows by the rules that it knew itself, while the worker closed a folder."""
+    from evermatter import read_engine_client, state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "readonly: [Other]\n")
+    assert read_engine_client._released_whole(vault)
+    door = dict(access._CACHE)
+    config.write_text("version: 1\nexcluded: [Private]\n", encoding="utf-8")
+    assert not read_engine_client._released_whole(vault)
+
+    config.write_text("excluded: [\n", encoding="utf-8")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    # Another process of the vault, whose own rules hide nothing. What the worker kept for it may be lost.
+    (state_paths.vault_state_dir(vault) / access.KEPT_RULES_FILENAME).unlink()
+    access._CACHE.clear()
+    if missed == "an exclusion":
+        access._CACHE.update(door)
+    assert not read_engine_client._released_whole(vault)
+
+
 def test_a_fault_in_the_access_file_stops_no_upgrade(vault: Path) -> None:
     """Catches a doctor row that fails the preflight of an upgrade, which has stopped the service by then."""
     from evermatter import doctor

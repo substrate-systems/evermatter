@@ -32,6 +32,7 @@ from test_read_page_parity import (  # noqa: F401
 )
 
 from evermatter import (
+    access,
     capabilities,
     context_refs,
     due_state,
@@ -807,6 +808,14 @@ def test_a_withheld_row_leaves_no_trace(ask, vault_root, monkeypatch):  # noqa: 
         with monkeypatch.context() as patched:
             patched.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({lifecycle.FAIL_CLOSED_TOMBSTONE}))
             assert await asker.agree(pilots) == "governance"
+
+        # So may an access file that hides a folder. Beside a fault another process may hide one that this one does not.
+        rules = access.access_config_path(vault_root)
+        for text, reason in (("readonly: [Notes]", None), (": [", "governance"), ("excluded: [Archive]", "governance")):
+            rules.write_text(f"{text}\n", encoding="utf-8")
+            assert await asker.agree(pilots) == reason, text
+        rules.unlink()
+        assert await asker.agree(pilots) is None, "with the file gone the engine serves again"
 
         write_scope(vault_root, paths="Records/Harbor works/**")
         write_rule(vault_root, ceiling=0)
