@@ -26,7 +26,7 @@ use super::conversation::{self, Conversation, Heard, Origins, TURN};
 use super::reach::{self, Contacts, Hits, Reach};
 use super::resolve::{self, candidates, places, resolve, says_title, scopes, Evidence, Lanes, Names, Status};
 use super::slice::{Leads, Match};
-use super::tokens::{name, run, tokens, tokens_of};
+use super::tokens::{name, run, tokens_again, tokens_of};
 use super::turn::{Language, Turn};
 use super::work::{ClaimWords, Claims};
 
@@ -375,7 +375,7 @@ impl Basis<'_> {
         let whole = |(start, end): (usize, usize)| turn.clauses.range(start + 1..end).next().is_none();
         let mut names = vec![self.pages.page(path)?.title.clone()];
         names.extend(self.pages.aliases(path)?);
-        if names.iter().any(|written| places(&turn.tokens, &tokens(&name(written))).into_iter().any(whole)) {
+        if names.iter().any(|written| places(&turn.tokens, &tokens_again(&name(written))).into_iter().any(whole)) {
             return Ok(true);
         }
         let Some(found) = found.filter(|found| !found.is_empty()) else { return Ok(false) };

@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crate::search::words::{self, letter_or_number, mark, portable, unspaced};
+use crate::search::words::{self, foreign, letter_or_number, mark, portable, unspaced};
 use crate::yaml::Y;
 
 /// `structured_collections._CLAIM_LISTS`, and `match`, which claims no turn.
@@ -41,10 +41,12 @@ pub fn declared(value: Option<&Y>) -> Option<HashSet<String>> {
     Some(found)
 }
 
-/// `text_scripts.comparison_words`. A word in a script without spaces is left out: a turn that holds one is not ported.
+/// `text_scripts.comparison_words`. A word that no turn holds is left out: a turn with a word in a script without
+/// spaces, or with a Greek, a Cyrillic or an Armenian letter, is not ported. Python's fold of plurals takes no such
+/// letter out of a word, so it makes none of these a word of a turn.
 fn split(claim: &str, found: &mut HashSet<String>) -> Option<()> {
     let text = words::separated(&words::folded(claim));
-    if !portable(claim) || !portable(&text) || words::folded(&text) != text {
+    if !foreign(claim) || !foreign(&text) || words::folded(&text) != text {
         return None;
     }
     let mut word = String::new();
@@ -53,7 +55,10 @@ fn split(claim: &str, found: &mut HashSet<String>) -> Option<()> {
         if part {
             word.push(c);
         } else if !word.is_empty() {
-            found.insert(std::mem::take(&mut word));
+            let whole = std::mem::take(&mut word);
+            if portable(&whole) {
+                found.insert(whole);
+            }
         }
     }
     Some(())
@@ -79,6 +84,11 @@ mod tests {
         held.sort();
         assert_eq!(held, ["2nd", "caf\u{e9}tm", "fees", "mooring", "quay", "slip", "tide", "way"]);
         assert_eq!(declared(None), Some(HashSet::new()));
+        // Catches one word in another script that takes the whole ledger, and so every recall, to Python.
+        let mixed = claims(vec![("terms", list(&["\u{43f}\u{440}\u{438}\u{447}\u{430}\u{43b} tide", "\u{3b1}\u{3c1}\u{3c7}\u{3ae}", "k\u{433}"]))]);
+        assert_eq!(mixed, Some(HashSet::from(["tide".to_owned()])));
+        // Unicode 18 added this mark, which the two sides may cut in another way.
+        assert_eq!(claims(vec![("terms", list(&["tide\u{558}"]))]), None);
         assert_eq!(claims(vec![("words", list(&["tide"]))]), None);
         assert_eq!(claims(vec![("tags", Y::Str("tide".to_owned()))]), None);
     }

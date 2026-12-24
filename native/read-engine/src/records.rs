@@ -433,8 +433,8 @@ impl Collection {
 pub(crate) const PENDING_CREATE: &str = "SELECT 1 FROM store_meta WHERE key='pending_collection_create'";
 
 /// The value of one top-level key of a manifest's header: `Some(None)` where the header lacks it, and none where this
-/// reading of its lines cannot be sure of it.
-pub(crate) fn header_value(manifest: &str, wanted: &str) -> Option<Option<Y>> {
+/// reading of its lines cannot be sure of it or has no time left (`Control::refusal`).
+pub(crate) fn header_value(manifest: &str, wanted: &str, control: &Control) -> Option<Option<Y>> {
     let (header, _) = read::split_frontmatter(manifest)?;
     let (mut before, mut lines) = (Vec::new(), Vec::new());
     let mut within = false;
@@ -461,12 +461,13 @@ pub(crate) fn header_value(manifest: &str, wanted: &str) -> Option<Option<Y>> {
         before.append(&mut lines);
         lines = before;
     }
-    yaml::parse(&lines.join("\n"), Mode::Frontmatter).ok()?.get(wanted).cloned().map(Some)
+    let value = yaml::parse_while(&lines.join("\n"), Mode::Frontmatter, &|| !control.late()).ok()?;
+    value.get(wanted).cloned().map(Some)
 }
 
 /// The text of one top-level key of a manifest's header.
-pub(crate) fn header_text(manifest: &str, name: &str) -> Option<String> {
-    text_of(&header_value(manifest, name)??)
+pub(crate) fn header_text(manifest: &str, name: &str, control: &Control) -> Option<String> {
+    text_of(&header_value(manifest, name, control)??)
 }
 
 fn text_of(value: &Y) -> Option<String> {
@@ -478,13 +479,13 @@ fn text_of(value: &Y) -> Option<String> {
 
 /// Whether a manifest declares child tables, which say what links the rows inside a field hold and give a query more
 /// columns to name. None where this reading cannot be sure of it.
-pub(crate) fn child_tables(manifest: &str) -> Option<bool> {
-    Some(header_value(manifest, "record_presentation")?.is_some_and(|recipe| recipe.get("tables").is_some()))
+pub(crate) fn child_tables(manifest: &str, control: &Control) -> Option<bool> {
+    Some(header_value(manifest, "record_presentation", control)?.is_some_and(|recipe| recipe.get("tables").is_some()))
 }
 
 /// The columns that `item_presentation` declares as long text.
-fn long_text(manifest: &str) -> Option<Vec<String>> {
-    let declared = header_value(manifest, "item_presentation")?;
+fn long_text(manifest: &str, control: &Control) -> Option<Vec<String>> {
+    let declared = header_value(manifest, "item_presentation", control)?;
     match declared.as_ref().and_then(|recipe| recipe.get("long_text")) {
         None => Some(Vec::new()),
         Some(Y::Seq(items)) => items.iter().map(|item| text_of(item.get("field").unwrap_or(item))).collect(),
@@ -494,8 +495,8 @@ fn long_text(manifest: &str) -> Option<Vec<String>> {
 
 /// A log's order. None where the heading of an entry holds a field that the schema does not declare, since Python
 /// shows it beside the declared ones.
-fn log(manifest: &str, declared: impl Fn(&str) -> bool) -> Option<Kept> {
-    let storage = header_value(manifest, "storage")??;
+fn log(manifest: &str, control: &Control, declared: impl Fn(&str) -> bool) -> Option<Kept> {
+    let storage = header_value(manifest, "storage", control)??;
     if let Some(note) = storage.get("item_heading")?.get("note").and_then(|note| note.get("field")) {
         text_of(note).filter(|name| declared(name))?;
     }
@@ -652,9 +653,9 @@ impl Query<'_> {
                 .map_err(|error| self.failed(error))?
                 .as_str()
                 .ok()
-                .and_then(|manifest| header_text(manifest, "title"))
+                .and_then(|manifest| header_text(manifest, "title", self.control))
                 .and_then(|title| fold::title_key(&title))
-                .ok_or(Reason::NameUnresolved)?;
+                .ok_or_else(|| self.control.refusal(Reason::NameUnresolved))?;
             if title == key {
                 let id = row.get(0).map_err(|error| self.failed(error))?;
                 if found.replace(id).is_some() {
@@ -717,7 +718,8 @@ impl Query<'_> {
         }
         let Schema { fields: mut specs, natural_key } =
             serde_json::from_str(&schema).map_err(|_| Reason::CollectionShape)?;
-        if child_tables(&manifest) != Some(false) {
+        // A child table declares the links of its rows and more columns that a query may name.
+        if child_tables(&manifest, self.control).ok_or_else(|| self.control.refusal(Reason::CollectionShape))? {
             return Err(Reason::CollectionShape);
         }
         let order = field_order(&manifest).ok_or(Reason::CollectionShape)?;
@@ -733,13 +735,14 @@ impl Query<'_> {
         let kept = match (layout.as_str(), view_mode.as_str()) {
             ("markdown-items", "summary") => Some(Kept::Summary),
             ("markdown-items", "items") => Some(Kept::Files),
-            ("markdown-log", "items") => log(&manifest, |name| fields.iter().any(|(field, _)| field == name)),
+            ("markdown-log", "items") => log(&manifest, self.control, |name| fields.iter().any(|(field, _)| field == name)),
             _ => None,
         }
-        .ok_or(Reason::CollectionShape)?;
+        .ok_or_else(|| self.control.refusal(Reason::CollectionShape))?;
         // Summary rows ignore the recipes of a row's own file.
         let long_text = match kept {
-            Kept::Files => long_text(&manifest).ok_or(Reason::CollectionShape)?,
+            Kept::Files => long_text(&manifest, self.control)
+                .ok_or_else(|| self.control.refusal(Reason::CollectionShape))?,
             _ => Vec::new(),
         };
         let stored = Stored::open(self.conn, &id, &encoding)
@@ -1637,4 +1640,25 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         rows.push(J::Obj(row));
     }
     Ok((envelope.reply(&collection.snapshot, rows, sources(fitting), total, next(fitting)), records))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Catches a manifest whose header is read to its end after the deadline, or is then refused for its shape.
+    #[test]
+    fn a_manifest_is_read_only_while_there_is_time() {
+        let manifest = "---\ntitle: Tides\nstorage:\n  insertion: newest-first\n---\n";
+        let asked = |control: &Control, key| {
+            header_text(manifest, key, control).ok_or_else(|| control.refusal(Reason::CollectionShape))
+        };
+        let late = Control::until(Instant::now());
+        assert_eq!(asked(&late, "title"), Err(Reason::Deadline));
+        let live = Control::until(Instant::now() + Duration::from_secs(60));
+        assert_eq!(asked(&live, "title"), Ok("Tides".into()));
+        assert_eq!(asked(&live, "storage"), Err(Reason::CollectionShape));
+    }
 }

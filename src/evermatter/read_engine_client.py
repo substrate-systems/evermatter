@@ -35,6 +35,8 @@ SWITCH_ENV = "EVERMATTER_READ_ENGINE"
 SOCKET_ENV = "EVERMATTER_READ_ENGINE_SOCKET"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 BINARY_NAME = "evermatter-read"
+#: The file in an engine's folder that says why the installer left the engine out (``read_engine_install``).
+ABSENCE_NOTE = "absent"
 SOCKET_NAME = "read-engine.sock"
 #: Must equal the engine's ``PROTOCOL_VERSION``; a mismatch is refused at the handshake.
 PROTOCOL_VERSION = 1
@@ -115,14 +117,28 @@ def engine_binary(python: str | os.PathLike[str] | None = None, version: str | N
     return directory / f"read-engine-{version or __version__}" / "bin" / BINARY_NAME
 
 
+def absence(binary: Path) -> str:
+    """Why a release has no engine: the installer's reason, or ``not_installed`` when it left none."""
+    try:
+        noted = (binary.parents[1] / ABSENCE_NOTE).read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        noted = ""
+    return noted if noted.isidentifier() else "not_installed"
+
+
 def availability(*, environ: Any = None, python: str | os.PathLike[str] | None = None, version: str | None = None,
                  policy: Any = None) -> Availability:
-    """Decide, without starting anything, whether an engine may run here and why not."""
+    """Decide, without starting anything, whether an engine runs here and why not."""
     if not sys.platform.startswith("linux"):  # no other platform has a build
         return Availability("absent", "platform")
     binary = engine_binary(python, version)
     if not os.access(binary, os.X_OK):
-        return Availability("absent", "not_installed")
+        return Availability("absent", absence(binary))
+    return permission(environ=environ, policy=policy)
+
+
+def permission(*, environ: Any = None, policy: Any = None) -> Availability:
+    """Whether the service's owner lets an engine run, apart from whether a release has one."""
     mode = switch(environ)
     if mode != "shadow" and mode != "on":
         return Availability("off", "switch" if mode == "off" else "switch_invalid")
@@ -133,6 +149,11 @@ def availability(*, environ: Any = None, python: str | os.PathLike[str] | None =
     if policy.read_engine_memory_bytes is None:
         return Availability("off", "no_memory_grant")
     return Availability(None)
+
+
+def awaited() -> bool:
+    """Whether the manager of this worker waits for an engine that the worker's release does not have."""
+    return bool(os.environ.get(SOCKET_ENV)) and availability().state == "absent"
 
 
 def file_identity(path: str | os.PathLike[str]) -> str:
@@ -729,7 +750,7 @@ def read_frame_state(
         vault_skills,
     )
     from .collection_store import ownership
-    from .governance import authorization_custody, policy
+    from .governance import authorization_custody, policy, raw_protection
     from .vault_store import derivation, mode, rederive
 
     root = Path(vault_root)
@@ -788,7 +809,9 @@ def read_frame_state(
         },
         "sources": {
             "corrections": str(source_corrections.receipt_root(root)),
-            "beside": [extraction_parts.FOLDER_SUFFIX, scene_frames.FRAMES_DIR_SUFFIX],
+            "parts": extraction_parts.FOLDER_SUFFIX,
+            "frames": scene_frames.FRAMES_DIR_SUFFIX,
+            "protected_prefix": raw_protection.PREFIX,
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
             "window": extraction_parts.WINDOW_CHARS,
             "passage": find_parts.MAX_PASSAGE_CHARS,

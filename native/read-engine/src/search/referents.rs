@@ -284,7 +284,7 @@ impl Entity {
         let status = phrase(&front, "status")?.to_lowercase();
         let mut attributes = phrases(&front, "tags", false)?;
         attributes.extend([phrase(&front, "relationship")?, phrase(&front, "affiliation")?]);
-        for field in &config.types[&kind].fields {
+        for field in &config.types.get(&kind).ok_or(Reason::PageUnported)?.fields {
             attributes.extend(phrases(&front, field, true)?.into_iter().filter(|text| {
                 let lower = text.to_lowercase();
                 !lower.contains("://") && !lower.starts_with("www.")
@@ -374,6 +374,9 @@ fn entities(reader: &Reader, pages: &Pages, config: &Config) -> Result<Vec<Entit
         let folder = format!("{root}{}/", held.folder);
         if pages.in_layer(&folder)? {
             return Err(Reason::PageUnported);
+        }
+        if pages.behind()?.below(&folder) {
+            return Err(Reason::DerivationBehind);
         }
         let rows: Vec<(String, String, Option<String>, bool, bool)> = reader
             .conn

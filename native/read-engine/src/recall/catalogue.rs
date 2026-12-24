@@ -1,7 +1,7 @@
 //! The context catalogue (`context_catalogue.py`): what exists in the vault, and the topics each entry joins.
 //!
 //! The rows change only when a fold commits, so the engine keeps the world it built from them until the
-//! sidecar's token or the vocabulary that placed them changes.
+//! sidecar's token or the vocabulary that placed them changes, or another file is there.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
@@ -11,7 +11,8 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 
 use crate::fold;
-use crate::protocol::Reason;
+use crate::protocol::{Place, Reason};
+use crate::resident::matrix::Token;
 use crate::search::query::space;
 use crate::silence::Silence;
 
@@ -232,14 +233,19 @@ impl Entry {
 }
 
 /// The world that the catalogue's rows describe, whatever `lag` says of them. A replaced Source is left out.
-pub fn world(conn: &Connection, placement: &Placement, silence: &Silence) -> Result<Arc<World>, Reason> {
-    type Known = Option<((i64, i64, i64), Placement, Silence, Arc<World>)>;
+pub fn world(
+    conn: &Connection,
+    place: &Place,
+    placement: &Placement,
+    silence: &Silence,
+) -> Result<Arc<World>, Reason> {
+    type Known = Option<(Place, Token, Placement, Silence, Arc<World>)>;
     static KNOWN: Mutex<Known> = Mutex::new(None);
     let lost = |_: rusqlite::Error| Reason::StoreError;
-    let token = token(conn).map_err(lost)?;
+    let token = Token::read(conn).map_err(lost)?;
     let known = || KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((at, by, without, world)) = known().as_ref() {
-        if *at == token && by == placement && without == silence {
+    if let Some((from, at, by, without, world)) = known().as_ref() {
+        if from == place && *at == token && by == placement && without == silence {
             return Ok(world.clone());
         }
     }
@@ -247,19 +253,8 @@ pub fn world(conn: &Connection, placement: &Placement, silence: &Silence) -> Res
     let mut entries = entries(conn)?;
     entries.retain(|(entry, _)| !silence.covers(&entry.row.path));
     let world = Arc::new(build(entries, &edges, placement)?);
-    *known() = Some((token, placement.clone(), silence.clone(), world.clone()));
+    *known() = Some((place.clone(), token, placement.clone(), silence.clone(), world.clone()));
     Ok(world)
-}
-
-/// `sidecar_store.read_meta_token`.
-pub fn token(conn: &Connection) -> rusqlite::Result<(i64, i64, i64)> {
-    let of = |key: &str| {
-        conn.prepare_cached("SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?")?
-            .query_row([key], |row| row.get::<_, Option<i64>>(0))
-            .optional()
-            .map(|value| value.flatten().unwrap_or(0))
-    };
-    Ok((of("epoch")?, of("generation")?, of("instance")?))
 }
 
 pub fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
@@ -598,17 +593,58 @@ fn domain_key(raw: &str) -> Result<Option<String>, Reason> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use crate::protocol::FileIdentity;
+
     use super::*;
 
-    /// A recall that misses one of these serves the rows of before a save as the ones of now.
-    #[test]
-    fn each_thing_that_a_catalogue_has_not_followed_is_a_lag() {
-        let placement: Placement = serde_json::from_str(
+    fn placement() -> Placement {
+        serde_json::from_str(
             r#"{"topics": {}, "topic_rows": {}, "projects": {}, "carried_projects": {}, "carried_folders": [],
                 "carried_tags": {}, "homes": [], "home_parent": [], "carryable": [], "root_prefix": "",
                 "schema": 7, "built": "whole"}"#,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    /// A catalogue that is put back from a copy counts on to a number that it had before. A world that is kept by the
+    /// number alone hides each page that was saved since.
+    #[test]
+    fn a_world_is_kept_for_one_file_and_for_its_own_schema_number() {
+        let catalogue = |title: &str, schema: i64| {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+                 INSERT INTO meta VALUES ('epoch', 1), ('generation', 4), ('instance', 9);
+                 CREATE TABLE membership_edges (entry_id TEXT, target_path TEXT);
+                 CREATE TABLE declared_topics_raw (entry_id TEXT, raw TEXT);
+                 CREATE TABLE entry_projects (entry_id TEXT, project_key TEXT);
+                 CREATE TABLE entry_tags (entry_id TEXT, tag TEXT);
+                 CREATE TABLE entries (entry_id TEXT, kind TEXT, anchor_kind TEXT, path TEXT, ref TEXT, title TEXT,
+                     description TEXT, description_origin TEXT, lifecycle_class TEXT, activity TEXT, thread_key TEXT,
+                     thread_order TEXT, collection_profile TEXT, status TEXT, skill TEXT, skill_mode TEXT, skill_when TEXT);
+                 INSERT INTO entries VALUES
+                     ('oil', 'anchor', 'entity', 'oil.md', NULL, '{title}', '', '', NULL, '', '', '', '', '', '', '', '');
+                 PRAGMA schema_version = {schema};",
+            ))
+            .unwrap();
+            conn
+        };
+        let title = |conn: &Connection, ino: u64| {
+            let place = (PathBuf::from("catalogue"), Some(FileIdentity { dev: 1, ino }));
+            world(conn, &place, &placement(), &Silence::default()).unwrap().carriers["oil.md"].title.clone()
+        };
+        assert_eq!(title(&catalogue("Sable oil", 40), 1), "Sable oil");
+        assert_eq!(title(&catalogue("Ivory oil", 40), 1), "Sable oil", "control: nothing tells these two states apart");
+        assert_eq!(title(&catalogue("Ivory oil", 41), 1), "Ivory oil", "put back into the same file");
+        assert_eq!(title(&catalogue("Amber oil", 41), 2), "Amber oil", "another file at the same path");
+    }
+
+    /// A recall that misses one of these serves the rows of before a save as the ones of now.
+    #[test]
+    fn each_thing_that_a_catalogue_has_not_followed_is_a_lag() {
+        let placement = placement();
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value);

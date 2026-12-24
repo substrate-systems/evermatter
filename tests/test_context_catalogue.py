@@ -476,6 +476,39 @@ def test_a_catalogue_with_no_rows_builds_without_waiting_out_the_coalescing_wind
     assert cc.ContextCatalogue(vault).built()
 
 
+@pytest.mark.parametrize("managed", (True, False), ids=("service", "library"))
+@pytest.mark.parametrize("rules", ("status_dependency", "conventions_hash"))
+def test_a_release_with_other_status_classes_or_conventions_refolds_the_rows(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, managed: bool, rules: str
+) -> None:
+    """Such a release moves no page and no file of the vault, so the stamp of the stored rows still stands."""
+    _seed(vault)
+    target = _page(vault, "mooring-lines", "status: archived\n")
+    built = _built(vault)
+    built.update(freshness_stamp="fresh")
+
+    def held(catalogue: cc.ContextCatalogue) -> str | None:
+        return next(entry.lifecycle_class for entry in catalogue.entries() if entry.path == target)
+
+    ours = held(built)
+    built.close()
+    with closing(sqlite3.connect(cc.sidecar_path(vault))) as conn, conn:  # the rows as the release before left them
+        conn.execute("UPDATE entries SET lifecycle_class = 'live', entry_digest = 'before' WHERE path = ?", (target,))
+        conn.execute(
+            "UPDATE catalogue_meta SET value = ? WHERE key = ?",
+            ('["public", "before"]' if rules == "status_dependency" else "before", rules),
+        )
+    monkeypatch.setattr(cc, "_managed", lambda: managed)
+
+    _state, catalogue, behind = cc.ensure_unlisted(vault, freshness_stamp="fresh")
+    assert catalogue is not None and behind is managed  # the service answers first and says that it is behind
+    working_set_runtime.join_builds(vault)
+    _state, catalogue, behind = cc.ensure_unlisted(vault, freshness_stamp="fresh")
+
+    assert catalogue is not None and not behind
+    assert held(catalogue) == ours != "live"
+
+
 def test_a_warm_managed_ensure_folds_the_pages_the_freshness_registry_saw(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

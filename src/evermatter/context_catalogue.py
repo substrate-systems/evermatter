@@ -446,6 +446,15 @@ class ContextCatalogue:
         """Whether one full fold has stored every entry's tags since `entry_tags` was added."""
         return self._meta("entry_tags_filled") == "1"
 
+    def follows_rules(self) -> bool:
+        """Whether the stored classes and kinds come from the status registry and the conventions of this release."""
+        from . import activation_conventions
+
+        conventions = activation_conventions.load_conventions(self.vault_root).conventions_hash
+        return self._meta("conventions_hash") == conventions and _basis_state(
+            lifecycle_statuses.Basis(self.vault_root), self._meta("status_dependency")
+        ) != "moved"
+
     def freshness_stamp(self) -> str:
         return self._meta("freshness_key") or ""
 
@@ -1226,7 +1235,7 @@ class _Fold:
         limit: int | None,
         fill_tags: bool = False,
     ) -> None:
-        basis = self._basis_state()
+        basis = _basis_state(self.basis, self.meta.get("status_dependency"))
         self.expected = {self._relative(path): signature for path, signature in (expected or {}).items()}
         self.full = full or self._owes_full(basis, fill_tags=fill_tags)
         walked: dict[str, Path] | None = None
@@ -1290,7 +1299,7 @@ class _Fold:
         if (
             self.page_anchor_kinds is None
             or self.meta.get("built") != _built_basis()
-            or self._owes_full(self._basis_state(), fill_tags=True)
+            or self._owes_full(_basis_state(self.basis, self.meta.get("status_dependency")), fill_tags=True)
         ):
             # An unreadable anchor projection leaves the paths to the whole fold along with the catalogue's other rows.
             return False
@@ -1363,19 +1372,6 @@ class _Fold:
             if str(src) not in dropped
         }
         self.edge_changes = (sorted(stored - desired), sorted(desired - stored))
-
-    def _basis_state(self) -> str:
-        """Whether the status registry the stored classes came from still holds."""
-        raw = self.meta.get("status_dependency")
-        try:
-            stored = tuple(json.loads(raw)) if raw is not None else None
-        except (TypeError, ValueError):
-            stored = None
-        if stored is None:
-            return "moved"
-        if self.basis.matches(stored):  # type: ignore[arg-type]  # a two-string dependency
-            return "holds"
-        return "unclassified" if vocabulary_registry.dependency_unavailable(stored) else "moved"
 
     def _relative(self, path: str | Path) -> str:
         candidate = Path(path)
@@ -1725,6 +1721,19 @@ def _built_basis() -> str:
     return str(FOLD_BASIS)
 
 
+def _basis_state(basis: lifecycle_statuses.Basis, raw: str | None) -> str:
+    """Whether the status registry that the stored classes came from (`status_dependency`) still holds."""
+    try:
+        stored = tuple(json.loads(raw)) if raw is not None else None
+    except (TypeError, ValueError):
+        stored = None
+    if stored is None:
+        return "moved"
+    if basis.matches(stored):  # type: ignore[arg-type]  # a two-string dependency
+        return "holds"
+    return "unclassified" if vocabulary_registry.dependency_unavailable(stored) else "moved"
+
+
 def _read_page(absolute: Path, vault_root: Path) -> Any:
     """The one page read of a fold: a seam a test wraps to change a file after it is parsed."""
     return find_corpus.CACHE.get(absolute, vault_root)
@@ -1996,6 +2005,9 @@ class _StoreBasis(NamedTuple):
 #: A store-mode vault's audit point at its catalogue's last fold, with the basis that the fold read.
 _STORE_POINTS: dict[Path, tuple[int, _StoreBasis]] = {}
 
+#: The vaults whose stored rows this process has found to follow this release's rules (`_rules_hold`).
+_RULES_HELD: set[Path] = set()
+
 
 def keep_current(vault_root: Path) -> bool:
     """Bring a built catalogue to the vault as it is now; False when a retry is owed.
@@ -2120,7 +2132,7 @@ def ensure_unlisted(
     if not _managed():
         if (
             freshness_stamp and catalogue.freshness_stamp() == freshness_stamp
-            and not catalogue.pending() and catalogue.tags_filled()
+            and not catalogue.pending() and catalogue.tags_filled() and _rules_hold(root, catalogue)
         ):
             return READY, catalogue, index_stale
         with _inline_lock(root.absolute()):
@@ -2142,7 +2154,23 @@ def _advance(
     if not catalogue.tags_filled():
         # The fill is a full fold, so it also brings in the freshness delta.
         return _catch_up(root, freshness_stamp, fold, "tags_not_filled", cold=cold)
+    if not _rules_hold(root, catalogue):
+        return _catch_up(root, freshness_stamp, fold, "rules_moved", cold=cold)
     return _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold)
+
+
+def _rules_hold(root: Path, catalogue: ContextCatalogue) -> bool:
+    """Whether the stored rows follow the status registry and the conventions, asked until they do, once a process.
+
+    An edit of either moves the freshness stamp. A release that ships another status pack or other conventions moves
+    nothing, so its first request asks: the rows would otherwise keep the earlier classes until the next whole fold.
+    """
+    key = root.absolute()
+    if key not in _RULES_HELD:
+        if not catalogue.follows_rules():
+            return False
+        _RULES_HELD.add(key)
+    return True
 
 
 def _catch_up(root: Path, freshness_stamp: str, fold: str, reason: str, *, cold: bool = False) -> bool:

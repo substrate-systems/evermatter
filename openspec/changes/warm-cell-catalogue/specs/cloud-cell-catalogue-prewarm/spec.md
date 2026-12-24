@@ -14,7 +14,13 @@ Builds SHALL follow the attempts' canary-first rule. Cellctl SHALL NOT schedule 
 
 A running build Job has a pod Running, including image pull after binding to a node. Pending for node capacity is not running.
 
-Before the final force minutes, `cellctl` SHALL count a running build Job as activity in the due rule, like an in-flight request. The force period SHALL retain its existing default of 10 minutes and override build activity. A build Job waiting for node capacity SHALL NOT defer the attempt. When the build Job ends, `cellctl` SHALL use ordinary request idleness to determine whether the cell is due. Attempts SHALL retain their existing hold clocks and deadlines.
+Before the final force minutes, `cellctl` SHALL count a running build Job as activity in the due rule, like an in-flight request. The force period SHALL retain its existing default of 10 minutes and override build activity. A build Job that no node has taken SHALL defer its own cell's attempt for at most 5 minutes after its creation, and never into the final force minutes. A failed build census SHALL NOT end the deferral of a build that cellctl requested and has not seen end. When the build Job ends, `cellctl` SHALL use ordinary request idleness to determine whether the cell is due. Attempts SHALL retain their existing hold clocks and deadlines.
+
+A missing build SHALL NOT refuse or pause the attempt: cellctl cannot tell beforehand whether the release needs a new catalogue. Cellctl SHALL record a distinct outcome for a build that succeeded, failed, reached its timeout, was cut short by its own cell's attempt, was never placed on a node, was never created because the node's build slot was taken or reserved, was cancelled for another reason, or could not be created or observed. Cellctl SHALL log each outcome except success once per window with its cell. A new upgrade SHALL start without the outcome of an earlier one.
+
+Cellctl SHALL raise `cloud-catalogue-build-missed` through the existing alert receiver, as a content-free transition, while a cell's upgrade hold is active, any outcome except success is recorded, and the target's readiness answer has shown a catalogue rebuild during that upgrade. It SHALL NOT raise the alert for an upgrade whose target shows no rebuild, or for one without a recorded outcome.
+
+The build's timeout SHALL equal the part of a one-hour window before the force minutes, in the chart's defaults. A build that needs longer SHALL end with that window, and the cell SHALL rebuild cold.
 
 #### Scenario: A candidate gets a build Job during its window
 
@@ -29,11 +35,41 @@ Before the final force minutes, `cellctl` SHALL count a running build Job as act
 - **AND** when the build Job finishes inside the window, ordinary request idleness makes the cell due
 - **AND** the replacement adopts the staged copy if boot validation passes
 
+#### Scenario: An idle cell's new build gets time to reach a node
+
+- **WHEN** a build Job is created for a cell that is already idle
+- **THEN** the pass that created the build starts no attempt for that cell, although no node has taken the build yet
+- **AND** a node that takes the build makes it a running build, which defers the attempt until it ends or the force minutes begin
+
+#### Scenario: No node takes the build
+
+- **WHEN** 5 minutes pass after the build's creation and no node has taken it
+- **THEN** ordinary request idleness makes the cell due, and cellctl cancels the build before the stop
+- **AND** cellctl logs the build once as `unplaced`, and `cloud-catalogue-build-missed` fires once the target shows a catalogue rebuild
+
+#### Scenario: Another cell holds the node's build slot
+
+- **WHEN** an eligible cell's window opens while another cell's build holds the node's one build slot, or another cell's stop reserves the node
+- **THEN** cellctl creates no build for the cell, and records and logs `slot-held` once in that window
+- **AND** the held slot does not defer the cell's attempt
+- **AND** a slot that comes free while the window is open and the cell is still eligible gets the cell's build
+
+#### Scenario: An upgrade that needs no new catalogue goes on without a build
+
+- **WHEN** a release keeps the catalogue identity, and a cell upgrades to it with a `slot-held` or `unplaced` outcome
+- **THEN** the target shows no catalogue rebuild, apart from a short start-up catch-up
+- **AND** `cloud-catalogue-build-missed` does not fire unless cellctl reads that catch-up as a rebuild
+
+#### Scenario: A build is created shortly before the force minutes
+
+- **WHEN** the force minutes begin less than 5 minutes after the build's creation
+- **THEN** the attempt starts in the force minutes, as it does for a running build
+
 #### Scenario: The build Job still runs when the attempt becomes due
 
 - **WHEN** the force minutes make the attempt due while its build Job still runs
 - **THEN** cellctl deletes the build Job and confirms its pods have ended before stopping the cell
-- **AND** the attempt records the build outcome and continues under its existing deadlines
+- **AND** the attempt records the build as `cut-short` and continues under its existing deadlines
 
 #### Scenario: A waiting build yields to another cell's stop on the same node
 
@@ -51,7 +87,7 @@ Before the final force minutes, `cellctl` SHALL count a running build Job as act
 #### Scenario: The build Job fails, expires or no longer applies
 
 - **WHEN** the build Job fails, exceeds its bounded timeout, or no longer applies after a pause, target change or closed window
-- **THEN** cellctl deletes any unfinished build Job
+- **THEN** cellctl deletes any unfinished build Job, and records a timeout as `timed-out` and the other ends as `cancelled`
 - **AND** a due attempt rebuilds cold when no staged copy passes boot validation
 
 #### Scenario: Ordinary work cancels a build without starvation
@@ -105,18 +141,25 @@ The build Job SHALL restrict shared-volume changes to staged copies, `.building`
 
 ### Requirement: Quota and node capacity bound the build Job
 
-The namespace quota SHALL add exactly one pod and the build profile's requests and limits beside existing headroom. Requests SHALL cover the build's measured non-reclaimable memory with headroom and the CPU it needs for steady progress. Limits SHALL cover the measured build peak, including reclaimable page cache. Build Jobs SHALL use scheduler capacity checks, without `nodeName` or `priorityClassName`. Until shared concurrency accounting includes build Jobs, cellctl SHALL permit at most one build Job per node.
+The namespace quota SHALL add exactly one pod and the build profile's requests and limits beside existing headroom. Requests SHALL cover the build's measured non-reclaimable memory with headroom and the CPU it needs for steady progress. The CPU limit SHALL cover the measured build peak. The memory limit SHALL cover the measured non-reclaimable memory with headroom; it need not cover page cache, which the kernel reclaims at the limit. The memory limit SHALL be lower than the memory that every node has available while its cells serve, so that a build that needs more ends at its own limit instead of exhausting the node. This is a rule for the operator, who checks it before raising the limit or adding cells to a node; `cellctl` does not enforce it. Build Jobs SHALL use scheduler capacity checks, without `nodeName` or `priorityClassName`. Until shared concurrency accounting includes build Jobs, cellctl SHALL permit at most one build Job per node.
 
 #### Scenario: The quota admits a build Job beside the serving pod
 
 - **WHEN** the serving pod and ordinary Job headroom consume their allotted quota
 - **THEN** the extra slot admits one build Job with its full resource profile
 
+#### Scenario: A build needs more memory than its limit
+
+- **WHEN** a build's non-reclaimable memory reaches the profile's memory limit
+- **THEN** the kernel ends the build inside its own cgroup, the build counts as failed, and the serving pod keeps running
+- **AND** cellctl creates no other build for that target in the same window, and the attempt proceeds cold with the missed build logged and alerted
+- **AND** no staged copy of the unfinished catalogue exists for a boot to adopt
+
 #### Scenario: The node lacks build capacity
 
 - **WHEN** the scheduler cannot fit the build Job's requests on the serving pod's node
-- **THEN** the build Job stays pending without bypassing capacity checks or deferring the idle due rule
-- **AND** the due attempt cancels the build Job and proceeds cold
+- **THEN** the build Job stays pending without bypassing capacity checks
+- **AND** it defers the idle due rule for at most 5 minutes; the due attempt then cancels the build Job and proceeds cold
 
 #### Scenario: Another cell on the node already has a build Job
 

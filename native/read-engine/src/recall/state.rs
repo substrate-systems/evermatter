@@ -144,10 +144,12 @@ impl States<'_> {
     /// in its row, which Python reads.
     fn manifest(&self, path: &str) -> Result<Map<String, Value>, Reason> {
         let text = self.pages.manifest_text(path)?;
+        let control = self.reader.control;
         let named = [self.rules.canonical_field.as_str(), "status", "title", "updated"];
         let mut found = Map::new();
         for name in self.rules.fields.iter().map(String::as_str).chain(named) {
-            let Some(value) = header_value(&text, name).ok_or(Reason::PageUnported)? else { continue };
+            let value = header_value(&text, name, control).ok_or_else(|| control.refusal(Reason::PageUnported))?;
+            let Some(value) = value else { continue };
             let value = match value {
                 Y::Null => Value::Null,
                 Y::Bool(value) => value.into(),

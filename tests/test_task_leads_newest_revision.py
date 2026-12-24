@@ -6,10 +6,13 @@ import re
 from pathlib import Path
 
 import pytest
+from _vault_backend import _BACKEND, initialize_backend, prepare_vault
+from _vault_backend import coordinator_url as coordinator_url
 from test_activate_context_maps import _activate
 from test_context_catalogue import INSIGHTS, _built, _write
 from test_context_views import OWNER
 from test_governance_egress import _external
+from test_vault_store_migration import _lease_environment
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
@@ -173,6 +176,30 @@ def test_a_replaced_note_served_as_a_lead_says_so_and_names_its_successor_in_ful
     assert compact[older]["current"] is False
     assert compact[older]["successor_ref"] == newer
     assert "current" not in compact[newer]
+
+
+def test_a_successor_whose_file_is_not_written_yet_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coordinator_url,  # noqa: F811
+) -> None:
+    """Catches a look at the disk for the new page: a served store holds it before the projector writes its file."""
+    for key, value in _lease_environment(tmp_path, coordinator_url).items():
+        monkeypatch.setenv(key, value)
+    token, vault = _BACKEND.set("store"), tmp_path / "vault"
+    try:
+        initialize_backend(vault)
+        _seed_structure(vault)
+        older, newer = _replaced_decision(vault)
+        prepare_vault(vault)
+        _ready(vault)
+        (vault / newer).unlink()
+
+        packet = _activate(vault, turn="What is the Brindlewick pricing decision?")
+    finally:
+        _BACKEND.reset(token)
+
+    replaced = _lead(packet, older)
+    assert replaced["current"] is False
+    assert replaced["successor_ref"] == newer
 
 
 def _filed_and_unfiled(vault: Path) -> None:

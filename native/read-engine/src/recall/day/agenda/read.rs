@@ -195,7 +195,7 @@ fn collections(reader: &Reader) -> Result<Vec<Source>, Reason> {
 
 /// The manifest that a collection of the store has now, whose hash the caller read.
 pub fn manifest(reader: &Reader, id: &str, hash: &str) -> Result<Arc<Manifest>, Reason> {
-    Manifest::held(hash, || {
+    Manifest::held(hash, reader.control, || {
         reader
             .conn
             .query_row(

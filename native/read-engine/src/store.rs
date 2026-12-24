@@ -67,11 +67,23 @@ impl Control {
         Control::new(deadline, None, None)
     }
 
+    /// A control whose time ends after `looks` looks at the clock.
+    #[cfg(test)]
+    pub fn after(looks: i64) -> Control {
+        let looks = Some(AtomicI64::new(looks));
+        Control { looks, ..Control::until(Instant::now() + Duration::from_secs(60)) }
+    }
+
     /// Whether the deadline is over: the check between rows, whose short statements end before SQLite calls the
     /// progress handler. Work that stops here refuses, for Python knows no answer from a part.
     pub fn late(&self) -> bool {
         let over = |looks: &AtomicI64| looks.fetch_sub(1, Ordering::Relaxed) <= 0;
         self.looks.as_ref().is_some_and(over) || Instant::now() >= self.deadline
+    }
+
+    /// The reason for a reading that gave no answer: the one to stop now, or `otherwise` while there is time.
+    pub fn refusal(&self, otherwise: Reason) -> Reason {
+        self.stop_reason().unwrap_or(otherwise)
     }
 
     /// The reason to stop now, if any. A cancellation wins: the worker is waiting on it.

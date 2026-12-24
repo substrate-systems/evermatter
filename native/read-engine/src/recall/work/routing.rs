@@ -15,6 +15,7 @@ use crate::recall::Recall;
 use crate::records::{header_text, header_value, PENDING_CREATE};
 use crate::search::query::space;
 use crate::search::words;
+use crate::store::Control;
 use crate::yaml::Y;
 
 /// `collection_claims.MIN_CLAIM_COVERAGE`.
@@ -68,10 +69,14 @@ impl Vocabulary {
         (turn.contains(&best.title) || turn.intersection(&best.claims).any(|word| tells(&word))).then_some(best)
     }
 
-    /// `normalize_terms`.
+    /// `normalize_terms`, which folds a value twice: once as a whole, and once more to part its words.
     fn terms<'v>(&self, values: impl Iterator<Item = &'v str>) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
-        for word in values.flat_map(|value| parts(&words::folded(value))) {
+        let fold = |value: &str| {
+            let once = words::folded(value);
+            if once.is_ascii() { once } else { words::folded(&words::separated(&once)) }
+        };
+        for word in values.flat_map(|value| parts(&fold(value))) {
             if self.tells(&word) {
                 found.insert(self.singular(word));
             }
@@ -214,8 +219,9 @@ impl Claims {
                 continue;
             }
             let text = manifest(recall, &known.0)?.ok_or(Reason::StoreError)?;
-            let title = header_text(&text, "title").ok_or(Reason::CollectionShape)?;
-            let claims = claims(&text)?;
+            let title = header_text(&text, "title", recall.control)
+                .ok_or_else(|| recall.control.refusal(Reason::CollectionShape))?;
+            let claims = claims(&text, recall.control)?;
             targets.extend(vocabulary.target(&known.0, &title, claims.iter().map(String::as_str)));
         }
         let claims = Arc::new(Claims { known: current, targets });
@@ -225,8 +231,9 @@ impl Claims {
 }
 
 /// The words in the lists of a manifest's `claims`. The rules of `match` hold for a page, not for a turn.
-fn claims(manifest: &str) -> Result<Vec<String>, Reason> {
-    let lists = match header_value(manifest, "claims").ok_or(Reason::CollectionShape)? {
+fn claims(manifest: &str, control: &Control) -> Result<Vec<String>, Reason> {
+    let declared = header_value(manifest, "claims", control);
+    let lists = match declared.ok_or_else(|| control.refusal(Reason::CollectionShape))? {
         None | Some(Y::Null) => return Ok(Vec::new()),
         Some(Y::Map(lists)) => lists,
         Some(_) => return Err(Reason::CollectionShape),
@@ -257,6 +264,8 @@ pub fn manifest(recall: &Recall, path: &str) -> Result<Option<String>, Reason> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
     use crate::recall::tokens::tokens_of;
 
@@ -275,9 +284,12 @@ mod tests {
         let manifest =
             "---\ntitle: Tide log\nclaims:\n  terms: [tide, moon phase]\n  tags:\n    - harbour\n  match:\n    \
                         type: [note]\ncapture: null\n---\n\n# Tide log\n";
-        assert_eq!(claims(manifest), Ok(vec!["tide".to_owned(), "moon phase".to_owned(), "harbour".to_owned()]));
-        assert_eq!(claims("---\ntitle: Bare\n---\n"), Ok(Vec::new()));
-        assert_eq!(claims("---\nclaims: tide\n---\n"), Err(Reason::CollectionShape));
+        let live = Control::until(Instant::now() + Duration::from_secs(60));
+        let words = ["tide", "moon phase", "harbour"].map(str::to_owned).to_vec();
+        assert_eq!(claims(manifest, &live), Ok(words));
+        assert_eq!(claims("---\ntitle: Bare\n---\n", &live), Ok(Vec::new()));
+        assert_eq!(claims("---\nclaims: tide\n---\n", &live), Err(Reason::CollectionShape));
+        assert_eq!(claims(manifest, &Control::until(Instant::now())), Err(Reason::Deadline));
     }
 
     /// A collection that is routed otherwise takes the first lead from the page that the turn asks for.
