@@ -25,11 +25,11 @@ Claude Code documents `hookSpecificOutput.additionalContext` on Stop as non-erro
 
 The result of `claude -p` holds only the last message. A Stop that continues the turn makes the agent write one more, so the caller loses the answer it asked for. The client says in `CLAUDE_CODE_ENTRYPOINT` how it was started, and `sdk-cli` stands for `claude -p`. A program on the Agent SDK has another value there. It receives every message, so it keeps the checks.
 
-Cost: nothing reminds the agent of such a run to save. The start instructions still tell it to. The variable `EVERMATTER_CAPTURE_NUDGE_HEADLESS` turns the checks on.
+Cost: nothing reminds the agent of such a run to save. The start instructions still tell it to. The variable `EVERMATTER_CAPTURE_NUDGE_HEADLESS` turns the checks on. A program on the Agent SDK that reads only the result text gets the closing line there, not the report. The hook cannot tell it from a program that shows every message, and a person sits in front of many of those. It can set `EVERMATTER_CAPTURE_NUDGE_DISABLE=1`.
 
 Not covered:
 
-- `claude -p` that is started from the shell of an editor or the desktop app. The client replaces an inherited `cli` with `sdk-cli`, but it keeps other inherited values, so the hook takes the run for a person's session. A caller there can unset the variable first.
+- `claude -p` that is started from the shell of an editor, the desktop app or a program on the Agent SDK. The client replaces an inherited `cli` with `sdk-cli`, but it keeps other inherited values, so the hook takes the run for a person's session. A caller there can unset the variable first.
 - `codex exec`. Whether it has the same fault was not tested.
 
 Rejected:

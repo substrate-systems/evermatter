@@ -88,7 +88,7 @@ Each run of the entry that had a lane writes one `session profile` row, also whe
 - `complete` means that shown equals live and `unreadable` is 0 or null. A page with a broken line is `cut`, because a goal may be in it. `complete` in under one second meets the mark. `cut`, `unavailable`, `timeout`, `no_path` and `failed` are misses.
 - `none` is reported beside the mark. No product was known, or the product has no profile, or the header of its page is broken. So such a miss is not in the mark.
 - `off` and a run without a lane write no row.
-- A run that the client stops leaves no row. The number of `session start` rows of the same client, without those that say `session=none`, shows whether that happens often.
+- A run that the client stops leaves no row. The number of `session start` rows of the same client, without those that say `session=none`, is a rough sign of how often that happens, not a count.
 - `ready_ms` does not hold the start of the interpreter. Task 1 measures that part from outside.
 - No row can say that the product was the wrong one. Task 6.3 compares the printed product with the session's folder in the client's own transcripts.
 
