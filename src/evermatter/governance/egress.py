@@ -11177,7 +11177,9 @@ class _ArtifactReferenceGate:
         The rows of all links in the prepared texts are decided together, one release decision for each collection.
         """
         from .. import structured_collections as collections
+        from ..cli_ops import OpError
         from ..collection_store import aliases
+        from ..collection_store.connection import STORE_BUSY
 
         if page not in self._rows_named:
             asked = {page, *self._unread_rows} - self._rows_named.keys()
@@ -11185,9 +11187,9 @@ class _ArtifactReferenceGate:
             try:
                 named = aliases.stored_link_targets(
                     self.vault_root, {key for key in keys.values() if key}, reader=(self.who, self.purpose))
-            except ValueError as error:
+            except (ValueError, RuntimeError, OpError) as error:
                 # Only a path that a collection owns asks the store, so an error would say that the row exists.
-                if getattr(error, "code", None) != collections.STORE_UNAVAILABLE:
+                if getattr(error, "code", None) not in {collections.STORE_UNAVAILABLE, STORE_BUSY}:
                     raise
                 named = {}
             self._rows_named.update((text, key in named) for text, key in keys.items())
@@ -14278,7 +14280,7 @@ def _entry_candidate_paths(
             # page it names, not only the literal (which names no file).
             if not full.lower().endswith(".md"):
                 target = full.split("#", 1)[0].split("|", 1)[0].rstrip()
-                if target:
+                if target and context_refs.parse_ref(target) is None:  # An address names no file.
                     found.append(f"{target}.md")
             return
         bare = _bare_name(value)
@@ -14889,6 +14891,21 @@ def filter_withheld_entries(
         kept = _decided_paths(entry, directory, location)
         return [] if kept is None and _links_visible_pages(entry) else kept
 
+    addressed: dict[str, bool] = {}
+
+    def _permits_address(value: str) -> bool:
+        """Whether `value` is the memory address of a page, or of a statement on it, that this caller may see.
+
+        A view or a connector ceiling holds files. It holds no address, so the page behind the address decides.
+        """
+        page = value.split("#", 1)[0]
+        if page not in addressed:
+            memory_id = memory_refs.parse_memory_ref(page)
+            pages = memory_refs.paths_for_ids_read_only(vault_root, [memory_id]).get(memory_id, ()) if memory_id else ()
+            addressed[page] = bool(pages) and all(
+                _independent_content_permits(vault_root, path, who) and _permitted(path) for path in pages)
+        return addressed[page]
+
     def _decided_paths(entry: Any, directory: str | None, location) -> list[str] | None:
         raw_diff = primary_paths and len(location) == 2 and location[0] == "pages"
         candidates = _candidate_paths(entry, directory, location)
@@ -14898,7 +14915,10 @@ def filter_withheld_entries(
         found_path = False
         for rel_path in candidates:
             if not _independent_content_permits(vault_root, rel_path, who):
-                return None
+                if fail_closed or not _permits_address(rel_path):
+                    return None
+                found_path = True
+                continue
             if fail_closed:
                 _record_blocked_outcome(who.audience_id)
                 return None
@@ -14963,7 +14983,7 @@ def filter_withheld_entries(
     def _walk(node: Any, *, directory: str | None = None, location=(), candidates=None) -> Any:
         request_budget.checkpoint()
         if isinstance(node, Mapping) and any(
-            not _independent_content_permits(vault_root, path, who)
+            not _independent_content_permits(vault_root, path, who) and not _permits_address(path)
             for path in _named_paths(node, directory, location)
         ):
             return None

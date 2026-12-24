@@ -824,3 +824,35 @@ def test_a_view_create_commits_a_vault_type_under_activated_vocabulary_authority
         assert "draft_token" in preview, preview
         created = guarded_notes.op_create_guarded_note(activated_vault, **_commit_of(arguments, preview))
     assert created["path"].startswith("Knowledge Base/Notes/Harbour Positions/"), created
+
+
+
+def test_a_search_under_the_view_returns_the_statements_of_inside_pages_only(vault, warm_managed_cell):
+    """A statement's own address was judged as a file path, which no scope holds, so every statement hit was lost and
+    the first line of the answer still counted it."""
+    pages = {"Knowledge Base/Notes/Insights/harbour-tides.md": "1" * 32,
+             "Knowledge Base/Notes/Patterns/harbour-tides-outside.md": "2" * 32}
+    for path, identity in pages.items():
+        page = vault / path
+        page.write_text(
+            f"---\ntype: {'insight' if 'Insights' in path else 'pattern'}\ntitle: {page.stem}\nstatus: active\n"
+            f"exomem_id: {identity[:8]}-{identity[:4]}-4{identity[:3]}-8{identity[:3]}-{identity[:12]}\n---\n\n# {page.stem}\n\n{TEXT}"
+            + ("" if "Insights" in path else "\n- [finding] The zebra crossing floods at noon.\n"), encoding="utf-8")
+    _declare(vault)
+    warm_managed_cell(vault)
+
+    async def scenario(call):
+        return [(await call("search_memory", {
+            "query": query, "detail": "full", "options": {"categories": ["finding"]}}, view=view))[0]
+            for query, view in (("harbour tide table shifts", None), ("harbour tide table shifts", VIEW),
+                                ("zebra crossing floods", None), ("zebra crossing floods", VIEW))]
+
+    full, viewed, elsewhere, nothing = _serve(scenario)
+    inside, outside = pages
+    assert [hit["parent_path"] for hit in full["hits"]] == [inside, outside]
+    # The same hit, ranked as if the outside page were absent, and a first line that counts what it returns.
+    assert [{**hit, "signals": None} for hit in viewed["hits"]] == [{**full["hits"][0], "signals": None}]
+    assert viewed["user_summary"] == "Found 1 match."
+    assert "outside" not in json.dumps(viewed) and "22222222" not in json.dumps(viewed)
+    assert outside in {hit["parent_path"] for hit in elsewhere["hits"]}
+    assert (nothing["hits"], nothing["user_summary"]) == ([], "Found no matches.")
