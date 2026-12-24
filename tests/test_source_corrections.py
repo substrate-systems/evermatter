@@ -18,6 +18,7 @@ from evermatter import (
     commands,
     compile_proposal,
     corpus_aware,
+    delete_file,
     memory_refs,
     preserve,
     reserved_paths,
@@ -83,6 +84,56 @@ def test_editing_a_plain_text_source_keeps_the_save_source_correction(vault, sou
     )
     assert caught.value.reason.endswith(expected)
     assert "media.reprocess" not in caught.value.reason
+
+
+def test_a_refused_delete_of_a_recap_says_how_to_leave_a_part_out(vault, source_schema):
+    """A person asks to forget one thing, and the assistant tries to delete the recap that holds it. A refusal that
+    names no way on ends the attempt there, and the next chat brings the thing back."""
+    recap = add.add(
+        vault, source_schema, source_type="episode", title="Odile and Bram", content="Odile sings. Bram bakes.",
+        extra_frontmatter={"summary": "Two people.", "episode": "ep-" + "5" * 32, "episode_digest": "d" * 64},
+    )
+
+    with pytest.raises(delete_file.DeleteFileError) as caught:
+        delete_file.delete_file(vault, path=recap.path, confirm=True)
+
+    assert caught.value.code == "APPEND_ONLY"
+    assert "call save_source with no files" in caught.value.reason
+    assert f'options.correction = {{"supersedes": "{recap.ref}"' in caught.value.reason
+    assert caught.value.reason.endswith("stays stored: tell the person that.")
+
+    add.add(
+        vault, source_schema, source_type="session", title="Bram", content="Bram bakes.",
+        correction={
+            "supersedes": recap.ref, "reason": "Asked to leave a part out.",
+            "expected_hash": vault_module.content_hash((vault / recap.path).read_text(encoding="utf-8")),
+        },
+    )
+    with pytest.raises(delete_file.DeleteFileError) as again:
+        delete_file.delete_file(vault, path=recap.path, confirm=True)
+    assert "A later text has replaced it" in again.value.reason
+    assert "save_source" not in again.value.reason
+
+
+@pytest.mark.parametrize("hindrance", ["evidence", "a kept file", "a caller who may not correct"])
+def test_a_refused_delete_names_no_way_that_this_page_or_caller_does_not_have(vault, source_schema, monkeypatch, hindrance):
+    page = add.add(vault, source_schema, source_type="session", title="Session notes", content="The account.")
+    path = page.path
+    if hindrance == "evidence":
+        path = "Knowledge Base/Evidence/claim/receipt.md"
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_text("# Receipt\n\nThe receipt for the kettle.\n", encoding="utf-8")
+    elif hindrance == "a kept file":
+        text = (vault / path).read_text(encoding="utf-8")
+        (vault / path).write_text(text.replace("---\n", "---\nevidence_file: Knowledge Base/Evidence/scan.pdf\n", 1), encoding="utf-8")
+    else:
+        monkeypatch.setattr(source_corrections, "can_record", lambda _root, _reference: False)
+
+    with pytest.raises(delete_file.DeleteFileError) as caught:
+        delete_file.delete_file(vault, path=path, confirm=True)
+
+    assert caught.value.code == "APPEND_ONLY"
+    assert caught.value.reason.endswith("Deletions are forbidden — supersede instead.")
 
 
 def test_correction_preserves_history_and_selects_current_consumers(vault, source_schema, monkeypatch):
