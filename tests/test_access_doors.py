@@ -38,6 +38,7 @@ from test_derived_identifier_egress import (
     _page,
     _principal,
 )
+from test_upload_endpoint import _client
 
 from evermatter import delete_directory, lexstore, originals, page_ids, records
 from evermatter.domain_packs import source as pack_source
@@ -514,3 +515,96 @@ def test_the_owner_approves_no_closed_procedure_by_its_name(tmp_path: Path) -> N
     calls = [("approve_procedure", {"action": action, "ref": name}) for name in names for action in ("approve", "revoke")]
     faults = _told(vaults, calls) + _told(vaults, calls, "external")
     assert not faults, "\n\n".join(faults)
+
+
+def test_a_source_is_not_pointed_at_a_closed_file(tmp_path: Path) -> None:
+    """`artifact_path` names the original of a Source whose pointer is broken."""
+    folder = f"{KB}/Sources/Articles"
+    source = {f"{folder}/open.md": _page("Open", "Words.", type="source", source_type="article", evidence_file=f"{folder}/gone.csv")}
+    closed = {f"{folder}/Closed/rows.csv": f"{SECRET}\n"}
+    vaults = _twins(tmp_path, RULES, closed, source)
+    before = _state(vaults[0], tuple(source))
+    call = _file("reclassify", path=f"{folder}/open.md", source_kind="paper", reason="r", artifact_path=f"{folder}/Closed/rows.csv")
+    assert not (faults := _told(vaults, [call])), faults
+    assert _state(vaults[0], tuple(source)) == before
+    told = json.dumps(_owner(vaults[1], *call))
+    (vaults[0] / KB / "_access.yaml").unlink()
+    assert _RUN_VALUES.sub("#", json.dumps(_owner(vaults[0], *call))) != _RUN_VALUES.sub("#", told)
+
+
+def test_a_relation_of_a_closed_page_is_not_accepted(tmp_path: Path) -> None:
+    """The pages have no id, so the queue answers without a running service."""
+    closed = {f"{NOTES}/Closed/tide.md": _page("Tide", f"{SECRET}\n\n## Relations\n\nSee [[filler-orchard]].", type="insight")}
+    vaults = _twins(tmp_path, RULES, closed)
+    (vaults[0] / KB / "_access.yaml").unlink()
+    queue = _owner(vaults[0], "review_memory", {"mode": "relation-queue", "limit": 100})
+    group = next(group for group in queue["groups"] if group["path"] in closed)
+    item = group["items"][0]
+    guards = {"operation": "accept-relation", "expected_hash": group["content_hash"], "expected_fingerprint": item["fingerprint"],
+              "requested_relation": item["options"][0]["key"], "why": "w", "ref": item["ref"]}
+    calls = [("connect_memory", guards), ("connect_memory", {**guards, "path": group["path"]})]
+    (vaults[0] / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+    before = _state(vaults[0], tuple(closed))
+    assert not (faults := _told(vaults, calls)), "\n\n".join(faults)
+    assert _state(vaults[0], tuple(closed)) == before
+    (vaults[0] / KB / "_access.yaml").unlink()
+    assert "__error__" not in (accepted := _owner(vaults[0], *calls[1])), accepted
+
+
+def test_an_import_run_tells_nothing_about_a_closed_folder(tmp_path: Path) -> None:
+    """The run starts above the closed folder; each later step names the closed file or the closed Source."""
+    draft, source = "Loose/Closed/draft.md", f"{KB}/Sources/Articles/Closed/tide.md"
+    closed = {draft: f"# Draft\n\n{SECRET}\n", source: _page("Tide", SECRET, type="source")}
+    rules = RULES.replace("readonly:", "  - Loose/Closed\nreadonly:")
+    vaults = _twins(tmp_path, rules, closed, {"Loose/open.md": "# Open\n\nOpen words.\n"})
+    before = _state(vaults[0], tuple(closed))
+    told: list[list[str]] = []
+    for vault in vaults:
+        answers: list[str] = []
+
+        def ask(action: str, _vault: Path = vault, _answers: list[str] = answers, **arguments: Any) -> Any:
+            answer = _owner(_vault, "adoption_studio", {"action": action, **arguments})
+            _answers.append(_RUN_VALUES.sub("#", json.dumps(answer, sort_keys=True)))
+            return answer
+
+        run = {"run_id": ask("start", path="Loose")["run_id"]}
+        ask("select", **run, include=[draft])
+        ask("select", **run, include=["Loose/Closed"])
+        ask("select", **run, include=["Loose/open.md"], exclude=[draft])
+        planned = ask("plan", **run)
+        assert "plan" in planned, planned
+        ask("apply", **run, plan_id=planned["plan"]["plan_id"], only_paths=[draft])
+        applied = ask("apply", **run, plan_id=planned["plan"]["plan_id"], only_paths=["Loose/open.md"])
+        assert "__error__" not in applied, applied
+        ask("work-item", **run, sources=[source])
+        told.append(answers)
+    assert told[0] == told[1]
+    assert SECRET not in json.dumps(told) and _state(vaults[0], tuple(closed)) == before
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The routes ask the same functions on both.
+def test_the_transfer_routes_tell_nothing_about_a_closed_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed = {rel: data.decode() for rel, data in pages("rows", "Check").items()} | {HIDDEN: EXCLUDED[HIDDEN]}
+    vaults = _twins(tmp_path, RULES.replace("readonly:", "  - Evidence/Closed\nreadonly:"), closed)
+    key = {"Authorization": "Bearer sekret"}
+    settings = {
+        "EVERMATTER_UPLOAD_TOKEN": "sekret", "EVERMATTER_JWT_SIGNING_KEY": "signing", "EVERMATTER_BASE_URL": "https://archive.example"}
+
+    def ask(vault: Path) -> list[Any]:
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+        client = _client(vault, monkeypatch, **settings)
+        got = [client.get("/download", params={"path": path}, headers=key) for path in closed]
+        got += [client.post(
+            "/upload", files={"file": (name, b"new words", "text/plain")}, data={"scope": "Closed", "category": "Check"}, headers=key,
+        ) for name in ("rows.csv", "rows.csv.md")]
+        handed = [_owner(vault, "transfer_artifact", {"operation": "download", "artifact": path}) for path in closed]
+        return [(reply.status_code, _RUN_VALUES.sub("#", reply.text)) for reply in got] + [
+            _RUN_VALUES.sub("#", json.dumps(reply, sort_keys=True)) for reply in handed]
+
+    before = _state(vaults[0], tuple(closed))
+    present, absent = ask(vaults[0]), ask(vaults[1])
+    assert present == absent and SECRET not in str(present)
+    assert _state(vaults[0], tuple(closed)) == before and not [*(vaults[1] / KB / "Evidence/Closed/Check").glob("rows*")]
+    (vaults[0] / KB / "_access.yaml").unlink()
+    opened = ask(vaults[0])
+    assert opened[0][0] == 200 and all(was != now for was, now in zip(present, opened, strict=True)), opened

@@ -381,14 +381,15 @@ CALLS: tuple[Call, ...] = (
 _RUN = "tested by test_an_import_run_tells_nothing_about_a_closed_folder, because each vault has its own run"
 SKIPPED: dict[tuple[str, str, str], str] = {
     **{("adoption_studio", action, argument): _RUN for action, argument in (
-        ("select", "include"), ("select", "exclude"), ("work-item", "sources"), ("apply", "only_paths"), ("apply-proposal", "ref"))},
+        ("select", "include"), ("select", "exclude"), ("work-item", "sources"), ("apply", "only_paths"))},
+    ("adoption_studio", "apply-proposal", "ref"): "a proposal of one import run, by its own id",
     ("adoption_studio", "file", "path"): "a file that the client sends, by its name in the import and not in the vault",
     ("adoption_studio", "acknowledge", "paths"): "a file that the client sent, by its name in the import and not in the vault",
-    ("review_memory", "adoption", "ref"): _RUN,
+    ("review_memory", "adoption", "ref"): "a proposal of one import run, by its own id",
     **{("connect_memory", "accept-relation", argument): (
         "tested by test_a_relation_of_a_closed_page_is_not_accepted, because the queue answers for pages with ids only in a running service")
        for argument in ("path", "ref")},
-    ("preserve_artifacts", "", "files"): "a file that the client sends; test_filing_tells_nothing_about_a_closed_folder names the folder",
+    ("preserve_artifacts", "", "files"): "a file that the client sends; test_the_transfer_routes_tell_nothing_about_a_closed_file names the folder",
     ("process_media", "status", "paths"): "the operation refuses the argument",
     ("maintain_memory", "tag-variants", "collection"): "the operation refuses the argument",
     ("maintain_memory", "collections-store-adopt-local", "collection"): "the operation refuses the argument",

@@ -427,6 +427,10 @@ def test_a_kept_evidence_file_changed_by_hand_names_itself_until_it_is_moved(ser
     # Before: a raw append-only refusal that told the caller to pick a filename it cannot set.
     where = kept.relative_to(service.root).as_posix()
     assert error.code == "ARTIFACT_EXISTS" and where in error.message and where in error.remediation, error
+    rules = service.root / "Knowledge Base/_access.yaml"
+    rules.write_text("readonly:\n  - Evidence/connected-sources\n", encoding="utf-8")
+    assert "READONLY_PROTECTED" in str(refused(refresh, service.root, provider="listenbrainz"))
+    rules.unlink()
     aside = service.root / "Knowledge Base/Evidence/set-aside"
     aside.mkdir()
     for path in (kept, kept.with_name(kept.name + ".md")):
