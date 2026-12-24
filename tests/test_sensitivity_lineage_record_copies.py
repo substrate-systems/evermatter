@@ -582,6 +582,20 @@ def test_a_change_of_the_policy_counts_a_file_whose_classes_are_unproven(served,
     assert (change(), levels()) == ("widening", {egress.LEVEL_FULL})
 
 
+def test_a_path_rule_counts_a_file_whose_classes_are_unproven(served, writer):  # noqa: F811
+    """Defect: beside a class scope that no rule names, a file with unproven classes counted under no scope of its own, so
+    a rule that opened its folder was reported as a narrowing of no file."""
+    write_policy(served, {"scopes/secret.yaml": scope_text(CLASS_SCOPE, HEALTH),
+                          "scopes/place.yaml": scope_text(PLACE, 'paths: ["Notes/**"]'),
+                          "rules/place.yaml": rule(PLACE, "external")})
+    covered = [path for path in unproven_files(served, writer) if path.startswith(PLACES[2])]
+    with request_scope(OWNER), reserved_paths._owner_authority_scope("govern_memory"):
+        asked = op_govern_memory(served, operation="propose", intent="Open", principal=OWNER,
+                                 documents={"rules/place.yaml": rule(PLACE, "external", ceiling=6)})
+    assert asked["consequences"]["direction"] == "widening"
+    assert asked["consequences"]["widened"] >= len(covered) > 0
+
+
 def test_a_grant_for_a_file_whose_classes_are_unproven_names_the_scopes_that_the_read_uses(served, writer, monkeypatch):  # noqa: F811
     """A session grant holds only for the exact scopes of a read, so it names the class scope of the owner's rule and not
     each class scope of the policy. A purpose that lifts nothing for the file is no widening."""

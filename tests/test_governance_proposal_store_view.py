@@ -4,6 +4,7 @@ A save in store mode answers before the page's file is written. The projector is
 when a file arrives.
 """
 
+import hashlib
 import json
 import sqlite3
 
@@ -14,6 +15,7 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 
 from evermatter import reserved_paths
 from evermatter.governance import store as governance_store
+from evermatter.governance import tokens
 from evermatter.governance.principal import owner_principal
 from evermatter.governance.tool import GovernanceError, op_govern_memory
 from evermatter.vault_store import read, write
@@ -108,3 +110,8 @@ def test_a_file_that_the_store_holds_no_page_for_neither_counts_nor_stops_a_prop
     made, listed = propose(sealed, 0)
     assert listed == {SEEN, LAGGING}
     commit(sealed, made)
+
+
+def test_an_escalation_is_bound_to_the_stored_text_and_not_to_an_older_file(sealed):
+    (sealed / LAGGING).write_bytes(body("Lagging", "An older text."))
+    assert tokens.content_fingerprint(sealed, LAGGING) == hashlib.sha256(body("Lagging")).hexdigest()

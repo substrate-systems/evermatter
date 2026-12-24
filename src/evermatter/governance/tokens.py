@@ -138,15 +138,23 @@ def _hmac_key(vault_root: Path) -> bytes:
 # ---------------------------------------------------------------------------
 
 
+def item_hash(vault_root: Path, rel_path: str) -> str:
+    """SHA-256 over the item's raw bytes as a reader gets them: the store's for a page that the store serves, whatever
+    its file holds. A missing item raises ``FileNotFoundError``."""
+    from ..vault_store import read
+
+    meta = read.owned_meta(vault_root, rel_path)
+    return hashlib.sha256((Path(vault_root) / rel_path).read_bytes()).hexdigest() if meta is None else meta.sha256
+
+
 def content_fingerprint(vault_root: Path, rel_path: str) -> str:
     """SHA-256 over the item's raw bytes.
 
     Bytes, not mtime: a rewrite with identical content is not a content
     change, and must not invalidate an approval a human already granted.
     """
-    target = Path(vault_root) / rel_path
     try:
-        return hashlib.sha256(target.read_bytes()).hexdigest()
+        return item_hash(vault_root, rel_path)
     except OSError as exc:
         raise WithholdTokenError(
             "TOKEN_UNMINTABLE",
@@ -425,9 +433,7 @@ def _check_content(vault_root: Path, claim: WithholdClaim) -> None:
     current: list[str] = []
     for rel_path in claim.paths:
         try:
-            current.append(
-                hashlib.sha256((Path(vault_root) / rel_path).read_bytes()).hexdigest()
-            )
+            current.append(item_hash(vault_root, rel_path))
         except OSError:
             current.append("")
     if tuple(current) != claim.fingerprints:

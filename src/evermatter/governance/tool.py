@@ -724,13 +724,11 @@ def _content_hash(path: Path) -> str:
 
 
 def _page_hash(vault_root: Path, rel: str) -> str:
-    """The hash of the content at ``rel`` as a reader gets it: a page that the store serves has the store's bytes,
-    whatever its file holds, and is "absent" when the store holds no page there."""
+    """The hash of the content at ``rel`` as a reader gets it, "absent" when there is none."""
     try:
-        meta = store_read.owned_meta(vault_root, rel)
+        return tokens_module.item_hash(vault_root, rel)
     except FileNotFoundError:
         return "absent"
-    return _content_hash(vault_root / rel) if meta is None else meta.sha256
 
 
 @contextmanager
@@ -832,12 +830,13 @@ class _FileMembership:
     scope_ids: frozenset[str]
     #: The policy has a class scope and the store cannot prove the file's classes: only the owner gets a decision.
     unproven: bool = False
-    #: For a file whose classes are unproven, the scopes that it would be in with the classes of each key.
+    #: For a file whose classes are unproven, the scopes that it would be in with the classes of each key. The key ()
+    #: holds the scopes that its path and its text prove, which `scope_ids` lacks when no rule names the owner.
     assumed: Mapping[tuple[str, ...], frozenset[str]] = field(default_factory=dict)
 
     def within(self, policy: policy_module.Policy) -> frozenset[str]:
         """Every scope that the file can be in, so that a change of one can move it."""
-        return self.scope_ids | policy.class_scope_ids if self.unproven else self.scope_ids
+        return self.scope_ids.union(*self.assumed.values(), policy.class_scope_ids if self.unproven else ())
 
     def decide(self, *, audience: str, purpose: str | None, policy: policy_module.Policy) -> decisions.Decision:
         """What a reader of `audience` gets of the file, as `egress` decides it."""
@@ -895,7 +894,7 @@ def _file_membership(
 
 
 def _memberships_for_path(
-    vault_root: Path, path: Path, candidate: policy_module.Policy, cases: Sequence[tuple[str, ...]] = ()
+    vault_root: Path, path: Path, candidate: policy_module.Policy, cases: Sequence[tuple[str, ...]] = ((),)
 ) -> _FileMembership:
     rel = path.relative_to(vault_root).as_posix()
     if layout.at_former_place(rel):
@@ -1170,12 +1169,12 @@ def _proposal_analysis(
             for purpose in purposes:
                 pairs = _outcome_pairs((current_file, current), (prospective_file, prospective),
                                        audience=audience, before_purpose=purpose, after_purpose=purpose)
-                moves = set()
+                moves = []
                 for number, (old, new) in enumerate(pairs):
                     key = f"{audience}:{purpose or '-'}:{number}:{rel}"
                     before[key] = _decision_direction_state(old)
                     after[key] = _decision_direction_state(new)
-                    moves.add(_move(before[key], after[key]))
+                    moves.append(_move(before[key], after[key]))
                     (unnamed_after if audience == UNNAMED_AUDIENCE_PROBE else named_after).append(new.level)
                     rule_ids.update(old.rule_ids)
                     rule_ids.update(new.rule_ids)
@@ -1187,7 +1186,7 @@ def _proposal_analysis(
                         and new.release_reason is None
                     )
                 # A file counts once for each reader, by the most open thing that the change can do to it.
-                counts[next(move for move in ("widened", "narrowed", "unchanged") if move in moves)] += 1
+                counts[max(moves, key=_openness)] += 1
                 rule_ids.update(
                     grant.id
                     for grant in (*current.grants, *prospective.grants)
@@ -1477,6 +1476,11 @@ def _decision_direction_state(decision: decisions.Decision) -> tuple[int, str]:
             }
         ),
     )
+
+
+def _openness(move: str) -> int:
+    """A sort key for `_move`: the more a change can open, the higher."""
+    return 2 if move == "widened" else int(move == "narrowed")
 
 
 def _move(before: tuple[int, str], after: tuple[int, str]) -> str:
