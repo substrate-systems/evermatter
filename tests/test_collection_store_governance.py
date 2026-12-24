@@ -510,6 +510,37 @@ def test_query_excludes_hidden_rows_from_counts_and_preserves_continuation(store
     assert "hidden" not in str(second).lower()
 
 
+def test_an_owner_edits_with_the_snapshot_of_a_query_beside_a_policy(store):
+    """Catches a vault with a policy whose owner is told that each edit is stale, because a query named another hash."""
+    create(store)
+    first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
+    write_scope(store.root, paths=f"Records/**/{OTHER}.md")
+    write_rule(store.root, ceiling=0)
+    with preview_store(store.root, store.handle), request_scope(owner_principal()):
+        listed = record_memory(store.root, "query", collection=CID)
+        assert listed["snapshot"] == first["after_container_hash"]
+        changed = store.update_record(CID, item_key=KEY, changes={"title": "Two"}, why="correct",
+                                      expected_container_hash=listed["snapshot"],
+                                      expected_item_version=first["after_item_hash"])
+    assert changed["outcome"] == "committed"
+
+
+def test_a_first_hidden_item_leaves_the_snapshot_of_a_restricted_reader_alone(store):
+    """Catches a snapshot that says no more than "nothing is hidden", and so tells when something is."""
+    create(store)
+    store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
+    write_scope(store.root, paths=f"Records/**/{OTHER}.md")
+    write_rule(store.root, ceiling=0)
+    with preview_store(store.root, store.handle), request_scope(_external()):
+        before = record_memory(store.root, "query", collection=CID)
+    with request_scope(owner_principal()):
+        store.append_record(CID, item={"title": "Hidden"}, item_key=OTHER, why="capture")
+    with preview_store(store.root, store.handle), request_scope(_external()):
+        after = record_memory(store.root, "query", collection=CID)
+    assert after["total_matched"] == before["total_matched"] == 1
+    assert after["snapshot"] == before["snapshot"]
+
+
 def test_planning_hierarchy_omits_withheld_ancestor(store):
     from evermatter.plan_memory import plan_memory
 

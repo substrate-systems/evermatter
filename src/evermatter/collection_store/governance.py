@@ -3587,7 +3587,9 @@ class OperationAuthorization:
         current_count = len(state.subjects) - 1
         for identity, subject in self.cache.overlay(cid, include_sensitivity=self.include_sensitivity).items():
             current_count += (subject is not None) - (identity in state.subjects)
-        if self.policy.empty and len(allowed) == current_count:
+        # The writer compares this one hash, so an owner who reads every item gets it beside any policy. Another caller
+        # does not: a hidden item that is added later would change what they hold.
+        if (self.policy.empty or raw_protection.is_owner(self.who)) and len(allowed) == current_count:
             generation, audit_head = self.conn.execute(
                 "SELECT generation,audit_head FROM collections WHERE collection_id=?", (cid,),
             ).fetchone()
