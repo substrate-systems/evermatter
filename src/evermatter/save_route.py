@@ -381,10 +381,6 @@ def _save(
     if reply.status == save_protocol.UNSETTLED or (
             reply.status != save_protocol.SAVED and save_settle.stands(root, token)):
         settled = save_settle.settle(root, token)
-        if settled.saved and settled.result is None:  # a removal took the reply out before anybody had it
-            from .writer_lease import committed_result_lost
-
-            raise committed_result_lost()
         reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=settled.result, intents=settled.intents) \
             if settled.saved else save_protocol.SaveReply(save_protocol.REFUSED, reply.reason)
     if reply.status != save_protocol.SAVED:

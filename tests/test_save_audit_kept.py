@@ -42,11 +42,10 @@ from evermatter import (
     save_audit,
     save_audit_kept,
     save_audit_saves,
-    save_clean,
     save_protocol,
     save_settle,
 )
-from evermatter.collection_store import connection, preview
+from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.vault_store import derivation, write
 
@@ -428,22 +427,6 @@ def test_a_save_that_python_made_after_the_core_had_failed_misses_no_result(stor
     assert rows(stored, "SELECT value FROM store_meta WHERE key = ?", save_settle.OUTCOME + token) == [(save_settle.SAVED,)]
     assert (made["state"], made["saves"], made["saves_unread"]) == (save_audit.EQUAL, {"edit_note": 1}, {})
     assert made["saves_by_python"] == 1 and "Python made 1 saves itself" in save_audit.status(stored)["summary"]
-
-
-def test_a_save_whose_reply_a_removal_took_misses_nothing_and_is_not_said_to_be_judged(stored, writer, clock):  # noqa: F811
-    """Catches a finding every night about a sound save whose journal and reply a removal took, and a status that counts it
-    among the saves that were judged."""
-    commit(writer, "a save of Python", ALPHA, body("Alpha", "The silver heron waits."))
-    core_save(stored, writer, "edit_note", ALPHA, body("Alpha", "The keeper logs the tide."))
-    core_save(stored, writer, "edit_note", BETA, body("Beta", "The keeper logs the wind."))
-    derivation.drain(stored, writer)
-    with preview.preview_store(stored, writer.handle):
-        assert save_clean.clean(stored, lambda text: "silver heron" in text) == (1, [])
-
-    made = night(stored)
-
-    assert (made["state"], made["saves"], made["saves_unread"]) == (save_audit.EQUAL, {"edit_note": 1}, {})
-    assert made["saves_cleaned"] == 1 and "It did not judge 1 saves" in save_audit.status(stored)["summary"]
 
 
 # --- 7: what Python's own pages excuse ----------------------------------------------------------

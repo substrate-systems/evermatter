@@ -8,7 +8,6 @@ here can reach the live store. It reads one JSON order from standard input and w
 - `waits`: the saves that this audit takes on, and `read`: one of them that it has judged.
 - `saves`: these saves by command. `unread_save`: one that cannot be read, or whose journal cannot, and why.
   `saves_by_python`: how many Python made after the core had been asked for them. Their pages are Python's own.
-  `saves_cleaned`: how many a removal took the reply of.
 - `chain`: whether each receipt of the records since the last audit derives from the one before it.
 - `text`: whether a page's stored bytes are the ones that its save committed.
 - `kept`: whether a page or a row that a save of the last week names still matches its newest history.
@@ -434,7 +433,7 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
         for token in lost[:LOST_NAMED]:
             yield {"lost_save": token}
         yield {"saves": Counter(save.command for save in found.window if save.command != NO_JOURNAL),
-               "saves_by_python": found.by_python, "saves_cleaned": found.cleaned}
+               "saves_by_python": found.by_python}
         yield _chain(conn, order)
         bodies = {(path, revision): sha256 for save in found.window for path, (revision, sha256) in save.replaced.items()}
         rows, trail = Rows(conn, Path(order.vault)), _trail(conn, found.window)

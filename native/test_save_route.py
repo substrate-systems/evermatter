@@ -37,22 +37,18 @@ ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in sa
       "EVERMATTER_BUSY_INTAKE_AFTER_SECONDS": "600"}
 #: A worker of this service fails its core at the next save that finds the file ``fault``, which names the point:
 #: ``gone`` once the save is sent and before the core reads it, ``slow`` at the same point but only stopped, and
-#: ``lost`` between the core's commit and its reply. With ``cleaned`` that reply is lost too, but the core lives, and a
-#: removal takes out of the core's journals and results what the file ``words`` holds, before the worker asks the store.
-#: The worker kills itself ``before`` it sends a save, or ``after`` the core made one. Three points are no failures, but
-#: changes while the core holds the store for the save: with ``policy`` the owner adds a scope to the policy, with
-#: ``title`` another program brings a collection that is kept in files and has the title of one in the store, and with
-#: ``involvement`` the owner turns Evermatter down on this machine. A core that asks for the place of a page has not
-#: begun the save, so those after its commit and the changes wait for the question that brings it. A busy machine makes
-#: the core take a save back as too long in the store. Python then makes it, which is no fault that these tests are
-#: about, so the worker asks for it again. The file ``pauses`` holds how many pauses without saves have passed for the
-#: worker, each just long enough for the reminder after one.
+#: ``lost`` between the core's commit and its reply. The worker kills itself ``before`` it sends a save, or ``after``
+#: the core made one. Three points are no failures, but changes while the core holds the store for the save: with
+#: ``policy`` the owner adds a scope to the policy, with ``title`` another program brings a collection that is kept in
+#: files and has the title of one in the store, and with ``involvement`` the owner turns Evermatter down on this machine.
+#: A core that asks for the place of a page has not begun the save, so ``lost``, ``after`` and the changes wait for the
+#: question that brings it. A busy machine makes the core take a save back as too long in the store. Python then makes
+#: it, which is no fault that these tests are about, so the worker asks for it again. The file ``pauses`` holds how many
+#: pauses without saves have passed for the worker, each just long enough for the reminder after one.
 FAULTS = """
-import json, os, signal, threading
+import os, signal, threading
 from pathlib import Path
-from evermatter import (
-    capture_sweep, kbdir, prominence, read_engine_client, save_clean, save_protocol, save_route, writer_lease)
-from evermatter.collection_store import connection, runtime
+from evermatter import capture_sweep, kbdir, prominence, read_engine_client, save_protocol, save_route
 from evermatter.governance import policy
 
 save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
@@ -77,17 +73,6 @@ def change(point):
     page.parent.mkdir(parents=True, exist_ok=True)
     page.write_text(text)
 
-def clean():
-    vault, folder = Path(os.environ["EVERMATTER_VAULT_PATH"]).resolve(), Path(os.environ["EVERMATTER_LOG_DIR"]).parent
-    words = (folder / "words").read_text()
-    def work():
-        with writer_lease.active_manager().projection_guard(vault, operation="save_clean", holder_kind="command"):
-            return save_clean.clean(vault, lambda text: words in text)
-    journals = connection.store_path(vault).with_name("save-core")
-    held = lambda: sum(words.encode() in path.read_bytes() for path in journals.iterdir())
-    before, cleaned = held(), runtime._server(vault).call(work)
-    (folder / "cleaned").write_text(json.dumps([before, *cleaned, held()]))
-
 def asking(self, *arguments, **options):
     fault = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("fault")
     try:
@@ -106,7 +91,7 @@ def asking(self, *arguments, **options):
             changed.append(point)
             return confirm(fencing_token)
         options = {**options, "confirm": changing}
-    if is_change or point in ("lost", "after", "cleaned"):
+    if is_change or point in ("lost", "after"):
         reply = ask(self, *arguments, **options)
         if reply.reason == save_protocol.UNPLACED or is_change and not changed or (
                 point == "after" and reply.status != save_protocol.SAVED):
@@ -114,9 +99,6 @@ def asking(self, *arguments, **options):
         if is_change or fault.exists():
             return reply
         assert reply.status == save_protocol.SAVED, reply
-        if point == "cleaned":
-            clean()
-            return save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_exit")
         os.kill(os.getpid() if point == "after" else engine, signal.SIGKILL)
         return save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_exit")
     os.kill(engine, signal.SIGSTOP)
@@ -172,7 +154,7 @@ def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
         yield found
 
 
-def _sent(service: Service, page: str, text: str, key: str | None = None) -> dict:
+def _observe(service: Service, page: str, text: str, key: str | None = None) -> dict:
     """The answer to one observation, sent again under its key while the service says that it is busy."""
     for _ in range(20):
         reply = service.mcp("add_observation", {
@@ -181,11 +163,6 @@ def _sent(service: Service, page: str, text: str, key: str | None = None) -> dic
         if key is None or "error" not in reply or not reply["error"].get("retryable"):
             break
         time.sleep(0.5)
-    return reply
-
-
-def _observe(service: Service, page: str, text: str, key: str | None = None) -> dict:
-    reply = _sent(service, page, text, key)
     assert "error" not in reply, (reply, service.tail())
     return reply
 
@@ -368,23 +345,6 @@ def test_the_core_answers_a_repeated_call_with_its_own_save(service: Service) ->
         service.owner, key="winch-rope")
     assert "IDEMPOTENCY" in refused.text, refused.text
     assert (_made(service)["core"], _times(service, page, text)) == (before + 1, 1)
-
-
-def test_a_save_whose_words_a_removal_took_is_told_as_saved_and_made_once(service: Service) -> None:
-    """Catches a call that comes again after a removal and saves the forgotten words a second time, a first call that
-    hears of a failure because its reply went with them, and a journal of the core that still holds them."""
-    page, text, words = service.pages[1], "The invented winch was lent to a heron.", "lent to a heron"
-    _on_core(service, page)
-    before = _made(service)["core"]
-    (service.root / "words").write_text(words)
-    (service.root / "fault").write_text("cleaned")
-    for _ in range(3):
-        reply = _sent(service, page, text, key="winch-loan")
-        assert "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN" in json.dumps(reply), (reply, service.tail())
-    held, cleaned, waiting, still_held = json.loads((service.root / "cleaned").read_text())
-    assert held == cleaned >= 1 and (waiting, still_held) == ([], 0)
-    assert (_made(service)["core"], _times(service, page, text)) == (before, 1)
-    _on_core(service, page)
 
 
 @pytest.mark.parametrize("stops", ["nowhere", "before", "after"])

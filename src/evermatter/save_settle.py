@@ -37,8 +37,6 @@ SAVED, CANCELLED = "saved", "cancelled"
 #: The result of a save that this process made. The core's journal of its own attempt may still lie beside the store,
 #: and without this row the daily audit would take the save for one of the core's that lost its result.
 BY_PYTHON = '{"terminal": null, "intents": [], "by": "python"}'
-#: The result of a save whose reply held words that a removal forgot (`save_clean`). The save stands, without its reply.
-CLEANED = '{"terminal": null, "intents": [], "by": "removal"}'
 #: How long a core may keep this process from the vault boundary or the store's write lock before it is killed.
 CORE_HOLD_SECONDS = 2.0
 #: How long a claim is settled from its token. The core drops an outcome row seven days after its commit, and a
@@ -54,7 +52,7 @@ class Settled:
 
     token: str
     saved: bool
-    #: The terminal that the core's commit stored, or None where a commit of this process saved it, or a removal took it.
+    #: The terminal that the core's commit stored, or None where a commit of this process saved it.
     result: dict[str, Any] | None = None
     #: The work that the core left to the door with it (`save_door.follow_saved`).
     intents: list[dict[str, Any]] = field(default_factory=list)
