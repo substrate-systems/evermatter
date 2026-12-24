@@ -81,7 +81,7 @@ def _saves(conn: sqlite3.Connection, order: Order) -> tuple[list[Save], Counter[
         wrote = {path for intent in result.get("intents", ()) for path in intent.get("wrote", ())} or {reply.get("path")} - {None}
         pages |= wrote
         try:
-            lines = [json.loads(line) for line in (Path(order.journals) / f"{token}.jsonl").read_text("utf-8").splitlines()]
+            lines = [json.loads(line) for line in (Path(order.journals) / f"{token}.jsonl").read_text("utf-8").split("\n") if line]
             # An attempt that saved nothing may have left its lines before those of the one that saved.
             begun = max(number for number, line in enumerate(lines) if "command" in line)
         except FileNotFoundError:

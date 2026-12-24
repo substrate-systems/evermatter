@@ -1,4 +1,4 @@
-"""Saves of an uploaded file that the engine names otherwise than Python, and many odd saves that both make alike.
+"""Odd saves of an uploaded file, which the engine has to make as Python does.
 
 The comparison is that of `test_source_file_saves.py`: the cases run on two copies of one vault, and each reply, row and
 file of the engine's save has to be Python's. A save that the engine hands to Python is no difference. The cases of this
@@ -39,10 +39,8 @@ CHILD_SECONDS = 600
 
 # --- the generated case -----------------------------------------------------------------------
 
-#: No title here has a full-width apostrophe or a reference such as `&amp;` in other letter forms: the two tests of the
-#: names below are about those.
 WORDS = ["Buoy list", "kelp", "LAMP", "Straße", "naïve", "it's", "don’t", "1,000", "№ 5", "ﬁne", "½", "ropes—old", "“bell”",
-         "a.b", "R&D", "🌱", "e\u0301clat", "[old]", "a|b", "true", "null", "K\u212a", "x" * 60]
+         "a.b", "R&D", "keeper\uff07s", "\uff06amp\uff1b", "🌱", "e\u0301clat", "[old]", "a|b", "true", "null", "K\u212a", "x" * 60]
 STEMS = ["buoy list", "true", "1.5", "2026-03-10", "~", "- dash", "it's 'q'", "a, b", "ключ", "e\u0301", "é", "#1", "@at", "%25",
          "0x1F", "1_000", "a: b", "x" * 200, "[x]", "1:30", "a\u00a0b", "tail."]
 SUFFIXES = [".csv", ".CSV", ".json", ".txt", ".log", ".md", ".yaml", ".dat", ".7z"]
@@ -166,8 +164,7 @@ def _differences(run: Run) -> list[str]:
 
 def test_a_full_width_apostrophe_joins_the_words_of_the_name(work: Path) -> None:
     """A person saves a file with the title "Harbor keeper＇s log", with the apostrophe of a Japanese or Chinese keyboard.
-    Python names it `harbor-keepers-log`, the engine `harbor-keeper-s-log`, so the file and its page lie under another
-    name than the one that every other save of this title gets."""
+    Python names it `harbor-keepers-log`. Another name would part the file and its page from every other save of the title."""
     run, (python, engine) = _served("save_source/wide_apostrophe", work)
     assert python and engine == python
     assert (_differences(run), run.broken) == ([], [])
@@ -175,8 +172,7 @@ def test_a_full_width_apostrophe_joins_the_words_of_the_name(work: Path) -> None
 
 def test_a_character_reference_in_wide_letters_is_read_in_the_name(work: Path) -> None:
     """A person saves a file with the title "Rope ＆amp； tar", with a full-width `&` and `;`. Python makes them plain
-    first, reads `&amp;` as a mark and names the file `rope-tar`. The engine looks for the reference in the title as it
-    was typed, misses it, and names the file `rope-amp-tar`."""
+    first, reads `&amp;` as a mark and names the file `rope-tar`, not `rope-amp-tar`."""
     run, (python, engine) = _served("save_source/wide_reference", work)
     assert python and engine == python
     assert (_differences(run), run.broken) == ([], [])

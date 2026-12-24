@@ -84,7 +84,7 @@ TITLES = [
     "Rope price", "rope  PRICE", "Rope: price", "Tar \"cold\" sale", "Mast # one", "Größe der Häfen", "e\u0301tude of ropes", "étude of ropes", "true", "2026-12-31", "1.50", "0x1f",
     "- dash first", "[bracket] first", "It's a rope", "“Rope” price", "100% hemp & tar", "back\\slash", "Rope\u2014price", "\u2160 ropes", "?!", "Sources", "index", "log",
     "Tar | pitch", "'quoted'", "a" * 120, "long words of rope " * 9, "港口 rope", "Ωmega", "x" * 99 + " y", "\U0001f331 seed", "\ufb01ne rope", "half \u00bd", "a\u200bb", " blank ends ", "Tar ]] pitch", "`code` title",
-    "Harbor tide log", "null", "~", "Rope price 2", "Rope price-2", "a\u00a0b", "A.B.C", "...", "\u0130stanbul", "stra\u00dfe", "STRASSE",
+    "Harbor tide log", "null", "~", "Rope price 2", "Rope price-2", "a\u00a0b", "A.B.C", "...", "\u0130stanbul", "stra\u00dfe", "STRASSE", "Tar\uff07s price",
 ]
 PIECES = [
     "Plain words of rope.", "- [finding] the rope is wet #harbor (yard)", "- [decision] sell tar ^b1", "## Observations", "## Relations", "- relates_to Harbor tide log", "| a | b |\n|---|---|\n| 1 | 2 |",
@@ -133,8 +133,7 @@ def generated(seed: int, count: int, layout: str) -> list[Step]:
 
     def save() -> Step:
         title = r.choice(titles)
-        # In a root vault one title under two kinds is a known difference, so a title keeps its kind there.
-        kind = kept(title) if layout == "root" else r.choice(KINDS)
+        kind = r.choice(KINDS)
         more: dict[str, Any] = {}
         if kind == "article" or r.random() < 0.3:
             more["url"] = url()
@@ -174,7 +173,7 @@ def generated(seed: int, count: int, layout: str) -> list[Step]:
 
     def hand() -> Step:
         what, pick, words, n = r.randrange(12), r.randrange(10**6), text(), r.randrange(10**4)
-        address, name = url(), r.choice(titles).strip()
+        address, _ = url(), r.choice(titles).strip()
 
         def change(pages: dict[str, str]) -> dict[str, str | None]:
             root = next(p for p in pages if p.endswith("Sources/index.md") and "_" not in p).removesuffix("Sources/index.md")
@@ -191,7 +190,7 @@ def generated(seed: int, count: int, layout: str) -> list[Step]:
                 return {some: pages[some].replace("---\n", f"---\nurl: {json.dumps(address)}\nurl: https://two.invalid/{n}\ntitle: Twice\n", 1)}
             if what == 5:
                 return {f"{root}Sources/App notes/{n} by hand.md": RAW.format(front=HEAD.format(n=n) + f"url: {json.dumps(address)}\ntags: [Rope, tides]\n", text=words)}
-            if what == 6 and layout == "nested":
+            if what == 6:
                 return {f"{root}Sources/App notes/2026-03-10-Rope-Price.md": RAW.format(front=HEAD.format(n=n), text=words)}
             if what == 7:
                 return {sources: pages[sources].replace("## Recent captures\n\n", "## Recent captures\n\n" + "".join(f"- 2025-01-01 — by hand {n + i}\n" for i in range(n % 60 + 1)), 1)}
@@ -307,7 +306,7 @@ def in_a(layout: str) -> pytest.MarkDecorator:
 def test_a_title_kept_under_two_kinds_is_listed_with_two_links(vault: Vault) -> None:
     """A person keeps "Rope price list" as a note and, on the same day, as a letter, in a vault filed by kind alone. The
     list of sources then shows one link twice, and a click on the letter's line opens the note, or either of the two.
-    Python writes the letter's line with its folder, because another page has the name. The engine never asks."""
+    Python writes the letter's line with its folder, because another page has the name."""
     run = vault.compared("two_kinds")
     assert by_core(run) == 2
     assert differences(run, "vault.bytes") == []
@@ -316,8 +315,8 @@ def test_a_title_kept_under_two_kinds_is_listed_with_two_links(vault: Vault) -> 
 
 @in_a("nested")
 def test_a_wide_apostrophe_leaves_the_name_as_python_leaves_it(vault: Vault) -> None:
-    """A person keeps a page whose title has the wide apostrophe of an Asian keyboard, U+FF07. Python names the file
-    `tars-price`, the engine `tar-s-price`: the same save has another path, link and citation by who made it."""
+    """A person keeps a page whose title has the wide apostrophe of an Asian keyboard, U+FF07. Another name than Python's
+    gives the same save another path, link and citation by who made it."""
     run = vault.compared("wide_apostrophe")
     assert by_core(run) == 1
     assert differences(run, "vault") == []
@@ -327,8 +326,7 @@ def test_a_wide_apostrophe_leaves_the_name_as_python_leaves_it(vault: Vault) -> 
 @in_a("nested")
 def test_the_audit_reads_the_journal_of_a_text_with_a_line_separator(vault: Vault) -> None:
     """A person keeps a text with U+2028, as a copy from a web page can have. The save is right, but the daily audit
-    says that it cannot read the save's journal, leaves the save out and calls itself incomplete. The engine writes the
-    character as it is, and the audit takes it for the end of the journal's line."""
+    leaves the save out and calls itself incomplete, when it takes the character for the end of the journal's line."""
     run = vault.compared("line_separator")
     assert by_core(run) == 1 and differences(run) == []
     assert run.audit["saves_unread"] == {}
@@ -337,8 +335,8 @@ def test_the_audit_reads_the_journal_of_a_text_with_a_line_separator(vault: Vaul
 
 @pytest.mark.parametrize("vault", ["root", "nested"], indirect=True)
 def test_generated_saves_are_stored_and_answered_as_python_does(vault: Vault) -> None:
-    """Catches any row, file, log line or answer of the engine that is not Python's, except the three faults above, which
-    the generator leaves out. Fails when the engine made too few of the saves to say anything."""
+    """Catches any row, file, log line or answer of the engine that is not Python's, the shapes of the three
+    faults above included. Fails when the engine made too few of the saves to say anything."""
     run = vault.compared(f"{SEED}:{COUNT}:{vault.layout}")
     assert differences(run) == []
     assert by_core(run) >= 4, [step.python_made for step in run.steps]
