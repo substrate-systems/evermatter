@@ -27,6 +27,7 @@ use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Y};
 
 pub(crate) mod aggregates;
+pub(crate) mod saved;
 mod titles;
 
 pub(crate) use aggregates::reduce;
@@ -115,6 +116,7 @@ struct Args {
     detail: Option<String>,
     title: Option<String>,
     aggregate: Option<String>,
+    view: Option<String>,
     #[serde(flatten)]
     other: BTreeMap<String, Value>,
 }
@@ -1456,6 +1458,20 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     })
 }
 
+/// Give a row its id (`collection_refs.mark_rows`).
+fn identify(row: &mut Vec<(String, J)>) {
+    let text = |name| match row.iter().find(|(key, _)| key == name) {
+        Some((_, J::Str(text))) => text.as_str(),
+        _ => unreachable!("each row carries its key and its version"),
+    };
+    let id = read::part_id(text(RECORD_ID), text(ITEM_VERSION));
+    // `page_ids.ROW_ID_SLOTS`; a row that holds both names gets no id.
+    let free = ["id", "row_id"].into_iter().find(|slot| row.iter().all(|(key, _)| key != slot));
+    if let Some(free) = free {
+        row.push((free.to_owned(), J::Str(id)));
+    }
+}
+
 /// One flat query over one collection.
 fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Record>), Reason> {
     let (state, control) = (query.state, query.control);
@@ -1463,6 +1479,9 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     if !query.released_whole(&collection)? {
         return Err(Reason::Governance);
     }
+    // A saved view takes the place of the arguments that it stores.
+    let view = args.view.as_deref().map(|name| saved::View::named(query, &collection, name, args)).transpose()?;
+    let args = view.as_ref().map_or(args, |view| &view.args);
 
     let limits = &state.limits;
     let raw = args.filters.as_deref().unwrap_or_default();
@@ -1539,6 +1558,9 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         symbols: &state.units,
     };
     let offset = match &args.continuation {
+        Some(token) if view.is_some() => {
+            view.as_ref().and_then(|view| view.offset(query, token, &collection)).ok_or(Reason::ArgsUnported)?
+        }
         Some(token) => page::offset(token, &collection.id, &collection.snapshot, &envelope.fingerprint)
             .ok_or(Reason::ArgsUnported)?,
         None => 0,
@@ -1571,6 +1593,9 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         envelope.measured = first.into_iter().map(|(_, name)| name).collect();
     }
 
+    if let Some(view) = &view {
+        return view.serve(query, &collection, &envelope, columns, &found, offset);
+    }
     let budget = limits.page_bytes.saturating_sub(limits.reserve);
     let links_reserve =
         if collection.fields.iter().any(|(_, spec)| spec.is_link()) { limits.links_reserve } else { 0 };
@@ -1620,16 +1645,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         .iter()
         .map(|part| {
             let mut row = part.row.clone();
-            let text = |name| match row.iter().find(|(key, _)| key == name) {
-                Some((_, J::Str(text))) => text.as_str(),
-                _ => unreachable!("each row carries its key and its version"),
-            };
-            let id = read::part_id(text(RECORD_ID), text(ITEM_VERSION));
-            // `page_ids.ROW_ID_SLOTS`; a row that holds both names gets no id.
-            let free = ["id", "row_id"].into_iter().find(|slot| row.iter().all(|(key, _)| key != slot));
-            if let Some(free) = free {
-                row.push((free.to_owned(), J::Str(id)));
-            }
+            identify(&mut row);
             row
         })
         .collect();

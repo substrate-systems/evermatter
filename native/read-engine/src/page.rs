@@ -53,8 +53,8 @@ fn ascii(text: &str) -> String {
     out
 }
 
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const TOKEN_CHUNK: usize = 24;
+pub(crate) const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+pub(crate) const TOKEN_CHUNK: usize = 24;
 
 /// `base64.urlsafe_b64encode`, without its padding.
 pub fn base64(bytes: &[u8]) -> String {
