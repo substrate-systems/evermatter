@@ -163,13 +163,12 @@ def merge_access_yaml(existing_text: str | None, add_readonly: list[str], add_ex
     byte-stable idempotent output. Non-destructive — preserves existing entries and any
     unknown top-level keys."""
     data: dict = {}
+    tiers = access_module.parse_config((existing_text or "").encode("utf-8"))
     if existing_text:
-        loaded = yaml.safe_load(existing_text)
-        if isinstance(loaded, dict):
-            data = loaded
+        data = yaml.safe_load(existing_text) or {}
 
     def _merge(key: str, additions: list[str]) -> None:
-        current = [str(x) for x in (data.get(key) or [])]
+        current = list(tiers[key])
         for item in additions:
             if item not in current:
                 current.append(item)
@@ -275,6 +274,10 @@ def write_access_yaml(report: PersonalizeReport) -> PersonalizeReport:
                 text, guard = merged()
                 durable_write.replace_text(
                     path, text, newline="", recheck=lambda: vault.recheck_path_guards(root, (guard,)))
+    except access_module.AccessFileError as error:
+        raise PersonalizeError(
+            "ACCESS_FILE_UNUSABLE", f"{path.name} cannot be used: {error}. Correct it first; nothing was written."
+        ) from error
     except (CollectionStoreError, OpError, OSError, UnicodeError, vault.PathGuardError) as error:
         raise PersonalizeError("ACCESS_POLICY_WRITE_FAILED", str(error)) from error
     return replace(report, wrote=True, lease_reason=receipt.get("lease_reason"))

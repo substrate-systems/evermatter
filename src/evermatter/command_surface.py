@@ -1401,6 +1401,7 @@ def bind_vault(
                 # Last, after the egress filter: the notice is the gateway's own text, never vault content.
                 result = with_service_notice(result)
                 result = with_disk_warning(result, tool_name, principal, injected[0])
+                result = with_access_warning(result, principal, injected[0])
                 if fits and isinstance(released, dict) and "user_summary" in released:
                     result = fitted_recall(
                         released, result, [key for key in result if key not in projected], kwargs, injected[0], owed)
@@ -1994,6 +1995,23 @@ def with_disk_warning(result: typing.Any, command_name: str, principal: typing.A
     if line is None:
         return result
     return {key: item for key, item in result.items() if key != "disk_warning"} | {"disk_warning": line}
+
+
+def with_access_warning(result: typing.Any, principal: typing.Any, vault_root: Path) -> typing.Any:
+    """`result` with `access_warning` as a field while the owner's `_access.yaml` is not the rules in force.
+
+    Every reply to the owner carries it, because each one may show a page that the file was meant to hide, or miss one
+    that it no longer hides. Another caller learns nothing about the owner's rules.
+    """
+    from . import access
+    from .governance import principal as principal_module
+
+    if not isinstance(result, dict) or principal.audience_id != principal_module.OWNER_AUDIENCE:
+        return result
+    line = access.unread_rules(vault_root)
+    if line is None:
+        return result
+    return {key: item for key, item in result.items() if key != "access_warning"} | {"access_warning": line}
 
 
 def gateway_app_id() -> str | None:

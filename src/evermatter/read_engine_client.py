@@ -655,13 +655,14 @@ def boundary_digest(vault_root: str | os.PathLike[str]) -> str:
 def _access_frame(root: Path) -> dict[str, Any]:
     """The access file, with its stamp when the worker's own load says that it hides no page.
 
-    The stamp is taken first, so a file that changed after it no longer matches where the engine looks.
+    The stamp is taken first, so a file that changed after it no longer matches where the engine looks. A file that
+    the worker cannot use gets no stamp: the reply then needs the worker's warning to the owner.
     """
     from . import access
 
     stamp = access.policy_file_stamp(root)
     _fingerprint, tiers, closed = access.unbounded_policy_state(root)
-    harmless = isinstance(stamp, tuple) and not closed and not tiers["excluded"]
+    harmless = isinstance(stamp, tuple) and not closed and not tiers["excluded"] and access.unread_rules(root) is None
     return {"file": str(access.access_config_path(root)), "harmless": list(stamp) if harmless else None}
 
 

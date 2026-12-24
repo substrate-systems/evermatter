@@ -28,7 +28,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import yaml
 
 from .. import (
     access,
@@ -339,8 +338,8 @@ def _load_access(root: Path) -> tuple[str, dict[str, list[str]], str, str | None
         return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} could not be read: {type(error).__name__}", None
     try:
         return STATE_EVALUATED, access.parse_config(raw), access.ACCESS_FILENAME, hashlib.sha256(raw).hexdigest()
-    except (UnicodeError, yaml.YAMLError) as error:
-        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} did not parse: {type(error).__name__}", None
+    except access.AccessFileError as error:
+        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} did not parse: {error}", None
 
 
 def _basis(
