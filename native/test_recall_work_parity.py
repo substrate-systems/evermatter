@@ -43,6 +43,7 @@ from test_working_set_carry import _ORDINARY_NOTES, _ORDINARY_PROSE  # noqa: E40
 from evermatter import (  # noqa: E402
     bm25,
     collection_claims,
+    context_task,
     due_state,
     extraction_parts,
     page_citations,
@@ -368,6 +369,22 @@ SPOKEN = {
         sources=f'["[[{TALKS}/pilots.wav]]"]',
     ),
 }
+#: An Entity that leads for the turn about the chandler, and lists a recording as its Source. More notes than may lead are
+#: nearer to that turn than the recording is, so the recording comes with the Entity or not at all.
+LENSES = f"Knowledge Base/{TALKS}/lenses.wav.md"
+LED = {
+    LENSES: talk("lenses.wav", "Asked for oil, the chandler sold a square lens before our winter began."),
+    "Knowledge Base/Entities/People/wren-tallow.md": page(
+        "Wren Tallow",
+        # The first paragraph shares no word with the turn, or the slice of the turn would serve the Entity.
+        "Rows out at dusk.\n\n## Log\n\nThe chandler was asked for oil, a wick and a square lens before the winter, and "
+        "nobody rowed home until dawn.\n",
+        type="entity", entity_type="person", sources=f'["[[{TALKS}/lenses.wav]]"]',
+    ),
+    **{f"{NOTES}/chandler-{thing}.md": page(
+        f"Chandler {thing}", f"The chandler was asked for oil and a {thing} before the thaw.\n",
+    ) for thing in ("bucket", "funnel", "sieve", "brush", "ladle")},
+}
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
@@ -384,21 +401,29 @@ def test_a_recording_is_reported_as_the_worker_reports_it(
         "lantern oil mix": "none_qualified",
         SAID["divers"]: "brought_in",
         SAID["pilots"]: "brought_in",
+        COPY_TURN: "attached",
     }
-    pages, choose, near = LAMP | STORES | SPOKEN, recall_recording.choose, set()
+    pages, choose, near, nearer = LAMP | STORES | SPOKEN | COPIES | LED, recall_recording.choose, set(), [0]
 
     def watched(*args, reading, **kwargs):
-        near.update(path for path, *_ in (reading.outside if reading else ()))
+        if reading:
+            near.update(path for path, *_ in reading.outside)
+            nearer.extend(
+                sum(score > best for score in reading.ranked.values())
+                for best, *_ in reading.best_rows({LENSES}).values()
+            )
         return choose(*args, reading=reading, **kwargs)
 
     monkeypatch.setattr(recall_recording, "choose", watched)
     install_knowing(tmp_path, monkeypatch, pages, outcomes)
-    carried = tuple(turn for turn, outcome in outcomes.items() if outcome == "brought_in")
+    carried = tuple(turn for turn, outcome in outcomes.items() if outcome in ("brought_in", "attached"))
     served = same_parts(vault_root, engine, tmp_path, packets, pages, tuple(outcomes), carried=carried, meaning=True)
     told = [packet["task_context"].get("cited_recording", {}).get("outcome") for packet in served]
     assert dict(zip(outcomes, told, strict=True)) == outcomes
     # Each recording is near its turn, so none of them is passed over for its score alone.
     assert near >= {path for path in SPOKEN if TALKS in path}, near
+    # The one that comes with an Entity is: as many pages as may lead are nearer to its turn.
+    assert max(nearer) >= context_task.MAX_CANDIDATES, nearer
 
 
 EPISODES = "Knowledge Base/Sources/Episodes"

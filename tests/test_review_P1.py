@@ -250,7 +250,7 @@ def test_an_open_item_stays_when_one_with_the_same_words_is_finished(kept, strat
         kept.warm()
         packet = _recall(kept.root, "")
         assert packet["map"]["stale"] is False, "control"
-        assert still.casefold() in {title.casefold() for title in _listed(packet, kept, strategy)}, f"{still} is open"
+        assert {*words} & _listed(packet, kept, strategy).keys() == {still}, f"of the two only {still} is open"
         _update(kept, strategy, ids[done], status="planned")
 
 
