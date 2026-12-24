@@ -24,12 +24,35 @@ _ENGINE_CHARS = 64
 # The version and boolean tokens belong to the extraction provenance format.
 # An old image label starts with tesseract, even with a configured caption basename.
 _OCR_TEXT_PREFIX = "ocr-v1:"
-# The part of an engine label that says a reading was stopped. An older reader skips it, as it does any part.
+# The parts of an engine label that say a reading was not whole, and that crashes of the media process cut it. An
+# older reader skips them, as it does any part.
 _INCOMPLETE_PART = "incomplete"
-# An incomplete text opens with one line: these two ends, and between them what was stopped (`incomplete_reason`).
+#: Every label with this part is a picture whose full reading a new release tries again (`cut_by_crashes`).
+CRASHES_PART = "+crashes"
+#: What made a reading incomplete: the usual limit, the larger limit of a reading that a person asked for, crashes or
+#: restarts that cut its full readings, or the end of the time that the media process gives one job.
+LIMIT, LARGER_LIMIT, CRASHES, RESTARTS, JOB_TIME = "limit", "larger-limit", "crashes", "restarts", "job-time"
+# An incomplete text opens with one line: these two ends, and between them what cut the reading and what can read the
+# rest (`incomplete_reason`). Any wording between the ends is a notice, those of other releases too.
 _NOTICE_OPENING = "[This text is incomplete: "
-_NOTICE_END = ". To read it again with more time, reprocess the file.]"
-_PICTURE_STOPPED = "the reading of this picture was stopped at its time limit or by repeated crashes"
+_NOTICE_END = "]"
+_PICTURE_STOPPED = {
+    LIMIT: "the reading of this picture was stopped at its time limit",
+    LARGER_LIMIT: "the reading of this picture was stopped at its time limit, with four times the usual time as well",
+    CRASHES: "the reading of this picture crashed repeatedly",
+    RESTARTS: "restarts cut the reading of this picture short repeatedly",
+    JOB_TIME: "the reading of this picture did not end in the time for one file",
+}
+_MORE_TIME = "To read it again with more time, reprocess the file."
+#: What can read a picture that the larger limit, or the time for one job, did not suffice for.
+SMALLER_PICTURE = "Fewer listed OCR models, or a smaller or cut picture, can be read in less time."
+_REST = {
+    LIMIT: _MORE_TIME,
+    LARGER_LIMIT: SMALLER_PICTURE,
+    CRASHES: "The next release reads it in full again; to try that now, reprocess the file.",
+    RESTARTS: _MORE_TIME,
+    JOB_TIME: SMALLER_PICTURE,
+}
 #: What a document's text says in the place of a page that was stopped, before what was read of the page.
 PAGE_NOTICE = "[The reading of this page was stopped at its time limit, so some or all of its text is missing.]"
 # The pages one notice names; the text says the rest at each page.
@@ -129,9 +152,9 @@ class OcrFacts:
     #: The words of the searched text with their boxes; None when the text has none. The job result carries
     #: them beside this mapping (`media_jobs.extraction_ocr_fields`), which an older runtime reads unchanged.
     words: OcrWords | None = None
-    #: A pass was stopped at its limit or left out, so the text is incomplete. The engine label carries it, and
-    #: not this mapping, whose closed shape an older runtime checks.
-    incomplete: bool = False
+    #: What made the text incomplete (`LIMIT` and the others); None for a whole one. The engine label and the notice
+    #: carry it, and not this mapping, whose closed shape an older runtime checks.
+    incomplete: str | None = None
 
     def as_payload(self) -> dict[str, object]:
         return {"confidence": self.confidence, "low_confidence_text": self.low_confidence_text}
@@ -157,15 +180,15 @@ def _is_image_ocr_engine(engine: str) -> bool:
     return engine.partition("+")[0] == "tesseract"
 
 
-def incomplete_engine(engine: str) -> str:
-    """The engine label of a reading that was stopped before it was whole."""
-    return f"{engine}+{_INCOMPLETE_PART}"
+def incomplete_engine(engine: str, cause: str) -> str:
+    """The engine label of a reading that `cause` ended before it was whole."""
+    return f"{engine}+{_INCOMPLETE_PART}{CRASHES_PART if cause == CRASHES else ''}"
 
 
 def engine_with_ocr_text(engine: str, ocr: OcrFacts | None) -> str:
     """Mark a measured and an incomplete OCR result while keeping the engine within its existing byte limit."""
     if ocr is not None and ocr.incomplete and _is_image_ocr_engine(engine):
-        engine = incomplete_engine(engine)
+        engine = incomplete_engine(engine, ocr.incomplete)
     if ocr is None or ocr.text_available is None or not _is_image_ocr_engine(engine):
         return engine
     marked = f"{_OCR_TEXT_PREFIX}{int(ocr.text_available)}:{engine}"
@@ -192,15 +215,30 @@ def ocr_text_incomplete(engine: object) -> bool:
     return ocr and _INCOMPLETE_PART in original.split("+")
 
 
-def with_incomplete_notice(text: str, pages: Sequence[int] = ()) -> str:
-    """`text` as the page of an incomplete reading holds it: the notice, then the text there is.
+#: The text that every label of a stopped reading holds, for a search of stored front matter before `ocr_text_incomplete`.
+INCOMPLETE_MARK = f"+{_INCOMPLETE_PART}"
+
+
+def cut_by_crashes(engine: object) -> bool:
+    """Whether an extraction engine label says that crashes cut the reading of a picture."""
+    return ocr_text_incomplete(engine) and CRASHES_PART in str(engine)
+
+
+def with_incomplete_notice(text: str, cause: str, pages: Sequence[int] = ()) -> str:
+    """`text` as the page of a reading that `cause` ended holds it: the notice, then the text there is.
 
     `pages` are the stopped pages of a document; without them the text is a picture's.
     """
     named = ", ".join(map(str, pages[:_NAMED_PAGES]))
     more = f" and {len(pages) - _NAMED_PAGES} more" if len(pages) > _NAMED_PAGES else ""
-    stopped = f"the reading of page {named}{more} was stopped at its time limit" if pages else _PICTURE_STOPPED
-    notice = f"{_NOTICE_OPENING}{stopped}{_NOTICE_END}"
+    if pages:
+        larger = cause == LARGER_LIMIT
+        stopped = f"the reading of page {named}{more} was stopped at its time limit"
+        stopped += ", with four times the usual time as well" if larger else ""
+        rest = "A document with smaller or cut pages can be read in less time." if larger else _MORE_TIME
+    else:
+        stopped, rest = _PICTURE_STOPPED[cause], _REST[cause]
+    notice = f"{_NOTICE_OPENING}{stopped}. {rest}{_NOTICE_END}"
     return f"{notice}\n\n{text}" if text else notice
 
 
@@ -211,7 +249,7 @@ def _is_notice(line: str) -> bool:
 def incomplete_reason(extracted: str) -> str | None:
     """What the notice at the start of `extracted` says was stopped, and what reads it again; None without a notice."""
     line = extracted.partition("\n")[0]
-    return line.removeprefix(_NOTICE_OPENING).removesuffix("]") if _is_notice(line) else None
+    return line.removeprefix(_NOTICE_OPENING).removesuffix(_NOTICE_END) if _is_notice(line) else None
 
 
 def notice_length(extracted: str) -> int:

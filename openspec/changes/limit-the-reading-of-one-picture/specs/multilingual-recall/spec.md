@@ -39,7 +39,7 @@ When a personal install configures an always-read OCR model list, OCR of a pictu
 
 ### Requirement: A Picture Is Read By Script When The Combined Pass Is Ruled Out
 
-When a limit or repeated failures rule the combined pass out, OCR SHALL read the picture by its detected script. It SHALL use the listed models that read that script, and other installed models only when no listed model reads it.
+When a limit or repeated failures rule the combined pass out, OCR SHALL read the picture by its detected script. It SHALL use the listed models that read that script, and other installed models only when no listed model reads it. Without a detected script it SHALL read with the first listed model, never with one that the list leaves out.
 
 #### Scenario: The combined pass is stopped
 
@@ -50,3 +50,8 @@ When a limit or repeated failures rule the combined pass out, OCR SHALL read the
 
 - **WHEN** the combined pass reaches its limit and only an installed model that the list leaves out reads the detected script
 - **THEN** OCR reads the photo with that model and marks the text as incomplete
+
+#### Scenario: No script is detected
+
+- **WHEN** the combined pass reaches its limit and script detection finds no script
+- **THEN** OCR reads the photo with the first listed model that is installed and marks the text as incomplete

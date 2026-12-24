@@ -75,6 +75,8 @@ from .media_types import (
     media_type_for as _registry_media_type_for,
 )
 from .ocr_facts import (
+    LARGER_LIMIT,
+    LIMIT,
     PAGE_NOTICE,
     OcrFacts,
     OcrWords,
@@ -164,7 +166,7 @@ class ExtractResult:
         """
         text = self.text.strip()
         if self.ocr is not None and self.ocr.incomplete:
-            return with_incomplete_notice(text)
+            return with_incomplete_notice(text, self.ocr.incomplete)
         if text or (self.ocr is not None and self.ocr.low_confidence_text):
             return text
         return NO_TEXT_DETECTED
@@ -2024,7 +2026,8 @@ def _extract_pdf(path: Path, *, start: ReadingStart | None = None) -> ExtractRes
     text = "\n\n".join(parts).strip()
     if stopped_pages:
         # Nothing stores the warnings, so the text and the label say it as well.
-        text, engine = with_incomplete_notice(text, stopped_pages), incomplete_engine(engine)
+        cause = LIMIT if start is None or start.factor == 1 else LARGER_LIMIT
+        text, engine = with_incomplete_notice(text, cause, stopped_pages), incomplete_engine(engine, cause)
     return ExtractResult(text=text, media_type="pdf", engine=engine, warnings=warnings)
 
 
@@ -2395,4 +2398,4 @@ def _ocr_pdf_page(page, start: ReadingStart | None = None) -> tuple[str, bool]:
         # PDF page text keeps no confidence floor, so the always-read pass, measured with the floor
         # on pictures, stays off here: a scanned page keeps routing by its detected script.
         reading = _ocr_png(source, combined=False) if start is None else _ocr_png(source, combined=False, start=start)
-        return reading.text, reading.incomplete
+        return reading.text, reading.incomplete is not None

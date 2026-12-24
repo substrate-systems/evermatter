@@ -2041,6 +2041,25 @@ def test_the_doctor_does_not_report_the_notes_it_names_as_the_total(stored, flag
     assert len(check.details["pages"]) == 5 and check.details["more"] is more
 
 
+def test_the_doctor_counts_the_incomplete_texts_and_names_the_first_of_them(stored, selected_store, store_thread, monkeypatch):
+    """Catches an owner who cannot learn which texts a stopped reading left incomplete without opening every page."""
+    from evermatter import doctor
+
+    monkeypatch.setattr(doctor, "_INCOMPLETE_SHOWN", 2)
+    page = "---\ntype: source\nmedia_type: image\nextracted_by: {engine}\n---\n\n# Evidence\n"
+    put_page(store_thread, f"{NOTES}/whole.png.md", page.format(engine="ocr-v1:1:tesseract").encode())
+    put_page(store_thread, f"{NOTES}/quoted.md", "---\ntype: note\nextracted_by: a+incomplete\n---\n\n# Note\n".encode())
+    assert doctor._check_incomplete_readings(stored).message.startswith("No picture or document")
+
+    names = [f"{NOTES}/cut-{number}.png.md" for number in range(3)]
+    for name, engine in zip(names, ("tesseract+incomplete", "ocr-v1:1:tesseract+incomplete+crashes", "pdfium+tesseract+incomplete"), strict=True):
+        put_page(store_thread, name, page.format(engine=engine).encode())
+    check = doctor._check_incomplete_readings(stored)
+
+    assert check.message.startswith("3 picture(s) or document(s) have an incomplete text")
+    assert check.details == {"count": 3, "pages": names[:2]} and "and 1 more" in check.message
+
+
 def test_a_trash_page_without_a_placement_marks_the_reference_unknown(stored, selected_store, store_thread):
     assert media_bindings.recover(stored)
     rel = "Knowledge Base/_trash/unplaced.bin.md"

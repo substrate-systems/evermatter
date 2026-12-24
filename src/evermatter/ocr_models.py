@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Literal
 
 from . import ocr_process
+from .ocr_facts import JOB_TIME, LARGER_LIMIT, LIMIT
 
 log = logging.getLogger(__name__)
 
@@ -77,11 +78,12 @@ _PSM_VERTICAL = "5"
 # the deployment's tessdata paths, never a tenant's file name.
 _ALLOCATOR_TOKENS = ("bad_alloc", "malloc", "calloc", "realloc")
 
-# The limit of one pass in seconds of processor time: a base, an amount for each megapixel and model, and a ceiling.
-# The aim is at least four times what a dense page needs, so that a processor of a quarter of the speed still finishes
-# a healthy pass.
+# The limit of one pass in seconds of processor time: a base, an amount for each model with a part for each megapixel,
+# and a ceiling. The fixed amount of a model is for its text: a small picture can hold as many words as a large one.
+# The limit is generous on purpose. One that is too late costs waiting time, and one that is too early costs text.
 _PASS_BASE_SECONDS = 60.0
-_PASS_SECONDS_PER_MEGAPIXEL_AND_MODEL = 2.0
+_PASS_SECONDS_PER_MODEL = 45.0
+_PASS_SECONDS_PER_MODEL_AND_MEGAPIXEL = 2.0
 _PASS_CEILING_SECONDS = 1800.0
 # A picture has the time of two full passes, so the short way after a stopped pass has as much as that pass had.
 _PICTURE_PASSES = 2
@@ -103,13 +105,19 @@ class OcrFailed(Exception):
 class OcrStopped(OcrFailed):
     """A pass, or the whole picture, reached its limit."""
 
+    def __init__(self, reason: str, *, of_job: bool = False) -> None:
+        super().__init__(reason)
+        #: The time that the media process gives one job ended, and not the picture's own limit.
+        self.of_job = of_job
+
 
 @dataclass(frozen=True)
 class ReadingStart:
     """What the job says about one reading: how it starts and how much time it has."""
 
-    #: Skip the pass with all listed models and read with the models of the detected script only.
-    short: bool = False
+    #: Why to skip the pass with all listed models and read with those of the detected script only: what cut the
+    #: earlier readings (`ocr_facts.LIMIT`, `JOB_TIME`, `CRASHES` or `RESTARTS`). None for the full way.
+    short: str | None = None
     #: The limits of this reading are this many times the usual ones. A reading that a person asked for has more.
     factor: int = 1
     #: Where the time for the reading ends, on the monotonic clock; None when nothing outside ends the job.
@@ -126,8 +134,8 @@ def _pass_seconds(image: Path, models: int) -> float:
     if len(head) < 24 or not head.startswith(_PNG_SIGNATURE):
         return _PASS_CEILING_SECONDS
     width, height = struct.unpack(">II", head[16:24])
-    size = width * height / 1e6 * models
-    return min(_PASS_CEILING_SECONDS, _PASS_BASE_SECONDS + _PASS_SECONDS_PER_MEGAPIXEL_AND_MODEL * size)
+    model = _PASS_SECONDS_PER_MODEL + _PASS_SECONDS_PER_MODEL_AND_MEGAPIXEL * width * height / 1e6
+    return min(_PASS_CEILING_SECONDS, _PASS_BASE_SECONDS + models * model)
 
 
 class _Budget:
@@ -141,8 +149,8 @@ class _Budget:
         self._start = start
         self._longest = 0.0
         self._spent = 0.0
-        #: Whether any pass, detection included, was stopped.
-        self.stopped = False
+        #: What stopped a pass, detection included: the job's own time once that ended, else the picture's limit.
+        self.stopped: str | None = None
 
     def run(self, cmd: str, args: list[str], models: int = 1) -> ocr_process.Finished:
         one = _pass_seconds(self._image, models) * self._start.factor
@@ -153,7 +161,8 @@ class _Budget:
                 raise OcrStopped("the picture's whole limit is spent")
             result = _run(cmd, args, ocr_process.Limit(min(one, left), self._start.until))
         except OcrStopped as stop:
-            self.stopped = True
+            if self.stopped != JOB_TIME:
+                self.stopped = JOB_TIME if stop.of_job else LARGER_LIMIT if self._start.factor > 1 else LIMIT
             if isinstance(stop.__cause__, ocr_process.Stopped):
                 self._spent += stop.__cause__.processor
             raise
@@ -184,7 +193,7 @@ def _run(cmd: str, args: list[str], limit: ocr_process.Limit | None = None) -> o
     except FileNotFoundError as error:
         raise OcrUnavailable(f"Tesseract binary not found: {cmd}") from error
     except ocr_process.Stopped as stop:
-        raise OcrStopped(f"Tesseract was {stop}") from stop
+        raise OcrStopped(f"Tesseract was {stop}", of_job=stop.of_job) from stop
     if any(token in result.stderr for token in _ALLOCATOR_TOKENS):
         raise OcrMemoryExhausted(f"Tesseract allocation failed: {result.stderr.strip()[-300:]}")
     if result.returncode != 0:
@@ -384,8 +393,8 @@ class OcrReading:
     words: tuple[OcrWord, ...]
     #: The `-l` models of the pass; None for Tesseract's own default.
     models: str | None = None
-    #: A pass of this picture was stopped at its limit or left out, so text may be missing.
-    incomplete: bool = False
+    #: What stopped a pass of this picture or left it out (`ocr_facts.LIMIT` and the others), so text may be missing.
+    incomplete: str | None = None
 
     @property
     def confidence(self) -> float | None:
@@ -582,16 +591,28 @@ def always_read(models: tuple[Model, ...] | None) -> AlwaysRead:
     return AlwaysRead(None, reading, missing, tuple(m.name for m in models if m.name not in listed))
 
 
-def _short_models(models: tuple[Model, ...], listed: Sequence[str], detected: str | None) -> tuple[Model, ...]:
-    """The models that the short way chooses from: the listed ones when they read the detected script, else all.
+def _short_passes(
+    models: tuple[Model, ...], listed: Sequence[str], detected: str | None
+) -> list[tuple[str | None, str]]:
+    """The passes of the short way: the listed models of the detected script, else the installed ones of that script.
 
-    A vertical model is never part of the list, and the page may be vertical, so those stay.
+    A vertical model is never part of the list, and the page may be vertical, so those stay. Without a script that
+    any installed model reads, the first listed model reads the picture.
     """
+
+    def reads(model: Model) -> bool:
+        return detected is not None and (model.script == detected or model.base.startswith(detected))
+
     kept = tuple(m for m in models if m.name in listed or m.vertical)
-    reads = detected is not None and any(
-        not m.vertical and (m.script == detected or m.base.startswith(detected)) for m in kept
-    )
-    return kept if reads else models
+    if any(reads(m) and not m.vertical for m in kept):
+        return passes_for(kept, detected)
+    return passes_for(models, detected) if any(map(reads, models)) else [(listed[0], _PSM_AUTO)]
+
+
+def _same_pass(plan: tuple[str | None, str], listed: Sequence[str]) -> bool:
+    """Whether `plan` reads with exactly the models of the pass with all listed ones, in whatever order."""
+    models, layout = plan
+    return layout == _PSM_AUTO and models is not None and set(models.split("+")) == set(listed)
 
 
 def read_image(
@@ -604,8 +625,9 @@ def read_image(
     always-read list replaces detection with one combined pass over its installed models.
 
     When that combined pass reaches its limit, or `start` leaves it out, the picture is read by its
-    script instead and the reading is incomplete. So is one that lost another pass to a limit. Raises
-    `OcrStopped` when no pass ended within the limits.
+    script instead and the reading is incomplete, unless that is the same pass again: one that reached
+    its limit is not repeated, and one that `start` left out is then whole. A reading that lost another
+    pass to a limit is incomplete too. Raises `OcrStopped` when no pass ended within the limits.
     """
     start = start or ReadingStart()
     budget = _Budget(image, start)
@@ -619,13 +641,16 @@ def read_image(
                 return _read(cmd, image, "+".join(always), _PSM_AUTO, Path(tmp), budget)
             except OcrStopped as stop:
                 log.warning("the pass with all listed models was stopped (%s); reading by script instead", stop)
+                stopped = stop
         if models is None:
             # Without its tessdata directory the models' scripts cannot be read: one pass in
             # Tesseract's default language, as OCR read before script detection.
             plans: list[tuple[str | None, str]] = [(None, _PSM_AUTO)]
         else:
             detected = _detect_script(cmd, image, budget)
-            plans = passes_for(_short_models(models, always, detected) if always else models, detected)
+            plans = _short_passes(models, always, detected) if always else passes_for(models, detected)
+        if always and (stopped is not None or start.short in (LIMIT, JOB_TIME)):
+            plans = [plan for plan in plans if not _same_pass(plan, always)]
         for lang, psm in plans:
             try:
                 readings.append(_read(cmd, image, lang, psm, Path(tmp), budget))
@@ -633,8 +658,12 @@ def read_image(
                 log.warning("a pass over a picture was stopped (%s)", stop)
                 stopped = stop
     if not readings:
-        assert stopped is not None  # there is always a plan, and any other failure has propagated
-        raise stopped
+        raise stopped or OcrStopped(
+            "the only pass for this picture reached its limit before", of_job=start.short == JOB_TIME
+        )
     # A pass that read no word has no confidence and ranks as 0.0, as it always did.
     best = max(readings, key=lambda reading: reading.confidence or 0.0)
-    return replace(best, incomplete=True) if always or budget.stopped else best
+    cut = budget.stopped
+    if always and start.short and not _same_pass((best.models, _PSM_AUTO), always):
+        cut = start.short
+    return replace(best, incomplete=cut)

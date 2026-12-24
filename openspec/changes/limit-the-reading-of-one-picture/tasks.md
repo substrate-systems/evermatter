@@ -19,6 +19,11 @@
 - [x] 3.3 Give a reading that a person asked for four times the limit, once.
 - [x] 3.4 Defer a job whose ledger another process holds; never fail it.
 
+- [x] 3.5 Count the restarts that cut a reading, take such a row behind the others, and give it the short way from the third cut without ever blocking it.
+- [x] 3.6 End the right to the larger limit when its reading starts.
+- [x] 3.7 Read a picture that crashes had cut once more in full at the first start of a new release.
+- [x] 3.8 Label an incomplete text in a governed search, and list incomplete texts in `doctor`.
+
 ## 4. Delivery
 
 - [x] 4.1 Describe the limits in the deployment guide and the media runbook, and add a user note.

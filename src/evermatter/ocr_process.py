@@ -2,8 +2,9 @@
 
 The limit that decides is processor time, so a busy machine does not stop a program that works. A program that
 hangs is one whose processor time did not grow over many looks in a row. Looks are counted and not the clock, so
-neither a crowded machine nor one that slept ends a healthy program. The program stays in the process group of its
-caller, so whoever stops the media process and its tools as a group still reaches it.
+neither a crowded machine nor one that slept ends a healthy program. A look that cannot measure counts for nothing;
+while none can, the clock ends the program instead. The program stays in the process group of its caller, so whoever
+stops the media process and its tools as a group still reaches it.
 
 Each platform measures, lowers and ends a process its own way; `_Posix` and `_Windows` hold those parts.
 """
@@ -16,8 +17,9 @@ import os
 import signal
 import subprocess
 import tempfile
+import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol
@@ -28,9 +30,10 @@ log = logging.getLogger(__name__)
 _LOW_NICENESS = 10
 #: The wait between two looks at a running program.
 _POLL_SECONDS = 1.0
-#: A program that did no work over this many looks in a row hangs: ten minutes of looks. A look that could not
-#: measure counts as one that saw no work, so a program that nobody can measure ends as well.
+#: A program that did no work over this many looks in a row hangs: ten minutes of looks.
 _IDLE_LOOKS = 600
+#: Without a measure, a program ends when this many times its limit has passed on the clock since the last one.
+_UNMEASURED_LIMITS = 4
 _END_WAIT_SECONDS = 10.0
 _PROC = Path("/proc")
 
@@ -55,9 +58,11 @@ class Finished:
 class Stopped(Exception):
     """The program reached a limit and was ended with its children."""
 
-    def __init__(self, reason: str, processor: float) -> None:
+    def __init__(self, reason: str, processor: float, *, of_job: bool = False) -> None:
         super().__init__(reason)
         self.processor = processor
+        #: The end of the job's own time (`Limit.until`) stopped it, and not the program's limit.
+        self.of_job = of_job
 
 
 class _Platform(Protocol):
@@ -86,9 +91,11 @@ class _Posix:
         with contextlib.suppress(ImportError, AttributeError, OSError, ValueError):
             import resource
 
-            # Linux only: if this process dies, nobody watches the program, and the kernel then ends it.
+            # Linux only: if this process dies, nobody watches the program, and the kernel then ends it. The signal
+            # of the first bound says why the program ended; the second bound ends one that ignores it.
             seconds = int(limit.processor) + 5
-            resource.prlimit(process.pid, resource.RLIMIT_CPU, (seconds, seconds))
+            resource.prlimit(process.pid, resource.RLIMIT_CORE, (0, 0))
+            resource.prlimit(process.pid, resource.RLIMIT_CPU, (seconds, seconds + 5))
 
     def processor_seconds(self, process: subprocess.Popen[bytes]) -> float | None:
         table = _process_table()
@@ -213,33 +220,59 @@ def run(command: Sequence[str], limit: Limit, *, env: Mapping[str, str] | None =
     The output goes to files: a child that outlives the program could hold a pipe open for ever.
     """
     platform = _platform()
+    cpu_bound = -getattr(signal, "SIGXCPU", 0) or None
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(  # noqa: S603 - the caller's resolved program
             list(command), stdout=out, stderr=err, env=None if env is None else dict(env), **platform.options()
         )
-        spent, idle = 0.0, 0
+        spent, idle, seen = 0.0, 0, time.monotonic()
         try:
-            platform.started(process, limit)
-            while True:
-                left = _POLL_SECONDS if limit.until is None else min(_POLL_SECONDS, limit.until - time.monotonic())
-                try:
-                    returncode = process.wait(timeout=max(0.0, left))
-                    break
-                except subprocess.TimeoutExpired:
-                    pass
-                measured = platform.processor_seconds(process)
-                idle = 0 if measured is not None and measured > spent else idle + 1
-                spent = max(spent, measured or 0.0)
-                if spent >= limit.processor:
-                    raise Stopped(f"stopped after {spent:.0f} s of processor time, its limit", spent)
-                if idle >= _IDLE_LOOKS:
-                    raise Stopped(f"stopped because it did no work over {idle} looks", spent)
-                if limit.until is not None and time.monotonic() >= limit.until:
-                    raise Stopped("stopped at the end of the time that its job has", spent)
+            with _ended_before_this_process(lambda: _end(platform, process)):
+                platform.started(process, limit)
+                while True:
+                    left = _POLL_SECONDS if limit.until is None else min(_POLL_SECONDS, limit.until - time.monotonic())
+                    try:
+                        returncode = process.wait(timeout=max(0.0, left))
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                    measured, now = platform.processor_seconds(process), time.monotonic()
+                    if measured is not None:
+                        idle, seen = 0 if measured > spent else idle + 1, now
+                        spent = max(spent, measured)
+                    if spent >= limit.processor:
+                        raise Stopped(f"stopped after {spent:.0f} s of processor time, its limit", spent)
+                    if idle >= _IDLE_LOOKS:
+                        raise Stopped(f"stopped because it did no work over {idle} looks", spent)
+                    if now - seen >= limit.processor * _UNMEASURED_LIMITS:
+                        raise Stopped("stopped by the clock, because nothing measured its work", spent)
+                    if limit.until is not None and now >= limit.until:
+                        raise Stopped("stopped at the end of the time that its job has", spent, of_job=True)
         except BaseException:
             _end(platform, process)
             raise
+        if returncode == cpu_bound:
+            raise Stopped("ended by the kernel at its limit", limit.processor)
         return Finished(returncode, _text(out), _text(err), spent)
+
+
+@contextlib.contextmanager
+def _ended_before_this_process(end: Callable[[], None]) -> Iterator[None]:
+    """While the program runs, a plain SIGTERM of this process ends the program first and this process as before."""
+    if threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
+        yield
+        return
+
+    def stop(number: int, _frame: object) -> None:
+        end()
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def _end(platform: _Platform, process: subprocess.Popen[bytes]) -> None:

@@ -448,6 +448,8 @@ class _ProcessOutcome:
     state: str
     error: str | None = None
     blocked_reason: str | None = None
+    #: What ended a returned job's reading in which no pass ended (`ocr_facts.LIMIT` or `JOB_TIME`).
+    reading_stopped: str | None = None
 
 
 def _has_whole_text(completed: str) -> bool:
@@ -795,6 +797,7 @@ class MediaWorker:
                         "another release to the queue",
                         crash_returns,
                     )
+                self._store.enter_release(__version__)
                 # Read here, converged on the supervisor thread: presenting a dropped
                 # job as pending writes its sidecar, which must not hold up startup.
                 self._engine_waits = self._store.engine_waits()
@@ -1248,6 +1251,15 @@ class MediaWorker:
             return self._fail_unreadable_tracks(
                 job, job.tracks_unreadable, expected_sidecar, expected_evidence_version, expected_binary
             )
+        reads_pages = job.media_type in {"image", "pdf"}
+        if reads_pages and self._store is not None and job.id is not None and media_engines.stage_available("image"):
+            # Outside the block below: a busy ledger returns the job and never fails the file.
+            try:
+                begun = self._store.begin_reading(job)
+            except sqlite3.OperationalError as busy:
+                raise OpError("MUTATION_BUSY", f"the media ledger is busy: {busy}") from busy
+            if not begun:
+                return _ProcessOutcome(_STALE, "the job was claimed again")
         try:
             if job.diarize is not None and not media_engines.stage_enabled(job.media_type):
                 raise extract.EngineDisabled(media_engines.SPEECH, "the speech engine is switched off")
@@ -1270,7 +1282,7 @@ class MediaWorker:
             # The second OCR reader never reads a video's scene frame.
             if (accepts_kwargs or "scene_frame" in signature.parameters) and preserve.is_scene_frame(claimed_content):
                 kwargs["scene_frame"] = True
-            if job.media_type in {"image", "pdf"} and (accepts_kwargs or "reading_start" in signature.parameters):
+            if reads_pages and (accepts_kwargs or "reading_start" in signature.parameters):
                 # A document has no end here: its other pages would be rendered and lost after it.
                 kwargs["reading_start"] = ocr_models.ReadingStart(
                     job.short_reading, job.reading_factor, self.reading_until if job.media_type == "image" else None
@@ -1359,10 +1371,12 @@ class MediaWorker:
             if self._store is not None and job.media_type == "image" and job.reading_factor == 1 and not job.reading_stopped:
                 return _ProcessOutcome(
                     _RETURNED, "ReadingStopped: the reading reached its time limit; it is tried once more",
-                    media_jobs.READING_LIMIT,
+                    reading_stopped=ocr_facts.JOB_TIME if e.of_job else ocr_facts.LIMIT,
                 )
+            cause = ocr_facts.LARGER_LIMIT if job.reading_factor == media_jobs.REQUESTED_TIME else ocr_facts.LIMIT
             return self._block_stopped_reading(
-                job, claimed_content, expected_sidecar, expected_evidence_version, expected_binary
+                job, ocr_facts.JOB_TIME if e.of_job else cause, False, claimed_content,
+                expected_sidecar, expected_evidence_version, expected_binary,
             )
         except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy):
             raise
@@ -1420,9 +1434,11 @@ class MediaWorker:
             and ocr_facts.ocr_text_incomplete(ocr_facts.engine_with_ocr_text(result.engine, result.ocr))
             and _has_whole_text(claimed_content)
         ):
-            log.warning("reprocess of %s was stopped at its limits; its complete text stays", job.binary_path.name)
+            log.warning("the new reading of %s was not complete; its complete text stays", job.binary_path.name)
+            larger = ocr_facts.LARGER_LIMIT if job.reading_factor == media_jobs.REQUESTED_TIME else ocr_facts.LIMIT
             return self._block_stopped_reading(
-                job, claimed_content, expected_sidecar, expected_evidence_version, expected_binary
+                job, (result.ocr.incomplete if result.ocr is not None else None) or larger, True, claimed_content,
+                expected_sidecar, expected_evidence_version, expected_binary,
             )
         text = _within_result_limit(result.sidecar_text, job.sidecar_path.name)
         result.capture = capture_metadata.with_name_date(
@@ -1533,14 +1549,28 @@ class MediaWorker:
     def _block_stopped_reading(
         self,
         job: _Job,
+        cause: str,
+        partial: bool,
         claimed_content: str,
         expected_sidecar: str,
         expected_evidence_version: str | None,
         expected_binary: tuple[tuple[int, int, int, int, int], str | None],
     ) -> _ProcessOutcome:
-        """Block a job whose reading was stopped at its limits, until a person asks for it again."""
-        kept = self._reprocesses_completed(job) and _has_whole_text(claimed_content)
+        """Block a job whose reading `cause` cut (`ocr_facts.LIMIT` and the others), until a person asks for it again.
+
+        `partial` says that it read a part, which never replaces the earlier, complete text. A reading that read
+        nothing in the time for one job is over the deployment's budget, as one that the watchdog stops: it returns
+        by itself when that time grows.
+        """
+        reprocess = self._reprocesses_completed(job)
+        kept = reprocess and _has_whole_text(claimed_content)
         error = media_jobs.READING_KEPT_ERROR if kept else media_jobs.READING_LIMIT_ERROR
+        action = media_jobs.reading_limit_action(cause, reprocess=reprocess)
+        reason, context = media_jobs.READING_LIMIT, cause
+        config = media_brakes.settings() if cause == ocr_facts.JOB_TIME and not partial else None
+        if config is not None:
+            error, action = media_jobs.OVER_BUDGET_ERROR, media_jobs.OVER_BUDGET_ACTION
+            reason, context = media_jobs.OVER_BUDGET, media_brakes.timeout_context(config)
         committed = self._commit_processing_failure(
             job,
             expected_sidecar=expected_sidecar,
@@ -1548,8 +1578,10 @@ class MediaWorker:
             expected_binary=expected_binary,
             state=BLOCKED,
             error=error,
-            next_action=media_jobs.READING_LIMIT_ACTION,
-            blocked_reason=media_jobs.READING_LIMIT,
+            next_action=action,
+            retryable=config is None,
+            blocked_reason=reason,
+            blocked_context=context,
         )
         return self._publication_outcome(committed, BLOCKED, error)
 
@@ -3986,8 +4018,12 @@ class MediaWorker:
         return queued
 
     def _scan_pending_ocr(self) -> int:
-        """Re-enqueue every `extracted_by: pending` sidecar under the KB. Returns count."""
-        from . import media_processing, originals
+        """Re-enqueue every `extracted_by: pending` sidecar under the KB. Returns count.
+
+        The first run under a new release also queues each picture whose reading crashes cut, by the label of its
+        text: the release may carry the repair. The walk reads those pages in any case.
+        """
+        from . import media_processing, originals, serving_vault
 
         kb = managed_root(self._vault_root)
         if not kb.is_dir():
@@ -3995,6 +4031,11 @@ class MediaWorker:
         n = 0
         skipped_strays = 0
         pending_parents: dict[str, bool] = {}  # insertion-ordered dedup
+        # With the OCR engine off, or a vault that takes no new work, a later start asks again.
+        crash_cuts = (
+            self._store is not None and media_engines.stage_enabled("image")
+            and not serving_vault.frozen(self._vault_root) and self._store.crash_cuts_due(__version__)
+        )
         # A request runs ahead of each file when the start-up scan runs as a bulk pass.
         for sidecar in foreground_priority.yielding_in_bulk(iter_kb_files(kb)):
             if sidecar.suffix.lower() != ".md":
@@ -4007,6 +4048,8 @@ class MediaWorker:
                 continue
             head = text[:800]
             if _PENDING_MARKER not in head:
+                if crash_cuts and ocr_facts.CRASHES_PART in text:
+                    n += self._read_crash_cut_again(sidecar, text)
                 continue
             ef = _EVIDENCE_FILE_RE.search(head)
             if not ef:
@@ -4043,6 +4086,8 @@ class MediaWorker:
                     pm = re.search(r"(?m)^parent_media:\s*(.+?)\s*$", head)
                     if pm:
                         pending_parents[pm.group(1).strip()] = True
+        if crash_cuts:
+            self._store.crash_cuts_queued(__version__)
         # Deduped parent re-embeds AFTER the pending frame children above, so
         # semantic segmentation re-runs once their OCR completes (gate on only).
         if pending_parents and semantic_segments.semantic_segments_enabled():
@@ -4068,6 +4113,19 @@ class MediaWorker:
                 skipped_strays,
             )
         return n
+
+    def _read_crash_cut_again(self, sidecar: Path, text: str) -> int:
+        """Queue one full reading of the picture of `sidecar` when crashes cut its last one; how many it queued."""
+        fields = parse_frontmatter(text)[0]
+        binary = self._vault_root / str(fields.get("evidence_file") or "")
+        if not ocr_facts.cut_by_crashes(fields.get("extracted_by")) or not _is_canonical_sidecar(sidecar, binary):
+            return 0
+        assert self._store is not None
+        queued = self._store.request_extraction(
+            _Job(binary_path=binary, sidecar_path=sidecar, media_type="image"), None, None,
+            reprocess=True, after_release=__version__,
+        )
+        return int(queued is not None)
 
     def _scan_unindexed_images(self) -> int:
         """CLIP-queue KB images that have a sidecar but aren't indexed yet.
@@ -4487,9 +4545,7 @@ def run_child(
                 elif outcome.state == FAILED:
                     fail(job, outcome.error)
                 elif outcome.state == _RETURNED:
-                    store.return_for_retry(
-                        job, outcome.error, reading_stopped=outcome.blocked_reason == media_jobs.READING_LIMIT
-                    )
+                    store.return_for_retry(job, outcome.error, reading_stopped=outcome.reading_stopped)
                     log.info("media worker: returned %s to the queue: %s", job.binary_path, outcome.error)
                 elif outcome.state == _STALE:
                     try:

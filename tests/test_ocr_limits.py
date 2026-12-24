@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ from _identity_pdf import make_pdf
 from evermatter import (
     commands,
     extract,
+    media_brakes,
     media_jobs,
     media_processing,
     media_worker,
@@ -97,17 +99,57 @@ _WAITS = [sys.executable, "-c", "import time; time.sleep(600)"]
 
 
 @posix
-@pytest.mark.parametrize("measured", [2.0, None], ids=["no growth", "nobody can measure it"])
-def test_a_program_that_does_no_work_over_many_looks_is_ended(monkeypatch: pytest.MonkeyPatch, measured) -> None:
+def test_a_program_that_does_no_work_over_many_looks_is_ended(monkeypatch: pytest.MonkeyPatch) -> None:
     looks: list[int] = []
-    clockwork = Clockwork(monkeypatch, lambda _process, look: looks.append(look) or measured)
+    clockwork = Clockwork(monkeypatch, lambda _process, look: looks.append(look) or 2.0)
     monkeypatch.setattr(ocr_process, "_IDLE_LOOKS", 20)
 
     with pytest.raises(ocr_process.Stopped, match="did no work"):
         ocr_process.run(_WAITS, ocr_process.Limit(1800))
 
-    assert len(looks) == (21 if measured else 20)  # the first look saw work where there was a measure
+    assert len(looks) == 21  # the first look saw work
     assert _gone(clockwork.pids[0])
+
+
+@posix
+def test_only_the_clock_ends_a_program_that_nothing_measures(monkeypatch: pytest.MonkeyPatch) -> None:
+    looks: list[int] = []
+    clockwork = Clockwork(monkeypatch, lambda _process, look: looks.append(look))
+    monkeypatch.setattr(ocr_process, "_IDLE_LOOKS", 1)
+    began = time.monotonic()
+
+    with pytest.raises(ocr_process.Stopped, match="nothing measured its work"):
+        ocr_process.run(_WAITS, ocr_process.Limit(0.1))
+
+    assert len(looks) > 1 and time.monotonic() - began >= 4 * 0.1
+    assert _gone(clockwork.pids[0])
+
+
+@posix
+@pytest.mark.skipif(not hasattr(signal, "SIGXCPU"), reason="this system has no processor limit signal")
+def test_a_program_that_the_kernel_ends_at_its_limit_is_stopped_and_not_failed() -> None:
+    program = "import os, signal; os.kill(os.getpid(), signal.SIGXCPU)"
+
+    with pytest.raises(ocr_process.Stopped, match="ended by the kernel at its limit"):
+        ocr_process.run([sys.executable, "-c", program], ocr_process.Limit(20))
+
+
+@posix
+def test_an_asked_end_of_the_media_process_ends_its_reading_with_it(tmp_path: Path) -> None:
+    pids = tmp_path / "pids"
+    program = (
+        "import sys; from evermatter import ocr_process; "
+        f"ocr_process.run([sys.executable, '-c', {_ENDLESS!r}, {str(pids)!r}], ocr_process.Limit(600))"
+    )
+    media = subprocess.Popen([sys.executable, "-c", program])
+    while not (pids.exists() and len(pids.read_text().split()) == 2):
+        assert media.poll() is None
+        time.sleep(0.05)
+
+    media.terminate()
+
+    assert media.wait() == -signal.SIGTERM
+    assert all(_gone(int(pid)) for pid in pids.read_text().split())
 
 
 @posix
@@ -203,7 +245,7 @@ def test_the_process_list_of_a_system_without_proc_is_read() -> None:
 # --- One picture ---------------------------------------------------------------------------------
 
 # A Tesseract with a tessdata directory. `modes` names what each pass does: one line `<models> <mode>`, where a
-# pass that no line names reads. It logs each call and the thread limit it was given.
+# pass that no line names reads. It logs each call, the thread limit it was given and its process number.
 _TESSERACT = r'''
 import os, pathlib, sys, time
 args = sys.argv[1:]
@@ -217,7 +259,7 @@ if args == ["--version"]:
 osd = args[args.index("--psm") + 1] == "0"
 models = "osd" if osd else args[args.index("-l") + 1] if "-l" in args else "default"
 with open(here / "calls", "a") as calls:
-    calls.write(f"{models} {os.environ.get('OMP_THREAD_LIMIT')}" + chr(10))
+    calls.write(f"{models} {os.environ.get('OMP_THREAD_LIMIT')} {os.getpid()}" + chr(10))
 modes = dict(line.rsplit(" ", 1) for line in (here / "modes").read_text().splitlines())
 mode = modes.get(models, "reads")
 if mode in ("works", "hangs"):
@@ -241,12 +283,16 @@ _PAGE = ("eng+est+script/Latin", "script/Latin+eng+est")  # what a scanned page 
 
 
 class Install:
-    """The stand-in Tesseract. Its passes spend injected processor time: `works` and `heavy` much of it."""
+    """The stand-in Tesseract. Its passes spend injected processor time: `works` and `heavy` much of it.
+
+    A pass that never ends spends and idles only after it logged its call, however late the machine starts it.
+    """
 
     def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.root = root
         self.command = str(root / "tesseract")
         self.spent = 0.0
+        self._counted: dict[int, int] = {}
         Clockwork(monkeypatch, self._seconds)
 
     def _seconds(self, process, look: int) -> float:
@@ -256,13 +302,17 @@ class Install:
         models = "osd" if args[args.index("--psm") + 1] == "0" else args[args.index("-l") + 1] if "-l" in args else "default"
         modes = dict(line.rsplit(" ", 1) for line in (self.root / "modes").read_text().splitlines())
         mode = modes.get(models, "reads")
-        if mode == "works":
-            self.spent += 10
-            return look * 10.0
         if mode == "heavy":
             (self.root / "looked").touch()
-            return 100 + look * 1e-6
-        return 0.0 if mode == "hangs" else look * 1e-6
+            return 300 + look * 1e-6
+        logged = (self.root / "calls").read_text().splitlines()
+        if mode == "reads" or not any(line.endswith(f" {process.pid}") for line in logged):
+            return look * 1e-6
+        if mode == "hangs":
+            return 0.0
+        self.spent += 10
+        count = self._counted[process.pid] = self._counted.get(process.pid, 0) + 1
+        return count * 10.0
 
     def passes(self, *lines: str) -> None:
         (self.root / "modes").write_text("\n".join(lines))
@@ -315,9 +365,9 @@ def test_the_limit_of_a_pass_follows_the_pixels_and_the_models_up_to_a_ceiling(t
         path.write_bytes(_sized(width, height))
         return ocr_models._pass_seconds(path, models)
 
-    assert seconds(1000, 1000, 1) == 62
-    assert seconds(4000, 3000, 1) == 84
-    assert seconds(4000, 3000, 8) == 252
+    assert seconds(1000, 1000, 1) == 107
+    assert seconds(4000, 3000, 1) == 129
+    assert seconds(4000, 3000, 8) == 612
     assert seconds(40000, 30000, 8) == 1800
     unknown = tmp_path / "unknown.png"
     unknown.write_bytes(b"no picture")
@@ -328,8 +378,8 @@ def test_the_limit_of_a_pass_follows_the_pixels_and_the_models_up_to_a_ceiling(t
 def test_a_healthy_picture_is_read_once_on_one_thread_and_is_whole(install: Install, image: Path) -> None:
     reading = ocr_models.read_image(install.command, image)
 
-    assert (reading.text, reading.models, reading.incomplete) == ("harbour lantern", _ALL, False)
-    assert (install.root / "calls").read_text() == f"{_ALL} 1\n"
+    assert (reading.text, reading.models, reading.incomplete) == ("harbour lantern", _ALL, None)
+    assert (install.root / "calls").read_text().startswith(f"{_ALL} 1 ") and install.calls == [_ALL]
 
 
 @posix
@@ -343,29 +393,29 @@ def test_a_stopped_pass_with_all_models_gives_way_to_the_models_of_the_script(
     reading = ocr_models.read_image(install.command, image)
 
     assert install.calls == [_ALL, "osd", _SHORT]
-    assert (reading.text, reading.models, reading.incomplete) == ("harbour lantern", _SHORT, True)
+    assert (reading.text, reading.models, reading.incomplete) == ("harbour lantern", _SHORT, "limit")
 
 
 @posix
 def test_the_whole_picture_has_one_limit_over_all_its_passes(install: Install, image: Path) -> None:
-    install.passes(f"{_ALL} works", "osd works", f"{_SHORT} works")
+    install.passes(f"{_ALL} works", "osd works", "eng works")
 
     with pytest.raises(ocr_models.OcrStopped):
         ocr_models.read_image(install.command, image)
 
-    # One pass with three models over a megapixel has 66 s. Three endless passes get two of those, not three.
-    assert 2 * 66 <= install.spent <= 2 * 66 + 3 * 10
+    # One pass with three models over a megapixel has 201 s, and all passes together have two of those.
+    assert 2 * 201 <= install.spent <= 2 * 201 + 3 * 10
 
 
 @posix
 def test_a_reading_that_a_person_asked_for_has_more_time(install: Install, image: Path) -> None:
-    install.passes(f"{_ALL} heavy")  # it needs 100 s, and the usual limit is 66 s
+    install.passes(f"{_ALL} heavy")  # it needs 300 s, and the usual limit is 201 s
 
     assert ocr_models.read_image(install.command, image).incomplete
     (install.root / "looked").unlink()
     reading = ocr_models.read_image(install.command, image, start=ocr_models.ReadingStart(factor=4))
 
-    assert (reading.models, reading.incomplete) == (_ALL, False)
+    assert (reading.models, reading.incomplete) == (_ALL, None)
 
 
 @posix
@@ -376,7 +426,33 @@ def test_a_finished_pass_is_kept_when_another_is_stopped(install: Install, image
 
     reading = ocr_models.read_image(install.command, image)
 
-    assert (reading.text, reading.models, reading.incomplete) == ("harbour lantern", "eng", True)
+    assert (reading.text, reading.models, reading.incomplete) == ("harbour lantern", "eng", "limit")
+
+
+@posix
+def test_with_one_listed_model_the_short_way_never_repeats_its_pass(
+    install: Install, image: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ocr_models.ALWAYS_LANGS_ENV, "eng")
+    install.passes("eng works")
+    with pytest.raises(ocr_models.OcrStopped):
+        ocr_models.read_image(install.command, image)
+    assert install.calls == ["eng", "osd"]
+
+    # A crash or a restart did not show that the pass is too slow, so it is tried again, and it is the whole reading.
+    install.passes()
+    reading = ocr_models.read_image(install.command, image, start=ocr_models.ReadingStart(ocr_facts.CRASHES))
+    assert (install.calls, reading.incomplete) == (["osd", "eng"], None)
+
+
+@posix
+def test_the_short_way_without_a_detected_script_reads_with_the_first_listed_model(install: Install, image: Path) -> None:
+    install.passes(f"{_ALL} works", "osd works")
+
+    reading = ocr_models.read_image(install.command, image)
+
+    assert install.calls == [_ALL, "osd", "eng"]
+    assert (reading.models, reading.incomplete) == ("eng", "limit")
 
 
 @posix
@@ -472,7 +548,7 @@ def test_the_page_the_status_and_the_search_result_say_that_a_text_is_incomplete
 
     page = commands.op_read_memory(vault, path=sidecar.relative_to(vault).as_posix())
     reason = (
-        "the reading of this picture was stopped at its time limit or by repeated crashes. "
+        "the reading of this picture was stopped at its time limit. "
         "To read it again with more time, reprocess the file."
     )
     text = f"[This text is incomplete: {reason}]\n\nharbour lantern" if stopped else "harbour lantern"
@@ -488,7 +564,7 @@ def test_the_page_the_status_and_the_search_result_say_that_a_text_is_incomplete
 
     [hit] = find(vault, query="lantern", mode="keyword")
     assert (hit.label or "").endswith("text incomplete, reading was stopped") is stopped
-    for word in ("incomplete", "stopped", "crashes", "reprocess"):
+    for word in ("incomplete", "stopped", "limit", "reprocess"):
         assert sidecar.relative_to(vault).as_posix() not in [hit.path for hit in find(vault, query=word, mode="keyword")]
 
 
@@ -511,7 +587,7 @@ def test_a_document_with_a_stopped_page_says_so_in_its_status_and_its_search_res
 def test_a_note_that_quotes_a_notice_is_still_found_by_it(vault) -> None:
     from evermatter import find_types
 
-    quote = ocr_facts.with_incomplete_notice("harbour")
+    quote = ocr_facts.with_incomplete_notice("harbour", ocr_facts.LIMIT)
 
     assert find_types.searched_media_body(quote, {"type": "note"}) == quote
     assert "incomplete" not in find_types.searched_media_body(quote, {"media_type": "image"})
@@ -522,7 +598,7 @@ def test_a_stored_word_box_points_at_its_word_behind_the_notice() -> None:
     from evermatter.ocr_facts import BoxedWord, OcrWords
 
     words = OcrWords("tesseract", None, (100, 50), (BoxedWord("lantern", 95.0, (1, 2, 3, 4), (0, 7)),))
-    text = f"## Extracted text\n\n{ocr_facts.with_incomplete_notice('lantern')}\n"
+    text = f"## Extracted text\n\n{ocr_facts.with_incomplete_notice('lantern', ocr_facts.LIMIT)}\n"
 
     batch = media_readings.server_batch(text, {"binary_sha256": "a" * 64, "binary_size": 1}, words)
 
@@ -532,19 +608,35 @@ def test_a_stored_word_box_points_at_its_word_behind_the_notice() -> None:
 
 
 def test_an_incomplete_reading_without_a_word_never_says_that_there_is_no_text() -> None:
-    facts = OcrFacts(text_available=False, incomplete=True)
+    facts = OcrFacts(text_available=False, incomplete=ocr_facts.RESTARTS)
 
     text = extract.ExtractResult("", "image", "tesseract", ocr=facts).sidecar_text
 
-    assert text == ocr_facts.with_incomplete_notice("")
+    assert text == ocr_facts.with_incomplete_notice("", ocr_facts.RESTARTS)
     assert "no text" not in text
 
 
+_CAUSES = (ocr_facts.LIMIT, ocr_facts.LARGER_LIMIT, ocr_facts.CRASHES, ocr_facts.RESTARTS, ocr_facts.JOB_TIME)
+
+
+@pytest.mark.parametrize("cause", _CAUSES)
+def test_a_notice_offers_more_time_only_where_it_was_not_used_and_no_wording_is_searched(cause: str) -> None:
+    from evermatter import find_types
+
+    text = ocr_facts.with_incomplete_notice("harbour", cause)
+
+    spent = cause in (ocr_facts.LARGER_LIMIT, ocr_facts.JOB_TIME)
+    assert ("reprocess the file" in text, "Fewer listed OCR models" in text) == (not spent, spent)
+    assert find_types.searched_media_body(text, {"media_type": "image"}).strip() == "harbour"
+
+
+@pytest.mark.parametrize("cause", _CAUSES)
 @pytest.mark.parametrize("available", [None, True, False])
-def test_the_engine_label_carries_the_incomplete_reading(available: bool | None) -> None:
-    label = engine_with_ocr_text("tesseract", OcrFacts(text_available=available, incomplete=True))
+def test_the_engine_label_carries_the_incomplete_reading(available: bool | None, cause: str) -> None:
+    label = engine_with_ocr_text("tesseract", OcrFacts(text_available=available, incomplete=cause))
 
     assert ocr_text_incomplete(label) and ocr_text_available(label) is available
+    assert ocr_facts.cut_by_crashes(label) is (cause == ocr_facts.CRASHES)
     assert engine_with_ocr_text(label, OcrFacts()) == label  # the parent renders the label the child sent
     assert ocr_text_incomplete("pdfium+tesseract+incomplete")
     for whole in ("tesseract", "ocr-v1:1:tesseract", "tesseract+rapidocr-0a1b2c3d-stopped", "pdfium+tesseract", None):
@@ -552,7 +644,7 @@ def test_the_engine_label_carries_the_incomplete_reading(available: bool | None)
 
 
 def test_a_notice_names_a_bounded_number_of_pages() -> None:
-    text = ocr_facts.with_incomplete_notice("", range(1, 31))
+    text = ocr_facts.with_incomplete_notice("", ocr_facts.LIMIT, range(1, 31))
 
     assert "page 1, 2, " in text and "20 and 10 more was stopped" in text and "21" not in text
 
@@ -574,8 +666,10 @@ def readings(monkeypatch: pytest.MonkeyPatch):
             raise SystemExit  # the process ends here: nothing after the reading runs
         if behaviour == "unread":
             raise ocr_models.OcrStopped("the picture's whole limit is spent")
-        text, _, partial = behaviour.partition("/")
-        return extract.ExtractResult(text, "image", "tesseract", ocr=OcrFacts(text_available=True, incomplete=bool(partial)))
+        if behaviour == "job ends":
+            raise ocr_models.OcrStopped("the time of its job is over", of_job=True)
+        text, _, cause = behaviour.partition("/")
+        return extract.ExtractResult(text, "image", "tesseract", ocr=OcrFacts(text_available=True, incomplete=cause or None))
 
     monkeypatch.setattr(extract, "extract_text", extract_text)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
@@ -591,7 +685,7 @@ def _edit(store: media_jobs.MediaJobStore, statement: str, *values: object) -> N
     conn.close()
 
 
-def _start(vault: Path, store: media_jobs.MediaJobStore, readings, *behaviours) -> tuple[bool, int]:
+def _start(vault: Path, store: media_jobs.MediaJobStore, readings, *behaviours) -> tuple[str | None, int]:
     """One start of the media process over the waiting jobs: how its last reading had to begin (short, factor)."""
     store.recover_interrupted()
     _edit(store, "UPDATE jobs SET retry_at = NULL")  # the wait before a further try is not the subject
@@ -605,9 +699,11 @@ def _start(vault: Path, store: media_jobs.MediaJobStore, readings, *behaviours) 
     return readings.starts[-1].short, readings.starts[-1].factor
 
 
-def _crash(store: media_jobs.MediaJobStore, release: str) -> str | None:
+def _crash(store: media_jobs.MediaJobStore, release: str, *, reading: bool = True) -> str | None:
     _edit(store, "UPDATE jobs SET retry_at = NULL")
-    return store.record_crash_stop(store.claim_next(), release=release, stop_limit=3, error="crashed", context="{}")
+    job = store.claim_next()
+    assert not reading or store.begin_reading(job)
+    return store.record_crash_stop(job, release=release, stop_limit=3, error="crashed", context="{}")
 
 
 def _text(sidecar: Path) -> str:
@@ -619,7 +715,7 @@ def test_two_crashes_of_the_media_process_lead_to_the_short_way(vault, readings)
     for _ in range(2):
         _crash(store, media_worker.__version__)
 
-    assert _start(vault, store, readings, "harbour/partial") == (True, 1)
+    assert _start(vault, store, readings, "harbour/crashes") == ("crashes", 1)
 
 
 def test_crashes_under_an_earlier_release_leave_the_full_way(vault, readings) -> None:
@@ -627,7 +723,7 @@ def test_crashes_under_an_earlier_release_leave_the_full_way(vault, readings) ->
     for _ in range(2):
         _crash(store, "0.0.1")
 
-    assert _start(vault, store, readings, "harbour") == (False, 1)
+    assert _start(vault, store, readings, "harbour") == (None, 1)
 
 
 def test_the_first_try_after_a_release_that_may_repair_the_crash_takes_the_full_way(vault, readings) -> None:
@@ -636,22 +732,117 @@ def test_the_first_try_after_a_release_that_may_repair_the_crash_takes_the_full_
 
     assert store.recover_crash_blocks(media_worker.__version__, stop_limit=3) == 1
 
-    assert _start(vault, store, readings, "harbour") == (False, 1)
+    assert _start(vault, store, readings, "harbour") == (None, 1)
 
 
-def test_restarts_of_the_service_cost_a_picture_nothing(vault, readings) -> None:
+def _row(vault: Path) -> dict:
+    [row] = media_jobs.status(vault)["jobs"]
+    return row
+
+
+def test_a_picture_that_restarts_keep_cutting_goes_the_short_way_and_is_never_blocked(vault, readings) -> None:
+    store, _job, sidecar = _stored_picture(vault)
+
+    assert "readings_cut" not in _row(vault)
+    assert [_start(vault, store, readings, "restart") for _ in range(5)] == [(None, 1)] * 3 + [("restarts", 1)] * 2
+    store.recover_interrupted()
+    assert (_row(vault)["state"], _row(vault)["readings_cut"]) == (media_jobs.PENDING, 5)
+
+    # A new release may bring a repair, so its first start gives the full way back, once.
+    assert (store.enter_release("0.0.1"), store.enter_release("0.0.1")) == (1, 0)
+    assert "readings_cut" not in _row(vault)
+    assert _start(vault, store, readings, "harbour") == (None, 1)
+    assert _text(sidecar) == "harbour"
+
+
+def test_a_reading_that_restarts_cut_waits_behind_the_others(vault, readings) -> None:
+    store, first, _sidecar = _stored_picture(vault)
+    _start(vault, store, readings, "restart")
+    _store, second, _sidecar = _stored(vault, "other.png", _sized(10, 10), "image")
+    store.recover_interrupted()
+
+    order = [store.claim_next().binary_path.name for _ in range(2)]
+
+    assert order == [second.binary_path.name, first.binary_path.name]
+
+
+def test_a_finished_reading_forgets_the_restarts_of_a_row_that_stays(vault, readings) -> None:
     store, _job, _sidecar = _stored_picture(vault)
+    _edit(store, "UPDATE jobs SET do_clip = 1, readings_cut = 4")
+    readings.next[:] = ["harbour"]
+    claimed = store.claim_next()
+    media_worker.MediaWorker(vault, execution_mode="process")._run_extraction(claimed)
+    _publish(vault, store)
 
-    assert {_start(vault, store, readings, "restart") for _ in range(5)} == {(False, 1)}
-    assert _start(vault, store, readings, "harbour") == (False, 1)
+    conn = store._connect()
+    assert [tuple(row) for row in conn.execute("SELECT do_ocr, do_clip, readings_cut FROM jobs")] == [(0, 1, 0)]
+    conn.close()
+
+
+def test_the_claim_finds_the_next_reading_in_an_index_without_a_sort(vault) -> None:
+    store, _job, _sidecar = _stored_picture(vault)
+    asked: list[tuple[str, tuple]] = []
+    conn = store._connect()
+
+    class Asked:
+        def execute(self, statement: str, parameters=()):
+            asked.append((statement, tuple(parameters)))
+            return conn.execute(statement, parameters)
+
+    assert media_jobs._next_pending_row(Asked(), max_hydrations=None) is not None
+    plans = [
+        " / ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {statement}", parameters))
+        for statement, parameters in asked if "ORDER BY readings_cut, id" in statement
+    ]
+    conn.close()
+
+    assert plans
+    for plan in plans:
+        assert "jobs_ordinary_state_cuts_id (state=?)" in plan and "TEMP B-TREE" not in plan, plan
+
+
+@pytest.mark.parametrize("ended", ["restart", "defer", "crash"])
+def test_one_request_buys_one_reading_with_more_time(vault, readings, ended: str) -> None:
+    store, _job, _sidecar = _stored_picture(vault)
+    for _ in range(2):
+        _start(vault, store, readings, "unread")
+    assert store.retry() == 1
+
+    # A return before the reading starts keeps the right.
+    store.claim_next()
+    store.recover_interrupted()
+    _crash(store, media_worker.__version__, reading=False)
+    _edit(store, "UPDATE jobs SET retry_at = NULL")
+    claimed = store.claim_next()
+    assert claimed.reading_factor == 4 and store.defer(claimed)
+
+    claimed = store.claim_next()
+    assert claimed.reading_factor == 4 and store.begin_reading(claimed)
+    if ended == "restart":
+        store.recover_interrupted()
+    elif ended == "defer":
+        store.defer(claimed)
+    else:
+        store.record_crash_stop(claimed, release="0.0.1", stop_limit=3, error="crashed", context="{}")
+
+    assert _start(vault, store, readings, "harbour") == (None, 1)
+
+
+def test_a_claim_that_moved_on_starts_no_reading(vault) -> None:
+    store, _job, _sidecar = _stored_picture(vault)
+    first = store.claim_next()
+    store.recover_interrupted()
+    store.claim_next()
+
+    assert not store.begin_reading(first)
 
 
 def test_a_picture_that_two_tries_could_not_read_waits_for_a_person_whose_retry_has_more_time(vault, readings) -> None:
     store, _job, sidecar = _stored_picture(vault)
 
-    assert _start(vault, store, readings, "unread") == (False, 1)
+    assert _start(vault, store, readings, "unread") == (None, 1)
     assert media_jobs.status(vault)["jobs"][0]["state"] == media_jobs.PENDING
-    assert _start(vault, store, readings, "unread") == (True, 1)
+    assert _start(vault, store, readings, "unread") == ("limit", 1)
 
     [row] = media_jobs.status(vault)["jobs"]
     assert (row["state"], row["retryable"]) == (media_jobs.BLOCKED, True)
@@ -663,53 +854,105 @@ def test_a_picture_that_two_tries_could_not_read_waits_for_a_person_whose_retry_
     assert (fields["processing_state"], fields["processing_next_action"]) == ("blocked", row["next_action"])
 
     assert store.retry() == 1
-    assert _start(vault, store, readings, "harbour") == (False, 4)
+    assert _start(vault, store, readings, "harbour") == (None, 4)
     assert _text(sidecar) == "harbour"
 
 
-def test_only_the_try_that_a_person_asked_for_has_more_time(vault, readings) -> None:
+def test_a_requested_reading_that_reads_nothing_asks_the_person_and_offers_no_more_time(vault, readings) -> None:
     store, _job, _sidecar = _stored_picture(vault)
     for _ in range(2):
         _start(vault, store, readings, "unread")
     assert store.retry() == 1
 
-    # A stop of the media process returns the job by itself.
-    _crash(store, media_worker.__version__)
-    assert _start(vault, store, readings, "unread") == (False, 1)
+    assert _start(vault, store, readings, "unread") == (None, 4)
 
-    # And a requested reading that reads nothing asks the person again; it has no further try of its own.
-    _start(vault, store, readings, "unread")
-    assert store.retry() == 1
-    assert _start(vault, store, readings, "unread") == (False, 4)
-    assert media_jobs.status(vault)["jobs"][0]["state"] == media_jobs.BLOCKED
+    row = _row(vault)
+    assert row["state"] == media_jobs.BLOCKED
+    assert row["next_action"] == (
+        "check that the file opens and shows text; more time does not help. "
+        "Fewer listed OCR models, or a smaller or cut picture, can be read in less time."
+    )
 
 
-@pytest.mark.parametrize("again", ["har/partial", "unread"])
+def test_a_picture_that_the_time_for_one_job_ends_is_over_the_budget_of_the_deployment(
+    vault, readings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _job, _sidecar = _stored_picture(vault)
+    monkeypatch.setenv("EVERMATTER_MEDIA_JOB_TIMEOUT_SECONDS", "800")
+
+    assert _start(vault, store, readings, "job ends") == (None, 1)
+    assert _start(vault, store, readings, "job ends") == ("job-time", 1)
+
+    row = _row(vault)
+    assert (row["state"], row["error"]) == (media_jobs.BLOCKED, media_jobs.OVER_BUDGET_ERROR)
+    assert "four times" not in row["next_action"]
+
+    def lifted(_job, recorded: str | None) -> bool:
+        return media_brakes.verdict_lifted(recorded, current="", config=media_brakes.settings())
+
+    assert store.recover_memory_verdicts(lifted=lifted, include_memory_blocked=False) == 0
+    monkeypatch.setenv("EVERMATTER_MEDIA_JOB_TIMEOUT_SECONDS", "900")
+    assert store.recover_memory_verdicts(lifted=lifted, include_memory_blocked=False) == 1
+    assert _start(vault, store, readings, "harbour") == (None, 1)
+
+
+def test_the_first_start_of_a_release_reads_each_picture_that_crashes_cut_in_full_once(
+    vault, readings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _job, sidecar = _stored_picture(vault)
+    _start(vault, store, readings, "har/crashes")
+    _other, _limited, other = _stored(vault, "other.png", _sized(10, 10), "image")
+    _start(vault, store, readings, "lan/limit")
+    assert store.get_by_binary(_limited.binary_path) is None
+
+    def start_up() -> list[str]:
+        worker = media_worker.MediaWorker(vault, execution_mode="process")
+        worker._scan_pending_ocr()
+        return [Path(row["path"]).name for row in media_jobs.status(vault)["jobs"]]
+
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "speech")
+    assert start_up() == []  # the engine is off, so a later start does it
+    monkeypatch.delenv("EVERMATTER_MEDIA_ENGINES")
+    assert start_up() == ["label.png"]
+    assert _start(vault, store, readings, "har/crashes") == (None, 1)
+    assert start_up() == []  # once for each release
+
+    monkeypatch.setattr(media_worker, "__version__", "99.0.0")
+    monkeypatch.setattr(media_jobs, "__version__", "99.0.0")
+    assert start_up() == ["label.png"]
+    # One more crash under this release is enough for the short way.
+    _crash(store, "99.0.0")
+    assert _start(vault, store, readings, "har/crashes") == ("crashes", 1)
+    assert _text(sidecar).startswith("[This text is incomplete: the reading of this picture crashed repeatedly.")
+    assert "time limit" in _text(other)
+
+
+@pytest.mark.parametrize("again", ["har/larger-limit", "unread"])
 def test_a_complete_text_is_never_replaced_by_an_incomplete_one(vault, readings, again: str) -> None:
     store, job, sidecar = _stored_picture(vault)
     _start(vault, store, readings, "harbour lantern")
     media_processing.reprocess_media(vault, job.binary_path)
     before = sidecar.read_bytes()
 
-    assert _start(vault, store, readings, again) == (False, 4)
+    assert _start(vault, store, readings, again) == (None, 4)
 
     assert sidecar.read_bytes() == before
     assert _text(sidecar) == "harbour lantern"
     [row] = media_jobs.status(vault)["jobs"]
     assert row["state"] == media_jobs.BLOCKED
     assert row["error"] == (
-        "ReadingStopped: the new reading was stopped at its time limits, so the earlier, complete text stays"
+        "ReadingStopped: the new reading was not complete, so the earlier, complete text stays"
     )
-    assert row["next_action"].endswith("reprocess the file again")
+    assert "more time does not help" in row["next_action"]
 
 
 def test_a_reprocess_replaces_an_incomplete_text(vault, readings) -> None:
     store, job, sidecar = _stored_picture(vault)
-    _start(vault, store, readings, "harbour/partial")
+    _start(vault, store, readings, "harbour/limit")
     assert _text(sidecar).startswith("[This text is incomplete: ")
 
     media_processing.reprocess_media(vault, job.binary_path)
-    assert _start(vault, store, readings, "harbour lantern") == (False, 4)
+    assert _start(vault, store, readings, "harbour lantern") == (None, 4)
 
     assert _text(sidecar) == "harbour lantern"
     assert parse_frontmatter(sidecar.read_text(encoding="utf-8"))[0]["processing_next_action"] is None
@@ -761,7 +1004,7 @@ def test_a_ledger_that_another_process_holds_never_fails_a_healthy_picture(
 
     [row] = media_jobs.status(vault)["jobs"]
     assert (row["state"], row["error"]) == (media_jobs.PENDING, None)
-    assert _start(vault, store, readings, "harbour") == (False, 1)
+    assert _start(vault, store, readings, "harbour") == (None, 1)
     assert _text(sidecar) == "harbour"
 
 
@@ -790,13 +1033,15 @@ def test_a_pictures_time_ends_before_the_watchdog_that_would_lose_its_text(
 
 def test_a_row_that_the_release_before_wrote_starts_in_full(vault, readings) -> None:
     store, _job, sidecar = _stored_picture(vault)
-    for column in ("readings_unread", "full_reading"):
+    _edit(store, "DROP INDEX jobs_ordinary_state_cuts_id")
+    for column in ("readings_unread", "full_reading", "readings_cut"):
         _edit(store, f"ALTER TABLE jobs DROP COLUMN {column}")
     media_jobs._CURRENT_SCHEMA.clear()
+    assert media_jobs.MediaJobStore(vault, create=False).next_pending() is not None  # a read before the columns exist
 
     later = media_jobs.MediaJobStore(vault)
 
-    assert _start(vault, later, readings, "harbour") == (False, 1)
+    assert _start(vault, later, readings, "harbour") == (None, 1)
     assert _text(sidecar) == "harbour"
 
 
@@ -808,4 +1053,4 @@ def test_a_row_that_the_release_before_returned_to_the_queue_starts_in_full(vaul
     # The earlier release knows the state and the reason, and neither of the new columns.
     _edit(store, "UPDATE jobs SET state = 'pending', last_error = NULL, blocked_reason = NULL, blocked_context = NULL")
 
-    assert _start(vault, store, readings, "harbour") == (False, 1)
+    assert _start(vault, store, readings, "harbour") == (None, 1)

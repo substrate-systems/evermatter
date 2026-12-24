@@ -502,6 +502,15 @@ class StoreSnapshot:
             (name, f"$.{name}", value),
         ))
 
+    def pages_with_text(self, field: str, part: str) -> list[tuple[str, str]]:
+        """Path and value of each page whose text in the frontmatter ``field`` holds ``part``, by path, from the metadata index."""
+        name = json.dumps(field, ensure_ascii=False)
+        return self.connection.execute(
+            f"SELECT path, json_extract(frontmatter_json, ?) FROM {self._trusted('store_pages_meta')} "
+            "WHERE instr(frontmatter_json, ?) AND instr(json_extract(frontmatter_json, ?), ?) ORDER BY path",
+            (f"$.{name}", part, f"$.{name}", part),
+        ).fetchall()
+
     def projection_paths(self) -> Iterator[tuple[str | None, str | None]]:
         """Each queued page name and vacated disk name, either of which can be absent."""
         after = ""
