@@ -21,7 +21,7 @@
 - [x] 2.9 Let the owner module declare a field or file whose text is not for a reply, and prove one invented secret for each such store beside words that are shown, the settings of a version control tool, a `.env` file, a page version that is shown and one whose page is closed, a shared store with one memory, with two, and with two state roots, and a moved memory folder.
 - [x] 2.10 Compare each row by its decoded values, for every field type and row form, and count a store's own keys as read.
 - [x] 2.11 Look over all files once more before a search ends, judge every text by the present place of its page or collection, and let no stored file end a search.
-- [ ] 2.12 Compare by whole words what no reply ever shows, prove that a token cannot be guessed letter by letter, tell the ways out of a text that a closed folder hides, claim after a removal only the marked places, and say in the inspection what a history no longer proves.
+- [x] 2.12 Compare by whole words what no reply ever shows, prove that a token cannot be guessed letter by letter, tell the ways out of a text that a closed folder hides, claim after a removal only the marked places, and say in the inspection what a history no longer proves.
 - [ ] 2.13 Get two independent reviews.
 
 ## 3. Piece 2: remove

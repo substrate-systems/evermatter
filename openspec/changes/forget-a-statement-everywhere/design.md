@@ -249,6 +249,7 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 - A wording the assistant does not think of, on a page without a link, is missed. The answer says that such texts were not read.
 - The server cannot check the person's yes.
 - An assistant with full access learns whether a closed folder holds a word, and with many questions more than that. Other replies do not even count what is closed. Here the owner asks for every place that holds a statement, and a place kept silent would make them believe that it is gone.
+- A key that is made of words, such as a pass phrase with dashes, can still be guessed word by word by an assistant with full access. Whole words are what a statement is made of, so a stricter rule would hide statements in the settings of other programs.
 - The removal event keeps the old check number of each cut event, so somebody with the file can test a guess of what stood there.
 - Writing waits while the files are compacted. How long on a large memory is not measured.
 - Compaction covers the files that the program writes. Remnants that a file system or a disk keeps are out of its reach.
