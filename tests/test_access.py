@@ -398,3 +398,269 @@ def test_a_restricted_caller_gets_the_one_opaque_refusal_for_a_write_protected_p
         refusal = vocabulary_auxiliaries.protected_target_refusal(vault, _STABLE_ID_PAGE, reason)
 
     assert str(refusal) == "WRITE_REFUSED: target is unavailable"
+
+
+# --- What the owner wrote decides, or the owner hears that it does not ------
+
+
+@pytest.mark.parametrize("text", [
+    "excluded:\n  - Knowledge Base/Private\n",
+    "excluded:\n  - knowledge base/Private/\n",
+    "excluded:\n  - 'Knowledge Base\\Private'\n",
+    "excluded: Private\n",
+    "excluded: Knowledge Base/Private\n",
+    "excluded:\n  - Other\nexcluded:\n  - Private\n",
+    "excluded:\n  - Private\nexcluded:\n  - Other\n",
+])
+def test_each_way_to_write_a_folder_hides_it(vault: Path, text: str) -> None:
+    """Catches an entry that reads right to its author and hides nothing."""
+    _write_cfg(vault, text)
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
+    assert access.unread_rules(vault) is None
+
+
+@pytest.mark.parametrize("name", ["No", "2024", "2024-01-02", "1.10", "010", "~x"])
+def test_a_folder_name_that_yaml_reads_as_another_type_stays_its_text(vault: Path, name: str) -> None:
+    """Catches a folder called `No` or `1.10` that YAML turns into False or 1.1, so that no page matches it."""
+    _write_cfg(vault, f"excluded:\n  - {name}\n")
+    assert access.access_tier(vault, f"Knowledge Base/{name}/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
+
+
+@pytest.mark.parametrize("text", ["", "# nothing yet\n", "excluded:\n", "excluded: []\nreadonly: ~\n", "{}\n"])
+def test_an_empty_tier_is_no_rule_and_no_fault(vault: Path, text: str) -> None:
+    _write_cfg(vault, text)
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_READ_WRITE
+    assert access.unread_rules(vault) is None
+
+
+#: Text, and the folders that it still closes when no good rules are kept.
+FAULTY = {
+    "bad YAML": ("excluded: [\n", ()),
+    "a list, not a mapping": ("- Private\n", ()),
+    "plain text": ("Private\n", ()),
+    "a misspelt tier": ("exclude:\n  - Private\n", ()),
+    "a misspelt tier beside a good one": ("exclude:\n  - Other\nexcluded:\n  - Private\n", ("Private",)),
+    "a list inside a list": ("excluded:\n  - Private\n  - [Other]\n", ("Private",)),
+    "a tree": ("excluded:\n  Private: [Diary]\n", ("Private",)),
+    "a comment in place of a name": ("excluded:\n  - Private\n  - #Inbox\n", ("Private",)),
+    "forgotten dashes": ("excluded:\n  Private\n  Other\n", ()),
+    "commas in place of a list": ("excluded: Private, Other\n", ()),
+    "a tag": ("excluded:\n  - Private\n  - !Inbox\n", ("Private",)),
+    "a star": ("excluded:\n  - Private/*\n", ()),
+    "the whole managed folder": ("excluded:\n  - Knowledge Base\n", ()),
+    "a label in front of the name": ("excluded:\n  - path: Private\n", ("Private",)),
+    "no space after the dash": ("excluded:\n  -Private\n", ()),
+    "a fault in the other tier": ("readonly:\n  - [Other]\nexcluded:\n  - Private\n", ("Private",)),
+}
+
+
+@pytest.mark.parametrize("text", [
+    "excluded:\n  Private:\n  Health:\n", "excluded:\n  - Private: true\n  - Health\n", "excluded:\n  - ./Private\n",
+])
+def test_names_with_a_colon_or_a_dot_in_front_count_like_a_list(vault: Path, text: str) -> None:
+    """Catches an upgrade that opens a folder that an earlier release hid."""
+    _write_cfg(vault, text)
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert access.unread_rules(vault) is None
+
+
+def test_a_name_that_is_no_real_date_fails_no_call(vault: Path) -> None:
+    """Catches a folder name that YAML tries to turn into a date and cannot."""
+    _write_cfg(vault, "excluded:\n  - 2024-31-12\n")
+    assert access.access_tier(vault, "Knowledge Base/2024-31-12/secret.md") == access.TIER_EXCLUDED
+
+
+@pytest.mark.parametrize("text", [text for text, _closed in FAULTY.values()], ids=FAULTY)
+def test_a_fault_never_opens_a_folder_that_was_closed(vault: Path, text: str) -> None:
+    """Catches a slip while editing the file that opens every private folder at once."""
+    config = _write_cfg(vault, "excluded:\n  - Private\n")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+
+    config.write_text(text, encoding="utf-8")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
+    fingerprint = access.policy_fingerprint(vault)
+    assert access.publication_policy_snapshot(vault).fingerprint == fingerprint
+    state = access.bounded_policy_state(vault)
+    assert state[0] == fingerprint and "Private" in state[1]["excluded"]
+    assert "in force before" in access.unread_rules(vault)
+
+    config.write_text("excluded:\n  - Other\n", encoding="utf-8")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_READ_WRITE
+    assert access.unread_rules(vault) is None
+
+
+def test_a_new_entry_beside_a_fault_closes_its_folder_at_once(vault: Path) -> None:
+    config = _write_cfg(vault, "excluded:\n  - Private\n")
+    before = access.policy_fingerprint(vault)
+    config.write_text("excluded:\n  - Health\n  - [Other]\n", encoding="utf-8")
+    for folder in ("Private", "Health"):
+        assert access.access_tier(vault, f"Knowledge Base/{folder}/secret.md") == access.TIER_EXCLUDED, folder
+    assert access.policy_fingerprint(vault) != before
+
+
+def test_a_restart_beside_a_broken_file_keeps_the_last_rules(vault: Path) -> None:
+    """Catches a service that restarts while the file is broken and opens the folders that were hidden before."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "excluded:\n  - Private\n")
+    good = access.policy_fingerprint(vault)
+    config.write_text("excluded: [\n", encoding="utf-8")
+    _restart()
+
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
+    assert access.policy_fingerprint(vault) == access.publication_policy_snapshot(vault).fingerprint == good
+    assert "in force before" in access.unread_rules(vault)
+
+
+@pytest.mark.parametrize(("text", "closed"), FAULTY.values(), ids=FAULTY)
+def test_a_first_file_with_a_fault_closes_what_it_can_and_says_so(vault: Path, text: str, closed: tuple[str, ...]) -> None:
+    """Catches a first slip that hides nothing without a word, or that shuts the owner out of every page."""
+    _write_cfg(vault, text)
+    tier = access.TIER_EXCLUDED if closed else access.TIER_READ_WRITE
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == tier
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
+    warning = access.unread_rules(vault)
+    assert "may be open" in warning
+    assert not any(name in warning for name in ("Private", "Other", "Inbox", "Diary"))
+
+
+def _restart() -> None:
+    access._CACHE.clear()  # what a new process starts with
+    access._UNOPENED.clear()
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["same process", "restart"])
+@pytest.mark.parametrize("next_slip", ["version: 1\nexcluded: [Private\n", None], ids=["bad YAML", "cannot be opened"])
+def test_rules_beside_a_fault_outlast_the_next_slip(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, next_slip: str | None, restart: bool
+) -> None:
+    """Catches a fallback that remembers only a file without any fault, and so opens what a faulty file closed."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "version: 1\nexcluded: [Private]\n")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    if restart:
+        _restart()
+    if next_slip is None:
+        _install_blip(monkeypatch, "read_bytes", config, _sharing_violation()).active = True
+        config.write_text("version: 2\nexcluded: [Private]\n", encoding="utf-8")
+    else:
+        config.write_text(next_slip, encoding="utf-8")
+
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
+    assert "in force" in access.unread_rules(vault)
+
+
+def test_a_process_that_missed_a_slip_takes_its_rules_from_the_one_that_saw_it(vault: Path) -> None:
+    """Catches a second process of the vault that writes its older rules over the wider ones, and opens a folder."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "excluded: [Other]\n")
+    access.policy_fingerprint(vault)
+    second = dict(access._CACHE)
+    config.write_text("version: 1\nexcluded: [Private]\n", encoding="utf-8")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+
+    access._CACHE.clear()
+    access._CACHE.update(second)  # the other process, which has not read the file since
+    config.write_text("excluded: [\n", encoding="utf-8")
+    for folder in ("Private", "Other"):
+        assert access.access_tier(vault, f"Knowledge Base/{folder}/secret.md") == access.TIER_EXCLUDED, folder
+    assert access.publication_policy_snapshot(vault).fingerprint == access.policy_fingerprint(vault)
+    _restart()
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege there")
+def test_a_link_to_a_missing_file_is_a_file_that_cannot_be_opened(vault: Path) -> None:
+    from evermatter import read_engine_client
+    from evermatter.relayout import disclosure
+
+    assert read_engine_client._access_frame(vault)["harmless"] is None
+    (vault / "Knowledge Base" / "_access.yaml").symlink_to(vault / "gone.yaml")
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_EXCLUDED
+    assert "cannot be opened" in access.unread_rules(vault)
+    # To the Rust engine a missing file is None, so a None here would let it serve a page that Python hides.
+    assert read_engine_client._access_frame(vault)["harmless"] is not None
+    assert disclosure._load_access(vault)[0] == disclosure.STATE_UNKNOWN
+
+
+def test_a_fault_in_the_access_file_stops_no_upgrade(vault: Path) -> None:
+    """Catches a doctor row that fails the preflight of an upgrade, which has stopped the service by then."""
+    from evermatter import doctor
+
+    _write_cfg(vault, "version: 1\nexcluded: [Private]\n")
+    (check,) = doctor._check_access_file(vault)
+    assert check.status == "fail" and not check.blocks_start
+
+
+def test_the_owner_hears_that_the_file_cannot_be_opened(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _write_cfg(vault, "excluded:\n  - Private\n")
+    blip = _install_blip(monkeypatch, "read_bytes", config, _sharing_violation())
+    blip.active = True
+    assert "Every page stays hidden" in access.unread_rules(vault)
+    blip.active = False
+    assert access.unread_rules(vault) is None
+
+
+def test_each_reply_to_the_owner_says_that_the_file_cannot_be_used(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a broken file that only the log knows about. The fault names a line and quotes nothing of the file."""
+    from test_disk_warning_notice import owner_reply
+
+    calls = (("read_instructions", {}), ("recall_context", {"turn": "anything"}), ("search_memory", {"query": "anything"}))
+    config = _write_cfg(vault, "excluded:\n  - Private\n")
+    for name, arguments in calls:
+        reply = owner_reply(monkeypatch, name, arguments)
+        assert "access_warning" not in reply.get("result", reply), name
+    config.write_text("excluded:\n  - [Private]\n", encoding="utf-8")
+    for name, arguments in calls:
+        reply = owner_reply(monkeypatch, name, arguments)
+        warning = reply.get("result", reply)["access_warning"]  # a search reply stands in a field of its own
+        assert "line 2" in warning and "Private" not in warning, name
+
+
+def test_another_caller_hears_nothing_about_the_owners_rules(vault: Path) -> None:
+    from types import SimpleNamespace
+
+    from evermatter.command_surface import with_access_warning
+
+    _write_cfg(vault, "excluded: [\n")
+    assert with_access_warning({"rows": []}, SimpleNamespace(audience_id="app:guest"), vault) == {"rows": []}
+
+
+def test_a_refusal_and_a_rest_reply_carry_the_warning_too(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches the two routes beside the plain result: the hook reads recall over REST, and a hidden page refuses."""
+    from starlette.testclient import TestClient
+    from test_disk_warning_notice import owner_reply
+
+    from evermatter import server
+
+    _write_cfg(vault, "exclude:\n  - Private\n")
+    refused = owner_reply(monkeypatch, "read_page", {"page": "no such page"})
+    assert "error" in refused and "access_warning" in refused
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-key")
+    with TestClient(server.build_server(require_auth=False).http_app(), base_url="http://127.0.0.1:8765") as client:
+        reply = client.post(
+            "/api/recall_context", json={"turn": "anything"}, headers={"Authorization": "Bearer test-key"}).json()
+    assert "access_warning" in reply["data"], reply
+
+
+def test_the_same_bytes_that_now_hide_more_get_a_new_identity(vault: Path) -> None:
+    """Catches an index that was built while the entry hid nothing and still counts as current."""
+    import hashlib
+
+    plain = _write_cfg(vault, "excluded:\n  - Private\n")
+    assert access.policy_fingerprint(vault) == hashlib.sha256(plain.read_bytes()).hexdigest()
+    wrapped = _write_cfg(vault, "excluded:\n  - Knowledge Base/Private\n")
+    fingerprint = access.policy_fingerprint(vault)
+    assert fingerprint != hashlib.sha256(wrapped.read_bytes()).hexdigest()
+    assert access.publication_policy_snapshot(vault).fingerprint == fingerprint
+    assert access.bounded_policy_state(vault)[0] == fingerprint

@@ -647,7 +647,7 @@ def test_a_later_sign_in_of_the_same_client_is_told_which_save_failed(
 
     assert _counts(notice) == "1 save failed; see review."
     assert notice.splitlines()[1].startswith('Earlier, "Field notes" was not saved. Use a declared status.')
-    assert notice.splitlines()[-1].startswith(f"Diagnostics: {ref} SCHEMA_ENUM remember: status:")
+    assert notice.splitlines()[-1].startswith(f"Diagnostics: {ref} SCHEMA_ENUM remember \"Field notes\": status:")
 
 
 def test_another_client_sees_only_the_count_of_a_failed_save(

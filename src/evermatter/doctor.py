@@ -745,6 +745,24 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
     return checks
 
 
+def _check_access_file(vault_root: Path | None) -> list[DoctorCheck]:
+    """Say when `_access.yaml` is not the rules in force: a folder that it should hide may be open."""
+    from . import access
+    from .layout import LayoutError
+
+    if vault_root is None:
+        return []
+    try:
+        fault = access.unread_rules(vault_root)
+    except LayoutError:
+        return []  # `vault.layout` reports it; without a layout nothing says where the file is.
+    if fault is None:
+        return []
+    # The rules in force go on while the service runs, and only a running service can tell the owner.
+    return [_check("vault.access_file", "fail", fault, f"Correct `{access.ACCESS_FILENAME}` in the managed folder.",
+                   blocks_start=False)]
+
+
 def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
     """Report the filename style new pages are named in, and where that choice came from.
 
@@ -4965,6 +4983,7 @@ def _doctor_report(
         *_check_schema_files(vault_root),
         *_check_vault_layout(vault_root, vault_check),
         *_check_filename_style(vault_root),
+        *_check_access_file(vault_root),
         _check_repo_env(),
         _check_registry(),
         _check_resource_posture(profile),

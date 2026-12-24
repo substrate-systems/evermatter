@@ -40,7 +40,12 @@ from . import (
 )
 from . import commands as commands_module
 from .access_log import ACCESS_REQUEST_ID_SCOPE_KEY
-from .command_surface import canonical_request_id, compact_input_schema, mcp_request_correlation
+from .command_surface import (
+    canonical_request_id,
+    compact_input_schema,
+    mcp_request_correlation,
+    with_access_warning,
+)
 from .governance import authorization_request, authorization_transport, projection_timing
 from .governance.egress import ReceiptUnavailableError
 from .server_transfer import TransferConfig
@@ -751,6 +756,9 @@ def register_rest_facade(
                                 write_intake_notice.save_notice, vault_root, bound_principal,
                             )
                             result = write_intake_notice.with_save_notice(result, notice)
+                        if receipt_refusal is None and not cadence_only:
+                            result = await run_in_threadpool(
+                                with_access_warning, result, bound_principal, vault_root)
                         protected_delivery = signed and delivery.needs_release
 
                         def check_boundary() -> None:
