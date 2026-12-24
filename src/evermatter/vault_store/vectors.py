@@ -21,6 +21,13 @@ outside the managed root) are not the store's to keep or to delete.
 The cursor moves only after every page that its audit rows name is stamped, purged or owed. A page
 whose attempt failed is owed: its stamp says so, readers withhold it, and a turn with nothing newer
 retries it.
+
+A stamp says which bytes a page's rows were cut from, not which parser cut them, and statement
+search serves only rows of the current parser version. So once the trail is level, the drain also
+walks the pages whose coverage record names another version and writes their rows again, with the
+stored vectors of unchanged text. The stamp does not hold the version, and a failed renewal does not
+make the page owed: either would withhold the page's text hits, which are still right. One sidecar
+row (`StoreRenewal`) holds the walk's position, so an idle poll reads that row and scans nothing.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ import json
 import logging
 import os
 import threading
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,9 +49,16 @@ from .. import (
     recall_policy,
     reserved_paths,
     runtime_resources,
+    semantic_index,
     vault,
 )
-from ..embedding_index import EmbeddingIndex, StoreRecord, StoreStamp, stamp_basis
+from ..embedding_index import (
+    EmbeddingIndex,
+    StoreRecord,
+    StoreRenewal,
+    StoreStamp,
+    stamp_basis,
+)
 from ..find_corpus import walk_name_admits
 from . import mode, ownership, read
 
@@ -61,6 +76,8 @@ PAGES_PER_TURN = 32
 PAGES_PER_PUBLICATION = 8
 OWED_RETRIES_PER_TURN = 4
 PURGES_PER_CALL = 512
+#: How long after a renewal walk that left failed pages behind the second and last walk starts.
+RENEWAL_REST_SECONDS = 60 * 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +316,20 @@ class Drained:
 
 
 @dataclass(slots=True)
+class _Renewal:
+    """One turn's part of the walk over pages whose rows another parser version cut."""
+
+    #: The walk as the sidecar holds it, before this turn.
+    walk: StoreRenewal
+    #: The audit seq that the sidecar is level with: a row past it is a save, which goes first.
+    level_seq: int
+    #: Where the walk stands once this turn's pages are handled; None at its end.
+    reaches: str | None
+    #: The pages of the plan's work that are only renewed.
+    pages: set[str] = field(default_factory=set)
+
+
+@dataclass(slots=True)
 class _Plan:
     """One turn's pages, read from one store snapshot and the sidecar's cursor."""
 
@@ -314,6 +345,8 @@ class _Plan:
     more_audit: bool = False
     #: A retry took as many owed pages as one turn may, so more may be owed.
     retry_full: bool = False
+    #: The renewal of rows of another parser version, when this turn goes on with it.
+    renewal: _Renewal | None = None
 
 
 def needs_vectors(stamp: StoreStamp | None, sha256: str) -> bool:
@@ -371,7 +404,7 @@ def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
             (seq, audit_rows),
         ).fetchall()
         if not rows:
-            return _retry_plan(index, view)
+            return _level_plan(index, view, seq)
         plan = _Plan(cursor=(rows[-1][1], rows[-1][0]), more_audit=len(rows) == audit_rows)
         named: dict[str, None] = {}
         for _seq, _revision, path, from_path in rows:
@@ -395,10 +428,20 @@ def _census_plan(index: EmbeddingIndex, view: read.StoreSnapshot) -> _Plan:
     return plan
 
 
-def _retry_plan(index: EmbeddingIndex, view: read.StoreSnapshot) -> _Plan:
-    """A few of the owed pages that were tried least, when the sidecar is level with the store."""
+def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _Plan:
+    """What waits when the sidecar is level with the store: failed pages, then rows of another parser.
+
+    A few of the owed pages that were tried least come first. The renewal shares their turn, since a
+    page that fails for good would otherwise keep every other page from its renewal.
+    """
     plan = _Plan()
-    owed = index.store_owed_paths(OWED_RETRIES_PER_TURN)
+    version = semantic_index.PARSER_VERSION
+    with index.store_record() as record:
+        owed = record.owed_paths(OWED_RETRIES_PER_TURN)
+        walk = _walk_due(record.renewal(), version)
+        outdated = (
+            record.outdated_pages(version, walk.after, PAGES_PER_TURN) if walk is not None else []
+        )
     plan.retry_full = len(owed) == OWED_RETRIES_PER_TURN
     for path in owed:
         meta = view.page_meta(path)
@@ -406,7 +449,42 @@ def _retry_plan(index: EmbeddingIndex, view: read.StoreSnapshot) -> _Plan:
             plan.drop.append(path)
         else:
             plan.work.append(path)
+    if walk is not None:
+        reaches = outdated[-1][0] if len(outdated) == PAGES_PER_TURN else None
+        plan.renewal = _Renewal(walk, seq, reaches)
+        for path, basis in outdated:
+            meta = view.page_meta(path)
+            if meta is not None and basis == _basis(meta) and embeddable(path):
+                plan.renewal.pages.add(path)
+                plan.work.append(path)
     return plan
+
+
+def _walk_due(walk: StoreRenewal | None, version: int) -> StoreRenewal | None:
+    """The renewal walk to go on with now, or None when it is over or rests before its second pass."""
+    if walk is None or walk.parser_version != version:
+        return StoreRenewal(version)
+    if walk.after is None:
+        return None
+    # A wait longer than the rest means that the clock was set back: go on.
+    resting = walk.resume_at is not None and 0 < walk.resume_at - time.time() <= RENEWAL_REST_SECONDS
+    return None if resting else walk
+
+
+def _walked(renewal: _Renewal, reached: str | None, failed: bool) -> StoreRenewal:
+    """The walk after a turn that got as far as `reached` (None: its end).
+
+    Failed pages get one more walk after a rest, and then wait for a save or another parser version.
+    """
+    walk = renewal.walk._replace(after=reached, left_pages=renewal.walk.left_pages or failed)
+    if reached is None and walk.left_pages and walk.resume_at is None:
+        return StoreRenewal(walk.parser_version, resume_at=time.time() + RENEWAL_REST_SECONDS)
+    return walk
+
+
+def _save_waits(vault_root: Path, level_seq: int) -> bool:
+    with read.snapshot(vault_root) as view:
+        return _audit_head(view) > level_seq
 
 
 def _file_pages(
@@ -439,9 +517,13 @@ def _carry_out(
     embedded = owed = 0
     batch: list[tuple[str, StoreStamp, ParentRows]] = []
     handled = 0
+    renewal = plan.renewal
+    renewing = renewal.pages if renewal is not None else frozenset()
+    reached = renewal.walk.after if renewal is not None else None
+    renewal_failed = False
 
     def flush() -> None:
-        nonlocal embedded, owed
+        nonlocal embedded, owed, renewal_failed
         if not batch:
             return
         try:
@@ -454,23 +536,33 @@ def _carry_out(
             embedded += len(batch)
         except Exception as error:  # noqa: BLE001 - a failed batch is owed, not lost
             log.warning("store-mode vector batch failed: %s", error)
-            index.record_store_stamps(
-                {rel: stamp._replace(owed=True) for rel, stamp, _rows in batch}
-            )
-            owed += len(batch)
+            # A page that was only renewed keeps its stamp: its old rows still match its bytes.
+            failed = {
+                rel: stamp._replace(owed=True) for rel, stamp, _rows in batch if rel not in renewing
+            }
+            index.record_store_stamps(failed)
+            owed += len(failed)
+            renewal_failed = renewal_failed or len(failed) < len(batch)
         batch.clear()
 
     gone: list[str] = []
     for rel in foreground_priority.yielding_in_bulk(plan.work):  # a request runs ahead of each page
         if handled >= pages or (stop is not None and stop.is_set()):
             break
+        if rel in renewing:
+            if _save_waits(vault_root, renewal.level_seq):
+                break
+            reached = rel
         handled += 1
         result = _prepare(vault_root, index, rel, plan.reuse.get(rel, ()))
         if result is None:
             gone.append(rel)
             continue
         stamp, rows = result
-        if rows is None and stamp.owed:
+        if rows is None and stamp.owed and rel in renewing:
+            # Not owed, for the same reason. A page over the budget would only fail again.
+            renewal_failed = renewal_failed or not stamp.parked
+        elif rows is None and stamp.owed:
             index.record_store_stamps({rel: stamp})
             owed += 1
         elif rows is None:
@@ -486,6 +578,12 @@ def _carry_out(
     flush()
     finished = handled == len(plan.work)
     purged = 0
+    walk_waits = renewal is not None and renewal.reaches is not None
+    if renewal is not None:
+        # After the flush, so that a kill before it repeats these pages and never skips them.
+        index.set_store_renewal(
+            _walked(renewal, renewal.reaches if finished else reached, renewal_failed)
+        )
     if finished:
         # After the work, so that a moved page's new rows could take what the old path's rows held.
         drop = plan.drop + gone
@@ -493,11 +591,17 @@ def _carry_out(
             purged += index.purge_paths_if_present(drop[start : start + PURGES_PER_CALL])
         if plan.cursor is not None:
             index.set_store_cursor(*plan.cursor, picture_terms=picture_terms.PICTURE_TERMS_VERSION)
+            # Else each save would send the walk to the idle poll, and steady saves would stop it.
+            with index.store_record() as record:
+                walk_waits = _walk_due(record.renewal(), semantic_index.PARSER_VERSION) is not None
     return Drained(
         embedded=embedded,
         purged=purged,
         owed=owed,
-        more=not finished or plan.more_audit or (plan.retry_full and bool(embedded or purged)),
+        more=not finished
+        or plan.more_audit
+        or (plan.retry_full and bool(embedded or purged))
+        or walk_waits,
     )
 
 
@@ -544,9 +648,9 @@ def _prepare(
     except runtime_resources.PreparationBudgetExceeded:
         # These bytes can never fit the bulk budget, so a retry would fail the same way on every turn.
         # The page stays owed, so the failure stays visible, but parked: tried again when it changes.
-        log.warning("store-mode vectors for %s are owed until it changes: it exceeds the preparation budget", rel)
+        log.warning("store-mode vectors for %s fail until it changes: it exceeds the preparation budget", rel)
         return stamp._replace(owed=True, parked=True), None
     except Exception as error:  # noqa: BLE001 - a page that fails is owed, not skipped
-        log.warning("store-mode vectors for %s are owed: %s", rel, error)
+        log.warning("store-mode vectors for %s failed: %s", rel, error)
         return stamp._replace(owed=True), None
     return stamp, rows

@@ -199,6 +199,8 @@ STORE_CURSOR_REVISION = "store_revision_seen"
 STORE_CURSOR_SEQ = "store_audit_seq_seen"
 #: Beside the cursor: the picture-terms version that the cursor's picture stamps were cut with.
 STORE_PICTURE_TERMS = "store_picture_terms_seen"
+#: How far the renewal of rows cut by an older parser has come (`StoreRenewal`, as JSON).
+STORE_RENEWAL = "store_parser_renewal"
 #: The attempts count of a parked stamp. The stamp table is never migrated (an older binary shares
 #: it), so a parked page is an owed page with this count rather than a new column; owed pages that
 #: merely keep failing stop one below it.
@@ -227,6 +229,19 @@ class StoreStamp(NamedTuple):
     def bytes_hash(self) -> str:
         """The hash of the store bytes alone, without a picture page's picture-terms version."""
         return self.sha256.partition(_BASIS_SEPARATOR)[0]
+
+
+class StoreRenewal(NamedTuple):
+    """Where the walk that renews rows of other parser versions stands (`vault_store.vectors`)."""
+
+    #: The version that the walk brings the rows to.
+    parser_version: int
+    #: The last path walked; None when the walk is over.
+    after: str | None = ""
+    #: Whether this walk left a page behind whose renewal failed.
+    left_pages: bool = False
+    #: Set for the second walk, which takes the pages that the first left: the epoch time it starts at.
+    resume_at: float | None = None
 
 
 def stamp_basis(sha256: str, picture_terms: int | None) -> str:
@@ -296,6 +311,31 @@ class StoreRecord:
                 (PARKED_ATTEMPTS, limit),
             )
         ]
+
+    def renewal(self) -> StoreRenewal | None:
+        if self._conn is None:
+            return None
+        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (STORE_RENEWAL,)).fetchone()
+        try:
+            return None if row is None else StoreRenewal(**json.loads(row[0]))
+        except (TypeError, ValueError):
+            return None  # not a row this release can read: the walk starts again
+
+    def outdated_pages(self, parser_version: int, after: str, limit: int) -> list[tuple[str, str]]:
+        """`(path, stamped basis)` of proven pages past `after` whose coverage names another parser version.
+
+        In path order. CROSS JOIN keeps the coverage records outermost, so the read follows their
+        key order and stops at `limit`; an unreadable record counts as another version.
+        """
+        if self._conn is None or not self._stamped:
+            return []
+        return self._conn.execute(
+            "SELECT s.file_path, s.sha256 FROM meta m CROSS JOIN store_page_vectors s "
+            "ON s.file_path = substr(m.key, ?) WHERE m.key > ? AND m.key < ? AND s.owed = 0 "
+            "AND CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.parser_version') END IS NOT ? "
+            "ORDER BY m.key LIMIT ?",
+            (len(COVERAGE_PREFIX) + 1, COVERAGE_PREFIX + after, _COVERAGE_END, parser_version, limit),
+        ).fetchall()
 
     def row_paths(self) -> set[str]:
         if self._conn is None:
@@ -2345,6 +2385,17 @@ class EmbeddingIndex:
                         (STORE_CURSOR_REVISION, revision), (STORE_CURSOR_SEQ, seq),
                         *(((STORE_PICTURE_TERMS, picture_terms),) if picture_terms is not None else ()),
                     ),
+                )
+        finally:
+            conn.close()
+
+    def set_store_renewal(self, renewal: StoreRenewal) -> None:
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                    (STORE_RENEWAL, json.dumps(renewal._asdict(), ensure_ascii=False)),
                 )
         finally:
             conn.close()
