@@ -26,7 +26,7 @@ use super::corpus::Corpus;
 use super::finding::Outcome;
 use super::Common;
 
-/// `domain_packs.HOLD_REVIEW_CATEGORY`. The parity test compares the two.
+/// The category of a pack part that is held back. The parity test compares it with `domain_packs.HOLD_REVIEW_CATEGORY`.
 pub const HELD: &str = "pack_part_held";
 
 /// The `audit.indexes` part of a request's `state` (`read_engine_audit_indexes_state.indexes_state`).

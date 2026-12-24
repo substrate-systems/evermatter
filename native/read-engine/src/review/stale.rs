@@ -20,7 +20,7 @@ use super::queue::{self, Checked, Finding};
 use super::request::Args;
 
 /// `audit.WIKILINK_PATTERN`.
-const LINK: &str = r"\[\[([^\]\|\n]+)(?:\|[^\]\n]*)?\]\]";
+const LINK: &str = r"\[\[([^\]\|\n]+?)(?:\|[^\]\n]*)?\]\]";
 const OPENER: &str = "[[";
 
 #[derive(Debug, Deserialize)]
