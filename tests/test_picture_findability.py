@@ -25,12 +25,14 @@ from evermatter import (
     freshness,
     index_sync,
     lexstore,
+    memory_refs,
     picture_pointers,
     picture_terms,
     preserve,
     read_next_action,
     readiness,
     semantic_drain,
+    source_corrections,
 )
 from evermatter import find as find_module
 from evermatter.capture_metadata import CaptureFacts
@@ -543,6 +545,28 @@ def test_a_link_that_names_two_photos_is_counted_never_named(vault, warm_managed
     assert [pointer["path"] for pointer in read["pictures"]] == [shown]
     assert read["pictures_ambiguous"] == 1
     assert "IMG_0001" not in str({key: value for key, value in read.items() if key.startswith("pictures")})
+
+
+def test_a_replaced_photo_is_neither_shown_nor_counted(vault, warm_managed_cell):
+    """A photo that a correction replaced stays on disk under its name, where a note's link still finds it."""
+    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    replaced = [
+        _photo(vault, "20240714_190500.jpg", album="Summer trip", collection_path="Day 2/20240714_190500.jpg"),
+        _photo(vault, "IMG_0001.jpg", album="Summer trip", collection_path="Day 1/IMG_0001.jpg"),
+        _photo(vault, "IMG_0001.jpg", scope="Private", album="Winter trip", collection_path="Day 1/IMG_0001.jpg"),
+    ]
+    receipts = source_corrections.receipt_root(vault)
+    receipts.mkdir(parents=True)
+    for page in replaced:
+        front = find_corpus.CACHE.get(vault / page, vault).frontmatter
+        (receipts / f"{memory_refs.read_identity(front).id}.json").write_text("{}", encoding="utf-8")
+    note = _note(vault, "Harbour walk", "![[20240714_190500.jpg]]\n\n![[20240714_180233.jpg]]\n\n![[IMG_0001.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    read = _read(vault, note)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == [shown]
+    assert "pictures_ambiguous" not in read
 
 
 def test_a_note_released_with_its_source_stripped_lists_no_picture(vault, warm_managed_cell):

@@ -467,7 +467,7 @@ pub fn serve(
             let withheld = vectors.sidecar.withheld(conn, sidecar, &control)?;
             let most = depth * semantic::ROWS_PER_PAGE;
             let near = matrix.nearest(vector, most, |path| Ok(!withheld.contains(path) && held(path)?))?;
-            // Python reports a lane without rows as partial when some of them wait for their page.
+            // Python says that a lane without rows is behind when a page that the search admits waits for its vectors.
             if near.is_empty() {
                 for path in &withheld {
                     if held(path)? {
@@ -854,13 +854,15 @@ impl Run<'_> {
         if query.full && !selected.iter().all(|held| lane.states(&held.path) && clip.states(&held.path)) {
             return Err(Reason::VectorLane);
         }
-        let scored =
-            |lane: &Lane| lane.ranking.iter().zip(1..).map(|(path, at)| (path.clone(), (at, lane.best[path].1))).collect();
+        let scored = |lane: &Lane| -> Result<HashMap<String, (i64, f32)>, Reason> {
+            let row = |path: &String| lane.best.get(path).ok_or(Reason::VectorLane);
+            lane.ranking.iter().zip(1..).map(|(path, at)| Ok((path.clone(), (at, row(path)?.1)))).collect()
+        };
         let ranks = Ranks {
             bm25: places(bm25),
             keyword: places(keyword),
-            vector: scored(lane),
-            clip: scored(clip),
+            vector: scored(lane)?,
+            clip: scored(clip)?,
             expansion,
         };
         Ok((selected, ranks))

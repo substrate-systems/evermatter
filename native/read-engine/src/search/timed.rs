@@ -174,7 +174,9 @@ fn fold(c: char) -> char {
 pub fn whole(text: &[char], start: usize, end: usize, focus: usize, most: usize) -> Result<Option<Moment>, Reason> {
     let ends = |from: usize, to: usize| text[from..to].iter().rposition(|c| *c == '\n').map(|at| from + at);
     let floor = ends(0, start.min(focus).saturating_sub(most)).map_or(0, |at| at + 1);
-    let need = text[focus..].iter().position(|c| *c == '\n').map_or(text.len(), |at| focus + at);
+    // `focus` can lie behind the end: it counts lowercased text, where one letter can be two.
+    let line = text.get(focus..).and_then(|rest| rest.iter().position(|c| *c == '\n'));
+    let need = line.map_or(text.len(), |at| focus + at);
     let mut held = lines(&text[floor..need])?;
     held.iter_mut().for_each(|(at, _)| *at += floor);
     held.retain(|(at, _)| *at <= focus);
@@ -264,6 +266,9 @@ mod tests {
         assert_eq!((text[held.start..held.end].iter().collect::<String>().as_str(), held.time), ("[0:03] three\nmore", 3));
         assert_eq!(whole(&chars("plain\n[0:01] x"), 0, 5, 2, 4000).unwrap(), None);
         assert_eq!(whole(&text, 0, 60, 22, 5).unwrap(), None);
+        // A match counted in lowercased text can lie behind the end, where a slice would end the engine.
+        let held = whole(&text, 30, text.len(), text.len() + 3, 4000).unwrap().unwrap();
+        assert_eq!((text[held.start..held.end].iter().collect::<String>().as_str(), held.time), ("[0:04] four", 4));
     }
 
     /// A hit names the moment before its words, not the next one.
