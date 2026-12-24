@@ -866,6 +866,7 @@ CASES: tuple[Case, ...] = (
 
 # Below the helpers and the names above, which each file of further cases takes from here.
 from .cases_append import CASES as _APPENDED  # noqa: E402
+from .cases_append import FIRST as _FIRST_APPENDED  # noqa: E402
 from .cases_changes import CASES as _CHANGES  # noqa: E402
 from .cases_create import CASES as _CREATES  # noqa: E402
 from .cases_entity_links import CASES as _ENTITY_LINKS  # noqa: E402
@@ -881,6 +882,6 @@ from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
-CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
+CASES = (_FIRST, _FIRST_APPENDED, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
          *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_APPENDED)
 BY_ID = {case.id: case for case in CASES}

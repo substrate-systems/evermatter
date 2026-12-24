@@ -11,7 +11,7 @@ use crate::save::Refusal;
 
 /// `indexes.LOG_SEPARATOR`: new entries go right below it.
 const LOG_SEPARATOR: &str = "\n---\n";
-/// `vault.LOG_ROTATE_BYTES`. Python moves old entries to an archive when the log passes it.
+/// `vault.LOG_ROTATE_BYTES_DEFAULT`. Python moves old entries to an archive when the log passes it.
 pub const LOG_ROTATE_BYTES: usize = 128 * 1024;
 /// `indexes.RECENT_ACTIVITY_CAP`.
 pub const RECENT_CAP: usize = 50;
