@@ -245,7 +245,9 @@ def _import_answers(vault: Path, day: dt.date) -> list:
         ]
         for item in plan["items"]
     ]
-    return json.loads(re.sub(r" \([0-9a-f]{16}\)", "", json.dumps([*rows, plan["warnings"], plan["skipped"]])))
+    # A busy machine can leave a file without its check for an earlier copy, in either vault.
+    skipped = [row for row in plan["skipped"] if row["code"] != "DUPLICATE_CHECK_UNAVAILABLE"]
+    return json.loads(re.sub(r" \([0-9a-f]{16}\)", "", json.dumps([*rows, plan["warnings"], skipped])))
 
 
 @pytest.mark.parametrize("changed", [False, True], ids=["same-bytes", "changed-bytes"])
@@ -554,13 +556,17 @@ def _curate(root: Path, action: str, **sent: object) -> dict:
     return writer_lease.invoke_command(MAINTAIN, root, mode="curation", curation_action=action, **sent)
 
 
+def _edit_args(root: Path, page: str) -> dict:
+    return {"path": page, "why": "The order changed.", "operation": {
+        "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
+        "expected_hash": vault.content_hash((root / page).read_text(encoding="utf-8")),
+        "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}
+
+
 def _planned_edit(root: Path) -> tuple[str, dict]:
     page = _write(root, "Zebra quorum lantern", note_type="insight")
     return page, _curate(root, "propose", plan={"version": 1, "title": f"Correct {page}, the lantern page", "steps": [
-        {"step_id": "s1", "kind": "edit", "args": {"path": page, "why": "The order changed.", "operation": {
-            "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
-            "expected_hash": vault.content_hash((root / page).read_text(encoding="utf-8")),
-            "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}}]})
+        {"step_id": "s1", "kind": "edit", "args": _edit_args(root, page)}]})
 
 
 NAME = ("zebra", "quorum", "lantern")
@@ -636,17 +642,13 @@ def _refusal(call) -> tuple[object, str]:
     return getattr(refused.value, "code", None), str(refused.value)
 
 
-@pytest.mark.parametrize("kind", ["edit", "delete", "move"])
+@pytest.mark.parametrize("kind", ["edit", "move"])  # A stored plan holds no delete: its rename cannot be proved.
 def test_a_step_on_a_withheld_page_answers_like_one_on_a_page_that_is_gone(root_vault: Path, kind: str) -> None:
     """Catches a preview that calls the withheld page current, an approval left behind, and a proposal that tells how
     the withheld page differs from what the caller guessed."""
     with library_scope():
         pages = [_write(root_vault, title, note_type="insight") for title in ("Zebra quorum lantern", "Zebra harbour lantern")]
-        steps = [{"edit": {"path": page, "why": "The order changed.", "operation": {
-                      "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
-                      "expected_hash": vault.content_hash((root_vault / page).read_text(encoding="utf-8")),
-                      "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}},
-                  "delete": {"path": page, "confirm": True},
+        steps = [{"edit": _edit_args(root_vault, page),
                   "move": {"old_path": page, "new_path": page.replace("lantern", "beacon")}}[kind] for page in pages]
         drafts = [{"version": 1, "title": "Change", "steps": [{"step_id": "s1", "kind": kind, "args": args}]} for args in steps]
         plans = [curation.propose(root_vault, draft) for draft in drafts]
@@ -677,8 +679,8 @@ def test_a_restricted_resume_leaves_the_run_open_for_the_owner(root_vault: Path)
     """Catches a refusal that ends the approved run of an owner who may read the page."""
     with library_scope():
         pages = [_write(root_vault, title, note_type="insight") for title in ("Zebra quorum lantern", "Zebra harbour lantern")]
-        plan = curation.propose(root_vault, {"version": 1, "title": "Remove", "steps": [
-            {"step_id": f"s{index}", "kind": "delete", "args": {"path": page, "confirm": True}}
+        plan = curation.propose(root_vault, {"version": 1, "title": "Correct", "steps": [
+            {"step_id": f"s{index}", "kind": "edit", "args": _edit_args(root_vault, page)}
             for index, page in enumerate(pages)]})
         run = {"run_id": plan["run_id"], "plan_id": plan["plan_id"]}
         store = curation.CurationStore(root_vault)

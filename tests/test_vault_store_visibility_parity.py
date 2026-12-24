@@ -17,6 +17,7 @@ matches, which task 5.1 fixed.
 from __future__ import annotations
 
 import json
+import time
 from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
@@ -226,10 +227,22 @@ def canaries(withheld, visible_titles):
     return found
 
 
+def _writer_after_the_server(root):
+    """The one writer of the store, once a server that ran in this process has let go of its own."""
+    for _ in range(100):
+        try:
+            return connection.open_writer(connection.store_path(root), lease_check=lambda: True)
+        except connection.CollectionStoreError as error:
+            if error.code != "COLLECTION_STORE_WRITER_OPEN":
+                raise
+            time.sleep(0.1)
+    return connection.open_writer(connection.store_path(root), lease_check=lambda: True)
+
+
 def delete_pages(root, paths):
     """Make the vault one that never held `paths`: delete them, derive the commit, and remove their files and the
     folders that held nothing else, so no projection or empty folder of theirs remains."""
-    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+    with _writer_after_the_server(root) as handle:
         bound = CollectionWriter(root, handle)
         write.commit(bound, write.StoreChange(
             write.Origin.GOVERNED, "visibility parity",
