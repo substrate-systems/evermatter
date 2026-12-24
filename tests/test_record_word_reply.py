@@ -232,7 +232,8 @@ def names_common(packet: dict, words: tuple[str, ...]) -> bool:
 
 
 @check(*COMMON.items())
-def a_word_that_too_many_rows_hold_is_named_and_never_denied(world, _patch, words, turn):
+def a_word_that_too_many_rows_hold_is_named_and_never_denied(world, _patch, asked):
+    words, turn = asked
     packet, cuts = recalled(world, turn)
     assert "records" not in packet and not cuts and names_common(packet, words), packet
     assert packet["user_summary"].startswith("Records hold") and "Nothing in the part of memory" not in packet["user_summary"]
