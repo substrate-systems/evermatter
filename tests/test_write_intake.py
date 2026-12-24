@@ -2489,7 +2489,7 @@ def test_an_identical_save_from_a_new_sign_in_after_an_unknown_outcome_runs_and_
     }
     with _Hold(holder, vault):
         ref = _send(_command("observe_memory"), vault, observation, principal=sender)["queued_write"]["ref"]
-    assert _wait_for_state(vault, ref, "failed")["error"]["committed"] is None
+    assert _failed_and_drained(vault, ref)["error"]["committed"] is None
     page = vault / observation["path"]
     assert observation["content"] not in page.read_text(encoding="utf-8")
 
