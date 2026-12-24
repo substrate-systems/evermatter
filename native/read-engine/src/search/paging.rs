@@ -4,9 +4,6 @@
 //! A value is a prefix and a body: the payload as `json.dumps(payload, sort_keys=True, ensure_ascii=True)` writes it,
 //! in base32, lower case and without padding. It is not signed. A decoder accepts only the bytes that `encode` writes,
 //! because it encodes the cursor it read and compares.
-//!
-//! No search continues a page yet, so outside the tests the decoder is dead.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::{BTreeMap, HashSet};
 
