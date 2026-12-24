@@ -629,10 +629,15 @@ def test_a_collection_that_files_hold_is_left_to_python(vault_root, engine, tmp_
 
 
 async def answered(engine_client, root: Path, turn: str) -> read_engine_client.EngineReply:
-    """The engine's word on a turn once it holds what it needs in memory."""
+    """The engine's word on a turn once it, and Python for its frame, holds what a running service has in memory."""
     for _ in range(300):
         reply = await asyncio.to_thread(engine_recall, engine_client, root, {"turn": turn})
-        if reply.reason != "warming":
+        if reply.reason == "citations":
+            await asyncio.to_thread(warmed, root)
+        elif reply.reason == "due_state_behind":
+            # The harness writes pages beside the service's saves, which bring what is due with them.
+            await asyncio.to_thread(due_state.reconcile, root)
+        elif reply.reason != "warming":
             break
         await asyncio.sleep(0.1)
     return reply
