@@ -1400,7 +1400,11 @@ def build_queue(
             "next_action": "retry-relation-queue",
         }
 
-    if batch.get("pages_truncated") or batch.get("items_truncated"):
+    if (batch.get("coverage") or {}).get("pages_not_reached"):
+        review_lookup.note_unread(review_lookup.Unread(
+            "The time of this call ended before the list of relation suggestions was complete."
+        ))
+    elif batch.get("pages_truncated") or batch.get("items_truncated"):
         review_lookup.note_unread(review_lookup.Unread(
             "The list of relation suggestions is longer than one read shows, and this id is not in that part.",
             "List the review items again and use an id from that list. A retry of this id helps only "

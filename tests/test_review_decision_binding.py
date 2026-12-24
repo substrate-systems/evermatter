@@ -22,6 +22,7 @@ from test_vault_store_served import call, commit, store_thread, worker_writes
 from test_vault_store_served import stored as stored  # noqa: F401  (the pytest fixture)
 
 from evermatter import (
+    activation,
     attention,
     commands,
     context_refs,
@@ -34,6 +35,7 @@ from evermatter import (
     review_ids,
     review_pass,
     review_state,
+    semantic_contract,
     upkeep,
     vocabulary_application,
     vocabulary_review,
@@ -546,6 +548,158 @@ def test_a_served_relation_suggestion_binds_by_its_listed_id(corpus, served) -> 
     with _budget(50):
         assert _dismiss(served.root, item["id"])["ref"] == item["ref"]
     assert not [group for group in _suggestions(served.root)["groups"] if group["path"] == source]
+
+
+# --- the time of the relation list ----------------------------------------------------------------
+
+
+@pytest.fixture
+def page_cache(monkeypatch) -> Iterator[SimpleNamespace]:
+    """The build of the service's page cache, held until the test lets it go. Ask for it before `served`."""
+    asked, free, real = threading.Event(), threading.Event(), semantic_contract.publish_store_corpus
+
+    def when_free(root):
+        asked.set()
+        assert free.wait(120)
+        return real(root)
+
+    monkeypatch.setattr(semantic_contract, "publish_store_corpus", when_free)
+    try:
+        yield SimpleNamespace(asked=asked, release=free.set)
+    finally:
+        free.set()
+
+
+def test_the_list_is_ready_once_the_page_cache_is_built(corpus, page_cache, served) -> None:
+    """The list asked a proof that only a file vault has, so a service said "warming" for ever."""
+    index = relation_queue.epistemic_graph_module.EpistemicGraphIndex(served.root)
+    _until(lambda: index.available)
+    warming = call(served.root, "review_memory", mode="relation-queue", limit=50)
+    assert (warming["status"], warming["retryable"], warming["groups"]) == ("warming", True, [])
+    assert page_cache.asked.is_set()
+
+    page_cache.release()
+    _suggestions(served.root)
+    assert _suggested(served.root)["to"] == PAGE
+
+
+def _shared_source_pages(root: Path, count: int) -> None:
+    source = f"{FOLDER}/fare-report.md"
+    commit(root, puts=(
+        write.PagePut(source, _page(1).replace("5a1", "5b0").encode()),
+        *(
+            write.PagePut(
+                f"{FOLDER}/trip-{number:02d}.md",
+                (_page(1).replace("5a1", f"6{number:02x}") + "\nSee [[seasonal-fare-scouting]].\n").encode(),
+            ) for number in range(count)
+        ),
+    ))
+    _until(lambda: _suggestions(root)["coverage"]["eligible_pages"] >= count + 2)
+
+
+def _slow_measuring(monkeypatch, seconds: float) -> None:
+    real = activation.measure_document
+
+    def slow(*args, **kwargs):
+        time.sleep(seconds)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(activation, "measure_document", slow)
+
+
+def test_a_list_that_its_budget_cuts_says_that_it_is_partial(corpus, served, monkeypatch) -> None:
+    """The scan measured every page however long that took, so the call ended with no list at all."""
+    _shared_source_pages(served.root, 20)
+    whole = _suggestions(served.root)
+    assert "pages_not_reached" not in whole["coverage"]
+    _slow_measuring(monkeypatch, 0.4)
+
+    started = time.monotonic()
+    with _budget(6):
+        partial = call(served.root, "review_memory", mode="relation-queue", limit=50)
+    assert time.monotonic() - started < 6
+
+    coverage = partial["coverage"]
+    assert (partial["status"], partial["pages_truncated"]) == ("available", True)
+    assert partial["groups"] and coverage["relation_scan_complete"] is False
+    assert coverage["pages_not_reached"] + coverage["eligible_pages"] == whole["coverage"]["eligible_pages"]
+    assert partial["pages_unscanned"] >= coverage["pages_not_reached"] > 0
+
+
+def test_a_partial_list_calls_no_suggestion_missing(corpus, served, monkeypatch) -> None:
+    """The page of a suggestion was not reached, and a decision on it was told that no such item exists."""
+    _shared_source_pages(served.root, 20)
+    _slow_measuring(monkeypatch, 0.4)
+
+    with _budget(request_budget.DELIVERY_RESERVE_SECONDS + 6), pytest.raises(OpError) as refused:
+        call(
+            served.root, "connect_memory", operation="accept-relation", item_id="aaaaaaa.bbbb",
+            requested_relation="supports", why="the page states the connection",
+        )
+    assert (refused.value.code, refused.value.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
+
+
+def test_a_statement_that_outlasts_the_budget_ends_with_a_retry(corpus, served, monkeypatch) -> None:
+    """No check runs inside a statement, so one long statement took the call past its deadline."""
+    _suggested(served.root)
+    graph = relation_queue.epistemic_graph_module
+
+    def endless(conn, *_args, **_kwargs):
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60000000) SELECT MAX(i) FROM n"
+        ).fetchall()
+        raise AssertionError("the statement ran to its end")
+
+    with monkeypatch.context() as held:
+        held.setattr(graph, "_specific_pairs", endless)
+        started = time.monotonic()
+        with _budget(3):
+            warming = call(served.root, "review_memory", mode="relation-queue", limit=50)
+        assert time.monotonic() - started < 3
+    assert (warming["status"], warming["retryable"], warming["groups"]) == ("warming", True, [])
+    assert _suggestions(served.root)["groups"]
+
+
+def _relation_vault(root: Path, bullets: int) -> relation_queue.epistemic_graph_module.EpistemicGraphIndex:
+    """Twelve pages that share one source. Each states `bullets` relations to pages of no other list."""
+    for number in range(12):
+        links = "".join(f"- supports [[harbour-{number}-{at}]]\n" for at in range(bullets))
+        _put(root, f"{FOLDER}/trip-{number}.md", (
+            f"---\ntype: insight\ntitle: Trip {number}\nstatus: active\ncreated: 2026-01-01\nupdated: 2026-01-01\n"
+            f'sources:\n  - "[[fare-report]]"\n---\n# Trip {number}\n\n## Relations\n\n{links}'
+        ))
+    _put(root, "Knowledge Base/Sources/Articles/fare-report.md", (
+        "---\ntype: source\ntitle: Fare report\ncreated: 2026-01-01\nsource_type: article\n---\n# Fare report\n"
+    ))
+    index = relation_queue.epistemic_graph_module.EpistemicGraphIndex(root)
+    index.rebuild_all()
+    return index
+
+
+def test_shared_source_pages_do_not_search_every_stated_relation(tmp_path, monkeypatch) -> None:
+    """For each pair of pages that share a source, the statement read every relation that any page states."""
+    from tests import conftest
+
+    graph = relation_queue.epistemic_graph_module.EpistemicGraphIndex
+    real, steps = graph._open_read_snapshot, []
+
+    def counted(self, *args, **kwargs):
+        conn = real(self, *args, **kwargs)
+        if conn is not None:
+            conn.set_progress_handler(lambda: steps.append(1) and 0, 100)
+        return conn
+
+    monkeypatch.setattr(graph, "_open_read_snapshot", counted)
+    taken = {}
+    for bullets in (5, 40):
+        root = conftest.vault.__wrapped__(tmp_path / str(bullets), monkeypatch)
+        index = _relation_vault(root, bullets)
+        steps.clear()
+        listed = index.relation_review_batch()
+        assert listed["status"] == "available"
+        assert {item["method"] for group in listed["groups"] for item in group["items"]} >= {"shared_sources"}
+        taken[bullets] = len(steps)
+    assert taken[40] < 3 * taken[5], taken
 
 
 # --- accepting a relation suggestion -------------------------------------------------------------

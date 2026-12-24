@@ -486,7 +486,8 @@ class Command:
         default=None, compare=False, hash=False
     )
     #: The read that the write needs and that grows with the vault, `(vault_root, kwargs)`: a key
-    #: and the read, or None. The thread that sends the write runs it (`request_side.before_sending`).
+    #: and the read, or None. The thread that sends the write runs it
+    #: (`request_side.before_sending`).
     look_up_first: Callable[..., tuple[typing.Any, Callable[[], typing.Any]] | None] | None = field(
         default=None, compare=False, hash=False
     )
