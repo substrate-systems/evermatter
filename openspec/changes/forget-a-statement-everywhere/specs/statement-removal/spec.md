@@ -346,12 +346,17 @@ A removal SHALL act only on the places and sentences that the call marks in a fi
 
 ### Requirement: A removal takes two calls
 
-The first call of a removal SHALL carry the marks, change nothing and give the reply before the yes: each marked sentence with what remains around it, each thing that goes whole, what stays and what is lost. The second call SHALL name that reply. It counts as the person's yes, and the removal SHALL start at once. A second call that names no such reply, or one that a change has overtaken, SHALL be refused and change nothing.
+The first call of a removal SHALL carry the marks, change nothing and give the reply before the yes: each marked sentence with what remains around it, each thing that goes whole, what stays and what is lost. The second call SHALL name that reply. It counts as the person's yes, and the removal SHALL start at once. A second call that names no such reply SHALL be refused and change nothing. The rules on a current list hold for both calls.
 
 #### Scenario: The first call
 
 - **WHEN** a removal is called with marks for the first time
 - **THEN** no file and no store changes, and the reply shows what goes, what stays and what is lost
+
+#### Scenario: A sentence in forty versions
+
+- **WHEN** what the first call has to show is longer than one reply may be
+- **THEN** it comes in parts as a long found list does, and a second call is refused until every part was fetched
 
 #### Scenario: The second call without the first
 
