@@ -2,72 +2,62 @@
 
 ## Context
 
-Three doors serve a recall. The connector cuts its default reply to `max_chars`: 6,000 characters by default, 8,000 at most (`recall_fit`). REST, the CLI and `response_detail="full"` are not cut. The session hook asks REST and trims to a limit of its own.
+Three doors serve a recall. The connector cuts its default reply to `max_chars`: 6,000 characters by default, 8,000 at most (`recall_fit`). REST, the CLI and `response_detail="full"` are not cut. The session hook asks REST and prints what it chooses.
 
-In a cut reply, status and titles use up the room. Recorded positions yield early, and the lines of ordinary pages have no place at all.
+In a cut reply, status and titles use up the room. The lines of ordinary pages have no place at all.
 
 ## Decisions
 
-### 1. The block is built before the terminal filter, and nothing else moves
+### 1. The lines stand on their lead
 
-`page_lines` is built in `op_activate_context` once the leads, the slice and the positions are known, before `recall_summary.attach`. The filter decides the block again and removes credentials from it. No other block changes there. The skills list, the slice and the leads stay whole for REST, the CLI and `response_detail="full"`, which still list all skills.
+An item of `task_context.candidates` or `turn_slice.items` gets the field `lines`, and `more_lines_on_page` when the page holds more. Each line has its `text`, the nearest heading as `under`, and its marks. A page that stands in both lists has its lines once, on the lead.
 
-An earlier draft shortened the skills list in every reply to make room. It broke the full reply, it needed a stage after the filter that two of the doors do not have, and in a cut reply the list is short already.
+An earlier draft built a second block. That block had to take over links, passages and marks from the leads, it needed a next step of its own, and pages stood in it that the cut reply no longer named. On the lead all of that stays where it is: the title, the ref, the marks, the links, the record of what was delivered and the next step.
+
+Pages that only a recorded position names get no lines. A position already gives its statement.
 
 ### 2. Which pages
 
-The pages that the reply names, in this order: `task_context` leads, `turn_slice` items, `positions` items. Each page counts once and the first eight are read. A page whose lead says that another page replaced it is left out when the successor is named too, and else keeps the lead's mark. A page that is itself the open skill or method of the reply is left out, since the reply holds it.
+The first eight different pages of both lists, leads first. No lines are read for a page whose lead says that another page replaced it, when that page is named too, and none for the open skill or method of the reply.
 
 ### 3. Which lines
 
-- The body comes from `context_task.project_source`, which strips withheld units and returns nothing below full release. An excerpt-level caller gets no entry for such a page, and no count.
-- A line is a list item, a paragraph or a table row, with its nearest heading. Text of fewer than four words, code and comments are no lines.
-- The score is the sum of the rarity of the request's content stems that the line or its heading holds. Stems of the page's title do not count, because every line of the page answers to those. Rarity comes from the term statistics that the recall already reads.
-- A page offers its first two lines and its four best lines with a score above zero, at most 2,000 characters.
-- **The strongest lines of all pages come first.** First lines without a score come after every scored line. The block holds at most 3,000 characters and shows the taken lines by page, in page order. On the requests of the small test this order kept more of the needed lines in little room than one line of each page in turn.
-- A line longer than 120 words keeps the whole sentences around its best match, with `…` where text was left out. A sentence is never cut. A line that does not fit is skipped.
+- The body comes from `context_task.project_source`, which strips withheld units and returns nothing below full release. An excerpt-level caller gets no lines of such a page and no count.
+- A line is a list item, a paragraph or a table row. Text of fewer than four words, code and comments are no lines.
+- The score is the sum of the rarity of the request's content stems that the line or its heading holds, from the term statistics that the recall already reads. Stems of the page's title do not count, because every line of the page answers to those. A line without a score is never given.
+- A page offers its four best lines, and all pages together at most 3,000 characters. The strongest lines of all pages come first. An item shows its lines in page order.
+- A line of more than 60 words keeps the whole sentences around its best match, with `…` where text was left out. A sentence is never cut. A line that does not fit is skipped.
 
-Word matches are the first version because the test used them and both engines already hold the same stems and rarities. A ranking model for lines further down on a page is a later change with its own measurement.
+Word matches are the first version because the tests used them. A ranking model is a later change with its own measurement.
 
 ### 4. The standing of a line
 
-A line that is a unit takes its state from unit admission: `replaced`, `expired`, `review_due`, and the unit's own `credence` and `verdict`. A replaced or expired unit is given only when nothing on the page replaced it by a line that is given; it then carries the mark. A unit whose state could not be proven says `unproven`. An ordinary paragraph, list item or table row has no state, so it carries no mark. Its entry carries the page's own marks.
+A line that is a unit takes its marks from unit admission: `replaced`, `expired`, `review_due`, and the unit's own `credence` and `verdict`. A replaced or expired unit is given only when nothing on the page replaced it by a line that is given. A unit whose state could not be proven says `unproven`. Ordinary text has no state and carries no mark of its own; the marks of the lead stand beside it. `recall_summary` keeps these fields for a line, and no form of the reply gives the text without them.
 
-The mark is part of the line. `recall_summary.ITEM_KEEP` does not hold these fields, so the block names its own set there. No form of the reply gives the text without them.
-
-The filter's second look covers both kinds. Units are decided again as `positions.guard_block` does it. For other lines the page's version and release are compared with those at the time of reading. When either changed, the page's entry goes.
+The terminal filter already compares the version and release of a lead's page with those at the time of reading, and drops the lead when they changed. The lines go with it. An item of the slice gets the same look when it holds lines, and units are decided again as `positions.guard_block` does it.
 
 ### 5. The room in the connector's compact reply
 
-`recall_fit` first makes the reply without the block. That is the reply with the setting off, by the same code. Then it puts the lines into that reply, and nothing is cut a second time. So what the owner relies on cannot be pushed out by a line: rules in force, rows, positions, limits, skills, the saving policy and every other field are the ones of the reply with the setting off.
+`recall_fit` first makes the reply without the lines, by the same code as with the setting off. Then it puts the lines on the items that this reply still names, and nothing is cut a second time.
 
-The room comes from what the reply has left of `max_chars`, and then in this order, each step only when more lines fit by it:
+- When that reply was not cut, the lines take only the room that is left up to `max_chars`. Nothing gives way.
+- When it was cut, more room comes in two steps, each only when more lines fit by it. First the items of the two lists lose their descriptions. Then they lose their links, which join `links_omitted`. A first link that replaces, corrects, contradicts or settles stays, because an agent must not miss that a page is no longer the last word.
 
-1. A lead or slice item whose page has a line in the reply leaves its list. The page's entry in `page_lines` takes over what the lead said beside its title: links and their count, a recording passage, and the marks of a page that another one replaced.
-2. The other leads and slice items lose their description and their links, and the links join the count `links_omitted`. The title, the ref and the marks stay, so the reply names every page that it names with the setting off.
-3. The agenda shows its counts, with the sentences that `recall_fit` already has for that form, and joins `omitted`. The continuity token takes back that the caller holds the agenda, as it does today.
+The lines take the largest number of characters that fits, at most two fifths of `max_chars`. The weakest are left out first. When none fits, the reply is the one with the setting off, descriptions and links included. No page leaves the reply, and every field outside the two lists is the one of the reply with the setting off, except the continuity token.
 
-The block takes the largest number of characters that fits by these steps, at most two fifths of `max_chars`: 2,400 at the default size. Its weakest lines are left out first. When no line fits, the reply is the one with the setting off.
+Lines that an item loses here are not reported as cut memory: `more_lines_on_page` counts them. `omitted` names the two lists only when the cut before had named them.
 
-A reply that was not cut is treated in the same way. REST, the CLI and full detail are not cut: the block is added to them, at most 3,000 characters, and nothing gives way.
+The cut fills the reply up to its limit, so the free room alone is no choice there. The agenda's room was considered and left: it would cost another block its content and change what a canonical requirement promises about it.
 
-`Fitted.packet`, from which the deliveries are recorded, keeps a lead that moved into the block, since the reply holds its ref.
-
-Two other ways were counted on the requests of the small test and left. When the cut ran again beside the block, the reply lost rules in force. When all other fields stayed whole and only the room of the lines' own pages was used, hardly any line fitted.
+REST, the CLI and full detail are not cut: the lines are added, at most 3,000 characters, and nothing gives way.
 
 ### 6. The next step
 
-The step is chosen as today, without looking at the lines. One function then puts the state `page_lines` in its place when the reply holds a line and the chosen state is `skill_check`, `task_read`, `related`, `reply_cut` or the short "ask again" of the cut. Every other state stays: a reset, an ambiguous message, a selected method, a due review, rows to read, an unfinished recall.
-
-It runs where the reply is final: after the terminal filter for REST, the CLI and full detail, and after the lines are put in for the compact reply. The filter keeps the step that it replaced beside the block's pin, and the cut starts from that one. So a reply without a line never speaks of lines, and no step is chosen twice.
-
-The sentence is fixed and stays within the limit of 240 characters that `read_next_action` sets for every move: answer from a line in `page_lines` that settles this; a listed skill that covers the turn comes first; open the page with the read call before relying on a part of a fact or saying that memory does not hold it.
-
-`user_summary` counts the leads as today. It does not say that nothing was found when the reply holds lines.
+It stays as it is. Where the reply names a lead it says to open that lead, and this is right with lines too: they are a part of the page. An agent that a line already answers needs no step.
 
 ### 7. The session hook
 
-The hook prints the lines with their marks in a room of their own of at most 1,500 characters, beside the positions and not from their room, and says how many it left out. Its limits for the other blocks stay, so its text grows by at most that much.
+It prints no lines in this version. Its text has a limit above which a client shows only a preview, and the hook does not measure its whole text yet. Lines there need that first.
 
 ### 8. Time
 
@@ -77,27 +67,27 @@ The stage runs inside the request's budget, starts only with room left for the f
 
 `EVERMATTER_RECALL_PAGE_LINES`, default `off`, read by one function. Off, the reply is byte for byte what it was. The engine reads the same value from its frame.
 
-## What was left out on purpose
+## Proof
 
-Lines that an earlier turn of the conversation gave may come again. Leaving them out needs a record in the continuity token, which itself takes room in the reply. It also goes wrong when a client trims what it received. Two fifths of the reply bound the cost.
+Every number is fixed in writing before the first answer. Both arms are answered by the same model, and readers that did not build this mark the answers blind.
 
-## Proof before it is switched on
+**Before the build.** A program makes the replies of both arms at the default size from kept replies, by the rules of section 5, and checks field by field that nothing else differs. The requests are those whose needed line is new in the reply, one whose needed line is lost to the room, and others drawn by a fixed seed.
 
-Marks fixed before any run. Every reply has the default size of the connector, and both arms, with the setting on and off, are answered by the same model. The answers are marked blind by readers that did not build this.
+1. *An agent that stops at the reply:* no tools. Pass when at least two thirds of the newly covered requests are right with lines and not without, and at most one more answer is wrong in all.
+2. *An agent that can open pages,* only after a pass: a read tool over a copy of the pages. Stop when clearly fewer agents open a page where the line is missing, or clearly fewer answers are right, or two more are wrong.
 
-**Before the build.** A program makes the replies of both arms for the requests of the small test, from kept replies and by the rules of section 5. It checks field by field that the arms differ only in what section 5 names. Right answers by both markers, and wrong ones, have to meet the numbers that were fixed before the run. Otherwise nothing is built.
+What follows from each result: a pass in both opens the build. A stop in either ends this change, and it is closed with its numbers. A result between the marks leads to one repair of the form and one more run, not to a build.
 
 **After the build, before it is switched on:**
 
-- On at least 40 requests that nobody used while building this, half of them with an answer that stands in a row, a position or a rule: right answers not fewer than with the setting off, and wrong ones not more.
-- On requests that need one of the owner's skills, written by somebody who has not seen this design: the agent opens the skill as often as with the setting off.
+- On at least 40 requests that nobody used while building this, drawn from real use: how many replies hold the needed line, counted without a model, and right and wrong answers of both arms. It is switched on only when more are right and not more are wrong. Without a gain it stays off.
+- Half of those requests have their answer in a row, a position or a rule, and there the answers are not worse.
 - On a small new memory with a handful of pages, a first reply holds the line that answers.
-- On requests that name a project whose main page holds the answer, the reply holds that page's fitting lines.
-- One set through the session hook, where the lines must arrive.
 - The latency gate of the recall stays green, and both engines give the same bytes or a refusal by name.
 
 ## Risks
 
-- **An agent takes a part for the whole.** Whole items, the mark for more and the next step answer that. The count of wrong answers decides.
-- **An agent misses a skill, or an agenda item that gave way to a line.** The step names a fitting skill first and the agenda keeps its counts. The skill set and the unused requests above decide.
+- **An agent takes a part for the whole.** Whole items, the count of further lines and the unchanged next step answer that. The count of wrong answers decides.
+- **An agent stops earlier because a line looks like the answer.** The second step of the test looks for that.
+- **Descriptions and most links leave a cut reply that holds lines.** An answer can stand in a description. The test holds such a request on purpose. A link that says that a page was replaced, corrected, contradicted or settled stays.
 - **Common words pick a poor line.** Rarity and the title rule lower that.
