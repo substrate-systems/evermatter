@@ -69,7 +69,8 @@ Rejected: *both requests in one entry*. It needs no file and no second registrat
 | --- | --- |
 | Installer, Claude Code and Codex, native activation mode | yes, beside `--session-start` |
 | Self-hosted Claude Code plugin | no: it makes no recall request until the person switches that on, and it has no session-start entry today |
-| Cloud editions, Grok, Antigravity, editions without hooks | no: their hooks have no route to a service |
+| Antigravity with a self-hosted service | with the change `give-antigravity-every-hook` |
+| Cloud editions, Grok, editions without hooks | no: their hooks have no route to a service |
 
 Like `--session-start`, the entry works in native activation mode only. It sends nothing in another mode, when the level is `off`, when `EVERMATTER_RETRIEVE_NUDGE_DISABLE` is set, or when no credentialed lane exists.
 
