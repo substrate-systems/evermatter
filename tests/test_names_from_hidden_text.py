@@ -401,7 +401,7 @@ def test_a_stored_plan_shows_a_restricted_caller_no_page_name_that_it_only_plans
 @pytest.mark.parametrize("title", [LINKED_TITLE, "Plain successor"], ids=["link", "plain"])
 @pytest.mark.parametrize("held", ["withheld", "absent"])
 def test_a_plan_that_replaces_a_page_the_caller_cannot_see_names_no_part_of_it(
-    root_vault: Path, held: str, title: str
+    root_vault: Path, held: str, title: str, hidden_by: str
 ) -> None:
     """The refusal repeated the replaced page's path, and only its last word became the marker."""
     with library_scope():
@@ -424,7 +424,9 @@ def test_a_plan_that_replaces_a_page_the_caller_cannot_see_names_no_part_of_it(
             _apply(root_vault, plan)
     for text in (str(shown), str(refused.value)):
         assert not any(word in text.lower() for word in ("zebra", "quorum", "arbour"))
-    if held == "withheld" and title == LINKED_TITLE:  # The question about the title comes before the approval, so the plan stays open.
+    # The question about the title comes before the approval, so the plan stays open. The access file hides the folder
+    # from the owner too, so only a rule leaves the owner a plan to finish.
+    if held == "withheld" and title == LINKED_TITLE and hidden_by == "rule":
         with library_scope():
             assert _apply(root_vault, plan)["phase"] == "completed"
 
