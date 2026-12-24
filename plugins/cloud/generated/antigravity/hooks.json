@@ -1,12 +1,21 @@
 {
+  "evermatter-message": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/evermatter_hook_start.py evermatter_antigravity --client antigravity --activation-mode mcp --account-level",
+        "timeout": 5
+      }
+    ]
+  },
   "evermatter-tool-result": {
     "PostToolUse": [
       {
-        "matcher": "mcp_evermatter_.*",
+        "matcher": "mcp_evermatter_.*|call_mcp_tool",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./scripts/evermatter_tool_result.py --client antigravity --activation-mode mcp --account-level --level-tools mcp_evermatter_evermatter_",
+            "command": "python3 ./scripts/evermatter_hook_start.py evermatter_tool_result --client antigravity --activation-mode mcp --account-level --level-tools mcp_evermatter_evermatter_",
             "timeout": 5
           }
         ]
@@ -17,7 +26,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python3 ./scripts/evermatter_capture_nudge.py --client antigravity --activation-mode mcp --account-level",
+        "command": "python3 ./scripts/evermatter_hook_start.py evermatter_capture_nudge --client antigravity --activation-mode mcp --account-level",
         "timeout": 5
       }
     ]

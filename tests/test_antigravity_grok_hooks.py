@@ -2,8 +2,8 @@
 
 Antigravity documents its payloads: `PostToolUse` carries `toolCall`, a string `result`, an optional `error`
 and `rootConversationId`; `Stop` carries `conversationId`, `rootConversationId`, `terminationReason`,
-`fullyIdle`, `continuationActive` and the common field `lastUserInput`, and no reply text. Grok Build
-publishes its source (xai-org/grok-build), and the builders below name the Rust type that each payload
+`fullyIdle`, `continuationActive` and the common field `lastUserInput`, and no reply text. The cases here come
+without a log; `test_antigravity_log_hooks.py` has those with one. Grok Build publishes its source (xai-org/grok-build), and the builders below name the Rust type that each payload
 mirrors. No payload here was recorded from a client; the real-client proof is a separate step.
 """
 
@@ -281,13 +281,14 @@ def test_at_off_a_stop_asks_nothing_and_still_answers_json(
     assert [agy.stop() for _ in range(_k() + 2)] == [{}] * (_k() + 2)
 
 
-def test_a_capture_reminder_never_waits_for_a_next_turn_that_no_hook_delivers(
-    agy: Agy, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_only_a_client_whose_prompt_hook_adds_text_lets_a_reminder_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_DELIVERY", "next-turn")
-    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "antigravity")
+    found = {}
+    for client in ("antigravity", "grok"):
+        monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+        found[client] = hook._delivery()
 
-    assert hook._delivery() == "stop"
+    assert found == {"antigravity": "next-turn", "grok": "stop"}
 
 
 @pytest.mark.parametrize("level", ["light", "balanced"])

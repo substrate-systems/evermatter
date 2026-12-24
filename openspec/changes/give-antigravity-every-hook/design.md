@@ -71,7 +71,7 @@ A helper is running when its start row has neither a later message from it nor t
 
 It takes paths from messages as in Claude Code, and from links with `file:///` addresses. The rules on which file counts stay, with one addition: a file directly in the folder of a helper, `brain/<helper id>/`, counts, although the folder lies below a hidden one. The client's own companion files (`.metadata.json`) and its subfolders do not count, and neither do artifacts of the root conversation, such as its task list.
 
-The list of files lies in the hook's state folder, whose path the reminder names. The client test shows whether the client asks before it reads there. If it does, the reminder carries the paths in its text.
+The list of files lies in the hook's state folder. The client asks the person before the agent reads there, so the reminder carries the paths in its text: 24 files at most in one reminder, the ones that no reminder named first.
 
 ### 6. Self-hosted: one plugin, installed by one command
 
