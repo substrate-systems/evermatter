@@ -547,6 +547,25 @@ def test_a_served_relation_suggestion_binds_by_its_listed_id(corpus, served) -> 
     assert not [group for group in _suggestions(served.root)["groups"] if group["path"] == source]
 
 
+def test_a_look_up_by_reference_has_the_time_of_one_by_id(notes, monkeypatch) -> None:
+    """The look-up by reference held back the time for its reply twice."""
+    real, left = audit_module.audit, []
+
+    def recorded(*args, **kwargs):
+        left.append(request_budget.current().deadline)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(audit_module, "audit", recorded)
+    with _budget(600):
+        latest = []
+        for item in ("aaaaaaa.bbbb", f"{review_state.REVIEW_PREFIX}{'a' * 24}"):
+            left.clear()
+            with pytest.raises(OpError):
+                commands.op_triage_memory(notes, item_id=item, action="dismiss", why=WHY)
+            latest.append(max(left))
+    assert latest[0] == pytest.approx(latest[1])
+
+
 @pytest.mark.parametrize("item", ["aaaaaaa.bbbb", f"{review_state.REVIEW_PREFIX}{'a' * 24}"])
 def test_an_audit_that_the_budget_cut_short_proves_no_item_missing(notes, monkeypatch, item: str) -> None:
     """An audit at its deadline returns what it has and only notes the rest."""

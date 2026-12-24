@@ -25,6 +25,7 @@ import os
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1105,6 +1106,10 @@ def continue_unit_referrers(vault_root: Path, reference: str, continuation: str)
     return {"ref": item.ref, "block_name": name, "referring_links": links}
 
 
+#: The budget of the whole lookup that runs now.
+_LOOKUP_BUDGET: ContextVar[request_budget.RequestBudget | None] = ContextVar("review_lookup_budget", default=None)
+
+
 @contextmanager
 def whole_lookup(vault_root: Path) -> Iterator[None]:
     """Run a lookup of one item over the review queues inside the request budget, or refuse it.
@@ -1114,13 +1119,16 @@ def whole_lookup(vault_root: Path) -> Iterator[None]:
     found, missed or refused, it refuses with the retryable REVIEW_QUEUES_WARMING instead, so it
     never calls a present item missing or decides on one it saw in part. The lookup runs under its
     own child budget, ending a delivery reserve before the call's, so only its own stops count.
+    A lookup inside another is a part of it: the reserve is held back once, and the outer one refuses.
     """
-    if request_budget.current() is None:
+    budget = request_budget.current()
+    if budget is None or budget is _LOOKUP_BUDGET.get():
         yield
         return
     with request_budget.leaving(request_budget.DELIVERY_RESERVE_SECONDS):
         lookup = request_budget.current()
         assert lookup is not None
+        token = _LOOKUP_BUDGET.set(lookup)
         try:
             with request_budget.checking_budget(lookup):
                 yield
@@ -1130,6 +1138,8 @@ def whole_lookup(vault_root: Path) -> Iterator[None]:
             if lookup.yielded():
                 raise queues_warming(vault_root) from None
             raise
+        finally:
+            _LOOKUP_BUDGET.reset(token)
         if lookup.yielded():
             raise queues_warming(vault_root)
 
