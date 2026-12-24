@@ -32,7 +32,7 @@ The two scopes SHALL retain separate emission history. A local block MUST NOT su
 
 ### Requirement: The id of a stored due entry binds from the entry
 
-A decision that names a review item by its id SHALL bind the id before writer admission. For the owner, when a stored due-state entry has exactly this id, the entry SHALL bind the decision, and the service SHALL NOT read a review queue to bind it. Any other id SHALL bind from the review queues.
+A decision that names a review item by its id SHALL bind the id before writer admission. For the owner, when a stored due-state entry has exactly this id, the entry SHALL bind the decision, and the service SHALL NOT read a review queue to bind it. Any other id SHALL bind as `epistemic-inbox` says.
 
 A restricted audience is served fingerprints recomposed over what it may see. Its ids SHALL bind only from the queues that this audience can read. A stored entry SHALL NOT answer a restricted audience.
 
@@ -45,7 +45,7 @@ A restricted audience is served fingerprints recomposed over what it may see. It
 #### Scenario: An id that no stored entry has binds from the review queues
 
 - **WHEN** a decision names an id, and no stored entry has exactly this id
-- **THEN** the review queues decide the id, as they did before this requirement
+- **THEN** the entries of newer pages and then the review queues decide the id, as `epistemic-inbox` says
 
 #### Scenario: A restricted caller names the id of a withheld page
 
