@@ -240,6 +240,8 @@ def test_a_failure_from_an_older_sign_in_is_new_and_then_old_in_both_channels(
     server, vault: Path, managers, drainer, signed_logins, monkeypatch, days: int,  # noqa: F811
 ) -> None:
     """Defect: the block called such a failure old from its first minute, while `save_notice` named it as new."""
+    # The block's read must end, however slow the machine is: this test is about what it finds.
+    monkeypatch.setattr(write_intake, "_UNSETTLED_READ_SECONDS", 60.0)
     who = _refreshed(vault, managers[1], monkeypatch, failed=True)
     _older_save_failed(vault, 60)
     new = _recall(server, vault, who, fits._small())  # noqa: SLF001
