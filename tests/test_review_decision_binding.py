@@ -881,6 +881,8 @@ def test_a_suggestion_whose_target_goes_after_the_look_up_is_refused(
 
     code = getattr(refused.value, "code", None) or str(refused.value).partition(":")[0]
     assert moved and code in {"REVIEW_REFRESH_REQUIRED", "STALE_ITEM", "REVIEW_ITEM_CHANGED"}
+    if by == "id":
+        assert refused.value.details["committed"] is False
     assert _text(served.root, item["from"]) == before
 
 

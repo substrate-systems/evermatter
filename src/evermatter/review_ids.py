@@ -476,7 +476,14 @@ def bind_suggestion(vault_root: Path, read: Callable[..., Any], item: str) -> di
     if held is None:
         relation_queue.refuse_list_on_store_thread(vault_root)
         return bind(read, vault_root=vault_root, item=item, modes=RELATION_QUEUE_MODES)
-    now = relation_queue.resolve_candidate(vault_root, held["ref"], source_path=held["source_path"])
+    try:
+        now = relation_queue.resolve_candidate(vault_root, held["ref"], source_path=held["source_path"])
+    except ValueError as error:
+        code, _, message = str(error).partition(": ")
+        if code != "REVIEW_REFRESH_REQUIRED":
+            raise
+        # Its page or its target went after the look-up; nothing is written yet.
+        raise OpError(code, message, details={"committed": False}) from error
     current = item_id({"ref": now.ref, "fingerprint": now.fingerprint})
     if current != item:
         raise _stale(item, current)

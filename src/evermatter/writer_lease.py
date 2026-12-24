@@ -11625,7 +11625,7 @@ def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
              or write_intake._REDEEM.get() is not None)  # noqa: SLF001
     if not again and (origin := replay_origin(command, injected, kwargs)) is not None:
         store = get_manager().idempotency
-        if store.completed_terminal(origin.key, origin.digest) is not None:
+        if store.completed_claim(origin) is not None:
             return
         # A queued save ran under the identity of its row, so only the intake knows its receipt.
         drainer = write_intake.drainer_for(root)
