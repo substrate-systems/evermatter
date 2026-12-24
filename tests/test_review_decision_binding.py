@@ -11,6 +11,7 @@ import hashlib
 import json
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -851,7 +852,9 @@ def test_a_suggestion_that_changes_after_the_look_up_is_refused(corpus, served, 
         _accept(served.root, item, by=by)
 
     code = getattr(refused.value, "code", None) or str(refused.value).partition(":")[0]
-    assert code in {"STALE_ITEM", "REVIEW_ITEM_CHANGED"}
+    assert code == ("STALE_ITEM" if by == "id" else "REVIEW_ITEM_CHANGED")
+    if by == "id":
+        assert refused.value.details["committed"] is False
     assert "## Relations" not in _text(served.root, item["from"])
 
 
@@ -927,7 +930,7 @@ def test_the_read_for_an_acceptance_is_not_part_of_its_answer_time(corpus, serve
 
 
 def test_the_list_is_never_read_on_the_store_thread(corpus, served, lists) -> None:
-    """A plan step names no page, and a save inside another save has no thread that reads for it."""
+    """A save inside another save has no thread that reads for it."""
     item = _suggested(served.root)
     lists.clear()
     server = runtime._SERVERS[served.root.resolve()]
@@ -1257,6 +1260,15 @@ def test_a_decision_on_a_narrowed_list_leaves_the_other_family_open(mixed, by: s
     assert _of_the_trial(mixed, categories=["unfinished_experiments"])["fingerprint"] == hidden["fingerprint"]
     with pytest.raises(StopIteration):
         _of_the_trial(mixed)
+
+
+def test_a_bare_reference_decides_every_family_of_its_page(mixed) -> None:
+    """It names the page's item with no version, so it stands for all that the page shows now."""
+    shown = _of_the_trial(mixed)
+    call(mixed, "triage_memory", action="dismiss", why=WHY, ref=shown["ref"])
+    for arguments in ({}, {"categories": ["unfinished_experiments"]}):
+        with pytest.raises(StopIteration):
+            _of_the_trial(mixed, **arguments)
 
 
 def test_an_item_that_no_decision_takes_has_no_id() -> None:
@@ -1594,6 +1606,148 @@ def test_a_redeemed_acceptance_goes_on_after_a_save_during_its_list(corpus, serv
     redeemed = _mcp_call(mcp, "manage_memory", _redeem(ref, {"why": "the page states the connection"}))
     assert redeemed.get("redeemed") == {"ref": ref, "state": "applied"}, redeemed
     assert "## Relations" in _text(served.root, item["from"])
+
+
+# --- a plan or an episode that accepts a suggestion in a store-mode vault ---------------------------
+
+
+def _cited(root: Path, name: str) -> dict:
+    """The step arguments for one suggestion that a page's `sources` states, so no relation is to be chosen."""
+    fact, citing = (f"Knowledge Base/Notes/Insights/{name}-{part}.md" for part in ("fact", "citing"))
+    ids = [str(uuid.uuid5(uuid.NAMESPACE_URL, path)) for path in (fact, citing)]
+    _commit(root, fact, (
+        f"---\nexomem_id: {ids[0]}\ntype: insight\ntitle: {name} fact\nstatus: active\n---\n"
+        f"# {name} fact\n\nMeasured.\n"
+    ))
+    _commit(root, citing, (
+        f"---\nexomem_id: {ids[1]}\ntype: insight\ntitle: {name} citing\nstatus: active\n"
+        f'sources:\n  - "[[{fact.removesuffix(".md")}]]"\n'
+        f"---\n# {name} citing\n\n## Observations\n\n- [finding] It cites the measured fact. ^{name}-citing\n"
+    ))
+
+    def listed() -> list[dict]:
+        return [{"path": citing, "target": fact, "args": {
+            "ref": item["ref"], "expected_hash": group["content_hash"],
+            "expected_fingerprint": item["fingerprint"], "why": "The page cites the fact.",
+        }} for group in _suggestions(root)["groups"] if group["path"] == citing
+            for item in group["items"] if item["to"] == fact]
+
+    _until(listed)
+    return listed()[0]
+
+
+def _settled(root: Path) -> None:
+    """Wait for the background work of the last save, which must not outlive the test's own folders."""
+    def idle() -> bool:
+        covered, queued = due_state_queue.published_points(root)
+        return covered is not None and not queued
+
+    _until(idle)
+
+
+def _plan(*accepted: dict) -> dict:
+    return {"version": 1, "title": "Accept the links", "steps": [
+        {"step_id": f"link-{number}", "kind": "accept-relation", "args": one["args"]}
+        for number, one in enumerate(accepted)
+    ]}
+
+
+def _curate(root: Path, action: str, **arguments) -> dict:
+    return call(root, "maintain_memory", mode="curation", curation_action=action, **arguments)
+
+
+def _link_proposal(one: dict) -> dict:
+    return {
+        "route": "relation_only", "alternatives": [], "evidence": "complete", "title": "A link",
+        "reason": "The page cites the fact.", "target": one["target"],
+        "leaves": [{"leaf_key": "accept", "effect_revision": 1, "kind": "accept-relation", "args": one["args"]}],
+    }
+
+
+def test_a_plan_accepts_suggestions_without_a_list_on_the_store_thread(corpus, served, lists) -> None:
+    """The step named no page, so a store-mode vault refused each such plan when it was proposed."""
+    accepted = [_cited(served.root, "birch"), _cited(served.root, "alder")]
+    lists.clear()
+
+    proposed = _curate(served.root, "propose", plan=_plan(*accepted))
+    assert lists == [False], "one read of the list, on the thread that sent the plan"
+    applied = _curate(
+        served.root, "apply", run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+        expected_plan_fingerprint=proposed["plan_fingerprint"], why="Approved.",
+    )
+
+    assert lists == [False], "the sealed step holds its page, so the apply reads no list"
+    assert _curate(served.root, "status", run_id=proposed["run_id"])["phase"] == "completed", json.dumps(applied)
+    for one in accepted:
+        assert "## Relations" in _text(served.root, one["path"])
+    _settled(served.root)
+
+
+def test_an_episode_accepts_a_suggestion_in_a_store_mode_vault(corpus, served, lists, monkeypatch) -> None:
+    """The same change sent again after it is done finds no suggestion any more, and needs none."""
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
+    accepted = _cited(served.root, "birch")
+    record_an_episode(served.root)
+    lists.clear()
+
+    episode(served.root, action="prepare", candidate="link", proposal=_link_proposal(accepted))
+    assert lists == [False]
+    episode(served.root, action="disposition", candidate="link", disposition="routed", reason="Observed.")
+    reviewed = episode(served.root, action="candidates")
+    resumed = episode(served.root, action="resume", input_revision=reviewed["input_revision"],
+                      journal_digest=reviewed["journal_digest"])
+    assert [step["outcome"] for step in resumed["executed"]] == ["committed"], resumed
+    assert lists == [False]
+    assert "## Relations" in _text(served.root, accepted["path"])
+
+    again = episode(served.root, action="prepare", candidate="link", proposal=_link_proposal(accepted))
+    assert again["candidates"][0]["leaves"][0]["outcome"] == "committed"
+    assert not any(lists)
+    _settled(served.root)
+
+
+@pytest.mark.parametrize("cause", ["no such suggestion", "a list that is being built"])
+def test_a_plan_whose_suggestion_is_not_found_is_refused_and_not_sealed(
+    corpus, served, lists, monkeypatch, cause: str,
+) -> None:
+    accepted = _cited(served.root, "birch")
+    if cause == "no such suggestion":
+        accepted["args"]["ref"] = accepted["args"]["ref"].rpartition("/")[0] + "/" + "a" * 24
+    else:
+        monkeypatch.setattr(
+            relation_queue.epistemic_graph_module.EpistemicGraphIndex, "relation_review_batch",
+            lambda *_a, **_k: {"status": "warming", "groups": [], "coverage": {}},
+        )
+    with pytest.raises((OpError, ValueError)) as refused:
+        _curate(served.root, "propose", plan=_plan(accepted))
+    code = getattr(refused.value, "code", None) or str(refused.value).partition(":")[0]
+    if cause == "no such suggestion":
+        assert code == "REVIEW_REFRESH_REQUIRED"
+    else:
+        assert code == "REVIEW_QUEUES_WARMING"
+        assert refused.value.details["committed"] is False and refused.value.details["retry_after_ms"]
+    assert not any(lists)
+    assert "## Relations" not in _text(served.root, accepted["path"])
+
+
+@pytest.mark.parametrize("passing", [True, False], ids=["busy", "damaged"])
+def test_a_list_that_cannot_be_read_calls_no_suggestion_missing(corpus, served, monkeypatch, passing: bool) -> None:
+    """A read that failed was taken for an empty list, so the acceptance was told that no such item exists."""
+    item = _suggested(served.root)
+
+    def unreadable(*_args, **_kwargs):
+        if passing:
+            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Retry shortly.",
+                          details={"committed": False, "status": "retryable"})
+        raise ValueError("SEMANTIC_STRUCTURE_UNAVAILABLE")
+
+    monkeypatch.setattr(relation_queue, "build_queue", unreadable)
+    with pytest.raises(OpError) as refused:
+        _accept(served.root, item)
+    assert (refused.value.code, refused.value.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
+    assert "could not be read" in str(refused.value)
+    assert ("retry_after_ms" in refused.value.details) == passing
+    assert "## Relations" not in _text(served.root, item["from"])
 
 
 # --- a file-mode vault that keeps a collection in the store -----------------------------------------

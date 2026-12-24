@@ -32,9 +32,9 @@ The two scopes SHALL retain separate emission history. A local block MUST NOT su
 
 ### Requirement: The id of a stored due entry binds from the entry
 
-A decision that names a review item by its id SHALL bind the id before writer admission. For the owner, when a stored due-state entry has exactly this id, the entry SHALL bind the decision, and the service SHALL NOT read a review queue to bind it. Any other id SHALL bind as `epistemic-inbox` says.
+A decision that names a review item by its id SHALL bind the id before writer admission. For the owner, when a stored due-state entry has exactly this id and its page still yields it, the entry SHALL bind the decision, with no read of a review queue. Any other id SHALL bind as `epistemic-inbox` says.
 
-A restricted audience is served fingerprints recomposed over what it may see. Its ids SHALL bind only from the queues that this audience can read. A stored entry SHALL NOT answer a restricted audience.
+The ids of a restricted audience SHALL bind only from the queues that it can read, and a stored entry SHALL NOT answer it.
 
 #### Scenario: The keep-whole call of a note-cohesion question is decided
 

@@ -14320,6 +14320,22 @@ def _look_up_suggestion(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
     )
 
 
+def _look_up_plan_suggestions(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the pages of the suggestions that a proposed plan accepts."""
+    plan = arguments.get("plan")
+    if arguments.get("curation_action") != "propose" or not isinstance(plan, Mapping):
+        return None
+    return review_ids_module.plan_look_up(vault_root, plan.get("steps"))
+
+
+def _look_up_leaf_suggestions(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the pages of the suggestions that a prepared episode change accepts."""
+    proposal = arguments.get("proposal")
+    if arguments.get("action") != "prepare" or not isinstance(proposal, Mapping):
+        return None
+    return review_ids_module.plan_look_up(vault_root, proposal.get("leaves"))
+
+
 def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]:
     """Bind accept-by-id before admission, including the source page's exact version."""
     item_id = arguments.get("item_id")
@@ -20106,7 +20122,13 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         None,
         _MCRC,
         ("episode_memory",),
-        {"public_title": "Save or manage a session recap", "surface": "primary", "actions": ("save",), "first_run_safe": False},
+        {
+            "public_title": "Save or manage a session recap",
+            "surface": "primary",
+            "actions": ("save",),
+            "first_run_safe": False,
+            "look_up_first": _look_up_leaf_suggestions,
+        },
     ),
     (
         "compile_source",
@@ -20274,7 +20296,13 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         None,
         _MCRC,
         ("audit", "audit_fix", "reconcile"),
-        {"public_title": "Check or repair the knowledge base", "surface": "advanced", "actions": ("review", "update"), "first_run_safe": True},
+        {
+            "public_title": "Check or repair the knowledge base",
+            "surface": "advanced",
+            "actions": ("review", "update"),
+            "first_run_safe": True,
+            "look_up_first": _look_up_plan_suggestions,
+        },
     ),
     (
         "schema_memory",

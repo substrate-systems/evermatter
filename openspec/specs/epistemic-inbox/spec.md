@@ -59,7 +59,7 @@ Absent review state SHALL behave as an empty state without creating a file. Malf
 
 ### Requirement: A decision knows the review items of pages saved a moment ago
 
-For a caller from whom nothing is withheld, a decision by id SHALL first use a stored due-state entry that the item's page still yields, also while the index is behind. For any other id the service SHALL check a limited number of pages committed after the point that the index covers, then read the review queues. When the index is behind and that read finds no item, the service SHALL refuse with `REVIEW_QUEUES_WARMING`.
+For a caller from whom nothing is withheld, a decision by id SHALL first use a stored due-state entry that the item's page still yields, also while the index is behind. For any other id the service SHALL check a limited number of pages committed after the point that the index covers, then read the review queues. When newer pages stay unchecked and that read finds no item, the service SHALL refuse with `REVIEW_QUEUES_WARMING`.
 
 #### Scenario: The item of a page that was saved a moment ago
 
@@ -82,11 +82,11 @@ For a caller from whom nothing is withheld, a decision by id SHALL first use a s
 #### Scenario: Several decisions follow several saves
 
 - **WHEN** a second decision needs a page that an earlier decision already checked at the same version
-- **THEN** that page is not checked again, and no such check runs on the store thread
+- **THEN** that page is not checked again, and the store thread checks only the pages of the decided item
 
 ### Requirement: A decision's queue read holds up no other save
 
-A look-up for a triage decision, or for the acceptance of a relation suggestion, SHALL run outside a store-mode vault's store thread, under the request's budget. Small queues SHALL be read before a whole-vault pass, which one look-up per vault SHALL run at a time. When a part was not read or is old, and the rest does not hold the item, the service SHALL refuse with `REVIEW_QUEUES_WARMING` and `committed: false`, and say what helps. It SHALL answer `ITEM_NOT_FOUND` only after a complete read.
+A look-up for a triage decision, or for the acceptance of a relation suggestion, SHALL run outside a store-mode vault's store thread, under the request's budget. A slow whole-vault pass SHALL NOT keep an item of a small queue from binding. When a part was not read or is old, and the rest does not hold the item, the service SHALL refuse with `committed: false`, say what helps, and use `REVIEW_QUEUES_WARMING`, or `REVIEW_REFRESH_REQUIRED` for an acceptance by id while the list is not ready.
 
 #### Scenario: Other saves do not wait for a queue read
 
@@ -101,8 +101,19 @@ A look-up for a triage decision, or for the acceptance of a relation suggestion,
 
 #### Scenario: The suggestion is no longer there
 
-- **WHEN** the suggestion's page changes between the look-up and the write, or no complete list holds the named id
-- **THEN** the acceptance is refused with `committed: false` and nothing is saved
+- **WHEN** the suggestion's page changes between the look-up and the write, or no list that was read holds the named id
+- **THEN** the acceptance is refused and nothing is saved, and the refusal of an acceptance by id carries `committed: false`
+
+#### Scenario: A plan step in a store-mode vault accepts a suggestion
+
+- **WHEN** a plan or an episode change with a step that accepts a relation suggestion is proposed
+- **THEN** the thread that sends the proposal reads the list, and the sealed step holds the suggestion's page
+- **AND** the apply reads no list, also for a step after one that the same apply committed
+
+#### Scenario: The list of relation suggestions cannot be read
+
+- **WHEN** the read of the list fails during an acceptance by id
+- **THEN** the acceptance is refused `REVIEW_QUEUES_WARMING` with `committed: false`, and the refusal says that the list could not be read
 
 #### Scenario: The budget ends during the look-up
 
@@ -124,6 +135,17 @@ A look-up for a triage decision, or for the acceptance of a relation suggestion,
 - **WHEN** the budget cuts the list of relation suggestions, or another save lands while it is read, and the part that was read holds the named suggestion
 - **THEN** the decision goes on, and the write checks that suggestion again on its own page
 
+#### Scenario: A reader gets a list that the budget cut
+
+- **WHEN** the budget ends while the list of relation suggestions is read for a reader, after some pages were measured
+- **THEN** the reader gets the suggestions of those pages, and the list says that it is not whole and how many pages were not reached
+
+#### Scenario: No list was ever built
+
+- **WHEN** the vault never built a list of relation suggestions and a call names a suggestion
+- **THEN** a triage decision by id is refused `ITEM_NOT_FOUND`
+- **AND** an acceptance, or a decision by reference, is refused `REVIEW_REFRESH_REQUIRED`
+
 #### Scenario: A list is longer than one read
 
 - **WHEN** the list of relation suggestions is cut and a decision names an id that no queue shows
@@ -135,7 +157,7 @@ The write SHALL check the item again before it commits, and SHALL refuse when th
 
 #### Scenario: The page changes between the look-up and the commit
 
-- **WHEN** a save changes the item's page after the look-up and before the decision commits
+- **WHEN** a save after the look-up changes the page so that it no longer yields the item as it was found
 - **THEN** the decision is refused and nothing is recorded
 
 #### Scenario: The page is withheld between the look-up and the commit
@@ -155,7 +177,7 @@ The write SHALL check the item again before it commits, and SHALL refuse when th
 
 ### Requirement: Every id that a review list gives can be decided
 
-An id from the default list or from the list of one family SHALL bind to the item of that list. The item of one family SHALL leave the other families of its page open. An item that no decision can take SHALL carry no id. The argument that takes an id SHALL also take a plain review reference. A caller from whom a page can be withheld SHALL be answered only from the queues that it can read, and the answer for a withheld item SHALL equal the answer for an item that does not exist.
+An id from the default list or from the list of one family SHALL bind to the item of that list. An item of one family SHALL leave its page's other families open, unless a bare reference names it. An item that no decision can take SHALL carry no id. The argument that takes an id SHALL also take a plain review reference. A caller from whom a page can be withheld SHALL be answered only from what it can read, and a withheld item SHALL get the same answer as one that does not exist.
 
 #### Scenario: An item of a family outside the default list
 

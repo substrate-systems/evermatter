@@ -21,7 +21,7 @@ from __future__ import annotations
 import functools
 import sys
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -129,7 +129,7 @@ def _stale(item: str, current: str | None) -> OpError:
         "STALE_ITEM",
         f"review item {item} is stale; it now has id {current}. "
         "List the review items again and retry with the current id.",
-        details={"current_id": current},
+        details={"current_id": current, "committed": False},
     )
 
 
@@ -150,7 +150,9 @@ def bind(
             # states ignores it.
             with review_lookup.lookup() as seen:
                 reply = read(mode=mode, limit=_WHOLE, state="all")
-        except (ValueError, OpError):
+        except (ValueError, OpError) as error:
+            if modes == RELATION_QUEUE_MODES:
+                raise _list_unreadable(vault_root, error) from error
             # A queue this principal or vault cannot read holds no item to bind; the next one may.
             continue
         if modes == RELATION_QUEUE_MODES and isinstance(reply, Mapping) and reply.get("retryable") is True:
@@ -170,6 +172,16 @@ def bind(
     if unread is not None:
         raise _warming(vault_root, unread)
     raise _not_found(item)
+
+
+def _list_unreadable(vault_root: Path, error: Exception) -> OpError:
+    """The refusal of an acceptance whose list read failed: that proves no suggestion missing."""
+    passing = isinstance(error, OpError) and error.details.get("status") == "retryable"
+    return _warming(vault_root, review_lookup.Unread(
+        "The list of relation suggestions could not be read.",
+        "" if passing else "Retry the same call once. If that ends the same way, check the memory "
+        "for damaged pages before you try again.",
+    ))
 
 
 def _warming(vault_root: Path, unread: review_lookup.Unread | None) -> OpError:
@@ -333,22 +345,35 @@ def _by_reference(
     return _kept(vault_root, found, named=named)
 
 
-def _relation_candidate(vault_root: Path, ref: str) -> _Found:
+def _relation_candidates(
+    vault_root: Path, refs: Sequence[str]
+) -> dict[str, dict[str, str] | Exception]:
+    """What each reference stands for, from one read of the list, or its refusal."""
     with review_lookup.lookup() as seen:
-        try:
-            # The leaf checks the suggestion on its page; a second read here could miss a page that
-            # another save changed since the list was read.
-            found = relation_queue.listed_item(vault_root, ref)
-        except ValueError:
-            if seen.unread is not None:
-                # A list that is cut or not ready proves no suggestion missing.
-                raise _warming(vault_root, seen.unread) from None
-            raise
-    return _Found({
-        "ref": ref,
-        "expected_fingerprint": str(found["fingerprint"]),
-        "source_path": str(found["from"]),
-    })
+        # The leaf checks the suggestion on its page; a second read here could miss a page that
+        # another save changed since the list was read.
+        listed = relation_queue.listed_items(vault_root, refs)
+    found: dict[str, dict[str, str] | Exception] = {}
+    for ref in refs:
+        if (item := listed.get(ref)) is not None:
+            found[ref] = {
+                "ref": ref,
+                "expected_fingerprint": str(item["fingerprint"]),
+                "source_path": str(item["from"]),
+            }
+        elif seen.unread is not None:
+            # A list that is cut or not ready proves no suggestion missing.
+            found[ref] = _warming(vault_root, seen.unread)
+        else:
+            found[ref] = relation_queue._refresh_required(ref)
+    return found
+
+
+def _relation_candidate(vault_root: Path, ref: str) -> _Found:
+    found = _relation_candidates(vault_root, (ref,))[ref]
+    if isinstance(found, Exception):
+        raise found
+    return _Found(found)
 
 
 def _suggestion_key(vault_root: Path, named: str) -> tuple[str, str, str]:
@@ -391,9 +416,50 @@ def suggestion_look_up(
     return _suggestion_key(vault_root, named), work
 
 
+def plan_look_up(
+    vault_root: Path, steps: Any
+) -> tuple[Any, Callable[[], dict[str, dict[str, str] | Exception]]] | None:
+    """The key and the read that finds the pages of the suggestions that plan steps accept.
+
+    A refusal waits for the step that asks (`suggestion_page`): a plan can be refused before that
+    step, and a proposal that is sent again may hold a step that is already done.
+    """
+    from .governance import egress
+
+    refs = [
+        step["args"]["ref"] for step in (steps if isinstance(steps, list) else ())
+        if isinstance(step, Mapping) and step.get("kind") == "accept-relation"
+        and isinstance(step.get("args"), Mapping) and isinstance(step["args"].get("ref"), str)
+        and relation_queue.is_relation_ref(step["args"]["ref"])
+    ]
+    if not refs or egress.owner_only_aggregate(vault_root) is not None:
+        return None
+
+    def work() -> dict[str, dict[str, str] | Exception]:
+        try:
+            with attention.whole_lookup(vault_root):
+                return _relation_candidates(vault_root, refs)
+        except (ValueError, OpError) as error:
+            if isinstance(error, OpError):
+                error.details.setdefault("committed", False)
+            return dict.fromkeys(refs, error)
+
+    return _plan_key(vault_root), work
+
+
+def _plan_key(vault_root: Path) -> tuple[str, str]:
+    return ("plan suggestions", str(vault_root))
+
+
 def suggestion_page(vault_root: Path, ref: Any) -> str | None:
     """The page of the suggestion `ref`, where the thread that sent this save looked it up."""
-    held = request_side.sent(_suggestion_key(vault_root, ref)) if isinstance(ref, str) else None
+    if not isinstance(ref, str):
+        return None
+    held = request_side.sent(_suggestion_key(vault_root, ref))
+    if held is None:
+        held = (request_side.sent(_plan_key(vault_root)) or {}).get(ref)
+    if isinstance(held, Exception):
+        raise held
     return held["source_path"] if held is not None else None
 
 

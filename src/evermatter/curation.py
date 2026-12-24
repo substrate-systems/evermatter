@@ -2218,6 +2218,7 @@ def _prepare_step(
     from . import (
         commands,
         relation_queue,
+        review_ids,
         vocabulary_resolution,
     )
     from . import delete_file as delete_module
@@ -2442,7 +2443,9 @@ def _prepare_step(
             effect_before = [{"path": path, "absent": True}]
             effect_after = [{"path": path, "exists": True}]
         elif kind == "accept-relation":
-            resolved = relation_queue.resolve_candidate(vault_root, args["ref"])
+            # The thread that sent the proposal read the list. Here only the page is read.
+            page = review_ids.suggestion_page(vault_root, args["ref"])
+            resolved = relation_queue.resolve_candidate(vault_root, args["ref"], source_path=page)
             if resolved.fingerprint != args["expected_fingerprint"]:
                 raise _error("CURATION_BINDING_STALE", "relation fingerprint is stale")
             path = normalize_target_path(str(resolved.candidate.get("from") or ""), field="path")
@@ -2763,6 +2766,8 @@ def _prepare_step(
         raise
     except Exception as error:
         code = getattr(error, "code", None)
+        if code == "REVIEW_QUEUES_WARMING":
+            raise  # with its retry advice, which a plan refusal has no place for
         reason = getattr(error, "reason", None)
         message = str(reason or error)
         if not isinstance(code, str):
@@ -4333,7 +4338,10 @@ def _dispatch_step(
     if kind == "create-entity":
         return commands.op_connect_memory(vault_root, operation="create-entity", **args)
     if kind == "accept-relation":
-        return commands.op_connect_memory(vault_root, operation="accept-relation", **args)
+        # The sealed page takes the place of the list, which no store thread may read.
+        return commands.op_connect_memory(
+            vault_root, operation="accept-relation", path=binding["path"], **args
+        )
     if kind == "edit" and prepared.get("pointer") is True:
         from . import set_frontmatter_field as frontmatter
 

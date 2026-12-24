@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1081,9 +1081,19 @@ def _hinted_candidate_refs(
     paths = tuple(dict.fromkeys((from_path, to_path)))
     if not all(paths):
         return None
+    from .collection_store import runtime
+
     identity_snapshot = semantic_contract_module.graph_identity_snapshot(
         vault_root
     )
+    if (
+        identity_snapshot is None
+        and runtime.on_store_thread(vault_root)
+        and runtime.worker_writes_enabled()
+        and semantic_contract_module.advance_corpus_to_audit_point(vault_root, for_reader=True)
+    ):
+        # An earlier step of the same plan committed: the corpus else moves only after this turn.
+        identity_snapshot = semantic_contract_module.graph_identity_snapshot(vault_root)
     index = epistemic_graph_module.EpistemicGraphIndex(vault_root)
     connection = snapshot if snapshot is not None else index._open_read_snapshot()
     if connection is None:
@@ -1477,30 +1487,30 @@ def refuse_list_on_store_thread(vault_root: Path) -> None:
         raise OpError(
             "REVIEW_REFRESH_REQUIRED",
             "The relation suggestion could not be looked up inside this save. Nothing was written.",
-            "Accept the suggestion in a call of its own, by its id. A plan step cannot look it up.",
+            "Accept the suggestion in a call of its own, by its id.",
             details={"committed": False},
         )
 
 
-def listed_item(vault_root: Path, ref: str) -> dict[str, Any]:
-    """The item of the bounded list that `ref` names.
+def listed_items(vault_root: Path, refs: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """The items of the bounded list that `refs` name, by reference, from one read of it.
 
     In store mode the read never runs on the store thread.
     """
     _refuse_other_audiences(vault_root)
-    wanted = parse_relation_review_ref(ref)
+    wanted = {ref: parse_relation_review_ref(ref) for ref in refs}
     refuse_list_on_store_thread(vault_root)
     queue = build_queue(
         vault_root,
         limit_pages=_DEFAULT_LIMIT_PAGES,
         limit_per_page=_DEFAULT_LIMIT_PER_PAGE,
     )
+    listed: dict[str, dict[str, Any]] = {}
     if queue.get("status") == "available":
         for group in queue.get("groups") or []:
             for item in group.get("items") or []:
-                if str(item.get("review_id") or "") == wanted:
-                    return item
-    raise _refresh_required(ref)
+                listed.setdefault(str(item.get("review_id") or ""), item)
+    return {ref: listed[review_id] for ref, review_id in wanted.items() if review_id in listed}
 
 
 def resolve_candidate(
@@ -1518,7 +1528,9 @@ def resolve_candidate(
     vault_root = Path(vault_root)
     wanted = parse_relation_review_ref(ref)
     if source_path is None:
-        item = listed_item(vault_root, ref)
+        item = listed_items(vault_root, (ref,)).get(ref)
+        if item is None:
+            raise _refresh_required(ref)
         if "options" in item:
             # A generic candidate shows no relation, so its own candidate is generated again
             # from its page; the queue item cannot rebuild the generic relation it hides.

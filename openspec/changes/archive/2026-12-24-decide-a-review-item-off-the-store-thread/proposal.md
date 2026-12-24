@@ -2,24 +2,39 @@
 
 ## Why
 
-The first version of the look-up for a review decision had faults. While the background index waited for its rebuild, it refused every id, also one that the item's own page proves. The checks of recently saved pages still ran on the store thread. A look-up that its budget ended answered "busy" in place of its own refusal. A decision on the item of one family could also put down a signal that the caller had not seen. The acceptance of a relation suggestion could end busy at every attempt, because its queue read ran in the time that the save has to be taken.
+A write reply can name a new review item before the background due-state index holds its page. A decision on that item missed the index. It then read every review queue whole on the store thread, where every other save waited behind it, and ended with "not found", because the queues it read leave out the families that only an explicit list shows. A read that the request budget cut short gave the same wrong answer. Some lists gave an id that no decision could bind. The acceptance of a relation suggestion could end busy at every attempt, because its queue read ran in the time that the save has to be taken.
 
 ## What Changes
 
-- An entry that its page still yields decides at once, also while the index is behind. The pages committed after the covered point are checked on the request thread, each version once.
-- A look-up refuses on the request thread, with its own reason, and says what helps.
-- The small queues are read before the whole-vault passes. One look-up per vault runs such a pass at a time.
+- A stored entry that its page still yields decides at once, also while the index is behind. The pages committed after the covered point are checked on the request thread, a limited number of them and each version once.
+- A read of the review queues for a decision runs on the request thread, under the request's budget. It refuses there, with its own reason, and says what helps.
+- A slow whole-vault pass does not keep an item of a small queue from binding. One look-up per vault runs such a pass at a time.
 - An older held pass, a list that is cut, and rows that are still derived count as not read.
-- A decision on the item of one family leaves the other families of the page open.
-- Before the commit, the write also checks that the caller may still see the pages of the item.
-- The acceptance of a relation suggestion reads its queue on the thread that sends the write, before the write.
+- The look-up reads the families that can be decided. A list gives no id to an item that no decision takes, and a plain review reference is accepted where an id is.
+- A decision on the item of one family leaves the other families of the page open, unless a bare reference names the item.
+- The write checks before the commit that the caller may see the pages of the item.
+- The acceptance of a relation suggestion, alone or as a step of a plan or an episode, reads its list on the thread that sends the write, before the write.
+
+## Decisions
+
+- An acceptance reads its list before the save is sent. Handing the read back, as a triage decision does, was rejected: a queued save has no request thread left to run it.
+- A partial list decides an item that it holds, because the write checks the suggestion on its page. Refusing every cut list was rejected: a retry would stop at the same pages.
+- In a store-mode vault the list is never read on the store thread, because every other save would wait.
+- A plan step finds its page when the plan is proposed: the thread that sends the proposal reads the list once for all steps, and the sealed step holds the page. The apply reads that page only. Plans that an earlier release sealed hold the page too. A suggestion that the read did not find is refused at its own step, because a proposal that is sent again can hold a step that is already done.
 
 ## Capabilities
 
 ### Modified Capabilities
 
 - `epistemic-inbox`: how the item that a decision names is found, and which refusal says what.
+- `epistemic-graph`: what a decision without a source path answers when the list does not hold its reference.
 
 ## Impact
 
-- `review_ids`, `request_side`, `due_state` and `attention`. No new table, no version constant and no new tool argument.
+- The look-up: `review_ids`, `request_side`, `review_lookup`, `due_state` and `attention`.
+- The list of relation suggestions: `relation_queue`, `epistemic_graph` and `semantic_contract`.
+- The write that declares its read: `command_surface`, `commands`, `writer_lease`, `curation` and `vocabulary_application`.
+- A save that the intake holds: `write_intake_guard` and `write_intake_relation`.
+- No new table, no version constant and no new tool argument.
+- The replay of a repeated call stays before the binding.
+- The change `bound-request-latency-across-surfaces` holds the earlier wording for stored due entries. Its delta points to this requirement for every other id.
