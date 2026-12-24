@@ -24,8 +24,9 @@ retries it.
 
 A stamp says which bytes a page's rows were cut from, not which parser cut them, and statement
 search serves only rows of the current parser version. So once per process, when the trail is level,
-the drain walks the coverage records and writes the rows of each page again whose record names
-another version, with the stored vectors of unchanged text. The stamp does not hold the version, and
+the drain walks the coverage records and writes the statement rows of each page again whose record
+names another version, with the stored vectors of unchanged text. The page's chunk rows stay, and so
+does their generation, which every reader of the chunk vectors follows. The stamp does not hold the version, and
 a failed renewal does not make the page owed: either would withhold the page's text hits, which are
 still right. The walk's position is in memory and not in the sidecar: an earlier release, back after
 a rollback, can cut rows in ways that a stored position does not show, but it always means a new
@@ -346,8 +347,8 @@ class _Renewal:
     level_seq: int
     #: Where the walk stands once this turn's pages are handled; None at its end.
     reaches: str | None
-    #: The pages of the plan's work that are only renewed.
-    pages: set[str] = field(default_factory=set)
+    #: The pages of the plan's work that are only renewed, each with its stamped basis.
+    pages: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -480,7 +481,7 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
         for path, basis in outdated:
             meta = view.page_meta(path)
             if meta is not None and basis == _basis(meta) and embeddable(path):
-                plan.renewal.pages.add(path)
+                plan.renewal.pages[path] = basis
                 plan.work.append(path)
     return plan
 
@@ -540,7 +541,7 @@ def _carry_out(
     batch: list[tuple[str, StoreStamp, ParentRows]] = []
     handled = 0
     renewal = plan.renewal
-    renewing = renewal.pages if renewal is not None else frozenset()
+    renewing = renewal.pages if renewal is not None else {}
     reached = renewal.walk.after if renewal is not None else None
     renewal_failed = False
 
@@ -550,7 +551,7 @@ def _carry_out(
             return
         try:
             index.upsert_batch(
-                [rows.replacement for _rel, _stamp, rows in batch],
+                [rows.replacement for _rel, _stamp, rows in batch if rows.replacement is not None],
                 [rows.unit for _rel, _stamp, rows in batch],
                 identity=batch[0][2].producer,
                 store_stamps={rel: stamp for rel, stamp, _rows in batch},
@@ -576,7 +577,7 @@ def _carry_out(
                 break
             reached = rel
         handled += 1
-        result = _prepare(vault_root, index, rel, plan.reuse.get(rel, ()))
+        result = _prepare(vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel))
         if result is None:
             gone.append(rel)
             continue
@@ -627,13 +628,18 @@ def _carry_out(
 
 
 def _prepare(
-    vault_root: Path, index: EmbeddingIndex, rel: str, reuse_from: Sequence[str]
+    vault_root: Path,
+    index: EmbeddingIndex,
+    rel: str,
+    reuse_from: Sequence[str],
+    stamped: str | None = None,
 ) -> tuple[StoreStamp, ParentRows | None] | None:
     """One page's rows from its stored bytes, and the stamp that goes with them.
 
     None means that the store no longer holds the page. Rows None with an owed stamp means that the
     attempt failed on these bytes, and a parked one that they exceed the preparation budget; with a
-    plain stamp, that recall policy does not admit them.
+    plain stamp, that recall policy does not admit them. `stamped` is the basis that a renewed page's
+    stored rows were cut from: while the page still has it, only its statement rows are prepared.
     """
     from .. import embeddings
 
@@ -665,6 +671,7 @@ def _prepare(
                 mtime=page.meta.mtime_ns / 1e9,
                 preparation=preparation,
                 reuse_from=reuse_from,
+                statements_only=stamp.sha256 == stamped,
             )
     except runtime_resources.PreparationBudgetExceeded:
         # These bytes can never fit the bulk budget, so a retry would fail the same way on every turn.

@@ -1161,6 +1161,70 @@ def test_a_newer_parser_renews_every_pages_statements_without_a_save_or_an_encod
     assert statement_hits(stored) == 2
 
 
+def chunk_state(root) -> tuple:
+    """What a reader of the chunk vectors follows: the rows, their log and their generation."""
+    with closing(sqlite3.connect(index_of(root).path)) as database:
+        return (
+            database.execute("SELECT rowid, * FROM chunks ORDER BY rowid").fetchall(),
+            database.execute("SELECT * FROM chunk_path_log ORDER BY file_path").fetchall(),
+            EmbeddingIndex.cache_token(root),
+        )
+
+
+def test_the_renewal_leaves_the_chunk_rows_and_their_generation_alone(stored, writer, encoder, monkeypatch):
+    """Each step of the walk moves the chunk generation: every reader of the chunk vectors catches up
+    for nothing. A page whose chunks exceed the reuse limit is also encoded again for them."""
+    from evermatter import runtime_resources
+
+    commit(writer, STATEMENTS)
+    catch_up(stored)
+    version = raise_parser_version(stored, writer, monkeypatch)
+    before, units, encoded = chunk_state(stored), EmbeddingIndex.unit_cache_token(stored), len(encoder.texts)
+    with closing(sqlite3.connect(index_of(stored).path)) as database:
+        limit = database.execute(
+            "SELECT SUM(2 * length(vector) + 4 * length(CAST(content AS BLOB)) + 512) "
+            "FROM semantic_unit_vectors WHERE parent_path = ?", (ALPHA,),
+        ).fetchone()[0]
+    # Room for the statements of the page, and not for its chunks beside them.
+    prepared = runtime_resources.SemanticPreparation.__init__
+
+    def small(self, *args, **kwargs):
+        prepared(self, *args, **kwargs)
+        self.reuse_allowance = limit
+
+    monkeypatch.setattr(runtime_resources.SemanticPreparation, "__init__", small)
+    catch_up(stored)
+
+    assert set(coverage_versions(stored).values()) == {version}
+    assert chunk_state(stored) == before
+    assert EmbeddingIndex.unit_cache_token(stored) != units, "a cached search must not outlive the renewal"
+    assert encoder.texts[encoded:] == []
+    assert statement_hits(stored) == 2
+
+
+def test_a_renewal_does_not_vouch_for_chunk_rows_that_changed_since_it_was_planned(
+    stored, writer, encoder, monkeypatch
+):
+    """Another writer replaces a page's chunk rows while its statements are prepared: the renewal's
+    stamp then says that rows it never saw match the page, and search serves them."""
+    commit(writer, STATEMENTS)
+    catch_up(stored)
+    version = raise_parser_version(stored, writer, monkeypatch)
+
+    def replace_chunks(rel):
+        if rel == ALPHA and tried.count(ALPHA) == 1:
+            sidecar_execute(stored, "DELETE FROM chunks WHERE file_path = ?", ALPHA)
+
+    tried = watch_pages(monkeypatch, replace_chunks)
+    while not tried.count(ALPHA):
+        vectors.drain(stored, pages=1)
+    assert index_of(stored).store_stamps([ALPHA])[ALPHA].owed
+    catch_up(stored)
+
+    assert ALPHA in hit_paths(stored, "harbour gate")
+    assert set(coverage_versions(stored).values()) == {version}
+
+
 def test_a_restart_during_the_renewal_tries_failed_pages_again_and_repeats_no_renewed_page(
     stored, writer, encoder, monkeypatch
 ):
@@ -1227,7 +1291,7 @@ def test_a_page_whose_renewal_fails_keeps_its_text_hits_and_is_tried_again_after
             raise RuntimeError("this page fails")
 
     def refuse_publication(self, replacements, *args, **kwargs):
-        if fails == "publish" and any(path in broken for path, *_rest in replacements):
+        if fails == "publish" and broken & kwargs["store_stamps"].keys():
             raise RuntimeError("this page fails")
         return publish(self, replacements, *args, **kwargs)
 

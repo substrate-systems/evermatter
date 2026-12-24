@@ -1789,7 +1789,9 @@ class EmbeddingIndex:
 
         ``store_stamps`` names, per replaced parent, the store bytes its rows were computed from.
         They commit with the rows, after them, so a reader never meets rows and a stamp that
-        disagree. ``picture_terms`` names, per replaced picture page, the picture-terms version
+        disagree. A stamped parent with unit rows only keeps its chunk rows, so the stamp that it holds
+        must still prove them for the same bytes, or nothing is published. The chunk generation then
+        does not move. ``picture_terms`` names, per replaced picture page, the picture-terms version
         its chunks were cut with; every other replaced page's record is dropped.
         """
         unit_replacements = unit_replacements or []
@@ -1811,6 +1813,11 @@ class EmbeddingIndex:
             try:
                 if validate is not None and not validate():
                     raise ValueError("embedding input drifted before publication")
+                kept = (store_stamps or {}).keys() - {path for path, *_rest in replacements}
+                held = StoreRecord(conn).stamps(kept) if kept else {}
+                for path in kept:
+                    if path not in held or held[path].owed or held[path].sha256 != store_stamps[path].sha256:
+                        raise ValueError(f"the stored chunk rows of {path} are not proven for these bytes")
                 stored = recall_space.read_identity(conn, tables=_VECTOR_TABLES)
                 if any(chunks for _path, chunks, _vectors, _mtime in replacements) or any(
                     rows for _state, rows in unit_rows
@@ -1869,7 +1876,8 @@ class EmbeddingIndex:
         # Write-request threads reach here too (`index_sync.upsert_after_write`),
         # so the splice never runs on this thread: it is handed to the
         # background loader, and the next read finds the matrix current.
-        self._hand_off_matrix_advance()
+        if replacements:
+            self._hand_off_matrix_advance()
         if unit_replacements and store_stamps is not None:  # the store drain only
             self._hand_off_unit_advance()
         return own_token
@@ -4529,14 +4537,16 @@ class EmbeddingIndex:
         return [str(text) for _idx, text, _mtime in rows], max(mtimes)
 
     def stored_text_vectors(
-        self, rel_path: str, *, max_bytes: int | None = None
+        self, rel_path: str, *, max_bytes: int | None = None, units_only: bool = False
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
         """One page's published chunk and unit vectors keyed by exact text."""
-        chunks, units, _space = self.stored_text_vectors_with_space(rel_path, max_bytes=max_bytes)
+        chunks, units, _space = self.stored_text_vectors_with_space(
+            rel_path, max_bytes=max_bytes, units_only=units_only
+        )
         return chunks, units
 
     def stored_text_vectors_with_space(
-        self, rel_path: str, *, max_bytes: int | None = None
+        self, rel_path: str, *, max_bytes: int | None = None, units_only: bool = False
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], recall_space.SpaceIdentity | None]:
         """One page's published vectors keyed by the exact text each was encoded
         from, and their space identity, all from one read transaction.
@@ -4547,7 +4557,8 @@ class EmbeddingIndex:
         out, so the caller encodes that text. Reuse assumes what every search
         over this sidecar already assumes -- one encoder wrote all of it, which
         the sidecar's vector-space record enforces. Two primary-key range reads
-        on one connection; never creates the sidecar.
+        on one connection; never creates the sidecar. With `units_only`, chunk rows are neither
+        read nor counted against `max_bytes`.
         """
         if not self.path.exists():
             return {}, {}, None
@@ -4559,7 +4570,7 @@ class EmbeddingIndex:
                 # Blob + copied array, decoded strings and per-row containers.
                 # Check both projections in the same snapshot before fetchall;
                 # a formerly huge parent can now be a tiny replacement.
-                reuse_bytes = conn.execute(
+                reuse_bytes = 0 if units_only else conn.execute(
                     "SELECT COALESCE(SUM(2 * length(vector) + "
                     "4 * length(CAST(chunk_text AS BLOB)) + 512), 0) "
                     "FROM chunks WHERE file_path = ?",
@@ -4573,7 +4584,7 @@ class EmbeddingIndex:
                 ).fetchone()[0]
                 if reuse_bytes > max_bytes:
                     return {}, {}, space
-            chunk_rows = conn.execute(
+            chunk_rows = [] if units_only else conn.execute(
                 "SELECT chunk_text, vector FROM chunks WHERE file_path = ?",
                 (rel_path,),
             ).fetchall()
@@ -5118,3 +5129,11 @@ class EmbeddingIndex:
         """
         path = index_paths.sidecar_path(vault_root)
         return sidecar_store.sidecar_cache_token(path)
+
+    @staticmethod
+    def unit_cache_token(vault_root: Path) -> tuple[int, int, int]:
+        """`cache_token` with the statement rows' own generation, which moves without the chunks'."""
+        path = index_paths.sidecar_path(vault_root)
+        return sidecar_store.peek_sidecar_token(
+            path, generation_key=SEMANTIC_UNIT_GENERATION
+        ) or (0, 0, 0)
