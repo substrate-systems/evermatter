@@ -7980,8 +7980,7 @@ def deep_engine_reply(
     ]
     envelope = {"hits": reply["hits"], "pack": _search_pack(vault_root, hits, purpose=purpose)}
     active_budget = request_budget_module.current()
-    if "referents" in reply:
-        envelope["referents"] = reply["referents"]
+    envelope |= {name: reply[name] for name in ("referents", "notice") if name in reply}
     if block := None if active_budget is None else active_budget.as_response_block():
         envelope["budget"] = block
     shaped = _agent_search_reply(envelope, internals=False)

@@ -652,6 +652,24 @@ def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
     ask(scenario)
 
 
+def test_a_number_that_no_reply_of_the_engine_holds_is_left_to_python(ask):
+    """A whole number of 2^63 or more has no place in the engine's reply. Asked for the values of its field, the engine
+    must say so by name: a reply that is no answer also turns every other read away from the engine for a while."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, [{"vessel": "Dunlin", "crew": 3}, {"vessel": "Brent", "crew": 2**63 - 1}])
+        for function in ("distinct", "group"):
+            assert await asker.agree({"collection": CID, "options": {"aggregate": f"{function}:crew"}}) is None, "control"
+        await call(client, "record_memory", {
+            "action": "append", "collection": WORKS, "item": {"vessel": "Avocet", "crew": 2**63}, "why": "Register a row"})
+        for function in ("distinct", "group"):
+            asked = {"collection": CID, "options": {"aggregate": f"{function}:crew"}}
+            assert str(2**63) in json.dumps(await python_query(client, asked)), "control: Python answers with the number"
+            assert await asker.agree(asked) == "page_unported", function
+            assert await asker.agree({"collection": CID, "options": {"aggregate": f"{function}:vessel"}}) is None, "the next read"
+
+    ask(scenario)
+
+
 def test_date_bounds_read_the_named_column_or_the_date(ask):
     """A bound on another column, or one that is dropped, shows rows from outside the asked days."""
     async def scenario(client, asker):
