@@ -270,6 +270,8 @@ class LocalRuntimeActivation:
         self.retrieval_warmup: threading.Thread | None = None
         self.recall_seed_follower: threading.Thread | None = None
         self.matrix_warmup: threading.Thread | None = None
+        #: The look for media that still owe work, kept for the end of activation.
+        self._media_discovery: list[Callable[[], None]] = []
         self.dreamer: Any | None = None
         self.graph_drain: threading.Thread | None = None
         self.original_fixity: threading.Thread | None = None
@@ -462,6 +464,10 @@ class LocalRuntimeActivation:
         watcher = self.file_watcher
         if not self._shutdown.is_set() and watcher is not None:
             watcher.arm_optional_recovery()
+        # Last on this thread: these walks read every page and can take an hour, and a search needs what starts above.
+        while self._media_discovery and not self._shutdown.is_set():
+            discover = self._media_discovery.pop()
+            self._start_component("media discovery", lambda _root, discover=discover: discover())
         if self._shutdown.is_set():
             self._stop_background_workers()
 
@@ -735,7 +741,9 @@ class LocalRuntimeActivation:
 
     def _start_media_worker(self, vault_root: Path) -> None:
         self._media_worker_absence_proven = bool(os.environ.get(media_engines.RUNTIME_DISABLE_ENV))
-        self.media_worker = _start_media_worker(vault_root, stop=self._shutdown)
+        self.media_worker = _start_media_worker(
+            vault_root, stop=self._shutdown, discover_later=self._media_discovery.append
+        )
         if self.media_worker is not None:
             from . import face_scan
 
@@ -1583,11 +1591,15 @@ def _start_compute_runtime(
     auto_quiet.start_if_enabled()
 
 
-def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None) -> Any | None:
-    """Start the optional off-request media extraction worker.
+def _start_media_worker(
+    vault_root: Path, *, stop: threading.Event | None = None,
+    discover_later: Callable[[Callable[[], None]], None] | None = None,
+) -> Any | None:
+    """Start the optional off-request media extraction worker, then look for the media that still owe work.
 
     ``stop`` is the runtime's shutdown. It ends the start-up reconcile and the start-up scan's walks, each
     between two files, and nothing else: the worker, once started, is returned on every path.
+    ``discover_later`` takes that look, which grows with the vault, for the caller to run when it has time.
     """
     from . import media_store
 
@@ -1634,6 +1646,22 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
         )
     else:
         media_processing.set_media_runtime_available(vault_root)
+
+    def discover() -> None:
+        _discover_media(vault_root, worker, unavailable_reason, unavailable_action, stop=stop)
+
+    if discover_later is not None:
+        discover_later(discover)
+    else:
+        discover()
+    return worker
+
+
+def _discover_media(
+    vault_root: Path, worker: Any | None, unavailable_reason: str | None, unavailable_action: str | None,
+    *, stop: threading.Event | None,
+) -> None:
+    """Find the media that still owe work: new files, work that a start without a runtime blocked, pending pages."""
     try:
         from .writer_lease import get_manager
 
@@ -1679,11 +1707,11 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
         # A shutdown ended the reconcile between two files; the next start finishes it. The worker
         # started above still belongs to the runtime, which stops it.
         log.info("media worker startup discovery stopped by shutdown")
-        return worker
+        return
     except Exception as exc:  # noqa: BLE001 - startup discovery is best-effort
         log.warning("media worker startup discovery failed: %s", exc)
     if worker is None:
-        return None
+        return
     try:
         # This start has a runtime, so the work a start without one blocked is owed again. The
         # reconcile above skips that work: each artifact already has a job. A blocked row cannot
@@ -1700,7 +1728,6 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
         log.info("media worker startup scan stopped by shutdown; the next start finishes it")
     except Exception as exc:  # noqa: BLE001 - startup scan is best-effort
         log.warning("media worker startup scan failed: %s", exc)
-    return worker
 
 
 def _create_media_worker(vault_root: Path) -> Any | None:
