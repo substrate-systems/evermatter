@@ -265,7 +265,7 @@ After a save, Python serves the map that it built before until its next one is r
 
 The notice of failed saves SHALL be judged apart from the rest. When the first two replies differ in it, the core SHALL answer once more for that notice alone, and its first reply SHALL still be the one that is compared in all else.
 
-Until Python has answered, the difference SHALL neither confirm nor clear a wrong reply. When Python cannot answer without the earlier map, the pair SHALL count as not compared, by a reason of its own. A page that the core's reply names, that Python's reply does not name, and that the release step did not let go SHALL count at once as a difference in what a caller may see. A name in the reply is of no page only when the reply itself shows that: the map and its parts by topic, an entry for a project without the path of a page, and a value in a row of a released collection that is not spelled as a reference or a path of a page. Any other name SHALL count as a page.
+Until Python has answered, the difference SHALL neither confirm nor clear a wrong reply. When Python cannot answer without the earlier map, the pair SHALL count as not compared, by a reason of its own. A page that the core's reply names, that Python's reply does not name, and that the release step did not let go SHALL count at once as a difference in what a caller may see. A name in the reply is of no page only when the reply itself shows that: the map and its parts by topic, an entry for a project without the path of a page, and a value in a row of a released collection that is not spelled as a reference or a path of a page. Any other name SHALL count as a page, and so SHALL the reference of a profile, for the page that it is about.
 
 The second reads SHALL run after the caller has its reply, and one at a time. Between two of them for recalls that the core did not serve there SHALL be a pause that grows with the time that Python took. A recall that comes within the pause SHALL wait for its turn and SHALL then be compared, and SHALL NOT hold up the second read of another command, or take the place of a copy of one. The second reads SHALL leave the maps that Python holds and builds for its callers as they were.
 
@@ -349,7 +349,7 @@ While a read command is `on`, the core's reply SHALL leave only after the gate s
 
 ### Requirement: Python answers when the core does not
 
-While a read command is `on`, Python SHALL answer each request that the core cannot answer, answers late, or gets while it is gone or of another release than the service. The wait before Python starts SHALL have a fixed bound. A request that Python has received for its caller SHALL NOT be sent again. A restart with the switch at `off` SHALL bring every request back to Python.
+While a read command is `on`, Python SHALL answer each request that the core cannot answer, answers late, or gets while it is gone or of another release than the service. The wait before Python starts SHALL have a fixed bound. A request that Python has received for its caller SHALL NOT be sent again. The core SHALL learn with each request when that wait ends, and SHALL leave no record of use for a request that Python answers. A core that ends SHALL first hand over the records of use of the replies that have left, within the time that its end may take. A restart with the switch at `off` SHALL bring every request back to Python.
 
 #### Scenario: The core hangs
 
@@ -357,6 +357,16 @@ While a read command is `on`, Python SHALL answer each request that the core can
 - **THEN** Python answers, and the caller has lost no more than that bound
 - **AND** Python gets the request once
 - **AND** a receipt that the core still commits can stand beside Python's, and no reply leaves without one
+
+#### Scenario: The core wakes up after Python answered
+
+- **WHEN** the core's process stood still, and gets or finishes a request after the wait for it has ended
+- **THEN** its reply goes to nobody, and the read stands once in the record of use
+
+#### Scenario: The core ends beside a busy Python
+
+- **WHEN** the core ends while Python has not yet taken the records of use of replies that have left
+- **THEN** the core waits for Python to take them, within a fixed bound, and then ends
 
 #### Scenario: An engine of another release is installed
 

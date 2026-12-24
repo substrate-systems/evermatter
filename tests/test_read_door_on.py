@@ -216,6 +216,96 @@ def test_a_read_waits_for_an_engine_that_is_out_of_time_three_times_and_then_not
                     f" read after {until} tries the door again")
 
 
+def leaves_a_row(attempt):
+    """An engine whose read has a row of the call ledger for the worker."""
+    attempt.leave("call", row={})
+    return mcp(REPLY)
+
+
+@pytest.fixture
+def offered(on, monkeypatch):
+    """One read as the ingress offered it to a door that stood still, once the worker has answered it. Asks the door for it
+    ``until`` a moment, in seconds from now, or as the ingress said."""
+    gate, kept = on.gate, []
+
+    async def stands_still(scope, receive, _send):
+        messages = [await receive()]
+        while messages[-1].get("more_body"):
+            messages.append(await receive())
+        kept.append((scope, messages))
+        await out_of_time()
+
+    async def ask(until="as the ingress said") -> bytes:
+        with monkeypatch.context() as short:
+            short.setattr(read_door, "BUDGET_MS", 40)
+            short.setattr(read_door, "SILENCE_MS", 10)
+            short.setattr(on, "gate", stands_still)
+            assert await on.read() == "door_silent" and on.in_worker == ["read_page"]
+        [(scope, messages)] = kept
+        sent, left = [], iter(messages)
+        if until != "as the ingress said":
+            headers = [pair for pair in scope["headers"] if pair[0] != read_door.UNTIL_HEADER]
+            said = [] if until is None else [(read_door.UNTIL_HEADER, f"{time.monotonic() + until:.4f}".encode())]
+            scope = {**scope, "headers": headers + said}
+
+        async def receive():
+            return next(left)
+
+        async def send(message):
+            sent.append(message)
+
+        await gate(scope, receive, send)
+        return dict(sent[0]["headers"])[read_door.OUTCOME_HEADER]
+
+    return ask
+
+
+def test_a_door_that_wakes_up_after_the_worker_answered_reads_and_records_nothing(on, offered):
+    """Catches one request that stands twice in the call ledger, and so in every count of reads: the machine stood still,
+    the worker answered, and the door that woke up answered nobody and left its own rows of it."""
+    async def scenario():
+        async with on:
+            on.engine = leaves_a_row
+            assert (await offered()).startswith(b"pass late ")
+            assert on.in_door == [] and on.recorded == []
+            assert await on.read() == "served" and len(on.recorded) == 1, "control: a read in time leaves its row"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("until", "way"), [(0.05, b"pass late "), (10, b"served"), (None, b"served")],
+                         ids=["the worker answers meanwhile", "in time", "a launcher that says no time"])
+def test_a_reply_leaves_only_while_the_ingress_waits_for_it(on, offered, until, way):
+    """Catches a door that got its request late and counts its time from then: by its own clock the reply is early, and
+    the worker answers already."""
+    async def slowly(attempt):
+        await asyncio.sleep(0.1)
+        return leaves_a_row(attempt)
+
+    async def scenario():
+        async with on:
+            on.engine = slowly
+            assert (await offered(until)).startswith(way)
+
+    asyncio.run(scenario())
+    assert on.in_door == ["read_page"] and len(on.recorded) == (way == b"served")
+
+
+def test_a_read_runs_until_its_rows_are_in_the_queue(on, monkeypatch):
+    """Catches a door that ends between a reply and its rows: the caller got the reply, and no row says so."""
+    assert DOOR.idle()
+    found = []
+    monkeypatch.setattr(DOOR.link, "record", lambda intents: found.append((len(intents), DOOR.idle())))
+
+    async def scenario():
+        async with on:
+            on.engine = leaves_a_row
+            assert await on.read() == "served"
+
+    asyncio.run(scenario())
+    assert found == [(1, False)] and DOOR.idle()
+
+
 def passes_for(reason):
     def passed(attempt):
         attempt.reason = reason
