@@ -1,15 +1,15 @@
 # Read-path conformance scoreboard
 
 This package scores Evermatter's read operations (`read`, `records`, `recall`, `search`, and the lookups `browse`,
-`dataset`, `connect`, `address`, `review` and `suggest`) twice per case: once through Python, served in-process through the public MCP tool door (the oracle), and once through
+`dataset`, `connect`, `address`, `review`, `suggest`, `lists`, `registry_reads` and `map`) twice per case: once through Python, served in-process through the public MCP tool door (the oracle), and once through
 the Rust engine `evermatter-read`. It reports, per operation and per case, whether the engine's reply and
 write intents match Python's. Porting work picks one failing diff class at a time from the table.
 
 ## Run the public half
 
-The public half builds six invented fixture vaults through public write commands and serves the
-cases of `public_cases.jsonl` that name each. A case of `open` is served in `nested` too, and one of `shelf` in
-`nested-shelf`, as `<id>@nested`, so every operation is compared in both layouts that a vault can have. Nothing touches a real vault or a real state root.
+The public half builds eight invented fixture vaults through public write commands and serves the
+cases of `public_cases.jsonl` that name each. A case of `open` is served in `nested` too, one of `shelf` in
+`nested-shelf` and one of `works` in `nested-works`, as `<id>@nested`, so every operation is compared in both layouts that a vault can have. Nothing touches a real vault or a real state root.
 
 | Fixture | Mode | What it is for |
 |---|---|---|
@@ -18,6 +18,8 @@ cases of `public_cases.jsonl` that name each. A case of `open` is served in `nes
 | `nested` | store | All that `open` holds, a source, and a collection with a row that cites one of the pages, in the layout that keeps them in a folder inside a larger vault. |
 | `shelf` | store | What the lookups ask for: linked pages, an entity that a page names in its words alone, a relation label that no registry has, two datasets, a source with a web address, and a page whose comments carry tags. |
 | `nested-shelf` | store | The same in the nested layout. |
+| `works` | store | A plan of three levels with a saved view, for the query of one plan and the list of all plans. |
+| `nested-works` | store | The same in the nested layout. |
 | `file` | file | A file-mode vault, the case the plan's D3 keeps in Python. It has no collection store, so the engine is never asked and its cases end `uncompared:engine_no_store`. |
 
 A store-mode fixture is built the way the product's own store tests build one: the child process serves the
@@ -168,6 +170,24 @@ rows, so run it only on a snapshot with its own state root, never on a live vaul
 The corpus rows are `{op, tool, args, ts}`. The runner refuses an `--out` inside a git work tree unless git
 ignores it. Every output holds real content (case arguments, replies, example diffs) and stays in the
 private directory. The private scoreboard has no committed baseline.
+
+## Draw lookups for a real store
+
+Few recorded calls are lookups. `drawn.py` draws them from a copy's store file: `KINDS` names, for each kind, the
+drawer, the engine's operation, the function of `evermatter.commands` that takes the same arguments, and the parts of the
+frame. The same seed gives the same requests, and a request carries only what the store holds. Keep what it draws
+as private as the copy.
+
+| Kind | Public call | Setting of its door |
+|---|---|---|
+| `links` | `connect_memory`, `suggest-links` | `EVERMATTER_READ_DOOR_CONNECT_MEMORY` |
+| `note` | `compile_source` | `EVERMATTER_READ_DOOR_COMPILE_SOURCE` |
+| `tags` | `review_memory`, `provenance` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+| `history` | `review_memory`, `evolution` by `path` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+| `topics` | `review_memory`, `evolution` by `query` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+
+A new kind is ready when a store at rest gives 1,000 different requests, and when Python answers each one twice with the
+same bytes. Folders, datasets, connections and web addresses have no drawer here yet.
 
 ## Limits to know
 

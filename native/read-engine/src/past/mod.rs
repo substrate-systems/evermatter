@@ -1,6 +1,6 @@
 //! `record_memory` and `plan_memory` with the action `history`: the earlier versions of one row that the store keeps,
 //! newest first, for the vault owner. Python's path is `collection_store.preview.dispatch` -> `history.row_history`.
-//! `proof` proves the store's chain first, `row` names the row and renders the page, and `times` folds the row's
+//! `collection::proof` proves the store's chain first, `row` names the row and renders the page, and `times` folds the row's
 //! timeline. A wrong answer here is a false past, so whatever this port cannot prove goes back to Python.
 
 use std::cell::RefCell;
@@ -19,7 +19,6 @@ use crate::rows::{Descriptor, Layout};
 use crate::sha256;
 use crate::store::Control;
 
-mod proof;
 mod row;
 mod times;
 
@@ -166,8 +165,13 @@ impl<'a> Reads<'a> {
 }
 
 fn tagged_layout(text: &str, table: String) -> Option<Retained> {
+    tagged_fields(text).map(|fields| Retained::Tagged { table, fields })
+}
+
+/// The fields that a descriptor of `typed-v1` names, in their order.
+pub(crate) fn tagged_fields(text: &str) -> Option<Vec<String>> {
     let Tagged { version, fields } = serde_json::from_str(text).ok()?;
-    (version == 1).then_some(Retained::Tagged { table, fields })
+    (version == 1).then_some(fields)
 }
 
 fn native_layout(text: &str, table: String, collection: &str, generation: i64) -> Option<Retained> {
@@ -204,7 +208,7 @@ fn object(row: &Row, at: usize) -> Result<Vec<(String, J)>, Fault> {
 }
 
 /// `typed_storage.decode_row` for `typed-v1`, whose values come sorted by their names.
-fn tagged(row: &Row, first: usize, fields: &[String]) -> Result<Vec<(String, J)>, Fault> {
+pub(crate) fn tagged(row: &Row, first: usize, fields: &[String]) -> Result<Vec<(String, J)>, Fault> {
     let mut values = Vec::new();
     for (at, name) in fields.iter().enumerate() {
         if let Some(value) = tagged_value(row.get(first + 2 * at)?, row.get_ref(first + 2 * at + 1)?)? {

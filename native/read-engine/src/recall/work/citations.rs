@@ -93,7 +93,7 @@ impl Part for Cited {
                 vec![count.clone(), ("cited_by".to_owned(), J::Arr(kept.collect()))]
             });
             // The citations first, then the count alone, then nothing.
-            for (added, records) in whole.map(|whole| (whole, records)).into_iter().chain([(vec![count], Vec::new())]) {
+            for added in whole.into_iter().chain([vec![count]]) {
                 let size = pyjson::sorted(&J::Obj(added.clone()))?.len() as i64;
                 if draft.used + size > draft.limit {
                     continue;

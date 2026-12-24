@@ -47,6 +47,7 @@ RECEIPT_SECONDS = 0.1
 _OPERATIONS: dict[str, tuple[str, dict[str, Any]]] = {  # nosemgrep: ep-word-set -- the commands this protocol ports
     "read_memory": ("read", {"path": "evermatter://memory/00000000-0000-4000-8000-000000000000"}),
     "record_memory": ("records", {"action": "query", "collection": "evermatter-door-warm-up"}),
+    "plan_memory": ("collection", {"action": "inspect", "collection": "evermatter-door-warm-up"}),
     "ask_memory": ("search", {"query": "evermatter-door-warm-up"}),
     "activate_context": ("recall", {"turn": "evermatter-door-warm-up"}),
     "browse_memory": ("browse", {"path": "evermatter-door-warm-up", "mode": "list"}),
@@ -55,6 +56,11 @@ _OPERATIONS: dict[str, tuple[str, dict[str, Any]]] = {  # nosemgrep: ep-word-set
     "inspect_source_url": ("address", {"url": "https://evermatter.invalid/door-warm-up"}),
     "review_memory": ("review", {"mode": "evolution", "path": "evermatter-door-warm-up"}),
     "compile_source": ("suggest", {"sources": ["evermatter-door-warm-up"]}),
+    "manage_memory_file": ("lists", {"operation": "list", "path": "evermatter-door-warm-up"}),
+    "schema_memory": ("registry_reads", {"operation": "history", "subject": "relations"}),
+    "viewer_map": ("map", {"max_nodes": 1}),
+    "inspect_name_drift": ("drift", {"limit": 1}),
+    "episode_memory": ("episode", {"action": "inspect", "episode": "evermatter-door-warm-up"}),
 }
 #: A name that no page has. The engine has to list the vault's folders before it can say so.
 _NO_PAGE = {"path": "evermatter-door-warm-up"}
@@ -68,6 +74,9 @@ _slots = threading.BoundedSemaphore(read_door.SLOTS)
 #: A search, a recall or a lookup can hold a slot far longer than a page read does, so one slot is always left to the
 #: other reads.
 _long = threading.BoundedSemaphore(read_door.SLOTS - 1)
+#: How long the second look of a comparison waits for its slots. With the budget of a copy it has to end before the ingress
+#: stops waiting for the result (``read_door.SETTLE_SECONDS``).
+REPEAT_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -166,14 +175,18 @@ def _slot(command: str, root: Path) -> Iterator[tuple[read_gate.Window, read_gat
     from . import foreground_signal
     from .read_door_process import DOOR
 
-    lease = None if DOOR.link is None else DOOR.link.lease
-    if lease is None:
-        raise Pass("no_lease")
+    attempt, asked = read_door.ATTEMPT.get(), time.monotonic()
+    repeat = attempt is not None and attempt.repeat
     with ExitStack() as held:
         for slots in (_slots,) if _asks(command) is None else (_long, _slots):
-            if not slots.acquire(blocking=False):
+            if not slots.acquire(timeout=max(0.0, asked + REPEAT_SECONDS - time.monotonic()) if repeat else 0.0):
                 raise Pass("slots")
             held.callback(slots.release)
+        if repeat:  # Nobody waits for this read, and its budget is for the read itself.
+            attempt.started += time.monotonic() - asked
+        lease = None if DOOR.link is None else DOOR.link.lease  # the newest one, after a wait
+        if lease is None:
+            raise Pass("no_lease")
         runtime_dir = runtime_state.worker_directory()
         opened = time.monotonic()
         DOOR.window_opened(opened)
@@ -216,8 +229,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
 
     started = time.monotonic()
     _forget(root)
-    records, search, recall = (command.name == name for name in (
-        "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
+    records = command.name in read_door.COLLECTIONS
+    search, recall = (command.name == name for name in (read_door_search.COMMAND, read_door_recall.COMMAND))
     asks = _asks(command.name)
     held = _Held(
         window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root))
@@ -279,15 +292,10 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 raise Pass("reply_too_large")
             attempt.timings["filter"] = (time.monotonic() - filtering) * 1000
 
-            @contextmanager
-            def admit() -> Iterator[None]:
-                _recheck(attempt, held, root)
-                yield
-
             receipt = time.monotonic()
             allowance = request_budget.ReadCheckpoint(
                 request_budget.RequestBudget(seconds=RECEIPT_SECONDS), bound_disclosure=True)
-            # First, so that a pass writes no receipt at all; then again inside the append, under the receipt lock.
+            # First, so that a pass writes no receipt at all; then again inside each append (`_checked_write`).
             _recheck(attempt, held, root)
             if attempt.rehearsal:
                 raise Pass("rehearsed")
@@ -299,8 +307,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                         with receipts._receipt_lock(root):  # noqa: SLF001 - the append's own lock
                             _recheck(attempt, held, root)
                     else:
-                        egress.emit_boundary_receipt(
-                            collector, admit=admit, write=_written_and_noted(attempt) if attempt.sampled else None)
+                        egress.emit_boundary_receipt(collector, write=_checked_write(attempt, held, root))
             except (egress.ReceiptUnavailableError, receipts.ReceiptError, request_budget.ReadBudgetExhausted):
                 raise Pass("receipt") from None
             attempt.timings["receipt"] = (time.monotonic() - receipt) * 1000
@@ -319,13 +326,19 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     return result
 
 
-def _written_and_noted(attempt: read_door.Attempt) -> Callable[..., None]:
-    """Write a receipt, and note what it says for the comparison of this read with the worker's."""
+def _checked_write(attempt: read_door.Attempt, held: _Held, root: Path) -> Callable[..., None]:
+    """Write a receipt of the reply once the release check holds under the receipt lock, however long the wait for that
+    lock was. A sample's receipt is also noted, for the comparison with the worker's read.
+
+    The check goes with every receipt. ``egress`` would put it on the receipt of a page alone, and without a policy the
+    only one due says that a credential was masked. The check's time counts against the receipt's own deadline.
+    """
     from .governance import receipts
 
-    def write(root: Path, **event: Any) -> None:
-        receipts.append_event(root, **event)
-        attempt.note_receipt(root, **event)
+    def write(vault_root: Path, **event: Any) -> None:
+        receipts.append_event(vault_root, **event, admit=lambda: _recheck(attempt, held, root))
+        if attempt.sampled:
+            attempt.note_receipt(vault_root, **event)
 
     return write
 
@@ -429,12 +442,15 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
     given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
     reserved_ms = RELEASE_MS + engine.hard_bound_ms
     digests = {"connector_boundary": held.boundary, "governance": held.governance}
+    waits_until = time.monotonic() + (attempt.remaining_ms() - reserved_ms - ENGINE_MS) / 1000
     answers = None
     if command.name in read_door.LOOKUPS:
         operation, args = read_door_lookups.question(command.name, given)
-        looked, more = read_door_lookups.frame_state(operation, args, root)
+        with _store_view(root) if operation == read_door_lookups.PLANS else nullcontext():
+            looked, more = read_door_lookups.frame_state(
+                operation, args, root, lambda: _saves_pending(root, None, waits_until))
         state = {**_read_state(root), **looked}
-    elif command.name != "record_memory":
+    elif command.name not in read_door.COLLECTIONS:
         if command.name == read_door_search.COMMAND:
             given.pop("deep", None)  # the engine finds the hits, and `packed` adds their pack
         args, state = _page_frame(command, root, given)
@@ -445,8 +461,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
             state["recall"], files = read_door_recall.frame_state(root, args)
             more, answers = [*more, *files], read_engine_recall_day.answers(root, args.get("purpose"))
     else:
-        waits_until = time.monotonic() + (attempt.remaining_ms() - reserved_ms - ENGINE_MS) / 1000
-        args, state = _records_frame(root, given, waits_until)
+        operation, args, state = _records_frame(command.name, root, given, waits_until)
     store = connection.store_path(root)
     files = {path.name: read_engine_client.file_identity(path)
              for path in (store, deferred_index.store_path(root), *(store.parent / name for name in more))
@@ -508,31 +523,49 @@ def _read_state(root: Path, **parts: bool) -> dict[str, Any]:
         root, surface_kind="mcp" if surface is None else surface.surface, **parts)}
 
 
-def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The arguments and the state that the engine reads records by. ``waits_until`` ends every wait, and Python then
-    answers: the engine gives a whole answer or none."""
+def _saves_pending(root: Path, collection: Any, waits_until: float) -> int:
+    """How many saves of the caller's login are still queued, which is none: what waits past ``waits_until`` passes."""
     from .collection_store import runtime
-    from .command_surface import serves_no_rendered
 
-    while saves := runtime.owed_to_request(root, given.get("collection")):
+    while saves := runtime.owed_to_request(root, collection):
         if time.monotonic() >= waits_until:
             raise Pass("saves_pending")
         time.sleep(SAVES_LOOK_SECONDS)
     if saves is None:
         raise Pass("saves_unknown")
+    return saves
+
+
+def _records_frame(command: str, root: Path, given: dict[str, Any], waits_until: float) -> tuple[
+        str, dict[str, Any], dict[str, Any]]:
+    """The engine's operation for this read of a collection, with the arguments and the state that it reads by.
+    ``waits_until`` ends every wait, and Python then answers: the engine gives a whole answer or none."""
+    from . import collection_profiles, read_engine_collection_state, read_engine_past_state
+    from .command_surface import serves_no_rendered
+
+    operation, plans = read_door.collection_operation(given), command != "record_memory"
+    kind = collection_profiles.PLANNING_PROFILE if plans else collection_profiles.RECORDS_PROFILE
+    saves = _saves_pending(root, given.get("collection"), waits_until)
+    if operation != "records":
+        state = (read_engine_past_state.state if operation == "past"
+                 else read_engine_collection_state.collection_frame_state)
+        with _store_view(root):
+            return operation, given, {
+                **_read_state(root), operation: state(root, given, profile=kind.name, pending_saves=saves)}
     listed = given == {"action": "inspect"}
-    with _store_view(root) if listed else nullcontext():
-        return given, {"records": read_engine_client.records_frame_state(
-            root, given, flat=serves_no_rendered(), pending_saves=saves,
-            unreflected=_unreflected(root, waits_until) if listed else None)}
+    with _store_view(root) if listed or plans else nullcontext():
+        records = read_engine_client.records_frame_state(
+            root, given, flat=plans or serves_no_rendered(), pending_saves=saves, profile=kind.name,
+            unreflected=_unreflected(root, kind.name, waits_until) if listed else None)
+        return operation, given, {**(_read_state(root) if plans else {}), "records": records}
 
 
-def _unreflected(root: Path, until: float) -> dict[str, int | None]:
+def _unreflected(root: Path, profile: str, until: float) -> dict[str, int | None]:
     """How many notes each collection of a list waits for."""
     budget = request_budget.RequestBudget(seconds=until - time.monotonic())
     try:
         with request_budget.checking(request_budget.ReadCheckpoint(budget)):
-            return read_engine_client.unreflected_counts(root)
+            return read_engine_client.unreflected_counts(root, profile)
     except request_budget.ReadBudgetExhausted:
         raise Pass("deadline") from None
 
@@ -628,7 +661,7 @@ def _calls(command: str) -> list[str]:
     from .public_surface import DOORS, public_surface
     from .public_tools import TOOLS
 
-    if command not in read_door.LOOKUPS:
+    if command not in (*read_door.LOOKUPS, *read_door.COLLECTIONS):
         return [_tool(command)]
     reads = DOORS["read"]
     alone = [tool.name for tool in TOOLS.values() if tool.effect == "read" and command in dict(tool.claims)]
@@ -700,25 +733,21 @@ def prime() -> str | None:
 
 
 def _list_folders(read: Callable[[], str]) -> str | None:
-    """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all,
-    ``unfinished`` where the reads ran out first, else what the engine says of its listing. One that keeps none walks
-    for each read, so it gets one at most. None when it could not be asked."""
-    reason = None
+    """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all, else
+    what the engine says of its listing: ``unfinished`` where the reads ran out first, or where a folder ends each walk.
+    An engine that keeps none walks for each read, so it gets one at most. None when it could not be asked."""
     try:
         engine = read_engine_client.client()
         for _ in range(LISTING_READS):
             if engine.listing() == "walks":
                 break
-            reason = read()
-            if reason != "deadline":
+            if read() != "deadline":
                 break
         listing = engine.listing()
     except Exception:  # noqa: BLE001 - only a warm-up; the first read that needs the listing makes it
         log.warning("the read door could not have the vault's folders listed", exc_info=True)
         return None
-    if listing != "kept":
-        return listing
-    return "warmed" if reason == "name_unresolved" else "unfinished"
+    return "warmed" if listing == "kept" else listing
 
 
 def routes() -> read_door.Routes:
@@ -734,7 +763,7 @@ def shadowed() -> read_door.Routes:
     return read_door.Routes(
         {call: command for command in commands for call in _calls(command)},
         {f"/api/{name}": command for command in commands
-         for name in (command, *(() if command in read_door.LOOKUPS else (_tool(command),)))})
+         for name in (command, *(() if command in (*read_door.LOOKUPS, "plan_memory") else (_tool(command),)))})
 
 
 def unserved_surface(name: str, arguments: dict[str, Any]) -> str:

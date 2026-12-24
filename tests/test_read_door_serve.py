@@ -18,6 +18,7 @@ from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_vault_store_availability import LEASE_ENV, _enter_store_mode
 
 from evermatter import (
+    access,
     call_ledger,
     cli_ops,
     client_saves,
@@ -41,7 +42,7 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
-from evermatter.governance import egress, principal, raw_protection
+from evermatter.governance import egress, principal, raw_protection, receipts
 from evermatter.read_door_process import DOOR
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -78,7 +79,7 @@ def ask(vault, tmp_path, monkeypatch):
     emit = egress.emit_boundary_receipt
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, sampled=False, intents=()):
+              shadow=False, sampled=False, repeat=False, intents=()):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
@@ -95,7 +96,7 @@ def ask(vault, tmp_path, monkeypatch):
             monkeypatch.setattr(egress, "emit_boundary_receipt", emitted)
             monkeypatch.setattr(
                 read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=request))
-            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow, sampled=sampled)
+            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow, sampled=sampled, repeat=repeat)
             attempts.append(attempt)
             token = read_door.ATTEMPT.set(attempt)
             receipts.clear()
@@ -356,21 +357,14 @@ def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
     assert [sorted(frame["state"]) for frame in ask.frames] == [["read"]]
 
 
-def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, vault, monkeypatch):
-    """Catches a reply that was read for an owner from whom nothing is withheld, and leaves for one who has rules now."""
-    _deny_unrelated_folder_to_owner(vault)  # A policy is what makes the released page's own receipt due.
-    assert door(OTHER)[0] == "served"
-    ends = lambda: monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *_who, **_how: False)  # noqa: E731
-    assert door(OTHER, before_append=ends)[::2] == ("governance_moved", [])
-
-
 @pytest.mark.parametrize(("reasons", "engine_says", "told"), [
-    (["deadline", "deadline", "name_unresolved"], ["none", "kept", "kept", "kept"], "warmed"),
-    (["deadline"] * 5, ["none", *["kept"] * 5], "unfinished"),
+    (["deadline", "deadline", "name_unresolved"], ["none", "unfinished", "unfinished", "kept"], "warmed"),
+    (["deadline"] * 5, ["none", *["unfinished"] * 5], "unfinished"),
+    (["name_unresolved"], ["none", "unfinished"], "unfinished"),
     (["deadline"], ["none", "walks", "walks"], "walks"),
     ([], ["walks", "walks"], "walks"),
     (["governance"], ["none", "none"], "none"),
-], ids=["ends", "never ends", "refused by the system", "refused before", "no read may be answered"])
+], ids=["ends", "never ends", "ended by a folder", "refused by the system", "refused before", "no read may be answered"])
 def test_a_door_that_warms_up_has_the_folders_listed(ask, vault, monkeypatch, reasons, engine_says, told):
     """Catches a start of the door without the listing, one that asks for it without end, and one that has an engine
     without a listing walk the vault for each try."""
@@ -401,6 +395,87 @@ def test_a_page_that_is_only_counted_holds_the_read_back_once_it_is_withheld(ask
     assert ask(*asked)[0] == "served"
     assert ask(*asked, meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("governance_moved", [])
     assert ask(*asked)[0] == "served", "control: the page that it shows is not withheld"
+
+
+def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, vault, monkeypatch):
+    """Catches a reply that was read for an owner from whom nothing is withheld, and leaves for one who has rules now."""
+    _deny_unrelated_folder_to_owner(vault)  # A policy is what makes the released page's own receipt due.
+    assert door(OTHER)[0] == "served"
+    ends = lambda: monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *_who, **_how: False)  # noqa: E731
+    assert door(OTHER, before_append=ends)[::2] == ("governance_moved", [])
+
+
+def _exclude_unrelated_folder(vault):
+    access.access_config_path(vault).write_text("excluded: [Notes/Unrelated]\n", encoding="utf-8")
+
+
+def _receipts_written(vault):
+    logs = sorted((vault / "Knowledge Base/_Governance").glob("events/*/*.jsonl"))
+    return [json.loads(line)["event_type"] for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("rule", [_exclude_unrelated_folder, _deny_unrelated_folder_to_owner], ids=["access file", "policy"])
+def test_a_rule_that_lands_while_the_receipt_waits_for_its_lock_holds_the_page_back(door, vault, rule):
+    """Catches a page that leaves under a rule which withholds it. Without a policy its only receipt says that a credential
+    was masked. Another writer holds the receipt lock after the door's first check, and the rule lands in that wait."""
+    assert door()[0] == "served"
+    assert _receipts_written(vault) == ["credential_block"]
+    holds = threading.Event()
+
+    def other_writer():
+        with receipts._receipt_lock(vault):
+            holds.set()
+            rule(vault)
+
+    writer = threading.Thread(target=other_writer)
+
+    def meets_the_other_writer():
+        writer.start()
+        assert holds.wait(60)
+
+    assert door(before_append=meets_the_other_writer)[::2] == ("governance_moved", [])
+    writer.join(60)
+    assert _receipts_written(vault) == ["credential_block"], "the worker answers, and writes its own"
+
+
+def test_a_rule_that_lands_between_two_receipts_leaves_no_word_that_a_page_left(door, vault, monkeypatch):
+    """Catches a receipt for a page that the door kept back, where a reply needs two: one says that a credential was
+    masked, which the door did, and the other that the page left."""
+    _deny_unrelated_folder_to_owner(vault)
+    assert door(OTHER)[0] == "served"
+    assert _receipts_written(vault) == ["credential_block", "disclosure"]
+    append = receipts.append_event
+
+    def then_a_rule(*args, **how):
+        append(*args, **how)
+        _exclude_unrelated_folder(vault)
+
+    monkeypatch.setattr(receipts, "append_event", then_a_rule)
+    assert door(OTHER)[::2] == ("governance_moved", [])
+    assert _receipts_written(vault) == ["credential_block", "disclosure", "credential_block"]
+
+
+@pytest.mark.parametrize("gone", ["_access.yaml", "_Governance/rules/unrelated-owner.yaml", "_Governance/rules"])
+def test_a_rule_that_was_away_while_the_engine_read_holds_the_reply_back(ask, vault, gone):
+    """Catches a reply that was read while a rule was away. An editor saves by a delete and a write, and the rule is back
+    with the same bytes before the reply leaves. No record names the page that it withholds, which is only counted."""
+    _exclude_unrelated_folder(vault)
+    _deny_unrelated_folder_to_owner(vault)
+    asked = ("read_memory", {"path": OTHER},
+             {"path": OTHER, "body": "# Deploy", "cited_by": {"state": "ready", "items": [], "count": 7}}, [{"path": OTHER}])
+    assert ask(*asked)[0] == "served"
+    place = vault / "Knowledge Base" / gone
+
+    def away_and_back():
+        if place.is_dir():
+            place.rename(place.with_name("away")).rename(place)
+        else:
+            rule = place.read_bytes()
+            place.unlink()
+            place.write_bytes(rule)
+
+    assert ask(*asked, meanwhile=away_and_back)[::2] == ("governance_moved", [])
+    assert ask(*asked)[0] == "served", "control: the rule itself does not hold this reply back"
 
 
 @pytest.mark.parametrize("change", [("store", "other", 7), ("store", "instance", 8), None])

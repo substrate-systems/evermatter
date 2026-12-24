@@ -46,6 +46,7 @@ from evermatter import vault as vault_module
 from evermatter.collection_store import connection, schema
 from evermatter.governance import principal
 from evermatter.read_door_process import DOOR
+from evermatter.vocabulary import instances, registry_specs
 
 # The surface that serves the public tools: which spelling a reply uses for its links depends on it.
 _PUBLIC = capabilities.ActiveSurfaceDescriptor(
@@ -53,7 +54,6 @@ _PUBLIC = capabilities.ActiveSurfaceDescriptor(
 # The commands whose reads the door gives to an engine, by the engine's name for the operation. It serves no other.
 _COMMANDS = {op: SimpleNamespace(name=name) for name, (op, _) in read_door_serve._OPERATIONS.items()}  # noqa: SLF001
 SERVED = frozenset(_COMMANDS)
-_LOOKUPS = frozenset(op for op, command in _COMMANDS.items() if command.name in read_door.LOOKUPS)
 # How long a case may take past the door's own bound: a loaded machine is not a difference between two replies.
 SPARE_SECONDS = 5.0
 GRANT_EPOCH = 1
@@ -80,7 +80,8 @@ def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]
 
     That is the index's reference, a collection's identity in the store, as a reference or by itself, the reference of a
     row of the collection, and each text of the reply with a link that Python resolves to the page. An overview names a
-    file by its place below the folder, or by its name beside the folder's place.
+    file by its place below the folder, or by its name beside the folder's place. A reply about a registry names the
+    owner's page of it by the registry's subject.
     """
     names = {path: [ref] if ref else [] for path, ref in memory_refs.ReferenceIndex(vault).refs_for_paths(paths).items()}
     with closing(sqlite3.connect(f"file:{connection.store_path(vault)}?mode=ro", uri=True, timeout=5)) as link:
@@ -101,6 +102,11 @@ def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]
             path = f"{reply['root']}/{place}".lstrip("/")
             if path in names:
                 names[path] += [place, place.rpartition("/")[2]]
+    subject = reply.get("subject") if isinstance(reply, dict) else None
+    if isinstance(subject, str) and (spec := registry_specs().get(subject)) is not None:
+        path = instances.selected_overlay(vault, spec)
+        if path in names:
+            names[path].append(subject)
     return names
 
 
@@ -267,21 +273,22 @@ class Engine:
     async def ask(self, op: str, leaf: dict[str, Any], call: Callable[[], Awaitable[Any]]) -> Answer:
         """The engine's answer to the owner, the only caller whose reads the door gives to an engine.
 
-        A recall, a lookup, and a search whose hits the door packs, are asked through ``call``, the server's own call of
+        A recall, a lookup, a read of a plan, and a search whose hits the door packs, are asked through ``call``, the server's own call of
         the tool. A lookup's record without a part stands for a page that decided something and that the reply need not
         name, so Python's reply cannot be asked for it. So does the page that the call itself names, such as the one that
         links are suggested for. The parity test of its operation compares those.
         """
-        if op != "recall" and op not in _LOOKUPS and not leaf.get("deep"):
+        told = read_door.answers_as_the_command(_COMMANDS[op].name, leaf)
+        if op != "recall" and not told and not leaf.get("deep"):
             return self._asked(op, leaf)
         try:
             answer, reply = await _called(self._client, op, call)
         except read_door_serve.Pass as passed:
             return Answer("fallback", passed.reason, None, [], [], None, {})
-        if op in _LOOKUPS:
+        if told:
             named = set(_words(leaf))
             answer = replace(answer, records=[record for record in answer.records if record["path"] not in named
-                                              and (record["fragment"] or record["whole"])])
+                                              and (record["fragment"] or record.get("whole"))])
         return _answered(answer, reply)
 
     def _asked(self, op: str, leaf: dict[str, Any]) -> Answer:

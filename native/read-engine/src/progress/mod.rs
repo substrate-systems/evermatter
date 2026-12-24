@@ -15,9 +15,12 @@ use crate::calendar::{self, Day};
 use crate::cells::Memo;
 use crate::filters::{Filter, Op};
 use crate::json::J;
-use crate::links::{self, Links, SCHEMES};
+use crate::links::{self, Links};
+#[cfg(test)]
+use crate::links::SCHEMES;
 use crate::protocol::{Reason, Record, Reply, Request, Status};
 use crate::read;
+use crate::records::plans::{placed, referenced, Lists, Rules, PLANNING};
 use crate::records::{self, Collection, Kind, Name, Query, Spec, PENDING_CREATE, RECORD_ID};
 use crate::store::{Control, Window, STORE_FILE};
 
@@ -71,155 +74,6 @@ struct Limits {
     nodes: usize,
 }
 
-/// What an item of a plan may hold (`planning.normalize_item`), and which items the review takes. An item that these
-/// rules do not take can still be one that Python reads.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Rules {
-    /// The fields whose values the registry governs. A stored value stays readable whatever the registry says of it.
-    governed: Vec<String>,
-    /// Those that an item has to have, and what an area may not have.
-    required: Vec<String>,
-    not_in_areas: Vec<String>,
-    /// The kinds of area.
-    areas: Vec<String>,
-    lifecycles: Vec<String>,
-    /// For each status, what an item of it may be.
-    standings: BTreeMap<String, Standing>,
-    /// The lifecycle, the status and the commitment of an item that the review takes, by field.
-    selected: BTreeMap<String, String>,
-    /// The fields that Python shows in the current scheme, however the plan spells them.
-    references: Vec<String>,
-    fields: Fields,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Standing {
-    lifecycle: Vec<String>,
-    commitment: Vec<String>,
-    horizon: Vec<String>,
-}
-
-/// The names of the fields that have a rule of their own.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fields {
-    title: String,
-    kind: String,
-    status: String,
-    lifecycle: String,
-    commitment: String,
-    horizon: String,
-    tags: String,
-    execution: String,
-    window: [String; 2],
-}
-
-/// Whether the value is a text of 1 to `most` bytes (`planning._bounded_string`).
-fn is_text(value: Option<&J>, most: usize) -> bool {
-    matches!(value, Some(J::Str(text)) if (1..=most).contains(&text.len()))
-}
-
-/// Whether the value is an object with these members, and perhaps `optional`.
-fn has_members(value: &J, members: &[&str], optional: Option<&str>) -> bool {
-    let J::Obj(entries) = value else { return false };
-    members.iter().all(|name| value.get(name).is_some())
-        && entries.iter().all(|(name, _)| members.contains(&name.as_str()) || optional == Some(name.as_str()))
-}
-
-/// `planning._EXECUTION_KIND`, of at most 64 characters.
-fn is_execution_kind(kind: &str) -> bool {
-    let is_part = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
-    kind.len() <= 64 && kind.starts_with(|first: char| first.is_ascii_lowercase()) && kind.split(['.', '_', '-']).all(is_part)
-}
-
-impl Rules {
-    /// Whether Python surely reads the stored item. `governed` says that the plan declares its motivation as a list.
-    fn reads(&self, item: &J, state: &State, governed: bool) -> bool {
-        let fields = &self.fields;
-        let text = |name: &str| if let Some(J::Str(text)) = item.get(name) { Some(text.as_str()) } else { None };
-        let one_of = |allowed: &[String], name: &str| text(name).is_some_and(|value| allowed.iter().any(|allowed| allowed == value));
-        let filled = |name: &String| text(name).is_some_and(|value| !value.is_empty());
-        if !is_text(item.get(&fields.title), 512) || !filled(&fields.kind) || !one_of(&self.lifecycles, &fields.lifecycle) {
-            return false;
-        }
-        if !self.governed.iter().all(|name| item.get(name).is_none() || filled(name)) {
-            return false;
-        }
-        if one_of(&self.areas, &fields.kind) {
-            if self.not_in_areas.iter().any(|name| item.get(name).is_some()) {
-                return false;
-            }
-        } else {
-            let standing = text(&fields.status).and_then(|status| self.standings.get(status));
-            let stands = standing.is_some_and(|standing| {
-                one_of(&standing.lifecycle, &fields.lifecycle)
-                    && one_of(&standing.commitment, &fields.commitment)
-                    && one_of(&standing.horizon, &fields.horizon)
-            });
-            if !stands || !self.required.iter().all(filled) {
-                return false;
-            }
-        }
-        self.reads_optional(item, state, governed)
-    }
-
-    /// `planning._validate_optional`.
-    fn reads_optional(&self, item: &J, state: &State, governed: bool) -> bool {
-        let days = self.fields.window.each_ref().map(|name| match item.get(name) {
-            None => Some(None),
-            Some(J::Str(text)) => calendar::iso_date(text).map(|day| Some(day.ordinal())),
-            Some(_) => None,
-        });
-        let [Some(start), Some(end)] = days else { return false };
-        if start.zip(end).is_some_and(|(start, end)| start > end) {
-            return false;
-        }
-        // The hierarchy's own fields.
-        let names_a_plan = |name: &String| match item.get(name) {
-            None => true,
-            Some(J::Str(text)) => {
-                let rest = SCHEMES.iter().find_map(|scheme| text.strip_prefix(scheme)).and_then(|rest| rest.strip_prefix("plan/"));
-                rest.and_then(|rest| rest.split_once('/')).is_some_and(|(plan, key)| read::canonical_uuid(plan) && read::canonical_uuid(key))
-            }
-            Some(_) => false,
-        };
-        if !self.references.iter().all(names_a_plan) {
-            return false;
-        }
-        let tagged = match item.get(&self.fields.tags) {
-            None => true,
-            Some(J::Arr(tags)) => {
-                tags.len() <= 32 && tags.iter().enumerate().all(|(at, tag)| is_text(Some(tag), 128) && !tags[..at].contains(tag))
-            }
-            Some(_) => false,
-        };
-        let list = |name: &str, most: usize, reads: &dyn Fn(&J) -> bool| match item.get(name) {
-            None | Some(J::Null) => true,
-            Some(J::Arr(entries)) => entries.len() <= most && entries.iter().all(reads),
-            Some(_) => false,
-        };
-        let names_a_page = |value: Option<&J>| matches!(value, Some(J::Str(text)) if referenced(text).is_some());
-        let is_evidence = |entry: &J| {
-            has_members(entry, &["collection", "role", "view"], None)
-                && names_a_page(entry.get("collection"))
-                && matches!(entry.get("role"), Some(J::Str(role)) if state.roles.contains(role))
-                && is_text(entry.get("view"), 128)
-        };
-        let is_execution = |entry: &J| {
-            has_members(entry, &["kind", "ref"], Some("label"))
-                && matches!(entry.get("kind"), Some(J::Str(kind)) if is_execution_kind(kind))
-                && is_text(entry.get("ref"), 2048)
-                && (entry.get("label").is_none() || is_text(entry.get("label"), 256))
-        };
-        tagged
-            && list(&state.evidence, state.limits.evidence, &is_evidence)
-            && list(&self.fields.execution, 16, &is_execution)
-            && (!governed || list(&state.motivation, state.limits.motivation, &|entry| names_a_page(Some(entry))))
-    }
-}
-
 /// Why an entry has no answer (`plan_progress.UNAVAILABLE_REASONS`), but for the two that this port never settles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Missing {
@@ -253,6 +107,7 @@ pub struct Admitted {
     records: records::State,
     state: State,
     rules: Rules,
+    lists: Lists,
     today: Day,
     selector: Option<Name>,
     /// The most items that the reply shows.
@@ -278,12 +133,6 @@ struct Item {
     evidence: Vec<Binding>,
     /// The references as the plan holds them, each with the id in it.
     motivation: Vec<(String, String)>,
-}
-
-/// The id in a reference to a page or a collection. None for a spelling that Python reads by other rules.
-fn referenced(text: &str) -> Option<&str> {
-    let id = SCHEMES.iter().find_map(|scheme| text.strip_prefix(scheme))?.strip_prefix("memory/")?;
-    read::canonical_uuid(id).then_some(id)
 }
 
 /// The decisions that read no store.
@@ -315,7 +164,14 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         return Err(Reason::BadFrame);
     }
     let today = calendar::iso_date(&records.day.today).ok_or(Reason::BadFrame)?;
-    Ok(Admitted { read, records, state, rules, today, selector, limit })
+    let lists = Lists {
+        evidence: state.evidence.clone(),
+        motivation: state.motivation.clone(),
+        roles: state.roles.clone(),
+        most_evidence: state.limits.evidence,
+        most_motivation: state.limits.motivation,
+    };
+    Ok(Admitted { read, records, state, rules, lists, today, selector, limit })
 }
 
 /// The collection and the limit that the call names. Python ignores the other arguments that this mode does not read,
@@ -351,24 +207,6 @@ fn arguments(args: &Value, state: &State, ref_prefix: &str) -> Result<(Option<Na
     Ok((selector, limit))
 }
 
-/// The vault keeps its pages in the store, at a place that this port reads.
-fn placed(vault: &read::Vault) -> Result<(), Reason> {
-    if !vault.store_mode {
-        return Err(Reason::FileMode);
-    }
-    let root = Path::new(&vault.root);
-    let prefix = vault.managed_prefix.strip_suffix('/').unwrap_or(&vault.managed_prefix);
-    let named = match vault.layout.as_str() {
-        "nested" => read::plain_segment(prefix),
-        "root" => prefix.is_empty(),
-        _ => false,
-    };
-    if vault.custody || !named || !root.is_absolute() || Path::new(&vault.managed) != root.join(prefix) {
-        return Err(Reason::VaultLayout);
-    }
-    Ok(())
-}
-
 /// One collection as the store lists it.
 struct Listed {
     id: String,
@@ -377,8 +215,6 @@ struct Listed {
     derived: bool,
 }
 
-/// The type of a plan, as the store names it.
-const PLANNING: &str = "planning";
 const RECORDS: &str = "records";
 /// `structured_collections._MAX_DISCOVERY_CANDIDATES`. Python refuses to list more.
 const MAX_COLLECTIONS: usize = 512;
@@ -542,7 +378,7 @@ impl<'a> Review<'a> {
     /// Refuse a plan with an item that Python could refuse to read, since it then counts the whole plan as unavailable
     /// (`planning._validate_authorized_snapshot`).
     fn readable(&self, query: &Query, collection: &Collection, governed: bool) -> Result<(), Reason> {
-        let Admitted { state, rules, .. } = self.admitted;
+        let Admitted { rules, lists, .. } = self.admitted;
         let mut ids = query
             .conn
             .prepare("SELECT row_id FROM items WHERE collection_id=? ORDER BY row_id")
@@ -557,7 +393,7 @@ impl<'a> Review<'a> {
                 return Err(Reason::Deadline);
             }
             let (_, item) = query.stored_row(&mut statement, collection, row_id)?;
-            if !rules.reads(&item, state, governed) {
+            if !rules.reads(&item, lists, governed) {
                 return Err(Reason::PageUnported);
             }
         }

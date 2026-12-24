@@ -27,11 +27,14 @@
 //!   block shows labels that Python reads from other pages.
 //! * `log`: the stored frame and every row in the log's order.
 //! * `summary`: the overview page of the rows' count, and the page of each saved view that `records::saved` reads.
+//! * `history`: the main page and the numbered pages of the collection's events (`browse::history`). The collection's
+//!   whole chain of events is proved first, with every stored version that they name (`history.verify`). All pages of a
+//!   collection come from one pass over its events, and the file is compared by its digest.
 //!
 //! # What is refused
 //!
-//! * `history`: Python first proves the collection's whole chain of events and every stored version that they name
-//!   (`history.verify`), and shows the page only then. No row of the store says that this proof holds.
+//! * A `history` page whose chain does not prove, or of an event or a row that `browse::history` does not read as Python
+//!   does, and a file at the path of a page that the history does not have.
 //! * `held`: the bytes of a correction that waits for its owner.
 //! * A file with an earlier identity of the store, and an original from before the migration: Python counts both, by
 //!   evidence of their own, and here the render differs.
@@ -45,6 +48,7 @@ use serde::Deserialize;
 
 use crate::calendar;
 use crate::cells::{Fault, Memo};
+use crate::collection::proof;
 use crate::fold;
 use crate::json::{float_repr, J};
 use crate::protocol::{Reason, Record};
@@ -55,8 +59,14 @@ use crate::sha256;
 use crate::store::Control;
 use crate::yaml::{self, Y};
 
+use super::history::{History, Pages};
+
 /// The refusal of a file that is not proven.
 const UNPROVEN: Reason = Reason::CollectionShape;
+
+/// The fragment of a file that the reply only counts. The door reads the fragment of each file of an overview as JSON, the
+/// place of a file that the reply names.
+const NO_PLACE: &str = "null";
 
 /// A collection as the frame names it: whether the store may speak for it, and the paths that are its own
 /// (`authority._owned_regions`), each with whether it holds a whole tree.
@@ -109,24 +119,34 @@ pub struct Layer<'a> {
     conn: &'a Connection,
     control: &'a Control,
     entries: &'a [Entry],
+    controls: &'a [String],
+    store: &'a proof::Identity,
     regions: Vec<Vec<(String, bool)>>,
     identity: OnceCell<(String, String)>,
     read: RefCell<HashMap<usize, Option<std::rc::Rc<Collection>>>>,
+    histories: RefCell<HashMap<usize, std::rc::Rc<Pages>>>,
     memo: Memo,
     records: RefCell<Vec<Record>>,
     told: RefCell<BTreeSet<usize>>,
 }
 
 impl<'a> Layer<'a> {
-    pub fn new(conn: &'a Connection, control: &'a Control, entries: &'a [Entry]) -> Result<Layer<'a>, Reason> {
+    pub fn new(
+        conn: &'a Connection,
+        control: &'a Control,
+        entries: &'a [Entry],
+        controls: &'a [String],
+        store: &'a proof::Identity,
+    ) -> Result<Layer<'a>, Reason> {
         let regions = entries
             .iter()
             .map(|entry| entry.regions.iter().map(|(path, tree)| Ok((key(path)?, *tree))).collect())
             .collect::<Result<_, Reason>>()?;
         Ok(Layer {
-            conn, control, entries, regions,
+            conn, control, entries, controls, store, regions,
             identity: OnceCell::new(),
             read: RefCell::default(),
+            histories: RefCell::default(),
             memo: Memo::default(),
             records: RefCell::default(),
             told: RefCell::default(),
@@ -201,6 +221,14 @@ impl<'a> Layer<'a> {
             return Err(UNPROVEN);
         }
         let collection = self.collection(at)?;
+        if published.kind == "history" {
+            // The digest that the row states is the file's own, by the test above.
+            if self.history(at)?.digest(path) != published.digest.as_deref() {
+                return Err(self.unproven());
+            }
+            self.tell(at, &collection, path)?;
+            return Ok(true);
+        }
         let rendered = match published.kind.as_str() {
             "manifest" if path == collection.path => self.manifest(&collection)?,
             "item" => self.item(&collection, path, published.row.ok_or(UNPROVEN)?)?,
@@ -223,7 +251,7 @@ impl<'a> Layer<'a> {
                 path: collection.path.clone(),
                 unit: collection.id.clone(),
                 revision: collection.generation,
-                fragment: String::new(),
+                fragment: NO_PLACE.to_owned(),
                 whole: false,
             });
         }
@@ -231,7 +259,7 @@ impl<'a> Layer<'a> {
             path: path.to_owned(),
             unit: path.to_owned(),
             revision: 0,
-            fragment: String::new(),
+            fragment: NO_PLACE.to_owned(),
             whole: false,
         });
         Ok(())
@@ -347,6 +375,17 @@ impl<'a> Layer<'a> {
         collection.stored =
             Stored::open(self.conn, id, &collection.encoding).map_err(|error| self.failed(error))?;
         Ok(Some(collection))
+    }
+
+    /// Every page of a collection's history, from one pass over its events.
+    fn history(&self, at: usize) -> Result<std::rc::Rc<Pages>, Reason> {
+        if let Some(known) = self.histories.borrow().get(&at) {
+            return Ok(known.clone());
+        }
+        let history = History { conn: self.conn, control: self.control, controls: self.controls, store: self.store };
+        let pages = std::rc::Rc::new(history.pages(&self.entries[at].id)?);
+        self.histories.borrow_mut().insert(at, pages.clone());
+        Ok(pages)
     }
 
     /// `views._manifest_view`.

@@ -39,12 +39,13 @@ class Folders(NamedTuple):
     patterns: str
     records: str
     evidence: str
+    planning: str
 
 
 FOLDERS = {
-    ROOT: Folders("Insights", "Patterns", "Records", "Evidence"),
+    ROOT: Folders("Insights", "Patterns", "Records", "Evidence", "Planning"),
     NESTED: Folders("Knowledge Base/Notes/Insights", "Knowledge Base/Notes/Patterns", "Knowledge Base/Records",
-                    "Knowledge Base/Evidence"),
+                    "Knowledge Base/Evidence", "Knowledge Base/Planning"),
 }
 
 
@@ -62,9 +63,9 @@ def _delivery(item: str, date: str, quantity: int) -> Step:
     }
 
 
-def _served(collection: str) -> Step:
+def _served(collection: str, reads: str = "query_records") -> Step:
     """`build` goes on once this read of a new collection is answered: until then a save by its title is refused."""
-    return "query_records", {"collection": collection}
+    return reads, {"collection": collection}
 
 
 # A body long enough that a read pages it, built from invented sentences.
@@ -165,6 +166,71 @@ def _charts(at: Folders) -> Sequence[Step]:
         _chart("second", "Breakwater chart", depth=0.2),
         _chart("third", "Inner basin chart", checked="2026-02-11", depth=0.3),
         _chart("fourth", "Outer shoal chart"),
+    )
+
+
+# A plan of three levels, with a saved view of its own.
+_WORKS = "00000000-0000-4000-8000-0000000000c3"
+_WORKS_MANIFEST = f"""---
+type: collection
+evermatter_id: {_WORKS}
+title: Harbor works
+semantic_profile: planning
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+views:
+  open: {{query: {{filters: {{status: active}}, columns: [title, due], sort_by: due}}}}
+item_schema:
+  natural_key: [title]
+  fields:
+    title: {{type: string, required: true}}
+    kind: {{type: string}}
+    status: {{type: string}}
+    lifecycle: {{type: string}}
+    commitment: {{type: string}}
+    horizon: {{type: string}}
+    parent: {{type: string}}
+    due: {{type: date}}
+    metres: {{type: number}}
+---
+"""
+
+
+def _work(title: str, kind: str, *, below: bool = False, status: str = "active", **fields: Any) -> Step:
+    """An item of the plan. One that goes ``below`` another names the item that the step before it read."""
+    arguments = {
+        "collection": "Harbor works", "why": "Invented work for the conformance fixtures.",
+        "item": {"title": title, "kind": kind, "status": status, "commitment": "committed", "horizon": "quarter", **fields},
+    }
+    if not below:
+        return "add_plan_item", arguments
+    return "add_plan_item", lambda replies: {**arguments, "item": {
+        **arguments["item"], "parent": f"evermatter://plan/{_WORKS}/{replies[-1]['rows'][0]['plan_id']}"}}
+
+
+def _item(title: str) -> Step:
+    return "query_plan_items", {
+        "collection": "Harbor works", "filters": [{"column": "title", "op": "eq", "value": title}]}
+
+
+def _works(at: Folders) -> Sequence[Step]:
+    return (
+        ("manage_memory", {"operation": "plans.create", "arguments": {
+            "manifest_path": f"{at.planning}/Harbor works/_collection.md", "manifest_text": _WORKS_MANIFEST,
+            "why": "Invented works for the conformance fixtures.",
+        }}),
+        _served("Harbor works", "query_plan_items"),
+        _work("Mend the breakwater", "outcome", due="2026-09-01", metres=40.5),
+        _item("Mend the breakwater"),
+        _work("Bring the stone", "initiative", below=True, due="2026-05-02", metres=9),
+        _item("Bring the stone"),
+        _work("Hire a barge — 港口", "work-item", below=True, status="blocked", due="2026-04-01"),
+        _work("Paint the beacon", "outcome", metres=1.0),
     )
 
 
@@ -309,12 +375,14 @@ FIXTURES: dict[str, Fixture] = {
                     *_trashed(at), *JUST_SAVED), STORE, NESTED),
     "shelf": Fixture(lambda at: SHELF, STORE),
     "nested-shelf": Fixture(lambda at: SHELF, STORE, NESTED),
+    "works": Fixture(_works, STORE),
+    "nested-works": Fixture(_works, STORE, NESTED),
     "file": Fixture(lambda at: (*OPEN_PAGES, *RECORDS), FILE),
 }
 
 
 # A vault in the nested layout that holds all that the root vault holds: each case of the one is asked of the other too.
-NESTED_TWIN = {"open": "nested", "shelf": "nested-shelf"}
+NESTED_TWIN = {"open": "nested", "shelf": "nested-shelf", "works": "nested-works"}
 
 
 def _moved(value: Any) -> Any:
@@ -349,7 +417,7 @@ def steps(name: str, layout: str | None = None) -> Sequence[Step]:
 # after it has answered, and until then a save that names the collection is refused as if there were none.
 # Never add `MUTATION_ACKNOWLEDGEMENT_PENDING`: that write may have landed, and a resend would save it twice.
 _NOT_YET = ("MUTATION_WARMING", "COLLECTION_STORE_BUSY")
-_READ = "query_records"
+_READS = ("query_records", "query_plan_items")
 # A proposal of rules records the files that the rules would cover, and its commit is refused when these have changed since.
 # The store writes a saved page's file after it has answered, so the file of a page that an earlier step saved can come in
 # between. The refusal says that nothing was saved, and the person then reviews a new proposal, as the build does.
@@ -378,7 +446,7 @@ async def build(call: Call, name: str, layout: str | None = None) -> list[dict[s
         refusal = refusal if isinstance(refusal, dict) else {}
         code, wait = refusal.get("code"), (refusal.get("retry") or {}).get("after_s") or 1
         is_outdated = code == _REVIEW_AGAIN and resolved.get("operation") == "governance.commit"
-        if not (code in _NOT_YET or is_outdated or tool == _READ) or waited[number] + wait > _WAIT_SECONDS:
+        if not (code in _NOT_YET or is_outdated or tool in _READS) or waited[number] + wait > _WAIT_SECONDS:
             raise RuntimeError(f"fixture {name}: step {number + 1}, {tool}, was refused after {waited[number]}s of retries: "
                                f"{outcome.reply!r:.900}")
         print(f"fixture {name}: {tool} was refused with {code}, resending in {wait}s: {refusal.get('diagnostics')}",

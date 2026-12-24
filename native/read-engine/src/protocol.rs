@@ -223,6 +223,8 @@ pub enum Op {
     Connect,
     Progress,
     Drift,
+    Map,
+    Lists,
     Read,
     Dataset,
     Records,
@@ -233,6 +235,7 @@ pub enum Op {
     Review,
     Past,
     Episode,
+    RegistryReads,
 }
 
 /// A device and inode pair. A file replaced by rename gets a new one, which is what the window checks.

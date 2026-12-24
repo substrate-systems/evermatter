@@ -506,8 +506,8 @@ class ReadEngineClient:
         )
 
     def listing(self) -> str | None:
-        """What the engine says of the vault's folder listing: ``kept``, also where the walk has not ended yet, ``walks``
-        while every read walks, ``busy`` or ``none``. Raises ``EngineFailure``."""
+        """What the engine says of the vault's folder listing: ``kept``, ``unfinished`` where the last walk did not come to
+        its end, ``walks`` while every read walks, ``busy`` or ``none``. Raises ``EngineFailure``."""
         return probe(self.socket_path).get("listing")
 
     # -- the store grant ---------------------------------------------------------------------------------
@@ -735,14 +735,19 @@ def boundary_digest(vault_root: str | os.PathLike[str]) -> str:
 def _access_frame(root: Path) -> dict[str, Any]:
     """The access file, with its stamp when the worker's own load says that it hides no page.
 
-    The stamp is taken first, so a file that changed after it no longer matches where the engine looks.
+    The stamp is taken first, so a file that changed after it no longer matches where the engine looks. A file that
+    the worker cannot use gets a stamp that no file has, because the reply then needs the worker's warning to the owner
+    and because a link without a target looks like no file to the engine.
     """
     from . import access
 
     stamp = access.policy_file_stamp(root)
     _fingerprint, tiers, closed = access.unbounded_policy_state(root)
+    file = str(access.access_config_path(root))
+    if access.unread_rules(root) is not None:
+        return {"file": file, "harmless": [-1] * 5}
     harmless = isinstance(stamp, tuple) and not closed and not tiers["excluded"]
-    return {"file": str(access.access_config_path(root)), "harmless": list(stamp) if harmless else None}
+    return {"file": file, "harmless": list(stamp) if harmless else None}
 
 
 def _history_frame(root: Path) -> dict[str, Any]:
@@ -925,6 +930,9 @@ def _released_whole(root: Path) -> bool:
     from . import access
     from .governance import decisions, egress, policy, principal
 
+    if access.unread_rules(root) is not None:
+        # Beside a fault each process keeps the rules that it knew, so the worker may close a folder that is open here.
+        return False
     who = principal.effective_principal()
     compiled = policy.load(root)
     _fingerprint, rules, blocked = access._policy_state(root)  # noqa: SLF001
@@ -939,16 +947,22 @@ def _released_whole(root: Path) -> bool:
 
 def governance_digest(vault_root: str | os.PathLike[str]) -> str:
     """The frame's ``digests.governance``: what ``state.records`` decided a release by, which the door re-checks
-    before it releases a reply."""
+    before it releases a reply.
+
+    The stamps of the rules' files are in it too. A rule that was away while the engine read, and is back with the same
+    bytes, leaves the content equal and the stamps not.
+    """
     import hashlib
 
     from . import access, layout
     from .governance import lifecycle, policy
 
     root = Path(vault_root)
+    # The stamps come first, so a file that changes after them no longer matches at the release.
+    stamps = access.policy_file_stamp(root), policy.files_stamp(root)
     fingerprint, _rules, blocked = access._policy_state(root)  # noqa: SLF001
-    parts = (layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
-             sorted(lifecycle.tombstoned_paths(root)))
+    parts = (stamps, layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
+             access.unread_rules(root), sorted(lifecycle.tombstoned_paths(root)))
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
 
 
@@ -979,8 +993,8 @@ def _zone_offsets(zone: dt.tzinfo, today: dt.date) -> tuple[tuple[int, int], ...
     return tuple(found)
 
 
-def unreflected_counts(vault_root: str | os.PathLike[str]) -> dict[str, int | None]:
-    """How many notes wait for a row, by the manifest path of each records collection in the store.
+def unreflected_counts(vault_root: str | os.PathLike[str], profile: str = "records") -> dict[str, int | None]:
+    """How many notes wait for a row, by the manifest path of each collection of this ``profile`` in the store.
 
     It compares notes with rows, which is the slow part of a list of collections. So a caller with a deadline runs it
     beside the frame, and passes nothing where it is not ready.
@@ -996,7 +1010,7 @@ def unreflected_counts(vault_root: str | os.PathLike[str]) -> dict[str, int | No
     def counts() -> dict[str, int | None]:
         with record_governance.authorization_pass(root):
             stored, _errors = preview.bound_writer(root).discover_collections(
-                authorize_path=authorize, semantic_profile="records")
+                authorize_path=authorize, semantic_profile=profile)
             found = due_state._collection_observation_coverages(  # noqa: SLF001
                 root, (manifest.path for manifest in stored), authorize_path=authorize,
                 manifests={manifest.path: manifest for manifest in stored})
@@ -1004,6 +1018,20 @@ def unreflected_counts(vault_root: str | os.PathLike[str]) -> dict[str, int | No
             manifest, found[manifest.path], held=0)["unreflected"] for manifest in stored}
 
     return runtime.read_slice(root, counts)
+
+
+def _plan_list_members(unreadable: list[Any]) -> str:
+    """As `_list_members`, for a list of the plans, which looks for no tracker."""
+    from . import capabilities
+    from .collection_profiles import PLANNING_PROFILE
+
+    route = capabilities.active_call_route("record_memory", {"action": "describe"})
+    return json.dumps({
+        "unreadable_manifests": [{"path": row.path, "error_code": row.code, "message": row.message}
+                                 for row in unreadable if row.semantic_profile in (None, PLANNING_PROFILE.name)],
+        "truncated": {"collections": False, "unreadable_manifests": False},
+        "contract_route": {"tool": route["tool"], "arguments": route["args"]},
+    }, ensure_ascii=False, separators=(",", ":"))
 
 
 def _list_members(root: Path, listing: Any, unreadable: list[Any]) -> str:
@@ -1029,9 +1057,44 @@ def _list_members(root: Path, listing: Any, unreadable: list[Any]) -> str:
     }, ensure_ascii=False, separators=(",", ":"))
 
 
+def _plans_state(root: Path, args: Mapping[str, Any], now: dt.datetime | None) -> dict[str, Any]:
+    """``state.records.plans``: what a query of a plan depends on beside a query of records. ``args`` are the leaf
+    arguments of `plan_memory`, and ``now`` is the time that the reply names; without it, the time of this call."""
+    import inspect
+
+    from . import plan_progress, planning, record_governance
+    from .collection_profiles import PLANNING_PROFILE
+    from .query_engine import runtime
+    from .read_engine_progress_state import _REPLY_CAPS, _rules
+
+    given = inspect.signature(planning.query).parameters
+    at = now if now is not None else dt.datetime.now(tz=dt.UTC)
+    return {
+        "key": PLANNING_PROFILE.item_id_property,
+        "generated_at": at.astimezone(dt.UTC).isoformat().replace("+00:00", "Z"),
+        "filters": json.dumps(args.get("filters") or [], ensure_ascii=False, separators=(",", ":")),
+        "defaults": {name: given[name].default for name in (
+            "limit", "lifecycle", "hierarchy_mode", "hierarchy_depth", "hierarchy_limit", "output_format")},
+        "every_lifecycle": "all",
+        "rules": _rules(root),
+        "parent": planning.HIERARCHY_FIELDS[0],
+        "first": json.dumps(record_governance._first_planning_collection_route(),  # noqa: SLF001
+                            ensure_ascii=False, separators=(",", ":")) if args.get("action") == "inspect" else None,
+        "lists": {
+            "evidence": plan_progress._EVIDENCE_FIELD,  # noqa: SLF001
+            "motivation": plan_progress._MOTIVATION_FIELD,  # noqa: SLF001
+            "roles": list(plan_progress.ROLES),
+            "most_evidence": plan_progress.MAX_EVIDENCE,
+            "most_motivation": plan_progress.MAX_MOTIVATION,
+        },
+        # Python reads a plan whole, then selects from it, and refuses a request that visits too many rows in all.
+        "limits": {**_REPLY_CAPS, "items": runtime.PROFILES["records"]["max_row_visits"] // 4},
+    }
+
+
 def records_frame_state(
     vault_root: str | os.PathLike[str], args: Mapping[str, Any], *, flat: bool, pending_saves: int,
-    unreflected: dict[str, int | None] | None = None,
+    unreflected: dict[str, int | None] | None = None, profile: str = "records", now: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """The frame's ``state.records``: the release, the limits and the owner's day that a records query reads by.
 
@@ -1043,6 +1106,10 @@ def records_frame_state(
     waiting (`StoreServer._await_own_writes`): the engine does not wait, and refuses while there are any
     (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the engine refuses a list without
     them (``deadline``).
+
+    ``profile`` is the type of the collections that the call reads. For "planning", ``args`` are the leaf arguments of
+    `plan_memory`, ``flat`` is true, ``now`` is as `_plans_state` says, and the engine also reads the frame's
+    ``state.read``.
     """
     from . import (
         collection_profiles,
@@ -1070,8 +1137,11 @@ def records_frame_state(
             root, owned, lambda path: record_governance._authorize(root, path),  # noqa: SLF001
             unreadable, listing=listing)
         # The engine lists the store's collections and refuses while one of them is not admitted yet.
-        listed = args.get("action") == "inspect" and not files
-        members = _list_members(root, listing, unreadable) if listed else None
+        # A list of plans says nothing of a register that is kept in files.
+        in_files = [manifest for manifest in files if profile == "records" or manifest.semantic_profile == profile]
+        listed = args.get("action") == "inspect" and not in_files
+        members = None if not listed else (
+            _list_members(root, listing, unreadable) if profile == "records" else _plan_list_members(unreadable))
     day = record_currency.owner_day(root)
     return {
         "flat": flat,
@@ -1083,7 +1153,7 @@ def records_frame_state(
         "tombstones": None if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones
         else sorted(value.casefold() for value in tombstones),
         "file_titles": sorted(vault.title_key(manifest.title) for manifest in files
-                              if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name),
+                              if manifest.semantic_profile == collection_profiles.profile_for(profile).name),
         "browse_hint": record_governance._BROWSE_HINT,  # noqa: SLF001
         "list": None if members is None else {"members": members, "unreflected": unreflected},
         "titles": {
@@ -1115,4 +1185,5 @@ def records_frame_state(
             "links_reserve": 2 * record_governance.LINKS_WITHOUT_PAGE_MAX_BYTES,
         },
         "day": {"today": day.today.isoformat(), "offsets": _zone_offsets(day.zone, day.today)},
+        **({"plans": _plans_state(root, args, now)} if profile == collection_profiles.PLANNING_PROFILE.name else {}),
     }

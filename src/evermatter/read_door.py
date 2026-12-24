@@ -28,12 +28,18 @@ from dataclasses import dataclass, field
 from typing import Any
 
 #: The rare reads: a folder, a dataset, how one page is connected, which Sources hold a web address, what a review finds,
-#: and a note prepared from its Sources. No public tool is one of them alone, so the public read tool carries them, each as
+#: a note prepared from its Sources, the files of a folder and the trash, a vocabulary registry, the map, the pages whose
+#: names follow no title, and an episode. No public tool is one of them alone, so the public read tool carries them, each
 #: an operation of its own (``Routes``).
 LOOKUPS = ("browse_memory", "query_dataset", "connect_memory", "inspect_source_url",  # nosemgrep: ep-word-set -- the commands this protocol ports
-           "review_memory", "compile_source")
+           "review_memory", "compile_source", "manage_memory_file", "schema_memory", "viewer_map",
+           "inspect_name_drift", "episode_memory")
+#: The reads of collections: records, and the plans.
+COLLECTIONS = ("record_memory", "plan_memory")  # nosemgrep: ep-word-set -- the commands this protocol ports
+#: The one of them whose reply names the bytes of its file (``read_door_shadow.Compared.read``).
+DATASET = "query_dataset"
 #: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context", *LOOKUPS)  # nosemgrep: ep-word-set -- the commands this protocol ports
+COMMANDS = ("read_memory", *COLLECTIONS, "ask_memory", "activate_context", *LOOKUPS)  # nosemgrep: ep-word-set -- the commands this protocol ports
 #: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
 RECALL = "activate_context"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
@@ -78,7 +84,7 @@ OWNER = "owner"
 BUDGET_MS = 1000
 #: The commands with a budget of their own: what a caller may wait for, and what a copy may take. A copy keeps nobody
 #: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
-BUDGETS_MS = {command: (1000, 5000) for command in ("ask_memory", RECALL, *LOOKUPS)}
+BUDGETS_MS = {command: (1000, 5000) for command in ("ask_memory", RECALL, "plan_memory", *LOOKUPS)}
 SILENCE_MS = 200
 #: What the door leaves of that wait for a finished reply to reach the ingress.
 SEND_MS = 10
@@ -186,6 +192,8 @@ class Attempt:
     shadow: bool = False
     #: The reply is compared with the worker's after it left, so the read also notes what a shadow notes.
     sampled: bool = False
+    #: The second look of a comparison. It waits for a slot, so that callers who hold them all cannot prevent it.
+    repeat: bool = False
     #: True once the caller proved to be the owner and the request one of the reads that this door answers.
     owners: bool = False
     #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by
@@ -492,11 +500,28 @@ def in_door() -> bool:
     return _dispatcher is not None
 
 
-def words_reply(command: str) -> bool:
-    """Whether the surface words the reply of this command, by the public names of its calls and its pages. It always
-    does in the worker. The engine words its replies itself, but for a lookup, which it answers as the command's own
-    function does."""
-    return not in_door() or command in LOOKUPS
+def collection_operation(arguments: Mapping[str, Any]) -> str:
+    """The engine's operation for this read of a collection: what it tells of one collection, the history of a row, or a
+    query of the rows, which is also what lists the collections."""
+    action = arguments.get("action")
+    if action == "history":
+        return "past"
+    if action == "describe" or action == "inspect" and arguments.get("collection") is not None:
+        return "collection"
+    return "records"
+
+
+def answers_as_the_command(command: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether the engine answers this read as the command's own function does. It words the replies to a read of pages or
+    records itself, by the public names of the calls and the pages, and no reply about a plan."""
+    return command in LOOKUPS or command in COLLECTIONS and (
+        command != "record_memory" or collection_operation(arguments) != "records")
+
+
+def words_reply(command: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether the surface words the reply of this call, by the public names of its calls and its pages. It always does in
+    the worker."""
+    return not in_door() or answers_as_the_command(command, arguments)
 
 
 def command_dispatcher() -> Callable[..., Any]:

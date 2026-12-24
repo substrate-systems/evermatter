@@ -10,7 +10,7 @@
 mod contract;
 mod coverage;
 mod linked;
-mod proof;
+pub(crate) mod proof;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -30,9 +30,6 @@ use crate::sha256;
 use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Y};
 use contract::Contract;
-
-/// The proofs of this process. They are kept by the identity of the store, not by the request.
-static PROOFS: proof::Proofs = proof::Proofs::new();
 
 /// The `collection` part of a request's state.
 #[derive(Debug, Deserialize)]
@@ -181,11 +178,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let (reply, records) = match &admitted.asked {
         Asked::Describe(text) => (text.clone(), Vec::new()),
         Asked::Inspect(named) => {
-            let store: proof::Identity = (
-                request.store.place(Path::new(STORE_FILE)),
-                request.store.store_id.clone(),
-                request.store.instance_id.clone(),
-            );
+            let store = proof::identity(request);
             let conn = window.read(Path::new(STORE_FILE))?;
             let inspection = Inspection {
                 conn,
@@ -275,13 +268,15 @@ impl Inspection<'_> {
         let collection = self.collection(named)?;
         self.untouched(&collection)?;
         self.decides(&collection.path, &collection.id, collection.generation);
-        let proof = proof::Proof { conn: self.conn, control: self.control, controls: &self.state.controls };
-        let proved = proof.verify(&PROOFS, store, &collection.id)?;
+        let proof = proof::Proof {
+            conn: self.conn, control: self.control, controls: &self.state.controls, broken: Reason::StoreError,
+        };
+        let proved = proof.verify(&proof::PROOFS, store, &collection.id, &[])?;
         // An audit that the collection brought with it has a status of its own (`history.audit`).
         if collection.legacy_audit.is_some() || (proved.generation, &proved.head) != (collection.generation, &collection.audit_head) {
             return Err(Reason::CollectionShape);
         }
-        let payload = self.payload(&collection)?;
+        let payload = self.payload(&collection, store)?;
         let records = self
             .decided
             .iter()
@@ -386,7 +381,7 @@ impl Inspection<'_> {
     }
 
     /// `_inspect_collection`, for a caller that nothing is withheld from.
-    fn payload(&mut self, collection: &Collection) -> Result<J, Reason> {
+    fn payload(&mut self, collection: &Collection, store: &proof::Identity) -> Result<J, Reason> {
         let contract = Contract::read(self, collection)?;
         let snapshot = records::token(&[
             "exomem-collection-generation:v1",
@@ -394,7 +389,7 @@ impl Inspection<'_> {
             &collection.generation.to_string(),
             collection.audit_head.as_deref().unwrap_or(""),
         ]);
-        let views = self.pending(collection)?;
+        let views = self.pending(collection, store)?;
         let held = self.held(collection)?;
         let mut diagnostics = contract.diagnostics(self)?;
         let saved_views = self.saved_views(collection, &contract, &snapshot)?;

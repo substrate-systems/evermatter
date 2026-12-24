@@ -296,7 +296,7 @@ class DuplicateArtifact:
     families: tuple[tuple[str, str], ...] = ()
     #: Whether this call added the requested family to the page.
     family_added: bool = False
-    #: The caller-provided fields the earlier page did not take, as `{field, provided, kept}` rows. Evidence only.
+    #: The caller-provided fields the earlier page did not take, as `{field, provided, kept}` rows.
     fields_not_applied: tuple[dict[str, str | None], ...] = ()
 
     def receipt(self, *, size: int | None, content_type: str | None) -> dict:
@@ -319,9 +319,9 @@ class DuplicateArtifact:
         }
 
     def evidence_fields(self) -> dict:
-        """`families`, `family_added` and `fields_not_applied` for an Evidence outcome; nothing for a Source."""
+        """`families`, `family_added` and `fields_not_applied` for an Evidence outcome; the last, where any, for a Source."""
         if not self.families:
-            return {}
+            return {"fields_not_applied": list(self.fields_not_applied)} if self.fields_not_applied else {}
         return {
             "families": [{"scope": scope, "category": category} for scope, category in self.families],
             "family_added": self.family_added,

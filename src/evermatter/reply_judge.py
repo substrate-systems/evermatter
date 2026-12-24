@@ -15,7 +15,9 @@ Each blocks the switch whatever else matches, so a case carries it beside its pa
 A class that is neither says that two replies differ and not whether a caller is misled. It blocks the
 switch as well, until somebody has explained it (`EXPLAINED`).
 
-Objects are compared as JSON compares them, without regard to key order; arrays are ordered.
+Objects are compared as JSON compares them, without regard to key order; arrays are ordered. A value is the same only
+when it is written the same: ``100`` is not ``100.0``, and ``1`` is not ``true``, although Python calls them equal
+(``same``).
 
 A page's own properties and a collection's own columns are keys of a reply too, and what their owner calls them is
 content. The scoreboard's cases are public, and it shows every key. A path that is kept from an owner's reply shows
@@ -76,7 +78,8 @@ _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter
     "signals", "skill", "skills",
 })
 # The fields of the lookups' replies that no type declares: a folder's overview, the connections of a page, the Sources
-# that hold a web address, what a review finds, and a note prepared from its Sources.
+# that hold a web address, what a review finds, a note prepared from its Sources, the trash and the held files, a vocabulary
+# registry, and the map.
 _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
     "binary", "bytes", "children_omitted", "counts", "depth", "dirs", "files_direct", "files_recursive", "frontmatter_pct",
     "junk", "kb", "largest", "markdown", "max_depth_seen", "md_links", "modified", "name_patterns", "oldest_unmodified",
@@ -95,6 +98,81 @@ _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own close
     "args", "candidate_status", "collection_folder", "domain", "excerpt_scope", "full_source_reads", "import_collection",
     "include_raw", "outline_markdown", "outline_scope", "preparation_route", "semantic_compilation", "source_excerpts",
     "source_kind", "suggested_connections", "suggested_note_type", "suggested_sources", "suggested_title", "tool", "warnings",
+    "trash_path", "meta_path", "original_path", "trashed_at", "file_count", "inbound_link_count_at_trash",
+    "force_orphan_used", "force_superseded_used", "allow_curated_used", "orphan_sidecars", "orphan_files",
+    "detected_at", "file", "exists", "store", "resolvable", "not_resolvable_because", "keep_mine_possible", "choices",
+    "item_version", "held_store_revision", "held_sha256", "resolve_with", "returned", "total", "revision",
+    "subject", "content_hash", "effective_digest", "entries", "save", "count_source", "version", "at", "operation",
+    "before_hash", "after_hash", "principal_kind", "principal", "added", "label", "description", "guidance", "parent",
+    "replaced_by", "aliases", "attributes", "verbs", "fields", "fixed_once_saved", "replacement_required",
+    "promotion",
+    "relation_type", "method", "evidence", "relation_label", "bullet", "options", "when_none_is_stated", "field",
+    "cosine", "shared_source", "shared_targets", "unit_ref", "other_unit_ref", "other_anchor", "other_relation",
+    "question", "relation_family", "authoring_units", "units", "matches", "model_suggestions_available", "mutated",
+    "source_path",
+    "available", "seed", "seeds", "documents", "body_truncated", "semantic_blocks", "graph", "provenance",
+    "supersession", "supersedes", "superseded", "superseded_by", "history", "neighborhood", "contradictions",
+    "tension", "truncation", "nodes", "edges", "profile", "included_relation_families", "excluded", "scope_violation",
+    "unregistered", "unit_status", "unit_filter_status", "source_anchor", "source_span", "source_hash", "direction",
+    "referenced_by", "max_nodes", "max_edges", "max_body_chars", "level", "line", "end_line", "start_line",
+    "categories", "kinds", "raw", "relations", "node_key", "src_key", "dst_key", "edge_key", "line_start", "line_end",
+    "metadata", "placeholder", "resolution", "fragment_resolution", "parent_relation", "parent_source_hash",
+    "registry_version", "registry_hash", "registry_findings", "registry_instance", "relation_registry_hash",
+    "relation_findings", "language_registry_hash", "extension_hash", "profile_hash", "entity_type", "entity_family",
+    "entity_type_fingerprint", "core_version", "parser_version", "record_type", "block_kind", "category", "identity",
+    "requested_relations", "resolved_relations", "reasons", "replacement", "terminal_replacement", "schema", "code",
+    "relation", "text",
+    "snapshot", "observed_at", "incoming_edges", "memory_ref", "page_type", "origin_date", "updated_date",
+    "relation_identity", "instance", "definition_key", "family", "presentation_role", "vocabulary", "eligible_nodes",
+    "eligible_edges", "observed_nodes", "observed_edges", "drawn_nodes", "drawn_edges", "ranking_complete", "stage",
+    "limit", "notice", "lag", "degraded",
+    "key", "max_comments", "omitted_candidate_count", "reporting_detail", "vault_id",
+    "arguments", "authored", "canonical", "category_key", "category_raw", "form", "immediate_replacement", "inverse", "match",
+    "object", "occurrence_key", "parent_generation", "predecessors", "requested_relation", "terms",
+})
+#: And of the reads of collections and episodes.
+_KEPT_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
+    # What is told of one collection and of a row's past.
+    "action", "affected_paths", "attempted_action", "audit", "capacity", "classification", "classification_basis",
+    "collection", "collection_id", "column", "columns", "committed", "contract", "corrects", "creation_transition",
+    "current", "date_column", "declarations", "definition", "depends_on", "descending", "effect_ordinal",
+    "effective_at", "effective_basis", "effects", "expected_container_hash", "expected_manifest_hash",
+    "field_release_basis", "filters", "format_version", "gaps", "held_at", "held_candidates", "held_id", "held_refs",
+    "held_view_corrections", "indexed", "item_key", "item_versions", "items", "legacy", "lifecycle_guards", "link",
+    "links", "manifest_hash", "not_indexed", "offset", "op", "order_by", "pending", "pending_refs", "pending_views",
+    "placement", "plans", "points", "prior", "projection", "properties", "reads", "references", "release",
+    "report_only", "retracted_version", "row_version", "saved_views", "schema_version", "select", "semantic_profile",
+    "sort_by", "source_bindings", "source_completeness", "source_snapshot", "sql", "sql_views", "storage", "strategy",
+    "timeline", "timeline_indexes", "unreadable", "unreflected", "unreflected_refs", "view_mode", "actor",
+    "after_item_hash", "before_item_hash", "committed_at", "generation_after", "generation_before",
+    "manifest_version_after", "manifest_version_before", "named_item_hash", "past_values", "placements",
+    "prev_event_hash", "request_hash", "retained", "revisions", "transition_id", "written_at",
+    # The review of the plans, and the names of the pages.
+    "bindings_executed", "bindings_truncated", "collections_scanned", "collections_unavailable", "derived",
+    "divergence", "evidence_bindings", "generated_at", "intent", "items_matched", "items_reviewed", "matched", "memory",
+    "mode", "motivation", "motivation_consulted", "motivation_refs", "motivation_resolved", "motivation_superseded",
+    "motivation_truncated", "motivation_unresolved", "observed", "plan_id", "plan_ref", "read_only", "resolved",
+    "resolved_bindings", "role", "unavailable", "unresolved_bindings", "unresolved_reason", "view", "complete",
+    "current_name", "no_usable_title", "pages", "planned_name", "refused", "refused_codes", "rename_next_batch",
+    "total_drifted",
+    # A query of a plan, and the list of all plans.
+    "agent_history", "child", "collection_version", "contract_route", "date_from", "date_to", "error_code",
+    "expand_children", "hierarchy", "hierarchy_depth", "hierarchy_limit", "hierarchy_mode", "links_without_page",
+    "manifest_path", "max_depth", "natural_key", "next_action", "output_format", "roots", "say", "storage_strategy",
+    "unresolved_links",
+    # An episode.
+    "about", "alternatives", "attempt", "attempt_history", "attempted", "attempts", "basis", "before", "binding",
+    "binding_manifest", "bound", "candidate_id", "candidate_key", "coverage_current", "covered_through_input_revision",
+    "current_precommit", "digest", "disposition", "disposition_input_revision", "distinct_candidates", "effect_digest",
+    "effect_history", "effect_revision", "entity_candidate", "episode", "episode_id", "execution",
+    "historically_covered_through", "input", "input_evidence", "input_revision", "input_revisions", "invocation_id",
+    "journal_digest", "latest_source_ref", "leaf_id", "leaf_identity", "leaf_ids", "leaf_key", "leaves", "material_key",
+    "materials", "next", "operation_id", "ordinal", "outcome_proof", "owner_audience_id", "parent_compensation_plan_id",
+    "pending_leaf_ids", "plan", "plan_fingerprint", "postcommit_attestations", "precommit_attestations",
+    "precommit_input_revision", "preimage_digest", "proposal", "proposal_revision", "readback", "readback_digest",
+    "receipt_digest", "receipts", "recovery", "recovery_current", "registry_ids", "result_digest",
+    "reviewed_through_input_revision", "root_hash", "route", "run_id", "sealed_plan", "sink", "sink_guidance",
+    "step_id", "steps", "support", "version_scheme",
 })
 
 
@@ -112,6 +190,7 @@ def _names() -> frozenset[str]:
         record_page,
         retrieval_models,
     )
+    from .vocabulary import registry_specs
 
     declared = (commands.GetResponse, retrieval_models.FindEnvelope, retrieval_models.PageHit)
     # A packet has no type; its projection keeps these.
@@ -120,8 +199,10 @@ def _names() -> frozenset[str]:
     made = (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit, list_directory.ListDirectoryResult,
             list_directory.DirectoryEntry, list_directory.SkippedEntry, query_data.QueryDataResult,
             query_data.ColumnProfile)
-    return (TRUTH_FIELDS | _FIELDS | _LOOKUP_FIELDS).union(
+    return (TRUTH_FIELDS | _FIELDS | _LOOKUP_FIELDS | _KEPT_FIELDS).union(
         *packet,
+        # What a registry can say of its entries, as each registry declares it.
+        *(spec.attributes for spec in registry_specs().values()),
         *(shape.__annotations__ for shape in declared),
         (field.name for shape in made for field in fields(shape)))
 
@@ -163,6 +244,11 @@ def _key(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
 
 
+def same(one: Any, other: Any) -> bool:
+    """Whether a caller reads the same in both, whatever the order of an object's keys."""
+    return _key(one) == _key(other)
+
+
 def _compare(python: Any, engine: Any, path: str, name: Callable[[Any], str]) -> Iterator[Diff]:
     py_type, en_type = _type(python), _type(engine)
     if py_type != en_type:
@@ -176,8 +262,8 @@ def _compare(python: Any, engine: Any, path: str, name: Callable[[Any], str]) ->
             yield from _compare(python[key], engine[key], f"{path}.{name(key)}", name)
     elif py_type == "array":
         yield from _compare_arrays(python, engine, f"{path}[]", name)
-    elif python != engine:
-        rounded = (py_type == "number" and path.rpartition(".")[2] in COMPUTED_SCORES
+    elif not same(python, engine):
+        rounded = (py_type == "number" and type(python) is type(engine) and path.rpartition(".")[2] in COMPUTED_SCORES
                    and abs(python - engine) < 1.5 * SCORE_PLACE)
         yield Diff(f"{path}:{'last_place' if rounded else 'value'}", f"python {_show(python)} / engine {_show(engine)}")
 
@@ -195,7 +281,7 @@ def _unmatched(items: list[Any], others: list[Any]) -> list[Any]:
 
 
 def _compare_arrays(python: list[Any], engine: list[Any], path: str, name: Callable[[Any], str]) -> Iterator[Diff]:
-    if python == engine:
+    if same(python, engine):
         return
     only_python, only_engine = _unmatched(python, engine), _unmatched(engine, python)
     if not only_python and not only_engine:

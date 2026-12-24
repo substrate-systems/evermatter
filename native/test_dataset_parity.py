@@ -1,7 +1,7 @@
 """Query datasets through Python and through the built read engine, and compare the replies.
 
-Python is the oracle: a query that the engine serves gives the reply of `commands.op_query_dataset` byte for byte, and
-each other query is refused with its named reason. The last test compares generated files and calls with a fixed seed.
+Python is the oracle: a query that the engine serves gives the reply of `commands.op_query_dataset` byte for byte, as the
+worker's MCP library hands it out, and each other query is refused with its named reason. The last test compares generated files and calls with a fixed seed.
 
 ``PYTHONPATH=src:tests:benchmarks:native pytest -p conftest native/test_dataset_parity.py``
 """
@@ -17,6 +17,7 @@ import random
 from pathlib import Path
 
 import pytest
+from pydantic_core import to_jsonable_python
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import engine_read, owner_frame, same_reply, store_vault
@@ -85,10 +86,10 @@ class Datasets:
         """Python's reply, once the engine has given the same one."""
         oracle = oracle or commands.op_query_dataset(self.root, **args)
         reply = reply or self.engine(args)
-        text = json.dumps(oracle, ensure_ascii=False)
-        # JSON has no key `None`: the oracle is compared as it goes out.
-        same_reply(json.loads(text), reply, shape)
-        assert json.dumps(reply.reply, ensure_ascii=False) == text, shape
+        # The library names the key `None` of a row that is longer than its header, and `json.dumps` would name it otherwise.
+        sent = to_jsonable_python(oracle)
+        same_reply(sent, reply, shape)
+        assert json.dumps(reply.reply, ensure_ascii=False) == json.dumps(sent, ensure_ascii=False), shape
         assert [(record["path"], record["unit"], record["whole"]) for record in reply.records] == [
             (args["path"], args["path"], True)], shape
         self.served += 1
@@ -210,7 +211,7 @@ def test_csv_rows_are_the_ones_python_gives(datasets):
         }
         for shape, source in files.items():
             rel = datasets.write(f"rows.{suffix}", text(source))
-            for args in ({}, {"columns": ["a", "a.b", "null"]}, {"sort_by": "a", "descending": True, "date_from": "2"}):
+            for args in ({}, {"columns": ["a", "a.b", "null", "None"]}, {"sort_by": "a", "descending": True, "date_from": "2"}):
                 datasets.same({"path": rel, **args}, f"{suffix}: {shape} {args}")
     limit = csv.field_size_limit()
     datasets.same({"path": datasets.write("wide.csv", f"a\n{'é' * limit}\n")}, "the longest field")
@@ -222,7 +223,8 @@ def test_csv_rows_are_the_ones_python_gives(datasets):
     datasets.same({"path": full, "limit": 5000}, "as many rows as Python parses")
     datasets.refused({"path": datasets.write("full.csv", "n\n" + "1\n" * (query_data.MAX_PARSED_ROWS + 1))}, "args_unported",
                      "one row more")
-    datasets.refused({"path": datasets.write("rest.csv", "null\n1,2\n")}, "page_unported", "two keys that JSON writes alike")
+    datasets.refused({"path": datasets.write("rest.csv", "None\n1,2\n")}, "page_unported", "two keys that go out alike")
+    datasets.same({"path": datasets.write("rest.csv", "null\n1,2\n")}, "a column called null beside the rest of its row")
 
 
 @LAYOUTS

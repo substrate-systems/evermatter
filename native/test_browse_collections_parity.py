@@ -314,7 +314,7 @@ def test_a_text_is_written_as_pythons_yaml_writes_it(shelf, stock):  # noqa: F81
     assert refused == dict.fromkeys(["...x", "\U0001f6a2 x", TEXTS[-1]], "collection_shape")
 
 
-def test_a_collection_of_the_store_shows_its_pages_and_leaves_its_history_to_python(shelf, stock):  # noqa: F811
+def test_a_collection_of_the_store_shows_its_pages_and_its_history(shelf, stock):  # noqa: F811
     folder = stock({"Tools": (manifest(TOOLS, 11, "Tools"), [HAMMER])})
     shelf.same({})
     text = manifest(TOOLS, 21, "Works", strategy="sqlite").replace("item_schema:\n", VIEWS.format() + "item_schema:\n")
@@ -327,9 +327,10 @@ def test_a_collection_of_the_store_shows_its_pages_and_leaves_its_history_to_pyt
     assert pages == ["_summary.md", "_view-all.md", "_view-heavy.md"]
     assert files(shelf.same({"path": f"{folder}/Works/Items"})) == 3
     assert files(shelf.same({"path": f"{folder}/Bare/Items"})) == 1
-    # Python proves a history page from the whole chain of events. The engine does not.
-    for args in ({}, {"path": folder}, {"path": f"{folder}/Works", "mode": "list"}, {"path": f"{folder}/Works"}):
-        shelf.refused(args, "collection_shape")
+    # Both prove the page of the history from the whole chain of events (`test_browse_history_parity`).
+    for args in ({}, {"path": folder}, {"path": f"{folder}/Works"}):
+        shelf.same(args)
+    assert "_history.md" in names(shelf.same({"path": f"{folder}/Works", "mode": "list"}))
     shelf.same({"path": f"{folder}/Tools"})
     page = shelf.root / folder / "Works/Items/_view-heavy.md"
     data = page.read_bytes()

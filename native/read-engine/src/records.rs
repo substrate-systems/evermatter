@@ -27,6 +27,7 @@ use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Y};
 
 pub(crate) mod aggregates;
+pub(crate) mod plans;
 pub(crate) mod saved;
 mod titles;
 
@@ -69,6 +70,8 @@ pub(crate) struct State {
     titles: Option<titles::Lookup>,
     /// For a query with an aggregate, what its reply depends on.
     pub(crate) aggregate: Option<aggregates::Reduction>,
+    /// For a call over the plans, what its reply depends on beside a query of records.
+    plans: Option<plans::Plans>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,6 +159,7 @@ enum Work {
     Query { args: Box<Args>, collection: Name },
     Title(titles::Wanted),
     List,
+    Plans(Box<plans::Admitted>),
 }
 
 impl State {
@@ -198,7 +202,12 @@ impl State {
 /// The decisions that read no store.
 pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     read::owner(request)?;
-    let state = State::released(&request.state, &request.digests)?;
+    let mut state = State::released(&request.state, &request.digests)?;
+    if let Some(plans) = state.plans.take() {
+        let today = calendar::iso_date(&state.day.today).ok_or(Reason::BadFrame)?;
+        let work = Work::Plans(Box::new(plans::admit(request, &state, plans)?));
+        return Ok(Admitted { state, today, work });
+    }
     let mut args: Args = serde_json::from_value(request.args.clone()).map_err(|_| Reason::ArgsUnported)?;
     let today = calendar::iso_date(&state.day.today).ok_or(Reason::BadFrame)?;
     let absent = |value: &Value| value.is_null() || *value == Value::Bool(false);
@@ -1425,7 +1434,8 @@ fn age_members(collection: &Collection) -> Vec<(String, J)> {
 
 pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Result<Reply, Reason> {
     let (reply, records) = match &admitted.work {
-        Work::List => list::serve(&admitted.state, window)?,
+        Work::List => list::serve(&admitted.state, "records", None, window)?,
+        Work::Plans(asked) => plans::serve(&admitted.state, admitted.today, asked, window)?,
         work => {
             let control = window.control();
             let query = Query {
@@ -1442,7 +1452,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
                 Work::Title(wanted) => {
                     titles::serve(&query, admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?, wanted)?
                 }
-                Work::List => unreachable!("a list opens its own reads"),
+                Work::List | Work::Plans(_) => unreachable!("a list and a query of plans open their own reads"),
             }
         }
     };

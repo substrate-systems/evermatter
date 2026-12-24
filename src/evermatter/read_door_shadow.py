@@ -25,8 +25,13 @@ more without that map, and the engine's first reply is compared with that answer
 
 A lookup also reads files that lie beside the store, such as a picture or a dataset, and nothing here can see that one of
 those came or went between the two reads. So the first difference of a lookup waits as well (``FILES_MOVED``): both read
-once more, and that result counts by the rules of any other read. Folder names and counts have no record, and a
+once more, and that result counts by the rules of any other read. The first difference of a reply that the door served
+counts until two equal replies explain it, because a caller has that reply. Folder names and counts have no record, and a
 difference in one is judged like that in any other field. The door serves no lookup that names a file without a record.
+
+A dataset may be written all the time, and both replies name the bytes that they were read from (``Compared.read``). Those
+decide, and no commit does. Two replies from other bytes are not compared. Two that differ and come from the same bytes
+are a difference, and so are two when each process read the same bytes twice.
 
 Some differences have a cause that is no fault of the engine: a worker without a list of the vault's titles, a cut to
 the caller's size, a search that was cut short. Such an excuse takes out of the comparison only the fields that its cause
@@ -44,14 +49,14 @@ import re
 import sqlite3
 import threading
 import time
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import __version__, read_door, reply_judge, sidecar_store, state_paths
+from . import __version__, read_door, reply_judge, reply_volatile, sidecar_store, state_paths
 from .write_intake_notice import NOTICE_KEY, agree
 
 log = logging.getLogger(__name__)
@@ -66,6 +71,8 @@ KEPT_BLOCKING = 5000
 _TIMED_ROWS = 1000
 #: The budgets for which the status says what a caller would wait (``read_door.budget_ms``).
 _BUDGETS_MS = (250, 500, 1000, 2000, 4000)
+#: Of how many first copies the store knows the bytes that they were read from, until both are asked once more.
+_KNOWN_BYTES = 64
 
 #: What a switch needs: this many comparisons, of this many different requests, and so many equal replies among a
 #: thousand of them.
@@ -78,8 +85,6 @@ NOT_COMPARED_IN_A_HUNDRED = 10
 #: How far a file's time may lie behind the clock: the kernel stamps a file with its last tick.
 _FILE_TICK_SECONDS = 0.01
 
-#: The second in which a rendered collection was written, wherever a reply states it: each process writes its own.
-_CLOCK = re.compile(rb'(generated_at[\\": ]+)[0-9T:.-]+Z')  # nosemgrep: ep-word-regex -- one field's own form
 #: The code that a refusal's text begins with. What follows it may quote the vault.
 _CODE = re.compile(r"(?:Error calling tool '\w+': )?([A-Z][A-Z0-9_]+)(?::|$)")  # nosemgrep: ep-word-regex -- an error's own form
 #: The refusals of a worker that had no time for the read. Every other refusal is a decision about the read, the caller or
@@ -126,7 +131,8 @@ TOLD_APART = "told_apart"
 #: stands only when the worker could not answer without that map either.
 WORKER_BEHIND = "worker_behind"
 #: The verdict on two lookups that differ, before both were asked twice: a file beside the store may have changed. It
-#: stands only when the second pair could not be compared.
+#: stands only when the second pair could not be compared, or when two replies about a dataset were read from other bytes
+#: each time. Beside a difference it is the class that says so: the door served that reply, and nobody explained it yet.
 FILES_MOVED = "files_may_have_moved"
 #: The verdict on such a recall when the second replies are equal and nobody judged the first one: a new process of the
 #: door no longer has it, or a commit came since. The engine that gave the first may have been wrong and be right by now.
@@ -140,7 +146,7 @@ _DIFFER = ("differs", WORKER_BEHIND, FILES_MOVED)  # nosemgrep: ep-word-set -- t
 #: comparison either.
 WORKER_WARMING = "worker_warming"
 #: The classes that name another verdict beside a difference that it does not explain. None forbids a switch by itself.
-_EXCUSES = (read_door.COLD_TITLES, WORKER_WARMING, TOLD_APART, WORKER_CUT, WORKER_BEHIND)
+_EXCUSES = (read_door.COLD_TITLES, WORKER_WARMING, TOLD_APART, WORKER_CUT, WORKER_BEHIND, FILES_MOVED)
 #: What such a worker says in place of the list. No other key stands beside the state.
 _NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
 #: The fields of a skill's block that such a worker has no answer for.
@@ -195,7 +201,7 @@ class Answer:
     @classmethod
     def read(cls, body: bytes) -> Answer:
         """The answer in one MCP reply, JSON or an event stream. Raises ``ValueError`` when it holds none."""
-        message = _message(_CLOCK.sub(rb"\1", body).decode("utf-8"))
+        message = _message(reply_volatile.CLOCK.sub(r"\1", body.decode("utf-8")))
         result = message.get("result")
         if not isinstance(result, dict) or result.get("isError") is True:
             code = _CODE.match(_said(message))
@@ -209,6 +215,9 @@ class Answer:
         content = [
             {**part, "text": _same_or_text(part["text"], structured)} if isinstance(part, dict) and "text" in part
             else part for part in result.get("content") or ()]
+        if isinstance(structured, dict) and "ranking_complete" in structured:
+            # The map says when it was drawn, and each process draws its own.
+            structured = {name: value for name, value in structured.items() if name != "observed_at"}
         return cls(structured, {**message, "result": {**result, "structuredContent": None, "content": content}}, None)
 
 
@@ -235,7 +244,7 @@ def _message(text: str) -> dict[str, Any]:
 def _same_or_text(text: str, structured: Any) -> Any:
     """The text of a reply that repeats its structured result, as a mark that it does; any other text as it is."""
     try:
-        return {"repeats": True} if json.loads(text) == structured else text
+        return {"repeats": True} if reply_judge.same(json.loads(text), structured) else text
     except ValueError:
         return text
 
@@ -425,6 +434,9 @@ class Compared:
     classes: tuple[str, ...] = ()
     #: How the two notices of failed saves differ, if they do: ``NOTICE_DIFFERED`` or ``NOTICE_UNKNOWN``.
     notice: str | None = None
+    #: The bytes that the two replies about a dataset were read from, the worker's first, as each names them (``sha256``).
+    #: No row holds them.
+    read: tuple[str, str] | None = None
 
 
 def _unavailable(ours: Answer) -> Compared | None:
@@ -457,6 +469,13 @@ def notices(mine: Any, its: Any) -> str | None:
     return NOTICE_UNKNOWN if agree(mine.get(NOTICE_KEY), its.get(NOTICE_KEY)) is None else NOTICE_DIFFERED
 
 
+def _bytes_read(reply: Any) -> str | None:
+    """How a reply about a dataset names the bytes that it was read from."""
+    named = reply.get("provenance") if isinstance(reply, dict) else None
+    found = named.get("sha256") if isinstance(named, dict) else None
+    return found if isinstance(found, str) else None
+
+
 def told_of_saves(worker: bytes, door: bytes | None) -> str | None:
     """``notices`` for two MCP replies. Without one of the door's nobody knows."""
     return NOTICE_UNKNOWN if door is None else notices(Answer.read(worker).result, Answer.read(door).result)
@@ -464,9 +483,11 @@ def told_of_saves(worker: bytes, door: bytes | None) -> str | None:
 
 def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | None = None,
             kept_back: dict[str, str] | None = None, *, recall: bool = False,
-            lets_go: Callable[[str], bool] | None = None, lookup: bool = False) -> Compared:
+            lets_go: Callable[[str], bool] | None = None, lookup: bool = False, served: bool = False,
+            dataset: bool = False, first: tuple[str, str] | None = None) -> Compared:
     """The judge's verdict on two MCP replies to one request, a ``recall`` or a read. ``lookup`` says that it is a lookup
-    which both were asked for once so far.
+    which both were asked for once so far, ``served`` that a caller has the door's reply, and ``dataset`` that both replies
+    name the bytes of a file. ``first`` is which ones the first two named (``Compared.read``).
 
     ``marks`` is what the two reads leave to record, or None when the worker cannot say. ``kept_back`` is what the
     door's filter took out of the engine's reply. It counts although it never left (``_alone``). What a notice, unknown
@@ -477,7 +498,11 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     A recall that the worker answered from an earlier map decides nothing when it differs (``WORKER_BEHIND``). Only a page
     that the door's own release check did not let go (``lets_go``), or that only the door kept back, counts at once.
     The first difference of a lookup decides nothing either (``FILES_MOVED``), but for what only the door kept back: its
-    release check let every page go that the reply names, or it served none.
+    release check let every page go that the reply names, or it served none. When a caller has the reply, the difference
+    counts, and that name stands beside it.
+
+    Two replies about a dataset that were read from other bytes decide nothing, however often. When each process read the
+    same bytes twice, the file stood still, and one of the two is wrong about it.
     """
     ours, theirs = Answer.read(worker), Answer.read(door)
     if unavailable := _unavailable(ours):
@@ -550,12 +575,17 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         found += _differences(ours.around, theirs.around)
     if behind and recall and (found or beyond) and not alone and all(map(lets_go or (lambda _name: False), beyond)):
         return Compared(WORKER_BEHIND, tuple(dict.fromkeys([*found, *excused, *apart])), notice)
-    if lookup and (found or beyond) and not alone:
-        return Compared(FILES_MOVED, tuple(dict.fromkeys(found)), notice)
+    worker_read, door_read = (_bytes_read(ours.result), _bytes_read(theirs.result)) if dataset else (None, None)
+    read = None if worker_read is None or door_read is None else (worker_read, door_read)
+    others = read is not None and read[0] != read[1] and read != first
+    waits = others or lookup and read is None and bool(found or beyond)
+    if waits and not alone and (others or not served):
+        return Compared(FILES_MOVED, tuple(dict.fromkeys(found)), notice, read)
     if classes := [*([reply_judge.GOVERNANCE] if beyond or alone else ()), *found, *alone]:
-        return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *apart])), notice)
+        unexplained = [FILES_MOVED] if waits and not alone else []
+        return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *apart, *unexplained])), notice, read)
     explained = [cls for classes in excused.values() for cls in classes]
-    return Compared(next(iter(excused), "same"), tuple(dict.fromkeys([*explained, *apart])), notice)
+    return Compared(next(iter(excused), "same"), tuple(dict.fromkeys([*explained, *apart])), notice, read)
 
 
 def settled(compared: Compared, *, moved: bool, marked: bool, again: bool) -> Compared:
@@ -567,20 +597,21 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool) -> Co
     differ are a difference once both were asked twice, whatever else explains the rest of the reply. Beside another
     difference nobody is asked again: that one counts by itself. A process that had no time to count or to name the saves is
     no comparison, however often. Unknown marks explain no difference: they only keep equal replies from counting as equal.
+    A change of the store explains no difference between two replies that name the bytes of their file.
     """
     verdict, classes, notice = compared.verdict, compared.classes, compared.notice
     if reply_judge.GOVERNANCE in classes or verdict not in (*JUDGED, *_DIFFER) and notice is None:
         return compared
     # The row says that the worker's map was an earlier one, whatever else explains the difference, too.
     told = (*classes, WORKER_BEHIND) if verdict == WORKER_BEHIND else classes
-    if moved and (notice or verdict in _DIFFER):
-        return Compared(STORE_MOVED, told)
+    if moved and (notice or verdict in _DIFFER and compared.read is None):
+        return Compared(STORE_MOVED, told, read=compared.read)
     if notice and verdict != "differs" and (notice == NOTICE_UNKNOWN or not again):
-        return Compared(notice, told)
+        return Compared(notice, told, read=compared.read)
     if notice == NOTICE_DIFFERED and again:
         # The name of an excuse stands for the classes that it explains.
         verdict, classes = "differs", (NOTICE, *(classes if verdict in JUDGED else (verdict,)))
-    return Compared(MARKS_UNKNOWN if verdict == "same" and not marked else verdict, classes)
+    return Compared(MARKS_UNKNOWN if verdict == "same" and not marked else verdict, classes, read=compared.read)
 
 
 def worth_repeating(compared: Compared) -> bool:
@@ -590,7 +621,7 @@ def worth_repeating(compared: Compared) -> bool:
 
 def asks_again(compared: Compared) -> bool:
     """Whether a second read decides, so that what lay between the first two no longer explains anything."""
-    return compared.verdict in _ASKED_AGAIN
+    return compared.verdict in _ASKED_AGAIN or FILES_MOVED in compared.classes
 
 
 @dataclass(frozen=True)
@@ -746,6 +777,8 @@ class Shadow:
         self._lock = threading.Lock()
         self._summary: dict[str, Any] | None = None
         self._handed_back: list[dict[str, Any]] | None = None
+        #: ``Compared.read`` of the last copies about a dataset, which no row holds.
+        self._read: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._connection = sqlite3.connect(self.path, timeout=5, check_same_thread=False)
         self._connection.execute("PRAGMA journal_mode=WAL")
         # A power cut may cost the last rows; a read's comparison never waits for the disk.
@@ -780,6 +813,11 @@ class Shadow:
                 [*((__version__, tally.command, tally.canary, tally.reason, "", "", now, tally.count) for tally in tallies),
                  *self._too_old()])
             self._summary = self._handed_back = None
+            for read in reads:
+                if read.copy is not None and read.compared is not None and read.compared.read is not None:
+                    self._read[read.copy] = read.compared.read
+            while len(self._read) > _KNOWN_BYTES:
+                self._read.popitem(last=False)
 
     def _too_old(self) -> list[tuple[Any, ...]]:
         """Delete the rows past the two limits, and give what is still counted of them."""
@@ -798,7 +836,8 @@ class Shadow:
         """What the row of this copy says, if there is one."""
         with self._lock:
             row = self._connection.execute("SELECT verdict, classes FROM reads WHERE copy = ?", (copy,)).fetchone()
-        return None if row is None or row[0] is None else Compared(row[0], tuple(json.loads(row[1] or "[]")))
+            read = self._read.get(copy)
+        return None if row is None or row[0] is None else Compared(row[0], tuple(json.loads(row[1] or "[]")), read=read)
 
     def withdrawn(self) -> dict[str, dict[str, Any]]:
         """The commands that a door of this release gave back to the worker: where a served reply was wrong, and since

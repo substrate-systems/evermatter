@@ -21,6 +21,8 @@ use crate::drift;
 use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
 use crate::listing::KEPT;
 use crate::progress;
+use crate::lists;
+use crate::map;
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
 use crate::recall;
@@ -280,6 +282,8 @@ enum Admitted {
     Collection(Box<collection::Admitted>),
     Connect(Box<connect::Admitted>),
     Drift(Box<drift::Admitted>),
+    Map(Box<map::Admitted>),
+    Lists(Box<lists::Admitted>),
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
     Search(search::Admitted),
@@ -291,6 +295,7 @@ enum Admitted {
     Review(review::Admitted),
     Past(Box<crate::past::Admitted>),
     Episode(Box<crate::episode::Admitted>),
+    RegistryReads(Box<crate::registry_reads::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
@@ -301,6 +306,8 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
         Op::Collection => collection::admit(request).map(|admitted| Admitted::Collection(Box::new(admitted))),
         Op::Connect => connect::admit(request, deadline).map(|admitted| Admitted::Connect(Box::new(admitted))),
         Op::Drift => drift::admit(request).map(|admitted| Admitted::Drift(Box::new(admitted))),
+        Op::Map => map::admit(request).map(|admitted| Admitted::Map(Box::new(admitted))),
+        Op::Lists => lists::admit(request).map(|admitted| Admitted::Lists(Box::new(admitted))),
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
         Op::Search => search::admit(request, resident).map(Admitted::Search),
@@ -312,6 +319,9 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
         Op::Review => review::admit(request, resident).map(Admitted::Review),
         Op::Past => crate::past::admit(request).map(|admitted| Admitted::Past(Box::new(admitted))),
         Op::Episode => crate::episode::admit(request).map(|admitted| Admitted::Episode(Box::new(admitted))),
+        Op::RegistryReads => {
+            crate::registry_reads::admit(request).map(|admitted| Admitted::RegistryReads(Box::new(admitted)))
+        }
     }
 }
 
@@ -329,6 +339,8 @@ fn run(
         Admitted::Collection(admitted) => collection::serve(request, admitted, window),
         Admitted::Connect(admitted) => connect::serve(request, admitted, window),
         Admitted::Drift(admitted) => drift::serve(request, admitted, window),
+        Admitted::Map(admitted) => map::serve(request, admitted, window),
+        Admitted::Lists(admitted) => lists::serve(request, admitted, window),
         Admitted::Read(admitted) => read::serve(request, admitted, window),
         Admitted::Records(admitted) => records::serve(request, admitted, window),
         Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
@@ -340,6 +352,7 @@ fn run(
         Admitted::Review(admitted) => review::serve(request, admitted, window, resident),
         Admitted::Past(admitted) => crate::past::serve(request, admitted, window),
         Admitted::Episode(admitted) => crate::episode::serve(request, admitted, window),
+        Admitted::RegistryReads(admitted) => crate::registry_reads::serve(request, admitted, window),
     }
 }
 

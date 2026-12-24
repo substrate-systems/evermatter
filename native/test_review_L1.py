@@ -76,7 +76,11 @@ class Engine:
             command = ["unshare", "-Urm", "sh", "-c", f'{inside}\nexec "$@"', "sh", *command]
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE)
         deadline = time.monotonic() + HANG_SECONDS
-        while not self.socket.exists():
+        while True:
+            # The socket has a name a moment before it listens, and the client rests after a first try that fails.
+            with contextlib.suppress(read_engine_client.EngineFailure):
+                read_engine_client.probe(self.socket)
+                break
             assert self.process.poll() is None and time.monotonic() < deadline, "the engine did not start"
             time.sleep(0.005)
         self.client = read_engine_client.ReadEngineClient(self.socket, **PATIENT)
@@ -265,7 +269,8 @@ class World:
             same_reply(self.portal.call(partial(python_read, self.client, args, current=self.root)), served, after)
             tally["links"] += 1
         else:
-            assert served.reason in ("page_unported", "name_unresolved"), (served, after)
+            # Python's catalogue has the new title of a file outside the managed folder only later, and Python answers then.
+            assert served.reason in ("page_unported", "name_unresolved", "derivation_behind"), (served, after)
 
 
 @pytest.fixture

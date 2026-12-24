@@ -242,6 +242,26 @@ def test_a_folder_that_the_owner_closes_leaves_the_recall_at_once(service):
     served(service, ask)
 
 
+def test_every_recall_is_the_workers_while_the_access_file_has_a_fault(service):
+    """Catches a recall without the warning that the owner gets on each reply then. Only the worker adds it. And a door that
+    hands every recall back for good once the file had a fault."""
+    service.running(**ON)
+    calls = {name: call for name, (way, call) in recalls(service).items() if way == "served"}
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    for call in calls.values():
+        served(service, call)
+    try:
+        for fault in ("mine: 1", ": ["):  # a line that is no rule, and no YAML at all; neither closes a folder
+            rules.write_text(f"{fault}\n", encoding="utf-8")
+            for name, call in calls.items():
+                reply, way = pages.in_time(service, call)
+                assert way != "served" and "access_warning" in reply.text, (fault, name, way)
+    finally:
+        rules.unlink()
+    for call in calls.values():
+        served(service, call)
+
+
 #: A recall of each step, or two at the same moment, and what its callers are told once. A vault in store mode tells no
 #: upkeep item: the upkeep worker waits for the watcher's file signatures, which such a vault does not have.
 STORY = {

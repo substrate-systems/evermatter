@@ -94,7 +94,7 @@ pub struct State {
     policy: rank::Policy,
     pub ranking: rank::Config,
     pub graph: graph::Config,
-    units: units::Vocabulary,
+    pub(crate) units: units::Vocabulary,
     /// The worker's day, `YYYY-MM-DD`.
     pub today: String,
     /// The types of a captured Source (`note_types.captured_source`).

@@ -549,13 +549,19 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
     pages = LAMP | ALONE
     pages |= {path: pages[path].replace("---\n", f"---\nexomem_id: {identity}\n", 1) for path, identity in CITED.items()}
     asked = ("Who trims the wick of the lantern, and on which night is the beacon lit?", "How is a lantern wick cut?")
+    [collection] = re.findall("^exomem_id: (.+)$", manifest, flags=re.M)
     # Without a published corpus Python says for each lead that it could not look, so that recall is Python's.
     alone = "How is lantern oil mixed without a corpus?"
 
     def recall(client, root, args):
         if args["turn"] == alone:
             semantic_contract.evict_corpus_context(root)
-        return engine_recall(client, root, args)
+        reply = engine_recall(client, root, args)
+        if reply.served:
+            counts = [lead for lead in reply.reply["turn_slice"]["items"] if lead.get("cited_by_count")]
+            decided = [record for record in reply.records if record["unit"] == collection]
+            assert len(decided) >= len(counts), (args, "each count leaves with a record of the collection that it counts")
+        return reply
 
     monkeypatch.setattr(test_recall_parity, "engine_recall", recall)
     served = same_parts(vault_root, engine, tmp_path, packets, pages, (

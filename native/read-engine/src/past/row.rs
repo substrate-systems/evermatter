@@ -9,8 +9,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
-use super::{proof, times, Reads, UNPROVED};
+use super::{times, Reads, UNPROVED};
 use crate::calendar;
+use crate::collection::proof;
 use crate::fold;
 use crate::held;
 use crate::json::J;
@@ -221,11 +222,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let revision = window.commit_seq;
     let reads = Reads::new(window.read(Path::new(STORE_FILE))?, &control);
     let page = Page { reads, admitted };
-    let store = proof::Identity {
-        place: request.store.place(Path::new(STORE_FILE)),
-        store_id: request.store.store_id.clone(),
-        instance_id: request.store.instance_id.clone(),
-    };
+    let store = proof::identity(request);
     let (reply, records) = page.render(&store)?;
     // A folder of kept files or a rule that came while this ran decides the reply too.
     read::governance_inert(&admitted.read.vault)?;
@@ -305,7 +302,10 @@ impl Page<'_> {
             |row| row.get::<_, i64>(0),
         )?);
         let decide: Vec<i64> = decide.into_iter().collect();
-        proof::prove(reads, store, &collection.id, &state.control_operations, &decide)?;
+        let proof = proof::Proof {
+            conn: reads.conn, control: reads.control, controls: &state.control_operations, broken: UNPROVED,
+        };
+        proof.verify(&proof::PROOFS, store, &collection.id, &decide)?;
 
         let revisions = if shown.is_empty() { Vec::new() } else { self.shown(&collection, &key, row_id, shown)? };
         let truncated = older.len() > shown.len();

@@ -480,7 +480,7 @@ def test_what_the_engine_leaves_to_python(side):
         await side.refused("args_unported", python_fails=True, operation="inbound-links")
         for args in ({"depth": 2}, {"path": 7}, {"nonsense": None}):
             await side.refused("args_unported", operation="inbound-links", **{"target": lamp, **args})
-        for operation in ("context", "graph-context", "suggest-relations", "create-entity", "accept-relation", "nonsense"):
+        for operation in ("context", "graph-context", "create-entity", "accept-relation", "nonsense"):
             await side.refused("not_ported", operation=operation, path=lamp)
         def other(caller: dict) -> dict:
             return {**caller, "is_owner": False}

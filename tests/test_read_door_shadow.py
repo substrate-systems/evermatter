@@ -36,7 +36,7 @@ from evermatter import (
     state_paths,
     write_intake_notice,
 )
-from evermatter.governance import principal
+from evermatter.governance import connector_boundary, principal
 from evermatter.lease_coordinator import start_embedded
 from evermatter.read_door_process import DOOR, Door, Gate
 from evermatter.read_door_shadow import (
@@ -90,6 +90,13 @@ def scored(score: float) -> dict:
     (mcp(scored(0.7123), wrapped=True), mcp(scored(0.7124), wrapped=True), "differs",
      ("$.reply.hits[].signals.vector_score:last_place",)),
     (mcp(REPLY), mcp(REPLY, text="another text"), "differs", ("truth", "$.reply.result.content[].text:type")),
+    (mcp({**REPLY, "mtime": 100.0}), mcp({**REPLY, "mtime": 100}), "differs", ("$.reply.mtime:value",)),
+    (mcp({**REPLY, "marks": [0, 1]}), mcp({**REPLY, "marks": [0.0, 1.0]}), "differs", ("$.reply.marks[]:value",)),
+    (mcp({**REPLY, "marks": [0, 1]}), mcp({**REPLY, "marks": [False, True]}), "differs", ("$.reply.marks[]:type",)),
+    (mcp({"hits": [{"id": 1}, {"id": 2}]}), mcp({"hits": [{"id": 1.0}, {"id": 2}]}), "differs", ("$.reply.hits[].id:value",)),
+    (mcp(scored(1.0), wrapped=True), mcp(scored(1), wrapped=True), "differs", ("$.reply.hits[].signals.vector_score:value",)),
+    (mcp({**REPLY, "mtime": 100.0}), mcp({**REPLY, "mtime": 100.0}, text=json.dumps({**REPLY, "mtime": 100})), "differs",
+     ("truth", "$.reply.result.content[].text:type")),
     (mcp(None, error="Error calling tool 'read_page': NOT_FOUND: no such page"), mcp(REPLY), "differs",
      ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
     (mcp(None, error="Error calling tool 'read_page': COLLECTION_STORE_BUSY: ask again"), mcp(REPLY), "worker_busy",
@@ -117,7 +124,8 @@ def scored(score: float) -> dict:
      ("$.refused.QUERY_BUSY",)),
     (mcp({"error": {"code": "NOT_FOUND", "message": "no such page"}}), mcp(REPLY), "differs",
      ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
-], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "refused", "busy", "no-time", "no-session",
+], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "a-fraction", "places-as-fractions",
+        "places-as-yes-and-no", "a-fraction-in-a-list", "a-score-without-its-fraction", "a-fraction-in-the-text", "refused", "busy", "no-time", "no-session",
         "no-receipt", "no-authority", "code-in-a-title", "code-only-in-a-title", "own-properties", "own-columns", "busy-in-a-reply", "no-time-in-a-reply", "refused-in-a-reply"])
 def test_two_replies_differ_only_where_a_caller_would_see_it(worker, door, verdict, classes):
     found = compare(worker, door)
@@ -293,6 +301,8 @@ def linked(why: str) -> dict:
 #: Each excuse there is: two replies that differ in nothing else, what the worker marked, and how the pair was asked.
 EXCUSES = {
     "clock": ({"rendered": "generated_at: 2026-01-02T03:04:05Z"}, {"rendered": "generated_at: 2026-01-02T03:04:09Z"}, [], {}),
+    "drawn": ({"nodes": [], "ranking_complete": True, "observed_at": "2026-01-02T03:04:05+00:00"},
+              {"nodes": [], "ranking_complete": True, "observed_at": "2026-01-02T03:04:09+00:00"}, [], {}),
     "volatile": ({**REPLY, "disk_warning": "The disk is almost full."}, REPLY, [], {}),
     "last-place": (scored(0.7123), scored(0.7124), [], {}),
     "notice": ({**REPLY, "save_notice": NAMED}, REPLY, [], {}),
@@ -784,6 +794,8 @@ def halves(vault, shadow, monkeypatch):
     monkeypatch.setattr(DOOR, "link", SimpleNamespace(marks=lambda copy: [], dropped=0))
     monkeypatch.setattr(DOOR, "shadowed", read_door.Routes(
         {"read_page": "read_memory"}, {"/api/read_memory": "read_memory"}))
+    # The vault is as new as the test. By the time of its manifest that would be a change beside the first read.
+    os.utime(connector_boundary._manifest_location(vault), (0, 0))
     return Halves(vault, shadow)
 
 

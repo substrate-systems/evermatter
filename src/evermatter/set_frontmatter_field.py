@@ -21,6 +21,7 @@ from typing import Any
 
 from . import (
     capabilities,
+    epistemic_graph,
     kind_move,
     memory_refs,
     page_fields,
@@ -30,6 +31,7 @@ from . import (
     project_keys,
     semantic_writes,
     sensitivity_classes,
+    source_closure,
     source_taxonomy,
     temporal,
     vocabulary_resolution,
@@ -810,6 +812,8 @@ def prepare_field_value(root: Path, path: str, front: dict[str, Any], field: str
     from .query_engine import sql_views
 
     value = sql_views.kept_field(root, path, front, field, value)
+    if field == epistemic_graph.declared_sources_binding()[0]:
+        value = source_closure.governed_citations(root, value)
     if field == TOPICS_FIELD:
         try:
             value, plan, warnings = vocabulary_resolution.plan_topic_registrations(root, value)

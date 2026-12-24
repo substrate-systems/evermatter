@@ -84,12 +84,12 @@ fn topic(request: &Request, rules: &Rules, query: String, limit: Option<i64>, re
     } else {
         chains.saturating_mul(rules.per_chain).max(rules.least_hits).min(rules.most_hits)
     };
-    // While the release gate acts, `search_memory` ranks a larger pool than a review does.
-    if request.state.get("search").and_then(|search| search.get("release_gate")).is_none_or(|gate| !gate.is_null()) {
-        return Err(Reason::Governance);
-    }
     let args = json!({"query": query, "limit": hits, "options": {"rerank": false}});
-    let request = asking(request, args);
+    let mut request = asking(request, args);
+    // While the release gate acts, `search_memory` ranks a larger pool. `evolution.evolution` asks for no such pool.
+    if let Some(gate) = request.state.get_mut("search").and_then(|search| search.get_mut("release_gate")) {
+        *gate = Value::Null;
+    }
     let admitted = Box::new(search::admit(&request, resident)?);
     Ok(Asked::Topic { query, chains, request: Box::new(request), admitted })
 }

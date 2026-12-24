@@ -1,13 +1,15 @@
-//! The proof of a collection's history that Python runs before it answers an inspection (`history.verify`): the chain
-//! of the whole store, each event of the collection from the material that it names, and the head and the generation
-//! that the collection's row states.
+//! The proof of a collection's history that Python runs before it answers from one (`history.verify`): the chain of the
+//! whole store, each event of the collection from the material that it names, and the head and the generation that the
+//! collection's row states. An inspection, the history of a row and the generated pages of a history all rest on it.
 //!
 //! The mark that the store keeps of an earlier proof is not evidence (`collections.verified_through_txn`). The first
-//! call proves from the first transaction. What a whole pass proved stays in memory, by the identity of the store, and
-//! a later call proves what came after it. A chain that does not hold goes back as `StoreError`, and an event that this
-//! port does not read as `CollectionShape`; Python then says what is wrong, or serves.
+//! call proves from the first transaction. What was proved stays in memory, by the identity of the store, and a later
+//! call proves what came after it, also after a call whose time ended. A chain that does not hold goes back by the reason
+//! that the caller gives it, and an event that this port does not read as `CollectionShape`; Python then says what is
+//! wrong, or serves.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::types::ValueRef;
@@ -16,14 +18,13 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use crate::cells::{Fault, Memo};
 use crate::json::J;
 use crate::links;
-use crate::protocol::{Place, Reason};
+use crate::past;
+use crate::protocol::{Place, Reason, Request};
 use crate::read;
 use crate::rows::{self, Descriptor, Layout};
 use crate::sha256;
-use crate::store::Control;
+use crate::store::{Control, STORE_FILE};
 
-/// A chain that does not hold.
-const BROKEN: Reason = Reason::StoreError;
 /// An event that this port does not read.
 const UNPORTED: Reason = Reason::CollectionShape;
 
@@ -34,7 +35,13 @@ const MAX_STORES: usize = 4;
 /// The store that a proof is of: its file, and the two ids that it states.
 pub(crate) type Identity = (Place, String, String);
 
-/// What a whole pass proved of one collection.
+/// The store of this request.
+pub(crate) fn identity(request: &Request) -> Identity {
+    let store = &request.store;
+    (store.place(Path::new(STORE_FILE)), store.store_id.clone(), store.instance_id.clone())
+}
+
+/// What was proved of one collection.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Prefix {
     /// The last transaction of the collection that was proved.
@@ -52,12 +59,15 @@ struct Kept {
     collections: BTreeMap<String, Prefix>,
 }
 
+/// The proofs of this process, for every read that rests on one.
+pub(crate) static PROOFS: Proofs = Proofs::new();
+
 /// The proofs that are kept between two calls.
 #[derive(Default)]
 pub(crate) struct Proofs(Mutex<Vec<(Identity, Kept)>>);
 
 impl Proofs {
-    pub(crate) const fn new() -> Proofs {
+    const fn new() -> Proofs {
         Proofs(Mutex::new(Vec::new()))
     }
 
@@ -66,22 +76,29 @@ impl Proofs {
         kept.iter().find(|(known, _)| known == store).map(|(_, kept)| kept.clone()).unwrap_or_default()
     }
 
-    /// Keep a whole pass, unless another thread kept a longer one of the store's chain meanwhile.
-    fn keep(&self, store: &Identity, sequence: i64, head: Option<String>, id: &str, prefix: Prefix) {
+    /// Keep what a call proved. `whole` says that it came to the end of the chain, so that a longer one which is kept is
+    /// of another state of the store. A part of a chain never takes the place of a longer one.
+    fn keep(&self, store: &Identity, (sequence, head): (i64, Option<String>), id: &str, prefix: Prefix, whole: bool) {
         let mut stores = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut kept = match stores.iter().position(|(known, _)| known == store) {
             Some(at) => stores.remove(at).1,
             None => Kept::default(),
         };
+        if sequence < kept.sequence && !whole {
+            stores.push((store.clone(), kept));
+            return;
+        }
         if sequence < kept.sequence {
             // An older snapshot, or a store that was put back. The next call proves what it finds.
             kept = Kept::default();
         }
         (kept.sequence, kept.head) = (sequence, head);
-        if !kept.collections.contains_key(id) && kept.collections.len() >= MAX_COLLECTIONS {
+        if prefix.through > 0 && !kept.collections.contains_key(id) && kept.collections.len() >= MAX_COLLECTIONS {
             kept.collections.pop_first();
         }
-        kept.collections.insert(id.to_owned(), prefix);
+        if whole || prefix.through > 0 {
+            kept.collections.insert(id.to_owned(), prefix);
+        }
         if stores.len() >= MAX_STORES {
             stores.remove(0);
         }
@@ -95,41 +112,46 @@ pub(crate) struct Proof<'a> {
     pub(crate) conn: &'a Connection,
     pub(crate) control: &'a Control,
     pub(crate) controls: &'a [String],
+    /// The refusal of a chain that does not hold.
+    pub(crate) broken: Reason,
 }
 
 /// A transaction by the names of its columns. A store of before the timeline has fewer.
-struct Txn(BTreeMap<String, J>);
+struct Txn {
+    values: BTreeMap<String, J>,
+    broken: Reason,
+}
 
 impl Txn {
-    fn read(names: &[String], row: &Row) -> rusqlite::Result<Option<Txn>> {
+    fn read(broken: Reason, names: &[String], row: &Row) -> rusqlite::Result<Option<Txn>> {
         let mut values = BTreeMap::new();
         for (at, name) in names.iter().enumerate() {
             let Some(value) = cell(row.get_ref(at)?) else { return Ok(None) };
             values.insert(name.clone(), value);
         }
-        Ok(Some(Txn(values)))
+        Ok(Some(Txn { values, broken }))
     }
 
     fn value(&self, name: &str) -> Result<J, Reason> {
-        self.0.get(name).cloned().ok_or(BROKEN)
+        self.values.get(name).cloned().ok_or(self.broken)
     }
 
     fn text(&self, name: &str) -> Result<&str, Reason> {
-        match self.0.get(name) {
+        match self.values.get(name) {
             Some(J::Str(text)) => Ok(text),
-            _ => Err(BROKEN),
+            _ => Err(self.broken),
         }
     }
 
     fn whole(&self, name: &str) -> Result<i64, Reason> {
-        match self.0.get(name) {
+        match self.values.get(name) {
             Some(J::Int(value)) => Ok(*value),
-            _ => Err(BROKEN),
+            _ => Err(self.broken),
         }
     }
 
     fn optional(&self, name: &str) -> Option<String> {
-        match self.0.get(name) {
+        match self.values.get(name) {
             Some(J::Str(text)) => Some(text.clone()),
             _ => None,
         }
@@ -182,18 +204,25 @@ fn payload_hash(schema: i64, key: &str, values: J, body: J) -> Option<String> {
 /// How the versions of one group of effects keep their values.
 enum Versions {
     Document,
+    /// `typed-v1`: a tag, a value and a sort key for each field.
+    Tagged { table: String, fields: Vec<String> },
     Native(Layout),
 }
 
 impl Proof<'_> {
-    fn failed(&self, _error: rusqlite::Error) -> Reason {
-        self.control.refusal(BROKEN)
+    /// The reason for a failed read. A value of another type than the schema says is a history that does not hold.
+    fn failed(&self, error: rusqlite::Error) -> Reason {
+        use rusqlite::Error::{FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType, Utf8Error};
+        self.control.refusal(match error {
+            FromSqlConversionFailure(..) | IntegralValueOutOfRange(..) | InvalidColumnType(..) | Utf8Error(..) => self.broken,
+            _ => Reason::StoreError,
+        })
     }
 
     /// A row that the store does not hold as Python would write it is a damaged one or one of another build.
     fn fault(&self, fault: Fault) -> Reason {
         match fault {
-            Fault::Cell(_) => self.control.refusal(BROKEN),
+            Fault::Cell(_) => self.control.refusal(self.broken),
             Fault::Sql(error) => self.failed(error),
         }
     }
@@ -202,16 +231,57 @@ impl Proof<'_> {
         self.control.stop_reason().map_or(Ok(()), Err)
     }
 
-    /// `history.verify`. The head and the generation that it gives are those of the collection's row.
-    pub(crate) fn verify(&self, proofs: &Proofs, store: &Identity, id: &str) -> Result<Prefix, Reason> {
+    /// `history.verify`. The head and the generation that it gives are those of the collection's row. The transactions
+    /// `shown` decide the reply themselves, so an earlier proof does not stand for them.
+    pub(crate) fn verify(&self, proofs: &Proofs, store: &Identity, id: &str, shown: &[i64]) -> Result<Prefix, Reason> {
         let kept = proofs.of(store);
         let kept = if self.holds(&kept)? { kept } else { Kept::default() };
-        let (sequence, head) = self.chain(kept.sequence, kept.head)?;
-        let prefix = kept.collections.get(id).cloned().unwrap_or_default();
-        let prefix = if self.starts(id, &prefix)? { prefix } else { Prefix::default() };
-        let prefix = self.events(id, prefix)?;
-        proofs.keep(store, sequence, head, id, prefix.clone());
-        Ok(prefix)
+        let mut chain = (kept.sequence, kept.head);
+        let mut prefix = Prefix::default();
+        let done = self.chain(&mut chain).and_then(|()| {
+            if let Some(known) = kept.collections.get(id) {
+                if self.starts(id, known)? {
+                    prefix = known.clone();
+                }
+            }
+            let start = prefix.through;
+            self.events(id, &mut prefix)?;
+            shown.iter().filter(|txn| **txn <= start).try_for_each(|txn| self.again(id, *txn))
+        });
+        match done {
+            Ok(()) => proofs.keep(store, chain, id, prefix.clone(), true),
+            // What is proved up to here stays proved, so that the next call gets further.
+            Err(Reason::Deadline | Reason::DoorGone | Reason::StoreClosed) => proofs.keep(store, chain, id, prefix.clone(), false),
+            Err(_) => {}
+        }
+        done.map(|()| prefix)
+    }
+
+    /// One transaction of the collection once more: its event, and the head of its commit from the one before it.
+    fn again(&self, id: &str, txn_id: i64) -> Result<(), Reason> {
+        self.live()?;
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT * FROM txns WHERE txn_id=? AND collection_id=?")
+            .map_err(|error| self.failed(error))?;
+        let names: Vec<String> = statement.column_names().map(str::to_owned).collect();
+        let mut rows = statement.query((txn_id, id)).map_err(|error| self.failed(error))?;
+        let row = rows.next().map_err(|error| self.failed(error))?.ok_or(self.broken)?;
+        let txn = Txn::read(self.broken, &names, row).map_err(|error| self.failed(error))?.ok_or(self.broken)?;
+        let (event, sequence) = (txn.text("event_hash")?, txn.whole("commit_seq")?);
+        let previous: Option<String> = self
+            .conn
+            .prepare_cached("SELECT store_head_hash FROM txns WHERE commit_seq=?")
+            .and_then(|mut statement| statement.query_row([sequence - 1], |row| row.get(0)).optional())
+            .map_err(|error| self.failed(error))?;
+        let follows = (sequence == 1) == previous.is_none()
+            && store_head(previous.as_deref(), sequence, event).as_deref() == Some(txn.text("store_head_hash")?);
+        let marked = !matches!(txn.values.get("timeline_version"), Some(J::Null)) || !self.unmarked(id, txn_id - 1, txn_id)?;
+        if follows && marked && self.event(&txn, &Memo::default())? == event {
+            Ok(())
+        } else {
+            Err(self.control.refusal(self.broken))
+        }
     }
 
     /// Whether the store still holds the head that was proved (`chain.verify_store_chain_range`).
@@ -227,21 +297,20 @@ impl Proof<'_> {
         Ok(found == kept.head)
     }
 
-    fn chain(&self, mut sequence: i64, mut head: Option<String>) -> Result<(i64, Option<String>), Reason> {
+    fn chain(&self, (sequence, head): &mut (i64, Option<String>)) -> Result<(), Reason> {
         let mut statement = self
             .conn
             .prepare_cached("SELECT commit_seq,event_hash,store_head_hash FROM txns WHERE commit_seq>? ORDER BY commit_seq")
             .map_err(|error| self.failed(error))?;
-        let mut rows = statement.query([sequence]).map_err(|error| self.failed(error))?;
+        let mut rows = statement.query([*sequence]).map_err(|error| self.failed(error))?;
         while let Some(row) = rows.next().map_err(|error| self.failed(error))? {
             self.live()?;
             let read = || -> rusqlite::Result<(i64, String, String)> { Ok((row.get(0)?, row.get(1)?, row.get(2)?)) };
             let (found, event, stated) = read().map_err(|error| self.failed(error))?;
-            sequence += 1;
-            if found != sequence || store_head(head.as_deref(), sequence, &event).as_ref() != Some(&stated) {
-                return Err(BROKEN);
+            if found != *sequence + 1 || store_head(head.as_deref(), found, &event).as_ref() != Some(&stated) {
+                return Err(self.broken);
             }
-            head = Some(stated);
+            (*sequence, *head) = (found, Some(stated));
         }
         // `chain.recorded_head`
         let recorded: (Option<String>, Option<String>) = self
@@ -253,10 +322,10 @@ impl Proof<'_> {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(|error| self.failed(error))?;
-        if recorded.0.unwrap_or_else(|| "0".into()) != sequence.to_string() || recorded.1 != head {
-            return Err(BROKEN);
+        if recorded.0.unwrap_or_else(|| "0".into()) != sequence.to_string() || recorded.1 != *head {
+            return Err(self.broken);
         }
-        Ok((sequence, head))
+        Ok(())
     }
 
     /// Whether the collection's later events may be proved from this prefix on. The mark that the store keeps is only
@@ -274,10 +343,10 @@ impl Proof<'_> {
             )
             .optional()
             .map_err(|error| self.failed(error))?;
-        sound.ok_or(BROKEN)
+        sound.ok_or(self.broken)
     }
 
-    fn events(&self, id: &str, mut prefix: Prefix) -> Result<Prefix, Reason> {
+    fn events(&self, id: &str, prefix: &mut Prefix) -> Result<(), Reason> {
         let memo = Memo::default();
         let mut statement = self
             .conn
@@ -285,24 +354,24 @@ impl Proof<'_> {
             .map_err(|error| self.failed(error))?;
         let names: Vec<String> = statement.column_names().map(str::to_owned).collect();
         // A store of before the timeline has no column for the marker, and no facts.
-        if names.iter().any(|name| name == "timeline_version") && self.unmarked(id, prefix.through)? {
-            return Err(BROKEN);
+        if names.iter().any(|name| name == "timeline_version") && self.unmarked(id, prefix.through, i64::MAX)? {
+            return Err(self.broken);
         }
         let mut rows = statement.query((id, prefix.through)).map_err(|error| self.failed(error))?;
         while let Some(row) = rows.next().map_err(|error| self.failed(error))? {
             self.live()?;
-            let txn = Txn::read(&names, row).map_err(|error| self.failed(error))?.ok_or(BROKEN)?;
+            let txn = Txn::read(self.broken, &names, row).map_err(|error| self.failed(error))?.ok_or(self.broken)?;
             let hash = txn.text("event_hash")?;
             if self.event(&txn, &memo)? != hash {
-                return Err(self.control.refusal(BROKEN));
+                return Err(self.control.refusal(self.broken));
             }
             if txn.optional("prev_event_hash") != prefix.head || txn.whole("generation_before")? != prefix.generation {
-                return Err(BROKEN);
+                return Err(self.broken);
             }
             let after = txn.whole("generation_after")?;
             if after != prefix.generation {
                 if after != prefix.generation + 1 {
-                    return Err(BROKEN);
+                    return Err(self.broken);
                 }
                 (prefix.head, prefix.generation) = (Some(hash.to_owned()), after);
             }
@@ -315,20 +384,21 @@ impl Proof<'_> {
             })
             .map_err(|error| self.failed(error))?;
         if stated != (prefix.head.clone(), prefix.generation) {
-            return Err(BROKEN);
+            return Err(self.broken);
         }
-        Ok(prefix)
+        Ok(())
     }
 
-    /// `timeline.unmarked_facts`: whether a later transaction holds a fact of the timeline without its marker.
-    fn unmarked(&self, id: &str, through: i64) -> Result<bool, Reason> {
+    /// `timeline.unmarked_facts`: whether a transaction after `through`, up to `last`, holds a fact of the timeline without
+    /// its marker.
+    fn unmarked(&self, id: &str, through: i64, last: i64) -> Result<bool, Reason> {
         self.conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM txns t WHERE t.collection_id=? AND t.txn_id>? AND t.timeline_version IS NULL \
+                "SELECT EXISTS(SELECT 1 FROM txns t WHERE t.collection_id=? AND t.txn_id>? AND t.txn_id<=? AND t.timeline_version IS NULL \
                  AND (EXISTS(SELECT 1 FROM timeline_points p WHERE p.txn_id=t.txn_id) OR EXISTS(SELECT 1 FROM \
                  audit_effects e JOIN version_effective v ON v.row_id=e.row_id AND v.row_version=e.version_after \
                  WHERE e.txn_id=t.txn_id)))",
-                (id, through),
+                (id, through, last),
                 |row| row.get(0),
             )
             .map_err(|error| self.failed(error))
@@ -336,7 +406,7 @@ impl Proof<'_> {
 
     /// The hash of an event over the material that the store holds for it (`history.verify_event`).
     fn event(&self, txn: &Txn, memo: &Memo) -> Result<String, Reason> {
-        if txn.text("operation")? == "legacy_import" {
+        if txn.text("operation")? == "legacy_import" || !matches!(txn.values.get("legacy_event_json"), None | Some(J::Null)) {
             return Err(UNPORTED);
         }
         let id = txn.whole("txn_id")?;
@@ -359,18 +429,18 @@ impl Proof<'_> {
         ] {
             event.push((name.to_owned(), txn.value(name)?));
         }
-        event.push(("manifest_hash".into(), J::Str(manifest.ok_or(BROKEN)?)));
+        event.push(("manifest_hash".into(), J::Str(manifest.ok_or(self.broken)?)));
         event.push(("effects".into(), self.effects(txn, memo)?));
         // The versions of the event format are the closed protocol of the store.
-        let version = match txn.0.get("event_version") {
+        let version = match txn.values.get("event_version") {
             None | Some(J::Int(1)) => 1,
             Some(J::Int(2)) => 2,
-            _ => return Err(BROKEN),
+            _ => return Err(self.broken),
         };
         if version == 2 {
             self.sources(id, txn, &mut event)?;
         }
-        if !matches!(txn.0.get("timeline_version"), None | Some(J::Null)) {
+        if !matches!(txn.values.get("timeline_version"), None | Some(J::Null)) {
             event.push(("timeline".into(), self.timeline(id)?));
         }
         let mut material = format!("exomem-collection-event:v{version}\0");
@@ -380,8 +450,8 @@ impl Proof<'_> {
 
     /// The members of an operation's receipt. A receipt that is not canonical has members that two readers can differ on.
     fn receipt(&self, txn: &Txn, members: &[&str]) -> Result<Vec<J>, Reason> {
-        let receipt = J::from_canonical(txn.text("receipt_json")?).ok_or(BROKEN)?;
-        members.iter().map(|name| receipt.get(name).cloned().ok_or(BROKEN)).collect()
+        let receipt = J::from_canonical(txn.text("receipt_json")?).ok_or(self.broken)?;
+        members.iter().map(|name| receipt.get(name).cloned().ok_or(self.broken)).collect()
     }
 
     /// `history.effects`.
@@ -404,7 +474,7 @@ impl Proof<'_> {
         }
         let moved = operation == "view_move";
         if self.unbound(txn, moved)? {
-            return Err(BROKEN);
+            return Err(self.broken);
         }
         if moved {
             let first: Option<Option<i64>> = self
@@ -416,10 +486,10 @@ impl Proof<'_> {
                 )
                 .optional()
                 .map_err(|error| self.failed(error))?;
-            let version = first.ok_or(BROKEN)?.map_or(J::Null, J::Int);
+            let version = first.ok_or(self.broken)?.map_or(J::Null, J::Int);
             let paths = self.receipt(txn, &["affected_paths"])?;
-            let [J::Arr(paths)] = paths.as_slice() else { return Err(BROKEN) };
-            let [old, new, ..] = paths.as_slice() else { return Err(BROKEN) };
+            let [J::Arr(paths)] = paths.as_slice() else { return Err(self.broken) };
+            let [old, new, ..] = paths.as_slice() else { return Err(self.broken) };
             return Ok(J::obj([
                 ("old_path", old.clone()), ("path", new.clone()),
                 ("generation", txn.value("generation_before")?), ("version", version),
@@ -446,7 +516,7 @@ impl Proof<'_> {
                  OR (NOT ?3 AND v.txn_id IS NOT ?1) OR p.payload_hash IS NOT e.hash_before))",
             )
             .and_then(|mut statement| {
-                let bound = (txn.0.get("txn_id").and_then(whole), txn.optional("collection_id"), moved);
+                let bound = (txn.values.get("txn_id").and_then(whole), txn.optional("collection_id"), moved);
                 statement.query_row(bound, |row| row.get(0))
             })
             .map_err(|error| self.failed(error))
@@ -472,7 +542,7 @@ impl Proof<'_> {
             })
             .and_then(Iterator::collect)
             .map_err(|error| self.failed(error))?;
-        let [(Some(key), Some(version), digest, true)] = found.as_slice() else { return Err(BROKEN) };
+        let [(Some(key), Some(version), digest, true)] = found.as_slice() else { return Err(self.broken) };
         Ok(J::obj([
             ("key", J::str(key.as_str())), ("retracted_version", J::Int(*version)),
             ("payload_hash", digest.as_deref().map_or(J::Null, J::str)),
@@ -499,12 +569,16 @@ impl Proof<'_> {
         for (encoding, generation, collection) in groups {
             let versions = match (encoding.as_str(), generation) {
                 ("json-v1", _) => Versions::Document,
-                ("typed-v2", Some(generation)) => Versions::Native(self.version_layout(&collection, generation)?),
+                ("typed-v1" | "typed-v2", Some(generation)) => self.version_layout(&collection, generation, &encoding)?,
                 _ => return Err(UNPORTED),
             };
             let (join, body, values) = match &versions {
                 // `rows::document` reads one column.
                 Versions::Document => ("item_versions".to_owned(), "q.body", "q.values_json".to_owned()),
+                Versions::Tagged { table, fields } => {
+                    let columns: String = (0..fields.len()).map(|at| format!("q.t{at},q.v{at},")).collect();
+                    (table.clone(), "q.body", format!("{columns}q.r"))
+                }
                 Versions::Native(layout) => (layout.table.clone(), "q.body", layout.row_columns()),
             };
             let mut statement = self
@@ -529,12 +603,13 @@ impl Proof<'_> {
                 let (ordinal, key, after, stated, schema, body) = head().map_err(|error| self.failed(error))?;
                 let values = match &versions {
                     Versions::Document => rows::document(row, 6, usize::MAX),
+                    Versions::Tagged { fields, .. } => past::tagged(row, 6, fields).map(J::Obj),
                     Versions::Native(layout) => layout.row(self.conn, memo, row, 6, usize::MAX - 2).map(J::Obj),
                 };
                 let values = values.map_err(|fault| self.fault(fault))?;
-                let hash = payload_hash(schema, &key, values, body.ok_or(BROKEN)?).ok_or(BROKEN)?;
+                let hash = payload_hash(schema, &key, values, body.ok_or(self.broken)?).ok_or(self.broken)?;
                 if stated != after || hash != stated {
-                    return Err(BROKEN);
+                    return Err(self.broken);
                 }
                 let sources = self.cited(txn_id, ordinal)?;
                 let shown = J::obj([
@@ -550,7 +625,7 @@ impl Proof<'_> {
             .and_then(|mut statement| statement.query_row([txn_id], |row| row.get(0)))
             .map_err(|error| self.failed(error))?;
         if usize::try_from(effects).ok() != Some(material.len()) {
-            return Err(BROKEN);
+            return Err(self.broken);
         }
         Ok(material.into_values().collect())
     }
@@ -572,7 +647,7 @@ impl Proof<'_> {
     }
 
     /// `typed_storage.version_layout`: the layout that an immutable version was written in, also a retired one.
-    fn version_layout(&self, collection: &str, generation: i64) -> Result<Layout, Reason> {
+    fn version_layout(&self, collection: &str, generation: i64, encoding: &str) -> Result<Versions, Reason> {
         let found: Option<(String, String)> = self
             .conn
             .prepare_cached(
@@ -583,31 +658,39 @@ impl Proof<'_> {
                 statement.query_row((collection, generation), |row| Ok((row.get(0)?, row.get(1)?))).optional()
             })
             .map_err(|error| self.failed(error))?;
-        let (text, hash) = found.ok_or(BROKEN)?;
+        let (text, hash) = found.ok_or(self.broken)?;
         if sha256::hex_digest(text.as_bytes()) != hash {
-            return Err(BROKEN);
+            return Err(self.broken);
         }
         // The canonical text proves that no key stands twice.
         J::from_canonical(&text).ok_or(UNPORTED)?;
+        if !read::canonical_uuid(collection) {
+            return Err(UNPORTED);
+        }
+        let table = format!("tv_{}_{generation}", collection.replace('-', ""));
+        if encoding == "typed-v1" {
+            let fields = past::tagged_fields(&text).ok_or(UNPORTED)?;
+            return Ok(Versions::Tagged { table, fields });
+        }
         let found: Descriptor = serde_json::from_str(&text).map_err(|_| UNPORTED)?;
         let known = found.version == 2
-            && found.identity == "uuid16"
+            // How the key of a row is kept beside its cells, which are read alike.
+            && matches!(found.identity.as_str(), "uuid16" | "utf8" | "ordered")
             && found.escape == "json-escape-v1"
             && found.metadata == "append-only-v1"
             && found.extent == "canonical-values-bytes-v1"
             && found.fields.len() == found.codecs.len()
-            && found.fields.windows(2).all(|pair| pair[0] < pair[1])
-            && read::canonical_uuid(collection);
+            && found.fields.windows(2).all(|pair| pair[0] < pair[1]);
         if !known {
             return Err(UNPORTED);
         }
-        Ok(Layout {
-            table: format!("tv_{}_{generation}", collection.replace('-', "")),
+        Ok(Versions::Native(Layout {
+            table,
             collection_id: collection.to_owned(),
             generation,
             fields: found.fields,
             codecs: found.codecs,
-        })
+        }))
     }
 
     /// `version_sources.event_fields`: the sources that the event bound to its versions.
@@ -617,7 +700,7 @@ impl Proof<'_> {
             .query_row("SELECT value FROM store_meta WHERE key='store_id'", [], |row| row.get(0))
             .optional()
             .map_err(|error| self.failed(error))?;
-        event.push(("store_id".into(), J::Str(store.ok_or(BROKEN)?)));
+        event.push(("store_id".into(), J::Str(store.ok_or(self.broken)?)));
         let mut statement = self
             .conn
             .prepare_cached(
@@ -649,7 +732,7 @@ impl Proof<'_> {
             let (Some(key), Some(payload), Some(creation), Some(reference), Some(operation), true) =
                 (key, payload, creation, reference, operation, bound)
             else {
-                return Err(BROKEN);
+                return Err(self.broken);
             };
             // `version_sources.Binding`
             let named = |text: &str| (1..=1024).contains(&text.chars().count());
@@ -665,7 +748,7 @@ impl Proof<'_> {
                 && epoch.as_deref().is_none_or(named)
                 && named(&operation);
             if !sound {
-                return Err(BROKEN);
+                return Err(self.broken);
             }
             let shown = J::obj([
                 ("effect_ordinal", J::Int(ordinal)), ("item_key", J::str(key.as_str())), ("row_version", J::Int(version)),
@@ -736,8 +819,8 @@ impl Proof<'_> {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, [value(3)?, value(4)?, value(5)?, value(6)?]))
             };
             let (key, bound, field, values) = read().map_err(|error| self.failed(error))?;
-            let [Some(placement), Some(at), Some(value), Some(corrects)] = values else { return Err(BROKEN) };
-            let entry = entries.entry(key.filter(|_| bound).ok_or(BROKEN)?).or_default();
+            let [Some(placement), Some(at), Some(value), Some(corrects)] = values else { return Err(self.broken) };
+            let entry = entries.entry(key.filter(|_| bound).ok_or(self.broken)?).or_default();
             // Python sorts by the field alone, so two facts of one field would stand in the order of its rows.
             if entry.points.iter().any(|(known, _)| *known == field) {
                 return Err(UNPORTED);
@@ -761,4 +844,37 @@ impl Proof<'_> {
 
 fn whole(value: &J) -> Option<i64> {
     if let J::Int(value) = value { Some(*value) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The digests that Python's `tokens.store_head_hash` gives for the same two commits.
+    #[test]
+    fn a_head_follows_from_the_one_before_it() {
+        let event = "a".repeat(64);
+        let first = store_head(None, 1, &event).unwrap();
+        assert_eq!(first, "07019774918cda308f72a914ba4ec2594dbe9f79b30cf7946c7d785b3490e572");
+        assert_eq!(store_head(Some(&first), 2, &event).unwrap(), "23afe0a5dfd712bafdbcc92e779c05e21f4aae033a442d06e5700f8586211196");
+        assert_eq!(store_head(Some("short"), 2, &event), None);
+        assert_eq!(store_head(None, 1, &"A".repeat(64)), None);
+    }
+
+    /// Catches a call whose time ended that drops, or puts back, what a longer pass proved.
+    #[test]
+    fn a_part_of_a_proof_never_takes_the_place_of_a_longer_one() {
+        let (proofs, store) = (Proofs::new(), (Place::default(), "s".to_owned(), "i".to_owned()));
+        let to = |through| Prefix { through, ..Prefix::default() };
+        proofs.keep(&store, (4, None), "tools", to(3), false);
+        assert_eq!((proofs.of(&store).sequence, proofs.of(&store).collections["tools"].through), (4, 3));
+        proofs.keep(&store, (9, None), "tools", to(8), true);
+        proofs.keep(&store, (5, None), "tools", to(4), false);
+        proofs.keep(&store, (9, None), "plants", Prefix::default(), false);
+        assert_eq!((proofs.of(&store).sequence, proofs.of(&store).collections["tools"].through), (9, 8));
+        assert!(!proofs.of(&store).collections.contains_key("plants"));
+        // A whole pass over a shorter chain is of a store that was put back.
+        proofs.keep(&store, (5, None), "plants", to(5), true);
+        assert_eq!((proofs.of(&store).sequence, proofs.of(&store).collections.len()), (5, 1));
+    }
 }

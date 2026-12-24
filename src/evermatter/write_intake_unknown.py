@@ -122,7 +122,7 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
     it failed with nothing committed, and "final" records `claim_read_at` so that no pass reads the claims again. An
     "open" claim leaves the row. Returns whether the row changed.
     """
-    from . import write_intake, write_intake_access, write_intake_kept
+    from . import write_intake, write_intake_access, write_intake_kept, write_intake_redeem
 
     if state == "open":
         return False
@@ -150,7 +150,7 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
                  generation),
             ).fetchone()
         else:
-            incomplete = (write_intake._incomplete_save(_arguments(conn, intake_id), found)  # noqa: SLF001
+            incomplete = (write_intake_redeem.incomplete_save(_arguments(conn, intake_id), found)
                           if state == "partial" and isinstance(found, Mapping) else None)
             if state == "partial":
                 # The replay's own refusal for a save that left parts out (`write_intake._incomplete_save`).

@@ -40,16 +40,16 @@ struct Row {
     manifest: Y,
 }
 
-fn rows(conn: &Connection, control: &Control) -> rusqlite::Result<Vec<Option<Row>>> {
+fn rows(conn: &Connection, control: &Control, type_name: &str) -> rusqlite::Result<Vec<Option<Row>>> {
     // `automatic_collection.AUTOMATIC_COLLECTION_IDS`
     let mut statement = conn.prepare(
         "SELECT c.collection_id,c.manifest_path,c.generation,json_extract(m.schema_json,'$.natural_key'),\
          m.manifest_text,CASE WHEN json_valid(t.receipt_json) THEN json_extract(t.receipt_json,'$.automatic')=1 END,\
          c.source_path FROM collections c JOIN collection_manifests m \
          ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
-         JOIN txns t ON t.txn_id=c.created_txn WHERE c.type_name='records' ORDER BY c.manifest_path",
+         JOIN txns t ON t.txn_id=c.created_txn WHERE c.type_name=? ORDER BY c.manifest_path",
     )?;
-    let rows = statement.query_map([], |row| {
+    let rows = statement.query_map([type_name], |row| {
         let manifest = read::split_frontmatter(row.get_ref(4)?.as_str()?)
             .and_then(|(header, _)| yaml::parse_while(header, &|| !control.late()).ok());
         let natural_key = J::from_canonical(row.get_ref(3)?.as_str()?);
@@ -69,7 +69,10 @@ fn rows(conn: &Connection, control: &Control) -> rusqlite::Result<Vec<Option<Row
     rows.map(|row| row?.transpose()).collect()
 }
 
-pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record>), Reason> {
+/// The collections of one type. `first` is what the reply says last where the vault has none, as compact JSON text.
+pub(crate) fn serve(
+    state: &State, type_name: &str, first: Option<&str>, window: &mut Window,
+) -> Result<(J, Vec<Record>), Reason> {
     let files = state.list.as_ref().ok_or(Reason::FileMode)?;
     let counts = files.unreflected.as_ref().ok_or(Reason::Deadline)?;
     let control = window.control();
@@ -82,7 +85,7 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
         return Err(Reason::StoreClosed);
     }
     let tombstones = state.tombstones.as_deref().ok_or(Reason::Governance)?;
-    let rows: Vec<Row> = rows(conn, &control)
+    let rows: Vec<Row> = rows(conn, &control, type_name)
         .map_err(failed)?
         .into_iter()
         .collect::<Option<_>>()
@@ -129,7 +132,7 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
             fragment: String::new(),
             whole: false,
         });
-        listed.push(J::obj([
+        let mut entry = vec![
             ("collection_id", J::str(row.id.as_str())),
             ("title", title),
             ("manifest_path", J::str(row.path.as_str())),
@@ -137,21 +140,32 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
             ("lifecycle", member(&["lifecycle"])?),
             ("storage_strategy", member(&["storage", "strategy"])?),
             ("natural_key", row.natural_key),
-            ("created_automatically", J::Bool(row.automatic)),
+        ];
+        // Python creates no plan by itself, so it says nothing of it there.
+        if type_name == "records" {
+            entry.push(("created_automatically", J::Bool(row.automatic)));
+        }
+        entry.extend([
             ("committed", committed),
             ("held", held),
             ("unreflected", unreflected.map_or(J::Null, J::Int)),
-        ]));
+        ]);
+        listed.push(J::obj(entry));
     }
 
     let Some(J::Obj(members)) = J::from_compact(&files.members) else {
         return Err(Reason::BadFrame);
     };
-    let head = [("kind", J::str("records_inventory")), ("report_only", J::Bool(true)), ("collections", J::Arr(listed))];
+    let is_first = listed.is_empty()
+        && members.iter().any(|(name, value)| name == "unreadable_manifests" && *value == J::Arr(Vec::new()));
+    let head = [("kind", J::Str(format!("{type_name}_inventory"))), ("report_only", J::Bool(true)), ("collections", J::Arr(listed))];
     let J::Obj(mut reply) = J::obj(head) else {
         unreachable!("an object is built as one")
     };
     reply.extend(members);
+    if let Some(first) = first.filter(|_| is_first) {
+        reply.push(("next_action".to_owned(), J::from_compact(first).ok_or(Reason::BadFrame)?));
+    }
     Ok((J::Obj(reply), records))
 }
 
@@ -174,7 +188,7 @@ mod tests {
              INSERT INTO txns VALUES('t1','{}');",
         )
         .unwrap();
-        let read = |deadline| rows(&conn, &Control::until(deadline)).unwrap().iter().flatten().count();
+        let read = |deadline| rows(&conn, &Control::until(deadline), "records").unwrap().iter().flatten().count();
         assert_eq!(read(Instant::now()), 0);
         assert_eq!(read(Instant::now() + Duration::from_secs(60)), 1);
     }

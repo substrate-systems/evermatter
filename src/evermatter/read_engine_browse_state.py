@@ -98,7 +98,7 @@ def _owned(root: Path) -> list[dict[str, Any]] | None:
 
 def browse_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
     """The configuration and the constants of one `browse_memory` call, for the caller that asks now."""
-    from . import commands, kbdir, list_directory, overview, privacy_log, vault
+    from . import commands, kbdir, list_directory, mutation_terminal, overview, privacy_log, vault
     from .collection_store import authority
     from .governance import connector_boundary, egress, policy, principal, raw_protection
 
@@ -158,4 +158,6 @@ def browse_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
             "skip_default": sorted(overview._SKIP_DEFAULT),  # noqa: SLF001
             "conflict_tokens": list(overview._CONFLICT_TOKENS),  # noqa: SLF001
         },
+        # The operations that no page of a collection's history shows (`history.PageContext._project`).
+        "controls": sorted(mutation_terminal.CONTROL_OPERATIONS),
     }

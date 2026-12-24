@@ -4,10 +4,11 @@
 //! (`commands.op_browse_memory`). The names, the limits and the layout come in `state.browse`, and whatever Python
 //! may answer in another way, or as an error, leaves the request to Python.
 
+pub(crate) mod history;
 mod layer;
-mod list;
+pub(crate) mod list;
 mod overview;
-mod walk;
+pub(crate) mod walk;
 
 use std::path::{Path, PathBuf};
 
@@ -16,31 +17,34 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::calendar::Day;
+use crate::collection::proof;
 use crate::json::J;
 use crate::protocol::{Reason, Record, Reply, Request, Status};
 use crate::read;
-use crate::store::{Window, STORE_FILE};
+use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml;
 use layer::Layer;
 use walk::{Rules, Tree, UNSEEN};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct State {
-    layout: Layout,
+pub(crate) struct State {
+    pub(crate) layout: Layout,
     families: Vec<Family>,
     names: Names,
-    release: Release,
-    private_names: bool,
+    pub(crate) release: Release,
+    pub(crate) private_names: bool,
     list: list::Limits,
     days: Days,
     overview: overview::Limits,
+    /// `mutation_terminal.CONTROL_OPERATIONS`.
+    controls: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Layout {
-    kind: String,
+pub(crate) struct Layout {
+    pub(crate) kind: String,
     /// The folder that holds the managed root in the nested layout.
     wrapper: String,
     /// The folders at the top that the root layout does not manage.
@@ -53,7 +57,7 @@ impl Layout {
     }
 
     /// `kbdir.managed_root_key`.
-    fn managed(&self) -> &str {
+    pub(crate) fn managed(&self) -> &str {
         if self.root() { "" } else { &self.wrapper }
     }
 }
@@ -86,11 +90,11 @@ struct Names {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Release {
-    whole: bool,
-    asks: bool,
+pub(crate) struct Release {
+    pub(crate) whole: bool,
+    pub(crate) asks: bool,
     tables_open: bool,
-    pending_key: String,
+    pub(crate) pending_key: String,
     /// The collections of the store, while the overview asks (`ownership.current`). Null where Python cannot tell.
     owned: Option<Vec<layer::Entry>>,
 }
@@ -214,35 +218,18 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
 
 pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Result<Reply, Reason> {
     let control = window.control();
+    let store = proof::identity(request);
     let conn = window.read(Path::new(STORE_FILE))?;
-    let rules = Rules::new(&admitted.state, &admitted.vault.layer_roots)?;
-    let release = &admitted.state.release;
-    let owned = release.owned.as_deref();
-    if release.asks && owned.is_none() {
-        return Err(Reason::CollectionPending);
-    }
-    let vault = Vault {
-        state: &admitted.state,
-        conn,
-        tree: Tree::open(&admitted.root, &control)?,
-        // Python asks for the release of each file where the store may route one.
-        collections: collections(conn, &admitted.state.release.pending_key, &control)? || admitted.state.release.asks,
-        rules,
-        layer: Layer::new(conn, &control, owned.unwrap_or_default())?,
-    };
-    if release.asks {
-        vault.layer.agrees()?;
-        match &admitted.work {
-            Work::List(args) => vault.layer.settled(&args.folder, args.recursive)?,
-            Work::Overview(args) => vault.layer.settled(&args.folder, true)?,
-        }
+    let vault = Vault::open(&admitted.state, &admitted.vault.layer_roots, &admitted.root, conn, &control, &store)?;
+    match &admitted.work {
+        Work::List(args) => vault.settled(&args.folder, args.recursive)?,
+        Work::Overview(args) => vault.settled(&args.folder, true)?,
     }
     let (reply, mut records) = match &admitted.work {
         Work::List(args) => list::serve(&vault, args)?,
         Work::Overview(args) => overview::serve(&vault, args)?,
     };
-    // A file that decided a part of the reply counts, whether the reply names it or not.
-    records.extend(vault.layer.records(&records));
+    vault.decided(&mut records);
     // A tombstone or a policy that landed while the files were read would decide them anew.
     read::governance_inert(&admitted.vault)?;
     Ok(Reply {
@@ -258,7 +245,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
 }
 
 /// Whether the store holds a collection. One that is being created or moved leaves the request to Python.
-fn collections(conn: &Connection, pending: &str, control: &crate::store::Control) -> Result<bool, Reason> {
+pub(crate) fn collections(conn: &Connection, pending: &str, control: &Control) -> Result<bool, Reason> {
     let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
     let waiting: bool = conn
         .query_row("SELECT EXISTS(SELECT 1 FROM store_meta WHERE key = ?)", [pending], |row| row.get(0))
@@ -287,17 +274,59 @@ fn prefix(folder: &str) -> String {
     if folder.is_empty() { String::new() } else { format!("{folder}/") }
 }
 
-struct Vault<'a> {
-    state: &'a State,
-    conn: &'a Connection,
-    tree: Tree<'a>,
-    rules: Rules<'a>,
+pub(crate) struct Vault<'a> {
+    pub(crate) state: &'a State,
+    pub(crate) conn: &'a Connection,
+    pub(crate) tree: Tree<'a>,
+    pub(crate) rules: Rules<'a>,
     layer: Layer<'a>,
-    collections: bool,
+    pub(crate) collections: bool,
+}
+
+impl<'a> Vault<'a> {
+    /// The vault as this snapshot has it. Refuses where Python cannot tell whose the files of its collections are.
+    pub(crate) fn open(
+        state: &'a State,
+        layer_roots: &[String],
+        root: &Path,
+        conn: &'a Connection,
+        control: &'a Control,
+        store: &'a proof::Identity,
+    ) -> Result<Vault<'a>, Reason> {
+        let release = &state.release;
+        let owned = release.owned.as_deref();
+        if release.asks && owned.is_none() {
+            return Err(Reason::CollectionPending);
+        }
+        let vault = Vault {
+            state,
+            conn,
+            tree: Tree::open(root, control)?,
+            rules: Rules::new(state, layer_roots)?,
+            layer: Layer::new(conn, control, owned.unwrap_or_default(), &state.controls, store)?,
+            // Python asks for the release of each file where the store may route one.
+            collections: collections(conn, &release.pending_key, control)? || release.asks,
+        };
+        if release.asks {
+            vault.layer.agrees()?;
+        }
+        Ok(vault)
+    }
 }
 
 impl Vault<'_> {
-    fn fail(&self, _error: rusqlite::Error) -> Reason {
+    /// Every file of a collection that a walk of the folder can meet is published (`Layer::settled`).
+    pub(crate) fn settled(&self, folder: &str, deep: bool) -> Result<(), Reason> {
+        if self.state.release.asks { self.layer.settled(folder, deep) } else { Ok(()) }
+    }
+
+    /// A file that decided a part of the reply counts, whether the reply names it or not.
+    pub(crate) fn decided(&self, records: &mut Vec<Record>) {
+        let more = self.layer.records(records);
+        records.extend(more);
+    }
+
+    pub(crate) fn fail(&self, _error: rusqlite::Error) -> Reason {
         self.tree.check().err().unwrap_or(Reason::StoreError)
     }
 
@@ -328,7 +357,7 @@ impl Vault<'_> {
             .map_err(|error| self.fail(error))
     }
 
-    fn body(&self, path: &str) -> Result<Vec<u8>, Reason> {
+    pub(crate) fn body(&self, path: &str) -> Result<Vec<u8>, Reason> {
         self.tree.check()?;
         self.conn
             .prepare_cached("SELECT body FROM store_pages WHERE path = ?")
@@ -377,7 +406,7 @@ impl Vault<'_> {
     }
 
     /// `raw_protection.marked`, which reads the escapes of a URL too.
-    fn guarded(&self, path: &str) -> Result<bool, Reason> {
+    pub(crate) fn guarded(&self, path: &str) -> Result<bool, Reason> {
         let mut plain = Vec::new();
         let mut rest = path.as_bytes();
         while let Some((byte, after)) = rest.split_first() {
@@ -399,7 +428,7 @@ impl Vault<'_> {
 
     /// Python releases this file to the owner under an empty policy (`egress._decide_path`). `text` is the file's own
     /// when it is a Markdown page. A file that depends on another page, or that this port cannot tell, refuses.
-    fn released(&self, path: &str, text: Option<&[u8]>) -> Result<(), Reason> {
+    pub(crate) fn released(&self, path: &str, text: Option<&[u8]>) -> Result<(), Reason> {
         debug_assert_eq!(text.is_some(), walk::markdown(path));
         if self.guarded(path)? || self.payload(&crate::fold::nfkc(path).ok_or(UNSEEN)?) {
             return Err(Reason::Governance);
@@ -442,7 +471,7 @@ impl Vault<'_> {
     }
 
     /// The bytes of a page, from the store where that alone says whether there is one.
-    fn held(&self, page: &str) -> Result<Option<Vec<u8>>, Reason> {
+    pub(crate) fn held(&self, page: &str) -> Result<Option<Vec<u8>>, Reason> {
         if self.rules.look(page)?.page {
             return if self.row(page)?.is_some() { self.body(page).map(Some) } else { Ok(None) };
         }
@@ -502,7 +531,7 @@ fn plain_header(header: &str) -> Result<String, Reason> {
 }
 
 /// The record of a file that the reply names. A file beside the store has no revision.
-fn record(path: &str, revision: Option<i64>, fragment: &J) -> Result<Record, Reason> {
+pub(crate) fn record(path: &str, revision: Option<i64>, fragment: &J) -> Result<Record, Reason> {
     Ok(Record {
         path: path.to_owned(),
         unit: path.to_owned(),

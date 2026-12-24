@@ -56,7 +56,7 @@ struct Agenda {
 }
 
 /// The block between the time when it holds back its room and the time when it is added, with the collections that it
-/// names rows of.
+/// can name or count a row of.
 struct Prepared(J, Vec<(String, String, i64)>);
 
 pub fn admit(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {

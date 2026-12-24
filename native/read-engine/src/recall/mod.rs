@@ -33,6 +33,7 @@ mod tokens;
 mod turn;
 mod units;
 mod work;
+pub(crate) use work::methods;
 
 use std::collections::HashMap;
 use std::path::Path;

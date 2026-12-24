@@ -9,7 +9,11 @@ diff or a case ordering to fix, not noise.
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+#: The second in which a rendered collection was written, wherever a reply states it: each process writes its own.
+CLOCK = re.compile(r'(generated_at[\\": ]+)[0-9T:.-]+Z')  # nosemgrep: ep-word-regex -- one field's own form
 
 Path = tuple[str, ...]
 
@@ -32,6 +36,8 @@ def _journal_rows(field: str, reason: str) -> dict[Path, str]:
 VOLATILE: dict[Path, str] = {
     _at("reply", "served_context_id"): "minted fresh for every recall turn; the recall receipt stores it",
     _at("reply", "disk_warning"): "states the host's free disk space at the moment of the call",
+    _at("reply", "observed_at"): "the moment the map was drawn",
+    _at("reply", "generated_at"): "the moment the plan was read",
     _at("reply", "records", "entries", COLLAPSED, "read_at"): "the wall-clock second the collection was read",
     # Served-context rows (recall): one row per served turn, keyed and stamped by the writer.
     _at("intents", "state:.served-context.sqlite", COLLAPSED, "insert", "id"): "the served-context id, minted per turn",
@@ -89,6 +95,8 @@ def _strip(value: Any, path: Path) -> Any:
         if isinstance(read_at, str) and isinstance(summary, str) and _minute(read_at) in summary:
             # A records entry's summary says "read at HH:MM UTC": the sibling `read_at` names that minute.
             stripped["summary"] = summary.replace(_minute(read_at), "<read minute>")
+        if path == ("reply",) and isinstance(rendered := value.get("rendered"), str):
+            stripped["rendered"] = CLOCK.sub(r"\1", rendered)
         return stripped
     if isinstance(value, list):
         return [_strip(item, (*path, COLLAPSED)) for item in value]

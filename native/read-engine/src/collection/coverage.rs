@@ -4,7 +4,8 @@
 use serde::Deserialize;
 
 use super::contract::Contract;
-use super::{whole, Collection, Inspection};
+use super::{proof, whole, Collection, Inspection};
+use crate::browse::history::History;
 use crate::json::J;
 use crate::protocol::Reason;
 
@@ -77,14 +78,8 @@ impl Inspection<'_> {
 
     /// How many views of the collection wait for their publication. The path of a view gives no page away here: only
     /// the count is shown.
-    pub(super) fn pending(&self, collection: &Collection) -> Result<usize, Reason> {
-        // A page of the history counts by its digest, which needs its rendering.
-        if self.exists(
-            "SELECT 1 FROM projection_state WHERE collection_id=? AND state='pending' AND kind='history'",
-            [&collection.id],
-        )? {
-            return Err(Reason::CollectionShape);
-        }
+    pub(super) fn pending(&self, collection: &Collection, store: &proof::Identity) -> Result<usize, Reason> {
+        let histories = self.pending_histories(collection, store)?;
         let pending: i64 = self
             .conn
             .query_row(
@@ -95,7 +90,33 @@ impl Inspection<'_> {
                 |row| row.get(0),
             )
             .map_err(|error| self.failed(error))?;
-        usize::try_from(pending).map_err(|_| Reason::StoreError)
+        usize::try_from(pending).map(|pending| pending + histories).map_err(|_| Reason::StoreError)
+    }
+
+    /// How many pages of the history wait with other bytes than the published ones. A save queues a page also where
+    /// it then reads as before, and that one does not count. No page gets a record of its own: Python decides its
+    /// release here by the manifest, which has one, and the door would hold back the old file that still stands there.
+    fn pending_histories(&self, collection: &Collection, store: &proof::Identity) -> Result<usize, Reason> {
+        let waiting: Vec<(String, Option<String>)> = self
+            .conn
+            .prepare(
+                "SELECT path,published_sha256 FROM projection_state \
+                 WHERE collection_id=? AND state='pending' AND kind='history' ORDER BY path",
+            )
+            .and_then(|mut found| found.query_map([&collection.id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+            .map_err(|error| self.failed(error))?;
+        if waiting.is_empty() {
+            return Ok(0);
+        }
+        let history = History { conn: self.conn, control: self.control, controls: &self.state.controls, store };
+        let pages = history.pages(&collection.id)?;
+        let mut counted = 0;
+        for (path, published) in waiting {
+            // A page that the history does not have, which Python leaves out, goes back.
+            let digest = pages.digest(&path).ok_or_else(|| self.unread())?;
+            counted += usize::from(published.as_deref() != Some(digest));
+        }
+        Ok(counted)
     }
 
     /// The `coverage` of an inspection (`record_governance.observation_coverage`).

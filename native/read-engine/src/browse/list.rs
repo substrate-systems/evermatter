@@ -30,15 +30,16 @@ fn sort_key(kind: Kind, path: &str) -> Result<Key, Reason> {
 }
 
 pub struct Args {
-    pub folder: String,
-    pub recursive: bool,
-    hidden: bool,
-    limit: usize,
-    after: Option<Key>,
+    pub(crate) folder: String,
+    pub(crate) recursive: bool,
+    pub(crate) hidden: bool,
+    /// The entries of a page. None gives the whole listing, and no word about a next page.
+    pub(crate) limit: Option<usize>,
+    pub(crate) after: Option<Key>,
 }
 
 impl Args {
-    pub fn of(args: &super::Args, state: &State) -> Result<Args, Reason> {
+    pub(super) fn of(args: &super::Args, state: &State) -> Result<Args, Reason> {
         let limits = &state.list;
         let path = args.path.as_deref().unwrap_or_default();
         // The path as the listing names it. A path that a slash ends keeps it in Python's reply.
@@ -57,7 +58,7 @@ impl Args {
             folder,
             recursive: args.recursive,
             hidden: args.include_hidden,
-            limit: usize::try_from(limit).map_err(|_| Reason::BadFrame)?,
+            limit: Some(usize::try_from(limit).map_err(|_| Reason::BadFrame)?),
             after,
         })
     }
@@ -98,7 +99,7 @@ fn unbase64(text: &str) -> Option<Vec<u8>> {
 }
 
 /// `json.dumps` of a text, with every character past ASCII as an escape.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for unit in text.encode_utf16() {
         match u8::try_from(unit) {
@@ -134,25 +135,25 @@ fn resumed(token: &str, folder: &str, recursive: bool, most: usize) -> Option<Ke
 }
 
 /// An entry that the listing may show.
-struct Candidate {
+pub(crate) struct Candidate {
     /// The path below the listed folder.
-    name: String,
-    kind: Kind,
-    look: Look,
+    pub(crate) name: String,
+    pub(crate) kind: Kind,
+    pub(crate) look: Look,
     /// What the disk holds. None for an entry of the store alone.
-    disk: Option<Stat>,
+    pub(crate) disk: Option<Stat>,
     /// The store holds a page below this folder.
     stored_below: bool,
 }
 
 /// What the store lists below the folder (`read.listing`).
 #[derive(Default)]
-struct Stored {
-    pages: BTreeMap<String, Look>,
-    folders: BTreeSet<String>,
+pub(crate) struct Stored {
+    pub(crate) pages: BTreeMap<String, Look>,
+    pub(crate) folders: BTreeSet<String>,
 }
 
-fn stored(vault: &Vault, folder: &str, recursive: bool) -> Result<Stored, Reason> {
+pub(crate) fn stored(vault: &Vault, folder: &str, recursive: bool) -> Result<Stored, Reason> {
     let mut found = Stored::default();
     let base = prefix(folder);
     if recursive {
@@ -204,7 +205,7 @@ fn stored(vault: &Vault, folder: &str, recursive: bool) -> Result<Stored, Reason
 
 /// The entries of the disk that the walk offers (`reserved_paths._list_candidate_records`), or None when the disk has no
 /// such folder.
-fn on_disk(vault: &Vault, args: &Args, stored: &Stored) -> Result<Option<Vec<Candidate>>, Reason> {
+pub(crate) fn on_disk(vault: &Vault, args: &Args, stored: &Stored) -> Result<Option<Vec<Candidate>>, Reason> {
     let mut found = Vec::new();
     let mut folders = vec![String::new()];
     while let Some(within) = folders.pop() {
@@ -263,7 +264,7 @@ fn only_pages(vault: &Vault, folder: &str) -> Result<bool, Reason> {
 }
 
 /// `_disk_entry_listed`: the store decides which pages exist, so a file at a page's path is no entry of its own.
-fn listed(vault: &Vault, path: &str, candidate: &Candidate) -> Result<bool, Reason> {
+pub(crate) fn listed(vault: &Vault, path: &str, candidate: &Candidate) -> Result<bool, Reason> {
     if candidate.disk.is_none() || candidate.look.class != Class::Ordinary {
         return Ok(true);
     }
@@ -414,12 +415,12 @@ pub fn serve(vault: &Vault, args: &Args) -> Result<(J, Vec<Record>), Reason> {
             _ => shown(vault, &key.2, &candidate)?,
         };
         chosen.push((key, candidate, shown));
-        if chosen.len() > args.limit {
+        if args.limit.is_some_and(|limit| chosen.len() > limit) {
             break;
         }
     }
-    let truncated = chosen.len() > args.limit;
-    chosen.truncate(args.limit);
+    let truncated = args.limit.is_some_and(|limit| chosen.len() > limit);
+    chosen.truncate(args.limit.unwrap_or(usize::MAX));
     let last = chosen.last().filter(|_| truncated).map(|(key, ..)| key.clone());
     if let Some(last) = &last {
         refused.retain(|key| key <= last);
@@ -460,9 +461,11 @@ pub fn serve(vault: &Vault, args: &Args) -> Result<(J, Vec<Record>), Reason> {
         let skipped = J::Arr(skipped.into_values().collect());
         reply.push(("diagnostics".to_owned(), J::obj([("skipped_entries", skipped)])));
     }
-    reply.push(("truncated".to_owned(), J::Bool(truncated)));
-    let next = last.map(|last| J::Str(cursor(&args.folder, args.recursive, &last)));
-    reply.push(("next_cursor".to_owned(), next.unwrap_or(J::Null)));
+    if args.limit.is_some() {
+        reply.push(("truncated".to_owned(), J::Bool(truncated)));
+        let next = last.map(|last| J::Str(cursor(&args.folder, args.recursive, &last)));
+        reply.push(("next_cursor".to_owned(), next.unwrap_or(J::Null)));
+    }
     Ok((J::Obj(reply), records))
 }
 

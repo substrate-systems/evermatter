@@ -9,6 +9,6 @@ mod evolution;
 mod markdown;
 mod page;
 mod provenance;
-mod request;
+pub(crate) mod request;
 
 pub use request::{admit, serve, Admitted};

@@ -129,14 +129,6 @@ _PACKAGED_SOURCE = Path("src/evermatter/_plugins")
 # adds no instructions, commands or hooks beyond the server.
 GEMINI_MANIFEST = "gemini-extension.json"
 PACKAGED_EDITION_DIR = Path(__file__).parent / "_plugins"
-# The directory admits any text file (its pre-submission checklist, read 2026-12-22). This edition keeps to a closed
-# set, so a new kind of file is a decision, and ships one script; a licence, readme and .gitignore are admitted by name. ICO is omitted: the published checklist
-# holds it for a reviewer although the portal admits it.
-_CLAUDE_IMAGE_SUFFIXES = frozenset((".png", ".jpg", ".jpeg", ".gif", ".webp"))
-_CLAUDE_DIRECTORY_SUFFIXES = (
-    frozenset((".md", ".txt", ".json", ".yaml", ".yml")) | _CLAUDE_IMAGE_SUFFIXES
-)
-_CLAUDE_DIRECTORY_NAMES = frozenset(("LICENSE", ".gitignore"))
 # claude.ai rejects an uploaded plugin whose description exceeds 500 characters
 # ("Plugin description must be at most 500 characters", observed on 2026-11-25; the
 # limit is not in the published docs). The name format is the documented directory
@@ -242,8 +234,6 @@ def _refuse_former_name(package: Path) -> None:
         if path.suffix == ".md":
             # The upload block's wire tokens keep their original spelling (see upload_block.prose).
             text = upload_block.prose(text)
-        elif name.endswith(upload_block.SCRIPT_NAME):
-            text = ""  # The same block as a file, with the same wire tokens.
         text = (name + "\n" + text).lower()
         for former in ("exomem", "substratesystems.io"):
             if former in text:
@@ -341,32 +331,7 @@ def _validate_skill_descriptions(skills: Path) -> None:
 
 def _validate_claude_directory(package: Path, max_text_bytes: int | None = None) -> None:
     _refuse_former_name(package)
-    text_bytes = 0
-    for path in sorted(package.rglob("*")):
-        if not path.is_file():
-            continue
-        name = path.relative_to(package).as_posix()
-        if name == f"skills/{workflow_skills.CORE_SKILL_NAME}/{upload_block.SCRIPT_NAME}":
-            # The one script that this edition ships (see directory_edition), with the reviewed block's own bytes.
-            source = package_skills._SKILL_SRC / "references" / upload_block.REFERENCE_NAME
-            block = package_skills.render_shipped_markdown(source.read_text(encoding="utf-8"))
-            if path.read_bytes() != upload_block.script(block).encode("utf-8"):
-                raise ValueError(f"Claude directory edition admits only the packaged upload block as {name}")
-            text_bytes += path.stat().st_size
-            continue
-        if name.startswith("hooks/") or name == "hooks.json":
-            raise ValueError(f"Claude directory edition must not ship hooks: {name}")
-        if path.suffix.lower() not in _CLAUDE_DIRECTORY_SUFFIXES and (
-            path.name not in _CLAUDE_DIRECTORY_NAMES
-        ):
-            raise ValueError(f"Claude directory edition admits no {name}")
-        if path.suffix.lower() not in _CLAUDE_IMAGE_SUFFIXES:
-            text_bytes += path.stat().st_size
-    if max_text_bytes is not None and text_bytes > max_text_bytes:
-        raise ValueError(
-            f"Claude directory edition holds {text_bytes} bytes of non-image files; "
-            f"the directory admits at most {max_text_bytes}"
-        )
+    directory_edition.refuse_barred(package, max_text_bytes)
     manifest = json.loads((package / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
     if "hooks" in manifest:
         raise ValueError("Claude directory edition must not declare hooks")
@@ -776,6 +741,8 @@ def build_packages(
         if target.exists():
             shutil.rmtree(target)
         target.mkdir()
+        # The edition that Claude's plugin directory lists: text alone, in its own words (see directory_edition).
+        directory = provider == "claude" and not hooked
         # A server adds the skills of its own install when it serves the packaged edition. With the skills in that
         # committed archive, any two branches that edit a skill would conflict on it.
         if not packaged:
@@ -783,7 +750,7 @@ def build_packages(
                 target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
             )
             _validate_skill_descriptions(target / "skills")
-            if provider == "claude" and not hooked:
+            if directory:
                 directory_edition.shape_skills(target / "skills", workflow_skills.CORE_SKILL_NAME)
             if provider == "antigravity":
                 _fit_antigravity_core_skill(target / "skills" / workflow_skills.CORE_SKILL_NAME / "SKILL.md")
@@ -847,7 +814,10 @@ def build_packages(
             "the authenticated Evermatter service. Reads return authorized account "
             "content; successful writes persist governed memory in that account. "
             + (
-                "OAuth selects the account. This package reaches Evermatter through that admitted MCP "
+                "OAuth selects the account. This package reaches Evermatter only through that admitted MCP "
+                "connection. "
+                if directory
+                else "OAuth selects the account. This package reaches Evermatter through that admitted MCP "
                 "connection and, for a file that is saved, through an upload that the connection opens. "
                 if bundles_server
                 else "The connection you added selects the account. This package reaches Evermatter "
@@ -857,18 +827,18 @@ def build_packages(
             + "It does not import a local vault or share "
             "authorization between accounts. Your AI provider also processes the "
             "conversation and tool results under its policies.\n\n"
-            + (directory_edition.WHAT_RUNS if provider == "claude" and not hooked else "")
+            + (directory_edition.WHAT_RUNS if directory else "")
             + _disclosures(definition)
             + "## Surface support\n\n"
             + (
-                "The skills carry the operating rules. This public directory package contains skills, one upload "
-                "script and a remote MCP connection, without lifecycle hooks.\n\n"
-                if provider == "claude" and not hooked
+                "The skills carry the operating rules. This public directory package contains skills "
+                "and a remote MCP connection, without scripts or lifecycle hooks.\n\n"
+                if directory
                 else "Skills and the remote MCP connector carry the portable operating contract. "
             )
             + (
                 ""
-                if provider == "claude" and not hooked
+                if directory
                 else "Trusted lifecycle hooks support Codex. Hooks request native MCP activation "
                 "rather than injecting a context packet.\n\n"
                 if provider == "codex"
@@ -1067,7 +1037,6 @@ def build_packages(
         elif provider in ("claude", _GROK_EDITION):
             # The directory reads a plugin's name, one-line description, author and links from
             # `plugin.json`, its description from the readme and its server address from `.mcp.json`.
-            directory = provider == "claude" and not hooked
             manifest = {
                 "name": identity_override.get("name", definition["name"]),
                 "displayName": display_name,
@@ -1103,7 +1072,6 @@ def build_packages(
             _refuse_mutable_install(target, "Claude edition")
             if not hooked:
                 _validate_claude_directory(target, identity_override.get("max_text_bytes"))
-                directory_edition.refuse_barred(target)
         else:
             from .cloud_plugin_evals import directory_cases
 
@@ -1272,7 +1240,8 @@ def check_packages(root: Path, output: Path | None = None, *, published: bool = 
             built = package_skills.render_shipped_markdown(
                 (package_skills._SKILL_SRC / "references" / upload_block.REFERENCE_NAME).read_text(encoding="utf-8")
             )
-            issues.extend(f"upload block drift: {name}" for name in upload_block.stale_copies(root / "plugins", built))
+            issues.extend(f"upload block drift: {name}" for name in upload_block.stale_copies(
+                root / "plugins", built, without_block=directory_edition.FILE_ROUTES))
         # Release recovery uploads each named archive; a name for a file the build does
         # not make would fail only when a release is cut.
         definition = _definition(root)
