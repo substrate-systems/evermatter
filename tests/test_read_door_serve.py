@@ -39,7 +39,7 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
-from evermatter.governance import egress, principal
+from evermatter.governance import egress, principal, raw_protection
 from evermatter.read_door_process import DOOR
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -345,6 +345,24 @@ def test_a_door_that_warms_up_has_the_folders_listed(ask, vault, monkeypatch, re
     monkeypatch.setattr(read_door, "BUDGET_MS", 60_000)
     assert read_door_serve.prime() == told
     assert len(reads) == len(reasons) and list(says) == []
+
+
+def test_a_page_that_is_only_counted_holds_the_read_back_once_it_is_withheld(ask, vault):
+    """Catches a read that says how many pages cite this one, and counts one that the caller may no longer see. No record
+    names that page. The page that was read may still leave, so only the comparison of the governance can hold it back."""
+    asked = ("read_memory", {"path": OTHER},
+             {"path": OTHER, "body": "# Deploy", "cited_by": {"state": "ready", "items": [], "count": 7}}, [{"path": OTHER}])
+    assert ask(*asked)[0] == "served"
+    assert ask(*asked, meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("governance_moved", [])
+    assert ask(*asked)[0] == "served", "control: the page that it shows is not withheld"
+
+
+def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, vault, monkeypatch):
+    """Catches a reply that was read for an owner from whom nothing is withheld, and leaves for one who has rules now."""
+    _deny_unrelated_folder_to_owner(vault)  # A policy is what makes the released page's own receipt due.
+    assert door(OTHER)[0] == "served"
+    ends = lambda: monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *_who, **_how: False)  # noqa: E731
+    assert door(OTHER, before_append=ends)[::2] == ("governance_moved", [])
 
 
 @pytest.mark.parametrize("change", [("store", "other", 7), ("store", "instance", 8), None])

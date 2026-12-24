@@ -133,6 +133,16 @@ def test_a_page_withheld_while_the_engine_searched_does_not_leave(ask, search, v
     assert ask.attempts[-1].kept_back == {}
 
 
+def test_a_page_that_only_took_a_place_in_the_ranking_holds_the_search_back_once_it_is_withheld(search, vault):
+    """Catches hits that were ranked beside a page which the caller may no longer see. No record names that page. The page
+    that the search shows may still leave, so only the comparison of the governance can hold the search back."""
+    shown = {"user_summary": "Found 1 match.", "hits": [{"path": OTHER, "title": "Deploy steps"}]}
+    assert search(reply=shown, hits=[OTHER])[0] == "served"
+    deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
+    assert search(reply=shown, hits=[OTHER], meanwhile=deny)[::2] == ("governance_moved", [])
+    assert search(reply=shown, hits=[OTHER])[0] == "served", "control: the page that it shows is not withheld"
+
+
 def test_a_replaced_source_that_a_hit_names_keeps_no_search_back(search, vault):
     """Catches a search that always goes to the worker because a page beside a hit was replaced. The engine leaves such a
     Source out by itself, and shows a link to it as it is stored."""

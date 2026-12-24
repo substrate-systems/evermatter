@@ -975,7 +975,6 @@ def whole(over_rest, vault, monkeypatch, tmp_path):
     monkeypatch.setattr(media_brakes, "short_of_memory", lambda: False)
     monkeypatch.setattr(DOOR, "routes", None)
     monkeypatch.setattr(DOOR, "withdrawn", {})
-    monkeypatch.setattr(DOOR, "doubted", None)
     found = Whole(vault, over_rest, monkeypatch)
     with closing(Shadow(vault)) as store:
         monkeypatch.setattr(DOOR, "shadow", store)
