@@ -15,9 +15,9 @@ use super::{
     Rules, MAX_ROWS,
 };
 use crate::calendar;
-use crate::derive::pyjson::{dumps, COMPACT, COMPACT_SORTED, DEFAULT, UNICODE};
+use crate::derive::pyjson::{dumps, COMPACT, COMPACT_SORTED, DEFAULT};
 use crate::derive::unicode::{casefold, class, is_alnum, is_mark, is_space, nfkc, split_space, strip, Class};
-use crate::derive::value::{load, Loaded, V};
+use crate::edge::text::recap::scalar as shown;
 use crate::fold::{title_key, Unicode};
 use crate::json::J;
 use crate::note::{back, require};
@@ -292,7 +292,7 @@ impl Draft {
             Some((name.clone(), serde_json::from_value::<Spec>(spec).ok()?))
         });
         let specs = specs.collect::<Option<Vec<_>>>().ok_or_else(|| back(ArgsUnported))?;
-        values::checked(&specs, given)?;
+        values::checked(&specs, given, false)?;
 
         let name = facts.names.folder(&title, unicode).ok_or_else(|| back(ArgsUnported))?;
         let manifest = format!("{}{name}{}", facts.path.0, facts.path.1);
@@ -758,13 +758,6 @@ fn scalar(text: &str, before: usize) -> Option<String> {
     let has_indicator = text.starts_with("---") || text.starts_with("...") || letters.iter().enumerate().any(is_indicator);
     let written = if is_text && !has_indicator { text.to_owned() } else { format!("'{}'", text.replace('\'', "''")) };
     (before + written.chars().count() <= WIDTH).then_some(written)
-}
-
-/// `vault.yaml_scalar`: the text as it stands where YAML reads it back as itself, and in quotes otherwise.
-fn shown(text: &str) -> Option<String> {
-    let is_plain = !text.contains([':', '#', '[', ']', '{', '}', ',', '\n', '\r'])
-        && matches!(load(text).ok()?, Loaded::Value { value: V::Str(read), .. } if read == text);
-    Some(if is_plain { text.to_owned() } else { dumps(&J::str(text), UNICODE) })
 }
 
 /// A proof's way in. `native/test_record_create.py` records what Python stores for each call, as

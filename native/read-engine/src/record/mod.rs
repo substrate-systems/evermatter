@@ -54,6 +54,8 @@ use held::Held;
 use row::Before;
 use totals::Moved;
 
+/// `structured_collections.SQLITE_STORAGE`: the rows of a collection that has no files.
+const SQLITE: &str = "sqlite";
 /// `records._MAX_WHY_BYTES` and `_MAX_VALUE_BYTES`.
 const MAX_WHY_BYTES: usize = 512;
 const MAX_BODY_BYTES: usize = 32 * 1024;
@@ -119,6 +121,9 @@ struct Target {
     pages: Vec<String>,
     /// The fields that date a row, in a collection that has them.
     dates: Option<Dates>,
+    /// Whether the manifest gives each row a file of its own. The store holds the rows of such a collection too, and Python
+    /// still proves that the header of a file would give the values of a row back.
+    is_filed: bool,
 }
 
 type Decided = fn(&Request, &Connection) -> Result<Save, Refusal>;
@@ -253,7 +258,9 @@ impl Target {
         let Some(Y::Int(schema_version)) = header_value(&manifest, "schema_version", control)? else {
             return Err(back(CollectionShape));
         };
+        let storage = header_value(&manifest, "storage", control)?.ok_or_else(|| back(CollectionShape))?;
         Ok(Target {
+            is_filed: storage.get("strategy") != Some(&Y::Str(SQLITE.into())),
             pages: views::pages(store, control, &found.id, &found.source, &manifest)?,
             dates: Dates::declared(&manifest, control, &found.fields, profile)?,
             audit_head: audit_head.ok_or_else(|| back(CollectionShape))?,

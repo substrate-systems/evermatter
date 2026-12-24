@@ -2,6 +2,7 @@
 //!
 //! Python's writer gives the same bytes (`note._render_note`, `vault.append_frontmatter_list_item`).
 
+use super::patched::reads_alike;
 use super::recap::scalar;
 use super::sensitivity::Classes;
 use super::{Body, Gain};
@@ -89,8 +90,12 @@ impl New<'_> {
 }
 
 /// What the page `stored` gains when the note at `page` cites it: one more item at the end of its list. None for a page
-/// without a list, for one that already names the note, and for a list in another form.
+/// without a list, for one that already names the note, for a list in another form, and for a header that PyYAML's own
+/// parser may refuse: Python looks for the end of the list with it, and leaves such a page as it is.
 pub fn cited(stored: &str, page: &str) -> Option<Gain> {
+    if !reads_alike(stored) {
+        return None;
+    }
     let (before, _) = parse::strict_fields(stored).ok()??;
     let header = parse::split(stored).header?;
     const START: &str = "---\n";
@@ -144,7 +149,9 @@ fn below(header: &str, end: usize, item: &str) -> Option<(usize, String)> {
         }
         at += line.len();
     }
-    Some((header.len(), format!("\n{dash}- {item}")))
+    // Below an empty last line the item has that line for itself, and the line feed of the item ends the header.
+    let is_ended = header.ends_with('\n');
+    Some((header.len(), if is_ended { format!("{dash}- {item}\n") } else { format!("\n{dash}- {item}") }))
 }
 
 fn is_blank(line: &str) -> bool {
@@ -180,6 +187,11 @@ mod tests {
                 format!("ingested_into:\n  - '[[A]]'\n# so\n  - {new}\ntags: []"),
             ),
             ("ingested_into:\n  - '[[A]]'", format!("ingested_into:\n  - '[[A]]'\n  - {new}")),
+            ("ingested_into:\n  - '[[A]]'\n", format!("ingested_into:\n  - '[[A]]'\n  - {new}\n")),
+            ("ingested_into:\n- '[[A]]'\n\n", format!("ingested_into:\n- '[[A]]'\n\n- {new}\n")),
+            ("ingested_into:\n  - '[[A]]'\n# so\n", format!("ingested_into:\n  - '[[A]]'\n# so\n  - {new}\n")),
+            ("ingested_into:\n  - '[[A]]'\n# so", format!("ingested_into:\n  - '[[A]]'\n# so\n  - {new}")),
+            ("ingested_into:\n", format!("ingested_into:\n  - {new}\n")),
         ] {
             assert_eq!(gained(old), Some(made), "{old}");
         }
@@ -190,6 +202,8 @@ mod tests {
             "ingested_into: A",
             "ingested_into: ['[[A]]'] # so",
             "ingested_into: ['[[A]]',]",
+            "title: Rope\tstore\ningested_into: []",
+            "ingested_into:\t",
         ] {
             assert_eq!(gained(other), None, "{other}");
         }

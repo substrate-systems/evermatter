@@ -9571,8 +9571,8 @@ def yaml_scalar(value: Any) -> str:
     s = str(value)
     try:
         parsed = yaml.load(s, Loader=scalar_loader(s))  # noqa: S506 - safe schema only
-    except (yaml.YAMLError, UnicodeError):
-        parsed = None
+    except FRONTMATTER_PARSE_ERRORS:
+        parsed = None  # A date that no calendar has, or a bare tag: no reader gives such a text back without quotes.
     needs_quote = (
         not isinstance(parsed, str)
         or parsed != s

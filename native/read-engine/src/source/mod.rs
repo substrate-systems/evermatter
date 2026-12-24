@@ -333,7 +333,7 @@ fn activity(
     let page = inputs.layout.relative(page);
     let line = format!("- {day} — `{page}` (source, {kind}, mobile capture via evermatter) — \"{title}\"");
     let mut top = vec![SharedEdit::Recent { section: ACTIVITY.to_owned(), line }];
-    let mut counts = listing::sources(store, &rules.sources, &rules.on_disk, &inputs.loose_files)?;
+    let mut counts = listing::sources(store, &rules.sources, &rules.on_disk, &rules.scratch, &inputs.loose_files)?;
     if is_new {
         *counts.entry(rules.folder_name.clone()).or_default() += 1;
         let index = stored(store, &rules.index)?.ok_or_else(|| back(VaultLayout))?;

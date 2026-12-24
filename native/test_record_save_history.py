@@ -33,9 +33,9 @@ from test_record_saves import asked as engine_asked
 from test_record_saves import tool as public_tool
 from test_save_protocol import client, grant  # noqa: F401
 
-from evermatter import page_ids, save_protocol
+from evermatter import page_ids, records, save_protocol, structured_collections
 from evermatter import server as server_module
-from evermatter.collection_store import chain, history, record_inputs, writer
+from evermatter.collection_store import chain, history, record_inputs, typed_storage, writer
 from evermatter.vault_store import write
 
 pytestmark = pytest.mark.timeout(900)
@@ -45,6 +45,12 @@ DAY_NS = 86_400 * 10**9
 #: Composed and decomposed letters, a compatibility letter, and two marks that Unicode 16 and 17 added: a table that
 #: knows such a mark orders the ones after it otherwise. The engine gives a text with the last one back.
 TEXTS = [*["Étude", "E\u0301tude", "\ufb01n", "\u1100\u1161\u11a8", "x\u0307\u0323", "a\u0897\u0323", "Heron"] * 3, "a\u1acf\u0323"]
+#: Texts of which YAML makes something else without quotes, or nothing at all.
+LOOK_ALIKES = ["2023-02-29T03:04:05", "2026-01-02T23:59:60", "!!int ", "!!bool x", "0b_", "7", "true", "low\ttide"]
+#: The register of vessels with a list of numbers.
+REGISTER = VESSELS.replace("    note: {type: string}\n", "    note: {type: string}\n    draughts: {type: array, items: {type: number}}\n")
+#: The same as a vault from before the store has it: Python still asks whether the header of a file gives each value back.
+FILED = REGISTER.replace("strategy: sqlite", "strategy: markdown-items").replace("item_schema:\n", "view_mode: summary\nitem_schema:\n")
 VESSEL: dict[str, Callable[[random.Random], Any]] = {
     "built": lambda draw: f"{draw.randrange(1990, 2031)}-05-{draw.randrange(10, 29)}",
     "moored": lambda draw: f"2026-01-{draw.randrange(10, 29)}T03:04:05{draw.choice(['Z', '.120+02:00', '.5-03:00'])}",
@@ -52,10 +58,11 @@ VESSEL: dict[str, Callable[[random.Random], Any]] = {
     "crew": lambda draw: draw.randrange(-1, 9),
     "afloat": lambda draw: draw.random() < 0.5,
     "rig": lambda draw: draw.choice(["sloop", "ketch"]),
-    "berths": lambda draw: [_text(draw) for _ in range(draw.randrange(3))],
+    "berths": lambda draw: [_berth(draw) for _ in range(draw.randrange(3))],
     "keeper": lambda draw: {"name": _text(draw), "since": "2024-02-29"},
-    "note": lambda draw: _text(draw),
+    "note": lambda draw: draw.choice([_text(draw), draw.choice(LOOK_ALIKES)]),
     "Note": lambda draw: _text(draw),
+    "draughts": lambda draw: draw.choice([[], [], [draw.randrange(9), 1.5]]),
 }
 ITEM: dict[str, Callable[[random.Random], Any]] = {
     "priority": lambda draw: draw.choice(["low", "high", "critical"]),
@@ -68,6 +75,13 @@ ITEM: dict[str, Callable[[random.Random], Any]] = {
 
 def _text(draw: random.Random) -> str:
     return f"{draw.choice(TEXTS)} {draw.randrange(50)}"
+
+
+def _berth(draw: random.Random) -> str | None:
+    """A text for a list, or what Python refuses there in a filed register: a text that YAML reads as a key, and nothing."""
+    if draw.random() < 0.1:
+        return draw.choice([None, "?pier"])
+    return draw.choice([_text(draw), draw.choice(LOOK_ALIKES)])
 
 
 def _some(draw: random.Random, fields: dict[str, Callable[[random.Random], Any]]) -> dict[str, Any]:
@@ -119,8 +133,11 @@ class Clock:
 @pytest.mark.parametrize("seed", range(3))
 def test_python_verifies_every_history_that_both_wrote(vault_root, store, client, grant, tmp_path, monkeypatch, seed):  # noqa: F811
     """Catches an event whose hash Python derives otherwise from the stored rows, a link that Python cannot follow, a
-    save that stands although Python's next one refuses its history, and a row with another time than the clock's."""
+    save that stands although Python's next one refuses its history, a value that Python refuses, and a row with another time
+    than the clock's."""
     draw = random.Random(seed)  # noqa: S311
+    if is_filed := seed != 1:
+        monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)  # no call makes such a register any more
     clock, stated, refused, gone = Clock(draw, monkeypatch), [], [], []
     (tmp_path / "journal").mkdir()
     made: Counter[tuple[str, str]] = Counter()
@@ -150,6 +167,19 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
             for (collection_id,) in conn.execute("SELECT collection_id FROM collections").fetchall():
                 history.verify(conn, collection_id)
 
+    def representable() -> None:
+        """Python would have taken each value of the last save. The chain says nothing of that: it follows what is stored."""
+        with closing(sqlite3.connect(f"{store[0].as_uri()}?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            for path, text, row_id in conn.execute(
+                    "SELECT c.manifest_path, m.manifest_text, i.row_id FROM items i JOIN collections c USING (collection_id) "
+                    "JOIN collection_manifests m USING (collection_id, manifest_version) JOIN audit_effects e USING (item_key) "
+                    "WHERE e.txn_id = (SELECT max(txn_id) FROM txns)").fetchall():
+                manifest, issues = structured_collections.parse_manifest_bytes(vault_root, path, text.encode()), []
+                if manifest.storage.strategy == structured_collections.MARKDOWN_ITEMS_STORAGE:
+                    records._collect_round_trip_issues(manifest, typed_storage.item_values(conn, row_id), issues)
+                assert not issues, issues
+
     async def shown(held: str) -> None:
         """Wait for the page of a refused row, without which the engine does not go on from it."""
         for _ in range(300):
@@ -161,7 +191,7 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
 
     async def run() -> None:
         async with Client(server_module.build_server(require_auth=False)) as server:
-            await collection(server, WORKS, VESSELS, [{"vessel": "Eider", "crew": 1}])
+            await collection(server, WORKS, FILED if is_filed else REGISTER, [{"vessel": "Eider", "crew": 1}])
             await plans(server)
             await call(server, "add_plan_item", {"collection": "Harbor plan", "why": HARBOR_WHY, "item": {"title": "Survey the piles"}})
 
@@ -236,6 +266,7 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
                     refused.append((command, {name: args[name] for name in args if name in ("collection", "why", "record")}, held))
                 try:
                     verified()
+                    representable()
                     if rows("SELECT coalesce(max(txn_id), 0) FROM txns") != before[0]:
                         made[by, what] += 1
                         if asked_first:

@@ -16,6 +16,7 @@ from . import (
     activation_manifest,
     compiled_history,
     entity_recurrence,
+    held_fs,
     homes,
     indexes,
     memory_refs,
@@ -28,6 +29,7 @@ from . import (
 from .governance import scrubber
 from .kbdir import managed_join
 from .vault import (
+    VAULT_SCAN_SKIP_DIR_PREFIXES,
     is_scan_skipped_runtime_name,
     kb_root,
     obsidian_uses_kb_root,
@@ -41,13 +43,20 @@ _SOURCES = "Sources"
 
 
 def on_disk(vault_root: Path) -> list[str]:
-    """The folders of sources that the disk has: an index page lists one with no page in it too."""
+    """The folders of sources that the disk has: an index page lists one with no page in it too.
+
+    A folder that is named like a page is none of them until the store has a page in it (`indexes._loose_index_entries`).
+    """
+    from .vault_store import ownership
+
+    owns_page = ownership.page_classifier()
     try:
         with os.scandir(kb_root(vault_root) / _SOURCES) as entries:
             return sorted(
                 entry.name for entry in entries
                 if entry.is_dir(follow_symlinks=False)
                 and not entry.name.startswith("_") and not is_scan_skipped_runtime_name(entry.name)
+                and not owns_page(managed_join(f"{_SOURCES}/{entry.name}"))
             )
     except FileNotFoundError:
         return []
@@ -117,6 +126,7 @@ def state(vault_root: Path) -> dict[str, object]:
         "folder": folder,
         "folder_name": name,
         "sources": managed_join(_SOURCES),
+        "scratch": {"prefixes": list(VAULT_SCAN_SKIP_DIR_PREFIXES), "probe": held_fs.PROBE_ENTRY_RE.pattern},
         "folder_texts": {name: taxonomy.category_description(name), **indexes.source_folder_texts(vault_root)},
         "other_text": indexes.OTHER_SOURCE_FOLDER_TEXT,
         "sources_index": within(indexes.sources_index_path(vault_root)),
