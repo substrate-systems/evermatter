@@ -32,7 +32,7 @@ pub struct Config {
     /// Each registered relation by its key.
     relations: HashMap<String, Relation>,
     /// The key that each other spelling stands for.
-    aliases: HashMap<String, String>,
+    pub(crate) aliases: HashMap<String, String>,
     /// The shipped relations, and what a page can write before one's key.
     core: HashSet<String>,
     core_prefix: String,
@@ -146,7 +146,7 @@ struct Metadata {
 }
 
 /// Python's truth of a stored value.
-fn holds(value: &Value) -> bool {
+pub(crate) fn holds(value: &Value) -> bool {
     match value {
         Value::Null | Value::Bool(false) => false,
         Value::String(text) => !text.is_empty(),
@@ -215,7 +215,7 @@ impl Proposed<'_> {
 }
 
 /// A reference without its scheme (`context_refs.stored`).
-fn rest(reference: &str) -> &str {
+pub(crate) fn rest(reference: &str) -> &str {
     reference.split_once("://").map_or(reference, |(_, rest)| rest)
 }
 

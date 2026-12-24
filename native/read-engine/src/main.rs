@@ -26,6 +26,7 @@ mod list;
 mod listing;
 mod lists;
 mod loose;
+mod map;
 mod operand;
 mod page;
 mod protocol;

@@ -18,6 +18,7 @@ use crate::dataset;
 use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
 use crate::listing::KEPT;
 use crate::lists;
+use crate::map;
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
 use crate::recall;
@@ -257,6 +258,7 @@ impl Engine {
 /// An operation whose decisions before any store work are taken.
 enum Admitted {
     Browse(Box<browse::Admitted>),
+    Map(Box<map::Admitted>),
     Connect(Box<connect::Admitted>),
     Lists(Box<lists::Admitted>),
     Read(Box<read::Admitted>),
@@ -275,6 +277,7 @@ enum Admitted {
 fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
     match request.op {
         Op::Browse => browse::admit(request).map(|admitted| Admitted::Browse(Box::new(admitted))),
+        Op::Map => map::admit(request).map(|admitted| Admitted::Map(Box::new(admitted))),
         Op::Connect => connect::admit(request, deadline).map(|admitted| Admitted::Connect(Box::new(admitted))),
         Op::Lists => lists::admit(request).map(|admitted| Admitted::Lists(Box::new(admitted))),
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
@@ -302,6 +305,7 @@ fn run(
     window.check()?;
     match admitted {
         Admitted::Browse(admitted) => browse::serve(request, admitted, window),
+        Admitted::Map(admitted) => map::serve(request, admitted, window),
         Admitted::Connect(admitted) => connect::serve(request, admitted, window),
         Admitted::Lists(admitted) => lists::serve(request, admitted, window),
         Admitted::Read(admitted) => read::serve(request, admitted, window),
