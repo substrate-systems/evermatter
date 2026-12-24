@@ -22,11 +22,12 @@ COMMAND = "manage_memory_file"
     ({"operation": "append", "path": "Quay.md", "content": "Oar"}, True),
     ({"operation": "create", "path": "Quay.md", "content": "Oar"}, False),
     ({"operation": "delete", "path": "Quay.md", "confirm": True}, False),
+    ({"operation": "classify", "path": "Quay.md", "sensitivity": [], "reason": "So"}, True),
 ])
-def test_the_route_hands_an_append_to_the_engine_and_no_other_file_operation(
+def test_the_route_hands_an_append_and_a_classification_to_the_engine_and_no_other_file_operation(
     arguments: dict[str, Any], asks: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Catches an append that the switch cannot bring to the engine, and an operation that reaches it as an append."""
+    """Catches an operation that the switch cannot bring to the engine, and one that reaches it as another."""
     from evermatter import commands, save_route
 
     asked: list[tuple[str, str]] = []
@@ -40,4 +41,4 @@ def test_the_route_hands_an_append_to_the_engine_and_no_other_file_operation(
     leaf = next(command.leaf for command in commands.PRODUCT_COMMANDS if command.name == COMMAND)
     command = SimpleNamespace(name=COMMAND, leaf=functools.wraps(leaf)(lambda *_injected, **_arguments: {}))
     save_route.run(None, command, (tmp_path,), arguments, key=None, public_key=None)  # type: ignore[arg-type]
-    assert asked == ([(COMMAND, "files.append")] if asks else [])
+    assert asked == ([(COMMAND, f"files.{arguments['operation']}")] if asks else [])

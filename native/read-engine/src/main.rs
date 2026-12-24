@@ -34,6 +34,7 @@ mod note;
 mod operand;
 mod packs;
 mod page;
+mod pointer;
 mod progress;
 mod protocol;
 mod prove;

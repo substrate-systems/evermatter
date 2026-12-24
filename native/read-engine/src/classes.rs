@@ -58,7 +58,7 @@ impl Rules {
     }
 }
 
-fn among(known: &BTreeSet<String>, written: &[String]) -> Result<Vec<String>, Refusal> {
+pub(crate) fn among(known: &BTreeSet<String>, written: &[String]) -> Result<Vec<String>, Refusal> {
     let mut classes = Vec::new();
     for class in written.iter().map(|class| token(class)) {
         require(known.contains(&class), ArgsUnported)?;

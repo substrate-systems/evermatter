@@ -64,7 +64,7 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "add_plan_item": ("record", "plans"),
     "edit_plan_item": ("record", "plans"),
     "change_records": ("record",),
-    "manage_memory_file": ("inputs", "note"),
+    "manage_memory_file": ("inputs", "note", "classify"),
     "connect_memory": ("inputs", "note", "new_page", "hub"),
     "schema_memory": ("inputs", "schema", "binding"),
 }
@@ -73,6 +73,7 @@ _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that
     "records.retract": "change_records",
     "files.append": "manage_memory_file",
     "connections.create_entity": "connect_memory",
+    "files.classify": "manage_memory_file",
     "schema.save": "schema_memory",
     "schema.restore": "schema_memory",
     "schema.bind_project": "schema_memory",

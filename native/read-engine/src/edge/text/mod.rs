@@ -19,9 +19,10 @@ pub mod superseded;
 pub mod take;
 pub mod typed;
 
-/// A page's exact bytes. Only this folder makes one, so no other module can put text into a page.
+/// A page's exact bytes. Only this folder makes one, and `pointer` for a change that it proved, so no other module can
+/// put text into a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Body(Vec<u8>);
+pub struct Body(pub(crate) Vec<u8>);
 
 impl Body {
     pub fn bytes(&self) -> &[u8] {

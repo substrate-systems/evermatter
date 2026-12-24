@@ -226,8 +226,16 @@ class _Part:
     only_for: str | None = None
 
 
+def _classes(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
+    """The policy, the classes and the fields that a classification of a page may write."""
+    from . import save_state_classify
+
+    return *save_state_classify.marks(root), *_sources(root, view)
+
+
 def _parts() -> tuple[_Part, ...]:
     from . import save_state_binding as binding
+    from . import save_state_classify as classify
     from . import save_state_entity_names as names
     from . import save_state_hub as hub
     from . import save_state_notes as notes
@@ -253,11 +261,12 @@ def _parts() -> tuple[_Part, ...]:
         _Part("source", "listed", _listings, sources.listed),
         _Part("hub", None, hub.basis, hub.state),
         _Part("binding", None, _each_save, binding.state),
+        _Part("classify", None, _classes, lambda root, _store: classify.state(root)),
     )
 
 
 #: The names of all parts.
-OWNERS = ("inputs", "note", "new_page", "source", "hub", "binding")
+OWNERS = ("inputs", "note", "new_page", "source", "hub", "binding", "classify")
 
 
 class Kept:

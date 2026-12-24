@@ -7,6 +7,7 @@
 mod append;
 pub mod args;
 mod claim;
+mod classify;
 mod create;
 mod created;
 mod draft;
@@ -151,6 +152,9 @@ pub fn supersede_note(request: &Request, store: &Connection) -> Result<Decision,
 }
 
 pub fn manage_memory_file(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    if classify::is_asked(&request.args) {
+        return classify::decide(request, store);
+    }
     Ok(Decision::Commit(Box::new(append::plan(request, store)?)))
 }
 

@@ -62,7 +62,7 @@ impl Arguments {
 
 /// The stored Markdown page at the caller's path (`vault.resolve_under_vault`), which is below the managed folder also
 /// where the caller leaves that folder out. A title or an id is no path.
-fn page(store: &Connection, inputs: &Inputs, rules: &Rules, written: &str) -> Result<String, Refusal> {
+pub(super) fn page(store: &Connection, inputs: &Inputs, rules: &Rules, written: &str) -> Result<String, Refusal> {
     let path = strip(written);
     require(is_plain_path(path) && path.ends_with(".md"), NameUnresolved)?;
     let path = if inputs.layout.is_full_path(path) { path.to_owned() } else { inputs.layout.join(path) };
@@ -73,13 +73,13 @@ fn page(store: &Connection, inputs: &Inputs, rules: &Rules, written: &str) -> Re
 }
 
 /// Whether each carriage return of a text stands before a line feed.
-fn is_line_fed(text: &str) -> bool {
+pub(super) fn is_line_fed(text: &str) -> bool {
     !text.replace("\r\n", "\n").contains('\r')
 }
 
 /// The text whose hash stands for the page in a review (`semantic_contract.review_content_fingerprint`): with line
 /// feeds only, and one at its end. No other edit of the engine leaves a page that is not so already.
-fn reviewed(text: &str) -> String {
+pub(super) fn reviewed(text: &str) -> String {
     let mut text = text.replace("\r\n", "\n");
     if !text.ends_with('\n') {
         text.push('\n');
@@ -88,7 +88,7 @@ fn reviewed(text: &str) -> String {
 }
 
 /// Whether a save of this note stored why it has no relation. Such a decision is found by the page's fingerprint.
-fn is_decided(store: &Connection, rules: &Rules, id: &str) -> Result<bool, Refusal> {
+pub(super) fn is_decided(store: &Connection, rules: &Rules, id: &str) -> Result<bool, Refusal> {
     let folder = format!("{}/lifecycle/{id}", rules.reviews);
     let any = "SELECT EXISTS (SELECT 1 FROM store_pages
                WHERE path >= ?1 || '/' AND path < ?1 || '0' AND path <> ?1 || '/prepared.json')";
