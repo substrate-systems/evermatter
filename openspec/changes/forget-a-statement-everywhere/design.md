@@ -223,7 +223,7 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 | No place left out in silence | Finding is read-only and reads every file; What cannot be rebuilt is read first; A long found list comes in parts; A file that cannot be read is counted; Places that cannot be cleaned are named; A secret is compared and never shown; Another memory's words are not shown; Faces, voices and declared names stay and are named |
 | Done 1: no reply has the words | No reading reply gives the words back; A stored reply keeps its identity; A removal is done only when every cleaner has reported |
 | Done 2: a search finds them only in named places, with the right count | Removal leaves no new copy; Files are rewritten after a cut |
-| Done 3: all else letter for letter, lookalike stays | Only the marked sentence is cut; An unmarked replacement takes whole words only; Removal acts only on what the caller marked in a list |
+| Done 3: all else letter for letter, lookalike stays | Only the marked sentence is cut; An unmarked replacement takes whole words only; A longer word that stays is named; Removal acts only on what the caller marked in a list |
 | Done 4: a cut-off run ends the same | A cut-off removal continues and ends the same |
 | Done 5: writing, history, copy, tamper, second removal, later update or retraction, retracted row, description, export | A removal is its own event; Stored numbers stay so that neighbour events verify; A retracted row is cut in place |
 | Done 6: planted other words | Findings come as found, to be read and not checked; A long found list comes in parts |

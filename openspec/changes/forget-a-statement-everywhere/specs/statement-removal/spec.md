@@ -280,17 +280,22 @@ Removal SHALL cut the marked sentence from the page and from every earlier versi
 
 ### Requirement: An unmarked replacement takes whole words only
 
-Where a removal replaces a wording that no mark names as a stretch, as in a link, a title, a file name, a log line or a stored reply, it SHALL act on whole words only. In a script that puts no spaces between words, every match SHALL count as whole. In the path of a page that goes whole, letters inside a longer word SHALL count too.
+Where a removal replaces a wording that no mark names as a stretch, as in a log line, a stored reply, the title or file name of a page that the call marks, or a link to such a page, it SHALL act on whole words only. An edge of a match SHALL count as whole where a letter on either side of it belongs to a script that puts no spaces between words. In the path of a page that goes whole, letters inside a longer word SHALL count too.
 
 #### Scenario: A longer name in a link
 
 - **WHEN** the wording is `John Smith`, one link reads `John Smith` and points to a page that goes whole, and another reads `John Smithson` and points to one that stays
 - **THEN** the first reads `removed on request`, the second is unchanged and the answer names its page
 
+#### Scenario: A page about someone else
+
+- **WHEN** the wording is `Mira` and the call does not mark the page `Mira Lopez`
+- **THEN** that page keeps its title and its file name, and links to it are unchanged
+
 #### Scenario: A script without spaces
 
-- **WHEN** the wording is `田中` and a log line that no mark names holds `田中さんは糖尿病です`
-- **THEN** the letters of the wording go from the line
+- **WHEN** the wordings are `田中` and `Mira`, and log lines that no mark names hold `田中さんは糖尿病です` and `Miraは泳ぐ`
+- **THEN** the letters of the wordings go from both lines
 
 #### Scenario: A path with an ending
 
@@ -375,7 +380,7 @@ A page that a removal deletes SHALL take the way of every deletion, its proof an
 
 ### Requirement: A title or file name with the words is renamed
 
-Where a title or a file name holds the words, removal SHALL give a page that stays a name without them, one that no deletion proof holds, and SHALL repoint links to it. The rename SHALL NOT record the old name anywhere, and SHALL take older old paths with the words out of the page. The answer SHALL say that an old outside link then finds nothing. A path with the words in a log, journal or index line SHALL follow the page's present path, or read `removed on request` where the page was deleted.
+Where the title or file name of a marked page that stays holds the words, removal SHALL give it a name without them that no deletion proof holds, and SHALL repoint links to it. It SHALL NOT record the old name anywhere, and SHALL take older old paths with the words out of the page. The answer SHALL say that an old outside link then finds nothing. A path with the words in a log, journal or index line SHALL follow the page's present path, or read `removed on request` where the page was deleted.
 
 #### Scenario: A file name with the words
 

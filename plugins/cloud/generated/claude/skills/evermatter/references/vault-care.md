@@ -291,8 +291,8 @@ in `known` and up to ten `wordings` in which it is stored. It answers only the o
    the same in other words, which no search for letters finds.
 2. Drop lookalikes, such as a person with a similar name.
 3. Mark the exact sentence in each place and leave the others. The wordings themselves also go, as whole words, from
-   links, titles, file names, logs and stored replies that nobody marks, so tell the person. A longer word that holds
-   them stays: give each form with an ending as a wording.
+   the titles and file names of the pages you mark, from links to them, and from logs and stored replies that nobody
+   marks, so tell the person. A longer word that holds them stays: give each form with an ending as a wording.
 4. Show the person what you marked, what would remain, and how many files were not checked.
 
 This release can find but not yet remove, so say that nothing was removed. Do not save the words again, nor a note

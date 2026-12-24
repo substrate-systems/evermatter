@@ -54,8 +54,9 @@ def steps(*, more: bool) -> list[str]:
         "Read every text under to_read yourself: it can say the same in other words.",
         "Drop lookalikes, such as another person or thing with a similar name.",
         "Mark the exact sentence in each place. Leave every other sentence unmarked.",
-        "Tell the person that the wordings themselves also go, as whole words, from links, titles, file names, logs and "
-        "stored replies that nobody marks. A longer word that holds them stays, so give each form with an ending as a wording.",
+        "Tell the person that the wordings themselves also go, as whole words, from the titles and file names of the pages "
+        "you mark, from links to them, and from logs and stored replies that nobody marks. A longer word that holds them "
+        "stays, so give each form with an ending as a wording.",
         "Show the person the marked sentences, what remains of each text and how many files were not checked.",
         "Ask the person before anything is removed. This release can find but not yet remove, so say that nothing was removed.",
         "Do not save what the person wants forgotten, nor a note that they asked.",
