@@ -49,14 +49,14 @@ Apart from the cases under "What stays open" in the proposal, a reader or door a
 
 A search reports a scene or a part as its parent, and filters it by the parent's fields. **A parent that the caller may not see counts as absent**, whatever hides it (`egress.hidden_parents`). The page of a scene or a picture then stands on its own and only its own fields count, and a part is not reported, as without its source. Otherwise a search would leave the page out, or find it by a tag of the parent, only when the parent exists.
 
-A frame in the folder of its video, a part of a long Source and a member of a container take their scopes from their parent. **An excluded parent lends no scopes**, like a missing one, so in a vault with rules its child is withheld. The child has a path of its own, so `_access.yaml` need not name it. Both places ask:
+A frame in the folder of its video, a part of a long Source and a member of a container take their scopes from their parent. **An excluded parent lends no scopes**, like a missing one, so in a vault with rules its child is withheld from a restricted caller. The unrestricted owner excluded only the parent and still reads the child. The child has a path of its own, so `_access.yaml` need not name it. Both places ask, and only for a restricted caller:
 
-- The kernel refuses the parent before it reads it (`membership._require_open_parent`).
-- The store keeps the child's scope set, which holds the parent's scopes, with the parent's path (`inherit_path`). The inner view asks for that path at read time (`AdmittedView.parent_excluded`), so an exclusion after the build counts at once.
+- Per path, each place that reads scopes to decide for one caller (`egress.deciding_scopes`, `release_level_for`, the replay of a held proof and the check of a late advisory) names the parents that `_access.yaml` withholds from that caller, and the kernel refuses such a parent before it reads it (`membership.parents_withheld_by`). Outside a caller's decision the kernel refuses none.
+- The store keeps the child's scope set, which holds the parent's scopes, with the parent's path (`inherit_path`). The inner view asks for that path at read time (`AdmittedView.parent_excluded`), so an exclusion after the build counts at once. The derivation of a scope set never asks the access file: the stored set is the same whether the parent is excluded, so the removal of an exclusion counts at once too.
 
 In a vault without rules nobody reads the parent's scopes. The child stands on its own there, whether the parent is missing or excluded.
 
-The sensitivity classes of an excluded page still reach the pages that cite it. A class can only withhold, and an exclusion must not release a page that repeats sensitive text. So where rules use classes, a citing page can be withheld that would be open if the cited page had never existed. That holds for every withheld page and is older than this change.
+The sensitivity classes of an excluded page still reach the pages that cite it. A class can only withhold, and an exclusion must not release a page that repeats sensitive text. So where rules use classes, a citing page can be withheld that would be open if the cited page had never existed. That holds for every withheld page and is older than this change. The lists of what may differ name it.
 
 A parent with a protected name still takes its page along. That name is judged without its page, so the answer is the same whether the parent exists.
 

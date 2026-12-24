@@ -115,7 +115,8 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 
 - **WHEN** `_access.yaml` excludes a video or a long Source, but not the pages of its scenes or parts, in a vault with rules
 - **THEN** a restricted caller's answer about such a scene or part is the one of a vault without the video or the Source
-- **AND** that holds from the next request after the exclusion
+- **AND** the exclusion and its removal count from the next request
+- **AND** the unrestricted owner still reads the scene
 
 #### Scenario: The unrestricted owner and an excluded page
 
@@ -127,6 +128,7 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **WHEN** a restricted caller's answer is compared with the one from a vault without the withheld pages
 - **THEN** the order of full-text results MAY differ, and so which of them a small `limit` returns
 - **AND** in a vault of files, the number of results under a small `limit` MAY differ
+- **AND** where rules use sensitivity classes, a page that cites a withheld page with a class MAY be withheld with it
 - **AND** under load, the names in `coverage_not_measured` MAY differ
 - **AND** a link to a visible page MAY be missing when its path also fits a withheld page outside the managed root or, in a context, a withheld page whose path differs only in upper and lower case
 - **AND** an entry MAY be missing when it repeats a writer's own row or mapping in a place that the gate does not know, and a field in it that has a name the product uses for paths holds the path of a withheld file; the answer without that file MAY print that path as written

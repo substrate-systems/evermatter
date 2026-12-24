@@ -24,6 +24,7 @@ from test_derived_identifier_egress import (
 )
 
 from evermatter.extraction_parts import part_path
+from evermatter.governance.principal import owner_principal
 
 VIDEO, SOURCE = f"{NOTES}/Reef/clip.mp4.md", f"{NOTES}/Reef/long.md"
 SCENE = f"{VIDEO[:-3]}.frames/scene-0001.jpg.md"
@@ -39,6 +40,7 @@ READS = [
     ("browse_memory", {"path": f"{NOTES}/Reef"}),
     ("graph_context", {"path": SCENE}),
     ("overview", {}),
+    *(("transfer_artifact", {"operation": "download", "artifact": path}) for path in WORDS),
 ]
 
 
@@ -78,3 +80,11 @@ def test_a_child_of_an_excluded_parent_answers_as_one_of_a_missing_parent(tmp_pa
     told = {read: (one[read][:600], two[read][:600]) for read in one if one[read] != two[read]}
     assert not told, told
     assert not any("marmalade on" in text or "quincetree in" in text for text in one.values())
+
+    for command, asked in (("read_memory", {"path": SCENE}), ("find", {"query": WORDS[SCENE]})):
+        answer = _text(_call(excluded, owner_principal(surface="mcp"), command, **asked))
+        assert "marmalade on" in answer, f"the unrestricted owner excluded only the parent: {answer}"
+    (excluded / KB / "_access.yaml").unlink()
+    opened = _answers(excluded)
+    assert "marmalade on" in opened["find {'query': 'marmalade'}"], "the removal counts from the next request"
+    assert not late or opened == before
