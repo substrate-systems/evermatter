@@ -17,10 +17,13 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_service_ingress import _call, _scope
 
 from evermatter import (
+    access,
     media_brakes,
+    memory_settings,
     picture_pointers,
     read_door,
     read_door_ingress,
@@ -33,6 +36,7 @@ from evermatter import (
     state_paths,
     write_intake_notice,
 )
+from evermatter.governance import principal
 from evermatter.lease_coordinator import start_embedded
 from evermatter.read_door_process import DOOR, Door, Gate
 from evermatter.read_door_shadow import (
@@ -813,6 +817,38 @@ def moves(monkeypatch, *changes: bool) -> None:
     monkeypatch.setattr(read_door_shadow, "moment", lambda _root: next(seen))
 
 
+RULE = "Knowledge Base/_Governance/rules/unrelated-owner.yaml"
+
+
+@pytest.mark.parametrize("change", ["the level", "a setting of the machine", "a rule", "a rule less", "the access file"])
+def test_a_changed_setting_or_rule_of_access_is_a_change_between_two_reads(vault, change):
+    """Catches a right engine whose reply is held against a level or an access rule of after it, and so counts as wrong."""
+    _deny_unrelated_folder_to_owner(vault)
+    if change == "a rule":
+        (vault / RULE).unlink()
+    for path in (vault / RULE).parents[1].rglob("*"):  # of long ago, so only the change itself is new
+        os.utime(path, (1, 1))
+    before = read_door_shadow.moment(vault)
+    assert read_door_shadow.moment(vault) == before and not moved(before, before, None), "control: nothing changed"
+    began = time.monotonic()
+    if change == "the level":
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            memory_settings.op_memory_settings(vault, change={"involvement": "light"})
+    elif change == "a setting of the machine":
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            memory_settings.op_memory_settings(vault, change={"link_suggestions": "off"})
+    elif change == "a rule":
+        _deny_unrelated_folder_to_owner(vault)
+    elif change == "a rule less":
+        (vault / RULE).unlink()
+    else:
+        access.access_config_path(vault).write_text('excluded: ["Notes/Unrelated"]\n', encoding="utf-8")
+    after, ended = read_door_shadow.moment(vault), time.monotonic()
+    assert moved(before, after, None)
+    worker = WorkerReply(200, True, 0, (ended - began) * 1000, ended, [], b"")
+    assert moved(after, after, worker), "the worker began before the change, and the door after it"
+
+
 WRONG = mcp({**REPLY, "body": "Ship on Monday"})
 
 
@@ -868,23 +904,25 @@ def recalled(halves, monkeypatch):
     return halves
 
 
-@pytest.mark.parametrize(("commit", "door", "again", "counts"), [
-    (False, [LATER], (200, LATER), {"same": 1}),
-    (False, [DROPPED], (200, LATER), {"differs": 1}),
-    (False, [LATER], (500, b""), {"worker_behind": 1}),
-    (True, [DROPPED, LATER], (200, LATER), {"first_reply_gone": 1}),
-    (True, [LATER, DROPPED], (200, LATER), {"differs": 1}),
-    (True, [LATER, None], (200, LATER), {"worker_behind": 1}),
+@pytest.mark.parametrize(("commits", "door", "again", "counts"), [
+    ((), [LATER], (200, LATER), {"same": 1}),
+    ((), [DROPPED], (200, LATER), {"differs": 1}),
+    ((), [LATER], (500, b""), {"worker_behind": 1}),
+    ((False, False), [DROPPED, LATER], (200, LATER), {"first_reply_gone": 1}),
+    ((False, False), [LATER, DROPPED], (200, LATER), {"differs": 1}),
+    ((False, False), [LATER, None], (200, LATER), {"worker_behind": 1}),
+    ((True, False), [DROPPED, LATER], (200, LATER), {"first_reply_gone": 1}),
+    ((True, False), [DROPPED, LATER], (500, b""), {"store_moved": 1}),
 ], ids=["equal", "a first reply that was wrong", "no worker", "equal after a commit", "wrong after a commit",
-        "no door after a commit"])
+        "no door after a commit", "equal, and a commit in the first read", "no worker, and a commit in the first read"])
 def test_a_recall_beside_an_earlier_map_is_judged_by_the_worker_without_that_map(
-        recalled, monkeypatch, commit, door, again, counts):
+        recalled, monkeypatch, commits, door, again, counts):
     """Catches a right engine that a save turns into a wrong one, an engine that caught up and stands in for its own first
     reply, and a first reply that is held against the store of after a commit."""
     marks = [[read_door.mark({"kind": read_door.BEHIND})], []]
     monkeypatch.setattr(DOOR.link, "marks", lambda copy: marks.pop(0))
-    if commit:
-        moves(monkeypatch, False, False)
+    if commits:  # each read finds a store of its own, and says here whether that changed during the read as well
+        moves(monkeypatch, *commits)
     recalled.answers(*door)
     recalled.again = again
     asyncio.run(recalled.read(reply=EARLIER, tool="recall_context"))

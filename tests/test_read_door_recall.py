@@ -495,10 +495,22 @@ def leads(*candidates, **more):
 
 
 FULL = {"limits": [recall_summary._LIMIT_DID_NOT_FIT]}
+#: What a worker without titles quotes in place of the line that holds the link: the first text of the linked page.
+FIRST = "linked (out): Two quays, one of them of stone."
 
 
 @pytest.mark.parametrize(("worker", "engine", "marked", "verdict", "named"), [
     (leads(lead(0, BARE)), leads(lead(0, QUOTED)), "python_cold_titles", "worker_warming", WHY),
+    (leads(lead(0, FIRST)), leads(lead(0, QUOTED)), "python_cold_titles", "worker_warming", WHY),
+    (leads(lead(0, FIRST)), leads(lead(0, QUOTED)), None, "differs", WHY),
+    (leads(lead(0, FIRST)), leads(lead(0, BARE)), "python_cold_titles", "differs", WHY),
+    (leads(lead(0, FIRST)), leads(lead(0, "contradicts (out): Moor it at noon.")), "python_cold_titles", "differs", WHY),
+    (leads(lead(0, FIRST)), leads(lead(0, QUOTED), lead(1)), "python_cold_titles", "differs", "governance"),
+    (leads(lead(0, FIRST), **FULL), leads(lead(0, QUOTED), lead(1)), "python_cold_titles", "told_apart", WHY),
+    (leads(lead(0, FIRST), **FULL), leads(lead(0, QUOTED, text="Nine boats fit."), lead(1)), "python_cold_titles", "differs",
+     "truth"),
+    (leads(lead(0, FIRST), **FULL), leads(lead(0, QUOTED), positions={"items": [{"ref": REFS[3]}]}), "python_cold_titles",
+     "differs", "governance"),
     (leads(lead(0, BARE)), leads(lead(0, QUOTED, text="Nine boats fit.")), "python_cold_titles", "differs", "truth"),
     (leads(lead(0, BARE)), leads(lead(0, QUOTED), lead(3)), "python_cold_titles", "differs", "governance"),
     (leads(lead(0, BARE)), leads(lead(0, "contradicts (out): Moor it at noon.")), "python_cold_titles", "differs",
@@ -515,7 +527,9 @@ FULL = {"limits": [recall_summary._LIMIT_DID_NOT_FIT]}
     (leads(lead(0)), leads(lead(0, successor_ref=REFS[3])), "python_cold_leads", "told_apart", SUCCESSOR),
     (leads(lead(0), lead(1)), leads(lead(2), lead(0, text="Nine boats fit.")), "python_cold_leads", "differs", "truth"),
     (leads(lead(0)), leads(lead(0), positions={"items": [{"ref": REFS[3]}]}), "python_cold_leads", "differs", "governance"),
-], ids=["quote", "quote-and-another-text", "quote-and-a-page", "another-relation", "a-lead-less", "no-room-for-a-lead", "no-room-for-a-link",
+], ids=["quote", "another-quote", "another-quote-unmarked", "no-quote-of-the-engine", "another-quote-and-relation",
+        "another-quote-and-a-page", "no-room-beside-another-quote", "no-room-beside-another-quote-and-another-text",
+        "no-room-beside-another-quote-and-a-page", "quote-and-another-text", "quote-and-a-page", "another-relation", "a-lead-less", "no-room-for-a-lead", "no-room-for-a-link",
         "no-room-and-another-text", "no-room-and-a-page", "no-room-and-another-block", "another-lead", "another-lead-unmarked",
         "successor", "another-lead-and-another-text", "a-page-beside-the-leads"])
 def test_a_worker_without_titles_explains_only_what_it_could_not_say(worker, engine, marked, verdict, named):

@@ -215,7 +215,7 @@ The shadow's status SHALL name every reason that forbids a command's switch, and
 
 ### Requirement: A commit between two reads is no difference
 
-When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same holds when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
+When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. A change of the person's settings, or of the rules of what a caller may see, SHALL count as a change of the store. The same holds when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
 
 #### Scenario: The store changes between the two reads
 
@@ -223,6 +223,12 @@ When the two replies differ and the store changed between the two reads, both SH
 - **THEN** both read once more, and the read counts once, by the second result
 - **AND** a read whose store changed again counts as not compared
 - **AND** a difference in what a caller may see counts in either case
+
+#### Scenario: The person changes the level between the two reads
+
+- **GIVEN** a recall that the core served, and whose reply waits for Python's second answer
+- **WHEN** the person changes the level or an access rule before Python gives that answer, and the two replies differ in what a page says
+- **THEN** the pair counts as not compared, and the core goes on answering the command
 
 ### Requirement: A recall that Python answered under other conditions is no measure of the core
 
@@ -245,7 +251,7 @@ Each reason SHALL excuse only the fields that it explains. Every other field of 
 #### Scenario: Python cannot quote from a linked page
 
 - **GIVEN** a recall that Python answered while it had no current list of the vault's titles
-- **WHEN** the core's reply quotes a line behind a link that Python's reply only names, and another field differs too
+- **WHEN** the core's reply quotes a line behind a link that Python's reply only names, or behind which it quotes another line, and another field differs too
 - **THEN** the quote is excused, and the other field counts as different
 
 #### Scenario: A short reply differs with nothing to tell
@@ -255,7 +261,7 @@ Each reason SHALL excuse only the fields that it explains. Every other field of 
 
 ### Requirement: A recall that Python answered from an earlier map is judged by a second answer
 
-After a save, Python serves the map that it built before until its next one is ready, while the core reads the store as it stands. When the two replies to a recall differ and Python's own read says that it served such a map, the shadow SHALL ask Python for the same recall once more without that map, and SHALL compare the core's first reply with that answer. No field is excused there: the second pair SHALL count by the rules of any other pair. Nothing that the core says about itself SHALL start that second read. When a commit came since the core's reply, both SHALL read once more. When the core's first reply is no longer there, because of such a commit or a restart, an equal second pair SHALL count as not compared, by a reason of its own, and one that differs SHALL count as different.
+After a save, Python serves the map that it built before until its next one is ready, while the core reads the store as it stands. When the two replies to a recall differ and Python's own read says that it served such a map, the shadow SHALL ask Python for the same recall once more without that map, and SHALL compare the core's first reply with that answer. No field is excused there: the second pair SHALL count by the rules of any other pair. Nothing that the core says about itself SHALL start that second read. When the store changed since the core's reply, both SHALL read once more. When the core's first reply is no longer there, because of such a change or a restart, an equal second pair SHALL count as not compared, by a reason of its own, and one that differs SHALL count as different.
 
 The notice of failed saves SHALL be judged apart from the rest. When the first two replies differ in it, the core SHALL answer once more for that notice alone, and its first reply SHALL still be the one that is compared in all else.
 

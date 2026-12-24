@@ -88,8 +88,6 @@ class Door:
         #: The replies that wait for their comparison, by the id of their copy: a served one until the worker was asked, and
         #: one that the worker answered from an earlier map until it was asked without that map.
         self._held: OrderedDict[str, Served] = OrderedDict()
-        #: The copy of the last served reply that was wrong, until both sides have read once more.
-        self.doubted: str | None = None
         #: The commands that this release's door leaves to the worker: where a served reply was wrong, and since when.
         #: The shadow's store keeps them for the next door, once it is there and takes them.
         self.withdrawn: dict[str, dict[str, Any]] = {}
@@ -452,7 +450,8 @@ class Gate:
         a served read is repeated, so never a write.
 
         A served reply that was wrong is asked about once more, too. If the two differ again while nothing moved, this
-        release's door serves the command no longer. If not, the first result stands: the caller got that reply. A
+        release's door serves the command no longer. If not, the first result stands: the caller got that reply. The row
+        of the first copy says that it was wrong, so a door that has started again since knows it as well. A
         commit excuses no reply that shows what the caller may not see, so one of those confirms a first wrong reply at
         any store. Beside an earlier map that is a page which this door's own release step did not let go. One that it
         let go may be newer than the map, so there a commit leaves the pair not compared.
@@ -518,19 +517,21 @@ class Gate:
                             compared = dataclasses.replace(compared, notice=read_door_shadow.told_of_saves(
                                 worker.body, self._body(newer) if later.served else None))
                     compared = read_door_shadow.settled(compared, moved=moved, marked=marks is not None, again=again)
-            earlier = None
-            if first is not None and held is None and compared is not None and compared.verdict == "same":
-                earlier = DOOR.shadow.compared(first)
-            gone = earlier is not None and read_door_shadow.WORKER_BEHIND in (earlier.verdict, *earlier.classes)
-            if gone:
-                compared = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
             wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
                 compared.verdict, compared.classes)
-            doubted = first is not None and first == DOOR.doubted
-            confirmed = first is not None and attempt.served and bool(wrong) and (
-                not moved or doubted and reply_judge.GOVERNANCE in wrong)
+            confirmed = first is not None and attempt.served and bool(wrong) and not moved
             if confirmed:  # before anything that can fail here
                 DOOR.withdraw(command, wrong)
+            earlier = None if first is None else DOOR.shadow.compared(first)
+            doubted = sampled and earlier is not None and bool(
+                read_door_shadow.forbidding(earlier.verdict, earlier.classes))
+            if doubted and not confirmed and attempt.served and reply_judge.GOVERNANCE in wrong:
+                confirmed = True
+                DOOR.withdraw(command, wrong)
+            gone = (earlier is not None and held is None and compared is not None and compared.verdict == "same"
+                    and read_door_shadow.WORKER_BEHIND in (earlier.verdict, *earlier.classes))
+            if gone:
+                compared = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
             # When the first copy's row stands, it says that the read was not compared, or that the served reply was wrong.
             stands = first is not None and not gone and (
                 compared is None or compared.verdict not in read_door_shadow.JUDGED or doubted and not confirmed)
@@ -556,8 +557,6 @@ class Gate:
                 log.warning("event=read_door_served_another_reply command=%s classes=%s", command, json.dumps(wrong))
             if first is not None:
                 return False
-            if sampled:
-                DOOR.doubted = copy if wrong else None
             if behind:  # whatever else explains the difference as well
                 DOOR.hold(copy, Served(attempt, reply, before, took, uneven))
             return bool(wrong) or compared is not None and read_door_shadow.asks_again(compared)
