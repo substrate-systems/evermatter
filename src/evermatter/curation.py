@@ -7522,15 +7522,21 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
             raise _error(
                 "CURATION_OUTCOME_UNCERTAIN", "forward receipt no longer matches its witness"
             )
-        _verify_live_postcondition(
-            root,
-            witness,
-            accepted={
-                **_later_states(forward_plan, committed, ordinal),
-                **(_chained_states(forward_step, binding) or {}),
-            },
-            drift="CURATION_BINDING_STALE",
-        )
+        try:
+            _verify_live_postcondition(
+                root,
+                witness,
+                accepted={
+                    **_later_states(forward_plan, committed, ordinal),
+                    **(_chained_states(forward_step, binding) or {}),
+                },
+                drift="CURATION_BINDING_STALE",
+            )
+        except CurationError as error:
+            if error.code != "CURATION_BINDING_STALE" or _caller_keep(root) is None:
+                raise
+            # The words name the page and tell whether it is gone or changed, also for a page this caller cannot see.
+            raise _error("CURATION_BINDING_STALE", "a page of this step is unavailable") from None
         derived = _compensation_args(root, forward_step, binding, receipt, operation_identity)
         if derived is None:
             continue

@@ -646,7 +646,7 @@ def test_a_step_on_a_withheld_page_answers_like_one_on_a_page_that_is_gone(root_
                       "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
                       "expected_hash": vault.content_hash((root_vault / page).read_text(encoding="utf-8")),
                       "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}},
-                  "delete": {"path": page},
+                  "delete": {"path": page, "confirm": True},
                   "move": {"old_path": page, "new_path": page.replace("lantern", "beacon")}}[kind] for page in pages]
         drafts = [{"version": 1, "title": "Change", "steps": [{"step_id": "s1", "kind": kind, "args": args}]} for args in steps]
         plans = [curation.propose(root_vault, draft) for draft in drafts]
@@ -678,7 +678,7 @@ def test_a_restricted_resume_leaves_the_run_open_for_the_owner(root_vault: Path)
     with library_scope():
         pages = [_write(root_vault, title, note_type="insight") for title in ("Zebra quorum lantern", "Zebra harbour lantern")]
         plan = curation.propose(root_vault, {"version": 1, "title": "Remove", "steps": [
-            {"step_id": f"s{index}", "kind": "delete", "args": {"path": page}}
+            {"step_id": f"s{index}", "kind": "delete", "args": {"path": page, "confirm": True}}
             for index, page in enumerate(pages)]})
         run = {"run_id": plan["run_id"], "plan_id": plan["plan_id"]}
         store = curation.CurationStore(root_vault)
@@ -767,6 +767,8 @@ def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(roo
     _withhold_from_external(root_vault, HIDDEN)
     with request_scope(RESTRICTED_WRITER):
         withheld = _refusal(lambda: curation.propose_compensation(root_vault, run_id=plan["run_id"]))
+        (root_vault / HIDDEN).write_text("The owner rewrote it.\n", encoding="utf-8")
+        assert withheld == _refusal(lambda: curation.propose_compensation(root_vault, run_id=plan["run_id"]))
         (root_vault / HIDDEN).unlink()
         assert withheld == _refusal(lambda: curation.propose_compensation(root_vault, run_id=plan["run_id"]))
     assert withheld[0] == "CURATION_BINDING_STALE" and "Harbour" not in withheld[1]

@@ -14926,6 +14926,8 @@ def filter_withheld_entries(
         return [] if kept is None and _links_visible_pages(entry) else kept
 
     addressed: dict[str, bool] = {}
+    #: A reply that names the statement it read or wrote proves it by the hash of its page, and by nothing else.
+    proven_by_hash = isinstance(payload, Mapping) and not {"unit_ref", "removed_unit_ref"}.isdisjoint(payload)
 
     def _permits_address(value: str) -> bool:
         """Whether `value` is the memory address of a page, or of a statement on it, that this caller may see.
@@ -14933,6 +14935,8 @@ def filter_withheld_entries(
         A view or a connector ceiling holds files. It holds no address, so the page behind the address decides. One
         page that the caller may see is enough: a refusal would tell them that a withheld page holds the same id.
         """
+        if proven_by_hash:
+            return False
         page = value.split("#", 1)[0]
         if page not in addressed:
             if memory_id := memory_refs.parse_memory_ref(page):
