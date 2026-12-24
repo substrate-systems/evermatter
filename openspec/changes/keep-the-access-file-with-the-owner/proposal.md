@@ -15,4 +15,4 @@
 
 ## Impact
 
-- Code: `governance/connector_boundary.py`, `create_directory.py`, `access.py`, `move_file.py`, `originals.py`.
+- Code: `governance/connector_boundary.py`, `create_directory.py`, `access.py`, `move_file.py`, `originals.py`, `original_conversion.py`, `media_store.py`.

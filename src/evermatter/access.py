@@ -28,9 +28,9 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import itertools
 import json
 import logging
+import os
 import posixpath
 import unicodedata
 from collections.abc import Callable, Iterator
@@ -41,14 +41,7 @@ from pathlib import Path
 
 import yaml
 
-from .kbdir import (
-    Layout,
-    managed_join,
-    managed_root,
-    managed_root_rel,
-    managed_split,
-    managed_split_parts,
-)
+from .kbdir import Layout, managed_root, managed_root_rel, managed_split, managed_split_parts
 
 log = logging.getLogger(__name__)
 
@@ -151,35 +144,59 @@ def access_config_path(vault_root: Path) -> Path:
 
 
 def holds_access_rules(vault_root: Path, rel_path: str) -> bool:
-    """Whether `rel_path` is the access file, leads through its name, or is another name of the same file.
+    """Whether `rel_path` reaches the place of the access file: the file, any other name of it, or a path through it.
 
-    The name is compared under any portable spelling, because some disks open it under another case. A path
-    through it counts, also one that `..` leads out again, because a writer that makes each folder on its way
-    puts a folder in the file's place, which closes every page. The disk answers for the names that no spelling
-    shows: a link, and the short name that Windows gives a file.
+    While the file is there, the disk says whether both are one file, whatever they are called. An empty place has
+    nothing to compare, and a file or a folder in it would set rules or close every page, so `_leads_to` asks for
+    the folder and the name. A link whose target is gone leaves its target's place as empty.
     """
-    rules, name = access_config_path(vault_root), _portable(managed_join(ACCESS_FILENAME))
-    steps = itertools.accumulate(_portable(rel_path).split("/"), "{}/{}".format)
-    if any(posixpath.normpath(step) == name for step in steps):
-        return True
-    place = Path(vault_root) / rel_path
-    if rules.is_symlink() and place.resolve() == rules.resolve():
+    root, rules = Path(vault_root), access_config_path(vault_root)
+    if _leads_to(root, rel_path, rules):
         return True
     try:
-        return place.samefile(rules)
-    except (OSError, ValueError):  # One of the two is not there, so they are no one file.
+        return (root / rel_path).samefile(rules)
+    except (OSError, ValueError):  # One of the two is not there.
+        pass
+    if not rules.is_symlink():
+        return False
+    try:
+        target = rules.resolve()
+        return not target.exists() and _leads_to(root.resolve(), rel_path, target)
+    except (OSError, RuntimeError, ValueError):  # The link leads to itself or to another drive.
         return False
 
 
-def _portable(path: str) -> str:
-    """`path` as the most lenient disk reads it.
+def _leads_to(root: Path, rel_path: str, file: Path) -> bool:
+    """Whether a step of `rel_path` has the folder of `file` and a name that some disk could open as its name.
 
-    It folds case, character forms and a backslash for a slash. It drops what Windows drops from a name, which is a
-    stream behind a colon and dots and spaces at the end, and the invisible characters that older macOS disks drop.
+    Every step counts, also one that `..` leaves again: a writer that makes each folder on its way makes that one.
     """
-    folded = unicodedata.normalize("NFKC", path).replace("\\", "/").casefold()
-    parts = "".join(char for char in folded if unicodedata.category(char) != "Cf").split("/")
-    return "/".join(part if part in {".", ".."} else part.split(":", 1)[0].rstrip(". ") for part in parts)
+    steps = rel_path.replace("\\", "/").split("/")
+    name = _letters(file.name)
+    return any(
+        _letters(step) == name and _is_folder(root, "/".join(steps[:at]), file.parent)
+        for at, step in enumerate(steps)
+    )
+
+
+def _letters(name: str) -> str:
+    """The ASCII letters and digits of `name`, without its case and without a Windows stream behind a colon.
+
+    Disks fold or ignore many other characters, and no two disks the same ones, so none of them counts.
+    """
+    folded = unicodedata.normalize("NFKC", name).casefold().split(":", 1)[0]
+    return "".join(char for char in folded if char.isascii() and char.isalnum())
+
+
+def _is_folder(root: Path, rel_path: str, folder: Path) -> bool:
+    """Whether `rel_path` is `folder`, for the disk or as another disk could read its text."""
+    try:
+        if (root / rel_path).samefile(folder):
+            return True
+    except (OSError, ValueError):
+        pass
+    asked, wanted = posixpath.normpath(rel_path), os.path.relpath(folder, root).replace(os.sep, "/")
+    return [_letters(part) for part in asked.split("/")] == [_letters(part) for part in wanted.split("/")]
 
 
 def _load_config(vault_root: Path) -> dict[str, list[str]]:

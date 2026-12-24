@@ -683,13 +683,55 @@ def test_the_conversion_to_shared_originals_leaves_the_access_file(ruled, vault,
     "Knowledge Base\\.\\_access.yaml",
     "Knowledge Base/Notes/../_access.yaml",
     "knowledge base/_ACCESS.yaml", "Knowledge Base/_access.yaml/rules.md",
-    "Knowledge Base/_acc\u200cess.yaml", "Knowledge Base/_access.yaml.", "Knowledge Base/_access.yaml::$DATA", "Knowledge Base./_access.yaml /rules",
+    "Knowledge Base/_acc\u200cess.yaml", "Knowledge Base/_access\ufe0f.yaml", "Knowledge Base/_acc\u034fess.yaml",
+    "Knowledge Base/\u3164_access.yaml", "Knowledge Base/_access\U000e0100.yaml", "Knowledge\ufe0f Base/_access.yaml",
+    "Knowledge Base/_access.yaml.", "Knowledge Base/_access.yaml::$DATA", "Knowledge Base./_access.yaml /rules",
     "Knowledge Base/_access.yaml/../Notes/new", "Knowledge Base/Notes/../_access.yaml/../Notes",
 ])
 def test_each_spelling_that_a_disk_accepts_is_the_access_file(vault, spelling):
     assert access.holds_access_rules(vault, spelling)
     other = spelling.replace("_access", "_accesses").replace("_ACCESS", "_ACCESSES")
     assert not access.holds_access_rules(vault, other)
+
+
+def test_the_rule_of_the_access_file_is_about_its_folder_too(vault):
+    for path in ("_access.yaml", "Knowledge Base/Notes/_access.yaml", "Knowledge Base/_access.yaml.md", "Knowledge Base"):
+        assert not access.holds_access_rules(vault, path), path
+
+
+@pytest.mark.parametrize("spelling", [
+    "Notes/rules.yaml", "Notes/RULES.yaml", "Notes/rules.yaml.", "Notes/ru\ufe0fles.yaml", "Notes/rules.yaml/x",
+    "Notes/rules.yaml/../new",
+])
+def test_the_missing_target_of_the_access_file_is_the_place_of_the_rules(vault, spelling):
+    """What fills that place is read as the rules, so it is refused as the empty place itself is."""
+    (vault / ACCESS_FILE).symlink_to(vault / "Knowledge Base/Notes/rules.yaml")
+
+    assert access.holds_access_rules(vault, f"Knowledge Base/{spelling}")
+    assert not access.holds_access_rules(vault, f"Knowledge Base/{spelling}".replace("Notes/", "Notes/other-"))
+    assert not access.holds_access_rules(vault, f"Knowledge Base/{spelling}".replace("Notes", "Sources"))
+
+
+@pytest.mark.parametrize("request_", [
+    {"path": "Knowledge Base/Notes/rules.yaml", "content": "excluded: []\n"},
+    {"path": "Knowledge Base/Notes/RULES.yaml", "content": "excluded: []\n"},
+    {"path": "Knowledge Base/Notes/rules.yaml/x", "kind": "dir"},
+], ids=["file", "other case", "folder through it"])
+def test_a_restricted_writer_puts_nothing_where_the_link_of_the_access_file_leads(ruled, vault, request_):
+    (vault / ACCESS_FILE).unlink()
+    (vault / ACCESS_FILE).symlink_to(vault / "Knowledge Base/Notes/rules.yaml")
+
+    answer = _call(vault, ruled, "manage_memory_file", operation="create", **request_)
+
+    assert "rules.yaml" not in [name.casefold() for name in os.listdir(vault / "Knowledge Base/Notes")]
+    assert _refused(answer), answer
+
+
+def test_an_access_file_that_links_to_itself_stops_no_other_path(vault):
+    (vault / ACCESS_FILE).symlink_to(vault / ACCESS_FILE)
+
+    assert access.holds_access_rules(vault, ACCESS_FILE)
+    assert not access.holds_access_rules(vault, "Knowledge Base/Notes/page.md")
 
 
 def test_a_second_name_that_the_disk_gives_the_access_file_is_the_access_file(ruled, vault):
