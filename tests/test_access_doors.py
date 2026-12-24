@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import test_face_operations as face_tests
 from _vault_backend import backend_writer
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
@@ -56,6 +57,9 @@ from evermatter import (
     deferred_index,
     delete_directory,
     epistemic_graph,
+    face_groups,
+    face_models,
+    face_naming,
     find,
     graph_sync,
     lexstore,
@@ -77,7 +81,7 @@ from evermatter.governance.principal import (
     request_scope,
 )
 from evermatter.structured_collections import CollectionError
-from evermatter.vault import WikilinkResolver
+from evermatter.vault import WikilinkResolver, unique_path
 from evermatter.vault_store import mode, read
 
 HIDDEN = f"{NOTES}/Closed/hidden.md"
@@ -469,6 +473,20 @@ NAMED = {
 NAMES = (f"{TITLE} Tide", "tide", FORMER, "before", f"evermatter://memory/{ID}", page_ids.id_head(ID, ""), SHARED, f"{TITLE} ledger")
 
 
+def test_the_path_that_a_closed_page_left_is_free(tmp_path: Path) -> None:
+    """A page that is gone reserves no path, so a refusal or a number behind the new name would tell of a closed one."""
+    mine = {f"{NOTES}/mine.md": "# Mine\n\nOpen words.\n"}
+    vaults = _twins(tmp_path, RULES, NAMED, mine)
+    for vault in vaults:
+        with request_scope(owner_principal(surface="mcp")):
+            assert unique_path(vault / NOTES, "before", vault_root=vault).name == "before.md"
+    assert not (faults := _told(vaults, [
+        ("manage_memory_file", {"operation": "move", "old_path": f"{NOTES}/mine.md", "new_path": FORMER, "validate_only": True}),
+        ("manage_memory_file", {"operation": "create", "path": FORMER, "content": "# New\n\nOpen words.\n"}),
+    ])), "\n\n".join(faults)
+    assert "Open words." in json.dumps(_owner(vaults[0], "read_memory", {"path": FORMER}))
+
+
 def _name_reads(name: str) -> Iterator[tuple[str, dict[str, Any]]]:
     for command, field, rest in (
         ("read_memory", "path", {}), ("read_guarded_note", "path", {}), ("ask_memory", "relation_of", {"query": "words"}),
@@ -759,11 +777,13 @@ def test_a_relation_of_a_closed_page_is_not_accepted(tmp_path: Path) -> None:
     assert "__error__" not in (accepted := _owner(vaults[0], *calls[1])), accepted
 
 
-def test_an_import_run_tells_nothing_about_a_closed_folder(tmp_path: Path) -> None:
-    """The run starts beside the closed folder; each later step names the closed file or the closed Source."""
-    draft, source = "Attic/draft.md", f"{KB}/Sources/Articles/Closed/tide.md"
+@pytest.mark.parametrize(("draft", "rule"), [
+    ("Attic/draft.md", "Attic"), ("Loose/Closed/draft.md", "Loose/Closed"), ("Loose/Closed/draft.md", "Loose/Closed/draft.md")])
+def test_an_import_run_tells_nothing_about_a_closed_folder(tmp_path: Path, draft: str, rule: str) -> None:
+    """The run starts beside or above the closed folder; each later step names the closed file or the closed Source."""
+    source = f"{KB}/Sources/Articles/Closed/tide.md"
     closed = {draft: f"# Draft\n\n{SECRET}\n", source: _page("Tide", SECRET, type="source")}
-    rules = RULES.replace("readonly:", "  - Attic\nreadonly:")
+    rules = RULES.replace("readonly:", f"  - {rule}\nreadonly:")
     vaults = _twins(tmp_path, rules, closed, {"Loose/open.md": "# Open\n\nOpen words.\n"})
     before = _state(vaults[0], tuple(closed))
     told: list[list[str]] = []
@@ -778,7 +798,8 @@ def test_an_import_run_tells_nothing_about_a_closed_folder(tmp_path: Path) -> No
 
         run = {"run_id": ask("start", path="Loose")["run_id"]}
         ask("select", **run, include=[draft])
-        ask("select", **run, include=["Attic"])
+        ask("select", **run, include=[str(Path(draft).parent)])
+        ask("select", **run, include=["Loose"])
         chosen = ask("select", **run, include=["Loose/open.md"], exclude=[draft])
         assert chosen["selection"]["paths"] == ["Loose/open.md"], chosen
         planned = ask("plan", **run)
@@ -792,6 +813,27 @@ def test_an_import_run_tells_nothing_about_a_closed_folder(tmp_path: Path) -> No
               for step, pair in enumerate(zip(*told, strict=True)) if pair[0] != pair[1]]
     assert not parted, "\n\n".join(map(str, parted))
     assert SECRET not in json.dumps(told) and _state(vaults[0], tuple(closed)) == before
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The face index is a file of its own on both.
+def test_the_face_status_names_no_picture_of_a_closed_folder(tmp_path: Path) -> None:
+    folder = f"{KB}/Evidence/Photos"
+    ada, guest, pier = f"{folder}/Closed/ada.jpg", f"{folder}/Closed/guest.jpg", f"{folder}/pier.jpg"
+    vaults = _twins(tmp_path, "excluded:\n  - Evidence/Photos/Closed\n", {})
+    model = face_models.embedder_model_id()
+    for vault, pictures in zip(vaults, ((ada, guest, pier), (pier,)), strict=True):
+        face_tests.turn_on(vault)
+        for page, axis in ((ada, 0), (pier, 0), (guest, 1)):
+            if page in pictures:
+                [group, *_] = face_groups.record_page(vault, page, [face_tests.face(axis)], model_id=model)
+                face_naming.name_group(vault, group, "Guest Fixture" if axis else "Ada Fixture")
+    shown = []
+    for vault in vaults:
+        assert [face["person"] for face in _owner(vault, "manage_faces", {"action": "status", "page": pier})["faces"]] == ["Ada Fixture"]
+        assert not _owner(vault, "manage_faces", {"action": "status", "page": ada})["faces"]
+        listed = _owner(vault, "manage_faces", {"action": "status"})
+        shown.append([(group["person"], [sample["page"] for sample in group["samples"]]) for group in listed["groups"]])
+    assert shown[0] == shown[1] == [("Ada Fixture", [pier])]
 
 
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The routes ask the same functions on both.

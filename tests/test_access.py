@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -522,6 +523,21 @@ def test_a_restart_beside_a_broken_file_keeps_the_last_rules(vault: Path) -> Non
     assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
     assert access.policy_fingerprint(vault) == access.publication_policy_snapshot(vault).fingerprint == good
     assert "in force before" in access.unread_rules(vault)
+
+
+@pytest.mark.parametrize("folder", ["Notes/Cafe\u0301", "Notes/\uff23afe"])
+def test_rules_that_an_earlier_release_kept_still_close_their_folder(vault: Path, folder: str) -> None:
+    """An earlier release kept each name as it was typed. The file is broken when the new release first starts."""
+    from evermatter import state_paths
+
+    state = state_paths.ensure_vault_state_dir(vault)
+    kept = {"fingerprint": "earlier", "readonly": [], "excluded": [folder]}
+    (state / access.KEPT_RULES_FILENAME).write_text(json.dumps(kept), encoding="utf-8")
+    _write_cfg(vault, "excluded: [\n")
+    _restart()
+
+    assert access.access_tier(vault, f"Knowledge Base/{folder}/page.md") == access.TIER_EXCLUDED
+
 
 
 @pytest.mark.parametrize(("text", "closed"), FAULTY.values(), ids=FAULTY)
