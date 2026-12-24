@@ -531,7 +531,7 @@ A copy of an original in a separate store SHALL follow the original. When the pe
 
 ### Requirement: Places that cannot be cleaned are named
 
-The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. Any other uncleaned place that was listed without its text SHALL be named as holding the letters only. Each SHALL stay unchanged.
+The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. Any other uncleaned place listed without its text SHALL be named as one that can hold the words or only their letters. Each SHALL stay unchanged.
 
 #### Scenario: A clean-up record and a permission receipt
 
@@ -554,6 +554,11 @@ The answer SHALL name as still holding the words every place that holds them and
 
 - **WHEN** a place that holds a wording has no cleaner in the running release
 - **THEN** the answer names it as still holding the words
+
+#### Scenario: A place whose text is not shown
+
+- **WHEN** a hidden file holds a wording as whole words, and another holds it only inside a longer word
+- **THEN** the answer names both and says the same of each: it can hold the words or only their letters
 
 ### Requirement: Faces, voices and declared names stay and are named
 
