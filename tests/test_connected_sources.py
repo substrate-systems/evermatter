@@ -31,7 +31,7 @@ from test_collection_store_service import (  # noqa: F401 - the served vault fix
     service,
 )
 
-from evermatter import client_artifacts, connected_sources, envelope, prominence
+from evermatter import client_artifacts, connected_sources, envelope, preserve, prominence
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import importer
 from evermatter.governance.principal import request_scope
@@ -429,7 +429,9 @@ def test_a_kept_evidence_file_changed_by_hand_names_itself_until_it_is_moved(ser
     assert error.code == "ARTIFACT_EXISTS" and where in error.message and where in error.remediation, error
     rules = service.root / "Knowledge Base/_access.yaml"
     rules.write_text("readonly:\n  - Evidence/connected-sources\n", encoding="utf-8")
-    assert "READONLY_PROTECTED" in str(refused(refresh, service.root, provider="listenbrainz"))
+    with pytest.raises(preserve.PreserveError) as protected:
+        refresh(service.root, provider="listenbrainz")
+    assert protected.value.code == "READONLY_PROTECTED"
     rules.unlink()
     aside = service.root / "Knowledge Base/Evidence/set-aside"
     aside.mkdir()
