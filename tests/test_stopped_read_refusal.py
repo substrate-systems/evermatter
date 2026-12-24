@@ -33,7 +33,7 @@ from test_vault_store_served import (
     worker_writes,
 )
 
-from evermatter import request_budget, server
+from evermatter import page_names, request_budget, server
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
 from evermatter.command_surface import MCP_IDEMPOTENCY_META_KEY
@@ -173,12 +173,13 @@ def served(answer):
 def assert_saves_once(endpoint, arguments):
     """The refused request, sent again under the same key, saves once. Sent a third time, it returns that save.
 
-    On a busy host a committed save may answer without its content. It then says so and names no path."""
+    The reply names the page by its path, or by its short id once the page has one. On a busy host a committed save
+    can also answer that its content is withheld."""
     for _ in range(2):
         body = served(endpoint.call(endpoint.restricted, "remember", **arguments))
-        (page,) = saved_pages(endpoint.root)
-        assert body.get("path", page) == page, body
-        assert "path" in body or (body["committed"] and body["withheld"]), body
+        ((page, raw),) = rows(endpoint.root, "SELECT path, body FROM store_pages WHERE path LIKE '%uokka%census%'")
+        names = {page, page_names.identity_from_bytes(endpoint.root, page, bytes(raw)).id}
+        assert {body.get("path"), body.get("id")} & names or (body["committed"] and body["withheld"]), body
 
 
 @pytest.mark.parametrize("endpoint", [False, True], indirect=True, ids=["store-thread-writes", "worker-writes"])

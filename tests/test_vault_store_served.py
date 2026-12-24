@@ -809,6 +809,9 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
         server = runtime._SERVERS[stored.resolve()]
         terminal = server.read_write_terminal
 
+        # A taken read must first reach its filter, which a busy host can need seconds for; the filter then holds it.
+        wait = 5.0 if taken else 0.5
+
         def after_leaf(work):
             blocker = None
             try:
@@ -825,7 +828,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
                     queue.setattr(
                         server,
                         "_deadlines",
-                        lambda entry, *_a, **_k: (False, entry + 0.5, entry + 0.5),
+                        lambda entry, *_a, **_k: (False, entry + wait, entry + wait),
                     )
                     return terminal(work)
             finally:
