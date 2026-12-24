@@ -60,8 +60,10 @@ def test_a_promise_is_saved_in_the_inbox_without_a_parent(files, status: str) ->
 def test_an_idea_becomes_a_promise_and_one_change_finishes_it(files) -> None:
     _, call = files
     promise = {"id": _inbox_item(call, "Call about the keys")["plan_item"]}
-    assert "error" not in _edit(call, promise, **PROMISE)
-    assert "error" not in _edit(call, promise, status="completed")
+    promise = _edit(call, promise, **PROMISE)  # each reply carries the id for the next edit
+    assert "error" not in promise, promise
+    finished = _edit(call, promise, status="completed")
+    assert "error" not in finished, finished
     row = _row(call, "Call about the keys")
     assert (row["status"], row["horizon"], row["lifecycle"]) == ("completed", "inbox", "active")
 
