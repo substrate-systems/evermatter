@@ -96,6 +96,8 @@ _CAPPED = "Rows are served for the first {n} collections only."
 _NO_ROOM_ROWS = "Its rows did not fit this reply."
 _NO_ROOM_MATCHED = "Its rows that hold words of this message did not fit this reply."
 _NO_ROOM = "This reply had no room left for it."
+#: At most this many words are named that rows hold and the reply does not show, each of at most this many characters.
+NAMED_WORDS, NAMED_CHARACTERS = 2, 40
 _BLOCK_SKIPPED = "The recall budget was spent before any rows could be read; read each collection with its call."
 _BLOCK_UNAVAILABLE = "No rows could be read this time; read each collection with its call."
 
@@ -228,6 +230,8 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
     unrestricted owner, the words of ``focus`` and ``turn`` find rows too, and `generation.record_words` says how far
     that lookup came. An entry that only they reached is never among the returned cuts.
     """
+    looked_up: record_word_recall.Found | None = None
+    held: dict[str, frozenset[str]] = {}
     try:
         if packet.get("abstained"):
             return []
@@ -256,14 +260,18 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
             found = record_word_recall.Found()
             if texts:
                 reached, found = _by_words(root, reached, texts, reads, window, skipped=skipped)
+                looked_up = found
                 _note_lookup(root, packet, found)
             items = _items(root, reached, reads, settings, skipped=skipped, window=window,
-                           served=_served_ids(packet), found=found)
+                           served=_served_ids(packet), found=found, held=held)
         if items:
             return _attach(packet, items, settings, now, record_currency.owner_day(root), skipped=skipped,
                            omitted=found.omitted)
     except Exception:  # noqa: BLE001 - an optional block never breaks an activation
         log.debug("records digest: unavailable for this packet", exc_info=True)
+    finally:
+        if looked_up is not None:
+            _note_unshown(packet, looked_up, held)
     return []
 
 
@@ -606,17 +614,42 @@ def _note_lookup(root: Path, packet: dict[str, Any], found: record_word_recall.F
     if (state == record_word_recall.COMPLETE and not found.matches and not recall_summary.found_leads(packet)
             and record_word_recall.keeps_file_collections(root)):
         state = record_word_recall.UNCOVERED
+    packet.setdefault("generation", {})["record_words"] = state
+
+
+def _note_unshown(packet: dict[str, Any], found: record_word_recall.Found, held: Mapping[str, frozenset[str]]) -> None:
+    """Say in the packet's machinery which words of the turn rows hold while no entry of the final block names them.
+
+    An entry can lose its rows, or its place, after the words found them. ``held`` gives, for the collections whose
+    matching rows were all read, the words that these rows still hold: a word that is gone from them is not named, and
+    the lookup counts as incomplete.
+    """
     generation = packet.setdefault("generation", {})
-    generation["record_words"] = state
-    if found.common:
-        generation["record_words_common"] = list(found.common)
+    block = packet.get(KEY)
+    entries = block["entries"] if isinstance(block, Mapping) else ()
+    said = {word for entry in entries for word in (entry.get("matched") or {}).get("words", ())}
+    unshown: dict[str, None] = {}
+    for collection_id, matches in found.matches.items():
+        for word in dict.fromkeys(word for match in matches for word in match.words):
+            if collection_id in held and word not in held[collection_id]:
+                generation["record_words"] = record_word_recall.INCOMPLETE
+            elif word in found.telling and word not in said and collection_id not in found.behind:
+                unshown[word] = None
+    unshown |= dict.fromkeys(word for word in found.left_out if word not in said)
+    if not unshown:
+        return
+    named = [word for word in unshown if len(word) <= NAMED_CHARACTERS][:NAMED_WORDS]
+    generation["record_words_unshown"] = named
+    if len(named) < len(unshown):
+        generation["record_words_unshown_more"] = True
 
 
 # --- reads ---------------------------------------------------------------------------------------------------
 
 
 def _items(root: Path, reached: Sequence[Reach], reads: runtime.SharedSnapshot | None, settings: _Settings, *,
-           skipped: bool, window: float, served: frozenset[str], found: record_word_recall.Found) -> list[_Item]:
+           skipped: bool, window: float, served: frozenset[str], found: record_word_recall.Found,
+           held: dict[str, frozenset[str]]) -> list[_Item]:
     """Every entry of the block in reach order: the strong ones read, the rest as headers or counted stubs."""
     strong = [reach for reach in reached if reach.strong]
     reading, beyond = strong[:settings.max_collections], strong[settings.max_collections:]
@@ -624,7 +657,7 @@ def _items(root: Path, reached: Sequence[Reach], reads: runtime.SharedSnapshot |
         reads_of: dict[Reach, Read | None] = {
             reach: Read(records_rows.HEADER, reach.title, _SKIPPED) for reach in reading}
     else:
-        reads_of = _read_all(root, reading, reads, settings, served, window, found)
+        reads_of = _read_all(root, reading, reads, settings, served, window, found, held)
     items = [_Item(reach, reads_of[reach], reads_of[reach].state) for reach in reading if reads_of.get(reach) is not None]
     items += [_Item(reach, None, "omitted") for reach in beyond]
     # No row of these could be served after all, so the weak route stands as it would without the words.
@@ -634,7 +667,8 @@ def _items(root: Path, reached: Sequence[Reach], reads: runtime.SharedSnapshot |
 
 
 def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot | None, settings: _Settings,
-              served: frozenset[str], window: float, found: record_word_recall.Found) -> dict[Reach, Read | None]:
+              served: frozenset[str], window: float, found: record_word_recall.Found,
+              words_held: dict[str, frozenset[str]]) -> dict[Reach, Read | None]:
     """Each job's read; None leaves a collection the caller may not read out of the block.
 
     One session classifies every job (a store-held collection is read through it, a file collection is not) and reads
@@ -658,7 +692,8 @@ def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot |
                         out[job] = Read(records_rows.HEADER, job.title, _SERVED_ABOVE)
                     else:
                         try:
-                            out[job] = _read_held(session, held[job], job, settings, found, above=held[job] in served)
+                            out[job] = _read_held(session, held[job], job, settings, found, words_held,
+                                                  above=held[job] in served)
                         except QueryError as error:
                             out[job] = _refused(error, job)
         except QueryError as error:
@@ -679,13 +714,16 @@ def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot |
 
 
 def _read_held(session, collection_id: str, job: Reach, settings: _Settings,
-               found: record_word_recall.Found, *, above: bool = False) -> Read | None:
+               found: record_word_recall.Found, words_held: dict[str, frozenset[str]], *, above: bool = False) -> Read | None:
     """A store-held collection's rows: those that hold words of the turn first, then the newest; only the former for a
-    collection that nothing else reached, or whose sums stand `above` in `subject_records`."""
+    collection that nothing else reached, or whose sums stand `above` in `subject_records`. ``words_held`` takes the
+    words that the matching rows hold now, when all of them were read."""
     matching = None
     if collection_id in found.matches:
         matching = records_rows.read_matching(session, collection_id, found.matches[collection_id], found.words,
                                               rows=settings.rows)
+        if matching is None or matching.matched is not None and len(found.matches[collection_id]) <= records_rows.MATCHES_READ:
+            words_held[collection_id] = frozenset(matching.matched.words if matching is not None else ())
     if not job.named:
         return matching
     if above:
@@ -942,9 +980,10 @@ def _matched_lead(item: _Item, matched: records_rows.Matched, count: int, by: st
     if item.reach.route == WORDS or not (read.select and read.order):
         hold = f"{_plural(matched.rows)} of {item.title} {'holds' if matched.rows == 1 else 'hold'} words of this message ({words}), {when}."
         shown = f" Showing {first}." if first < matched.rows else ""
-        # These rows are not the collection: nobody read or counted the others.
+        # These rows are not the collection: nobody read or counted the others. That stands last, because "them" and
+        # "they" mean the rows of the first sentence.
         others = "Any other rows of this list were not read or counted."
-        return f"{hold}{shown} {others} {checked} {_how_to_read(item, matched)}: {call}."
+        return f"{hold}{shown} {checked} {_how_to_read(item, matched)}: {call}. {others}"
     total = f"of {read.total} rows" if read.total is not None else (
         f"rows of more than {read.more_than}" if read.more_than is not None else "rows")
     unknown = " (the total is unknown)" if read.total is None and read.more_than is None else ""

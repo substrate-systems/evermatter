@@ -29,4 +29,4 @@ None.
 
 ## Impact
 
-A new module `picture_words.py`, the page walk of `find.py`, the pages to check in `find_candidates.py`, the sort of `clip_index.py`, the bound in `bounded_rerank.py`, and small text helpers in `bm25.py`, `preserve.py` and `media_readings.py`. No stored data, index or tool schema changes, and one setting is new. While the setting is on, an engine without the rule hands such a search to Python. The native engine needs the same rule before the setting is switched on by default.
+A new module `picture_words.py`, the page walk of `find.py`, the pages to check in `find_candidates.py`, the sort of `clip_index.py`, the bound in `bounded_rerank.py`, and small text helpers in `bm25.py`, `preserve.py` and `media_readings.py`. No stored data, index or tool schema changes, and one setting is new. While the setting is on, an engine without the rule must hand such a search to Python, which is a requirement with its own task. The native engine needs the same rule before the setting is switched on by default.

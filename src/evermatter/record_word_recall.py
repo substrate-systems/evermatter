@@ -44,8 +44,12 @@ class Found:
     #: Further collections that words would reach, beyond those the rules list.
     omitted: int = 0
     state: str = COMPLETE
-    #: Words that too many rows or collections hold, and that no matching row holds (`record_words.Selection`).
-    common: tuple[str, ...] = ()
+    #: Words that rows hold and no row of `matches` does, and the words of `matches` that are uncommon on pages
+    #: (`record_words.Selection`).
+    left_out: tuple[str, ...] = ()
+    telling: frozenset[str] = frozenset()
+    #: The collections that the index may hold otherwise than the store. The lookup is then incomplete.
+    behind: frozenset[str] = frozenset()
 
 
 def enabled() -> bool:
@@ -80,7 +84,7 @@ def find(root: Path, texts: Sequence[str], *, named: Collection[str], store, sec
     try:
         offer = record_word_index.offered(root, turn.words, named, uncommon=counted, deadline=until, store=store)
         chosen = record_words.select(offer.words, offer.rows, uncommon=uncommon, named=named,
-                                     late=lambda: time.monotonic() >= end)
+                                     late=lambda: time.monotonic() >= end, doubted=offer.behind)
     except Exception:  # noqa: BLE001 - an optional lookup never breaks an activation
         log.debug("the words of the turn were not looked up in Records", exc_info=True)
         return Found(state=INCOMPLETE)
@@ -91,7 +95,7 @@ def find(root: Path, texts: Sequence[str], *, named: Collection[str], store, sec
     else:
         # A collection with no field to index has nothing that words could find.
         state = UNCOVERED if set(offer.uncovered.values()) - {record_word_index.NO_FIELD} else COMPLETE
-    return Found(chosen.matches, offer.words, chosen.omitted, state, chosen.common)
+    return Found(chosen.matches, offer.words, chosen.omitted, state, chosen.left_out, chosen.telling, frozenset(offer.behind))
 
 
 def _uncommon(root: Path, stems: Sequence[str], seconds: float) -> frozenset[str] | None:

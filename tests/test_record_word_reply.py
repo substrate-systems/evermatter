@@ -6,13 +6,15 @@ Which rows are found is the matter of `test_record_word_rules` and `test_record_
 from __future__ import annotations
 
 import ast
+import json
+import random
 import re
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from test_collection_store_writer import store as store  # noqa: F401
-from test_record_words import COLLECTIONS, identity, path
+from test_record_words import COLLECTIONS, filled, identity, path
 from test_record_words import world as world  # noqa: F401
 from test_records_digest import lead, packet_of
 
@@ -46,8 +48,8 @@ def check(*cases):
     return keep
 
 
-def reached(name: str, match: str = "resolved", evidence: tuple[str, ...] = ("exact_alias",)) -> dict:
-    title = COLLECTIONS[name]["title"]
+def reached(name: str, match: str = "resolved", evidence: tuple[str, ...] = ("exact_alias",), collections=COLLECTIONS) -> dict:
+    title = collections[name]["title"]
     return lead(match=match, evidence=evidence, manifest=path(title), title=title, ref=memory_refs.memory_ref(identity(name)))
 
 
@@ -79,6 +81,8 @@ def the_entry_says_what_matched_and_that_nobody_judged_it(world, _patch):
     assert entry["reached_by"] == records_digest.WORDS and entry["matched"] == {"rows": 3, "words": ["zorblex", "cable"]}
     assert "3 rows of Workshop gear hold words of this message (zorblex, cable)" in entry["summary"]
     assert "They were not checked for relevance." in entry["summary"]
+    # "They" and "them" mean the rows of the first sentence, so the sentence on other rows comes after all of these.
+    assert entry["summary"].endswith(". Any other rows of this list were not read or counted.")
     # The collection holds more rows than these, so nothing may read the entry as the whole collection.
     assert entry["truncated"] is True and entry["total"] is None
     assert cuts == [], "words inside rows never give the records_query step"
@@ -200,6 +204,8 @@ def a_row_that_changed_after_it_was_indexed_is_not_served(world, monkeypatch):
     weak, _cuts = recalled(world, CABLE, reached("gear", "partial", ("lexical_partial",)))
     entry = entry_of(weak, "gear")
     assert entry["state"] == "header" and entry["reached_by"] == "partial", "the weak route stands as without the words"
+    # Rows that no longer hold the words are never said to hold them, and the lookup counts as unfinished.
+    assert "Records hold" not in str(packet) and recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
 
 
 def state_of(**changes):
@@ -224,40 +230,41 @@ def a_lookup_that_was_not_done_in_full_says_so(world, monkeypatch, changes):
 COMMON = {("bracket",): "do i have a bracket?", ("coupling", "hose"): "is there a coupling for the hose?"}
 
 
-def names_common(packet: dict, words: tuple[str, ...]) -> bool:
-    """Whether `limits` names the words that too many rows hold, with the query that finds these rows."""
+def names_unshown(packet: dict, words: tuple[str, ...]) -> bool:
+    """Whether `limits` names these words, and no others, of rows that the reply does not show, with the query."""
     said = " and ".join(f'"{word}"' for word in words)
-    return packet["generation"].get("record_words_common") == list(words) and sum(
-        said in limit and "query_records with th" in limit for limit in packet.get("limits", ())) == 1
+    return packet["generation"].get("record_words_unshown") == list(words) and sum(
+        f"Records hold {said} in rows that this reply does not show: use query_records with " in limit
+        for limit in packet.get("limits", ())) == 1
 
 
 @check(*COMMON.items())
 def a_word_that_too_many_rows_hold_is_named_and_never_denied(world, _patch, asked):
     words, turn = asked
     packet, cuts = recalled(world, turn)
-    assert "records" not in packet and not cuts and names_common(packet, words), packet
+    assert "records" not in packet and not cuts and names_unshown(packet, words), packet
     assert packet["user_summary"].startswith("Records hold") and "Nothing in the part of memory" not in packet["user_summary"]
     assert all(f'"{word}"' in packet["user_summary"] for word in words)
     # A list that another route reached is no answer to the word either, whether its rows are shown or not.
     for route in ((), ("partial", ("lexical_partial",))):
         beside, _cuts = recalled(world, "tool loans: " + turn, reached("loans", *route))
-        assert entry_of(beside, "loans") and names_common(beside, words) and "Nothing in" not in beside["user_summary"], route
+        assert entry_of(beside, "loans") and names_unshown(beside, words) and "Nothing in" not in beside["user_summary"], route
 
 
 @check()
 def a_word_that_too_many_rows_hold_is_named_beside_what_was_found(world, _patch):
     packet, _cuts = recalled(world, CABLE + " or a bracket")
-    assert names_common(packet, ("bracket",)) and packet["user_summary"].startswith("Memory found rows in Workshop gear")
+    assert names_unshown(packet, ("bracket",)) and packet["user_summary"].startswith("Memory found rows in Workshop gear")
     # A served row that holds the word is an answer to it.
     paired = recalled(world, "where is the quandrel? acme quandrel")[0]
-    assert "record_words_common" not in paired["generation"], paired["generation"]
+    assert "record_words_unshown" not in paired["generation"], paired["generation"]
 
 
 @check()
 def a_word_that_too_many_rows_hold_is_named_however_the_recall_ended(world, monkeypatch):
     words, turn = ("bracket",), "do i have a bracket?"
     out_of_time, _cuts = recalled(world, turn, request_budget={"skipped": ["working_set.positions"], "truncated": []})
-    assert names_common(out_of_time, words) and "found no lead" not in out_of_time.get("next_action", {}).get("say", "")
+    assert names_unshown(out_of_time, words) and "found no lead" not in out_of_time.get("next_action", {}).get("say", "")
     assert "Nothing in" not in out_of_time["user_summary"]
     assert "Nothing in" not in recalled(world, turn, missing=[{"role": "records", "reason": "budget"}])[0]["user_summary"]
     for changes in ({"behind": ("x",)}, {"cut": True}, {"uncovered": {"x": record_word_index.TOO_MANY_ROWS}}):
@@ -265,13 +272,33 @@ def a_word_that_too_many_rows_hold_is_named_however_the_recall_ended(world, monk
             patch.setattr(record_word_index, "offered", state_of(**changes))
             patch.setattr(record_word_index, "request_pass", lambda _root: None)
             packet, _cuts = recalled(world, turn)
-        assert names_common(packet, words) and recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"], changes
+        assert names_unshown(packet, words) and recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"], changes
         assert packet["user_summary"].startswith("Records hold"), changes
     settings = records_digest.settings_for
     monkeypatch.setattr(records_digest, "settings_for", lambda root: replace(settings(root), max_chars=100))
-    assert names_common(recalled(world, "tool loans: " + turn, reached("loans"))[0], words)
+    assert names_unshown(recalled(world, "tool loans: " + turn, reached("loans"))[0], words)
     # A reply that is cut to its room keeps this limit.
-    assert not recall_summary._LIMIT_WORDS_COMMON.startswith(recall_fit._INCOMPLETE_ROWS)
+    assert not recall_summary._LIMIT_WORDS_UNSHOWN.startswith(recall_fit._INCOMPLETE_ROWS)
+
+
+@check()
+def a_word_of_a_list_that_was_left_out_is_named(world, _patch):
+    # The words reach three lists, and a reply shows two of them.
+    packet, _cuts = recalled(world, "zorblex halvard, harbor, and the tile cutter of quillon")
+    titles = [entry["collection"]["title"] for entry in packet["records"]["entries"]]
+    assert len(titles) == 2 and "Books" not in titles and names_unshown(packet, ("harbor",)), packet
+
+
+@check()
+def more_words_than_a_limit_names_are_said_to_exist(world, monkeypatch):
+    turn = "is there a bracket, a coupling or a hose?"
+    for sentence in (recalled(world, turn)[0]["user_summary"], " ".join(recalled(world, turn)[0]["limits"])):
+        assert 'Records hold "bracket", "coupling" and more words of this message in rows that this reply does not show' in sentence
+        assert re.search("query_records with each word", sentence)
+    # A word too long to name takes no room, and is still said to exist.
+    monkeypatch.setattr(records_digest, "NAMED_CHARACTERS", 6)
+    packet = recalled(world, "do i have a bracket?")[0]
+    assert "Records hold words of this message in rows that this reply does not show" in packet["user_summary"], packet
 
 
 @check()
@@ -314,7 +341,7 @@ def rows_that_were_found_but_not_read_in_time_are_never_called_missing(world, mo
     entry = entry_of(packet, "gear")
     assert entry["state"] == "unavailable" and "ran out of time" in entry["summary"] and "rows" not in entry
     assert packet["user_summary"].startswith("Memory found rows in Workshop gear") and "this reply does not show them" in packet["user_summary"]
-    assert recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
+    assert names_unshown(packet, ("zorblex", "cable"))
 
 
 @check()
@@ -417,6 +444,93 @@ def test_every_statement_about_the_reply(world, store, monkeypatch):  # noqa: F8
             except (AssertionError, pytest.fail.Exception) as error:
                 faults.append(f"- {function.__name__}{case or ''}: {str(error)[:900]}")
     assert not faults, f"{len(faults)} of {len(CHECKS)} statements:\n" + "\n".join(faults)
+
+
+NAMES = [f"{start}{end}" for start in ("kelv", "zorm", "haldr", "mirt") for end in ("ono", "adan", "esk", "ulix")]
+#: A value of more words than this is a remark. Its words find no row alone, which the design lists as a known limit.
+LABEL_WORDS = 4
+
+
+def random_lists(pick: random.Random) -> dict[str, dict]:
+    """Lists of invented names: some words stand in one row, some in many rows or lists, and some in remarks only."""
+    lists = {}
+    for at in range(8):
+        weights = [pick.choice((0, 0, 0, 1, 1, 6)) for _ in NAMES[:-1]] + [0]
+        weights[pick.randrange(len(NAMES) - 1)] += 1
+        rows = []
+        for number in range(pick.choice((1, 2, 6, 40, 70))):
+            row = {"item": " ".join((*pick.choices(NAMES, weights, k=pick.randint(1, 2)), str(number))),
+                   "model": " ".join(pick.choices(NAMES, weights, k=pick.randint(1, 3)))}
+            if pick.random() < 0.3:
+                row["notes"] = " ".join(pick.choices(NAMES, k=pick.randint(5, 8)))
+            rows.append(row | ({"day": f"2026-{number % 12 + 1:02}-{number % 28 + 1:02}"} if at % 2 else {}))
+        lists[f"random-{at}"] = {
+            "title": f"Random list {at}", "key": ["item"], "rows": rows, **({"order": "day"} if at % 2 else {}),
+            "fields": {"item": "string", "model": "string", "notes": "string", **({"day": "date"} if at % 2 else {})}}
+    return lists
+
+
+def unsaid_or_false(reply: dict, lists: dict[str, dict], asked: list[str], uncommon: set[str]) -> list[str]:
+    """What the reply keeps silent or says wrongly of the asked words, judged by the plain rows and not by the index."""
+    holding = {word: {(spec["title"], row["item"]) for spec in lists.values() for row in spec["rows"]
+                      if any(word in value.split() for value in row.values())} for word in asked}
+    labelled = {word for word in asked if any(word in value.split() and len(value.split()) <= LABEL_WORDS
+                                              for spec in lists.values() for row in spec["rows"] for value in row.values())}
+    entries = (reply.get("records") or {}).get("entries", [])
+    shown = {(entry["collection"]["title"], row["key"]) for entry in entries for row in entry.get("rows", ())}
+    entry_words = {word for entry in entries for word in entry.get("matched", {}).get("words", ())}
+    limits = [limit for limit in reply.get("limits", ()) if limit.startswith("Records hold")]
+    named = {word for limit in limits for word in re.findall('"([^"]+)"', limit)}
+    # A reply that was cut to its size says with this sentence that it dropped whole entries.
+    more = any("words of this message" in limit for limit in limits) or recall_fit._LIMIT_ROWS in reply.get("limits", ())
+    faults = [f"{word} is held and not said" for word in asked if word in labelled & uncommon and not (
+        more or word in named | entry_words or holding[word] & shown)]
+    faults += [f"{word} is named and every row with it is shown, or none holds it" for word in named if holding.get(word, set()) <= shown]
+    for entry in entries:
+        for word in entry.get("matched", {}).get("words", ()):
+            if not any(title == entry["collection"]["title"] for title, _item in holding[word]):
+                faults.append(f"{word} is in no row of {entry['collection']['title']}")
+    if labelled & uncommon and reply["user_summary"].startswith("Nothing in the part of memory"):
+        faults.append("the summary denies every word")
+    if sum("query_records" in limit for limit in limits) != len(limits) or len(limits) > 1:
+        faults.append("the limits do not give the call once")
+    return faults
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_every_word_that_rows_hold_is_shown_named_or_counted(store, monkeypatch, seed):  # noqa: F811
+    """Random turns over random lists, with small rooms, reads that fail and replies that are cut to their size."""
+    pick = random.Random(seed)
+    lists = random_lists(pick)
+    root = filled(store, monkeypatch, lists)
+    settings, reading, faults, kinds = records_digest.settings_for, records_rows.read_matching, [], set()
+    for number in range(150):
+        asked = pick.sample(NAMES, pick.randint(1, 8))
+        named = pick.sample(sorted(lists), pick.choice((0, 0, 1, 2, 4)))
+        uncommon = {word for word in NAMES if pick.random() < 0.85}
+        failing = {identity(name) for name in lists if pick.random() < 0.1}
+        rooms = {"max_chars": pick.choice((60, 700, 1500, 4000, 9000)), "max_collections": pick.choice((1, 3, 6))}
+
+        def read(session, collection_id, *args, _failing=failing, **kwargs):
+            if collection_id in _failing:
+                raise QueryError("QUERY_TIMEOUT", "the time is up")
+            return reading(session, collection_id, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(records_digest, "settings_for", lambda path, _rooms=rooms: replace(settings(path), **_rooms))
+            patch.setattr(records_rows, "read_matching", read)
+            patch.setattr(record_word_recall, "_uncommon", lambda _root, stems, _seconds, _few=uncommon: _few & {*stems})
+            packet, _cuts = recalled(root, " ".join(asked), *(
+                reached(name, *pick.choice(((), ("partial", ("lexical_partial",)))), collections=lists) for name in named))
+            with request_scope(owner_principal()):
+                cut = recall_fit.fit(packet, {}, pick.choice((1200, 2000, 3500)))
+        for reply in (packet, *((cut.reply,) if cut else ())):
+            found = unsaid_or_false(reply, lists, asked, uncommon)
+            faults += [f"- seed {seed} turn {number} ({' '.join(asked)}): {fault}" for fault in found]
+            said = json.dumps(reply)
+            kinds |= {kind for kind in ("and more words", "Records hold", '"matched"', recall_fit._LIMIT_ROWS) if kind in said}
+    assert not faults, f"{len(faults)} faults:\n" + "\n".join(faults[:12])
+    assert len(kinds) == 4, f"the turns reached only {kinds}"
 
 
 def test_the_call_names_as_many_rows_as_fit_and_says_when_some_are_left_out(world):  # noqa: F811

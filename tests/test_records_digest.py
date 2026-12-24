@@ -720,6 +720,19 @@ def test_the_hook_names_the_order_that_the_rows_are_in(matched, said):
     assert f'Two rows of Tab. {said}"older"' in text and text.count("Rows") == 1
 
 
+@pytest.mark.parametrize(("reached_by", "left_out", "said"), [
+    ("exact_alias", {"rows": 4, "fields": 2}, " Not shown here: 4 rows, 2 fields."),
+    ("words", {"rows": 4, "fields": 2}, " Not shown here: 2 fields."),
+    ("words", {"rows": 4, "fields": 0}, ""),
+])
+def test_the_hook_counts_no_rows_of_a_list_that_only_words_reached(reached_by, left_out, said):
+    """The entry says that the other rows of the list were not counted, so a count beside it would contradict it."""
+    entry = {"summary": "Two rows of Tab.", "state": "ready", "collection": {"ref": LEDGER_REF}, "reached_by": reached_by,
+             "rows": [{"key": "one", "values": {"n": 1}}], "matched": {"rows": 5}, "left_out": left_out}
+    text = _hook()._format_records_block({"entries": [entry]}, 6000)
+    assert text.count("Not shown here") == bool(said) and said in text
+
+
 @pytest.mark.parametrize("count", [1, 8, 9, 10, 20])
 def test_the_frame_counts_each_collection_once_also_past_the_listed_ones(count):
     """The failure this catches: collections past the listed ones count twice, and a block that fits is dropped."""

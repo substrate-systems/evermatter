@@ -79,9 +79,9 @@ def test_the_rules_alone():
         got = rules.select(words, rows, uncommon=uncommon(case, words), named=case.get("named", ()))
         shown = {name: [match.row.row_id for match in matches] for name, matches in got.matches.items()}
         said = {name: {str(match.row.row_id): list(match.words) for match in matches} for name, matches in got.matches.items()}
-        want = list(case["expect"].items()), case.get("omitted", 0), case.get("cut", False), case.get("common", [])
-        if (list(shown.items()), got.omitted, cut, list(got.common)) != want or said != case.get("words", said):
-            faults[case["id"]] = (shown, got.omitted, cut, got.common, said if "words" in case else None)
+        want = list(case["expect"].items()), case.get("omitted", 0), case.get("cut", False), case.get("left_out", [])
+        if (list(shown.items()), got.omitted, cut, list(got.left_out)) != want or said != case.get("words", said):
+            faults[case["id"]] = (shown, got.omitted, cut, got.left_out, said if "words" in case else None)
     assert not faults
 
 

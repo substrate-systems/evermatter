@@ -23,6 +23,7 @@
 - [x] 3.5 Put the lookup and the index behind `EVERMATTER_RECALL_RECORD_WORDS`, off by default, and show that every reply with the setting off is the one without this change.
 - [x] 3.6 Name a word that too many rows or collections hold, and do not say that nothing matches it.
 - [x] 3.7 Leave out a collection that the index names and the store lacks, keep the others, and report the lookup as not done in full.
+- [x] 3.8 Name every word that rows hold and the reply does not show, or say that there are more, and prove it with random turns over random lists.
 
 ## 4. Proof and delivery
 
@@ -32,13 +33,16 @@
 
 ## 5. Switching on, a later delivery
 
-- [ ] 5.1 Build the Rust side and run the same cases there. Until then an engine without the lookup hands the recall to Python while the setting is on.
-- [ ] 5.2 Meet three conditions before the default changes. Set the limit of each before the measurement.
+- [ ] 5.1 Build the Rust side and run the same cases there.
+- [ ] 5.2 Until then, make every engine that serves recall read the setting and hand the unrestricted owner's recall to Python while it is on. Prove it with a test that sends one turn through each engine. Do this before the setting is on in any service where such an engine serves recall.
+- [ ] 5.3 Bring the words of rows that are not shown to people who use the hook. The hook prints neither `limits` nor `user_summary`, so today it says nothing of them.
+- [ ] 5.4 Check the packet mode. It is no choice of a client: the service setting `EVERMATTER_ACTIVATION_PACKET` selects it, and the default is `maps` for every client. Only a service that was set back to `anchors` abstains on turns that resolve to nothing, and does no lookup there. Before the lookup is switched on in such a service, decide what those turns get.
+- [ ] 5.5 Meet three conditions before the default changes. Set the limit of each before the measurement.
   - Entries that words bring by chance on ordinary turns stay under the limit.
   - The time that the lookup adds to a recall stays under the limit.
   - Real models answer the questions of the shared cases better with the lookup, and do not read an entry reached by words as the whole list.
-- [ ] 5.3 Change the default of `EVERMATTER_RECALL_RECORD_WORDS` to `on`. Then release and check the installed service.
-- [ ] 5.4 Add to `references/planning-records.md` of the shipped skill, after the sentence on cut rows: "An entry with `matched` puts the rows that hold words of the turn first. Nobody checked that they fit the question, so read them before you use them. When `reached_by` is `words`, it holds only such rows: never read it as the whole collection."
-- [ ] 5.5 Add to `references/recall.md`, after the sentence on the `records` block: "For the owner it also finds rows that hold a distinctive word of the turn. `limits` says when that check was not finished, and, when recall found nothing, that lists kept in files and very large collections are never checked this way." Name such rows in the comment on the `records` block in `activation-conventions.yaml` too.
-- [ ] 5.6 Add the user note, titled "Memory finds words inside your records": "When you mention something by a name that stands only inside a record, such as a brand in your equipment list, your assistant now gets that record from most lists without knowing which one it is in."
-- [ ] 5.7 Synchronise the requirements and archive the change.
+- [ ] 5.6 Change the default of `EVERMATTER_RECALL_RECORD_WORDS` to `on`. Then release and check the installed service.
+- [ ] 5.7 Add to `references/planning-records.md` of the shipped skill, after the sentence on cut rows: "An entry with `matched` puts the rows that hold words of the turn first. Nobody checked that they fit the question, so read them before you use them. When `reached_by` is `words`, it holds only such rows: never read it as the whole collection."
+- [ ] 5.8 Add to `references/recall.md`, after the sentence on the `records` block: "For the owner it also finds rows that hold a distinctive word of the turn. `limits` says when that check was not finished, and, when recall found nothing, that lists kept in files and very large collections are never checked this way. When it says that Records hold a word in rows that the reply does not show, call `query_records` with that word before you say that something is not recorded." Name such rows in the comment on the `records` block in `activation-conventions.yaml` too.
+- [ ] 5.9 Add the user note, titled "Memory finds words inside your records": "When you mention something by a name that stands only inside a record, such as a brand in your equipment list, your assistant now gets that record from most lists without knowing which one it is in."
+- [ ] 5.10 Synchronise the requirements and archive the change.

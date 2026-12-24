@@ -56,8 +56,8 @@ def rows_of(spec: dict) -> list[dict]:
     return rows
 
 
-@pytest.fixture
-def world(store, monkeypatch):  # noqa: F811
+def filled(store, monkeypatch, collections: dict[str, dict]) -> Path:  # noqa: F811
+    """A vault whose store holds these collections, with every row indexed and the lookup turned on."""
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setenv("EVERMATTER_RECALL_RECORD_WORDS", "on")
@@ -68,7 +68,7 @@ def world(store, monkeypatch):  # noqa: F811
     _evidence(store.root)
     _built(store.root).close()
     lexstore.ensure_fresh(store.root)
-    for name, spec in COLLECTIONS.items():
+    for name, spec in collections.items():
         store.create_collection(path(spec["title"]), manifest(name, spec), why="declare", scaffold=False)
         guards = store.inspect_collection(identity(name))["lifecycle_guards"]
         with request_scope(owner_principal()):
@@ -79,6 +79,11 @@ def world(store, monkeypatch):  # noqa: F811
     monkeypatch.setattr(runtime, "admitted", lambda root: True)
     assert record_word_index.run_pass(store.root)
     return store.root
+
+
+@pytest.fixture
+def world(store, monkeypatch):  # noqa: F811
+    return filled(store, monkeypatch, COLLECTIONS)
 
 
 def served(root: Path, case: dict) -> dict[str, dict]:

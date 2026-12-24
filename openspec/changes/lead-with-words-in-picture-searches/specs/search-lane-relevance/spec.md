@@ -15,6 +15,15 @@ The setting `EVERMATTER_SEARCH_PICTURE_WORDS` SHALL switch the turns for picture
 - **WHEN** the service starts with the setting `on` and the same search is asked
 - **THEN** that image ranks first
 
+### Requirement: An Engine Without The Rule Hands The Search Over
+
+While the rule is switched on, an engine that serves searches and does not have the rule SHALL hand a search restricted to pictures to the engine that has it. It SHALL NOT answer with an order of its own.
+
+#### Scenario: Another engine serves searches
+
+- **WHEN** the setting is `on`, and an engine without the rule receives a search restricted to pictures
+- **THEN** the order of the results is the one that the engine with the rule gives
+
 ### Requirement: A Picture That Holds The Words Leads
 
 In a hybrid search restricted to pictures, by file kind or by recognised people, the first turn SHALL take the next picture whose own text holds every word of the query. The second SHALL take the next unplaced picture of the order that the search gives without this requirement, whatever it holds. The turns SHALL repeat, after a rerank too, and the rest SHALL follow the last such picture. So a picture at place r of that order never ranks below 2r.

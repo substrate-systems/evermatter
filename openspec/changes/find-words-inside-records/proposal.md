@@ -11,7 +11,7 @@ A person asks about something by its name, and the only place that holds the nam
 - In a collection that the turn reached another way, rows that hold the turn's words come before the newest rows, also where the collection is too large to be read by date.
 - The index is a separate file that can be deleted and rebuilt. No save waits for it. A short pass after a commit keeps it current, and recall only reads it.
 - When the index is behind, the reply says that words inside some Records were not checked and names the call that checks.
-- When more rows or collections hold a word than recall picks from, the reply names the word and the call that finds its rows. It does not say that nothing matches.
+- Words alone bring at most two collections. When rows hold a word and the reply shows none of them, because too many hold it, a further collection holds it or its rows were not read, the reply names the word and the call that finds the rows. It says when there are more such words than it names, and it does not say that nothing matches.
 - The setting `EVERMATTER_RECALL_RECORD_WORDS` switches all of this. It is `off` by default, and recall then answers as before and builds no index. Switching it on is a later step.
 
 ## Capabilities
@@ -23,7 +23,7 @@ A person asks about something by its name, and the only place that holds the nam
 
 ## Impact
 
-The change adds one module for the index. It changes how `records_digest` chooses collections and rows, what `recall_summary` counts as found, and adds a read by row id to `records_rows`. While the setting is on, an engine without the lookup hands the recall to Python. The Rust engine needs the same change before the setting is switched on by default. No stored row, manifest or tool schema changes. An older release ignores the index file.
+The change adds one module for the index. It changes how `records_digest` chooses collections and rows, what `recall_summary` counts as found, and adds a read by row id to `records_rows`. While the setting is on, an engine without the lookup must hand the recall to Python, which is a requirement with its own task. The Rust engine needs the same change before the setting is switched on by default. No stored row, manifest or tool schema changes. An older release ignores the index file.
 
 Only the unrestricted owner gets the lookup, and only while the setting is on. Every other caller gets today's reply.
 

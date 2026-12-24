@@ -20,7 +20,7 @@ An earlier attempt let only pictures above the chance level vote. It moved the f
 
 With the setting off, a search looks for no words, decides no release ahead of the ranking, gives the reranker the pool that it gave before, and sorts pictures as before. The replies, reads and cache are those of a search without this change. Nothing is stored in either position, so switching back needs no repair.
 
-Switching on is a later step with its own delivery. It changes the default, removes the earlier sort of the picture lane, adds the user note, and needs the rule in the native engine where that engine serves searches. Until then an engine without the rule hands a search restricted to pictures to Python while the setting is on.
+Switching on is a later step with its own delivery. It changes the default, removes the earlier sort of the picture lane, adds the user note, and needs the rule in the native engine where that engine serves searches. Until then an engine without the rule must hand a search restricted to pictures to Python while the setting is on. No engine does that yet: it is a requirement, and task 4.2 builds it.
 
 ## The rule
 

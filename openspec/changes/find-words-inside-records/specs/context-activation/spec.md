@@ -179,7 +179,7 @@ When the `records` block serves a row that matched by words, `user_summary` SHAL
 
 ### Requirement: An entry reached by words is not the whole list
 
-A collection that words and no other strong route reached SHALL get matching rows only. Its entry SHALL lead with the count of these rows, say that any other rows of the list were not read or counted, and give the call that reads the matching rows. Words SHALL give no entry when no matching row passes release. The entry SHALL be a header without rows when its rows may not be shown, when the time ended before they were read, or when the reply lacks room for them.
+A collection that words and no other strong route reached SHALL get matching rows only. Its entry SHALL lead with the count of these rows, give the call that reads them, and say last that any other rows of the list were not read or counted. Words SHALL give no entry when no matching row passes release. The entry SHALL be a header without rows when its rows may not be shown, when the time ended before they were read, or when the reply lacks room for them.
 
 #### Scenario: Every matching row is shown
 
@@ -235,25 +235,58 @@ When the lookup was not done in full for a readable collection that the index co
 - **WHEN** a collection's rows were replaced by an import, or the store was restored from a copy
 - **THEN** the index reads that collection again before it counts as checked
 
-### Requirement: A word that too many rows hold is never denied
+### Requirement: Words alone bring at most two collections
 
-A word of the turn that is uncommon on pages can stand in more rows or collections than the bound, and in no row that the lookup serves. Then `limits` SHALL name the word, say that many rows or lists hold it, and name the Records query with it. The reply SHALL name at most two such words, each as the turn wrote it, or one part of it in a script without spaces. When recall found nothing else, `user_summary` SHALL say the same and SHALL NOT say that nothing in memory matches.
+Of the collections that words and no other strong route reached, the reply SHALL serve at most two. The one whose best row holds more words of the turn SHALL come first, then the one whose best row changed later. The reply SHALL count the others in the block's `omitted`, and a word that only their rows hold SHALL be said as a word of rows that the reply does not show.
+
+#### Scenario: The words reach three collections
+
+- **WHEN** three words of the turn each stand in one row of another collection
+- **THEN** the reply serves two of the collections and counts the third as omitted
+- **AND** `limits` names the word of the third with the Records query
+
+### Requirement: A word that rows hold is never kept silent
+
+When a word that is uncommon on pages stands in a name or a value of a few words in a row, and the lookup was done in full, the reply SHALL show a row with it, name it in an entry, or say in `limits` that Records hold it in rows that the reply does not show, with the Records query. `limits` SHALL name at most two such words and say when there are more. It SHALL name no word whose rows are all shown, or whose rows no longer hold it.
 
 #### Scenario: Too many rows hold the word
 
-- **WHEN** the turn's only word that rows hold stands in one row more than the bound, in one collection, and recall finds nothing else
-- **THEN** `limits` and `user_summary` name the word and the Records query
-- **AND** neither says that nothing matches
+- **WHEN** the turn's only word that rows hold stands in one row more than the bound, in one collection
+- **THEN** `limits` names the word and the Records query
 
 #### Scenario: Too many collections hold the word
 
 - **WHEN** the word stands in one row each of more collections than the bound
-- **THEN** the reply names the word in the same way
+- **THEN** `limits` names the word in the same way
+
+#### Scenario: There are more words than are named
+
+- **WHEN** three such words of the turn stand only in rows that the reply does not show
+- **THEN** `limits` names two of them and says that Records hold more words of the message
+
+#### Scenario: The rows of an entry were not read
+
+- **WHEN** words found rows, and the time ended before they were read
+- **THEN** `limits` names their words, because the entry does not
 
 #### Scenario: A row that is served holds the word
 
 - **WHEN** the word stands in more rows than the bound, and a served row holds it together with another word of the turn
-- **THEN** the reply does not name it as a word that too many rows hold
+- **THEN** `limits` does not name it
+
+### Requirement: The summary does not deny a word that rows hold
+
+When recall found nothing else, `user_summary` SHALL name the words that `limits` names, and SHALL NOT say that nothing in memory matches. It has two exceptions, and in both `limits` SHALL still name the words. When a block is unchanged since the caller got it, `user_summary` SHALL say that. When the time ran out, it SHALL say that memory did not finish searching.
+
+#### Scenario: Only rows that are not shown hold a word
+
+- **WHEN** too many rows hold the turn's only word that rows hold, and recall finds nothing else
+- **THEN** `user_summary` names the word and the Records query
+
+#### Scenario: Time ran out
+
+- **WHEN** the same recall did not finish
+- **THEN** `user_summary` says so, and `limits` names the word
 
 ### Requirement: The word lookup tells a restricted caller nothing
 
@@ -263,6 +296,15 @@ A caller other than the unrestricted owner SHALL get the reply that the lookup's
 
 - **WHEN** a restricted caller's turn holds a word that stands only in a row withheld from that caller
 - **THEN** the reply equals the reply for the same vault without that row
+
+### Requirement: An engine without the lookup hands the recall over
+
+While the lookup is switched on, an engine that serves recall and does not have the lookup SHALL hand the unrestricted owner's recall to the engine that has it. It SHALL NOT answer without the lookup.
+
+#### Scenario: Another engine serves recall
+
+- **WHEN** the setting is `on`, and an engine without the lookup receives the owner's recall
+- **THEN** the reply is the one that the engine with the lookup gives
 
 ### Requirement: The word index is derived
 

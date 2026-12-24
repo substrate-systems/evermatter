@@ -3704,7 +3704,10 @@ def _records_lines(block: object) -> tuple[list[str], int]:
         if rows:
             text += f" {_rows_heading(entry, len(rows))}: " + " | ".join(_record_row_text(row) for row in rows) + "."
         left = entry.get("left_out") if isinstance(entry.get("left_out"), dict) else {}
-        if left:
+        if entry.get("reached_by") == "words":
+            # Nobody counted this list: its summary says how many rows hold the words, and that any others were not read.
+            text += f" Not shown here: {left['fields']} fields." if left.get("fields") else ""
+        elif left:
             text += f" Not shown here: {left.get('rows', 0)} rows, {left.get('fields', 0)} fields."
         text += _views_and_units_text(entry)
         state = str(entry.get("state") or "")
