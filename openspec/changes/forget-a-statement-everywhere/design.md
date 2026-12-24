@@ -11,7 +11,7 @@ Facts of the present code that shape the design:
 - The record store checks a collection's history before it writes: from a verified watermark in a warm handle, from the first event in a cold one (`collection_store/history.py`, `verify`). Reasons and old values are part of what it checks (`_event_material` and `_effect_material` there). Blanking words therefore stops the next cold write.
 - History tables refuse `UPDATE` and `DELETE` by trigger (`collection_store/schema.py`, `_append_only_triggers`).
 - Page history binds each entry to the content hash of the prior page and refuses a mismatch (`compiled_history.py`, `_admitted_entry`).
-- The store refuses a program older than its schema version (`compatibility_ids`, `collection_store/schema.py`, `compatibility_ids`).
+- The store refuses a program older than its schema version (`collection_store/schema.py`, `compatibility_ids`).
 - The log folder can lie outside the program state folder (`logging_config.py`).
 
 ## Goals / Non-Goals
@@ -38,11 +38,11 @@ Facts of the present code that shape the design:
 
 Find is read-only. The assistant gives the pages or sentences it knows and up to ten wordings, in every form it can think of.
 Choose belongs to the assistant and the person: drop lookalikes, mark the exact sentence, show the rest and the number of files not checked.
-Remove cleans first what a chat could be handed, then the copies. It can be cut off and continued.
+Remove is called twice. The first call carries the marks, changes nothing and shows what goes, what stays and what is lost; the person says yes or no to that. The second names that reply and counts as the yes. It cleans first what a chat could be handed, then the copies. It can be cut off and continued.
 The server refuses a removal without a list or with a list that a change has overtaken.
 This change names no command; the builder names it in piece 1.
 
-The answer may be no stronger than this: the words are gone wherever they were found as whole words, and a text with no link to those pages, which says the same in other words, could still be there and was not read. The same is said of the rest of a long file that was shown by entry.
+The answer may be no stronger than this: the words are gone from the places that were marked and, as whole words, from those that the program cleans itself, and a text with no link to those pages, which says the same in other words, could still be there and was not read. The same is said of the rest of a long file that was shown by entry.
 
 ### D2. The search reads files, not a list of places
 
@@ -181,7 +181,7 @@ A refusal that differs by whether the words exist would tell a restricted reader
 | Records of clean-up runs, and recap journals that carry a run's plan | Not cleaned: a run's name and approval come from its exact text. Named | 3 |
 | Permission receipts | Not changed; they are the legal trail. A path with the words is named as staying | 3 |
 | Review decisions of a page whose text, links or name change | Carried in the write of that page, as `plan_anchor_lifecycle` does (`semantic_writes.py`, `plan_anchor_lifecycle`), because the fingerprint covers the page and a later carry cannot bind the uncut page any more. A new name goes into both paths of `prepared.json` | 2 |
-| Reasons of review decisions | Become "removed on request"; the decision stays valid. `decision_hash` covers the reason (`relation_review.py`, `_validate_lifecycle_decision`) and `prepared.json` holds the number of the file's bytes (`:2727`), so both are written again in one batch, or the next edit of the page is refused | 3 |
+| Reasons of review decisions | Become "removed on request"; the decision stays valid. `decision_hash` covers the reason (`relation_review.py`, `_validate_lifecycle_decision`) and `prepared.json` holds the number of the file's bytes, so both are written again in one batch, or the next edit of the page is refused | 3 |
 | Originals that feed a derived collection | Stay, and are named with the collection. Taking one out needs a mark in the import log, new running counts for every later import and a replay of the others (`derived_rows.py`); that is a change of its own | named |
 | List of past searches | Lines with the words deleted | 3 |
 | Call list, program logs, assistant helper files | Hold no saved text by design; searched, and named if the words are there. Helper files on another computer are named as not searched | 2 |
@@ -238,7 +238,7 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 | Done 4: a cut-off run ends the same | A cut-off removal continues and ends the same |
 | Done 5: writing, history, copy, tamper, second removal, later update or retraction, retracted row, description, export | A removal is its own event; What rests on a removal alone is said; Stored numbers stay so that neighbour events verify; A retracted row is cut in place |
 | Done 6: planted other words | Findings come as found, to be read and not checked; A long found list comes in parts |
-| Done 7: refusals without list, with old list, of a thing not shown in full, as restricted reader | A removal without a current list is refused; A list lasts until the removal is done; Named things are deleted whole, after they are shown; Only the owner with full access |
+| Done 7: refusals without list, with old list, of a thing not shown in full, as restricted reader | A removal takes two calls; A removal without a current list is refused; A list lasts until the removal is done; Named things are deleted whole, after they are shown; Only the owner with full access |
 | Done 8: older program | The checker ships one release before any removal |
 | Done 9: waiting save shown first | A waiting save is shown in full before it is dropped; What a closed folder hides can still be removed |
 | Done 10: every other place ends as its requirement says | Letters are compared one way; A title or file name with the words is renamed; A new path is never more open than the old one; Some paths with the words stay and are named; A saved original is never changed inside; Copies in a separate store follow their original; The answer claims only what was done; Archived row files and imported originals lose the words; An original that feeds a derived collection stays and is named; Store pages and the page journal are cleaned as pages are; Stored data built from the words is cleaned; A page deleted whole leaves only the proof of its deletion; Logs, receipts and reasons lose only their words; A review decision outlives the removal; A recap journal is cut and its numbers computed again; Forgetting does not write the words back; A restore says which removals may be back |

@@ -4,7 +4,7 @@ A person who asks an assistant to forget something, for example that Mira swims,
 
 ## What Changes
 
-- A statement can be forgotten everywhere, in three steps: find (read-only), choose (the assistant and the person), remove.
+- A statement can be forgotten everywhere, in three steps: find (read-only), choose (the assistant and the person), remove. The first call of a removal shows what goes, stays and is lost, and changes nothing; the second is the person's yes.
 - Find reads every file in the memory folder, the program state folder and the log folder, and the assistants' helper files in the user's cache when they are on the same computer. It answers with what holds a wording, what is tied to it and must be read, and what it could not read.
 - Remove cuts the marked sentence, never a whole version, and keeps every other sentence letter for letter. A few named things are deleted whole.
 - The record store gains a removal event, so a cleaned history still verifies and accepts writes. The release that can check it ships before the release that can make it.

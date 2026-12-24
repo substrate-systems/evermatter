@@ -194,7 +194,7 @@ While a folder is closed to assistants, find SHALL show a stored text, title or 
 
 ### Requirement: What a closed folder hides can still be removed
 
-A save, or another thing that a removal may delete whole, SHALL go when the call marks it although a closed folder hid its text, after the person was told so. This is the one exception to the rules that such a thing is shown in full first. Any other place that a closed folder hides, a version, a row or a log entry among them, SHALL NOT be deleted whole.
+A save, a bin entry or another thing that a removal may delete whole and that does not itself stand in a closed or write-protected folder SHALL go when the call marks it although a closed folder hid its text, after the person was told so. This is the one exception to the rules that such a thing is shown in full first. Any other place that a closed folder hides, a version, a row or a log entry among them, SHALL NOT be deleted whole.
 
 #### Scenario: A failed save in a closed folder
 
@@ -209,12 +209,13 @@ A save, or another thing that a removal may delete whole, SHALL go when the call
 
 ### Requirement: The ways out of a hidden text are told
 
-When a closed folder hides the text of found places, the reply of find SHALL say how many they are, that no sentence in them can be cut while they are hidden, and the two ways out: the owner opens the folder and finds again, or marks whole what may go whole. It SHALL say that an open folder can be read and searched by every assistant that uses the memory.
+When a closed folder hides the text of found places, the reply of find SHALL say how many they are, that no sentence in them can be cut while they are hidden, and the two ways out: the owner opens the folder and finds again, or marks whole a save or another such thing that does not itself stand there. It SHALL say that an open folder can be read and searched by every assistant that uses the memory.
 
 #### Scenario: A page in a closed folder
 
 - **WHEN** a page in a closed folder holds a wording
 - **THEN** the reply counts it among the places that were not shown and tells both ways out and what opening means
+- **AND** it says that a removal never changes or deletes a file in that folder, so for the page only opening helps
 
 #### Scenario: Nothing is hidden
 
@@ -343,6 +344,20 @@ A removal SHALL act only on the places and sentences that the call marks in a fi
 - **WHEN** the call marks only sentences about Mira
 - **THEN** every version of the page about Miranda is unchanged
 
+### Requirement: A removal takes two calls
+
+The first call of a removal SHALL carry the marks, change nothing and give the reply before the yes: each marked sentence with what remains around it, each thing that goes whole, what stays and what is lost. The second call SHALL name that reply. It counts as the person's yes, and the removal SHALL start at once. A second call that names no such reply, or one that a change has overtaken, SHALL be refused and change nothing.
+
+#### Scenario: The first call
+
+- **WHEN** a removal is called with marks for the first time
+- **THEN** no file and no store changes, and the reply shows what goes, what stays and what is lost
+
+#### Scenario: The second call without the first
+
+- **WHEN** a removal is called as confirmed and names no reply of a first call
+- **THEN** it is refused and nothing changes
+
 ### Requirement: A marked value that is no text becomes empty
 
 When the call marks a number, a date, a choice or another value that is no text, removal SHALL make it empty in the current row by a new version, and in place in every earlier version and in a retracted row. Where the collection does not allow the field to be empty, that value SHALL stay and the answer SHALL name the row as still holding it; a sentence marked in the same row is cut all the same.
@@ -380,7 +395,7 @@ The server SHALL refuse a removal that names no find list, and one when a marked
 
 ### Requirement: A list lasts until the removal is done
 
-From the yes until the removal is done, its marks and check numbers SHALL be kept, so that a program that starts again can go on. A list that is lost before the yes SHALL be refused with the word to find again.
+From the second call until the removal is done, its marks and check numbers SHALL be kept, so that a program that starts again can go on. A list that is lost before the yes SHALL be refused with the word to find again.
 
 #### Scenario: The program starts again
 
@@ -925,7 +940,7 @@ The check numbers of a cut page's versions SHALL be computed again, in order. Fo
 
 ### Requirement: Losses are named before the yes
 
-The reply before the yes SHALL name each loss that the removal will cause, and the answer after it each that it caused: the old numbers above that no longer match, and for each collection with a cut event or description that its history no longer proves that these are as first saved.
+The reply before the yes SHALL name each loss that this capability names and that the removal will cause, and the answer after it each that it caused. For a collection with a cut event or description the loss is that its history no longer proves that these are as first saved. A link on a page in a protected folder to a page that gets a new name or goes is one as well.
 
 #### Scenario: A row whose history is cut
 
