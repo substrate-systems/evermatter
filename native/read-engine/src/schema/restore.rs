@@ -41,7 +41,7 @@ pub fn restore(
 }
 
 /// `registry_history.VERSION_RE`: `20260310T090021250000Z-1a2b3c4d`.
-fn is_version(version: &str) -> bool {
+pub fn is_version(version: &str) -> bool {
     let shape = "00000000T000000000000Z-ffffffff";
     let fits = |(byte, form): (u8, u8)| match form {
         b'0' => byte.is_ascii_digit(),
@@ -51,7 +51,7 @@ fn is_version(version: &str) -> bool {
     version.len() == shape.len() && version.bytes().zip(shape.bytes()).all(fits)
 }
 
-fn answer(registry: &Registry, held: &Held, after: &Overlay, why: &str, version: &str, saved: Saved) -> J {
+pub fn answer(registry: &Registry, held: &Held, after: &Overlay, why: &str, version: &str, saved: Saved) -> J {
     let mut removed: Vec<&str> = held.overlay.entries.iter().map(|entry| entry.key.as_str()).collect();
     removed.retain(|key| after.entries.iter().all(|entry| entry.key != *key));
     removed.sort_unstable();

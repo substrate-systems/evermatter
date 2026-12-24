@@ -266,8 +266,8 @@ def test_the_engine_gives_back_what_only_python_judges(binary, inputs, owner, tm
     assert made == [{"refused": reason} for _operation, _arguments, reason in asked]
 
 
-def test_only_a_registry_with_fixed_entries_is_stated(owner, tmp_path):
+def test_only_a_registry_whose_grammar_the_engine_has_is_stated(owner, tmp_path):
     def is_stated(name: str) -> bool:
         return save_state_schema.state(tmp_path, {"arguments": {"subject": name}})["registry"] is not None
 
-    assert {name for name in registry_specs() if is_stated(name)} == {FORMS, PROVIDERS, UNITS, NAMES}
+    assert {name for name in registry_specs() if is_stated(name)} == {FORMS, PROVIDERS, UNITS, NAMES, "entity-types"}

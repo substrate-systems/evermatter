@@ -10,7 +10,7 @@ use crate::protocol::Reason::RegistrySkew;
 use crate::save::Refusal;
 
 /// `contract.NEAR_DUPLICATE_DISTANCE`.
-const NEAR: usize = 2;
+pub const NEAR: usize = 2;
 
 pub fn propose(registry: &Registry, held: &Held, delta: &Value) -> Result<J, Refusal> {
     let change = apply(registry, &held.overlay, delta)?;
@@ -63,7 +63,7 @@ pub fn propose(registry: &Registry, held: &Held, delta: &Value) -> Result<J, Ref
 }
 
 /// `contract._tokens`: each word that the entry claims, with the field that claims it.
-fn tokens(entry: &Entry) -> Vec<(String, &'static str)> {
+pub fn tokens(entry: &Entry) -> Vec<(String, &'static str)> {
     let label = (!entry.label.is_empty()).then_some((&entry.label, "label"));
     let named = [(&entry.key, "key")].into_iter().chain(label).chain(entry.aliases.iter().map(|alias| (alias, "aliases")));
     let mut tokens: Vec<(String, &'static str)> = Vec::new();
@@ -117,7 +117,7 @@ fn resembling(before: &[Entry], entry: &Entry, same: &[(&str, &str, String, &str
 }
 
 /// `project_keys._levenshtein` of two tokens, which are ASCII. Past `NEAR` any larger number.
-fn distance(one: &str, two: &str) -> usize {
+pub fn distance(one: &str, two: &str) -> usize {
     if one.len().abs_diff(two.len()) > NEAR {
         return NEAR + 1;
     }

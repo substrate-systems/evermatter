@@ -2,17 +2,18 @@
 
 use serde_json::Value;
 
+use super::grammar::Grammar;
 use super::{value, Check, Registry};
 use crate::derive::unicode::{casefold, strip};
-use crate::derive::value::{load, Loaded, V};
+use crate::derive::value::V;
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, PageUnported};
 use crate::save::Refusal;
 
 /// The two values of an entry's status that Python's code implements (`registry._STATUSES`).
-const ACTIVE: &str = "active";
-const DEPRECATED: &str = "deprecated";
+pub const ACTIVE: &str = "active";
+pub const DEPRECATED: &str = "deprecated";
 /// `FixedPackAdapter.normalize_key`.
 const MAX_KEY: usize = 64;
 /// `sync_providers._check`.
@@ -120,7 +121,7 @@ impl Entry {
     }
 
     /// The texts that are not empty, in the order of `as_dict`.
-    fn texts(&self) -> impl Iterator<Item = (&'static str, &str)> {
+    pub fn texts(&self) -> impl Iterator<Item = (&'static str, &str)> {
         let texts = [
             ("label", self.label.as_str()),
             ("description", &self.description),
@@ -131,21 +132,7 @@ impl Entry {
         texts.into_iter().filter(|(_, text)| !text.is_empty())
     }
 
-    /// The row of the overlay (`FixedPackAdapter.put`).
-    fn overlay_row(&self) -> V {
-        let mut row = vec![("status", V::str(&self.status))];
-        row.extend(self.texts().map(|(name, text)| (name, V::str(text))));
-        if !self.aliases.is_empty() {
-            row.push(("aliases", V::Seq(self.aliases.iter().map(V::str).collect())));
-        }
-        if !self.attributes.is_empty() {
-            let attributes = self.attributes.iter().map(|(name, value)| (V::str(name), value.clone()));
-            row.push(("attributes", V::Map(attributes.collect())));
-        }
-        V::Map(row.into_iter().map(|(name, value)| (V::str(name), value)).collect())
-    }
-
-    fn attribute(&self, name: &str) -> Option<&V> {
+    pub fn attribute(&self, name: &str) -> Option<&V> {
         self.attributes.iter().find(|(held, _)| held == name).map(|(_, value)| value)
     }
 
@@ -166,65 +153,59 @@ impl Entry {
 /// in its own order.
 #[derive(Clone)]
 pub struct Overlay {
-    /// The rows of the document by their key.
-    rows: Vec<(V, V)>,
+    grammar: Grammar,
+    document: V,
     pub entries: Vec<Entry>,
 }
 
 impl Overlay {
-    /// `FixedPackAdapter.document` and `parse_document`.
+    /// The adapter's `document` and `parse_document`.
     pub fn read(registry: &Registry, shipped: &[Entry], text: Option<&str>) -> Result<Overlay, Refusal> {
-        let rows = text.map_or(Ok(Vec::new()), rows)?;
-        Overlay::parsed(registry, shipped, rows)
+        let grammar = Grammar::stated(registry)?;
+        let document = grammar.document(text)?;
+        Overlay::parsed(registry, shipped, grammar, document)
     }
 
-    /// `parse_document` without the adapter's own check, which `check` makes.
-    fn parsed(registry: &Registry, shipped: &[Entry], rows: Vec<(V, V)>) -> Result<Overlay, Refusal> {
-        let mut entries = shipped.to_vec();
-        for (key, row) in &rows {
-            let key = key.as_str().filter(|key| is_key(key)).ok_or_else(|| back(PageUnported))?;
-            require(find(&entries, key).is_none(), PageUnported)?;
-            entries.push(patched(registry, key, row, None)?);
-        }
+    /// `parse_document`.
+    fn parsed(registry: &Registry, shipped: &[Entry], grammar: Grammar, document: V) -> Result<Overlay, Refusal> {
+        let entries = grammar.entries(registry, shipped, &document)?;
         validate_replacements(&entries)?;
-        Ok(Overlay { rows, entries })
+        Ok(Overlay { grammar, document, entries })
+    }
+
+    pub fn grammar(&self) -> &Grammar {
+        &self.grammar
     }
 
     pub fn document(&self) -> V {
-        V::Map(vec![(V::str("schema_version"), V::Int(1)), (V::str("entries"), V::Map(self.rows.clone()))])
+        self.document.clone()
     }
 
-    fn put(&mut self, entry: &Entry) {
-        let row = entry.overlay_row();
-        match self.rows.iter_mut().find(|(key, _)| key.as_str() == Some(&entry.key)) {
-            Some((_, held)) => *held = row,
-            None => self.rows.push((V::str(&entry.key), row)),
-        }
+    /// The text that a save of the overlay writes.
+    pub fn text(&self) -> Result<String, Refusal> {
+        self.grammar.write(&self.document)
+    }
+
+    fn put(&mut self, entry: &Entry) -> Result<(), Refusal> {
+        self.grammar.put(&mut self.document, entry)?;
         match self.entries.iter_mut().find(|held| held.key == entry.key) {
             Some(held) => *held = entry.clone(),
             None => self.entries.push(entry.clone()),
         }
+        Ok(())
+    }
+
+    /// Takes an entry out that nothing uses.
+    #[allow(dead_code)] // only Python counts the uses of a key
+    fn remove(&mut self, key: &str) -> Result<(), Refusal> {
+        self.grammar.remove(&mut self.document, key)?;
+        self.entries.retain(|held| held.key != key);
+        Ok(())
     }
 
     pub fn own(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|entry| !entry.is_shipped)
     }
-}
-
-/// The rows of an overlay's text. Python also reads `true` and `1.0` as the version one.
-fn rows(text: &str) -> Result<Vec<(V, V)>, Refusal> {
-    let Loaded::Value { value: V::Map(document), unique: true } = load(text)? else { return Err(back(PageUnported)) };
-    let mut rows = Vec::new();
-    let mut is_versioned = false;
-    for (name, value) in document {
-        match (name.as_str(), value) {
-            (Some("schema_version"), V::Int(1)) => is_versioned = true,
-            (Some("entries"), V::Map(entries)) => rows = entries,
-            _ => return Err(back(PageUnported)),
-        }
-    }
-    require(is_versioned, PageUnported)?;
-    Ok(rows)
 }
 
 /// What a delta does (`registry.apply_delta`).
@@ -267,10 +248,11 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
     let mut after = before.clone();
     let mut touched: Vec<String> = Vec::new();
     let mut touch = |after: &mut Overlay, entry: Entry| {
-        after.put(&entry);
+        after.put(&entry)?;
         if !touched.contains(&entry.key) {
             touched.push(entry.key);
         }
+        Ok::<_, Refusal>(())
     };
     if let Some((key, row)) = upsert {
         let base = find(&after.entries, key);
@@ -279,14 +261,14 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
         if let Some(base) = base {
             check_in_place(registry, base, &entry)?;
         }
-        touch(&mut after, entry);
+        touch(&mut after, entry)?;
     }
     if let Some((key, given)) = alias {
         let base = own(&after, key)?;
         // Python takes the row of an alias as one with that field, which a registry without aliases then refuses.
         let row = V::Map(vec![(V::str("aliases"), value(given)?)]);
         let entry = patched(registry, key, &row, Some(base))?;
-        touch(&mut after, entry);
+        touch(&mut after, entry)?;
     }
     let named: Vec<&str> = [upsert, alias, deprecate].into_iter().flatten().map(|(key, _)| key).collect();
     let mut turned = Vec::new();
@@ -312,10 +294,12 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
         }
         let (status, replaced_by) = (DEPRECATED.to_owned(), replacement.map(str::to_owned));
         let entry = Entry { status, replaced_by, ..base.clone() };
-        touch(&mut after, entry);
+        touch(&mut after, entry)?;
     }
     let shipped: Vec<Entry> = before.entries.iter().filter(|entry| entry.is_shipped).cloned().collect();
-    let after = Overlay::parsed(registry, &shipped, after.rows)?;
+    // A fault that the document gets here is the proposal's.
+    let after = Overlay::parsed(registry, &shipped, after.grammar, after.document)
+        .map_err(|refusal| if refusal == back(PageUnported) { back(ArgsUnported) } else { refusal })?;
     require(after.own().count() <= registry.cap, ArgsUnported)?;
     check(&registry.check, before, &after)?;
     Ok(Change { after, touched, removal: remove.into_iter().map(str::to_owned).collect() })
@@ -333,7 +317,7 @@ fn canonical(key: Option<&str>) -> Result<&str, Refusal> {
 }
 
 /// Whether the key is the one that `FixedPackAdapter.normalize_key` makes of it.
-fn is_key(key: &str) -> bool {
+pub fn is_key(key: &str) -> bool {
     key.len() <= MAX_KEY && key.starts_with(|first: char| first.is_ascii_lowercase()) && token(key) == key
 }
 
@@ -354,7 +338,7 @@ fn own<'a>(overlay: &'a Overlay, key: &str) -> Result<&'a Entry, Refusal> {
 }
 
 /// `registry._patch`. Each field and attribute must be one that the registry takes, and no shipped entry changes.
-fn patched(registry: &Registry, key: &str, row: &V, base: Option<&Entry>) -> Result<Entry, Refusal> {
+pub fn patched(registry: &Registry, key: &str, row: &V, base: Option<&Entry>) -> Result<Entry, Refusal> {
     require(base.is_none_or(|base| !base.is_shipped), ArgsUnported)?;
     require(fields(row)?.iter().all(|(name, _)| registry.fields.iter().any(|field| field == name)), ArgsUnported)?;
     let entry = Entry::over(key, row, base)?;
@@ -447,7 +431,7 @@ fn is_short_path(path: &str) -> bool {
 }
 
 /// `registry._string_list`.
-fn strings(given: &V) -> Result<Vec<String>, Refusal> {
+pub fn strings(given: &V) -> Result<Vec<String>, Refusal> {
     let V::Seq(items) = given else { return Err(back(ArgsUnported)) };
     let texts = items.iter().map(|item| item.as_str().map(strip).ok_or_else(|| back(ArgsUnported)));
     Ok(texts.collect::<Result<Vec<_>, _>>()?.into_iter().filter(|text| !text.is_empty()).map(str::to_owned).collect())
@@ -459,13 +443,15 @@ fn fields(row: &V) -> Result<Vec<(&str, &V)>, Refusal> {
     entries.iter().map(|(name, value)| Ok((name.as_str().ok_or_else(|| back(ArgsUnported))?, value))).collect()
 }
 
-/// Whether JSON and YAML both keep the value: no date, no number that is none, and no mapping, whose order would count.
+/// Whether JSON and YAML both keep the value: no date, no number that is none, and no mapping whose order would count.
 fn is_plain(value: &V) -> bool {
     match value {
         V::Null | V::Bool(_) | V::Int(_) | V::Str(_) => true,
         V::Float(value) => value.is_finite(),
-        V::Seq(items) => items.iter().all(|item| !matches!(item, V::Seq(_)) && is_plain(item)),
-        V::Date(_) | V::DateTime(_) | V::Map(_) => false,
+        V::Seq(items) => items.iter().all(|item| !matches!(item, V::Seq(_) | V::Map(_)) && is_plain(item)),
+        // Of lists alone: in a mapping below a mapping another order could hide.
+        V::Map(entries) => entries.len() <= 1 && entries.iter().all(|(_, held)| matches!(held, V::Seq(_)) && is_plain(held)),
+        V::Date(_) | V::DateTime(_) => false,
     }
 }
 

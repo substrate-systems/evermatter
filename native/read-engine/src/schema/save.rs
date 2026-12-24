@@ -24,7 +24,7 @@ pub fn save(
     saving.plan(store, inputs, |saved| answer(registry, held, &change, why, saved))
 }
 
-fn answer(registry: &Registry, held: &Held, change: &Change, why: &str, saved: Saved) -> Result<J, Refusal> {
+pub fn answer(registry: &Registry, held: &Held, change: &Change, why: &str, saved: Saved) -> Result<J, Refusal> {
     let mut answer = vec![
         ("subject", J::str(&registry.name)),
         ("valid", J::Bool(true)),

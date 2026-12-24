@@ -1,4 +1,4 @@
-//! `schema_memory` of a registry whose shipped entries are fixed, so that an overlay only adds (`FixedPackAdapter`):
+//! `schema_memory` of a registry whose shipped entries are fixed, so that an overlay only adds:
 //! what a proposal would register, a save of it, and the way back to a kept version.
 //!
 //! Python's own code is the reference (`vocabulary.registry`, `vocabulary.contract`, `registry_history`). It words every
@@ -7,6 +7,7 @@
 
 mod commit;
 mod delta;
+mod grammar;
 #[cfg(test)]
 mod proof;
 mod propose;
@@ -20,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use self::delta::{Entry, Overlay};
+use self::grammar::{calls, Grammar};
 use crate::derive::inputs::Inputs;
 use crate::derive::unicode::require_assigned;
 use crate::derive::value::V;
@@ -41,17 +43,29 @@ pub fn schema_memory(request: &Request, store: &Connection) -> Result<Decision, 
         "schema.preview" => {
             let (registry, held) = opened(request, store, &inputs, &asked)?;
             require(asked.is_question(), ArgsUnported)?;
-            propose::propose(&registry, &held, &asked.proposal).map(Decision::Answer)
+            let answer = match held.overlay.grammar() {
+                Grammar::Fixed {} => propose::propose(&registry, &held, &asked.proposal),
+                _ => calls::propose(&registry, &held, &asked.proposal),
+            };
+            answer.map(Decision::Answer)
         }
         "schema.save" => {
             let (registry, held) = opened(request, store, &inputs, &asked)?;
             require(asked.version.is_none(), ArgsUnported)?;
-            save::save(request, store, inputs, &registry, &held, &asked).map(|plan| Decision::Commit(Box::new(plan)))
+            let plan = match held.overlay.grammar() {
+                Grammar::Fixed {} => save::save(request, store, inputs, &registry, &held, &asked),
+                _ => calls::save(request, store, inputs, &registry, &held, &asked),
+            };
+            plan.map(|plan| Decision::Commit(Box::new(plan)))
         }
         "schema.restore" => {
             let (registry, held) = opened(request, store, &inputs, &asked)?;
             require(asked.proposal.is_null(), ArgsUnported)?;
-            restore::restore(request, store, inputs, &registry, &held, &asked).map(|plan| Decision::Commit(Box::new(plan)))
+            let plan = match held.overlay.grammar() {
+                Grammar::Fixed {} => restore::restore(request, store, inputs, &registry, &held, &asked),
+                _ => calls::restore(request, store, inputs, &registry, &held, &asked),
+            };
+            plan.map(|plan| Decision::Commit(Box::new(plan)))
         }
         _ => Err(back(ArgsUnported)),
     }
@@ -125,6 +139,9 @@ struct Registry {
     /// Whether the entries are labels, which no derived row reads by their key.
     holds_labels: bool,
     check: Check,
+    /// How the overlay is written (`grammar::Grammar`), and the closed values of that grammar.
+    grammar: String,
+    grammar_state: Value,
     shipped: Vec<Value>,
     /// `contract.save_contract` as JSON without spaces, which keeps the order of its fields.
     contract: String,
