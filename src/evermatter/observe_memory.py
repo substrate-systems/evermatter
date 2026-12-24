@@ -994,8 +994,13 @@ def observe_memory(
     relationship_plan = None
     replace_stored = proposal_mode == "update" and relations is not None
     old_unit = resolved.unit if op == "assess" else current_unit
+    # The links this call names for one existing unit: an assess adds them, an update states the full list.
+    requested_links = (
+        len(set(_canonical_relations(relations or [])))
+        if op == "assess" or proposal_mode == "update" else 0
+    )
     unchanged_unit = bool(
-        store_edges and (stored_arguments or proposal_mode == "update")
+        (requested_links or (store_edges and (stored_arguments or proposal_mode == "update")))
         and old_unit is not None and expected_unit is not None
         and _unchanged_unit(old_unit, expected_unit)
     )
@@ -1159,10 +1164,13 @@ def observe_memory(
                 )
             preflight = replace(preflight, read_dependency_guards=tuple(guards))
 
+        # A write that changes neither the page nor a stored link has no transition to commit: its before and
+        # after state are equal, which the lifecycle slot refuses. It has no relation to review either, so a
+        # review reason sent with it is not needed. The preflight above still refused a token of other bytes.
         relationship_noop = (
-            relationship_plan is not None and relationship_plan.change is None
-            and not relationship_plan.writes and after_source == editable.raw_text
-            and relation_disposition is None and relation_review_hash is None
+            preflight.after_source == editable.raw_text
+            and (bool(requested_links) if relationship_plan is None
+                 else relationship_plan.change is None and not relationship_plan.writes)
         )
         if previewing or relationship_noop:
             unchanged = _result(
@@ -1185,11 +1193,11 @@ def observe_memory(
                 suffix_outcome=suffix_outcome,
                 warnings=link_warnings,
             )
-            if previewing or op != "assess":
+            if previewing or not requested_links:
                 return unchanged
-            # Every link this call adds is already recorded. No commit wraps a write that changed
+            # Every link this call names is already recorded. No commit wraps a write that changed
             # nothing, so the reply states that itself and keeps the write's own record apart.
-            return _already_linked_reply(unchanged, links=len(stored_arguments))
+            return _already_linked_reply(unchanged, links=requested_links)
 
         if stored_page is not None:
             from .vault_store.write import Expect
