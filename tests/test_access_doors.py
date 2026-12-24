@@ -17,6 +17,7 @@ import pytest
 from _vault_backend import backend_writer, page_bytes
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
+from access_door_calls import CALLS, CLOSED, PLACES, SECRET, TITLE, Call, Door, pages
 from test_derived_identifier_egress import KB, NOTES, _call, _filler, _materialize, _page
 
 from evermatter import delete_directory, originals, page_ids, records
@@ -33,7 +34,6 @@ DEEP = f"{NOTES}/Closed/sub/deep.md"
 FROZEN = f"{NOTES}/Frozen/deep/still.md"
 OPEN = f"{NOTES}/lonely.md"
 ID = "6f1f3a52-3c55-4d0b-9a53-0c4f6b0f7a11"
-SECRET = "marmalade"
 RULES = "excluded:\n  - Notes/Closed\n  - Sources/Articles/Closed\n  - Outside\nreadonly:\n  - Notes/Frozen\n"
 
 EXCLUDED = {
@@ -269,3 +269,101 @@ def test_an_excluded_file_is_no_original_no_pack_and_no_receipt(tmp_path: Path) 
         assert not originals.caller_may_see(vault, HIDDEN) and originals.caller_may_see(vault, OPEN)
         assert refusal(pack, "pack.zip") == refusal(pack, "none.zip")
         assert refusal(delivery, "hidden.md") == refusal(delivery, "none.md")
+
+
+def _answer(vault: Path, call: Call, arguments: dict[str, Any]) -> str:
+    return json.dumps(_owner(vault, call.command, arguments), sort_keys=True)
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("command", sorted({call.command for call in CALLS}))
+def test_every_path_argument_of_a_command_answers_a_closed_place_as_an_absent_one(tmp_path: Path, command: str) -> None:
+    """The same calls succeed when the rules are gone, so no refusal here comes from a wrong argument."""
+    calls = [call for call in CALLS if call.command == command]
+    files: dict[bool, dict[str, bytes]] = {True: {}, False: {}}
+    for call in calls:
+        for kind in call.needs:
+            files[kind != "own"].update(pages(kind, call.name))
+    with_pages, without = tmp_path / "A" / "vault", tmp_path / "B" / "vault"
+    for vault, held in ((with_pages, files[True] | files[False]), (without, files[False])):
+        for rel, body in held.items():
+            (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+            (vault / rel).write_bytes(body)
+        keep = {f"{folder}/.keep": "" for folder in {str(Path(place).parents[1]) for place in PLACES.values()}}
+        _materialize(vault, _filler() | {rel: text for rel, text in keep.items() if "Closed" in rel}, "external")
+    doors = {call: Door(with_pages, call.name, lambda name, **arguments: _owner(with_pages, name, arguments)) for call in calls}
+    arguments = {call: call.arguments(door) for call, door in doors.items()}
+    rules = "excluded:\n" + "".join(f"  - {folder}\n" for folder in CLOSED)
+    for vault in (with_pages, without):
+        (vault / KB / "_access.yaml").write_text(rules, encoding="utf-8")
+    before = _state(with_pages, tuple(files[True]))
+    faults = []
+    for call in calls:
+        present, absent = (_answer(vault, call, arguments[call]) for vault in (with_pages, without))
+        told = present.replace(json.dumps(arguments[call]), "")
+        if _RUN_VALUES.sub("#", present) != _RUN_VALUES.sub("#", absent) or SECRET in told or TITLE in told:
+            faults.append((call.name, arguments[call], "present:", present[:600], "absent:", absent[:600]))
+        assert _state(with_pages, tuple(files[True])) == before, (call.name, present[:600])
+    (with_pages / KB / "_access.yaml").unlink()
+    for call in calls:
+        answer = _owner(with_pages, call.command, arguments[call])
+        if isinstance(answer, dict) and "__error__" in answer:
+            faults.append((call.name, "OPEN", answer))
+    assert not faults, "\n\n".join(map(str, faults))
+
+
+#: A closed page with a title, a former path and an id, and a closed page that shares its title with an open one.
+FORMER, SHARED = f"{NOTES}/before.md", f"{TITLE} Shared"
+NAMED = {
+    f"{NOTES}/Closed/tide.md": _page(
+        f"{TITLE} Tide", f"{SECRET}\n\n- [fact] {SECRET} ^u1", type="insight", exomem_id=ID, moved_from=[{"path": FORMER}]),
+    f"{NOTES}/Closed/other.md": _page(SHARED, SECRET, type="insight"),
+}
+NAMES = (f"{TITLE} Tide", "tide", FORMER, "before", f"evermatter://memory/{ID}", page_ids.id_head(ID, ""), SHARED)
+
+
+def _name_doors(name: str, number: int) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Calls that take a page by its name, then writes whose text, sources and title use the name."""
+    for command, field, rest in (
+        ("read_memory", "path", {}), ("read_guarded_note", "path", {}), ("ask_memory", "relation_of", {"query": "words"}),
+        ("review_memory", "path", {"mode": "evolution"}), ("review_memory", "path", {"mode": "provenance"}),
+        ("connect_memory", "path", {"operation": "graph-context"}), ("connect_memory", "path", {"operation": "context"}),
+        ("connect_memory", "path", {"operation": "suggest-links"}), ("connect_memory", "path", {"operation": "suggest-relations"}),
+        ("connect_memory", "path", {"operation": "inbound-links"}), ("connect_memory", "target", {"operation": "inbound-links"}),
+        ("query_dataset", "path", {}), ("maintain_memory", "refs", {"mode": "curation", "curation_action": "work-item"}),
+        ("compile_source", "sources", {}), ("review_memory", "sources", {"mode": "compilation"}),
+    ):
+        yield command, {field: [name] if field in ("sources", "refs") else name, **rest}
+    yield from _edits(name, SECRET)
+    reviewed = {"relation_disposition": "reviewed_none", "relation_review_reason": "none"}
+    text = f"# Fresh {number}\n\n- [fact] Words about [[{name}]].\n"
+    yield "remember", {"title": f"Fresh {number}", "content": text, "sources": [name], **reviewed}
+    yield "remember", {"title": name, "content": "# T\n\n- [fact] Words.\n", **reviewed}
+    yield "observe_memory", {
+        "path": OPEN, "operation": "add", "category": "claim", "kind": "claim", "content": f"Point {number}.",
+        "relations": [{"kind": "supports", "target": f"[[{name}]]"}], **reviewed}
+    yield "connect_memory", {
+        "operation": "create-entity", "entity_type": "concept", "name": name, "summary": "Words.", "connections": [f"[[{name}]]"]}
+    yield "edit_memory", {"path": OPEN, "why": "w", "operation": {
+        "kind": "edit_section", "heading": "Lonely", "new_string": f"See [[{name}]].", **reviewed}}
+
+
+def test_the_name_of_an_excluded_page_leads_nowhere(tmp_path: Path) -> None:
+    """By title, file name, former path or id. The open page that shares a title with a closed one is still found."""
+    shared = {f"{NOTES}/shared.md": _page(SHARED, "Open words.", type="insight")}
+    vaults = _build(tmp_path / "A" / "vault", shared | NAMED), _build(tmp_path / "B" / "vault", shared)
+    before, faults = _state(vaults[0], tuple(NAMED)), []
+    for number, name in enumerate(NAMES):
+        for command, arguments in _name_doors(name, number):
+            present, absent = (_RUN_VALUES.sub("#", json.dumps(_owner(vault, command, arguments), sort_keys=True)) for vault in vaults)
+            if present != absent:
+                faults.append((command, arguments, present[:600], absent[:600]))
+        assert _state(vaults[0], tuple(NAMED)) == before, name
+    assert "Open words." in json.dumps(_owner(vaults[0], "read_memory", {"path": f"{NOTES}/shared.md"}))
+    assert not faults, "\n\n".join(map(str, faults))
+    listed = [json.dumps(_owner(vault, "browse_memory", {"path": KB, "mode": "list", "recursive": True})) for vault in vaults]
+    pages_of = [sorted(set(re.findall(rf'{KB}/[^"]+?\.md', answer))) for answer in listed]
+    assert pages_of[0] == pages_of[1]
+    for rel in pages_of[0]:
+        texts = [_RUN_VALUES.sub("#", json.dumps(_owner(vault, "read_memory", {"path": rel}), sort_keys=True)) for vault in vaults]
+        assert texts[0] == texts[1], rel
