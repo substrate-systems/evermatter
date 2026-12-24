@@ -465,8 +465,8 @@ def test_verified_grant_binds_product_redemption_to_context_policy_and_membershi
     )
     monkeypatch.setattr(
         governance_tool,
-        "_content_hash",
-        lambda _path: "4" * 64,
+        "_page_hash",
+        lambda _vault, _path: "4" * 64,
     )
 
     def review_escalation_redemption(

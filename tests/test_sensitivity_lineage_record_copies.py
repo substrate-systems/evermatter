@@ -596,6 +596,20 @@ def test_a_path_rule_counts_a_file_whose_classes_are_unproven(served, writer):  
     assert asked["consequences"]["widened"] >= len(covered) > 0
 
 
+def test_a_page_with_a_broken_header_does_not_stop_a_rule_about_another_folder(served, writer):  # noqa: F811
+    """Its tags are unknown, so a tag scope can not place it. It counts as possibly covered and stays withheld."""
+    only_markdown = 'tags: [harbour]\nexclude:\n  paths: ["**/*.png", "**/*.csv", "**/*.pdf", "**/*.jpg", "**/*.bin", "**/*.yaml"]'
+    write_policy(served, {"scopes/secret.yaml": scope_text(CLASS_SCOPE, HEALTH),
+                          "scopes/tag.yaml": scope_text(SECOND, only_markdown),
+                          "scopes/place.yaml": scope_text(PLACE, 'paths: ["Notes/Sealed/**"]')})
+    put(served, writer, {"Knowledge Base/Notes/Header.md": b"---\ntitle: [Header\ntype: note\n---\n\nWords.\n"})
+    settled(served, writer)
+    with request_scope(OWNER), reserved_paths._owner_authority_scope("govern_memory"):
+        asked = op_govern_memory(served, operation="propose", intent="Close", principal=OWNER,
+                                 documents={"rules/place.yaml": rule(PLACE, "external")})
+    assert (asked["consequences"]["direction"], asked["consequences"]["widened"]) == ("narrowing", 0)
+
+
 def test_a_grant_for_a_file_whose_classes_are_unproven_names_the_scopes_that_the_read_uses(served, writer, monkeypatch):  # noqa: F811
     """A session grant holds only for the exact scopes of a read, so it names the class scope of the owner's rule and not
     each class scope of the policy. A purpose that lifts nothing for the file is no widening."""

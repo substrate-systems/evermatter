@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..collection_store.connection import CollectionStoreError
 from . import policy as policy_module
 from . import receipts, store
 from .policy import DISCLOSURE_MAX, DISCLOSURE_MIN
@@ -155,7 +156,7 @@ def content_fingerprint(vault_root: Path, rel_path: str) -> str:
     """
     try:
         return item_hash(vault_root, rel_path)
-    except OSError as exc:
+    except (OSError, CollectionStoreError) as exc:
         raise WithholdTokenError(
             "TOKEN_UNMINTABLE",
             f"cannot fingerprint {rel_path!r}: {exc}",

@@ -831,11 +831,14 @@ class _FileMembership:
     #: The policy has a class scope and the store cannot prove the file's classes: only the owner gets a decision.
     unproven: bool = False
     #: For a file whose classes are unproven, the scopes that it would be in with the classes of each key. The key ()
-    #: holds the scopes that its path and its text prove, which `scope_ids` lacks when no rule names the owner.
-    assumed: Mapping[tuple[str, ...], frozenset[str]] = field(default_factory=dict)
+    #: holds the scopes that its path and its text prove, which `scope_ids` lacks when no rule names the owner. None
+    #: stands for scopes that nothing can tell, such as those of a page with a broken header under a tag scope.
+    assumed: Mapping[tuple[str, ...], frozenset[str] | None] = field(default_factory=dict)
 
     def within(self, policy: policy_module.Policy) -> frozenset[str]:
         """Every scope that the file can be in, so that a change of one can move it."""
+        if None in self.assumed.values():
+            return frozenset(policy.scopes)
         return self.scope_ids.union(*self.assumed.values(), policy.class_scope_ids if self.unproven else ())
 
     def decide(self, *, audience: str, purpose: str | None, policy: policy_module.Policy) -> decisions.Decision:
@@ -848,9 +851,12 @@ class _FileMembership:
         self, cases: Sequence[tuple[str, ...]], *, audience: str, purpose: str | None, policy: policy_module.Policy
     ) -> list[decisions.Decision]:
         """What the reader gets now, then what they would get with the classes of each of ``cases``."""
-        return [self.decide(audience=audience, purpose=purpose, policy=policy)] + [
-            decisions.decide(self.assumed.get(classes, self.scope_ids), audience=audience, purpose=purpose, policy=policy)
-            for classes in cases
+        now = self.decide(audience=audience, purpose=purpose, policy=policy)
+        scopes = [self.assumed.get(classes, self.scope_ids) for classes in cases]
+        # Unknown scopes withhold the file from the same readers as unproven classes do.
+        return [now] + [
+            now if found is None else decisions.decide(found, audience=audience, purpose=purpose, policy=policy)
+            for found in scopes
         ]
 
 
@@ -887,9 +893,16 @@ def _file_membership(
         return _FileMembership(evaluate(None))
     except membership.ClassesUnproven:
         counted = membership.unproven_class_scopes(candidate, OWNER_AUDIENCE)
+
+        def scopes_with(classes: tuple[str, ...]) -> frozenset[str] | None:
+            try:
+                return evaluate(membership.class_scopes(candidate, classes))
+            except membership.MembershipUnresolved:
+                return None
+
         return _FileMembership(
             frozenset() if counted is None else evaluate(counted), unproven=True,
-            assumed={classes: evaluate(membership.class_scopes(candidate, classes)) for classes in cases},
+            assumed={classes: scopes_with(classes) for classes in cases},
         )
 
 
