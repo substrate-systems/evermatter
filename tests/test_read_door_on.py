@@ -24,17 +24,20 @@ from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_service_ingress import _scope
 
 from evermatter import (
+    context_catalogue,
     media_brakes,
     memory_settings,
     read_door,
     read_door_ingress,
     read_door_process,
+    read_door_recall,
     read_door_serve,
     read_door_shadow,
     read_door_supervisor,
     recall_canary,
     reply_judge,
     service_ingress,
+    working_set_index,
     write_intake_notice,
 )
 from evermatter.governance import principal
@@ -826,6 +829,40 @@ def test_a_setting_or_rule_that_changes_before_the_second_answer_takes_no_recall
     found = recalls(LATER, EARLIER, since, later=since, meanwhile=changed)
     assert found["same"] == found["differs"] == 0 and sum(found.values()) == 1, found
     assert DOOR.status()["withdrawn"] == {}
+
+
+@pytest.mark.parametrize("built", [working_set_index, context_catalogue], ids=["the index", "the catalogue"])
+def test_a_build_between_two_answers_takes_no_recall_from_the_door(on, recalls, vault, built):
+    """Catches a right engine that loses the command after a save: it answered from the rows of before and said so, and
+    the worker's second answer is of the rows that a build has written since. No commit lies between the two."""
+    rows = built.sidecar_path(vault)
+    rows.parent.mkdir(parents=True, exist_ok=True)
+    rows.write_bytes(b"the rows of before")
+    os.utime(rows, (1, 1))
+    older = mapped(MOORINGS, stale=True, state="Moored at dusk.")
+    found = recalls(older, EARLIER, LATER, meanwhile=lambda: rows.write_bytes(b"the rows of the new page"))
+    assert found["same"] == found["differs"] == 0 and sum(found.values()) == 1, found
+    assert DOOR.status()["withdrawn"] == {}
+
+
+def test_who_only_reads_the_index_changes_nothing_between_two_recalls(vault):
+    """Catches a wrong engine that a reader excuses each time: whoever opens the index leaves an empty log beside it."""
+    path = working_set_index.sidecar_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE anchors (name)")
+    os.utime(path, (1, 1))  # so that no later write falls into the same tick of the clock
+    before = read_door_recall.rows(vault)
+    assert [name for name, _, _ in before] == [path.name]
+    with closing(sqlite3.connect(path)) as reader:
+        assert reader.execute("SELECT count(*) FROM anchors").fetchone() == (0,)
+        assert path.with_name(f"{path.name}-wal").exists(), "control: the reader opened a log"
+        assert read_door_recall.rows(vault) == before
+        reader.execute("INSERT INTO anchors VALUES ('fog')")
+        reader.commit()
+        assert read_door_recall.rows(vault) != before
+    assert read_door_recall.rows(vault) != before
 
 
 def told(recall: dict, notice: str = write_intake_notice.lines(write_intake_notice.Counts(failed=1))[0]) -> dict:

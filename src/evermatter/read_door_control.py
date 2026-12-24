@@ -7,9 +7,10 @@ Only the worker writes the vault's state, so the door asks and tells over this s
   whichever side ended, the worker ends the lease and the door exits, so no door outlives the worker that let it in.
   A door that leaves between two receipts says goodbye. After any other end, and before it lets the next door in, the
   worker counts the receipt that a killed door may have left half recorded (``receipts.close_exit_gap``).
-- **intents.** What a served request leaves to record (its log rows, its ledger row), sent after the reply left. The
-  door keeps at most ``QUEUE`` of them and counts what it drops; a lost one loses a log row, never a reply. A door that
-  ends hands over what is left first, for as long as its end may take.
+- **intents.** What a served request leaves to record (its log rows, its ledger row), and the older state that a recall
+  was answered from, sent after the reply left. The door keeps at most ``QUEUE`` of them and counts what it drops; a
+  lost one loses a log row, never a reply. A door that ends hands over what is left first, for as long as its end may
+  take.
 - **state.** What a recall reads of the worker's memory, sent before the door needs it (``read_door_state``). Only a door
   that answers recalls opens it. Each lease answer names the number that the door has to hold.
 - **marks.** For a shadowed read, the door asks what the worker's own read left to record (``read_door.marks_of``).
@@ -166,6 +167,7 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
         runtime_readiness,
         served_context,
         working_set_heat,
+        working_set_runtime,
     )
     from .governance import principal
 
@@ -189,6 +191,8 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                 served_context.amend(root, **intent)
             elif kind == "recalled":
                 read_door_state.recalled(intent)
+            elif kind == "lagging":
+                working_set_runtime.follow_lag(root, **intent)
             elif kind == "heat":
                 label = working_set_heat.client_label(str(client or "").strip().casefold())
                 working_set_heat.note_selection(

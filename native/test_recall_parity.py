@@ -310,6 +310,13 @@ FOLLOWED = frozenset({  # nosemgrep: ep-word-set -- the engine's closed set of r
 })
 
 
+def behind(served: read_engine_client.EngineReply) -> bool:
+    """Whether a pass of the service had yet to follow a save. Python then answers from the map that it held before,
+    which is not always the one that the engine answers from."""
+    return served.reason in FOLLOWED or (
+        served.status == "served" and bool(served.reply.get("generation", {}).get("index_stale")))
+
+
 def indexed(root: Path) -> None:
     """Fold every page into the two sidecars that index what exists, with the stamp of the store's state."""
     stamp = working_set_runtime._key_text(find.FreshnessSnapshot(root).projection_key("kb"))
@@ -535,7 +542,7 @@ def same_parts(
                         if served.reason != "warming":
                             break
                         await asyncio.sleep(0.1)
-                    if served.reason in FOLLOWED:
+                    if behind(served):
                         # A pass of the store that ended late leaves the two indexes behind, and only a service folds them
                         # again.
                         await asyncio.sleep(0.5)

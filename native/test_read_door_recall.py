@@ -78,6 +78,10 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
     with store_mode_service(tmp_path_factory.mktemp("door-recall"), built_engine) as found:
         found.running(**SHADOW)
         filled(found)
+        # The core answers from older rows too, and both processes say so alike. A reply that a later one is held
+        # against has to be of the rows that stay.
+        about = recall(found, f"What do I know about {PERSON}?", response_detail="full")
+        found.until(lambda: not recall_summary.expand(result_of(about())["structuredContent"])["map"]["stale"], 180)
         found.little = little_room(found)
         yield found
 
