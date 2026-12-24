@@ -18,6 +18,7 @@ import os
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -580,6 +581,10 @@ def same_parts(
             asyncio.run(scenario())
     finally:
         readiness.reset()
+        # What is due can be read again in the background. After the test, that would write into the state of this machine.
+        for thread in threading.enumerate():
+            if thread.name == "exomem-due-state-rebuild":
+                thread.join(60)
     return compared
 
 
