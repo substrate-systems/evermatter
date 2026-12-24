@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{Map, Value};
 
+use super::bin;
 use super::canonical::{exists, in_schema, matches, Image, Stamp, Stored, ORIGIN};
 use super::plan::{Plan, Write};
 use super::Refusal;
@@ -67,7 +68,8 @@ pub fn check(tx: &Connection, plan: &Plan, write: &Write, before: Option<&Stored
     {
         return Err(Refusal::Conflict);
     }
-    ordinary(tx, from, before)
+    ordinary(tx, from, before)?;
+    bin::check(tx, plan, write)
 }
 
 /// Refuse a page that brings more than its own rows.

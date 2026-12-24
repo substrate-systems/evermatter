@@ -26,7 +26,8 @@ BINARY = "EVERMATTER_SAVE_TEST_BINARY"
 _PLAN, _ANSWERS = "EVERMATTER_SAVE_PLAN", "EVERMATTER_SAVE_ANSWERS"
 _FENCING_TOKEN = 1
 #: Every field of a change that a plan has a form for. Any other one must be empty.
-_PLANNED = frozenset({"origin", "reason", "puts", "expect", "meta_entries", "relationship_change", "anchor_landings", "moves"})
+_PLANNED = frozenset({"origin", "reason", "puts", "expect", "meta_entries", "relationship_change", "anchor_landings", "moves",
+                      "binary_moves", "binary_deletes"})
 #: What a plan says of a relation change. The guards become `seen` (`_relations`), and the others must be empty.
 _RELATED = frozenset({"actor", "reason", "identities", "added", "retired",
                       "expected_outgoing", "expected_retirement", "supersession_check"})
@@ -150,6 +151,83 @@ def _moved(move: Any, held: tuple[int, str, str], expected: Any) -> dict[str, An
             "linked_from": None if linked is None else sorted(linked)}
 
 
+def _side_file(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any] | None:
+    """The side file of the one page that goes to the bin or comes back, or None for a change that does neither."""
+    from evermatter import (
+        compiled_history,
+        extraction_parts,
+        kbdir,
+        originals,
+        trash_metadata,
+    )
+    from evermatter import vault as vault_module
+    from evermatter.vault_store import derivation, sensitivity_lineage
+
+    folder, suffix = f"{kbdir.managed_join(trash_metadata.TRASH_SUBPATH)}/", trash_metadata.METADATA_SUFFIX
+    files = [*change.binary_moves, *change.binary_deletes]
+    if not any(rel.startswith(folder) for move in change.moves for rel in (move.src, move.dst)):
+        if files:
+            raise Unplanned("the change has a file that is no page")
+        return None
+    if len(change.moves) != 1:
+        raise Unplanned("several pages go to the bin or come back at once")
+    if derivation._OWN_ROWS.get() is not None:
+        raise Unplanned("a page under a policy goes to the bin or comes back")
+    (move,) = change.moves
+    goes = move.dst.startswith(folder)
+    if goes and move.src.startswith(folder):
+        raise Unplanned("a page moves inside the bin")
+    if any(rel.startswith(f"{compiled_history.history_root()}/") for rel in (move.src, move.dst)):
+        raise Unplanned("a history entry goes to the bin or comes back")
+    if move.body is not None:
+        raise Unplanned("a page changes on its way to the bin or back")
+    page = (move.dst if goes else move.src) + suffix
+    if len(files) != 1 or len(change.binary_moves) != goes or (files[0].dst if goes else files[0].rel) != page:
+        raise Unplanned("a page goes to the bin or comes back without its side file alone")
+    (held,) = conn.execute("SELECT CAST(body AS TEXT) FROM store_pages WHERE path = ?", (move.src,)).fetchone() or (None,)
+    if held is None:
+        raise Unplanned("the change is refused")
+    if originals.note_original(vault_module.parse_frontmatter(held)[0]) is not None:
+        raise Unplanned("a page that is bound to a file")
+    if (vault / extraction_parts.folder_for(Path(move.src))).is_dir():
+        raise Unplanned("a page with parts")
+    # The core reads no file of the vault, so what stands on the disk is asked here.
+    if any(_stands(vault, rel, move.src) for rel in ((move.dst, page) if goes else (move.dst,))):
+        raise Unplanned("a file stands at the new place")
+    source = files[0].src if goes else page
+    try:
+        text = (vault / source).read_bytes().decode()
+    except (OSError, UnicodeDecodeError):
+        raise Unplanned("the side file is missing or is no text") from None
+    row = conn.execute("SELECT revision, sha256 FROM store_binaries WHERE path = ?", (page,)).fetchone()
+    if goes and hashlib.sha256(text.encode()).hexdigest() != files[0].sha256 or not goes and (row is None or files[0].on_disk):
+        raise Unplanned("the change is refused")
+    if not goes and _original(text) not in (None, move.dst):
+        raise Unplanned("a page comes back to another place than its own")
+    return {"folder": folder, "suffix": suffix, "page": page, "text": text,
+            "claims": sensitivity_lineage.claim_rules(vault).digest(),
+            "way": {"placed": source} if goes else {"dropped": list(row)}}
+
+
+def _original(text: str) -> str | None:
+    """Where the side file says that its page stood, or None when it does not say it, which the core refuses."""
+    try:
+        return json.loads(text)["original_path"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _stands(vault: Path, rel: str, moving: str) -> bool:
+    """Whether the disk has a file at ``rel``, or one whose name differs only in letter case or Unicode form."""
+    from evermatter.vault_store import path_keys
+
+    place = vault / rel
+    if not place.parent.is_dir():
+        return False
+    beside = ((place.parent / name).relative_to(vault).as_posix() for name in os.listdir(place.parent))
+    return any(path_keys.key(each) == path_keys.key(rel) and each != moving for each in beside)
+
+
 def _renamed_links(text: str, old: str, new: str) -> list[tuple[int, str]]:
     """Each link of ``text`` to its own page, at its byte, with the name that it takes."""
     from evermatter import semantic_writes, vault
@@ -253,10 +331,11 @@ def plan(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
         else:
             raise Unplanned(f"no history entry keeps the text that goes from {rel}")
     bodies = {}
+    side = _side_file(vault, conn, change)
     for move in change.moves:
         if move.src not in stored:
             raise Unplanned("the change is refused")
-        writes.append(_moved(move, stored[move.src], change.expect.get(move.src)))
+        writes.append({**_moved(move, stored[move.src], change.expect.get(move.src)), "side": side})
         bodies[move.dst] = stored[move.src][2].encode() if move.body is None else move.body
     written = {*(put.rel for put in puts), *sources}
     return {

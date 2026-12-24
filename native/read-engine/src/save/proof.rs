@@ -10,6 +10,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use super::bin::{Bin, SideFile, Way};
 use super::lease::{Grant, Leases};
 use super::plan::{Base, Plan, Write};
 use super::token::Token;
@@ -74,7 +75,29 @@ enum Written {
         linked_from: Option<Vec<String>>,
         links: Vec<(usize, String)>,
         lineage: Option<Lineage>,
+        #[serde(default)]
+        side: Option<Beside>,
     },
+}
+
+/// The side file of a page in the bin: the bin's folder and what a side file's name ends with, the file's path and text,
+/// and either the temporary that holds it or what the store has recorded of it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Beside {
+    folder: String,
+    suffix: String,
+    page: String,
+    text: String,
+    claims: String,
+    way: On,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum On {
+    Placed(String),
+    Dropped(i64, String),
 }
 
 #[derive(Deserialize)]
@@ -190,6 +213,15 @@ fn relations(change: Related) -> RelationChange {
     }
 }
 
+fn beside(side: Beside) -> SideFile {
+    let way = match side.way {
+        On::Placed(temporary) => Way::Placed { temporary: page(temporary) },
+        On::Dropped(revision, sha256) => Way::Dropped { base: Base { revision, sha256 } },
+    };
+    let bin = Bin { folder: side.folder, suffix: side.suffix };
+    SideFile { bin, page: page(side.page), text: side.text, claims: side.claims, way }
+}
+
 fn write(written: Written) -> Write {
     match written {
         Written::Create { page: path, text } => Write::Create { page: page(path), body: Body::whole(text) },
@@ -221,11 +253,12 @@ fn write(written: Written) -> Write {
         Written::Superseded { page: path, base: read, by, link, second } => {
             Write::Superseded { page: page(path), base: base(read), by: page(by), link, second }
         }
-        Written::Moved { page: path, base: read, to, linked_from, links, lineage } => {
+        Written::Moved { page: path, base: read, to, linked_from, links, lineage, side } => {
             let links = links.into_iter().map(|(at, name)| SelfLink { at, name }).collect();
             let entry = lineage.map(|lineage| Entry { operation: lineage.operation });
             let linked_from = linked_from.map(|pages| pages.into_iter().map(page).collect());
-            Write::Moved { from: page(path), base: base(read), to: page(to), linked_from, text: Relocated { links, entry } }
+            let text = Relocated { links, entry };
+            Write::Moved { from: page(path), base: base(read), to: page(to), linked_from, text, side: side.map(beside) }
         }
         Written::History(kept) => {
             let units = kept.units.into_iter().map(|(unit_ref, before, after)| Affected { unit_ref, before, after });

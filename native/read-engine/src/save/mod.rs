@@ -7,6 +7,7 @@
 //! transaction and writes nothing. It is asked once before the turn, and once more inside it when another writer has
 //! changed the store since: what is committed is always the plan of the store as the commit finds it.
 
+mod bin;
 mod boundary;
 mod canonical;
 pub mod derived;
@@ -176,6 +177,11 @@ pub enum Refusal {
     EdgeCheck,
     /// The plan replaces a page without the entry that keeps its old text.
     BytesUnkept,
+    /// The side file of a page in the bin is missing, does not read, or names another page than the one that moves.
+    SideFile,
+    /// The side file of a page in the bin says more than a delete of this release writes. Another change has taken a
+    /// statement out of the page, and whether such a page may come back is not decided.
+    StatementRemoved,
     /// The private journal could not keep the request and the old bytes.
     Journal,
     /// A row of the store forbids every save, until its owner decides or a change of the whole store ends
@@ -219,6 +225,8 @@ impl Refusal {
             Refusal::LogRotation => "log_rotation",
             Refusal::EdgeCheck => "edge_check",
             Refusal::BytesUnkept => "bytes_unkept",
+            Refusal::SideFile => "side_file",
+            Refusal::StatementRemoved => "statement_removed",
             Refusal::Journal => "journal",
             Refusal::StoreDiverged => "store_diverged",
             Refusal::NoIds => "no_ids",

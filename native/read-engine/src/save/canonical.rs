@@ -4,7 +4,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::plan::{Base, Plan, RegistryPage, Write};
-use super::{moved, names, relations, Refusal};
+use super::{bin, moved, names, relations, Refusal};
 use crate::derive::unicode::{casefold, nfc, require_assigned, Version};
 use crate::edge::text::fields::{changed, claim, fields};
 use crate::edge::text::registry::overlay;
@@ -206,7 +206,12 @@ pub fn write(
 ) -> Result<(), Refusal> {
     let reason = format!("{ORIGIN}: {}", plan.operation);
     let is_new = |image: &&Image| image.before.is_none() || image.from.is_some();
-    let created: Vec<&PageRef> = images.iter().filter(is_new).map(|image| &image.page).collect();
+    let mut created: Vec<&PageRef> = images.iter().filter(is_new).map(|image| &image.page).collect();
+    let side = bin::of(plan);
+    created.extend(bin::placed(plan));
+    if let Some(side) = side {
+        free(tx, &side.page)?;
+    }
     let folders = new_folders(tx, &created)?;
     for image in images {
         free(tx, &image.page)?;
@@ -215,6 +220,9 @@ pub fn write(
             moved::derived(tx, from)?;
             moved::derived(tx, &image.page)?;
         }
+    }
+    if let Some(side) = side {
+        bin::classless(tx, side)?;
     }
     let mut queued = Vec::with_capacity(images.len());
     let mut names_entities = false;
@@ -259,6 +267,9 @@ pub fn write(
         )?;
         queued.push((path.to_owned(), held.claim));
     }
+    if let Some(side) = side {
+        bin::write(tx, side, stamp, &reason)?;
+    }
     key(tx, &created, unicode)?;
     single_spelling(tx, &created, &folders)?;
     if let Some(change) = &plan.relations {
@@ -286,6 +297,9 @@ pub fn write(
     }
     if let Some(moved) = moved {
         moved::project(tx, moved, stamp)?;
+    }
+    if let Some(side) = side {
+        bin::project(tx, side, stamp)?;
     }
     // The save's own derivation takes them out again (`super::derived`).
     for (path, claim) in &queued {
@@ -340,7 +354,7 @@ fn still(tx: &Connection, page: &PageRef) -> Result<(), Refusal> {
 }
 
 /// The last part of a page's name after its last dot, which custody records (`canonicity.custody_for_page`).
-fn format(page: &PageRef) -> &str {
+pub(super) fn format(page: &PageRef) -> &str {
     let name = page.as_str().rsplit('/').next().unwrap_or_default();
     match name.rsplit_once('.') {
         _ if page.is_markdown() => "markdown",

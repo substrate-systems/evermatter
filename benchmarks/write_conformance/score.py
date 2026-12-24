@@ -26,7 +26,7 @@ _ABOUT_THE_SAVE = frozenset({
     "answered", "approval", "args_unported", "case_twin", "citations", "class_scope", "collection_shape", "dependents",
     "derivation_behind", "edge_check", "governance", "log_rotation", "move_pending", "name_unresolved", "not_owner",
     "page_unported", "path_failed", "path_held", "policy_change", "projected_links", "registry_skew", "replaced",
-    "reserved_tree", "vault_layout",
+    "reserved_tree", "side_file", "statement_removed", "vault_layout",
 })
 
 OPENING = At("opening", 0)

@@ -183,6 +183,7 @@ fn turn(
             let moved = super::moved::paths(&images);
             derived::write(&tx, known, turn.revision, moved)?;
             if let Some(moved) = moved {
+                super::bin::derived(&tx, &plan, moved)?;
                 super::moved::reproject(&tx, moved, &stamp)?;
             }
             timings.derive_ms = since(derives);
@@ -197,7 +198,9 @@ fn turn(
     let named = |of: fn(&Write) -> bool| {
         J::Arr(plan.writes.iter().filter(|write| of(write)).map(|write| J::str(write.page().as_str())).collect())
     };
-    let mut pages = vec![("wrote", named(|_| true)), ("created", named(|write| matches!(write, Write::Create { .. })))];
+    // A page that went to the bin is gone for every reader, so it is only one that moved.
+    let is_read = |write: &Write| !matches!(write, Write::Moved { side: Some(side), .. } if side.is_placed());
+    let mut pages = vec![("wrote", named(is_read)), ("created", named(|write| matches!(write, Write::Create { .. })))];
     if let Some((from, to)) = super::moved::paths(&images) {
         pages.push(("moved", J::Arr(vec![J::Arr(vec![J::str(from), J::str(to)])])));
     }

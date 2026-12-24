@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 
+use super::bin::SideFile;
 use super::Refusal;
 use crate::derive::inputs::Inputs;
 use crate::edge::text::history::HistoryEntry;
@@ -69,6 +70,9 @@ pub enum Write {
         linked_from: Option<BTreeSet<PageRef>>,
         /// What the move adds to the page's own text. The transaction makes the text itself.
         text: Relocated,
+        /// For a move into the bin or out of it: the file beside the page's place there that says where the page came
+        /// from. The same commit records it, or drops its record.
+        side: Option<SideFile>,
     },
     /// One of the two pages that change a registry, both of which the plan holds or the commit refuses, or the one list that
     /// a binding changes.
