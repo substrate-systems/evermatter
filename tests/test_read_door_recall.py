@@ -19,8 +19,10 @@ from test_read_door_shadow import mcp, shadow  # noqa: F401 - the fixture is use
 from test_recall_reply_fits import _packet as large_packet
 
 from evermatter import (
+    activation_conventions,
     command_surface,
     commands,
+    context_roles,
     context_task,
     context_views,
     disk_report,
@@ -439,11 +441,18 @@ def test_a_plain_value_of_a_row_leaves_with_its_collection(block, rows):
         assert [name for name in named if lets_go(name)] == own
 
 
-def test_the_key_of_the_vaults_state_names_no_page():
-    """Catches a right engine that loses the command after each save, because the key of the newer state is in its reply
-    alone."""
-    generation = {"freshness_key": "pages 7", "shared_key": "Knowledge Base/Notes/other.md"}
+def test_the_state_of_the_vault_names_no_page(tmp_path):
+    """Catches a right engine that loses the command after a save, because its reply alone holds the key of the newer
+    state, or says that the vault now has roles of its own."""
+    in_force = {**context_roles.load_roles(tmp_path).generation_block(),
+                **activation_conventions.load_conventions(tmp_path).generation_block()}
+    assert (in_force["roles_source"], in_force["conventions_source"]) == ("shipped", "shipped")
+    generation = {"freshness_key": "pages 7", **in_force, "shared_key": "Knowledge Base/Notes/other.md"}
     assert reply_judge.only_named({"generation": generation}, {}) == ["Knowledge Base/Notes/other.md"]
+    # Another registry is still a difference, though not one in what a caller may see.
+    mine, its = (packet(generation={**in_force, "roles_source": source}) for source in ("shipped", "vault"))
+    found = compare(mcp(mine), mcp(its), ([], []), recall=True, lets_go=LETS_GO)
+    assert found.verdict == "differs" and "governance" not in found.classes
 
 
 def test_a_project_without_a_page_waits_for_the_worker_without_its_earlier_map():
