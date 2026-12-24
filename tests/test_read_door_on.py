@@ -852,6 +852,7 @@ def test_who_only_reads_the_index_changes_nothing_between_two_recalls(vault):
     with closing(sqlite3.connect(path)) as writer:
         writer.execute("PRAGMA journal_mode=WAL")
         writer.execute("CREATE TABLE anchors (name)")
+    os.utime(path, (1, 1))  # so that no later write falls into the same tick of the clock
     before = read_door_recall.rows(vault)
     assert [name for name, _, _ in before] == [path.name]
     with closing(sqlite3.connect(path)) as reader:
