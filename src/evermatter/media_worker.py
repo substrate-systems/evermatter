@@ -1276,7 +1276,7 @@ class MediaWorker:
         if reads_pages and self._store is not None and job.id is not None and media_engines.stage_available("image"):
             try:
                 self._store.begin_reading(job)
-            except Exception as unnoted:  # noqa: BLE001 - only a note: without it a cut is not counted, or a request's limit holds twice
+            except Exception as unnoted:  # noqa: BLE001 - only a note: without it a cut is not counted, or a request keeps its larger limit
                 log.warning("the ledger does not note that the reading of %s starts: %s", job.binary_path.name, unnoted)
         try:
             if job.diarize is not None and not media_engines.stage_enabled(job.media_type):
@@ -4544,7 +4544,11 @@ def run_child(
                 elif outcome.state == FAILED:
                     fail(job, outcome.error)
                 elif outcome.state == _RETURNED:
-                    store.return_for_retry(job, outcome.error, reading_stopped=outcome.reading_stopped)
+                    if outcome.reading_stopped is not None:
+                        # How a reading ended waits for a busy ledger as its result would (`_write_result`).
+                        _write_result(job, store.return_for_retry, outcome.error, reading_stopped=outcome.reading_stopped)
+                    else:
+                        store.return_for_retry(job, outcome.error)
                     log.info("media worker: returned %s to the queue: %s", job.binary_path, outcome.error)
                 elif outcome.state == _STALE:
                     try:

@@ -931,7 +931,7 @@ def test_one_request_buys_one_reading_with_more_time(vault, readings, ended: str
     assert _start(vault, store, readings, "harbour") == (None, 1)
 
 
-def test_a_claim_that_moved_on_starts_no_reading(vault) -> None:
+def test_a_claim_that_moved_on_notes_no_start(vault) -> None:
     store, _job, _sidecar = _stored_picture(vault)
     first = store.claim_next()
     store.recover_interrupted()
@@ -1183,28 +1183,76 @@ def test_a_reading_whose_start_cannot_be_noted_is_read_and_stored(
     assert (_text(sidecar), len(readings.starts), len(other)) == ("harbour", 1, 1 if refusal == "busy" else 0)
 
 
+def _busy_from_the_end(store: media_jobs.MediaJobStore, monkeypatch: pytest.MonkeyPatch, ending: str):
+    """A reading that ends as `ending` while another process takes the ledger, until one write was refused; and the refusals."""
+    holders, refusals, busy = [], [], media_worker._ledger_busy
+    monkeypatch.setattr(media_worker, "_RESULT_WAITS_SECONDS", (0,))
+    monkeypatch.setitem(media_jobs.MediaJobStore._connect.__kwdefaults__, "timeout", 0.05)
+
+    def let_go(error: BaseException) -> bool:
+        refusals.append(str(error))
+        while holders:
+            holders.pop().close()
+        return busy(error)
+
+    def read() -> str:
+        holders.append(sqlite3.connect(store.path, isolation_level=None))
+        holders[0].execute("BEGIN IMMEDIATE")
+        return ending
+
+    monkeypatch.setattr(media_worker, "_ledger_busy", let_go)
+    return read, refusals
+
+
+def _ledger_row(store: media_jobs.MediaJobStore) -> tuple:
+    conn = store._connect()
+    [row] = conn.execute("SELECT state, blocked_reason, last_error, crash_stops, readings_cut, readings_unread FROM jobs")
+    conn.close()
+    return tuple(row)
+
+
+@pytest.mark.parametrize(
+    ("ending", "short", "noted", "error"),
+    [
+        ("unread", ocr_facts.LIMIT, 1, media_jobs.READING_HUNG_ERROR),
+        ("job ends", ocr_facts.JOB_TIME, -1, media_jobs.READING_LIMIT_ERROR),
+    ],
+    ids=["hang", "end of the job's time"],
+)
+def test_each_end_of_a_stopped_reading_waits_for_a_busy_ledger(
+    vault, readings, monkeypatch: pytest.MonkeyPatch, ending: str, short: str, noted: int, error: str
+) -> None:
+    store, _job, _sidecar = _stored_picture(vault)
+    read, refusals = _busy_from_the_end(store, monkeypatch, ending)
+
+    assert _start(vault, store, readings, read) == (None, 1)
+    state, reason, _error, *counts = _ledger_row(store)
+    assert (state, reason, counts) == (media_jobs.PENDING, None, [0, 0, noted])
+
+    assert _start(vault, store, readings, read) == (short, 1)
+    blocked = (media_jobs.BLOCKED, media_jobs.READING_LIMIT, error, 0, 0, 0)
+    assert _ledger_row(store) == blocked
+
+    store.recover_interrupted()
+    media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.01)
+    assert (_ledger_row(store), len(readings.starts), len(refusals)) == (blocked, 2, 2)
+
+
+@pytest.mark.parametrize("ending", ["used up", "job ends", "part/limit"])
 def test_the_verdict_of_a_stopped_reprocess_waits_for_a_busy_ledger(
-    vault, readings, monkeypatch: pytest.MonkeyPatch
+    vault, readings, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
     store, job, sidecar = _stored_picture(vault)
     _start(vault, store, readings, "harbour")
     media_processing.reprocess_media(vault, job.binary_path)
-    mark, asked = media_jobs.MediaJobStore.mark, []
+    if ending == "job ends":
+        _start(vault, store, readings, ending)  # the first of its two tries
+    read, refusals = _busy_from_the_end(store, monkeypatch, ending)
 
-    def busy_once(*args, **verdict):
-        asked.append(1)
-        if len(asked) == 1:
-            raise sqlite3.OperationalError("database is locked")
-        return mark(*args, **verdict)
+    _start(vault, store, readings, read)
 
-    monkeypatch.setattr(media_jobs.MediaJobStore, "mark", busy_once)
-    monkeypatch.setattr(media_worker, "_RESULT_WAITS_SECONDS", (0,))
-
-    _start(vault, store, readings, "used up")
-
-    row = _row(vault)
-    assert (row["state"], row["error"], len(asked)) == (media_jobs.BLOCKED, media_jobs.READING_KEPT_ERROR, 2)
-    assert _text(sidecar) == "harbour"
+    kept = (media_jobs.BLOCKED, media_jobs.READING_LIMIT, media_jobs.READING_KEPT_ERROR, 0, 0, 0)
+    assert (_ledger_row(store), len(refusals), _text(sidecar)) == (kept, 1, "harbour")
 
 
 @pytest.mark.parametrize(("kind", "tries"), [("image", 7), ("pdf", 7), ("audio", 1)])
