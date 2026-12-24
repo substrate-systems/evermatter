@@ -238,6 +238,22 @@ def test_a_deep_search_gets_the_workers_pack_of_the_engines_hits(ask, search, va
     assert asked(meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("withheld", [])
 
 
+@pytest.mark.parametrize("fields", [{"more_may_match": True, "continuation": "rp1.a"}, {"more_may_match": False}, {"total": 2}])
+def test_a_deep_search_never_gets_the_pages_of_a_plain_one(ask, vault, search, fields):  # noqa: F811
+    """Catches a deep search that loses the word that more may match: the worker packs the first hits and pages none, so
+    the engine's page of a plain search is no answer to it."""
+    deep = {**QUERY, "deep": True}
+    plain, _ = workers(vault, **QUERY)
+    paths = [hit["path"] for hit in plain["hits"]]
+
+    def asked(reply):
+        return ask("ask_memory", deep, reply, [{"path": path, "whole": False} for path in paths], intents=[logged(paths)])
+
+    assert asked({**plain, **fields})[::2] == ("deep_paging", [])
+    assert asked(plain)[0] == "served", "control: a page that is not full"
+    assert search(reply={**plain, **fields})[0] == "served", "control: the plain search pages"
+
+
 def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: F811
     """Catches two slow searches that send every page read to the worker."""
     seen = []
