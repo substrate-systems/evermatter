@@ -671,3 +671,6 @@ def test_the_same_bytes_that_now_hide_more_get_a_new_identity(vault: Path) -> No
     assert fingerprint != hashlib.sha256(wrapped.read_bytes()).hexdigest()
     assert access.publication_policy_snapshot(vault).fingerprint == fingerprint
     assert access.bounded_policy_state(vault)[0] == fingerprint
+    # A name outside ASCII matched one spelling of a file, and matches each now.
+    wrapped.write_text("excluded:\n  - Notes/caf\u00e9.md\n", encoding="utf-8")
+    assert access.policy_fingerprint(vault) != hashlib.sha256(wrapped.read_bytes()).hexdigest()

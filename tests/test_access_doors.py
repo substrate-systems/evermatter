@@ -50,6 +50,7 @@ from test_upload_endpoint import _client
 
 from evermatter import (
     commands,
+    deferred_index,
     delete_directory,
     epistemic_graph,
     find,
@@ -554,7 +555,7 @@ def test_a_rule_that_names_one_file_holds_for_every_spelling_of_its_name(tmp_pat
     folder = f"{NOTES}/Named"
     on_disk = {f"{folder}/{name}": _page(TITLE, SECRET, type="insight") for name in ("cafe\u0301.md", "tide.md")}
     on_disk[f"{folder}/table.csv"] = f"name,count\n{SECRET},3\n"
-    rules = "excluded:\n  - Notes/Named/caf\u00e9.md\n  - Notes/Named/tide.md\n  - Notes/Named/table.csv\n"
+    rules = "excluded:\n  - Notes/Named/caf\u00e9.md\n  - Notes/Named/tide.md\n  - Notes/Named/\uff54able.csv\n"
     vaults = _twins(tmp_path, rules, on_disk)
     before, faults = _state(vaults[0], tuple(on_disk)), []
     for name in ("caf\u00e9.md", "cafe\u0301.md", "\uff43afe\u0301.md", "\uff54ide.md", "\uff54able.csv"):
@@ -566,6 +567,19 @@ def test_a_rule_that_names_one_file_holds_for_every_spelling_of_its_name(tmp_pat
         ("read_memory", "caf\u00e9.md"), ("read_memory", "\uff54ide.md"), ("query_dataset", "\uff54able.csv"))
     for command, name in found:
         assert SECRET in json.dumps(_owner(vaults[0], command, {"path": f"{folder}/{name}"})), ascii(name)
+
+
+def test_the_index_work_of_a_closed_page_is_that_of_an_absent_one(vault: Path) -> None:
+    """The work was queued before the folder was closed."""
+    closed, seen = f"{NOTES}/Closed/tide.md", f"{NOTES}/tide.md"
+    deferred_index.add_full(vault, [closed, seen])
+    assert deferred_index.exact_full_status(vault, closed)["paths"] == [closed]
+
+    (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+
+    absent = deferred_index.exact_full_status(vault, f"{NOTES}/Closed/other.md")
+    assert deferred_index.exact_full_status(vault, closed) == absent
+    assert deferred_index.exact_full_status(vault, seen)["paths"] == [seen]
 
 
 def test_the_links_to_a_closed_page_are_those_to_an_absent_one(tmp_path: Path) -> None:

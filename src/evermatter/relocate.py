@@ -36,7 +36,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 from . import (
-    access,
     curation,
     maintenance_jobs,
     memory_refs,
@@ -1241,9 +1240,6 @@ def planned_path(
     target = f"{parent}/{stem}{current.suffix}"
     if vault.vault_name_key(target) == vault.vault_name_key(path):
         return None
-    if access.writable_reason(root, target) is not None:
-        # The move there is refused, and a number would say that a page holds the name.
-        return target
     if vault_wide:
         ending = (
             title_occupancy.restricted_name_suffix(root, identity) if identity is not None else ""
