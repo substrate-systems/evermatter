@@ -1430,9 +1430,18 @@ def bind_vault(
                     # and neither does a leaf that answers with a refusal envelope.
                     served["view"] = principal.read_view
                 return result
-            except Exception as error:
+            except (Exception, request_budget.ReadBudgetExhausted) as error:
                 from . import cli_ops
 
+                stopped = isinstance(error, request_budget.ReadBudgetExhausted)
+                if stopped:
+                    if request_budget.current_checkpoint() is not None:
+                        raise  # The caller that set this allowance answers for it.
+                    # The dispatcher answers its own, so this one came from this surface's handling of the result.
+                    from .writer_lease import resend_replays, stopped_answer
+
+                    error = stopped_answer(error, write=not invocation_read_only, replayable=resend_replays(
+                        command, kwargs, key=explicit_key, scope=retry_scope))
                 duration_ms = round((time.perf_counter() - t0) * 1000, 2)
                 if isinstance(
                     error,
@@ -1447,7 +1456,7 @@ def bind_vault(
                 refusal = cli_ops.public_refusal(error)
                 if refusal is None:
                     raise
-                if returned_from_invoke and not invocation_read_only:
+                if returned_from_invoke and not invocation_read_only and not stopped:
                     # The leaf returned before this surface's own handling of its result refused.
                     from .writer_lease import post_leaf_refusal
 
@@ -2248,8 +2257,8 @@ async def mcp_preview_warming(context, arguments, surface_descriptor=None):
     return await mcp_read_refusal(context, arguments, preview_warming(), surface_descriptor)
 
 
-async def mcp_read_refusal(context, arguments, error, surface_descriptor=None):
-    """Apply the normal MCP format when release refuses a read."""
+async def mcp_read_refusal(context, arguments, error, surface_descriptor=None, *, write=False):
+    """Apply the normal MCP format when release refuses a read, or a check beside a `write`."""
     from . import cli_ops
 
     name = context.message.name
@@ -2257,7 +2266,7 @@ async def mcp_read_refusal(context, arguments, error, surface_descriptor=None):
     surface = capabilities.active_surface(surface_descriptor) if surface_descriptor is not None else nullcontext()
     with surface:
         return tool.convert_result(agent_refusal_result(
-            cli_ops.public_refusal(error), error, name, arguments, arguments, write=False,
+            cli_ops.public_refusal(error), error, name, arguments, arguments, write=write,
         ))
 
 
