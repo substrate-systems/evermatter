@@ -694,8 +694,9 @@ def _rows_now(
     or is no entry any more. A page that has retired since is in it with its new lifecycle class, and the view decides
     whether it lists one. `unread` holds the entry ids of the changed pages that this call did not read, past `limit`
     or for a passing fault: nothing is known of them, so no view lists them. A changed page keeps the topics it had,
-    as the background pass joins them again.
+    as the background pass joins them again. A Planning item has no page here, and is compared with its row in the store.
     """
+    rows = tuple(rows)
     signed = {row.path: row for row in rows if row.signature}
     behind = context_catalogue.pages_behind(prepared.root, {path: row.signature for path, row in signed.items()})
     there = [path for path, still in behind.items() if still][:limit]
@@ -710,7 +711,33 @@ def _rows_now(
             unread.add(row.entry_id)
         else:
             moved[row.entry_id] = _row(entry, row.topics, entry.activity or row.activity)
-    return moved, frozenset(unread)
+    plans = [row for row in rows if row.anchor_kind == working_set_index.PLAN_ANCHOR_KIND]
+    return moved | (_plans_now(prepared, plans) if plans else {}), frozenset(unread)
+
+
+def _plans_now(prepared: _Prepared, rows: Iterable[Row]) -> dict[str, Row | None]:
+    """The rows of Planning items that the store has moved past: each with its title and state of now, or None.
+
+    An item that is renamed has another entry id from the next build on, so between that build and the catalogue's fold
+    its row here is one of no item.
+    """
+    index = working_set_index.WorkingSetIndex(prepared.root)
+    try:
+        index.follow_the_plans()
+        anchors = {anchor.anchor_id: anchor for anchor in index.anchors()}
+    finally:
+        index.close()
+    basis = lifecycle_statuses.Basis(prepared.root)
+    moved: dict[str, Row | None] = {}
+    for row in rows:
+        anchor = anchors.get(row.entry_id)
+        now = None if anchor is None else replace(
+            row, title=_unlinked(anchor.title),
+            lifecycle_class=basis.classify(anchor.lifecycle).lifecycle_class,
+        )
+        if now != row:
+            moved[row.entry_id] = now
+    return moved
 
 
 def _with_moved(
@@ -1326,7 +1353,8 @@ def _select_standing(
         lost = owner.lost_states(prepared.root, fresh)
         if not (moved or passed_over or lost):
             break
-        left -= sum(row is not None for row in moved.values())
+        # A Planning item's row, which has no signature, came from no page.
+        left -= sum(row is not None and bool(row.signature) for row in moved.values())
         unread |= passed_over
         owner = owner.following(moved, lost)
     return compiled, owner
@@ -1490,8 +1518,8 @@ def follow_index_build(root: Path) -> None:
 
     A committed write schedules that build (`working_set_runtime.schedule_after_write`), so the recall after
     it finds them current. The pass rebuilds only the maps that build changed: one whose index generation or
-    catalogue token moved. A write that moved only the freshness key, such as a record append in a store vault,
-    rebuilds none; the next request of that family serves its map `stale` and asks for it as before.
+    catalogue token moved. A write that moved only the freshness key rebuilds none; the next request of that
+    family serves its map `stale` and asks for it as before.
     """
     root = Path(root).absolute()
     context_catalogue.follow_index_build(root)

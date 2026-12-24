@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::json::J;
-use crate::protocol::{Reason, Record};
+use crate::protocol::Reason;
 
 use super::super::asked::Asked;
 use super::super::handed::{Cuts, Linked};
@@ -119,13 +119,6 @@ impl Part for Records {
         let maker = Maker { most, texts, calls, units, zone, now: self.now };
         let fitted = maker.fit(&items, draft.limit - draft.used)?;
         draft.records.extend(records);
-        // The entry of a collection that only a link reaches names it by its path, whether or not its rows were read.
-        for path in items.iter().filter_map(|item| item.reach.path.as_ref()) {
-            if !draft.records.iter().any(|record| record.path == *path) {
-                let (path, unit, revision) = (path.clone(), path.clone(), recall.revision(path)?);
-                draft.records.push(Record { path, unit, revision, fragment: String::new(), whole: false });
-            }
-        }
         draft.hold(Cuts(fitted.cuts));
         if let Some((block, charge)) = fitted.block {
             draft.used += charge;

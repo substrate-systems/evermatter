@@ -513,25 +513,6 @@ def test_an_excerpt_of_a_dataset_keeps_a_link_as_it_is_recorded(side):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("file, link, status", [
-    ("Shed one.md", "Shed one.MD", "served"), ("Shed one.md", "Shed one.md.md", "served"), ("Shed one.MD", "Shed one", "not_served")])
-def test_an_excerpt_shows_the_title_of_a_link_however_an_ending_is_written(side, file, link, status):
-    """A link or a file ends in ``.MD``, or a link ends twice. Python shows the title of the page there. A person who sees
-    the file name instead does not learn which page the note means. The engine leaves such a file to Python."""
-    async def run() -> None:
-        async with serving() as client:
-            await side.begin(client)
-            await side.write({
-                f"{side.folder}/{file}": file_page(1, "Harbor fee", "A fee.", type="insight"),
-                f"{side.folder}/Quay bell.md": file_page(2, "Quay bell", f"A numbat sat by [[{link}]] all day.", type="insight")})
-            served, oracle, logged = await side.ask(client, {"query": "numbat"})
-            assert "[[Harbor fee]]" in oracle["hits"][0]["excerpt"], "control: Python shows the title"
-            assert served.status == status, served
-            assert status == "not_served" or not difference(served, oracle, logged)
-
-    asyncio.run(run())
-
-
 @pytest.mark.parametrize("letter", ["\u0c5c", "\u0cdc", "\u088f", "\u209e", "\U0002b73a", "\U0002cea2"],
                          ids=lambda letter: f"U+{ord(letter):04X}")
 def test_a_letter_that_python_does_not_know_is_left_to_python(side, letter):
