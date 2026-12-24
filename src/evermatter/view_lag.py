@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import functools
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import freshness
+
+if TYPE_CHECKING:
+    from .working_set_index import WorkingSetIndex
 
 log = logging.getLogger(__name__)
 
@@ -252,6 +255,42 @@ def pending_only_withheld(
         return True
     except Exception as error:  # noqa: BLE001 - a lag that cannot be decided is reported, as in `withheld_lag`
         _report_fault("pending_only_withheld", error)
+        return False
+
+
+def plans_only_withheld(
+    vault_root: Path, index: WorkingSetIndex, behind: Iterable[str], visible: Callable[[str], bool]
+) -> bool:
+    """Whether the Planning collections `behind`, which `index` trails, changed only in items this caller may not see.
+
+    A changed item counts when the store releases it to the caller as it is now. It counts too when `visible` admits
+    the page that the index holds for it: that page may be gone, and `visible` keeps a path that is no page any more.
+    A change of the plan itself counts. So does a change that the plan's history does not tell in few entries.
+    """
+    from . import plan_row_release, record_governance, working_set_index
+
+    try:
+        rows = getattr(visible, "plan_rows", None) or plan_row_release.PlanRowRelease(vault_root)
+        read = index.plan_heads() or {}
+        pages = {
+            row.anchor_id: row.ref for row in index.anchors()
+            if row.kind == working_set_index.PLAN_ANCHOR_KIND and row.ref and not row.row_ref
+        }
+        left = MAX_DECIDED_PATHS
+        for path in sorted(behind):
+            if not visible(path):
+                continue
+            changes = record_governance.stored_plan_changes(vault_root, path, read.get(path, ""), left)
+            if changes is None:
+                return False
+            collection_id, keys = changes
+            left -= len(keys)
+            held = (pages.get(working_set_index.plan_anchor_id(path, key)) for key in keys)
+            if any(page and visible(page) for page in held) or rows.may_read_any(collection_id, keys):
+                return False
+        return True
+    except Exception as error:  # noqa: BLE001 - a lag that cannot be decided is reported, as in `withheld_lag`
+        _report_fault("plans_only_withheld", error)
         return False
 
 
