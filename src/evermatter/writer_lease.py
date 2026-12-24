@@ -9135,8 +9135,8 @@ class LeaseManager:
         # once per committed artifact (`client_artifacts.capture_source_artifacts`),
         # exactly as `preserve_artifacts` does. Its text lane takes it around
         # the duplicate lookup and the commit (`commands._add_source`). Its
-        # other lanes, an adoption and a correction of the metadata alone, still
-        # depend on this outer boundary, so the name cannot join
+        # other lanes, an adoption, a reserved capture and a correction of the
+        # metadata alone, still depend on this outer boundary, so the name cannot join
         # `_NARROW_BOUNDARY_COMMANDS`. The boundary follows the invocation, not
         # the command.
         narrow_source_artifact_commit = _narrow_source_artifact_commit(command, kwargs)
@@ -12995,7 +12995,8 @@ def _narrow_source_text_commit(command: Any, kwargs: Mapping[str, Any]) -> bool:
     return (
         command.name == "capture_source"
         and bool(kwargs.get("content"))
-        and not any(kwargs.get(other) for other in ("files", "adoption", "upload"))
+        # A reservation is judged with the vault held, before any of its text is.
+        and not any(kwargs.get(other) for other in ("files", "adoption", "upload", "capture_reservation"))
         and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
     )
 

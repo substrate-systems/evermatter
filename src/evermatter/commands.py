@@ -6112,24 +6112,25 @@ def op_preserve(
         exists — Evidence is append-only, pick a new filename).
     """
     preserve_module = _preserve_module()
-    text = _evidence_text(
-        vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
-        raw_protection=raw_protection, sensitivity=sensitivity,
-    )
-    content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
-    digest, redaction_warnings = text.digest, text.warnings
-    # A text save is one file: the title is the caller's, else the caption's first sentence.
-    page_title = evidence_title_module.capture_title(title, description)
-    # The same lookup the batch command uses, under one hold of the mutation boundary with the write below, which a
-    # caller that already holds the boundary re-enters. Evidence is append-only, so the same bytes in any family are
-    # one fact, and reporting the copy that is already there, with the requested family added to its page, beats
-    # adding a second copy that no later reader can tell apart.
     from . import evidence_reuse
     from .writer_lease import active_manager, active_mutation_request_id
 
+    # One hold of the mutation boundary for the checks, the lookup and the write, which a caller that already holds the
+    # boundary re-enters. A vault that is busy says so before anything of the call is read.
     with active_manager().mutation_guard(
         vault_root, request_id=active_mutation_request_id(), operation="preserve_evidence", holder_kind="command",
     ):
+        text = _evidence_text(
+            vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
+            raw_protection=raw_protection, sensitivity=sensitivity,
+        )
+        content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
+        digest, redaction_warnings = text.digest, text.warnings
+        # A text save is one file: the title is the caller's, else the caption's first sentence.
+        page_title = evidence_title_module.capture_title(title, description)
+        # The same lookup the batch command uses. Evidence is append-only, so the same bytes in any family are one fact,
+        # and reporting the copy that is already there, with the requested family added to its page, beats adding a
+        # second copy that no later reader can tell apart.
         held = evidence_reuse.reuse(
             vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
             filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
