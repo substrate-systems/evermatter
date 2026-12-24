@@ -1,0 +1,90 @@
+"""Each decision about one page treats a page that `_access.yaml` excludes as a page that a rule withholds.
+
+The caller is restricted. The two ways to hide the page must agree with an absent page wherever the function can tell.
+"""
+
+from __future__ import annotations
+
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+from _hidden_by import hidden_by as hidden_by
+from _vault_backend import coordinator_url as coordinator_url
+from _vault_backend import vault_backend as vault_backend
+from test_derived_identifier_egress import (
+    KB,
+    NOTES,
+    WITHHELD_DIR,
+    _materialize,
+    _page,
+    _principal,
+    _reset,
+)
+from test_governance_egress import _hit
+
+from evermatter import duplicates
+from evermatter.governance import egress
+from evermatter.governance.principal import owner_principal, request_scope
+
+OPEN, HIDDEN = f"{NOTES}/open.md", f"{WITHHELD_DIR}/plan.md"
+
+
+def _asked(keep: Callable[[str], bool] | None, path: str) -> bool:
+    return keep is None or keep(path)
+
+
+def _decided(vault: Path, path: str, *, kept: bool) -> bool:
+    keep = egress.restricted_release_filter(vault)
+    return keep is None or path in egress.admitted(keep, [path], kept=kept)
+
+
+#: Whether the caller of this context gets the page, by each function that a reader asks.
+DECISIONS: dict[str, Callable[[Path, str], bool]] = {
+    "release_level_for": lambda vault, path: (egress.release_level_for(vault, path) or 0) >= egress.RELEASE_FLOOR,
+    "release_level_for_path_only": lambda vault, path: egress.release_level_for_path_only(vault, path) >= egress.RELEASE_FLOOR,
+    "the level without the bytes": lambda vault, path: egress._release_level_for_path_only_snapshot(
+        vault, path, resolve_bytes=False) >= egress.RELEASE_FLOOR,
+    "release_allows_download": egress.release_allows_download,
+    "release_download_filter": lambda vault, path: egress.release_download_filter(vault)(path),
+    "page_visibility": lambda vault, path: egress.page_visibility(vault, path) is egress.PageVisibility.VISIBLE,
+    "quick_page_visible": egress.quick_page_visible,
+    "page_release_filter": lambda vault, path: _asked(egress.page_release_filter(vault), path),
+    "release_walk_filter": lambda vault, path: _asked(egress.release_walk_filter(vault), path),
+    "a set of the walk filter": lambda vault, path: _decided(vault, path, kept=False),
+    "a kept set of the walk filter": lambda vault, path: _decided(vault, path, kept=True),
+    "path_levels": lambda vault, path: egress.path_levels(
+        vault, egress.release_basis(vault), [path])[path] >= egress.RELEASE_FLOOR,
+    "full_release_among": lambda vault, path: path in egress.full_release_among(vault, [path]),
+    "pointer_release": lambda vault, path: egress.pointer_release(vault)(path, None),
+    "annotate_hits": lambda vault, path: bool(egress.annotate_hits(vault, [_hit(path)]).hits),
+    "classify_units": lambda vault, path: egress.classify_units(
+        vault, [{"ref": path, "provenance": {"path": path}}]) == [egress.UNIT_KEPT],
+    "filter_withheld_entries": lambda vault, path: bool(
+        egress.filter_withheld_entries(vault, {"items": [{"path": path}]})["items"]),
+    "duplicates.withheld": lambda vault, path: not duplicates.withheld(vault, path),
+}
+
+
+def _shown(vault: Path, who, path: str) -> set[str]:
+    _reset()
+    with request_scope(who):
+        return {name for name, decide in DECISIONS.items() if decide(vault, path)}
+
+
+def test_every_decision_withholds_a_hidden_page_from_a_restricted_caller(tmp_path: Path, hidden_by: str) -> None:
+    page = _page("Plan", "Marmalade notes.", type="insight")
+    vault = _materialize(tmp_path / "vault", {OPEN: page, HIDDEN: page}, "external")
+
+    assert _shown(vault, _principal("external"), HIDDEN) == set()
+    assert _shown(vault, _principal("external"), OPEN) == set(DECISIONS)
+    assert _shown(vault, owner_principal(), HIDDEN) == set(DECISIONS)  # The unrestricted owner's answers do not change.
+
+    if hidden_by == "excluded":  # Without a rule, only `_access.yaml` hides a page.
+        for part in ("scopes", "rules"):
+            shutil.rmtree(vault / KB / "_Governance" / part)
+        # No reader of a vault without rules marks a name or drops an entry, for an absent page either.
+        named = {"classify_units", "filter_withheld_entries"}
+        assert _shown(vault, _principal("external"), HIDDEN) == named
+        assert _shown(vault, _principal("external"), OPEN) == set(DECISIONS)
+        assert _shown(vault, owner_principal(), HIDDEN) == set(DECISIONS)

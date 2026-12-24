@@ -13747,7 +13747,6 @@ def preview_may_materialize(vault_root: Path, path: str, who: RequestPrincipal) 
     """Stop a known preview denial using only the selected path and current policy."""
     if (not who.resolved or reserved_paths.classify_logical(path).blocked
             or not _identity_path_accessible(vault_root, path)
-            or _access_withholds(vault_root, path, who)
             or raw_protection.permits(vault_root, path, who, derived=True, resolve_bytes=False) is False):
         return False
     policy = policy_module.load(vault_root)
