@@ -39,7 +39,8 @@ __all__ = ["binary"]  # a fixture of that module
 pytestmark = pytest.mark.timeout(1500)
 UNITS = "\n\n## Observations\n"
 #: A page whose lines all stand under categories that the engine knows, and a heading with the word of one of them.
-GAUGE = f"{UNITS}- [low_water] Two feet #harbor ^gauge\n- [ebb_mark] Three marks\n\n## Proof\n\nThe chart is wet."
+GAUGE = (f"{UNITS}- [low_water] Two feet #harbor ^gauge\n- [ebb_mark] Three marks ^marks\n- [slack_water] An hour ^hour"
+         "\n\n## Proof\n\nThe chart is wet.")
 #: Each spelling of a category that only Python judges.
 LEFT = [*OTHERS, "flood"]
 
@@ -78,10 +79,11 @@ CALLS: dict[str, dict[str, list[Step]]] = {
             reworded("Gauge pier", "Seen", "Heard"),
             reworded("Gauge pier", "[ebb_mark] Three", "[slack water] Two"),
             change("Gauge pier", "set_tags", tags=["quay"]),
+            # A corrected claim loses its name, so each claim is asked for once by it.
             corrected("Gauge pier", "gauge", "Three feet"),
-            corrected("Gauge pier", "gauge", "Three feet", category="ebb_mark"),
-            claimed("Gauge pier", "gauge", "Four feet", category="low_water"),
-            assessed("Gauge pier", span="Two marks", check_by="2026-02-03", kind="hypothesis"),
+            corrected("Gauge pier", "marks", "Four marks", category="ebb_mark"),
+            claimed("Gauge pier", "hour", "Two hours", category="low_water"),
+            assessed("Gauge pier", span="Four marks", check_by="2026-02-03", kind="hypothesis"),
         ],
         "given_back": [step for word in LEFT for step in (
             note(f"Pier of {word}", "Seen from the pier."),
