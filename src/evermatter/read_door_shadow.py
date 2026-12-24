@@ -101,6 +101,9 @@ JUDGED = ("same", "differs", read_door.COLD_TITLES, ONLY_THE_DOOR)  # nosemgrep:
 #: worker no longer knew what its read leaves to record.
 STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, MARKS_UNKNOWN = (
     "store_moved", "notice_differed", "notice_unknown", "marks_unknown")
+#: Why two recalls were not compared that are equal but for the summary for the person: only one of them had room or time
+#: to name its caller's saves there, and the words about the saves cannot be told apart from the others.
+SUMMARY_UNKNOWN = "summary_unknown"
 #: Why a search or a recall was not compared: the worker's own was cut (``read_door.CUT_SEARCH``).
 WORKER_CUT = "worker_cut"
 #: What such a search finds more or less of. What both replies say of a hit that both hold is compared all the same
@@ -132,13 +135,13 @@ FIRST_REPLY_GONE = "first_reply_gone"
 #: login in either once both are asked again: it ended between the two reads.
 LOGIN_ENDED = "login_ended"
 #: Those of them after which a second read decides.
-_ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, TOLD_APART, WORKER_BEHIND)
+_ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, SUMMARY_UNKNOWN, TOLD_APART, WORKER_BEHIND)
 #: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files, and on a recall
 #: whose worker had no current list of titles and so quoted no line of a linked page: no fault of the engine, and no
 #: comparison either.
 WORKER_WARMING = "worker_warming"
 #: The classes that name another verdict beside a difference that it does not explain. None forbids a switch by itself.
-_EXCUSES = (read_door.COLD_TITLES, WORKER_WARMING, TOLD_APART, WORKER_CUT, WORKER_BEHIND)
+_EXCUSES = (read_door.COLD_TITLES, WORKER_WARMING, TOLD_APART, WORKER_CUT, WORKER_BEHIND, SUMMARY_UNKNOWN)
 #: What such a worker says in place of the list. No other key stands beside the state.
 _NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
 #: The fields of a skill's block that such a worker has no answer for.
@@ -516,6 +519,20 @@ def _lists_saves(reply: dict[str, Any]) -> tuple[Any, bool]:
     return block.get("state"), bool(block.get("saves"))
 
 
+def _besides_saves(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, list[str]]]:
+    """Both recalls with a summary for the person that says nothing of their saves. It names the saves that the block lists,
+    and only counts them beside a block with none. When nobody can say which of its words are about them, neither recall has
+    the summary, and the excuse for that stands beside them."""
+    from .write_intake_recall import without_saves
+
+    if (bare := without_saves(mine, its)) is None:
+        mine, its = ({name: value for name, value in reply.items() if name != "user_summary"} for reply in (mine, its))
+        return mine, its, {SUMMARY_UNKNOWN: ["$.reply.user_summary"]}
+    mine, its = ({**reply, "user_summary": said} if "user_summary" in reply else reply
+                 for reply, said in zip((mine, its), bare, strict=True))
+    return mine, its, {}
+
+
 def _names_a_save(name: str) -> bool:
     """Whether a name is the reference of a save, or stands for one, so no page. Each process tells a
     caller of their own saves alone."""
@@ -562,12 +579,13 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     cold, led, short, behind = (both and read_door.mark({"kind": kind}) in left for kind in _REASONS)
     cut, short = short and recall, short and not recall
     left = [mark for mark in left if not mark.startswith(tuple(f"{kind}:" for kind in _REASONS))]
-    saves = None
+    saves: Any = None
+    excused: dict[str, list[str]] = {}
     if (notice := notices(mine, its)) is not None:
         saves = its.get(_SAVES)
-        # The summary for the person names the saves that the block lists, and only counts them beside a block with none.
-        told = (NOTICE_KEY, _SAVES) if _lists_saves(mine) == _lists_saves(its) else (NOTICE_KEY, _SAVES, "user_summary")
-        mine, its = ({name: value for name, value in reply.items() if name not in told} for reply in (mine, its))
+        if _lists_saves(mine) != _lists_saves(its):
+            mine, its, excused = _besides_saves(mine, its)
+        mine, its = ({name: value for name, value in reply.items() if name not in (NOTICE_KEY, _SAVES)} for reply in (mine, its))
     apart, uneven, more = [], False, []
     if both and recall:
         mine, its, apart, uneven, more = _once(mine, its)
@@ -591,7 +609,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     beyond = [name for name in _beyond([its, *more, saves], [ours.result, *(its[name] for name in beside if name in its)],
                                        known) if not _names_a_save(name)]
 
-    excused: dict[str, list[str]] = {WORKER_WARMING: warming} if warming else {}
+    if warming:
+        excused[WORKER_WARMING] = warming
     quotes: list[str] = []
     if short:
         mine, its = ({"hits": hits} for hits in _said_of_hits(mine.get("hits"), its.get("hits")))
@@ -654,7 +673,8 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
     change of the store both read once more, also when the worker's map was an earlier one. Two notices of failed saves that
     differ are a difference once both were asked twice, whatever else explains the rest of the reply. Beside another
     difference nobody is asked again: that one counts by itself. A process that had no time to count or to name the saves is
-    no comparison, however often. Unknown marks explain no difference: they only keep equal replies from counting as equal.
+    no comparison, however often, and neither is a summary that nobody could compare beside such saves (``SUMMARY_UNKNOWN``).
+    Unknown marks explain no difference: they only keep equal replies from counting as equal.
 
     A page that the caller may not see counts ``at_once`` in a reply that a caller got, and in a second read. In the first
     read of a shadow it may be a page that was saved, or closed to the caller, between the two reads. So after a change
@@ -670,7 +690,7 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
     if moved and (notice or verdict in ("differs", WORKER_BEHIND)):
         return Compared(STORE_MOVED, told)
     if notice and verdict != "differs" and (notice == NOTICE_UNKNOWN or not again):
-        return Compared(notice, told)
+        return Compared(verdict if (verdict, notice) == (SUMMARY_UNKNOWN, NOTICE_UNKNOWN) else notice, told)
     if notice == NOTICE_DIFFERED and again:
         # The name of an excuse stands for the classes that it explains.
         verdict, classes = "differs", (NOTICE, *(classes if verdict in JUDGED else (verdict,)))

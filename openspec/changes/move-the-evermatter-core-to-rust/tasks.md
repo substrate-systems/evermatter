@@ -92,6 +92,10 @@ Each task closes when its piece's own change archives. That change holds the pie
   - What the worker still tells or finds for a recall: the upkeep item (`upkeep_due`), the episode advice (`episode_due`), and the list of what is due.
   - What the door hands back after the engine has answered: a refusal, which the worker words itself (`refused`), a reply that the release step changes in a place that the worker counts or cuts (`scrubbed`), one that names a page that may not leave (`withheld`) or that was replaced (`links_to_replaced`), and one that is too large (`reply_too_large`).
   - This list is not complete. Before the task closes, every reason in `Reason` (`protocol.rs`) and every `Pass` of the door has a line here, or is named as one that passes by itself. `args_unported`, `not_ported` and `surface` each stand for many forms, so each place in the code that gives one of them needs its own line.
+- [x] 5.10 Before 4.4 or 5.6 turns a command on: compare the summary of a recall for the person also when only one of the two
+  replies could name its caller's unsettled saves. Only the words about the saves stay out of the comparison.
+  - Proof: `test_a_wrong_word_beside_what_a_summary_says_of_saves_is_a_difference` and the tests after it in
+    `tests/test_read_door_shadow.py`.
 
 ## 6. Closure
 

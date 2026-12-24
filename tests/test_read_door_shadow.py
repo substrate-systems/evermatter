@@ -7,6 +7,7 @@ The ingress's half and the door's half run here against each other in one proces
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import itertools
 import json
 import logging
@@ -197,40 +198,44 @@ def test_two_notices_say_the_same_only_when_they_say_all_of_it_alike(worker, doo
 
 def saves(*titles: str | None, form: int = write_intake_recall.WHOLE, named: bool = True, unread: bool = False,
           uncounted: bool = False, asked: bool = True, kind: str = write_intake.FAILED, reason: str = "Give a date.",
-          first: int = 0, queued: int = 0) -> dict:
+          first: int = 0, queued: int = 0, later: int = 0, past: int = 0, cloud: bool = False) -> dict:
     """The recall ``RECALL`` as it is sent beside saves with these ``titles``, of one ``kind``, and ``queued`` ones that have
     none: in one of the forms that its size leaves room for, by a process that had the time to ``name`` them in its notice,
-    one that could not read (``unread``) or count them (``uncounted``), or for a call that takes no notice (``asked``)."""
+    one that could not read (``unread``) or count them (``uncounted``), or for a call that takes no notice (``asked``).
+    A ``later`` save replaced so many of the first ones, and so many more, ``past`` their time, are only counted."""
     refs = [write_intake.ref_for(str(first + number)) for number in range(len(titles) + queued)]
     unsure, kept = kind == write_intake_notice.NOT_CONFIRMED, kind == write_intake_kept.KEPT
     # The last save, when it was settled as not landed: the block gives no refusal for that one.
     lost = refs[len(titles) - 1] if kind == write_intake_settle.NOT_LANDED_CODE else None
     entries = [{"ref": ref, "state": kind if kept else write_intake.FAILED,
                 **({"title": title} if title else {"command": "create_note"}),
+                **({"later_save": True} if ref in refs[:later] else {}),
                 **({"redeem": write_intake_kept.redeem_call(ref)} if kept else {}),
                 **({"resend": write_intake_settle.input_not_kept(True)} if ref == lost else {}),
                 **({"committed": None, "next_step": write_intake_settle.unknown_step(title, read_first=True)} if unsure else {})}
                for ref, title in zip(refs, titles, strict=False)]
     waiting = [{"ref": ref, "state": write_intake.QUEUED, "command": "create_note"} for ref in refs[len(titles):]]
     names = [title or "untitled (create_note)" for title in titles]
-    own = [*(() if kept else names), *["untitled (create_note)"] * queued]
+    own = [*(() if kept else names[later:]), *["untitled (create_note)"] * queued]
     held = names if kept else []
     block = {
         "state": "ready", "summary": "", write_intake._SPOKEN: "",
         write_intake._FACTS: write_intake.UnsettledFacts(
-            wording={"names": own, "own": len(own), "kept_names": held, "kept": len(held)}, current=len(refs), past=0,
-            cloud=False, offers=not unsure, retired=False, landed=frozenset(),
+            wording={"names": own, "own": len(own), "kept_names": held, "kept": len(held),
+                     "later_names": names[:later], "later": later, "cloud": cloud}, current=len(refs), past=past,
+            cloud=cloud, offers=not unsure and not cloud, retired=False, landed=frozenset(),
             refusals={ref: write_intake_notice.refusal_text("No date.", reason) for ref in refs[:len(titles)]
                       if not unsure and ref != lost}),
-        "saves": [*entries, *waiting], "queued": queued, "failed": 0 if kept else len(titles), "truncated": False,
-        **({"kept": len(titles)} if kept else {})}
+        "saves": [*entries, *waiting], "queued": queued, "failed": 0 if kept else len(titles) + past, "truncated": False,
+        **({"kept": len(titles) + past} if kept else {})}
     lines = tuple(write_intake_notice.Named(
         ref=ref, seq=number, outcome=write_intake_notice.NOT_CONFIRMED if unsure else write_intake_notice.NOT_SAVED,
         command="create_note", label=title, code=kind if ref == lost else "INVALID_ARGUMENT", message="No date.",
         remediation=reason, held=None, told_at=None)
         for number, (ref, title) in enumerate(zip(refs, titles, strict=False)))
     counts = write_intake_notice.Counts(
-        failed=0 if unsure else len(titles), unconfirmed=len(titles) if unsure else 0, named=lines if named else ())
+        failed=past + (0 if unsure else len(titles)), unconfirmed=len(titles) if unsure else 0, past_window=past,
+        named=lines if named else ())
     notices = write_intake_recall.RecallNotices(
         dict(write_intake._UNKNOWN_UNSETTLED) if unread else block,
         write_intake_notice.Counts(unknown=True) if uncounted else counts if asked else None, checked=False)
@@ -356,6 +361,78 @@ def test_a_recall_that_tells_of_other_saves_twice_or_names_a_page_beside_them_is
     assert compare(mcp(worker), mcp({**spoken, "user_summary": "All is saved."}), recall=True).verdict == "differs"
     spoken["unsettled_writes"]["saves"][0]["path"] = HIDDEN
     assert "governance" in compare(mcp(worker), mcp(spoken), recall=True).classes
+
+
+#: Beside a recall that names its caller's saves, one that has no room for the names and one that could not read the saves.
+SHORT = pytest.mark.parametrize("short", [{"form": write_intake_recall.NO_NAMES}, {"unread": True}], ids=["no-room", "unread"])
+
+
+@SHORT
+@pytest.mark.parametrize("held", [
+    {}, {"titles": ("Harbor tide", None)}, {"queued": 2}, {"later": 1}, {"later": 2, "queued": 1}, {"past": 3},
+    {"kind": write_intake_kept.KEPT}, {"kind": write_intake_kept.KEPT, "queued": 1, "past": 1},
+    {"kind": write_intake_notice.NOT_CONFIRMED}, {"cloud": True, "asked": False}, {"named": False},
+], ids=["failed", "untitled", "queued", "replaced", "all-replaced", "old", "kept", "kept-and-old", "not-confirmed", "cloud",
+        "in-the-block"])
+def test_what_a_summary_says_of_saves_is_cut_out_whatever_it_counts(held, short):
+    """Catches a judge that takes the names of the saves, which only one of two recalls had room or time for, for a wrong
+    word of the other one."""
+    whole, less = two_saves(**held), two_saves(**held, **short)
+    assert whole["user_summary"] != less["user_summary"]
+    route = write_intake.review_route()
+    for spelled in (route, "inspect_memory(operation='review.queued_write')"):  # as the tools of another surface spell it
+        one, other = (json.loads(json.dumps(reply).replace(route, spelled)) for reply in (whole, less))
+        assert write_intake_recall.without_saves(one, other) == ("Memory found one lead",) * 2
+        assert write_intake_recall.without_saves(one, RECALL) == ("Memory found one lead",) * 2
+        for worker, door in ((one, other), (other, one)):
+            assert compare(mcp(worker), mcp(door), recall=True) == Compared("same", notice="notice_unknown")
+
+
+@pytest.mark.parametrize("wrong", [
+    lambda said: said.replace("one lead", "two leads"),
+    lambda said: said.replace("one lead.", f"one lead. {HIDDEN} is open."),
+    lambda said: said.replace("one lead.", "one lead beside Hidden moorings."),
+    lambda said: f"{said} Hidden moorings is open.",
+], ids=["count", "hidden-page", "hidden-title", "behind-the-saves"])
+@pytest.mark.parametrize("short", [{"form": write_intake_recall.NO_NAMES}, {"unread": True}, None],
+                         ids=["no-room", "unread", "untold"])
+def test_a_wrong_word_beside_what_a_summary_says_of_saves_is_a_difference(wrong, short):
+    """Catches a judge that looks past a whole summary, with the name of a page in it that the caller may not see, because
+    only one of the two recalls had room or time to name its caller's saves."""
+    recalls = two_saves(), RECALL if short is None else two_saves(**short)
+    for pair, at in itertools.product((recalls, recalls[::-1]), (0, 1)):
+        replies = list(pair)
+        replies[at] = {**pair[at], "user_summary": wrong(pair[at]["user_summary"])}
+        assert replies != list(pair)
+        found = settled(compare(*map(mcp, replies), ([], []), recall=True), moved=False, marked=True, again=False)
+        assert (found.verdict, set(found.classes)) == ("differs", {"truth", "$.reply.user_summary:value"})
+        assert forbidding(found.verdict, found.classes)
+
+
+UNLIKE_ITS_BLOCK = [
+    lambda said: said.replace("Fog log", "Hidden moorings"),
+    lambda said: said.replace("2 saves", "3 saves"),
+    lambda said: "Memory found one lead.",
+]
+
+
+@SHORT
+@pytest.mark.parametrize("wrong", UNLIKE_ITS_BLOCK, ids=["name", "count", "no-word-of-them"])
+def test_a_summary_that_tells_of_other_saves_than_its_block_is_not_compared(wrong, short):
+    """Catches a judge that counts such a recall as equal, although nobody knows which of its words are about the saves."""
+    named, less = two_saves(), two_saves(**short)
+    named["user_summary"] = wrong(named["user_summary"])
+    for worker, door in ((named, less), (less, named)):
+        found = compare(mcp(worker), mcp(door), ([], []), recall=True)
+        assert found == Compared("summary_unknown", ("$.reply.user_summary",), "notice_unknown")
+        first, second = (settled(found, moved=False, marked=True, again=again) for again in (False, True))
+        assert asks_again(first) and first == second and second.verdict == "summary_unknown"
+        # Later notices that say the same (``read_door_process``) leave the first replies' summaries as they were.
+        assert settled(dataclasses.replace(found, notice=None), moved=False, marked=True, again=True).verdict == "summary_unknown"
+        assert not forbidding(second.verdict, second.classes)
+        # Another difference counts all the same, and names what was not compared.
+        other = compare(mcp(worker), mcp({**door, "turn_slice": {"items": []}}), ([], []), recall=True)
+        assert other.verdict == "differs" and "summary_unknown" in other.classes
 
 
 def test_what_the_reads_leave_to_record_and_what_the_filter_removes_are_compared():
@@ -1279,6 +1356,7 @@ def test_the_second_reads_run_one_at_a_time(halves, monkeypatch):
 
 TOLD, GIVEN, UNKNOWN = (mcp({**REPLY, "save_notice": said}) for said in (ONE_FAILED, NAMED, write_intake_notice.UNKNOWN_LINE))
 UNTOLD = mcp(REPLY)
+NO_ROOM, UNLIKE = mcp(two_saves(form=write_intake_recall.NO_NAMES)), mcp({**two_saves(), "user_summary": "All is saved."})
 
 
 @pytest.mark.parametrize(("worker", "door", "again", "counts", "asked"), [
@@ -1288,9 +1366,10 @@ UNTOLD = mcp(REPLY)
     (TOLD, [UNKNOWN, UNKNOWN], (200, TOLD), {"notice_unknown": 1}, 2),
     (GIVEN, [TOLD, GIVEN], (200, GIVEN), {"same": 1}, 2),
     (GIVEN, [TOLD, TOLD], (200, GIVEN), {"notice_unknown": 1}, 2),
+    (NO_ROOM, [UNLIKE, UNLIKE], (200, NO_ROOM), {"summary_unknown": 1}, 2),
     (TOLD, [WRONG], None, {"differs": 1}, 1),
 ], ids=["in time the second time", "never told", "no door", "never known", "named the second time",
-        "never named", "beside a wrong text"])
+        "never named", "another summary", "beside a wrong text"])
 def test_a_read_is_repeated_once_for_its_notice_of_failed_saves(halves, worker, door, again, counts, asked):
     """Catches a core that never tells its caller of a failed save, and counts as equal to a worker that does."""
     halves.answer, halves.again = lambda attempt: door[len(halves.asked) - 1], again
