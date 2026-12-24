@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from statement_store_marks import every
 from test_collection_store_file_writers import (
     EPISODE,
     episode,
@@ -25,6 +26,9 @@ from evermatter.collection_store.preview import bound_writer
 from evermatter.governance import egress
 from evermatter.governance.principal import RequestPrincipal, request_scope
 from evermatter.init import init_vault
+from evermatter.statement_removal import store_history
+from evermatter.statement_removal.store_marks import Reason, by_place
+from evermatter.statement_removal.wordings import REMOVED, Wordings
 
 
 @pytest.mark.parametrize("kind", ["append-record", "update-record"])
@@ -80,6 +84,19 @@ def test_a_file_receipt_survives_migration_and_view_regeneration(env, capsys, mo
         assert path.read_bytes() != original
         assert [row["readback"] for row in episode(root, action="coverage")["receipts"]] == ["verified"]
         assert store_head(root) == head
+
+        def forget_the_reason():
+            with request_scope(OWNER), service.manager.mutation_guard(root, operation="forget"):
+                writer = bound_writer(root)
+                marks = [mark for mark in every(writer, manifest.collection_id, "the episode's observation")
+                         if isinstance(mark.place, Reason)]
+                store_history.cut(writer, manifest.collection_id, by_place(marks), Wordings(("the episode's observation",)))
+                return [text for text, in writer.connection.execute("SELECT legacy_event_json FROM txns") if text]
+
+        # A removal that cut the reason of the imported event names it, so its receipt still proves the step.
+        kept = runtime._SERVERS[root.resolve()].call(forget_the_reason)
+        assert not any("the episode's observation" in text for text in kept) and any(REMOVED in text for text in kept)
+        assert [row["readback"] for row in episode(root, action="coverage")["receipts"]] == ["verified"]
         current = call(root, "record_memory", action="query", collection=COLLECTION)["rows"]
         assert len(current) == 1 and current[0]["temperature_c"] == (41 if kind == "append-record" else 42)
         if kind == "update-record":
