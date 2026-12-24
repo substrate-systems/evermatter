@@ -341,9 +341,14 @@ def _decided(vault_root: Path, key: str, raw: bytes, signature: _PolicySignature
 
 
 def _keep(vault_root: Path, rules: _Rules) -> None:
-    """Keep the rules in force for the next process. A vault without a state folder keeps none."""
-    from . import durable_write, state_paths
+    """Keep the rules in force for the next process. A vault without a state folder keeps none.
 
+    The read door writes nothing, and a slow one could put older rules back. The worker beside it keeps them.
+    """
+    from . import durable_write, read_door, state_paths
+
+    if read_door.in_door():
+        return
     text = json.dumps({"fingerprint": rules.fingerprint, **rules.tiers}, ensure_ascii=False, sort_keys=True) + "\n"
     try:
         target = state_paths.vault_state_dir(vault_root) / KEPT_RULES_FILENAME

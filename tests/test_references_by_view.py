@@ -1235,3 +1235,23 @@ def test_a_page_that_cannot_be_judged_is_withheld_before_its_file_is_written(tmp
     (vault / hidden).unlink()
     assert verdicts() == written
     assert egress.UNIT_KEPT not in written
+
+
+@pytest.mark.parametrize("vault_backend", ["store"], indirect=True)
+def test_a_whole_page_is_judged_by_its_text_before_its_file_is_written(tmp_path: Path) -> None:
+    """Catches a page that its own tag withholds and that reads as open, because the page's file is not written yet."""
+    vault = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe")},
+                   WITHHELD, "external")["A"]
+    hidden = next(iter(WITHHELD))
+
+    def readable() -> dict[str, bool]:
+        _reset()
+        with request_scope(_principal("external")):
+            test = egress.whole_page_test(vault)
+            return {path: test(path) for path in (hidden, PROBE)}
+
+    written = readable()
+    assert written == {hidden: False, PROBE: True}
+    for path in written:
+        (vault / path).unlink()
+    assert readable() == written

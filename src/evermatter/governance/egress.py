@@ -7993,12 +7993,14 @@ def _without_places(value: Any, places: Sequence[str], gate: _ArtifactReferenceG
 
 def whole_page_test(vault_root: Path) -> Callable[[str], bool] | None:
     """Whether this caller may read the page or the manifest at exactly this path whole, or None for a caller who may
-    see every page. Another page with the same name does not count. A path with no file is judged by its place."""
+    see every page. Another page with the same name does not count. A path that holds no page is judged by its place."""
     if not caller_restricted(vault_root):
         return None
 
+    from ..vault_store import read as store_read
+
     def test(path: str) -> bool:
-        if (vault_root / path).is_file():
+        if store_read.holds_file(vault_root, path):
             return path in full_release_among(vault_root, [path], require_unstripped=True)
         return release_level_for_path_only(vault_root, path) >= LEVEL_FULL
 

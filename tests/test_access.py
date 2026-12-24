@@ -791,3 +791,18 @@ def test_the_same_bytes_that_now_hide_more_get_a_new_identity(vault: Path) -> No
     assert fingerprint != hashlib.sha256(wrapped.read_bytes()).hexdigest()
     assert access.publication_policy_snapshot(vault).fingerprint == fingerprint
     assert access.bounded_policy_state(vault)[0] == fingerprint
+
+
+def test_the_read_door_keeps_no_copy_of_the_rules(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a slow door that puts older rules back over those of the worker."""
+    from evermatter import read_door, state_paths
+
+    kept = state_paths.ensure_vault_state_dir(vault) / access.KEPT_RULES_FILENAME
+    _write_cfg(vault, "excluded: [Private]\n")
+    monkeypatch.setattr(read_door, "in_door", lambda: True)
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert not kept.exists()
+    monkeypatch.undo()
+    _restart()
+    access.access_tier(vault, "Knowledge Base/Private/secret.md")
+    assert kept.is_file()
