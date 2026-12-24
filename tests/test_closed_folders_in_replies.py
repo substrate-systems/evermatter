@@ -88,6 +88,8 @@ LISTS = [
     *(("maintain_memory", {"mode": mode, "dry_run": True}) for mode in ("fix", "backfill-ids")),
     *(("maintain_memory", {"mode": mode}) for mode in ("capture-metadata", "tag-variants", "path-variants")),
     ("manage_memory_file", {"operation": "list", "path": KB, "recursive": True}),
+    ("adopt_vault", {"mode": "scan-only"}),
+    ("adopt_vault", {"mode": "scan-only", "path": NOTES}),
 ]
 
 
