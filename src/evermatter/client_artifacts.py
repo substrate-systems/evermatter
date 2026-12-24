@@ -2497,6 +2497,12 @@ def _commit_staged_sources(
     return out if wrote_import_receipt else _unless_written(out)
 
 
+def _names_an_earlier_place(page: str, stored: str) -> bool:
+    """Whether the Source page is the card of a file beside it that it records in another folder."""
+    beside = PurePosixPath(page).with_name(PurePosixPath(stored).name)
+    return beside.as_posix() != stored and PurePosixPath(page) in _expected_companion_paths(beside, lane="source")
+
+
 def capture_source_correction(
     vault_root: Path,
     *,
@@ -2532,6 +2538,8 @@ def capture_source_correction(
     if source_fields.get("source_type") is None:
         raise add_module.kind_required(vault_root, supplied=None)
     recorded, stored, filename = (metadata.get(name) for name in ("binary_sha256", "evidence_file", "original_filename"))
+    if isinstance(stored, str) and _names_an_earlier_place(plan.old_path, stored):
+        raise source_corrections.card_outdated(plan.old_path, stored)
     if (
         not all(isinstance(value, str) and value for value in (recorded, stored, filename))
         # The page is vault data: an original outside its own folder is some other file's bytes.
@@ -2585,7 +2593,7 @@ def capture_source_correction(
         correction_speech_original=speech_original,
         source_fields={
             **source_fields,
-            # The plan read above, so `add` commits it without scanning every canonical Source again.
+            # The plan read above, so `add` commits what was checked here.
             "correction": plan,
             # A successor is never less protected than its predecessor.
             "raw_protection": bool(source_fields.get("raw_protection")) or raw_guard.marked(plan.old_path),

@@ -8,7 +8,8 @@ import json
 import os
 import sqlite3
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
@@ -30,6 +31,7 @@ class SourceIdentity(TypedDict):
 
 CaptureOutcome = Literal["created", "reused"]
 _IDENTITY = TypeAdapter(SourceIdentity)
+LOOKUP_INCOMPLETE = "SOURCE_IDENTITY_UNAVAILABLE: canonical Source lookup is incomplete"
 MAX_PASSAGES = 2000
 MAX_PASSAGE_KEY_BYTES = 128
 
@@ -352,7 +354,7 @@ def canonical_pages(root: Path, *, join_request: bool = True) -> CanonicalCaptur
     store_revision = None
 
     def unavailable(_error: object = None) -> None:
-        raise SourceCaptureError("SOURCE_IDENTITY_UNAVAILABLE: canonical Source lookup is incomplete")
+        raise SourceCaptureError(LOOKUP_INCOMPLETE)
 
     try:
         if mode.store_mode_for_reads(root):
@@ -407,6 +409,98 @@ def canonical_pages(root: Path, *, join_request: bool = True) -> CanonicalCaptur
         unavailable()
 
 
+@dataclass(frozen=True, slots=True)
+class RawPageStanding:
+    """What one raw page is, decided from it and the few cards that can claim it."""
+
+    canonical: bool
+    page: CapturePageInput
+    #: The cards of this page that do not match the original they record, the page itself included.
+    unsettled: tuple[str, ...]
+    #: A card at one of this page's card names records these bytes, wherever it says that they are.
+    recorded_by_card: bool
+    inputs: Mapping[str, CapturePageInput]
+
+
+def _raw_page_reader(root: Path, scope: ExitStack) -> Callable[[str], bytes | None]:
+    """Read single raw pages, None for a missing one, all from one store revision in store mode."""
+    from .vault_store import mode, read
+
+    if mode.store_mode_for_reads(root):
+        view = scope.enter_context(read.snapshot(root))
+
+        def stored(path: str) -> bytes | None:
+            page = view.page(path)
+            if page is None:
+                return None
+            if len(page.body) != page.meta.size or hashlib.sha256(page.body).hexdigest() != page.meta.sha256:
+                raise SourceCaptureError(LOOKUP_INCOMPLETE)
+            return page.body
+
+        return stored
+
+    def on_disk(path: str) -> bytes | None:
+        try:
+            size = (root / path).lstat().st_size
+        except FileNotFoundError:
+            return None
+        return vault.read_bounded_guarded_bytes(root, path, limit=size)[0]
+
+    return on_disk
+
+
+def raw_page_standing(root: Path, path: str) -> RawPageStanding | None:
+    """Classify one raw page as `canonical_pages` does, without reading any page that cannot bind it.
+
+    A card binds an original only from the names that `_expected_companion_paths` gives, so a card at
+    any other name says nothing about this page. Each such name is longer than the original's, so
+    following the cards of a card ends. None means that no page is stored at `path`.
+    """
+    from .client_artifacts import _expected_companion_paths
+    from .collection_store import connection
+
+    inputs: dict[str, CapturePageInput] = {}
+    try:
+        with ExitStack() as scope:
+            read_page = _raw_page_reader(root, scope)
+            waiting: list[tuple[str, str | None]] = [(path, None)]
+            while waiting:
+                candidate, original = waiting.pop()
+                data = read_page(candidate)
+                if data is None:
+                    if original is None:
+                        return None
+                    continue
+                item = capture_page_input(root, candidate, data)
+                # A page that declares no original, or another one, is an ordinary page at a card's name.
+                if original is not None and not item.invalid and not any(
+                    target == original or not valid for target, _digest, _size, valid in item.bindings
+                ):
+                    continue
+                inputs[candidate] = item
+                waiting.extend(
+                    (card.as_posix(), candidate)
+                    for card in _expected_companion_paths(PurePosixPath(candidate), lane="source")
+                )
+            for item in tuple(inputs.values()):
+                for target, _digest, _size, valid in item.bindings:
+                    if valid and target not in inputs and (data := read_page(target)) is not None:
+                        inputs[target] = capture_page_input(root, target, data)
+    except (OSError, sqlite3.Error, connection.CollectionStoreError, vault.PathGuardError) as error:
+        raise SourceCaptureError(LOOKUP_INCOMPLETE) from error
+    canonical, unsettled = classify_capture_inputs(inputs)
+    page = inputs[path]
+    cards = {card.as_posix() for card in _expected_companion_paths(PurePosixPath(path), lane="source")}
+    return RawPageStanding(
+        path in canonical, page, tuple(sorted(unsettled)),
+        any(
+            (digest, size) == (page.sha256, page.size) and PurePosixPath(target).name == PurePosixPath(path).name
+            for card in cards & canonical for target, digest, size, _valid in inputs[card].bindings
+        ),
+        inputs,
+    )
+
+
 def find_capture(root: Path, identity: SourceIdentity, *, warnings: list[str]) -> tuple[str, str, str] | None:
     """Scan under the caller's mutation guard; derived state cannot prove absence."""
     # Capture holds the mutation guard; its preflight snapshot can predate another capture's commit.
@@ -416,7 +510,7 @@ def find_capture(root: Path, identity: SourceIdentity, *, warnings: list[str]) -
     types = note_types.Basis(root)
 
     def unavailable(_error: object = None) -> None:
-        raise SourceCaptureError("SOURCE_IDENTITY_UNAVAILABLE: canonical Source lookup is incomplete")
+        raise SourceCaptureError(LOOKUP_INCOMPLETE)
 
     try:
         for page in canonical:

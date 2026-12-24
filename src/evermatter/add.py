@@ -604,8 +604,8 @@ def add(
     metadata-only correction carries over from its predecessor.
 
     `correction` is the call's correction, or the `CorrectionPlan` a caller already prepared for it. The text that
-    replaces a conversation recap is filed as a recap of that conversation. Preparing scans
-    every canonical Source, so a caller that read the predecessor first passes its plan; the plan's guards still fail
+    replaces a conversation recap is filed as a recap of that conversation. A caller that read the
+    predecessor first passes its plan; the plan's guards still fail
     the commit when the predecessor page or its receipt changed since.
 
     `link` is a validated link record (`link_record.validate`) that comes with an artifact: the page's provider

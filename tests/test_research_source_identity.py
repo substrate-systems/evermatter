@@ -350,8 +350,8 @@ def test_a_correction_with_an_empty_url_drops_a_doi_the_document_never_shows(
     assert kept["tags"] == ["lanterns"]
 
 
-def test_a_metadata_only_correction_scans_the_canonical_sources_once(vault, source_schema, saved, monkeypatch) -> None:
-    # Each scan reads every canonical Source page: seconds at the load target of 20,000 pages.
+def test_a_metadata_only_correction_never_scans_the_canonical_sources(vault, source_schema, saved, monkeypatch) -> None:
+    # A scan reads every canonical Source page: seconds at the load target of 20,000 pages.
     scans = []
     scan = source_capture.canonical_pages
     monkeypatch.setattr(source_capture, "canonical_pages", lambda *args, **kwargs: scans.append(args) or scan(*args, **kwargs))
@@ -359,7 +359,7 @@ def test_a_metadata_only_correction_scans_the_canonical_sources_once(vault, sour
     successor = _save_pdf(vault, source_schema, upload=False, url="https://doi.org/10.5555/aaa", correction=_correction(vault, saved))
 
     assert successor["files"][0]["outcome"] == "stored"
-    assert len(scans) == 1
+    assert scans == []
 
 
 def test_a_corrected_source_is_queued_for_processing_when_it_is_saved(vault, source_schema, saved) -> None:
