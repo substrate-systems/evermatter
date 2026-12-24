@@ -97,7 +97,7 @@ A command SHALL switch to the core only after its results match Python's. The co
 A read command SHALL have three results with the core that will serve:
 - Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
 - At least 1,000 comparisons of at least 100 different requests, from the shadow and a replay on a copy of the store, are 99.9% equal with no blocking difference.
-- The shadow ran on the service over one night and one restart and names no reason but too few comparisons or different requests. The command's bound fits.
+- At least one night and one restart of the service in shadow, after which the status names no reason but too few comparisons or different requests. The command's bound fits.
 
 #### Scenario: The corpus alone is equal
 
