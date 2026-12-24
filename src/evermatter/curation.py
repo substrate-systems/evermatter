@@ -3493,8 +3493,10 @@ def _bound_hash(vault_root: Path, path: str, keep: Callable[[str], bool] | None)
     return actual
 
 
-def _shown_steps(root: Path, plan: Mapping[str, Any], committed: set[str]) -> tuple[list[Any], list[Any]]:
-    """A plan's steps and bindings as this caller may read them.
+def _shown_steps(
+    root: Path, plan: Mapping[str, Any], ran: Callable[[], set[str]]
+) -> tuple[list[Any], list[Any]]:
+    """A plan's steps and bindings as this caller may read them. `ran` gives the ids of the steps that have run.
 
     A step holds text of what it changes: the words to replace, the text before it, the lines to restore. A restricted
     caller gets a step whole only when it has yet to run, changes no row, and binds only pages that the caller may read
@@ -3508,7 +3510,7 @@ def _shown_steps(root: Path, plan: Mapping[str, Any], committed: set[str]) -> tu
     readable = egress.whole_page_test(root)
     if readable is None:
         return steps, bindings
-    marker = egress.UNAVAILABLE_REFERENCE
+    marker, committed = egress.UNAVAILABLE_REFERENCE, ran()
     kinds = {step["step_id"]: index for index, step in enumerate(steps)}
     for index, item in enumerate(bindings):
         if item["step_id"] not in committed and _reads_binding(root, item, readable):
@@ -3536,6 +3538,8 @@ def preview(
 ) -> dict[str, Any]:
     """A sealed plan's current health. `keep` (the episode `resume` passes the
     caller's release filter) reads a withheld bound page as a missing one."""
+    from .governance import egress
+
     root = Path(vault_root)
     store = CurationStore(root)
     plan = store.load_plan(run_id)
@@ -3565,14 +3569,20 @@ def preview(
             "blockers": blockers[:SUMMARY_SAMPLE],
             "blocker_count": len(blockers),
         }
-    steps, bindings = _shown_steps(root, plan, _committed_step_ids(store.reconstruct(run_id)))
+    title, candidate = plan["title"], plan.get("entity_candidate")
+    steps, bindings = _shown_steps(root, plan, lambda: _committed_step_ids(store.reconstruct(run_id)))
+    if steps != plan["steps"]:
+        # What stands beside a step can name its page in plain words: the title, the entity that the plan is about and
+        # the reason of a blocker. While a step is hidden, only the codes of the blockers show.
+        title, candidate = egress.UNAVAILABLE_REFERENCE, None
+        blockers = [{"code": blocker["code"]} for blocker in blockers]
     return {
         "action": "preview",
         "mutated": False,
         "run_id": run_id,
         "plan_id": identity,
         "plan_fingerprint": fingerprint,
-        "title": plan["title"],
+        "title": title,
         "actions": steps,
         "binding_manifest": bindings,
         "binding_health": "stale" if blockers else "current",
@@ -3583,9 +3593,7 @@ def preview(
             for step, binding in zip(plan["steps"], plan["binding_manifest"], strict=True)
         ],
         **(
-            {"entity_candidate": plan["entity_candidate"]}
-            if isinstance(plan.get("entity_candidate"), Mapping)
-            else {}
+            {"entity_candidate": candidate} if isinstance(candidate, Mapping) else {}
         ),
     }
 
@@ -7545,7 +7553,7 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
         # The undo of a derived run is as large as the run: the person approves its summary.
         return {**run, "summary": derived_summary(sealed)}
     # An undo puts back the text that the steps which ran took out, so its own steps count as steps that ran.
-    steps, bindings = _shown_steps(root, sealed, {step["step_id"] for step in sealed["steps"]})
+    steps, bindings = _shown_steps(root, sealed, lambda: {step["step_id"] for step in sealed["steps"]})
     return {**run, "plan": {**sealed, "steps": steps, "binding_manifest": bindings}}
 
 

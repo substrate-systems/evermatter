@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from test_adoption_proposals import (
@@ -433,7 +434,7 @@ def _curate(root: Path, action: str, **sent: object) -> dict:
 
 def _planned_edit(root: Path) -> tuple[str, dict]:
     page = _write(root, "Zebra quorum lantern", note_type="insight")
-    return page, _curate(root, "propose", plan={"version": 1, "title": f"Correct {page}", "steps": [
+    return page, _curate(root, "propose", plan={"version": 1, "title": f"Correct {page}, the lantern page", "steps": [
         {"step_id": "s1", "kind": "edit", "args": {"path": page, "why": "The order changed.", "operation": {
             "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
             "expected_hash": vault.content_hash((root / page).read_text(encoding="utf-8")),
@@ -445,7 +446,9 @@ TEXT = ("runbook", "restart", "stop order", "order changed")
 
 
 @pytest.mark.parametrize("held", ["withheld", "absent", "namesake"])
-def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(root_vault: Path, held: str) -> None:
+def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(
+    root_vault: Path, held: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The writer's own refusal repeated the path of the page to edit, and only its last word became the marker. The
     preview repeated that path in the plan's title, and the text that the plan holds of the page. A visible page with
     the same name in another folder made the step count as visible."""
@@ -458,6 +461,14 @@ def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(root_vault:
             (root_vault / "Archive" / page).write_text("---\ntitle: Another page\n---\n\nNothing.\n", encoding="utf-8")
     find.clear_cache()
     _withhold_from_external(root_vault, "Insights/**")
+    # A plan can say which entity it is about, and the check of that entity can refuse with its name.
+    load = curation.CurationStore.load_plan
+    monkeypatch.setattr(curation.CurationStore, "load_plan", lambda store, run_id: {
+        **load(store, run_id), "entity_candidate": {"identity": "Zebra restart lantern", "target_refs": []}})
+    stale = curation.CurationError("CURATION_BINDING_STALE", "the entity Zebra restart lantern changed")
+    monkeypatch.setattr(curation, "_validate_entity_candidate_plan", Mock(side_effect=stale))
+    with library_scope():
+        assert _curate(root_vault, "preview", run_id=plan["run_id"])["entity_candidate"]["identity"]
 
     with request_scope(RESTRICTED_WRITER):
         shown = _curate(root_vault, "preview", run_id=plan["run_id"])
@@ -467,6 +478,8 @@ def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(root_vault:
     for text in (str(shown), str(refused.value)):
         assert not any(word in text.lower() for word in hidden)
     assert [step["kind"] for step in shown["actions"]] == [step["kind"] for step in shown["binding_manifest"]] == ["edit"]
+    assert (shown["title"], "entity_candidate" in shown) == (egress.UNAVAILABLE_REFERENCE, False)
+    assert {"code": "CURATION_BINDING_STALE"} in shown["blockers"]
 
 
 @pytest.mark.parametrize("since", ["nothing", "applied", "edited"])
