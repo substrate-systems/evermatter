@@ -16,12 +16,14 @@ import json
 import os
 import random
 import struct
+import subprocess
 import threading
 import time
 from pathlib import Path
 
 import pytest
 from test_dataset_parity import LAYOUTS, coordinator_url, datasets  # noqa: F401
+from test_hunt_Q1 import mounted
 from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import derived, save
 from test_search_parity import serving
@@ -63,6 +65,22 @@ def test_a_file_that_its_page_binds_to_a_container_stays_withheld(datasets):  # 
     with pytest.raises(ValueError, match="NOT_FOUND"):
         commands.op_query_dataset(datasets.root, **bound)
     assert not reply.served, f"the engine shows a withheld file: {said(reply)}"
+
+
+@LAYOUTS
+def test_a_table_on_another_mount_is_left_to_python(datasets, request):  # noqa: F811
+    """A folder of tables is mounted at its place once more. Evermatter opens no file across a mount, since a private
+    folder can be mounted at an open place. The engine compared only the device, which such a mount shares."""
+    if not mounted(request):
+        return
+    args = {"path": datasets.write("oak planks.csv", "plank,width\nlong oak,12\n")}
+    datasets.same(args, "a table on the vault's own mount")
+    folder = datasets.root / datasets.folder
+    subprocess.run(["mount", "--bind", folder, folder], check=True)
+    try:
+        datasets.refused(args, "vault_layout", "a table on another mount")
+    finally:
+        subprocess.run(["umount", "-l", folder], check=True)
 
 
 @LAYOUTS

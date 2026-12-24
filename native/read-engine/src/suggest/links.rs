@@ -129,8 +129,16 @@ fn outbound(from: &Snapshot, targets: &[String], hits: &HashSet<String>) -> Resu
         if target.is_empty() || target.ends_with('/') {
             continue;
         }
-        let matters = |path: &str| Ok(hits.contains(&canon(path, prefix)));
+        // Python counts the page beside one with a doubled ending as the linked one.
+        let single = |path: &str| related::doubled(path) && hits.contains(&canon(&path[..path.len() - 3], prefix));
+        let matters = |path: &str| Ok(hits.contains(&canon(path, prefix)) || single(path));
         if let Some(path) = links.target(links::page_part(target), matters)? {
+            if related::doubled(&path) {
+                if matters(&path)? {
+                    return Err(Reason::NameUnresolved);
+                }
+                continue;
+            }
             let key = canon(&path, prefix);
             if hits.contains(&key) && from.pages.recalled(&path)? {
                 keys.insert(key);
@@ -165,7 +173,7 @@ fn stored_page(from: &Snapshot, name: &str) -> Result<String, Reason> {
             }
         }
     };
-    if !related::plain(from, &path)? {
+    if related::doubled(&path) || !related::plain(from, &path)? {
         return Err(Reason::NameUnresolved);
     }
     if from.pages.silence()?.covers(&path) {

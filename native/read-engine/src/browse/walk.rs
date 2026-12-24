@@ -15,6 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::{Family, State};
 use crate::fold;
+use crate::mount;
 use crate::protocol::Reason;
 use crate::read::py_strip;
 use crate::store::Control;
@@ -163,8 +164,7 @@ impl<'a> Rules<'a> {
         if !matches!(spelled, Spelled::Reserved { .. }) && raw != normal {
             if !moves_boundaries(raw, &normal) {
                 if spelled == Spelled::Invalid && self.kept_as_written(raw)? {
-                    let opened = raw.split('/').map(|part| self.name_key(part)).collect::<Result<Vec<_>, _>>()?;
-                    spelled = self.spelling(&opened.join("/"))?;
+                    spelled = self.spelling(&self.opened(raw)?)?;
                 }
             } else {
                 let literal = self.spelling(raw)?;
@@ -184,7 +184,7 @@ impl<'a> Rules<'a> {
     }
 
     /// `reserved_paths.name_key`.
-    fn name_key(&self, name: &str) -> Result<String, Reason> {
+    pub fn name_key(&self, name: &str) -> Result<String, Reason> {
         let folded = fold::nfkc(name).ok_or(UNSEEN)?;
         let composed: String = name.nfc().collect();
         let refused = |name: &str| Ok::<bool, Reason>(self.spelling(name)? == Spelled::Invalid);
@@ -196,13 +196,19 @@ impl<'a> Rules<'a> {
         Ok(if kept { composed } else { folded })
     }
 
-    fn kept_as_written(&self, path: &str) -> Result<bool, Reason> {
+    /// `reserved_paths.kept_as_written`.
+    pub fn kept_as_written(&self, path: &str) -> Result<bool, Reason> {
         for part in path.split('/') {
             if Some(self.name_key(part)?) != fold::nfkc(part) {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// `reserved_paths.open_spelling`: the spelling under which Python opens an existing path.
+    pub fn opened(&self, path: &str) -> Result<String, Reason> {
+        Ok(path.split('/').map(|part| self.name_key(part)).collect::<Result<Vec<_>, _>>()?.join("/"))
     }
 
     /// `_classify_spelling` with no colon allowed.
@@ -358,6 +364,7 @@ pub struct Stat {
     pub mtime: (i64, i64),
     ctime: (i64, i64),
     dev: u64,
+    mount: u64,
     ino: u64,
 }
 
@@ -369,7 +376,7 @@ pub enum Kind {
 
 impl Stat {
     #[allow(clippy::unnecessary_cast)] // The width of each field differs between the systems.
-    fn of(raw: &libc::stat) -> Stat {
+    fn of(raw: &libc::stat, mount: u64) -> Stat {
         Stat {
             kind: match raw.st_mode & libc::S_IFMT {
                 libc::S_IFDIR => Some(Kind::Folder),
@@ -381,8 +388,14 @@ impl Stat {
             mtime: (raw.st_mtime as i64, raw.st_mtime_nsec as i64),
             ctime: (raw.st_ctime as i64, raw.st_ctime_nsec as i64),
             dev: raw.st_dev as u64,
+            mount,
             ino: raw.st_ino as u64,
         }
+    }
+
+    /// Both stand on one mount, below which Python opens a vault's files.
+    fn beside(&self, other: &Stat) -> bool {
+        (self.dev, self.mount) == (other.dev, other.mount)
     }
 
     /// `os.stat_result.st_mtime`.
@@ -404,7 +417,7 @@ fn stat(fd: &OwnedFd) -> Result<Stat, Reason> {
         if libc::fstat(fd.as_raw_fd(), &mut raw) != 0 {
             return Err(UNSEEN);
         }
-        Ok(Stat::of(&raw))
+        Ok(Stat::of(&raw, mount::of(fd).ok_or(UNSEEN)?))
     }
 }
 
@@ -414,7 +427,7 @@ fn stat_at(folder: &OwnedFd, name: &str) -> Result<Option<Stat>, Reason> {
     unsafe {
         let mut raw: libc::stat = std::mem::zeroed();
         if libc::fstatat(folder.as_raw_fd(), name.as_ptr(), &mut raw, libc::AT_SYMLINK_NOFOLLOW) == 0 {
-            return Ok(Some(Stat::of(&raw)));
+            return Ok(Some(Stat::of(&raw, mount::at(folder, &name).ok_or(UNSEEN)?)));
         }
     }
     match io::Error::last_os_error().kind() {
@@ -516,7 +529,7 @@ impl<'a> Tree<'a> {
     }
 
     /// Open a folder by its vault-relative path, or None when no such name exists. A link or a file on the way, a
-    /// folder of another file system and one that may not be read refuse: Python reports each in a way of its own.
+    /// folder on another mount and one that may not be read refuse: Python reports each in a way of its own.
     pub fn folder(&self, path: &str) -> Result<Option<Folder>, Reason> {
         self.check()?;
         let mut at = open_at(&self.root.fd, ".", libc::O_DIRECTORY)?.ok_or(UNSEEN)?;
@@ -527,7 +540,7 @@ impl<'a> Tree<'a> {
             }
         }
         let found = stat(&at)?;
-        if found.dev != self.root.stat.dev {
+        if !found.beside(&self.root.stat) {
             return Err(UNSEEN);
         }
         Ok(Some(Folder { fd: at, stat: found }))
@@ -546,6 +559,20 @@ impl<'a> Tree<'a> {
         Ok(true)
     }
 
+    /// Whether the folder of the path holds another name with the same key as the path's own.
+    pub fn twinned(&self, path: &str, key: impl Fn(&str) -> Result<String, Reason>) -> Result<bool, Reason> {
+        let (folder, own) = path.rsplit_once('/').unwrap_or(("", path));
+        let Some(folder) = self.folder(folder)? else { return Ok(false) };
+        let wanted = key(own)?;
+        for name in names(&folder.fd)? {
+            self.check()?;
+            if name != own && key(&name)? == wanted {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The entries of a folder in name order, less those that `left_out` names. A folder that changes refuses.
     pub fn children(
         &self,
@@ -559,7 +586,7 @@ impl<'a> Tree<'a> {
                 continue;
             }
             let entry = stat_at(&folder.fd, &name)?.ok_or(UNSEEN)?;
-            if entry.kind.is_some() && entry.dev != self.root.stat.dev {
+            if entry.kind.is_some() && !entry.beside(&self.root.stat) {
                 return Err(UNSEEN);
             }
             found.push((name, entry));
@@ -581,7 +608,7 @@ impl<'a> Tree<'a> {
     /// Open a regular file that the walk saw as `seen`, and read its bytes when `wanted`.
     pub fn file(&self, folder: &Folder, name: &str, seen: &Stat, wanted: bool) -> Result<Vec<u8>, Reason> {
         self.check()?;
-        if seen.kind != Some(Kind::File) || seen.links != 1 {
+        if seen.kind != Some(Kind::File) || seen.links != 1 || !seen.beside(&self.root.stat) {
             return Err(UNSEEN);
         }
         let fd = open_at(&folder.fd, name, 0)?.ok_or(UNSEEN)?;

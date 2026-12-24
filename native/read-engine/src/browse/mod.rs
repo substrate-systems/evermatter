@@ -351,8 +351,9 @@ impl Vault<'_> {
         if self.rules.layered(path)? { Err(Reason::CollectionShape) } else { Ok(()) }
     }
 
-    fn payload(&self, path: &str) -> bool {
-        path.split('/').any(|part| part.to_lowercase().ends_with(&self.state.names.payload))
+    /// `document_containers.in_payload_tree` for a path in its NFKC spelling.
+    fn payload(&self, normal: &str) -> bool {
+        normal.split(['/', '\\']).any(|part| part.to_lowercase().ends_with(&self.state.names.payload))
     }
 
     /// `raw_protection.marked`, which reads the escapes of a URL too.
@@ -380,7 +381,7 @@ impl Vault<'_> {
     /// when it is a Markdown page. A file that depends on another page, or that this port cannot tell, refuses.
     fn released(&self, path: &str, text: Option<&[u8]>) -> Result<(), Reason> {
         debug_assert_eq!(text.is_some(), walk::markdown(path));
-        if self.guarded(path)? || self.payload(path) {
+        if self.guarded(path)? || self.payload(&crate::fold::nfkc(path).ok_or(UNSEEN)?) {
             return Err(Reason::Governance);
         }
         if !self.state.release.tables_open && path.to_ascii_lowercase().ends_with(".yaml") {
@@ -390,25 +391,42 @@ impl Vault<'_> {
         if self.collections && self.rules.layered(path)? {
             return Err(Reason::CollectionShape);
         }
-        match text {
-            Some(text) => unclaimed(text, &self.state.names.claim),
-            None => self.companion(&format!("{path}.md")),
+        if let Some(text) = text {
+            unclaimed(text, &self.state.names.claim)?;
+        }
+        self.companion(path, text.is_some())
+    }
+
+    /// The page that may bind a file to a container makes no claim. Python looks for that page under the spelling that
+    /// it opens the whole path by (`document_containers.parent_binding_for_path`), and not beside the file as written.
+    /// Where the two differ, any page there refuses.
+    fn companion(&self, path: &str, read: bool) -> Result<(), Reason> {
+        let opened = self.rules.opened(path)?;
+        let page = if walk::markdown(&opened) { opened.clone() } else { format!("{opened}.md") };
+        // Python finds a name that it keeps as written by the names on the disk, in any spelling.
+        if self.rules.kept_as_written(&page)? && self.tree.twinned(&page, |name| self.rules.name_key(name))? {
+            return Err(UNSEEN);
+        }
+        // The caller read this very page.
+        if read && page == path {
+            return Ok(());
+        }
+        match self.held(&page)? {
+            Some(_) if opened != path => Err(UNSEEN),
+            Some(bytes) => unclaimed(&bytes, &self.state.names.claim),
+            None => Ok(()),
         }
     }
 
-    /// The page that may bind a file to a container (`document_containers.claim_page_path`) makes no claim.
-    fn companion(&self, page: &str) -> Result<(), Reason> {
+    /// The bytes of a page, from the store where that alone says whether there is one.
+    fn held(&self, page: &str) -> Result<Option<Vec<u8>>, Reason> {
         if self.rules.look(page)?.page {
-            // The store alone says whether there is one.
-            let held = self.row(page)?.is_some();
-            return if held { unclaimed(&self.body(page)?, &self.state.names.claim) } else { Ok(()) };
+            return if self.row(page)?.is_some() { self.body(page).map(Some) } else { Ok(None) };
         }
         let (folder, name) = page.rsplit_once('/').unwrap_or(("", page));
-        let Some(folder) = self.tree.folder(folder)? else { return Ok(()) };
-        match self.tree.entry(&folder, name)? {
-            Some(seen) => unclaimed(&self.tree.file(&folder, name, &seen, true)?, &self.state.names.claim),
-            None => Ok(()),
-        }
+        let Some(folder) = self.tree.folder(folder)? else { return Ok(None) };
+        let Some(seen) = self.tree.entry(&folder, name)? else { return Ok(None) };
+        self.tree.file(&folder, name, &seen, true).map(Some)
     }
 }
 

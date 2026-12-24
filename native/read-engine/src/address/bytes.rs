@@ -3,11 +3,12 @@
 //! The page states the hash of its original, and the file must be at its place. No byte of the original is read: it can
 //! be as large as one upload. A raw-protected Source is never named, whoever asks.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use super::{plain_path, Lookup, Source};
+use crate::mount;
 use crate::protocol::Reason;
 use crate::read;
 
@@ -59,26 +60,32 @@ fn folder(path: &str) -> &str {
 }
 
 /// Whether the worker can open the file as the vault's own (`reserved_paths.inspect_generic_file`): each folder on the
-/// way and the file itself open, none of them is a link, and the file has no second name.
+/// way and the file itself open on the vault's own mount, none of them is a link, and the file has no second name.
 fn in_place(root: &Path, path: &str) -> bool {
-    let opened = |at: &Path, flags: i32| {
+    // What an open file is, and the device and the mount that it stands on.
+    let own = |file: File| {
+        let found = file.metadata().ok()?;
+        let place = (found.dev(), mount::of(&file)?);
+        Some((found, place))
+    };
+    let opened = |at: &Path, flags: i32| -> Option<(Metadata, (u64, u64))> {
         // A pipe at the place of the file must not hold the engine.
         let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | flags;
-        OpenOptions::new().read(true).custom_flags(flags).open(at).and_then(|file| file.metadata())
+        OpenOptions::new().read(true).custom_flags(flags).open(at).ok().and_then(own)
     };
-    let Ok(vault) = fs::metadata(root) else { return false };
+    let Some((_, vault)) = File::open(root).ok().and_then(own) else { return false };
     let mut at = PathBuf::from(root);
     let mut names = path.split('/').peekable();
     while let Some(name) = names.next() {
         at.push(name);
         if names.peek().is_some() {
-            if !opened(&at, libc::O_DIRECTORY).is_ok_and(|found| found.dev() == vault.dev()) {
+            if !opened(&at, libc::O_DIRECTORY).is_some_and(|(_, place)| place == vault) {
                 return false;
             }
             continue;
         }
         return fs::symlink_metadata(&at).is_ok_and(|found| found.is_file())
-            && opened(&at, 0).is_ok_and(|found| found.is_file() && found.nlink() == 1 && found.dev() == vault.dev());
+            && opened(&at, 0).is_some_and(|(found, place)| found.is_file() && found.nlink() == 1 && place == vault);
     }
     false
 }

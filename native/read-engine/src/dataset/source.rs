@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::fold;
+use crate::mount;
 use crate::protocol::Reason;
 use crate::read::plain_segment;
 
@@ -78,6 +79,7 @@ pub(super) fn read(root: &str, path: &str, most: usize) -> Result<Vec<u8>, Reaso
     let root = Path::new(root);
     let target = root.join(path);
     in_place(root, path)?;
+    let vault = File::open(root).map_err(|_| Reason::VaultLayout)?;
     let file: File = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -86,6 +88,11 @@ pub(super) fn read(root: &str, path: &str, most: usize) -> Result<Vec<u8>, Reaso
     let before = file.metadata().map_err(refused)?;
     if !before.is_file() || before.nlink() != 1 || before.size() > most as u64 {
         return Err(Reason::ArgsUnported);
+    }
+    // Python opens no file on another mount.
+    let whole = vault.metadata().is_ok_and(|vault| vault.dev() == before.dev());
+    if !whole || mount::of(&file).is_none_or(|own| mount::of(&vault) != Some(own)) {
+        return Err(Reason::VaultLayout);
     }
     let mut bytes = Vec::with_capacity(before.size() as usize);
     (&file).take(most as u64 + 1).read_to_end(&mut bytes).map_err(refused)?;

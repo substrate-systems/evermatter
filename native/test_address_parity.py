@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import subprocess
 import time
 import uuid
 from contextlib import closing
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 from anyio.from_thread import start_blocking_portal
 from fastmcp import Client
+from test_hunt_Q1 import mounted
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import engine_read, same_reply, save, store_vault
@@ -374,6 +376,21 @@ def test_the_engine_names_no_file_that_it_cannot_prove(shelf):
     shelf.refused("page_unported", TIDE, good, address=lambda sent: sent | {"store_binding": False})
     for wrong in ("", good.upper(), good[:-1], good + "0", "g" * 64):
         assert shelf.refused("args_unported", TIDE, wrong) is None, wrong
+
+
+def test_a_file_on_another_mount_is_left_to_python(shelf, request):
+    """Evermatter opens no file across a mount. One of the same file system shares its device number."""
+    if not mounted(request):
+        return
+    keep(shelf, "pier plan", b"pier plan", PIER)
+    shelf.settle()
+    assert shelf.same(PIER, "found", 1, sha(b"pier plan"))["same_bytes"]["state"] == "found"
+    folder = shelf.root / shelf.sources
+    subprocess.run(["mount", "--bind", folder, folder], check=True)
+    try:
+        shelf.refused("page_unported", PIER, sha(b"pier plan"))
+    finally:
+        subprocess.run(["umount", "-l", folder], check=True)
 
 
 def test_a_row_only_proposes_a_page(shelf):

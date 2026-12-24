@@ -135,6 +135,12 @@ fn eligible(path: &str, prefix: &str, outside: &[String]) -> Result<bool, Reason
     Ok(!head.starts_with('.'))
 }
 
+/// A page whose name ends in `.md` twice. Python drops one ending where it names a page and the other where it opens
+/// it, so it can take such a page for the one beside it that has a single ending. The engine follows neither reading.
+pub fn doubled(path: &str) -> bool {
+    path.ends_with(".md.md")
+}
+
 /// Whether the engine reads this path as Python does: a page of the managed folder with a plain name.
 pub fn plain(from: &Snapshot, path: &str) -> Result<bool, Reason> {
     let state = from.reader.state;

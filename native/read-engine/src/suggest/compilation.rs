@@ -11,6 +11,7 @@ use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::fold;
 use crate::json::J;
 use crate::protocol::{Reason, Record};
 use crate::read::{self, Identity};
@@ -292,19 +293,40 @@ fn locate(from: &Snapshot, config: &Config, source: &str) -> Result<Option<Held>
 fn nowhere(from: &Snapshot, links: &Links, name: &str) -> Result<bool, Reason> {
     let vault = &from.reader.state.vault;
     let key = name.strip_suffix(".md").unwrap_or(name).trim_matches(space).trim_matches('/');
-    if key.is_empty() || !key.split('/').all(|part| !part.is_empty() && read::plain_segment(part)) {
+    // Python takes a name that still ends in `.md` for the whole path of a page.
+    let whole = key.is_empty() || key.ends_with(".md");
+    if whole || !key.split('/').all(|part| !part.is_empty() && read::plain_segment(part)) {
         return Ok(false);
     }
     for path in [format!("{key}.md"), format!("{}{key}.md", vault.managed_prefix)] {
-        if from.reader.stored(&path)? || read::present(&Path::new(&vault.root).join(&path))? {
+        let at = Path::new(&vault.root).join(&path);
+        if from.reader.stored(&path)? || read::present(&at)? || spelled_otherwise(&at)? {
             return Ok(false);
         }
     }
     Ok(!key.contains('/') || !links.retired(key)?)
 }
 
+/// Whether the folder of a path holds the path's name in other letters: decomposed as a Mac writes them, or as signs that
+/// stand for them. Python finds the file by any of them (`reserved_paths.resolve_physical_relative`).
+fn spelled_otherwise(path: &Path) -> Result<bool, Reason> {
+    let folder = path.parent().ok_or(Reason::VaultLayout)?;
+    let entries = match std::fs::read_dir(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        entries => entries.map_err(|_| Reason::VaultLayout)?,
+    };
+    for entry in entries {
+        let name = entry.map_err(|_| Reason::VaultLayout)?.file_name();
+        let name = name.to_str().and_then(fold::nfkc).ok_or(Reason::NameUnresolved)?;
+        if path.file_name().is_some_and(|own| own == name.as_str()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `source_corrections.resolve_current`: the page itself, or the last one of the pages that replaced it, with its front
-/// matter. Every step that Python would refuse refuses here.
+/// matter. Every step that Python would refuse refuses here, and so does a name with a doubled ending.
 fn current(from: &Snapshot, config: &Config, path: String) -> Result<(String, Y), Reason> {
     let state = from.reader.state;
     let root = Path::new(&state.vault.root);
@@ -313,6 +335,9 @@ fn current(from: &Snapshot, config: &Config, path: String) -> Result<(String, Y)
     let mut expected: Option<(String, String)> = None;
     let mut seen = HashSet::new();
     for _ in 0..=config.hops {
+        if related::doubled(&path) {
+            return Err(Reason::NameUnresolved);
+        }
         if !related::plain(from, &path)? {
             return Err(Reason::PageUnported);
         }
@@ -365,5 +390,27 @@ fn header(from: &Snapshot, path: &str) -> Result<Y, Reason> {
         Some((front, _)) => yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported),
         None if text.starts_with("---") || text.starts_with('\u{feff}') => Err(Reason::PageUnported),
         None => Ok(Y::Map(Vec::new())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Source that Python finds must not be called unavailable because the disk spells its name in another way.
+    #[test]
+    fn a_name_in_other_letters_is_the_same_name() {
+        let root = std::env::temp_dir().join(format!("evermatter-spelled-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["Pine\u{301} tag.md", "\u{fb01}eld guide.md", "Rope log.md"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        for name in ["Pin\u{e9} tag.md", "field guide.md", "Rope log.md"] {
+            assert_eq!(spelled_otherwise(&root.join(name)), Ok(true), "{name}");
+        }
+        for name in ["Pine tag.md", "rope log.md", "lost/Rope log.md"] {
+            assert_eq!(spelled_otherwise(&root.join(name)), Ok(false), "{name}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

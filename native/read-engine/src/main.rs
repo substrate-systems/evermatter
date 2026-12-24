@@ -23,6 +23,7 @@ mod json;
 mod links;
 mod list;
 mod loose;
+mod mount;
 mod operand;
 mod page;
 mod protocol;
