@@ -22,22 +22,27 @@ from typing import Any
 from . import read_door, read_door_search, read_engine_client
 
 COMMAND = read_door.RECALL
+#: The pass of a hook's fetch that asks for its person's saved level alone. Python answers it before it reads anything.
+LEVEL_ALONE = "level_alone"
 #: The arguments that no recall of the engine's follows yet.
 _WHOLE = ("anchor", "pending_write_refs", "include_timings")  # nosemgrep: ep-word-set -- this tool's own argument names
 
 
 def known_refusal(arguments: dict[str, Any]) -> str | None:
     """Why the engine refuses this recall whatever the vault holds, or why this door cannot frame it. Otherwise None."""
-    from . import read_door_state, read_engine_settings
+    from . import hook_cadence_carrier, read_door_state, read_engine_settings
     from .read_door_process import DOOR
 
+    turn = str(arguments.get("turn") or "").strip()
+    # The arguments do not show it: a header of the request says it, over REST alone.
+    if not turn and hook_cadence_carrier._CADENCE_ONLY.get():  # noqa: SLF001 - what `recovery_packet` asks
+        return LEVEL_ALONE
     if read_engine_settings.leaves_recall():
         return "surface"
     # An empty anchor is one that Python reads too.
     if any(arguments.get(name) not in (None, False) for name in _WHOLE):
         return "args_unported"
-    if not str(arguments.get("turn") or "").strip() and (
-            arguments.get("conversation") or arguments.get("trigger") == "task_refresh"):
+    if not turn and (arguments.get("conversation") or arguments.get("trigger") == "task_refresh"):
         return "args_unported"
     return None if read_door_state.current(DOOR.link) else "recall_state_behind"
 
@@ -65,17 +70,18 @@ def rows(root: Path) -> tuple[tuple[str, int, int], ...]:
     return tuple(found)
 
 
-def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:
+def withheld(root: Path, answer: read_engine_client.EngineReply, arguments: dict[str, Any]) -> list[str]:
     """The pages that the reply names and that may not leave now, each at its own level as in a search.
 
     A receipt lists a collection of the store where it is first decided. The worker decides its catalogue in the order
     of the paths before it ranks anything, so the collections of this reply are recorded in that order here. The filter
-    that runs behind this step would list them in the order of the reply."""
+    that runs behind this step would list them in the order of the reply. Without a turn the worker ranks nothing, and so
+    decides and records none."""
     from .collection_store import ownership
     from .governance import egress
 
-    kept_back = read_door_search.withheld(root, answer)
-    if not kept_back:
+    kept_back = read_door_search.withheld(root, answer, arguments)
+    if not kept_back and str(arguments.get("turn") or "").strip():
         for path in sorted({record["path"] for record in answer.records}):
             if ownership.owned(root, path) is not None:
                 egress.release_level_for(root, path)

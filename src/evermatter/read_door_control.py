@@ -166,6 +166,7 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
         query_log,
         runtime_readiness,
         served_context,
+        server_rest,
         working_set_heat,
         working_set_runtime,
     )
@@ -201,6 +202,9 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                 row = intent["row"]
                 call_ledger.record_call(**row, facts=intent["facts"])
                 latency_watch.observe(**intent["watch"])
+                if intent["watch"]["surface"] == "rest":
+                    server_rest._log_rest_success(tool=row["tool"], duration_ms=round(row["duration_ms"], 2))  # noqa: SLF001
+                    return
                 command_surface._log_tool_success(tool=row["tool"], duration_ms=row["duration_ms"])  # noqa: SLF001
                 runtime_readiness.get_silent_traffic_monitor().record_successful_tool_call()
     except Exception:  # noqa: BLE001 - a log row never breaks the link that carries the next one
@@ -222,7 +226,8 @@ class Link:
         self._intents_sock = self._connect("intents")
         self._marks_sock = self._connect("marks")
         #: Only a door that serves recalls costs the worker this.
-        self._state_sock = self._connect("state") if read_door.switch(read_door.RECALL) != "off" else None
+        self._state_sock = self._connect("state") if any(
+            read_door.command_of(name) == read_door.RECALL for name in read_door.commands_in("on", "shadow")) else None
         #: None once a question went unanswered.
         self._marks_lines: Any = self._marks_sock.makefile("rb")
         self._marks_lock = threading.Lock()

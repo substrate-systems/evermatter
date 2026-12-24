@@ -396,20 +396,26 @@ def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.E
     return engine_client.request("recall", args, answer=answer, **recall_frame(root, args))
 
 
+class Unnamed(dict):
+    """A recall over REST that does not name itself as a session fetch. The hook's other mode sends one with the turn."""
+
+
 async def hook_fetch(client, args: dict) -> None:
     """The session fetch of a coding agent's hook, at the service's REST door."""
     transport = httpx.ASGITransport(app=client.transport.server.http_app())
-    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}", hook_cadence_carrier.HEADER: "1"}
+    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}"}
+    if not isinstance(args, Unnamed):
+        headers[hook_cadence_carrier.HEADER] = "1"
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver", headers=headers) as door:
         reply = await door.post("/api/recall_context", json=args)
     assert reply.status_code == 200, reply.text
 
 
-def engine_fetch(served: dict, *asked: Any) -> read_engine_client.EngineReply:
+def engine_fetch(served: dict, engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
     """Ask the engine within the scope that the REST door opened for the hook's fetch that Python ``served``."""
     with (capabilities.active_surface(served["surface"]), request_scope(served["principal"]),
-          hook_cadence_carrier.session_fetch(True)):
-        return engine_recall(*asked)
+          hook_cadence_carrier.session_fetch(not isinstance(args, Unnamed))):
+        return engine_recall(engine_client, root, args)
 
 
 def difference(theirs: dict, ours: dict) -> str:

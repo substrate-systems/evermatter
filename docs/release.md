@@ -617,7 +617,8 @@ with the next try or upgrade.
 `blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
 waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
 to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
-searches and recalls, and 1,000 ms (`budget_1000`) for page reads and records queries. `means` names the limit of the
+searches and recalls, 1,000 ms (`budget_1000`) for page reads and records queries, and 300 ms (`budget_300`) for the
+recalls over REST that the hook of a coding agent makes (`activate_context_rest`). `means` names the limit of the
 command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
 limit is under one second and not above that of `worker`.
 
@@ -631,7 +632,7 @@ limit is under one second and not above that of `worker`.
    ```
 
    `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
-   are `record_memory`, `ask_memory` and `activate_context`. The answer lists the command under `withdrawn`. This holds
+   are `record_memory`, `ask_memory`, `activate_context` and `activate_context_rest`. The answer lists the command under `withdrawn`. This holds
    after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
    wrong reply.
 
