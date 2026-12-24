@@ -1,5 +1,20 @@
 ## ADDED Requirements
 
+### Requirement: Words On Pictures Lead Only While A Setting Is On
+
+The setting `EVERMATTER_SEARCH_PICTURE_WORDS` SHALL switch the turns for pictures that hold the words, the look for those words, and the order by path of equally similar pictures. It SHALL be off by default, and only the value `on` SHALL switch it on. While it is off, a search SHALL give the results, order and reads that it gives without these requirements. Every requirement on them applies only while it is on.
+
+#### Scenario: The setting is not set
+
+- **WHEN** the setting is absent or `off`, a hybrid search is restricted to images, and one image's own text holds the query word
+- **THEN** that image keeps the place that the search gives it without turns
+- **AND** the search looks in no page for the words
+
+#### Scenario: The setting is switched on
+
+- **WHEN** the service starts with the setting `on` and the same search is asked
+- **THEN** that image ranks first
+
 ### Requirement: A Picture That Holds The Words Leads
 
 In a hybrid search restricted to pictures, by file kind or by recognised people, the first turn SHALL take the next picture whose own text holds every word of the query. The second SHALL take the next unplaced picture of the order that the search gives without this requirement, whatever it holds. The turns SHALL repeat, after a rerank too, and the rest SHALL follow the last such picture. So a picture at place r of that order never ranks below 2r.

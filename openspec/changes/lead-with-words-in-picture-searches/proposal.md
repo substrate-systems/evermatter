@@ -4,6 +4,7 @@ A person who limits a search to pictures and types a word that is written on one
 
 ## What Changes
 
+- The setting `EVERMATTER_SEARCH_PICTURE_WORDS` switches all of the following. It is `off` by default, and a search then answers as before. Switching it on is a later step.
 - In a hybrid search restricted to pictures, a picture whose own text holds every word of the query as a whole word leads. Hybrid is the default mode; keyword and vector searches keep their order.
 - The next such picture and the next picture of the present order take turns. A picture with the words never falls, except behind another one that a rerank prefers, and a photo that shows what the query describes stays near the top, however many pictures hold a common word.
 - A page that release withholds from the reader neither counts nor takes a turn, so the order says nothing about it.
@@ -28,4 +29,4 @@ None.
 
 ## Impact
 
-A new module `picture_words.py`, the page walk of `find.py`, the pages to check in `find_candidates.py`, the sort of `clip_index.py`, the bound in `bounded_rerank.py`, and small text helpers in `bm25.py`, `preserve.py` and `media_readings.py`. No stored data, index, tool schema or setting changes. The native engine takes the same rule in the same pull request, once its code is on `main`.
+A new module `picture_words.py`, the page walk of `find.py`, the pages to check in `find_candidates.py`, the sort of `clip_index.py`, the bound in `bounded_rerank.py`, and small text helpers in `bm25.py`, `preserve.py` and `media_readings.py`. No stored data, index or tool schema changes, and one setting is new. The native engine needs the same rule before the setting is switched on by default.

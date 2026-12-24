@@ -14,6 +14,14 @@ An earlier attempt let only pictures above the chance level vote. It moved the f
 - Non-goal: a new score, weight or threshold.
 - Non-goal: a guess, from the words of a query, that a picture is wanted.
 
+## The setting
+
+`EVERMATTER_SEARCH_PICTURE_WORDS` switches the turns, the look for the words and the order by path of equally similar pictures. Its default is `off`, only `on` switches it on, and `picture_words.enabled` is the one place that reads it. A change takes effect when the service restarts.
+
+With the setting off, a search looks for no words, decides no release ahead of the ranking, gives the reranker the pool that it gave before, and sorts pictures as before. The replies, reads and cache are those of a search without this change. Nothing is stored in either position, so switching back needs no repair.
+
+Switching on is a later step with its own delivery. It changes the default, removes the earlier sort of the picture lane, adds the user note, and needs the rule in the native engine where that engine serves searches.
+
 ## The rule
 
 The input is the final order of a hybrid search restricted to pictures: fused, multiplied by the ranking factors and, when a rerank ran, reranked.
@@ -149,7 +157,7 @@ The walk does not grow with the library. With the shipped weights, only pictures
 
 The rule goes into `search/mod.rs` of `native/read-engine`, in `Run::select`, between the adjusted order and the walk that builds the hits, and only when `only_visual` is set. `search/rank.rs` (`weights`, with its `only_visual` argument) and `search/images.rs` (`lane`, where `alone` sets alpha to 0 so that every picture counts) stay as they are, because the rule takes their order as input. `Passages::extracted` in `search/passage.rs` gives the own text, from which the port still takes the times and labels of a transcript. The engine must prove the order inside each kind, not only the first places of the mixed list. Three searches keep going to Python as they do now: a result joined through a frame or a part, a page that holds readings, and a similarity too close to the chance floor. A page that holds the words only outside its extracted text must be opened there too, so that a page with readings is seen.
 
-The picture lane there must break equal scores by path as well, and the pool of a rerank must follow the section above. The native code is not on `main` yet, so this port waits until it is.
+The picture lane there must break equal scores by path as well, and the pool of a rerank must follow the section above. The port belongs to the step that switches the setting on.
 
 The cases in `tests/fixtures/picture_words/cases.json` hold pictures, similarities, a query, the scores of a stub reranker where one runs, and the expected order, with no term of either engine. The parity tests under `native/` can read the same file. The port takes the released order too: the engine needs the release decision of each page that it checks and each result that it places.
 

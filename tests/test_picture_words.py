@@ -30,11 +30,17 @@ from evermatter import (
     request_budget,
 )
 from evermatter import find as find_module
+from evermatter.governance import egress
 
 CASES = json.loads(
     (Path(__file__).parent / "fixtures" / "picture_words" / "cases.json").read_text(encoding="utf-8")
 )["cases"]
 SHA256 = "a" * 64
+
+
+@pytest.fixture(autouse=True)
+def switched_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EVERMATTER_SEARCH_PICTURE_WORDS", "on")
 
 
 def _series(entry: dict) -> list[dict]:
@@ -209,6 +215,24 @@ def test_an_explained_search_says_which_pictures_hold_the_words(vault: Path, mon
         if {"stage": "words_on_picture"} in hit["ranking_explanation"]["ordering_path"]
     ]
     assert marked == ["greenhouse-sign"]
+
+
+@pytest.mark.parametrize("value", [None, "off", "", "1"])
+def test_the_setting_off_looks_for_no_words(vault: Path, monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
+    if value is None:
+        monkeypatch.delenv("EVERMATTER_SEARCH_PICTURE_WORDS")
+    else:
+        monkeypatch.setenv("EVERMATTER_SEARCH_PICTURE_WORDS", value)
+    for name in ("pages_to_check", "holders", "by_turns"):
+        monkeypatch.setattr(picture_words, name, lambda *_args, _name=name, **_options: pytest.fail(f"{_name} was called"))
+    monkeypatch.setattr(egress, "page_release_filter", lambda *_args: pytest.fail("release was decided before the ranking"))
+    monkeypatch.setattr(egress, "gate_state", lambda root, _state=egress.gate_state, **options: (_state(root, **options)[0], True))
+    case = _case("one-word")
+
+    found = _ask(vault, monkeypatch, case)
+
+    # The picture with the word keeps the place that the word lanes' votes alone give it.
+    assert found == [*case["expected"][1:], "greenhouse-sign"]
 
 
 def _row(text: str) -> SimpleNamespace:

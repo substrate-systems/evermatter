@@ -29,6 +29,11 @@ CLOSED = f"{OPEN}/Closed"
 READERS = pytest.mark.parametrize("who", [EXTERNAL, owner_principal()], ids=["external", "owner"])
 
 
+@pytest.fixture(autouse=True)
+def switched_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EVERMATTER_SEARCH_PICTURE_WORDS", "on")
+
+
 def _write(root: Path, pages: list[tuple[str, dict]], withheld: str, who: RequestPrincipal) -> None:
     """Write pictures that the word lanes rank in the order given, and withhold `withheld` from `who`.
 

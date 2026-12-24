@@ -1139,7 +1139,9 @@ def collect_candidates(
         frame_sources=frame_sources,
     )
     clip_ranking = _eligible(clip_ranking)
-    lexical_members: dict[str, set[str]] | None = {} if media_restricted else None
+    from . import picture_words
+
+    lexical_members: dict[str, set[str]] | None = {} if media_restricted and picture_words.enabled() else None
     bm25_ranking = collapse_frame_children(
         bm25_ranking,
         vault_root,
@@ -1168,8 +1170,6 @@ def collect_candidates(
     # Taken before the visibility guard below withholds votes: what a picture says does not depend on its votes.
     word_pages = []
     if lexical_members:
-        from . import picture_words
-
         word_pages = picture_words.pages_to_check((bm25_ranking, keyword_ranking), lexical_members, picture_release)
         if rows is not None:
             rows.ensure(page for _result, page in word_pages)

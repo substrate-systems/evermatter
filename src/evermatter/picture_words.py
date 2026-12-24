@@ -10,6 +10,7 @@ and notes are words about it and do not count.
 
 from __future__ import annotations
 
+import os
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -39,6 +40,14 @@ MAX_READINGS_OPENED = 32
 STAGE = "words_on_picture"
 
 T = TypeVar("T")
+
+
+def enabled() -> bool:
+    """Whether a search restricted to pictures is led by the words on them, and ranks equal pictures by path.
+
+    Off by default: the search then looks for no words, decides no release ahead of the ranking, and keeps its order.
+    """
+    return os.environ.get("EVERMATTER_SEARCH_PICTURE_WORDS", "off").strip().casefold() == "on"
 
 
 @dataclass(frozen=True)

@@ -2600,9 +2600,10 @@ def find(
     # take a turn (`picture_words.by_turns`). None when release withholds nothing from this caller.
     picture_release: Callable[[str], bool] | None = None
     if pictures_only and mode == "hybrid" and query_norm:
+        from . import picture_words
         from .governance import egress
 
-        if admit_path is not None or egress.gate_state(vault_root)[1]:
+        if picture_words.enabled() and (admit_path is not None or egress.gate_state(vault_root)[1]):
             picture_release = egress.page_release_filter(vault_root)
 
     cache_size = (

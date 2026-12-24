@@ -24,5 +24,12 @@
 
 ## 3. Delivery
 
-- [ ] 3.1 Port the rule to the native engine and run the same cases there, in the same pull request. This waits until the native code is on `main`.
-- [ ] 3.2 Pass the independent review and merge.
+- [x] 3.1 Put the change behind `EVERMATTER_SEARCH_PICTURE_WORDS`, off by default, and show that every reply with the setting off is the one without this change.
+- [ ] 3.2 Pass the independent review and merge the switched-off Python side.
+
+## 4. Switching on, a later delivery
+
+- [ ] 4.1 Port the rule to the native engine and run the same cases there, where that engine serves searches.
+- [ ] 4.2 Change the default of `EVERMATTER_SEARCH_PICTURE_WORDS` to `on` and remove the earlier sort of the picture lane. Then release and check the installed service.
+- [ ] 4.3 Add the user note, titled "Words in your pictures come first": "When you search only your pictures or videos for a word written in one of them, that one now comes first, and photos that show what you describe stay close behind."
+- [ ] 4.4 Synchronise the requirements and archive the change.

@@ -108,7 +108,8 @@ def test_clip_search_ranks_only_the_allowed_artifact_set(vault) -> None:
     assert [hit[0] for hit in hits] == ["allowed.jpg"]
 
 
-def test_equally_similar_pictures_rank_by_path_wherever_the_cut_falls(vault) -> None:
+def test_equally_similar_pictures_rank_by_path_wherever_the_cut_falls(vault, monkeypatch) -> None:
+    monkeypatch.setenv("EVERMATTER_SEARCH_PICTURE_WORDS", "on")
     idx = embeddings.ClipIndex(vault)
     for number in reversed(range(40)):
         idx.upsert(f"photo-{number:02}.jpg", _unit(0) if number % 2 else _unit(1), 1.0)
