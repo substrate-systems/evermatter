@@ -1715,7 +1715,8 @@ _HOLD_READ_SECONDS = 1.0
 _HOLD_COLUMNS = "id, seq, state, error_code, kept_custody, superseded_at, finished_at, generation, principal"
 
 
-def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any, *, window: float) -> Hold:
+def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any, *, window: float,
+               replay: str | None = None) -> Hold:
     """The intake's answer to a call that the intake can keep when it meets its own unknown claim (decision 2).
 
     Two reads look for a row that holds the call: the newest row that names the claim, by `claim_key` or by an open
@@ -1724,6 +1725,8 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
     the call's window from its settlement answers "Saved", and a claim that may still commit answers "Not confirmed
     yet". Any other row, or none, runs the call. The call's reply then names a possible second copy when the save adds
     content, unless every row found has a known outcome. A read that cannot finish answers busy and runs nothing.
+    `replay` is the row of a queued call that asks in its turn: it holds nothing itself, and it waits while another
+    claim may still commit.
     """
     from . import write_intake, write_intake_access, write_intake_pins, write_intake_unknown
 
@@ -1742,8 +1745,8 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
             named = list(conn.execute(f"SELECT {columns} FROM intake INDEXED BY intake_claim_key "
                                       "WHERE claim_key = ? ORDER BY seq DESC LIMIT 1", (claim_key,)))
             if "replay_key" in present:
-                named += conn.execute(f"SELECT {columns}, replay_key FROM intake WHERE replay_key = ? "
-                                      "ORDER BY seq DESC LIMIT 1", (claim_key,)).fetchall()
+                named += conn.execute(f"SELECT {columns}, replay_key FROM intake WHERE replay_key = ? AND id IS NOT ? "
+                                      "ORDER BY seq DESC LIMIT 1", (claim_key, replay)).fetchall()
             else:
                 named = [{**dict(row), "replay_key": None} for row in named]
             named = sorted(named, key=lambda row: -row["seq"])[:1]
@@ -1777,6 +1780,8 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
                 keys = tuple(key for key in write_intake_unknown.claims_of(root, row, deadline=deadline)
                              if key != claim_key)
                 if keys and write_intake_unknown.stands(root, keys, deadline)[0] == "open":
+                    if replay is not None:
+                        raise _hold_unreadable()
                     return Hold(not_confirmed_yet(title))
             except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
                 raise _hold_unreadable() from error
@@ -1806,7 +1811,7 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
             read_first = row["read_first"] and marked_at is not None and marked_at + window > now
         if read_first:
             ref = None
-            if row["id"] in owned_refs:
+            if replay is None and row["id"] in owned_refs:
                 from .governance.principal import effective_principal
 
                 write_intake._check_login(effective_principal(), write=True, exact=True, record_delivery=True)
