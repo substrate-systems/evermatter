@@ -5,7 +5,7 @@
 //! in base32, lower case and without padding. It is not signed. A decoder accepts only the bytes that `encode` writes,
 //! because it encodes the cursor it read and compares.
 //!
-//! No search calls this yet, so outside the tests the code is dead.
+//! No search continues a page yet, so outside the tests the decoder is dead.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::{BTreeMap, HashSet};

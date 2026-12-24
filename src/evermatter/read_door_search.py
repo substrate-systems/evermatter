@@ -84,6 +84,9 @@ def packed(root: Path, answer: read_engine_client.EngineReply, shown: list[str],
     asked."""
     if not arguments.get("deep"):
         return answer.reply
+    if not answer.reply.keys().isdisjoint(("more_may_match", "total")):
+        # The worker pages no deep search: it packs the first hits and says nothing of the rest.
+        raise Pass("deep_paging")
     from . import commands
 
     if commits(root) != before:

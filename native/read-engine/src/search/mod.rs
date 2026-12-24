@@ -68,8 +68,6 @@ use values::Found;
 
 /// The query length from which the worker may rerank (`find_policy.should_rerank`).
 const RERANK_WORDS: usize = 5;
-/// The largest page of a search (`ranked_paging.POOL_DEPTH`).
-const MOST_HITS: i64 = 100;
 /// `CandidateBundle.neutral_prefix`: the first places of the ranking without the type factors.
 const NEUTRAL: usize = 3;
 /// `page_citations.RECALL_CITATIONS` and `_HIT_ITEM`: how many citations a hit names, and what it says of each.
@@ -127,7 +125,6 @@ pub struct State {
     visual_kinds: HashSet<String>,
     /// Whether the vocabularies are bound to instances (`vocabulary.instances.configuration`).
     instances: bool,
-    #[allow(dead_code)] // no page is cut yet
     paging: Paging,
 }
 
@@ -135,7 +132,6 @@ pub struct State {
 /// caller's surface cannot search.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct Paging {
     /// How deep the ranking of a continued page is read, which is also the largest page (`ranked_paging.POOL_DEPTH`).
     depth: i64,
@@ -146,10 +142,43 @@ struct Paging {
     more_changed: Option<Vec<String>>,
     /// The step when the ranking has no deeper pool.
     narrow: Option<String>,
-    /// The steps of a complete list.
+    /// The steps of a complete list, which the engine does not serve yet.
+    #[allow(dead_code)]
     list_more: Option<String>,
+    #[allow(dead_code)]
     list_more_changed: Option<String>,
+    #[allow(dead_code)]
     list_changed: Option<String>,
+}
+
+impl Paging {
+    /// The page that a request asks for. Its digest names every argument that decides the ranking as `op_find` gets it,
+    /// so an empty list and none are two requests.
+    fn page(&self, args: &Value, limit: i64) -> Result<paging::Page, Reason> {
+        let mut fields = self.defaults.clone();
+        let options = args.get("options").and_then(Value::as_object);
+        for (name, value) in args.as_object().into_iter().chain(options).flatten().filter(|(_, value)| !value.is_null()) {
+            if let Some(field) = fields.get_mut(name) {
+                *field = J::deserialize(value).map_err(|_| Reason::ArgsUnported)?;
+            }
+        }
+        fields.insert("limit".to_owned(), J::Int(limit));
+        let fields: Vec<(&str, J)> = fields.iter().map(|(name, value)| (name.as_str(), value.clone())).collect();
+        let request = paging::ranked_request_digest(&fields, &[], false);
+        let size = usize::try_from(limit.clamp(1, self.depth)).map_err(|_| Reason::BadFrame)?;
+        Ok(paging::Page { request, size, cursor: None })
+    }
+
+    /// The step that a page of `shown` hits asks for. None when the surface cannot search.
+    fn step(&self, next: paging::Next, shown: usize) -> Result<Option<J>, Reason> {
+        let count = shown.max(1).to_string();
+        let text = match next {
+            paging::Next::Narrow => self.narrow.clone(),
+            paging::Next::More { changed: false } => self.more.as_ref().map(|text| text.join(&count)),
+            paging::Next::More { changed: true } => self.more_changed.as_ref().map(|text| text.join(&count)),
+        };
+        text.map(|text| Moves::step(&text)).transpose()
+    }
 }
 
 impl State {
@@ -248,6 +277,7 @@ pub struct Admitted {
     read: read::State,
     search: State,
     query: Query,
+    page: paging::Page,
     /// The person or the thing that the query asks for by a noun.
     cue: Option<referents::Cue>,
     /// The query's vector; none while the encoder loads.
@@ -306,6 +336,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
         return Err(Reason::VectorLane);
     }
     let asked = arguments(&request.args, search.default_limit)?;
+    let page = search.paging.page(&request.args, asked.limit)?;
     let mut query = Query::parse(&asked.query, asked.limit, search.release_gate.unwrap_or(0))?;
     query.never_rerank = asked.never_rerank;
     query.full = asked.full;
@@ -324,7 +355,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     let vector = encoded(search.vectors.as_ref().map(|vectors| &vectors.encoder), Reason::VectorLane)?;
     let pictures = search.images.as_ref().and_then(|images| images.encoder.as_ref());
     let pictured = encoded(pictures.filter(|_| resident.pictured()), Reason::ImageLane)?;
-    Ok(Admitted { read, search, query, cue, vector, pictured })
+    Ok(Admitted { read, search, query, page, cue, vector, pictured })
 }
 
 /// `search_memory`'s arguments (`public_tools.SearchMemory`) that the port applies.
@@ -431,7 +462,7 @@ pub fn serve(
     window: &mut Window,
     resident: &Arc<Resident>,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, query, cue, vector, pictured } = admitted;
+    let Admitted { read: state, search, query, page, cue, vector, pictured } = admitted;
     let control = window.control();
     // Whatever is missing loads beside the rest, so that one refusal warms all of it.
     let mut cold = false;
@@ -536,6 +567,7 @@ pub fn serve(
         reader: &reader,
         search,
         query,
+        page,
         cue: cue.as_ref(),
         pages: &pages,
         eligible: eligible.as_ref(),
@@ -699,6 +731,7 @@ struct Run<'a> {
     reader: &'a Reader<'a>,
     search: &'a State,
     query: &'a Query,
+    page: &'a paging::Page,
     cue: Option<&'a referents::Cue>,
     pages: &'a Pages<'a>,
     /// The pages that pass the caller's filters; none without one.
@@ -1248,21 +1281,45 @@ impl Run<'_> {
         Ok(if search.passages.quotable(&stored.body)? { Some(text.chars().collect()) } else { None })
     }
 
+    /// Cuts the page that the request asks for from the ranking: what its reply says of the rest, and the hits that it
+    /// shows. No other hit is read any further.
+    fn cut(&self, order: Vec<Place>, selected: Vec<Selected>) -> (Option<paging::Cut>, Vec<Place>, Vec<Selected>) {
+        let depth = usize::try_from(self.search.paging.depth).unwrap_or(0);
+        let digest = |place: &Place| {
+            paging::hit_digest(&match place {
+                Place::Page(at) => paging::identity(None, &selected[*at].path, false),
+                Place::Dataset(at) => paging::identity(None, &self.found[*at].original, true),
+            })
+        };
+        let ranking: Vec<String> = order.iter().map(digest).collect();
+        let cut = self.page.cut(&ranking, selected.len() >= depth, depth);
+        let places = cut.as_ref().map_or_else(|| (0..order.len()).collect(), |cut| cut.shown.clone());
+        let mut held: Vec<Option<Selected>> = selected.into_iter().map(Some).collect();
+        let mut pages = Vec::new();
+        let mut shown = Vec::new();
+        for place in places {
+            match order[place] {
+                Place::Page(at) => {
+                    shown.push(Place::Page(pages.len()));
+                    pages.extend(held[at].take());
+                }
+                Place::Dataset(at) => shown.push(Place::Dataset(at)),
+            }
+        }
+        (cut, shown, pages)
+    }
+
     fn render(
         &self,
         request: &Request,
-        mut selected: Vec<Selected>,
+        selected: Vec<Selected>,
         ranks: &Ranks,
         revision: Option<i64>,
     ) -> Result<Reply, Reason> {
         let Run { reader, search, query, pages, .. } = *self;
         // Python cuts the pages and the datasets together at the caller's own limit, which can be more than a lane gives.
         let order = fused(selected.len(), self.found.len(), usize::try_from(query.asked).unwrap_or(query.shown));
-        // Python says that a full page may have more after it: not ported.
-        if order.len() as i64 >= query.asked.min(MOST_HITS) {
-            return Err(Reason::NotPorted);
-        }
-        selected.truncate(order.iter().filter(|place| matches!(place, Place::Page(_))).count());
+        let (cut, order, selected) = self.cut(order, selected);
         // A vault without collections says nothing of citations.
         let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
         let citations = if kept { Some(Citations::open(reader.conn, reader.control)?) } else { None };
@@ -1447,12 +1504,14 @@ impl Run<'_> {
             records.push(Record { unit: path.clone(), path, revision, fragment: String::new(), whole: false });
         }
         let count = hits.len();
-        let summary = match count {
-            0 => "Found no matches.".to_owned(),
-            1 => "Found 1 match.".to_owned(),
+        let summary = match (&cut, count) {
+            (Some(cut), _) => cut.summary(),
+            (_, 0) => "Found no matches.".to_owned(),
+            (_, 1) => "Found 1 match.".to_owned(),
             _ => format!("Found {count} matches."),
         };
         let mut reply = vec![("user_summary".to_owned(), J::Str(summary)), ("hits".to_owned(), J::Arr(hits))];
+        reply.extend(cut.iter().flat_map(|cut| cut.fields(&self.page.request)));
         if let Some((block, named)) = self.referents(&order, &selected, ranks)? {
             reply.push(("referents".to_owned(), block));
             for entity in named {
@@ -1468,7 +1527,16 @@ impl Run<'_> {
         if !pages.behind()?.is_empty() {
             reply.push(("notice".to_owned(), J::str(&search.behind)));
         }
-        let step = if count == 0 { Some(Moves::step(&search.moves.miss)?) } else { own.or(linked) };
+        // `read_next_action.state`: a file to look at comes before the next page, and an empty page behind others missed
+        // nothing.
+        let step = match (own.or(linked), cut.as_ref().and_then(paging::Cut::next)) {
+            (Some(view), _) => Some(view),
+            (None, Some(next)) => search.paging.step(next, count)?,
+            (None, None) if count == 0 && !cut.as_ref().is_some_and(paging::Cut::continued) => {
+                Some(Moves::step(&search.moves.miss)?)
+            }
+            (None, None) => None,
+        };
         if let Some(step) = step {
             reply.push(("next_action".to_owned(), step));
         }
