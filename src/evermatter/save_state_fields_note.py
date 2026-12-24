@@ -22,6 +22,7 @@ from . import (
 
 #: The keys of a verdict on a page (`governed_value`), of a page's title, and of a manifest's saved views (`kept_field`).
 #: The page schema fixes them.
+# nosemgrep: ep-word-set -- field names that the page schema fixes, no words of a person
 _WORKED_OUT = frozenset({"outcome", "title", "views"})
 
 

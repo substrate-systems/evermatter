@@ -34,6 +34,7 @@ from .governance import artifact_census
 from .planning_values import PlanningValues
 from .vault_store import read
 
+# nosemgrep: ep-word-set -- the three standing fields of the planning schema, no words of a person
 STANDING = ("lifecycle", "commitment", "horizon")
 
 
