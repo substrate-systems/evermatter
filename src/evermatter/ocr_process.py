@@ -245,7 +245,8 @@ def run(command: Sequence[str], limit: Limit, *, env: Mapping[str, str] | None =
                     if idle >= _IDLE_LOOKS:
                         raise Stopped(f"stopped because it did no work over {idle} looks", spent)
                     if now - seen >= limit.processor * _UNMEASURED_LIMITS:
-                        raise Stopped("stopped by the clock, because nothing measured its work", spent)
+                        # Work that nobody measured counts as the whole limit: a caller that adds up passes ends too.
+                        raise Stopped("stopped by the clock, because nothing measured its work", limit.processor)
                     if limit.until is not None and now >= limit.until:
                         raise Stopped("stopped at the end of the time that its job has", spent, of_job=True)
         except BaseException:

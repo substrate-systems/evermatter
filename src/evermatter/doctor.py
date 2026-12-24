@@ -2664,7 +2664,8 @@ def _check_incomplete_readings(vault_root: Path | None) -> DoctorCheck | None:
         if not store_mode.store_mode_for_reads(vault_root):
             return None  # without the store's index only a read of every page can tell
         with read.snapshot(vault_root) as view:
-            marked = view.pages_with_text("extracted_by", ocr_facts.INCOMPLETE_MARK)
+            # Only the current page of an original names it; the page of an earlier extraction does not.
+            marked = view.pages_with_text("extracted_by", ocr_facts.INCOMPLETE_MARK, beside="evidence_file")
     except (OSError, sqlite3.Error, OpError):
         return None
     paths = [path for path, engine in marked if ocr_facts.ocr_text_incomplete(engine)]

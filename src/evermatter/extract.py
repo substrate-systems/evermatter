@@ -166,7 +166,9 @@ class ExtractResult:
         """
         text = self.text.strip()
         if self.ocr is not None and self.ocr.incomplete:
-            return with_incomplete_notice(text, self.ocr.incomplete)
+            from . import ocr_models
+
+            return with_incomplete_notice(text, self.ocr.incomplete, listed=ocr_models.reads_with_a_list())
         if text or (self.ocr is not None and self.ocr.low_confidence_text):
             return text
         return NO_TEXT_DETECTED
@@ -2027,7 +2029,7 @@ def _extract_pdf(path: Path, *, start: ReadingStart | None = None) -> ExtractRes
     if stopped_pages:
         # Nothing stores the warnings, so the text and the label say it as well.
         cause = LIMIT if start is None or start.factor == 1 else LARGER_LIMIT
-        text, engine = with_incomplete_notice(text, cause, stopped_pages), incomplete_engine(engine, cause)
+        text, engine = with_incomplete_notice(text, cause, stopped_pages), incomplete_engine(engine)
     return ExtractResult(text=text, media_type="pdf", engine=engine, warnings=warnings)
 
 

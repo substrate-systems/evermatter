@@ -159,6 +159,8 @@ _FOLLOWER_RECHECK_SECONDS = 5.0
 _CONTRACT_ABSENT_RECHECK_SECONDS = 300.0
 #: The part of the watchdog's time (`media_brakes`) that the OCR of one picture may take.
 _READING_SHARE = 0.75
+#: The waits between the tries to record a result in a busy ledger; each try has the ledger's own wait as well.
+_RESULT_WAITS_SECONDS = (1, 2, 4, 8, 16, 32)
 _TRANSIENT_EXIT_CODE = 75
 _LOCK_UNAVAILABLE_EXIT_CODE = 76
 #: The child hit its data-segment limit. Under the brakes every child runs one job
@@ -797,7 +799,6 @@ class MediaWorker:
                         "another release to the queue",
                         crash_returns,
                     )
-                self._store.enter_release(__version__)
                 # Read here, converged on the supervisor thread: presenting a dropped
                 # job as pending writes its sidecar, which must not hold up startup.
                 self._engine_waits = self._store.engine_waits()
@@ -1022,6 +1023,22 @@ class MediaWorker:
             raise offload_error
         return outcome
 
+    def _record_result(self, job: _Job, **result: Any) -> bool:
+        """Hand a result to the parent (`MediaJobStore.record_result`), and outlast a busy ledger for a while.
+
+        What this process computed is lost with it. A ledger that stays busy raises, and the job is deferred.
+        """
+        assert self._store is not None
+        for wait in _RESULT_WAITS_SECONDS:
+            try:
+                return self._store.record_result(job, **result)
+            except (sqlite3.Error, OpError) as busy:
+                if not _ledger_busy(busy):
+                    raise
+                log.warning("the ledger is busy; the result of %s waits %.0fs (%s)", job.binary_path.name, wait, busy)
+            time.sleep(wait)
+        return self._store.record_result(job, **result)
+
     def _hands_work_to_parent(self) -> bool:
         """Whether this process, a child with a job ledger, cannot commit to the vault's store and leaves that to the parent."""
         from .vault_store import media as store_media
@@ -1040,7 +1057,7 @@ class MediaWorker:
         expected_binary = self._identity(job)
         if expected_binary is None:
             return None  # the offload itself says what it found, as before
-        if not self._store.record_result(
+        if not self._record_result(
             job,
             kind="offload",
             sidecar_before_hash=content_hash(""),  # an offload reads no sidecar; the result requires the field
@@ -1092,7 +1109,7 @@ class MediaWorker:
             before, _guard = read_guarded_text(self._vault_root, job.sidecar_path)
         except (OSError, UnicodeError, PathGuardError):
             return _ProcessOutcome(_COMPLETE)
-        if identity is None or not self._store.record_result(
+        if identity is None or not self._record_result(
             job,
             kind="links",
             sidecar_before_hash=content_hash(before),
@@ -1253,12 +1270,8 @@ class MediaWorker:
             )
         reads_pages = job.media_type in {"image", "pdf"}
         if reads_pages and self._store is not None and job.id is not None and media_engines.stage_available("image"):
-            # Outside the block below: a busy ledger returns the job and never fails the file.
-            try:
-                begun = self._store.begin_reading(job)
-            except sqlite3.OperationalError as busy:
-                raise OpError("MUTATION_BUSY", f"the media ledger is busy: {busy}") from busy
-            if not begun:
+            # Outside the block below: a busy ledger returns the job (`run_child`) and never fails the file.
+            if not self._store.begin_reading(job):
                 return _ProcessOutcome(_STALE, "the job was claimed again")
         try:
             if job.diarize is not None and not media_engines.stage_enabled(job.media_type):
@@ -1368,9 +1381,11 @@ class MediaWorker:
             return self._publication_outcome(committed, FAILED, error)
         except ocr_models.OcrStopped as e:
             log.warning("no OCR pass read %s within its limits: %s", job.binary_path.name, e)
-            if self._store is not None and job.media_type == "image" and job.reading_factor == 1 and not job.reading_stopped:
+            # One more try only where it can end otherwise: after a hang, or the short way first in the time of a job.
+            another = job.reading_factor == 1 and not job.reading_stopped and (e.of_job or not e.used_up)
+            if self._store is not None and job.media_type == "image" and another:
                 return _ProcessOutcome(
-                    _RETURNED, "ReadingStopped: the reading reached its time limit; it is tried once more",
+                    _RETURNED, "ReadingStopped: the reading was stopped before it read a word; it is tried once more",
                     reading_stopped=ocr_facts.JOB_TIME if e.of_job else ocr_facts.LIMIT,
                 )
             cause = ocr_facts.LARGER_LIMIT if job.reading_factor == media_jobs.REQUESTED_TIME else ocr_facts.LIMIT
@@ -1514,7 +1529,7 @@ class MediaWorker:
             if binary_changed and not sidecar_changed:
                 if self._store is not None:
                     current_identity = self._identity(job)
-                    if current_identity is not None and self._store.record_result(
+                    if current_identity is not None and self._record_result(
                         job,
                         kind="pending",
                         sidecar_before_hash=expected_sidecar,
@@ -1565,7 +1580,7 @@ class MediaWorker:
         reprocess = self._reprocesses_completed(job)
         kept = reprocess and _has_whole_text(claimed_content)
         error = media_jobs.READING_KEPT_ERROR if kept else media_jobs.READING_LIMIT_ERROR
-        action = media_jobs.reading_limit_action(cause, reprocess=reprocess)
+        action = media_jobs.reading_limit_action(cause, media_type=job.media_type, reprocess=reprocess)
         reason, context = media_jobs.READING_LIMIT, cause
         config = media_brakes.settings() if cause == ocr_facts.JOB_TIME and not partial else None
         if config is not None:
@@ -2119,7 +2134,7 @@ class MediaWorker:
                 payload["replaces"] = replaces
             if supplied is not None:
                 payload["supplied"] = supplied.payload()
-            return self._store.record_result(
+            return self._record_result(
                 job,
                 kind="extraction",
                 sidecar_before_hash=expected_sidecar,
@@ -2320,7 +2335,7 @@ class MediaWorker:
             }
             if presented_pending:
                 payload["presented_state"] = media_jobs.PENDING
-            return self._store.record_result(
+            return self._record_result(
                 job,
                 kind="failure",
                 sidecar_before_hash=expected_sidecar,
@@ -2756,7 +2771,7 @@ class MediaWorker:
                     for sample in parent_clip_samples
                 ],
             }
-            recorded = self._store.record_result(
+            recorded = self._record_result(
                 job,
                 kind="scene_frames",
                 sidecar_before_hash=content_hash(content),
@@ -4018,12 +4033,8 @@ class MediaWorker:
         return queued
 
     def _scan_pending_ocr(self) -> int:
-        """Re-enqueue every `extracted_by: pending` sidecar under the KB. Returns count.
-
-        The first run under a new release also queues each picture whose reading crashes cut, by the label of its
-        text: the release may carry the repair. The walk reads those pages in any case.
-        """
-        from . import media_processing, originals, serving_vault
+        """Re-enqueue every `extracted_by: pending` sidecar under the KB. Returns count."""
+        from . import media_processing, originals
 
         kb = managed_root(self._vault_root)
         if not kb.is_dir():
@@ -4031,11 +4042,6 @@ class MediaWorker:
         n = 0
         skipped_strays = 0
         pending_parents: dict[str, bool] = {}  # insertion-ordered dedup
-        # With the OCR engine off, or a vault that takes no new work, a later start asks again.
-        crash_cuts = (
-            self._store is not None and media_engines.stage_enabled("image")
-            and not serving_vault.frozen(self._vault_root) and self._store.crash_cuts_due(__version__)
-        )
         # A request runs ahead of each file when the start-up scan runs as a bulk pass.
         for sidecar in foreground_priority.yielding_in_bulk(iter_kb_files(kb)):
             if sidecar.suffix.lower() != ".md":
@@ -4048,8 +4054,6 @@ class MediaWorker:
                 continue
             head = text[:800]
             if _PENDING_MARKER not in head:
-                if crash_cuts and ocr_facts.CRASHES_PART in text:
-                    n += self._read_crash_cut_again(sidecar, text)
                 continue
             ef = _EVIDENCE_FILE_RE.search(head)
             if not ef:
@@ -4086,8 +4090,6 @@ class MediaWorker:
                     pm = re.search(r"(?m)^parent_media:\s*(.+?)\s*$", head)
                     if pm:
                         pending_parents[pm.group(1).strip()] = True
-        if crash_cuts:
-            self._store.crash_cuts_queued(__version__)
         # Deduped parent re-embeds AFTER the pending frame children above, so
         # semantic segmentation re-runs once their OCR completes (gate on only).
         if pending_parents and semantic_segments.semantic_segments_enabled():
@@ -4113,19 +4115,6 @@ class MediaWorker:
                 skipped_strays,
             )
         return n
-
-    def _read_crash_cut_again(self, sidecar: Path, text: str) -> int:
-        """Queue one full reading of the picture of `sidecar` when crashes cut its last one; how many it queued."""
-        fields = parse_frontmatter(text)[0]
-        binary = self._vault_root / str(fields.get("evidence_file") or "")
-        if not ocr_facts.cut_by_crashes(fields.get("extracted_by")) or not _is_canonical_sidecar(sidecar, binary):
-            return 0
-        assert self._store is not None
-        queued = self._store.request_extraction(
-            _Job(binary_path=binary, sidecar_path=sidecar, media_type="image"), None, None,
-            reprocess=True, after_release=__version__,
-        )
-        return int(queued is not None)
 
     def _scan_unindexed_images(self) -> int:
         """CLIP-queue KB images that have a sidecar but aren't indexed yet.
@@ -4345,6 +4334,8 @@ def run_child(
     #: The jobs this child returned to pending for that reason; it asks the GPU about each only once.
     deferred_for_gpu: set[int] = set()
     supervisor_recovers = False
+    #: The job in hand, from its claim to the last write that ends it.
+    claimed: _Job | None = None
 
     def budget_of(job: _Job) -> media_brakes.Budget:
         assert config is not None
@@ -4377,6 +4368,7 @@ def run_child(
         # cost every child start an interpreter that loads torch.
         extract.log_diarization_readiness(vault_root)
         while _parent_alive(parent_pid):
+            claimed = None
             now = _clock()
             signature = _job_store_signature(store)
             settled = (
@@ -4413,6 +4405,7 @@ def run_child(
                     return 0
                 time.sleep(min(0.25, idle_seconds))
                 continue
+            claimed = job
             if job.id in deferred_for_gpu:
                 # The claim skips speech work once the GPU is busy; a job back here anyway would spin.
                 store.defer(job, free_hydration_slot=True)
@@ -4503,6 +4496,8 @@ def run_child(
                     log.exception("media child job crashed: %s", job.binary_path)
                 fail(job, error)
             except Exception as exc:  # noqa: BLE001 - preserve worker availability
+                if _ledger_busy(exc):
+                    raise
                 log.exception("media child job crashed: %s", job.binary_path)
                 assert job.id is not None
                 fail(job, f"{type(exc).__name__}: {exc}")
@@ -4582,6 +4577,18 @@ def run_child(
                 return 0
         log.info("media worker: parent exited; child stopping")
         return 0
+    except (sqlite3.Error, OpError) as busy:
+        if claimed is None or not _ledger_busy(busy):
+            raise
+        # Another process holds the ledger, which is no fault of the job, whichever of its writes met it.
+        log.warning("media worker: deferred %s; the ledger is busy: %s", claimed.binary_path, busy)
+        try:
+            store.defer(claimed)
+        except (sqlite3.Error, OpError) as still:
+            if not _ledger_busy(still):
+                raise
+            supervisor_recovers = True  # the row stays claimed, and the supervisor returns it after this process
+        return _TRANSIENT_EXIT_CODE
     finally:
         if not supervisor_recovers:
             store.clear_worker(os.getpid())

@@ -2043,16 +2043,23 @@ def test_the_doctor_does_not_report_the_notes_it_names_as_the_total(stored, flag
 
 def test_the_doctor_counts_the_incomplete_texts_and_names_the_first_of_them(stored, selected_store, store_thread, monkeypatch):
     """Catches an owner who cannot learn which texts a stopped reading left incomplete without opening every page."""
-    from evermatter import doctor
+    from evermatter import doctor, prior_extraction
 
     monkeypatch.setattr(doctor, "_INCOMPLETE_SHOWN", 2)
-    page = "---\ntype: source\nmedia_type: image\nextracted_by: {engine}\n---\n\n# Evidence\n"
+    page = f"---\ntype: source\nmedia_type: image\nevidence_file: {NOTES}/a.png\nextracted_by: {{engine}}\n---\n\n# Evidence\n"
     put_page(store_thread, f"{NOTES}/whole.png.md", page.format(engine="ocr-v1:1:tesseract").encode())
+    for number in (1, 2):  # what a reprocess keeps of the incomplete texts that it replaced
+        prior = prior_extraction.render(
+            page.format(engine="ocr-v1:1:tesseract+incomplete"), artifact_name="whole.png",
+            sidecar_link=f"{NOTES}/whole.png", ordinal=number, date_iso="2026-01-01", text="harbour",
+        )
+        assert "tesseract+incomplete" in prior
+        put_page(store_thread, f"{NOTES}/whole.png.prior-{number}.md", prior.encode())
     put_page(store_thread, f"{NOTES}/quoted.md", "---\ntype: note\nextracted_by: a+incomplete\n---\n\n# Note\n".encode())
     assert doctor._check_incomplete_readings(stored).message.startswith("No picture or document")
 
     names = [f"{NOTES}/cut-{number}.png.md" for number in range(3)]
-    for name, engine in zip(names, ("tesseract+incomplete", "ocr-v1:1:tesseract+incomplete+crashes", "pdfium+tesseract+incomplete"), strict=True):
+    for name, engine in zip(names, ("tesseract+incomplete", "ocr-v1:1:tesseract+incomplete", "pdfium+tesseract+incomplete"), strict=True):
         put_page(store_thread, name, page.format(engine=engine).encode())
     check = doctor._check_incomplete_readings(stored)
 

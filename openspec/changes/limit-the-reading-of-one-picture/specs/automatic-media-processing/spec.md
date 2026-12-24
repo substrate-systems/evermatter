@@ -2,7 +2,7 @@
 
 ### Requirement: Reading One Picture Has A Limit
 
-Each OCR pass SHALL have a limit in processor time that grows with the number of models and the picture's size, up to a ceiling. Script detection and all Tesseract passes of one picture SHALL share the time of two passes. A pass that reaches its limit or hangs SHALL be ended together with every process that it started. A pass hangs when its processor time does not grow over ten minutes of looks; the looks are counted, not the clock. A look that cannot measure SHALL NOT count as one without work.
+Each OCR pass SHALL have one fixed limit in processor time, 1,800 seconds, whatever its models and its picture. Script detection SHALL have 300 seconds, and with all passes of one picture the time of two passes. A pass that reaches its limit or hangs SHALL be ended together with every process that it started. A pass hangs when its processor time does not grow over ten minutes of looks; the looks are counted, not the clock. A look that cannot measure SHALL NOT count as one without work.
 
 #### Scenario: A healthy pass
 
@@ -66,7 +66,7 @@ When the pass with all listed models reaches its limit, the picture SHALL be rea
 
 ### Requirement: An Incomplete Reading Says So
 
-The page of an incomplete reading SHALL open its extracted text with a line that says that the text is incomplete, what cut the reading and what can read the rest. The line SHALL offer more time only when the larger limit was not used yet. Its engine label SHALL carry the part `incomplete`. The media status and the label of a search result, governed or not, SHALL say that the text is incomplete. No search SHALL read the line.
+The page of an incomplete reading SHALL open its extracted text with a line that says that the text is incomplete, what cut the reading and what can read the rest. It SHALL offer more time only when the larger limit was not used yet. Its engine label SHALL carry the part `incomplete`. The media status and the label of a search result, governed ones with the full text included, SHALL say that the text is incomplete. No search SHALL read the line.
 
 #### Scenario: A person or an agent meets the text
 
@@ -81,7 +81,8 @@ The page of an incomplete reading SHALL open its extracted text with a line that
 #### Scenario: The larger limit was used
 
 - **WHEN** a reading with four times the limit, or one that the time for its job ended, is incomplete
-- **THEN** the line offers no more time and names fewer listed models and a smaller or cut picture
+- **THEN** the line offers no more time and names a smaller or cut picture or page
+- **AND** it names fewer listed models only for a picture that the larger limit stopped, where a list of models is used
 
 #### Scenario: A search names a word of the line
 
@@ -112,30 +113,32 @@ A scanned page that loses a pass to a limit SHALL keep the text of its finished 
 - **WHEN** no pass over any page of a scanned document ends within its limit
 - **THEN** the job is blocked as `reading_limit`
 
-### Requirement: Repeated Failures Lead To The Short Way And Then To A Person
+### Requirement: A Picture That Cannot Be Read Within Its Limits Waits For A Person
 
-After two crashes of the media process under one release, or a try in which no pass ended within the limits, the next reading of a picture SHALL take the short way. After a second such try the job SHALL be blocked as `reading_limit`, with its reason and the action that starts it again. A media ledger that another process holds SHALL defer the job and SHALL NOT fail it.
+A picture whose reading used the time of a whole pass and gave no text SHALL be blocked at once as `reading_limit`, with its reason and the action that starts it again. One whose passes ended before that, by a hang or the end of the job's time, SHALL be read once more, the short way, and then blocked. A media ledger that another process holds SHALL defer the job at any of its writes and SHALL NOT fail it.
 
-#### Scenario: Two crashes
+#### Scenario: A picture uses its whole time
 
-- **WHEN** the media process crashed twice under one picture in one release
-- **THEN** the next try reads the picture with the models of its detected script only
-
-#### Scenario: A release may have repaired the crash
-
-- **WHEN** another release starts and returns a picture that crashes had blocked
-- **THEN** its first try reads the picture with all listed models
+- **WHEN** the passes over a picture reach their limits and none gives a text
+- **THEN** the job is blocked after this one try
+- **AND** no later start and no new release reads the picture again by itself
 
 #### Scenario: Two tries read nothing
 
-- **WHEN** no pass ends within the limits in two tries
+- **WHEN** every pass over a picture hangs in two tries
 - **THEN** the job and the page are blocked, name the limit as the reason and tell the person how to read the file again
 - **AND** the picture is not read again by itself
 
 #### Scenario: Another process holds the ledger
 
 - **WHEN** a picture was read and the ledger is busy when its result is recorded
-- **THEN** the job returns to the queue without an error
+- **THEN** the media process waits for the ledger for a while and records the result
+- **AND** when the ledger stays busy, the job returns to the queue without an error
+
+#### Scenario: The ledger is held after the text was stored
+
+- **WHEN** the text is on the page and the ledger is busy when the job ends
+- **THEN** the next try ends the job without another reading
 
 ### Requirement: A Reading That A Person Asks For Has More Time
 
@@ -165,7 +168,7 @@ A retry or a reprocess request SHALL read the file the full way with four times 
 
 ### Requirement: Restarts That Cut A Reading Hold No Other File Up
 
-A restart that cuts a reading SHALL be counted on its job and SHALL NOT count as a try. Among jobs of the same rank the queue SHALL take those with fewer cuts first. From the third cut a picture SHALL take the short way. No number of restarts SHALL block it. A finished reading or a new release SHALL clear the count, and the media status SHALL name it while it is not 0.
+A restart that cuts a reading SHALL be counted on its job and SHALL NOT count as a try. Among jobs of the same rank the queue SHALL take those with fewer cuts first. From the third cut a picture SHALL take the short way. No number of restarts SHALL block it. Only a finished reading or a person's request SHALL clear the count, and the media status SHALL name it while it is not 0.
 
 #### Scenario: A restart cuts a reading
 
@@ -177,15 +180,10 @@ A restart that cuts a reading SHALL be counted on its job and SHALL NOT count as
 - **WHEN** a third restart cut the reading of a picture
 - **THEN** its next reading takes the short way, and the page names the restarts when the text is incomplete
 
-### Requirement: A New Release Reads What Crashes Cut Once More
+#### Scenario: Upgrades cut a reading
 
-The first start of another release SHALL read each picture whose incomplete text names crashes once more with all listed models and the usual limits. One more crash under that release SHALL lead to the short way again. It SHALL find these pictures in the scan that each start makes over the media pages.
-
-#### Scenario: A new release starts
-
-- **WHEN** another release starts and a page's engine label says that crashes cut its reading
-- **THEN** the picture is queued once for a full reading
-- **AND** later starts of that release do not queue it again
+- **WHEN** each start of a new release cuts the reading of the same picture again
+- **THEN** the cuts add up as those of other restarts do
 
 ## MODIFIED Requirements
 
