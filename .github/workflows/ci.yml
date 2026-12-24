@@ -1025,6 +1025,8 @@ jobs:
       # The full run at the release PR's base already built the engine at that tree.
       - name: Build and verify the optional read engine
         if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        # An engine that hangs ends here and not at the six hours that a job has.
+        timeout-minutes: 90
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/native-target
         run: |
