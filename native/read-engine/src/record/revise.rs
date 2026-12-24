@@ -97,9 +97,6 @@ pub fn wanted(
     }
     let rules: Rules = super::stated(request, "fields")?;
     require(added.iter().all(|(name, _)| fields::is_plain(name) && !rules.reserved.contains(name)), ArgsUnported)?;
-    let is_known = "SELECT EXISTS(SELECT 1 FROM txns WHERE request_id=?||?)";
-    let is_known: bool = store.query_row(is_known, [&request.given.request_id, STEP], |row| row.get(0))?;
-    require(!is_known, ArgsUnported)?;
     if request.args.get("item").is_some() && target.profile == Profile::Records {
         // Python declares the fields in the order of `new_fields`, which a list keeps. The names of the item, whose order
         // the frame loses, must still be the ones that the caller wrote.
@@ -206,6 +203,11 @@ fn size(spec: &Spec) -> usize {
     1 + spec.properties.iter().flatten().map(|(_, spec)| size(spec)).sum::<usize>() + spec.items.as_deref().map_or(0, size)
 }
 
+/// Whether the collection keeps a row that was refused. Python judges it by the new fields, and may refuse them for it.
+fn keeps_refused(store: &Connection, id: &str) -> rusqlite::Result<bool> {
+    store.query_row("SELECT EXISTS(SELECT 1 FROM held_candidates WHERE collection_id=?)", [id], |row| row.get(0))
+}
+
 /// Whether the collection has nothing beside its rows and pages that a revision checks or writes again
 /// (`writer._prepare_revision`, `index_migrations.prepare_manifest`).
 fn is_simple(store: &Connection, target: &Target) -> Result<(), Refusal> {
@@ -214,8 +216,7 @@ fn is_simple(store: &Connection, target: &Target) -> Result<(), Refusal> {
     // What a row has beside it that marks nothing itself. Python writes a row with marks of its own again.
     let unmarked = governance::row_metadata(target.unicode, &target.found.fields, &[], &target.governance)?;
     let is_simple: bool = store.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM held_candidates WHERE collection_id=?1) \
-         AND NOT EXISTS(SELECT 1 FROM item_rows WHERE collection_id=?1 AND retracted_txn IS NULL AND governance_json IS NOT ?2) \
+        "SELECT NOT EXISTS(SELECT 1 FROM item_rows WHERE collection_id=?1 AND retracted_txn IS NULL AND governance_json IS NOT ?2) \
          AND EXISTS(SELECT 1 FROM query_projection_mappings q JOIN collections c USING(collection_id) \
          WHERE c.collection_id=?1 AND q.state='ready' AND q.plan_hash=c.query_plan_hash) \
          AND EXISTS(SELECT 1 FROM query_cursor_state WHERE collection_id=?1) \
@@ -223,7 +224,7 @@ fn is_simple(store: &Connection, target: &Target) -> Result<(), Refusal> {
         params![target.found.id, unmarked, target.manifest_version],
         |row| row.get(0),
     )?;
-    require(is_simple, CollectionShape)
+    require(is_simple && !keeps_refused(store, &target.found.id)?, CollectionShape)
 }
 
 /// Whether the plan's rows get another end of their window (`date_index._unchanged`). A field that no row had changes
@@ -307,7 +308,8 @@ impl Revision {
     /// Store the revision, and let `save` go on from it.
     pub fn commit(self, tx: &Connection, at_ns: i64, asker: &Asker, save: &mut Save) -> Result<(), Refusal> {
         let target = &save.target;
-        if !target.stands(tx)? {
+        // A row that is refused and kept moves no counter of the store, so the plan is not made anew for it.
+        if !target.stands(tx)? || keeps_refused(tx, &target.found.id)? {
             return Err(Refusal::Conflict);
         }
         let at = timeline::written(at_ns);

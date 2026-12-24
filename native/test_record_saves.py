@@ -713,6 +713,9 @@ FAULTS = {
     "version": ("versions", "body='Another text.'", THE_VERSION),
     "row": ("item_rows", f"payload_hash={WRONG}", f"updated_txn={NEW}"),
     "head": ("store_meta", f"value={WRONG}", "key='store_head_hash'"),
+    # The heads are right, and only the transaction's own hash is not, or the number of the transactions.
+    "own_hash": ("txns", f"event_hash={WRONG}", f"txn_id={NEW}"),
+    "count": ("store_meta", "value='1'", "key='commit_seq'"),
     "collection": ("collections", f"audit_head={WRONG}", f"updated_txn={NEW}"),
     "effect": ("audit_effects", f"hash_before={WRONG}", f"txn_id={NEW}"),
     "point": ("timeline_points", "value_json='9'", f"txn_id={NEW}"),
@@ -722,7 +725,7 @@ FAULTS = {
 }
 #: The same for a row that is taken back, which has no version of its own.
 FAULTS_OF_A_RETRACTION = {
-    **{name: FAULTS[name] for name in ("event", "link", "head", "collection", "effect")},
+    **{name: FAULTS[name] for name in ("event", "link", "head", "own_hash", "count", "collection", "effect")},
     "kept_key": ("item_rows", "natural_key='Heron'", f"retracted_txn={NEW}"),
     "still_there": ("item_rows", "retracted_txn=NULL", f"retracted_txn={NEW}"),
     "another_version": ("item_rows", "row_version=row_version+1", f"retracted_txn={NEW}"),

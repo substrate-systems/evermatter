@@ -52,7 +52,7 @@ from test_save_commit import (  # noqa: E402, F401
 from test_save_commit import ROSTER as TIDE  # noqa: E402
 from test_store_second_writer import coordinator  # noqa: E402
 
-from evermatter import save_protocol, save_route, state_paths  # noqa: E402
+from evermatter import save_protocol, save_route, save_settle, state_paths  # noqa: E402
 from evermatter.collection_store import connection  # noqa: E402
 from evermatter.mutation_lock import VaultMutationCoordinator  # noqa: E402
 
@@ -340,6 +340,20 @@ def test_a_save_keeps_what_the_rows_of_its_pages_said_before(saves: dict[str, Pl
     for table in ("sensitivity_owed", "store_unit_referrer_reviews", "store_unit_anchor_requests"):
         assert unit.sql(f"SELECT * FROM {table}") == [], table  # noqa: S608
     assert len(unit.sql("SELECT DISTINCT value FROM graph_meta WHERE key IN ('generation', 'unit_links_generation')")) == 1
+
+
+def test_a_save_keeps_the_outcomes_that_a_claim_can_still_ask_for(saves: dict[str, Planned]) -> None:
+    """A save drops the outcomes and the replies of saves that are more than seven days old. One that drops them earlier
+    takes the only proof that a call was saved, and a client that sends the call again after a night has it saved twice."""
+    note, day = saves["note"], 86_400_000
+    keys = {age: [f"{kind}{TURN_NS // 10**6 - age * day:012x}7abc8def012345678901" for kind in (save_settle.OUTCOME, save_settle.RESULT)]
+            for age in (1, 6, 8)}
+    note.fresh(*(("INSERT INTO store_meta(key, value) VALUES (?, 'saved')", key) for of_age in keys.values() for key in of_age),
+               # Many later rows, for the newest outcomes stay whatever their age.
+               ("INSERT INTO store_meta(rowid, key, value) SELECT max(rowid) + 9000, 'invented_filler', '' FROM store_meta",))
+    assert "revision" in note.save()
+    kept = {key for (key,) in note.sql("SELECT key FROM store_meta")}
+    assert {age: [key in kept for key in of_age] for age, of_age in keys.items()} == {1: [True] * 2, 6: [True] * 2, 8: [False] * 2}
 
 
 def test_a_save_derives_the_pages_that_rest_on_it(saves: dict[str, Planned]) -> None:
