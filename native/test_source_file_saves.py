@@ -49,9 +49,6 @@ KEPT_BY_PYTHON = {
     "save_source_file/settled": {"args_unported", "registry_skew"},
     "save_source_file/replaced_and_removed": {"args_unported"},
 }
-#: The audit derives an index page again, and each file that the page links then owes its class once more. The stored
-#: rows owe none: Python has settled them since, as it has after a save of its own.
-OWED_AGAIN = {"sensitivity_owed:missing"}
 
 
 def test_every_case_is_named_here() -> None:
@@ -74,8 +71,7 @@ def test_a_kept_file_is_stored_and_answered_as_python_does(
     assert {name.removeprefix("Python: save_source ") for name in made} == KEPT_BY_PYTHON[case]
     for audit in board["audits"].values():
         assert (audit["saves_unread"], audit["python"]["rows"]["different"]) == ({}, 0), audit
-        for found in audit["examples"]:
-            assert (found["page"].endswith("Sources/index.md"), set(found["classes"])) == (True, OWED_AGAIN), audit
+        assert audit["examples"] == [], audit
 
 
 # --- what the hook holds ----------------------------------------------------------------------

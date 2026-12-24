@@ -674,8 +674,6 @@ def test_the_door_lets_one_save_into_the_engine_at_a_time(raced, layout: str) ->
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_the_store_after_the_races_passes_the_audit_and_the_rebuild(raced, layout: str) -> None:
     found = raced[layout]
-    index = f"{found['runs'][0]['after']['sources']}/index.md"
-    owed = "sensitivity_owed:missing"  # an audit of a single save finds that too, see `native/test_source_file_saves.py`
     assert found["proofs"]["integrity"] == ["ok"]
     assert found["audit"]["chain"]["chain"] == "proved"
     saves = sum(found["audit"]["saves"].values())
@@ -684,11 +682,11 @@ def test_the_store_after_the_races_passes_the_audit_and_the_rebuild(raced, layou
     assert saves
     for part in (*found["audit"]["commands"].values(), found["audit"]["python"]):
         assert part["text"]["different"] == 0, found["audit"]
-        assert set(part["rows"]["classes"]) <= {owed}, found["audit"]
-    assert {example["page"] for example in found["audit"]["examples"]} <= {index}
+        assert not part["rows"]["classes"], found["audit"]
+    assert found["audit"]["examples"] == []
     # Every page that the races made is among those whose rows were derived again.
     assert {path for run in runs for path in _new(run, "pages")} <= set(found["rebuilt"])
-    assert {path: classes for path, classes in found["rebuilt"].items() if classes} in ({}, {index: [owed]})
+    assert {path: classes for path, classes in found["rebuilt"].items() if classes} == {}
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["races"]:

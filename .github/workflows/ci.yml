@@ -1108,7 +1108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [served, histories, planned, rows]
+        part: [served, histories, planned, rows, files]
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -1186,6 +1186,13 @@ jobs:
               native/test_record_saves.py native/test_record_save_history.py native/test_save_route.py native/test_save_once.py \
               native/test_read_after_a_save.py native/test_derive_rows.py native/test_secret_forms.py native/test_review_SA1.py \
               native/test_save_commit_hostile.py
+      # The sources, the evidence and their files, with what a review found, and saves of files that race.
+      - name: Compare the sources, the evidence and their files
+        if: matrix.part == 'files'
+        run: |
+          .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal --timeout=900 native/test_source_saves.py \
+              native/test_source_file_saves.py native/test_evidence_saves.py native/test_save_original.py \
+              native/test_hunt_S2.py native/test_hunt_S2b.py native/test_hunt_S3.py native/test_race_S2b.py
 
   capabilities:
     needs: scope
