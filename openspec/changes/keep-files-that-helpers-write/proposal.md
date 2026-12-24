@@ -21,14 +21,13 @@ Four rules cause this together:
 
 - **A file inside a git working tree is never named**, tracked or not, because every coding helper creates files there. Research reports that helpers write into a repository are still lost to memory.
 - A folder whose git directory lives elsewhere, such as a home folder with a dotfiles repository, does not look like a working tree. To detect it, the hook would have to run git. Hidden files and folders are left out, which covers most of such a tree.
-- Only Claude Code has the check. This change alters no served skill or reply text. Other clients get the sentence in the skill with `name-cited-addresses-without-a-source`, after 2026-12-31.
+- Only Claude Code has the check. This change alters no served skill or reply text. Other clients need a sentence in the skill, which is a later change of its own.
 - A path with spaces that stands in a report without quotes or backticks is not recognised. A file on a network path is never looked at.
 
 Not in this change: a new hook registration, a new server operation and a new upload route.
 
 ## Overlap with active changes
 
-- `name-cited-addresses-without-a-source` covers cited addresses on every client. Neither change needs the other.
 - `one-quiet-capture-check` owns the capture reminder's text and channel. This change uses the channel and leaves the text alone.
 - `return-upload-values-not-commands` and `keep-a-sandbox-file-in-one-step` own how a file is sent. This change only names the call.
 - `capture-what-files-and-decisions-say` owns what a kept file is called and what facts come out of it, not which files are kept.

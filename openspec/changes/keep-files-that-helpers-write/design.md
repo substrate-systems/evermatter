@@ -129,7 +129,7 @@ Hook tests cover each envelope (tasks, section 3). Three real-client cases follo
 
 The adoption requirement is changed, not given an exception. It covers a file handed to the user, and a helper's report that the work rests on. A file inside a git working tree and an edit to the user's own file stay out. The old rule left out every file in the user's workspace, which would also leave out a report in a plain folder there.
 
-The engagement reference says the same as the old rule. It is part of the served skill, so its new sentence ships with `name-cited-addresses-without-a-source`. Until then the reminder carries the rule on Claude Code.
+The engagement reference says the same as the old rule. It is part of the served skill, so its new sentence needs a later change of its own. Until then the reminder carries the rule on Claude Code.
 
 ## Alternatives rejected
 
