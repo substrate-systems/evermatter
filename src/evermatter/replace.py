@@ -26,8 +26,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import find as find_module
 from . import (
+    access,
     indexes,
     lifecycle_statuses,
     memory_refs,
@@ -40,6 +40,7 @@ from . import (
     temporal,
     vocabulary_resolution,
 )
+from . import find as find_module
 from . import note as note_module
 from .cli_ops import OpError
 from .kbdir import (
@@ -556,6 +557,8 @@ def _resolve_predecessor(root: Path, old_path: str) -> tuple[Path, str]:
             "INVALID_REPLACE", [],
             f"{rel} is in {tree}/, which is append-only. {route} Supersede a downstream note to revise its framing.",
         )
+    if (protected := access.writable_reason(root, rel)) is not None:
+        raise ReplaceError("READONLY_PROTECTED", [], protected)
     return resolved, rel
 
 

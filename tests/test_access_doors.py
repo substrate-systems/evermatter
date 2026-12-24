@@ -64,7 +64,10 @@ def _edits(path: str, text: str) -> Iterator[tuple[str, dict[str, Any]]]:
     ):
         yield "edit_memory", {"path": path, "why": "w", "operation": operation}
     yield "observe_memory", {"path": path, "operation": "add", "category": "fact", "content": "new"}
-    yield "replace_memory", {"old_path": path, "content": "# T\n\nBody", "title": "Fresh page", "reason": "r"}
+    yield "replace_memory", {
+        "old_path": path, "content": "# Fresh page\n\n- [fact] Words.", "title": "Fresh page", "reason": "r",
+        "relation_disposition": "reviewed_none", "relation_review_reason": "none",
+    }
 
 
 def _file(operation: str, **arguments: Any) -> tuple[str, dict[str, Any]]:
