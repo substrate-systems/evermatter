@@ -290,6 +290,7 @@ enum Admitted {
     Address(Box<crate::address::Admitted>),
     Review(review::Admitted),
     Past(Box<crate::past::Admitted>),
+    Episode(Box<crate::episode::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
@@ -310,6 +311,7 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
         Op::Address => crate::address::admit(request).map(|admitted| Admitted::Address(Box::new(admitted))),
         Op::Review => review::admit(request, resident).map(Admitted::Review),
         Op::Past => crate::past::admit(request).map(|admitted| Admitted::Past(Box::new(admitted))),
+        Op::Episode => crate::episode::admit(request).map(|admitted| Admitted::Episode(Box::new(admitted))),
     }
 }
 
@@ -337,6 +339,7 @@ fn run(
         Admitted::Address(admitted) => crate::address::serve(request, admitted, window),
         Admitted::Review(admitted) => review::serve(request, admitted, window, resident),
         Admitted::Past(admitted) => crate::past::serve(request, admitted, window),
+        Admitted::Episode(admitted) => crate::episode::serve(request, admitted, window),
     }
 }
 

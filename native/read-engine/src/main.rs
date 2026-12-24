@@ -19,6 +19,7 @@ mod drift;
 mod edge;
 mod encoder;
 mod engine;
+mod episode;
 mod evidence;
 mod filters;
 mod fold;

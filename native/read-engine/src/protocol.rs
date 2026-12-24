@@ -232,6 +232,7 @@ pub enum Op {
     Address,
     Review,
     Past,
+    Episode,
 }
 
 /// A device and inode pair. A file replaced by rename gets a new one, which is what the window checks.
