@@ -5565,8 +5565,8 @@ def test_a_save_waiting_for_the_store_queues_within_the_intake_budget(service, m
 
 
 def test_a_row_whose_claim_stays_unread_passes_no_queued_row(service, monkeypatch):
-    """Defect: behind a queue, a row whose claim could not be read in time was saved ahead of the rows that waited. A
-    saved row sent again while the store was busy is answered from its claim."""
+    """Defect: behind a queue, a row whose claim could not be read in time was saved ahead of the rows that waited. It
+    waits its turn, and a saved row sent again on an unread claim stays one row."""
     from evermatter import write_intake
 
     root, resume, claim_head = service.root, threading.Event(), write_intake._claim_head
@@ -5583,13 +5583,13 @@ def test_a_row_whose_claim_stays_unread_passes_no_queued_row(service, monkeypatc
             assert "an identical save already landed" in append("Saved before")["user_summary"]
         with monkeypatch.context() as unread:
             unread.setattr(writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", 0.0)
-            with pytest.raises(OpError) as refused:
-                append("Sent second")
-        assert (refused.value.code, refused.value.details["committed"]) == ("QUEUED_WRITE_STATUS_UNAVAILABLE", None)
+            queued = [append(title) for title in ("Sent second", "Saved before")]
+        assert [(answer["state"], answer["committed"]) for answer in queued] == [("queued", None)] * 2
         assert titles(root, CID) == ["Canonical", "Saved before"]
-        assert append("Sent second")["state"] == "queued"
         resume.set()
         _until(lambda: not write_intake.drainer_for(root).has_backlog())
+        states = [write_intake.read(root, ref=answer["queued_write"]["ref"])["queued_write"]["state"] for answer in queued]
+        assert states == ["applied", "applied"]
         assert titles(root, CID) == ["Canonical", "Saved before", "Sent second", "Waits first"]
     finally:
         write_intake.stop(root)

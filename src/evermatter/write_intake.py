@@ -601,12 +601,15 @@ def declaration_pages_changed_since(
 #: NULL counts as may change: only a 0 that an acceptance wrote says that a save cannot.
 _DECLARATION_COLUMN = "declaration_change INTEGER"
 def _add_replay_key(conn: sqlite3.Connection) -> None:
-    """Add the columns only an acknowledgement-pending acceptance writes; other stores never gain them."""
+    """Add the columns only a save with an earlier claim writes; other stores never gain them."""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     if "replay_key" not in columns:
         conn.execute("ALTER TABLE intake ADD COLUMN replay_key TEXT")
     if "replay_digest" not in columns:
         conn.execute("ALTER TABLE intake ADD COLUMN replay_digest TEXT")
+    if "replay_runs" not in columns:
+        # An earlier release that ignores it only settles the save through its claim, and never runs it twice.
+        conn.execute("ALTER TABLE intake ADD COLUMN replay_runs INTEGER")
     from . import write_intake_kept
 
     conn.execute(write_intake_kept.REPLAY_KEY_INDEX)
@@ -855,12 +858,25 @@ class _Claim:
     #: That claim's argument digest. The receipt keeps a fetched Source without its signed links, so the replay
     #: names the claim by this digest instead of one computed from the arguments it kept.
     replay_digest: str | None = None
+    #: That claim was unread, or its outcome unknown, when the save was accepted, so the save may still have to run:
+    #: the replay runs it through that claim, unless the claim proves by then that it landed.
+    runs_through_claim: bool = False
+    accepted_at: float = 0.0
     #: The reply of an earlier replay of this attached Source batch that stored some files while the boundary
     #: refused others. The next replay commits only the refused files and carries the stored outcomes.
     progress: dict[str, Any] | None = None
     requeued_refusal: str | None = None
     #: The save was stored before the issuer could verify its login (`write_intake_capacity.hold_unverified`).
     unverified: bool = False
+
+    def claim_window(self) -> float | None:
+        """How old the claim that this save runs through may be and still answer it.
+
+        The sender's retry window ends at the acceptance: a wait in the queue makes no claim older.
+        """
+        if self.origin_ttl is None:
+            return None
+        return self.origin_ttl + max(0.0, time.time() - self.accepted_at)
 
 
 @dataclass
@@ -2165,6 +2181,8 @@ def _claim_row(
         inputs=inputs,
         replay_key=row["replay_key"] if "replay_key" in row.keys() else None,
         replay_digest=row["replay_digest"] if "replay_digest" in row.keys() else None,
+        runs_through_claim="replay_runs" in row.keys() and bool(row["replay_runs"]) and row["replay_key"] is not None,
+        accepted_at=row["accepted_at"],
         progress=_progress(row) if inputs is not None else None,
         requeued_refusal=row["error_code"] if row["state"] == QUEUED and not row["commit_reached"] else None,
         unverified="unverified_login" in row.keys() and row["unverified_login"] is not None,
@@ -2838,6 +2856,11 @@ def _finish_failed(
         # records its digest just after it publishes the failure; a call that lands in that gap leaves the row to
         # its owner.
         write_intake_kept.record_failed_call(vault_root, claim.command, claim.arguments, claim.id)
+    if claim.replay_key is not None:
+        # The row answers now. A refusal left under the caller's own key would refuse the call for good.
+        from .writer_lease import get_manager
+
+        get_manager().idempotency.drop_refusal(claim.replay_key, _refusal_scope(vault_root), claim.id)
 
 
 # --------------------------------------------------------------------------- acceptance
@@ -3042,6 +3065,8 @@ class Admission:
     receipt_only: bool = False
     source_schema: Any = None
     source_mode: SourceIntakeMode = "off"
+    #: The identity whose claim a queued row of this call runs through, once that claim stayed unread or unknown.
+    through_claim: ReplayOrigin | None = field(default=None, init=False)
     _released: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -3115,9 +3140,11 @@ class Admission:
                 from .writer_lease import ClaimState
 
                 claim = self._own_claim(deadline)
-                if claim is None:
-                    raise _scoped_retry_unavailable()
-                if claim is not ClaimState.FREE:
+                if claim is None or (
+                    claim is ClaimState.UNKNOWN and self.drainer.running and self._queue_waits()
+                ):
+                    self._run_through_claim()
+                elif claim is not ClaimState.FREE:
                     note_resend()
                     try:
                         if claim is ClaimState.OPEN and self.drainer.running and self._queue_waits():
@@ -3130,8 +3157,8 @@ class Admission:
                         return self._accept(reason=error.code, started=started, settles_through=self.early_origin)
                 if not self.drainer.running:
                     raise _scoped_retry_unavailable()
-                refusal = self.certain_refusal()
-                if refusal is not None:
+                # A refusal now would deny a save that its claim may hold; the replay refuses it if it does not.
+                if self.through_claim is None and (refusal := self.certain_refusal()) is not None:
                     raise refusal
                 if self.source_schema is not None:
                     return self._accept_source(call)
@@ -3230,7 +3257,7 @@ class Admission:
         if self._queue_waits():
             claim = self._own_claim(deadline)
             if claim is not ClaimState.FREE:
-                return self._answer_in_turn(claim, receipted, started, deadline)
+                return self._answer_in_turn(claim, receipted, "queue_not_empty", started, deadline)
             if self.certain_refusal() is not None:
                 # Refused whether it runs after the queue or never: waiting would only delay the answer.
                 raise self.refusal
@@ -3251,13 +3278,14 @@ class Admission:
             if not _refused_unrun(error):
                 raise
             claim = self._own_claim(deadline)
+            # The refusal's cause when it names one (a spent call budget, a moved auxiliary), so
+            # the queued row says why it waited and the cause can be counted.
+            reason = str(error.details.get("cause") or error.code)
             if claim is ClaimState.FREE:
                 if self.certain_refusal() is not None:
                     raise self.refusal from error
                 try:
-                    # The refusal's cause when it names one (a spent call budget, a moved auxiliary), so
-                    # the queued row says why it waited and the cause can be counted.
-                    return self._accept(reason=str(error.details.get("cause") or error.code), started=started)
+                    return self._accept(reason=reason, started=started)
                 except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal, _HeldDuringAdmission):
                     raise
                 except Exception:  # noqa: BLE001 - an intake that cannot write leaves today's refusal
@@ -3266,9 +3294,7 @@ class Admission:
         finally:
             _QUEUEABLE.reset(queueable)
             _WAIT_CAP.reset(token)
-        if self._queue_waits():  # it formed while this call waited
-            return self._answer_in_turn(claim, receipted, started, deadline)
-        return self._answer_from_claim(claim, receipted, deadline)
+        return self._answer_in_turn(claim, receipted, reason, started, deadline)
 
     def _queue_waits(self) -> bool:
         try:
@@ -3281,13 +3307,14 @@ class Admission:
         """What the claim of this call's own key says, or None while it stays unread.
 
         One read has a bound that a loaded process can miss, so a miss is read again until `until`, and for a moment
-        even after that. The queue runs a call under its receipt's key: it would save a claimed call again.
+        even after that. An answer budget ends the repeats with its own wait.
         """
         from .writer_lease import ClaimState, get_manager
 
         if self.identity is None:
             return ClaimState.FREE
-        until = max(until, time.monotonic() + _CLAIM_ANSWER_SECONDS)
+        answer_by = save_answer.wait_deadline()
+        until = max(until, time.monotonic() + _CLAIM_ANSWER_SECONDS) if answer_by is None else min(until, answer_by)
         while True:
             try:
                 return get_manager().idempotency.claim_state(self.identity)
@@ -3298,32 +3325,52 @@ class Admission:
             time.sleep(_CLAIM_READ_PAUSE_SECONDS)
 
     def _answer_in_turn(
-        self, claim: ClaimState | None, call: Callable[[], Any], started: float, until: float
+        self, claim: ClaimState | None, call: Callable[[], Any], reason: str, started: float, until: float
     ) -> Any:
-        """Answer a call that has a claim, or may have one, while other saves wait: it runs ahead of none of them."""
+        """Answer a call that cannot run now and has a claim, or may have one; it runs ahead of no save that waits."""
         from .writer_lease import ClaimState
 
-        if claim is None:
-            # Run now, a first send would pass the saves that wait; queued, a resend would be saved twice.
-            raise _scoped_retry_unavailable()
-        if claim is ClaimState.OPEN:
+        if claim is None or claim is ClaimState.UNKNOWN:
+            self._run_through_claim()
+            try:
+                return self._accept(reason=reason, started=started)
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal, _HeldDuringAdmission):
+                raise
+            except Exception as error:  # noqa: BLE001 - run now, it could pass the saves that wait
+                log.warning("write intake could not queue a %s save through its claim", self.command.name, exc_info=True)
+                raise _claim_unread() from error
+        if claim is ClaimState.OPEN and self._queue_waits():
             # Its own route may run the call again. A receipt settles it through that claim, in its turn.
             note_resend()
             return self._with_open_receipt(_refuse_open_claim, started)
         return self._answer_from_claim(claim, call, until)
 
-    def _answer_from_claim(self, claim: ClaimState | None, call: Callable[[], Any], until: float) -> Any:
-        """Answer a call whose key has a claim, or may have one; never queue it as a new save.
+    def _run_through_claim(self) -> None:
+        """Have the queue run this call through the claim of its own key, instead of under its receipt's key.
+
+        The claim is unread or its outcome is unknown. In its turn the save runs once, or is answered from the claim
+        where that proves that it landed. Under its receipt's key a landed save would be saved again.
+        """
+        note_resend()
+        self.through_claim = self.identity
+
+    def _undenied(self, receipt: dict[str, Any]) -> dict[str, Any]:
+        """The queued answer of a save that runs through its claim: the claim may hold it already."""
+        if self.through_claim is None or receipt.get("committed") is not False:
+            return receipt
+        return {**receipt, "committed": None}
+
+    def _answer_from_claim(self, claim: ClaimState, call: Callable[[], Any], until: float) -> Any:
+        """Answer a call whose key has a claim; never queue it as a new save.
 
         The call's own route answers from the claim. A settled claim can answer by itself, so the route gets only a
         moment for the fuller answer; any other claim gets the route's ordinary wait.
         """
         from .writer_lease import ClaimState
 
-        if claim is not None:
-            note_resend()
-        if claim is None or claim is ClaimState.OPEN:
-            return self._run_checked(call, until, claimed=claim is not None)
+        note_resend()
+        if claim is ClaimState.OPEN or claim is ClaimState.UNKNOWN:
+            return self._run_checked(call, until, claimed=True)
         now = time.monotonic()
         token = _WAIT_CAP.set((now, now + _CLAIM_ANSWER_SECONDS))
         try:
@@ -3340,7 +3387,7 @@ class Admission:
         replaced one of unknown outcome.
         """
         from .write_intake_kept import already_landed_answer
-        from .writer_lease import ClaimState, key_reused_refusal
+        from .writer_lease import ClaimState, committed_claim_refusal, key_reused_refusal
 
         try:
             return call()
@@ -3354,7 +3401,9 @@ class Admission:
                 raise  # it read the claim itself, or nothing was saved
             if claim is ClaimState.OTHER_INPUT:
                 raise key_reused_refusal() from error
-            raise _scoped_retry_unavailable() from error
+            if claim is ClaimState.COMMITTED:
+                raise committed_claim_refusal() from error
+            raise _claim_unread() from error
 
     def _with_open_receipt(self, call: Callable[[], Any], started: float) -> Any:
         """Run the save; an uncertain outcome answers "Not confirmed yet" with an open receipt that settles it.
@@ -3761,6 +3810,7 @@ class Admission:
         receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started,
                                                                      settles_through=settles_through,
                                                                      hold_head=hold_head, verified=verified))
+        receipt = self._undenied(receipt)
         # The receipt is this caller's own: it was inserted here, or an earlier row of the same login answered.
         ref = (receipt.get("queued_write") or {}).get("ref")
         # Only a save that settles through an earlier claim may have run; any other accepted save is queued.
@@ -3868,7 +3918,7 @@ class Admission:
         else:
             self._check_receipt_access()
         if row["state"] in _OPEN_STATES:
-            return _receipt(row, position=None)
+            return self._undenied(_receipt(row, position=None))
         if row["state"] == APPLIED:
             return self._applied_answer(row["id"], _applied_result(row) or {})
         if row["state"] == FAILED:
@@ -4108,6 +4158,10 @@ class Admission:
                 turn_effect(self.command, self.arguments),
             ),
         ).lastrowid
+        if self.through_claim is not None:
+            _add_replay_key(conn)
+            conn.execute("UPDATE intake SET replay_key = ?, replay_digest = ?, replay_runs = 1 WHERE seq = ?",
+                         (self.through_claim.key, self.through_claim.digest, seq))
         if title is not None:
             _add_titles(conn)
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, title))
@@ -5826,6 +5880,15 @@ def _scoped_retry_unavailable() -> _ScopedRetryUnavailable:
     return _ScopedRetryUnavailable(
         "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not check the earlier save",
         "Check the save by its receipt reference or retry shortly using the same request.",
+        details={"status": "retryable", "committed": None},
+    )
+
+
+def _claim_unread() -> _ScopedRetryUnavailable:
+    """The refusal of a call that ran nothing and could not learn whether an earlier send of it was saved."""
+    return _ScopedRetryUnavailable(
+        "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not check whether this save landed before",
+        "This send saved nothing. Send the same call again shortly, with the same idempotency key if it carried one.",
         details={"status": "retryable", "committed": None},
     )
 

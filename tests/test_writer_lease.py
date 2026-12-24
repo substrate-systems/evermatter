@@ -3406,15 +3406,18 @@ def test_pending_row_with_dead_owner_becomes_abandoned(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("state", "result", "age", "digest", "expected"), [
     (None, None, 0.0, "same", "FREE"),
     ("executing", None, 0.0, "same", "OPEN"),
-    ("completed", "unknown", 0.0, "same", "OPEN"),
+    # The process that ran it is gone, so nothing will settle it.
+    ("executing", "dead", 0.0, "same", "UNKNOWN"),
+    ("completed", "unknown", 0.0, "same", "UNKNOWN"),
     ("outcome_unknown", None, 9000.0, "same", "OPEN"),
     ("completed", "saved", 0.0, "same", "SAVED"),
     ("completed", "saved", 601.0, "same", "FREE"),
-    ("completed", "partly", 0.0, "same", "SETTLED"),
+    ("completed", "partly", 0.0, "same", "COMMITTED"),
     ("completed", "unreadable", 0.0, "same", "SETTLED"),
     ("completed", "unreadable", 601.0, "same", "SETTLED"),
-    ("canonically_committed", None, 9000.0, "same", "SETTLED"),
-    ("committed_uncertain", None, 0.0, "same", "SETTLED"),
+    ("canonically_committed", None, 9000.0, "same", "COMMITTED"),
+    ("committed_uncertain", None, 0.0, "same", "COMMITTED"),
+    ("refused", None, 0.0, "same", "SETTLED"),
     ("completed", "saved", 0.0, "other", "OTHER_INPUT"),
     # The key is free again: its own route deletes the expired claim, whatever its arguments were.
     ("completed", "saved", 601.0, "other", "FREE"),
@@ -3428,11 +3431,13 @@ def test_a_claim_says_whether_its_save_is_free_open_settled_or_saved(
     partly = committed_terminal({"path": "A page.md", "unapplied": {"count": 1, "positions": [0]}},
                                 request_id="r", receipt_id="c", idempotency_key=None)
     payload = {"saved": pickle.dumps(whole), "partly": pickle.dumps(partly), "unreadable": b"no pickle",
-               "unknown": writer_lease_module._OUTCOME_UNKNOWN_PAYLOAD, None: None}[result]
+               "unknown": writer_lease_module._OUTCOME_UNKNOWN_PAYLOAD, "dead": None, None: None}[result]
     if state is not None:
         with sqlite3.connect(store.path) as connection:
-            connection.execute("INSERT INTO mutations(key, digest, state, result, updated_at) VALUES ('k', ?, ?, ?, ?)",
-                               (digest, state, payload, clock.value - age))
+            attempt = "dead-attempt" if result == "dead" else None
+            connection.execute("INSERT INTO mutations(key, digest, state, result, updated_at, owner, attempt_id) "
+                               "VALUES ('k', ?, ?, ?, ?, ?, ?)",
+                               (digest, state, payload, clock.value - age, attempt, attempt))
     said = store.claim_state(writer_lease_module.ReplayOrigin("intake", "k", "same", 600.0))
     assert said is writer_lease_module.ClaimState[expected]
 

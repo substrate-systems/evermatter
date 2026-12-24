@@ -302,10 +302,14 @@ class ClaimState(Enum):
 
     #: No claim holds the key, or its retry window has passed.
     FREE = auto()
-    #: It runs, or its outcome is unknown: its own route may still run the call again.
+    #: It runs, or it committed and owes the report of that: the save may still land through it.
     OPEN = auto()
-    #: It ended, and no complete saved result says how: its own route answers without running anything.
+    #: Its outcome is unknown and nothing runs it any more: its own route may run the call again.
+    UNKNOWN = auto()
+    #: It ended without a complete saved result, and proves no commit: its own route answers without running anything.
     SETTLED = auto()
+    #: It committed, and nothing here says that all of its work was saved.
+    COMMITTED = auto()
     #: It committed all of its work, and its result is stored.
     SAVED = auto()
     #: The key belongs to a call with other arguments.
@@ -4280,7 +4284,7 @@ class IdempotencyStore:
         """
         now = self.clock()
         row = self._foreground_row(
-            "SELECT digest, state, result, updated_at FROM mutations WHERE key = ?", (origin.key,),
+            "SELECT digest, state, result, updated_at, owner, attempt_id FROM mutations WHERE key = ?", (origin.key,),
             subject="the original mutation claim",
         )
         if row is None:
@@ -4302,11 +4306,18 @@ class IdempotencyStore:
             except Exception:  # noqa: BLE001 - its own route decodes the older encoding, or refuses it
                 return ClaimState.SETTLED
             if completed == _OUTCOME_UNKNOWN_TERMINAL:
-                return ClaimState.OPEN
-            return ClaimState.SAVED if _write_effect(completed) is WriteEffect.COMPLETE else ClaimState.SETTLED
-        # Any other state of the table counts as open, the answer that never runs a call ahead of the queue.
-        if state in ("committed_failure", "canonically_committed", "committed_uncertain", "refused"):  # nosemgrep: ep-word-membership -- the table's own closed state set
+                return ClaimState.UNKNOWN
+            effect = _write_effect(completed)
+            if effect is WriteEffect.PARTIAL:
+                return ClaimState.COMMITTED
+            return ClaimState.SAVED if effect is WriteEffect.COMPLETE else ClaimState.SETTLED
+        if state in ("committed_failure", "canonically_committed", "committed_uncertain"):  # nosemgrep: ep-word-membership -- the table's own closed state set
+            return ClaimState.COMMITTED
+        if state == "refused":
             return ClaimState.SETTLED
+        if state in ("pending", "reserved", "executing") and self._owner_dead(row, now):  # nosemgrep: ep-word-membership -- the table's own closed state set
+            return ClaimState.UNKNOWN
+        # Any other state of the table counts as open: nothing runs the call again while its claim may still settle it.
         return ClaimState.OPEN
 
     def completed_claim(self, origin: ReplayOrigin) -> Any | None:
@@ -4357,6 +4368,18 @@ class IdempotencyStore:
             return None
         # A refusal that lets the same identity run again settles nothing, so it is no final outcome.
         return None if refusal.pop("_intake_may_retry", False) else refusal
+
+    def drop_refusal(self, key: str, scope: str, receipt: str) -> None:
+        """Free a caller's own `key` of the refusal that a queued save left there, once its row holds that refusal.
+
+        A foreground call replays a stored refusal and never replaces it, so the key would refuse the call for good.
+        """
+        try:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM mutations WHERE key = ? AND state = 'refused' AND refusal_scope = ? "
+                             "AND refusal_receipt = ?", (key, scope, receipt))
+        except (OSError, sqlite3.Error):
+            logger.warning("could not free the claim of a refused queued save", exc_info=True)
 
     def _retained_refusal_row(self, scope: str, receipt: str, generation: int) -> tuple[Any, ...] | None:
         return self._foreground_row(
@@ -6163,6 +6186,17 @@ class IdempotencyStore:
 def key_reused_refusal() -> OpError:
     """The refusal of a call whose idempotency key belongs to a call with other arguments."""
     return OpError("IDEMPOTENCY_KEY_REUSED", "idempotency key was already used for different input")
+
+
+def committed_claim_refusal() -> OpError:
+    """The answer from a claim that proves a commit, while the store is too busy to read what it saved."""
+    error = _PartialResultLost(None)
+    error.message = "an identical save committed, and the store is too busy to say whether all of it was saved"
+    error.args = (f"{error.code}: {error.message}",)
+    error.remediation = ("Do not send it under a new idempotency key. Send the same call again shortly: "
+                         "its answer says what was saved.")
+    error.nothing_to_keep = True  # type: ignore[attr-defined]
+    return error
 
 
 def _namespaced_idempotency_key(kind: str, identity: str, public_key: str) -> str:
@@ -8034,6 +8068,8 @@ class LeaseManager:
                 # that keeps its arguments without signed links names the claim by the claim's own digest.
                 key = intake_replay.claim.replay_key
                 digest = intake_replay.claim.replay_digest or digest
+                if intake_replay.claim.runs_through_claim:
+                    expires_after = intake_replay.claim.claim_window()
             elif key is not None and intake_replay is not None and intake_replay.commit_reached:
                 key = _existing_intake_claim(self.idempotency, key)
         # The receipt hooks below are reached only through the idempotent
@@ -8143,13 +8179,24 @@ class LeaseManager:
 
                 write_intake_kept.keep_abandoned(receipt_vault_root, kept_capture, error)
 
+        # A queued save that runs through its caller's claim ends an unknown one in its turn, as its own route does.
+        runs_through_claim = (key is not None and intake_replay is not None
+                              and intake_replay.claim.runs_through_claim)
+
         def hold_unknown() -> Any:
             # A call that the intake can keep ends its own unknown terminal unless an intake row holds it.
             from . import write_intake_kept
 
+            captured = kept_capture
+            if runs_through_claim:
+                captured = write_intake_kept.capture(receipt_vault_root, command, received_kwargs, settling=True)
+                if intake_replay.commit_reached or captured is None:
+                    # Its own attempt may have written, or it is no save that the intake can keep.
+                    return _mutation_outcome_unknown_error()
             held = write_intake_kept.claim_hold(
-                receipt_vault_root, kept_capture, key, command,
+                receipt_vault_root, captured, key, command,
                 window=expires_after or _IMPLICIT_RETRY_TTL_SECONDS,
+                replay=intake_replay.claim.id if runs_through_claim else None,
             )
             proof = _RESEND_COMMIT.get()
             if held.answer is None and held.second_copy is not None and proof is not None:
@@ -9211,7 +9258,8 @@ class LeaseManager:
                         on_rollback=record_definite_validation_refusal if intake_replay is not None else None,
                         claim_input=claim_input,
                         on_unsettled_refusal=keep_unsettled_refusal,
-                        unknown_hold=hold_unknown if key is not None and kept_capture is not None else None,
+                        unknown_hold=(hold_unknown if runs_through_claim or (key is not None and kept_capture is not None)
+                                      else None),
                         report_head=self.report_collection_head,
                         head_receipt=self.collection_receipt,
                 )
