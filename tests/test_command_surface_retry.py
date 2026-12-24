@@ -234,7 +234,7 @@ def test_equivalent_nested_and_legacy_calls_share_digest_and_execute_once(
         calls.append(kwargs)
         return {"path": kwargs["path"]}
 
-    command = SimpleNamespace(name="edit_memory", leaf=leaf, read_only=False, executor="cell")
+    command = SimpleNamespace(name="edit_memory", leaf=leaf, read_only=False, executor="cell", path_roles=())
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "state")
     )
@@ -277,7 +277,7 @@ def test_equivalent_nested_and_legacy_calls_share_digest_and_execute_once(
 
 
 def test_invalid_edit_fails_before_manager_or_mutation_boundary(monkeypatch) -> None:
-    command = SimpleNamespace(name="edit_memory", leaf=lambda *_a, **_k: None, read_only=False, executor="cell")
+    command = SimpleNamespace(name="edit_memory", leaf=lambda *_a, **_k: None, read_only=False, executor="cell", path_roles=())
     monkeypatch.setattr(
         writer_lease,
         "get_manager",
@@ -315,7 +315,7 @@ def test_invalid_edit_fails_before_manager_or_mutation_boundary(monkeypatch) -> 
 def test_invalid_batch_edit_fails_before_manager_or_mutation_boundary(
     monkeypatch: pytest.MonkeyPatch, edits: list, guidance: str
 ) -> None:
-    command = SimpleNamespace(name="edit_memory", leaf=lambda *_a, **_k: None, read_only=False, executor="cell")
+    command = SimpleNamespace(name="edit_memory", leaf=lambda *_a, **_k: None, read_only=False, executor="cell", path_roles=())
     monkeypatch.setattr(
         writer_lease,
         "get_manager",
@@ -636,7 +636,7 @@ def test_bound_validate_only_edit_bypasses_live_mutation_boundary(
         assert validate_only is operation["validate_only"]
         return {"validate_only": operation["validate_only"]}
 
-    command = SimpleNamespace(name="edit_memory", leaf=leaf, read_only=False, executor="cell")
+    command = SimpleNamespace(name="edit_memory", leaf=leaf, read_only=False, executor="cell", path_roles=())
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "state"),
         mutation_timeout_seconds=0.05,
@@ -684,7 +684,7 @@ def test_identical_pending_retry_waits_outside_mutation_boundary_and_replays(
         assert release.wait(_HOLD_SECONDS)
         return {"value": value}
 
-    command = SimpleNamespace(name="edit_memory", leaf=leaf, read_only=False, executor="cell")
+    command = SimpleNamespace(name="edit_memory", leaf=leaf, read_only=False, executor="cell", path_roles=())
     (tmp_path / "vault" / "Knowledge Base").mkdir(parents=True)
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "state"),
@@ -1986,7 +1986,7 @@ def test_the_same_text_in_another_unicode_composition_replays(tmp_path: Path) ->
         calls += 1
         return {"title": title}
 
-    command = SimpleNamespace(name="edit_memory", leaf=leaf, read_only=False, executor="cell")
+    command = SimpleNamespace(name="edit_memory", leaf=leaf, read_only=False, executor="cell", path_roles=())
     (tmp_path / "vault" / "Knowledge Base").mkdir(parents=True)
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
 

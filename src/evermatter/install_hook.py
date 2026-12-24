@@ -42,7 +42,6 @@ native activation. No-option installs retain the legacy reminder/stub behaviour.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import math
@@ -52,11 +51,15 @@ import secrets
 import shlex
 import stat
 import subprocess
-import sys
 import time
-from functools import cache
+import tomllib
 from pathlib import Path
 
+from ._hooks.evermatter_continuation_checkpoint import (
+    _has_untrusted_writers,
+    _private_group_for_user,
+    _require_trusted_directory,
+)
 from .hook_stamp import STAMP_NAME
 
 _HOOK_DIR_SRC = Path(__file__).parent / "_hooks"
@@ -65,9 +68,15 @@ _HOOK_SPECS = (
     ("evermatter_capture_nudge.py", "evermatter-capture-nudge.sh", "Stop"),
     ("evermatter_retrieve_nudge.py", "evermatter-retrieve-nudge.sh", "UserPromptSubmit"),
 )
+# The Claude wrappers of the nudge and continuation hooks start this file, which loads the hook from compiled code.
+_START_SCRIPT = "evermatter_hook_start.py"
 _CONTINUATION_SCRIPT = "evermatter_continuation_checkpoint.py"
 _LOCAL_CREDENTIAL_SCRIPT = "evermatter_local_credentials.py"
 _CONTINUATION_WRAPPER = "evermatter-continuation-checkpoint.sh"
+# The tool-result hook: a synchronous `PostToolUse` entry on the Evermatter tools, wired beside the continuation
+# hook for every install of the bundled specs (`_tool_result_item`).
+_TOOL_RESULT_SCRIPT = "evermatter_tool_result.py"
+_TOOL_RESULT_WRAPPER = "evermatter-tool-result.sh"
 _CONTINUATION_LEGACY = (
     "kb_continuation_checkpoint.py",
     "kb-continuation-checkpoint.sh",
@@ -167,6 +176,8 @@ _MARKERS = (
     "evermatter_retrieve_nudge",
     "evermatter-capture-nudge",
     "evermatter-retrieve-nudge",
+    "evermatter_tool_result",
+    "evermatter-tool-result",
 )
 
 
@@ -321,117 +332,6 @@ def _hook_entry(item: dict, timeout: int) -> dict:
     if item.get("commandWindows"):
         entry["commandWindows"] = item["commandWindows"]
     return entry
-
-
-def _is_private_group(gid: int) -> bool:
-    return _private_group_for_user(os.geteuid(), gid)
-
-
-@cache
-def _private_group_for_user(euid: int, gid: int) -> bool:
-    """Require the user-private-group convention and no other known members."""
-    # A cached private answer lasts for the process lifetime unless explicitly cleared.
-    try:
-        import grp
-        import pwd
-
-        user = pwd.getpwuid(euid)
-        if gid != user.pw_gid:
-            return False
-        group = grp.getgrgid(gid)
-        if group.gr_name != user.pw_name:
-            return False
-        if any(member != user.pw_name for member in group.gr_mem):
-            return False
-        # gr_mem omits primary-group users, so an empty list can still be shared.
-        members = pwd.getpwall()
-        # NSS may return only local users. Refuse an enumeration missing this user.
-        if not any(
-            member.pw_name == user.pw_name and member.pw_uid == user.pw_uid
-            for member in members
-        ):
-            return False
-        return not any(
-            member.pw_gid == gid and member.pw_name != user.pw_name
-            for member in members
-        )
-    except (ImportError, KeyError, OSError):
-        return False
-
-
-def _has_untrusted_writers(info: os.stat_result, target: int | Path) -> bool:
-    mode = stat.S_IMODE(info.st_mode)
-    if mode & 0o002:
-        return True
-    if not mode & 0o020:
-        return False
-    if (
-        sys.platform != "linux"
-        or info.st_uid != os.geteuid()
-        or not _is_private_group(info.st_gid)
-    ):
-        return True
-    # ACLs can grant writers beyond the private group described by the mode bits.
-    try:
-        attrs = (
-            os.listxattr(target) if isinstance(target, int)
-            else os.listxattr(target, follow_symlinks=False)
-        )
-        return bool({"system.posix_acl_access", "system.nfs4_acl", "system.cifs_acl"}.intersection(attrs))
-    except OSError as error:
-        return error.errno not in {errno.ENOTSUP, errno.EOPNOTSUPP}
-
-
-def _require_trusted_directory(directory) -> None:
-    """Keep the secure ancestor walk, accepting only the owner's private group.
-
-    This is installer policy. The standalone continuation hook retains its
-    stricter directory rule for private checkpoint state.
-    """
-    if os.name == "nt":
-        return
-    from ._hooks import evermatter_continuation_checkpoint as safe
-
-    absolute = directory.path.absolute()
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    handles: list[int] = []
-    offenders: list[tuple[str, str]] = []
-    try:
-        current = os.open(absolute.anchor or "/", flags)
-        handles.append(current)
-        walked = Path(absolute.anchor or "/")
-        parts = absolute.parts[1:]
-        for index, part in enumerate(parts):
-            current = os.open(part, flags, dir_fd=current)
-            handles.append(current)
-            walked /= part
-            info = os.fstat(current)
-            mode = stat.S_IMODE(info.st_mode)
-            if index == len(parts) - 1:
-                if info.st_uid != os.geteuid():
-                    offenders.append((str(walked), "owned by another user"))
-                elif _has_untrusted_writers(info, current):
-                    offenders.append((str(walked), f"group/other-writable ({mode:04o})"))
-            else:
-                sticky_trusted = bool(mode & stat.S_ISVTX) and info.st_uid in {0, os.geteuid()}
-                if _has_untrusted_writers(info, current) and not sticky_trusted:
-                    offenders.append((str(walked), f"group/other-writable ({mode:04o})"))
-        if offenders:
-            detail = "; ".join(f"{path} ({reason})" for path, reason in offenders)
-            leaf = str(absolute)
-            scope = detail if offenders[-1][0] == leaf else f"{detail} (ancestor(s) of {leaf})"
-            raise OSError(
-                errno.EPERM,
-                f"unsafe writable or foreign-owned directory: {scope}; "
-                f"fix: {safe.trusted_directory_remediation(offenders)}",
-            )
-        retained = os.fstat(directory.fd)
-        reopened = os.fstat(current)
-        if (retained.st_dev, retained.st_ino) != (reopened.st_dev, reopened.st_ino):
-            raise OSError(errno.EPERM, "trusted directory identity changed")
-    finally:
-        while handles:
-            os.close(handles.pop())
 
 
 def _safe_file_status(path: Path) -> dict:
@@ -651,6 +551,25 @@ def _continuation_items(
         }
         for event, matcher in _CONTINUATION_EVENTS[client]
     ]
+
+
+def _tool_result_item(
+    hook_dir: Path,
+    client: str,
+    hook_home: Path | None = None,
+    activation_mode: str | None = None,
+) -> dict:
+    """The tool-result hook's `PostToolUse` entry, matched to the Evermatter tools.
+
+    Synchronous on purpose: its mark must land before the Stop hook reads the session state.
+    """
+    from . import client_config
+
+    item = _nudge_item(
+        _TOOL_RESULT_SCRIPT, _TOOL_RESULT_WRAPPER, "PostToolUse", hook_dir, client, hook_home, activation_mode, 5
+    )
+    item.update(kind="tool_result", matcher=client_config.TOOL_RESULT_MATCHER)
+    return item
 
 
 def _nudge_item(
@@ -1005,6 +924,8 @@ def _script_status(hook_dir: Path, script: str, wrapper: str) -> dict:
     names = (script, wrapper)
     if any(script == spec[0] for spec in _HOOK_SPECS):
         names += (_LOCAL_CREDENTIAL_SCRIPT,)
+    if script != _TOOL_RESULT_SCRIPT:
+        names += (_START_SCRIPT,)
     for name in names:
         src = _HOOK_DIR_SRC / name
         dst = hook_dir / name
@@ -1393,22 +1314,24 @@ def check_hooks(
             else:
                 add("state.home", "pass", f"selected hook state home is safe at {home}")
 
-        add(
-            "config.file",
-            "pass" if data is not None else "fail",
-            (
-                f"hook config readable at {sp}"
-                if data is not None
-                else f"hook config unavailable at {sp}: {parse_error}"
-            ),
-            {"path": str(sp), "exists": sp.exists(), "parse_error": parse_error},
-        )
+        plugin = _enabled_hook_plugin(data) if client == "claude" else _enabled_codex_hook_plugin(sp.parent)
+        # A profile served by the plugin alone has no hook config file, and that is healthy.
+        if plugin is None or sp.exists():
+            add(
+                "config.file",
+                "pass" if data is not None else "fail",
+                (
+                    f"hook config readable at {sp}"
+                    if data is not None
+                    else f"hook config unavailable at {sp}: {parse_error}"
+                ),
+                {"path": str(sp), "exists": sp.exists(), "parse_error": parse_error},
+            )
 
-        plugin = _enabled_hook_plugin(data) if client == "claude" else None
         if plugin is not None:
             # The plugin runs its own hooks, so the settings entries and deployed scripts these
             # checks look for are not wanted here; an entry left in the settings runs twice.
-            doubled = _pruned_config(data)[1]
+            doubled = _pruned_config(data)[1] if data is not None else 0
             add(
                 "config.plugin",
                 "pass",
@@ -1606,6 +1529,32 @@ def check_hooks(
                 else "continuation deployed hook files match bundled source"
             ),
             continuation_status,
+        )
+
+        tool_result = _tool_result_item(hd, client, home, activation_mode)
+        tool_result["activation_mode"] = activation_mode
+        if data is None:
+            unevaluated("config.PostToolUse.tool_result")
+        else:
+            configured = _configured_item(data, tool_result)
+            add(
+                "config.PostToolUse.tool_result",
+                "pass" if configured else "fail",
+                f"the tool-result hook is {'configured' if configured else 'not configured'}",
+                {"matcher": tool_result["matcher"]},
+            )
+        tool_result_status = _script_status(hd, _TOOL_RESULT_SCRIPT, _TOOL_RESULT_WRAPPER)
+        scripts.update(tool_result_status)
+        tool_result_stale = [name for name, row in tool_result_status.items() if not row["matches_bundle"]]
+        add(
+            "scripts.tool_result",
+            "fail" if tool_result_stale else "pass",
+            (
+                "tool-result deployed hook files differ or are missing: " + ", ".join(tool_result_stale)
+                if tool_result_stale
+                else "tool-result deployed hook files match bundled source"
+            ),
+            tool_result_status,
         )
 
         logs = {
@@ -2240,7 +2189,16 @@ def install_hook(
     source_specs = list(specs)
     bundled = {name for py_name, sh_name, _event in source_specs for name in (py_name, sh_name)}
     if specs is _HOOK_SPECS:
-        bundled.update({_CONTINUATION_SCRIPT, _CONTINUATION_WRAPPER, _LOCAL_CREDENTIAL_SCRIPT})
+        bundled.update(
+            {
+                _START_SCRIPT,
+                _CONTINUATION_SCRIPT,
+                _CONTINUATION_WRAPPER,
+                _LOCAL_CREDENTIAL_SCRIPT,
+                _TOOL_RESULT_SCRIPT,
+                _TOOL_RESULT_WRAPPER,
+            }
+        )
     for name in bundled:
         if not (_HOOK_DIR_SRC / name).exists():
             raise FileNotFoundError(
@@ -2264,7 +2222,7 @@ def install_hook(
         )
         # A profile that enables the Evermatter plugin already runs the plugin's hooks; wiring the
         # same hooks into its settings would run each one twice. Nothing is deployed for it either.
-        plugin = _enabled_hook_plugin(_read_json(sp)[0]) if client == "claude" else None
+        plugin = _enabled_hook_plugin(_read_json(sp)[0]) if client == "claude" else _enabled_codex_hook_plugin(sp.parent)
         if plugin is not None:
             plugin_hooks = _unwire_for_plugin(sp, plugin)
             return {
@@ -2312,6 +2270,8 @@ def install_hook(
         os.close(hook_fd)
 
     installed: list[dict] = []
+    if specs is _HOOK_SPECS:
+        _deploy_file(_HOOK_DIR_SRC / _START_SCRIPT, hook_dir / _START_SCRIPT)  # before the wrappers that start it
     for py_name, sh_name, event in source_specs:
         _deploy_file(_HOOK_DIR_SRC / py_name, hook_dir / py_name)
         _deploy_file(_HOOK_DIR_SRC / sh_name, hook_dir / sh_name)
@@ -2325,6 +2285,9 @@ def install_hook(
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_WRAPPER, hook_dir / _CONTINUATION_WRAPPER)
         installed.extend(_continuation_items(hook_dir, client, home, activation_mode))
+        _deploy_file(_HOOK_DIR_SRC / _TOOL_RESULT_SCRIPT, hook_dir / _TOOL_RESULT_SCRIPT)
+        _deploy_file(_HOOK_DIR_SRC / _TOOL_RESULT_WRAPPER, hook_dir / _TOOL_RESULT_WRAPPER)
+        installed.append(_tool_result_item(hook_dir, client, home, activation_mode))
 
     if metadata is not None:
         safe.write_nudge_file(
@@ -2821,9 +2784,12 @@ def read_last_upgrade_refresh(home: Path | None = None) -> dict | None:
 # The file names this build deploys under `specs is _HOOK_SPECS`.
 _CURRENT_DEPLOYED_NAMES = (
     *(name for py_name, sh_name, _event in _HOOK_SPECS for name in (py_name, sh_name)),
+    _START_SCRIPT,
     _CONTINUATION_SCRIPT,
     _CONTINUATION_WRAPPER,
     _LOCAL_CREDENTIAL_SCRIPT,
+    _TOOL_RESULT_SCRIPT,
+    _TOOL_RESULT_WRAPPER,
     "evermatter_refresh_metadata.v1.json",
     STAMP_NAME,
 )
@@ -3053,6 +3019,38 @@ def _enabled_hook_plugin(data: dict | None) -> str | None:
     for key, value in enabled.items():
         # A key without `@` names no marketplace, so Claude Code loads nothing from it.
         if value is True and "@" in key and client_config.ours_plugin_id(key, _HOOK_PLUGIN_NAMES):
+            return key
+    return None
+
+
+# The plugin name that the `codex-hooks` edition (`plugins/cloud/definition.json`) ships under, in the marketplace
+# this repository's `.agents/plugins/marketplace.json` names. A closed set, never matched against a user's text.
+_CODEX_HOOK_PLUGIN_NAMES = ("evermatter",)
+
+
+def _enabled_codex_hook_plugin(codex_home: Path) -> str | None:
+    """The `plugin@marketplace` key that enables the `codex-hooks` plugin in Codex's `config.toml`, or None.
+
+    Codex runs a plugin's bundled hooks beside the profile's own `hooks.json`, so a profile that enables
+    the plugin and also wires `install-hook --client codex` runs each hook twice. Codex keeps one
+    `[plugins."<plugin>@<marketplace>"]` table per plugin with an `enabled` flag; an unreadable file is no plugin.
+    """
+    from . import client_config
+
+    try:
+        config = tomllib.loads((Path(codex_home) / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return None
+    plugins = config.get("plugins")
+    if not isinstance(plugins, dict):
+        return None
+    for key, table in plugins.items():
+        if (
+            isinstance(table, dict)
+            and table.get("enabled") is True
+            and "@" in key
+            and client_config.ours_plugin_id(key, _CODEX_HOOK_PLUGIN_NAMES)
+        ):
             return key
     return None
 

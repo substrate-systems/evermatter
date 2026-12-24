@@ -26,6 +26,7 @@ from . import (
     vocabulary_projection,
     vocabulary_recovery,
     vocabulary_review,
+    write_intake,
 )
 from .vocabulary_state import VocabularyState
 from .vocabulary_workflow import _hash
@@ -126,6 +127,9 @@ def _with_carrier_advisory(vault_root: Path, result: dict[str, Any], path: str) 
 def _carrier_work(vault_root: Path, result: Mapping[str, Any], path: str) -> Any:
     """The written page's carrier consideration while the one slot is free, or None. Reads only."""
     if "vocabulary_advisory" in result:
+        return None
+    if write_intake.intake_replay_running():
+        # Nobody reads this reply now, and the queue settles no later save until the replay returns.
         return None
     try:
         if envelope.resolved()["classes"]["structural_suggestions"]["disposition"] == "off":

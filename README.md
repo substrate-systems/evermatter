@@ -288,7 +288,8 @@ uv run evermatter demo
 | Claude Code | `evermatter setup` registers it for you (see above) |
 | Codex CLI | `codex mcp add` plus optional `evermatter install-hook --client codex` - see [docs/ai-assistant-guide.md#codex-cli](docs/ai-assistant-guide.md#codex-cli) |
 | claude.ai or hosted chat | Remote MCP/connector - see [docs/remote-quickstart.md](docs/remote-quickstart.md) and [docs/ai-assistant-guide.md#hosted-chat-clients](docs/ai-assistant-guide.md#hosted-chat-clients) |
-| Gemini CLI or Google Antigravity (Evermatter Cloud) | Extension or remote MCP address - see "Evermatter Cloud in Gemini CLI and Antigravity" below |
+| Gemini CLI (Evermatter Cloud) | The extension: the Cloud server and the skills - see "Evermatter Cloud in Gemini CLI" below |
+| Google Antigravity (Evermatter Cloud) | The `antigravity` plugin: the Cloud server, the skills, an always-on rule for recall and, at the `maximal` level, a hook that asks for saves - see "Evermatter Cloud in Antigravity" below |
 | Any MCP client | Generic stdio config - see below and [docs/ai-assistant-guide.md#generic-stdio-mcp-clients](docs/ai-assistant-guide.md#generic-stdio-mcp-clients); call `read_instructions()` first |
 | Docker (no Python) | One `docker run` line — see below and [docs/docker.md](docs/docker.md) |
 
@@ -326,11 +327,9 @@ env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 </details>
 
 <details>
-<summary>Evermatter Cloud in Gemini CLI and Antigravity</summary>
+<summary>Evermatter Cloud in Gemini CLI</summary>
 
-Both clients sign you in to your Evermatter account in a browser. Neither needs a key.
-
-Gemini CLI installs the Evermatter extension, which adds the Cloud MCP server and the Evermatter skills. It installs the latest release and updates with later ones:
+Gemini CLI signs you in to your Evermatter account in a browser and needs no key. The extension adds the Cloud MCP server and the Evermatter skills. It installs the latest release and updates with later ones:
 
 ```bash
 gemini extensions install https://github.com/substrate-systems/evermatter
@@ -338,7 +337,25 @@ gemini extensions install https://github.com/substrate-systems/evermatter
 
 Then start `gemini` and run `/mcp auth evermatter` once to sign in.
 
-Antigravity has no extension step. Open its MCP server settings and its raw config file, `mcp_config.json`, then add this entry. This entry and the sign-in behaviour below are not yet checked against Antigravity's documentation:
+</details>
+
+<details>
+<summary>Evermatter Cloud in Antigravity</summary>
+
+The `antigravity` plugin connects Antigravity to your Evermatter account. It needs Antigravity CLI 1.5.22 or App 2.38 or newer. It adds the Cloud MCP server with its tools loaded eagerly, the Evermatter skills, an always-on rule for recall and two hooks.
+
+1. Remove any older Evermatter entry from your MCP server settings, such as one at `https://exomem.substratesystems.io/mcp`, so Antigravity holds one connection.
+2. Delete `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.
+3. Download `evermatter-antigravity.zip` from the newest release on [GitHub](https://github.com/substrate-systems/evermatter/releases) and unpack it into an empty folder named `evermatter`.
+4. In the CLI, run `agy plugin install <folder>` with the path of that folder. In the App, copy the folder into `~/.gemini/config/plugins/`.
+5. Run `agy plugin list` and check that `evermatter` is enabled.
+6. Open the MCP server list, select `evermatter` and choose Authenticate. Check the account on the sign-in page.
+
+To update, run `agy plugin uninstall evermatter`, then repeat steps 3 to 5 with the newest archive.
+
+The always-on rule makes the assistant read your saved involvement level before its first recall or save, and recall and save nothing unasked until it has it. A tool-result hook learns the level and records which saves landed. A Stop hook, which acts only in the root conversation, asks for an episode record at the `maximal` level. Below `maximal` the hooks ask for nothing, because they cannot see a commit, a push or a file handed over; saving then rests on the rule, the skill and the server's own instructions. The hooks keep bounded state in `~/.gemini/evermatter-hooks` and run `python3` with a relative path, so use macOS, Linux or WSL.
+
+An older client does not send the root conversation key that the hooks need. For one, do not install the plugin. Add this entry to `mcp_config.json`, then create `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front matter and the text of `rules/AGENTS.md` from the archive under it. That gives recall by rule only, with no hooks and no skills.
 
 ```json
 {
@@ -349,8 +366,6 @@ Antigravity has no extension step. Open its MCP server settings and its raw conf
   }
 }
 ```
-
-Antigravity then opens the sign-in page when it first connects. This entry adds the Evermatter tools without the Evermatter skills, so ask your assistant to call `read_instructions(profile="compact")` at the start of a session.
 
 </details>
 
@@ -594,7 +609,7 @@ The server reads environment variables or a `.env` file. The main ones are:
 | Variable | Purpose |
 | --- | --- |
 | `EVERMATTER_VAULT_PATH` | Vault root containing the governed folder (default `Knowledge Base/`). |
-| `EVERMATTER_KB_DIRNAME` | Name of the governed folder inside the vault (default `Knowledge Base`). |
+| `EVERMATTER_KB_DIRNAME` | Name of the governed folder inside the vault (default `Knowledge Base`). Keep it after `store-mode relayout --apply`. |
 | `EVERMATTER_DISABLE_EMBEDDINGS` | `1` forces keyword/BM25-only search. |
 | `EVERMATTER_RECALL_MODEL` | Names the recall encoder. Default: `BAAI/bge-m3` on a personal server and a cloud cell, `BAAI/bge-base-en-v1.5` on a hosted cell. A vault whose vectors came from another model is re-embedded in the background. |
 | `EVERMATTER_RECALL_REEMBED` | `off` builds no new sidecar. A personal server keeps serving the old sidecar with its model; a cell keeps dense recall off. |

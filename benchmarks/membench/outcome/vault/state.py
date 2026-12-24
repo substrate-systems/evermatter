@@ -47,7 +47,7 @@ BENCHMARKS = Path(__file__).resolve().parents[3]
 #: The seeding copies the semantic index and the first warm-up builds the link graph of the whole vault.
 SIDE_TIMEOUT_SECONDS = 3 * 60 * 60
 SERVER_EXIT_SECONDS = 60
-#: The interpreter's bytecode cache under the state root: rebuilt from source, so it carries nothing of a case.
+#: The bytecode cache an older run kept under its state root; it carries nothing of a case.
 UNTRACKED = ("pycache",)
 
 

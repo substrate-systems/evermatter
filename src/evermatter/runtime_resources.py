@@ -25,6 +25,11 @@ CPU_THREADS_ENV = "EVERMATTER_CPU_THREADS"
 SYNC_WORKERS_ENV = "EVERMATTER_SYNC_WORKERS"
 ALLOW_NATIVE_OVERRIDES_ENV = "EVERMATTER_ALLOW_NATIVE_THREAD_OVERRIDES"
 ONNX_SHARE_WEIGHTS_ENV = "EVERMATTER_ONNX_SHARE_WEIGHTS"
+#: The memory the read engine may use, in MiB. Absent, the policy grants none and no engine runs.
+READ_ENGINE_MEMORY_ENV = "EVERMATTER_READ_ENGINE_MEMORY_MB"
+#: The memory the read door may hold, in MiB. The door runs only where a command's switch is on.
+READ_DOOR_MEMORY_ENV = "EVERMATTER_READ_DOOR_MEMORY_MB"
+READ_DOOR_MEMORY_DEFAULT_BYTES = 512 * 1024 * 1024
 SYSTEMD_CPU_WEIGHT = 20
 _NATIVE_ENV = {
     "OMP_NUM_THREADS": None,
@@ -70,6 +75,32 @@ class ComputePolicy:
     #: which the cell profile bounds.
     store_read_slots: int
     store_read_reserve: int
+    #: The resident memory the read engine (``read_engine_supervisor``) may hold, or None: no grant, no engine.
+    #: The supervisor restarts an engine that holds more.
+    read_engine_memory_bytes: int | None = None
+    read_engine_memory_source: str = "default"
+    #: The same for the read door (``read_door_supervisor``), which has a default grant.
+    read_door_memory_bytes: int | None = READ_DOOR_MEMORY_DEFAULT_BYTES
+    read_door_memory_source: str = "default"
+
+
+def _optional_grant(name: str, default: int | None) -> tuple[int | None, str]:
+    """The memory grant of an optional process: the engine or the door. A value that is not a positive whole
+    number grants nothing.
+
+    Python serves without either, so a mistyped grant turns the process off and status shows the source as
+    invalid; it never stops the service the way a bad worker count does.
+    """
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default, "default"
+    try:
+        megabytes = int(raw)
+    except ValueError:
+        return None, "invalid"
+    if megabytes < 1:
+        return None, "invalid"
+    return megabytes * 1024 * 1024, "env"
 
 
 def _positive_env(name: str, default: int, *, minimum: int) -> tuple[int, str]:
@@ -93,6 +124,9 @@ def resolve_policy() -> ComputePolicy:
     cpu_threads, cpu_source = _positive_env(CPU_THREADS_ENV, 1, minimum=1)
     sync_workers, sync_source = _positive_env(SYNC_WORKERS_ENV, 8, minimum=2)
     store_read_reserve = max(1, sync_workers // 8)
+    read_engine_memory_bytes, read_engine_memory_source = _optional_grant(READ_ENGINE_MEMORY_ENV, None)
+    read_door_memory_bytes, read_door_memory_source = _optional_grant(
+        READ_DOOR_MEMORY_ENV, READ_DOOR_MEMORY_DEFAULT_BYTES)
     return ComputePolicy(
         cpu_threads=cpu_threads,
         cpu_source=cpu_source,
@@ -105,6 +139,10 @@ def resolve_policy() -> ComputePolicy:
         # below the workers, so the reads that run never take every worker.
         store_read_slots=max(1, sync_workers - store_read_reserve - 1),
         store_read_reserve=store_read_reserve,
+        read_engine_memory_bytes=read_engine_memory_bytes,
+        read_engine_memory_source=read_engine_memory_source,
+        read_door_memory_bytes=read_door_memory_bytes,
+        read_door_memory_source=read_door_memory_source,
     )
 
 
@@ -215,20 +253,21 @@ def configure_onnx_session_options(options: Any, *, default_threads: int | None 
         threads = max(1, min(default_threads, effective_online_cpus()))
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
+    # Waiting threads spin by default, which takes processor time from the person's other programs.
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    options.add_session_config_entry("session.inter_op.allow_spinning", "0")
 
 
 def configure_onnx_media_session_options(options: Any, *, default_threads: int) -> None:
     """Size a media model session for a small, quiet footprint.
 
-    The arena and thread spinning stay off. Prepacking stays on unless weights
-    are shared, as for the embedder: prepacked copies are private to a process.
+    The arena stays off. Prepacking stays on unless weights are shared, as for
+    the embedder: prepacked copies are private to a process.
     """
     configure_onnx_session_options(options, default_threads=default_threads)
     options.enable_cpu_mem_arena = False
     if onnx_share_weights_enabled():
         options.add_session_config_entry("session.disable_prepacking", "1")
-    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-    options.add_session_config_entry("session.inter_op.allow_spinning", "0")
 
 
 def onnx_share_weights_enabled(env: Mapping[str, str] | None = None) -> bool:

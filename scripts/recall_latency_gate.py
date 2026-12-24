@@ -1553,6 +1553,7 @@ class _Worker:
         if calibration == "sql":
             startup["calibration"] = calibration
             environment["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
+            environment["EVERMATTER_DISABLE_QUERY_LOG"] = "1"
         if generate_only:
             startup["generate_only"] = True
         try:

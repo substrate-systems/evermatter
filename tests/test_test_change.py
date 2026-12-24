@@ -50,6 +50,17 @@ def test_a_commit_that_changed_many_modules_ties_each_of_them_less():
     assert test_change.rank([CORE], "", history, modules)[0] == "tests/test_close.py"
 
 
+def test_the_module_named_after_a_changed_file_comes_before_the_guesses():
+    named = ["tests/test_note.py", "tests/test_vault_note.py"]
+    # Many modules use the word, and other modules changed with the file more often.
+    modules = {module: {"note"} for module in [*named, *(f"tests/test_common_{number}.py" for number in range(70))]}
+    history = [["src/evermatter/vault/note.py", "tests/test_common_1.py"]] * 9
+
+    order = test_change.rank(["src/evermatter/vault/note.py", "tests/test_common_2.py"], "", history, modules)
+
+    assert order == ["tests/test_common_2.py", *named, "tests/test_common_1.py"]
+
+
 def test_each_function_runs_once_before_any_function_runs_twice():
     items = ["m::a[1]", "m::a[2]", "m::a[3]", "m::b[1]", "m::slow"]
     seconds = {"m::a[1]": 1, "m::a[2]": 1, "m::a[3]": 1, "m::b[1]": 2, "m::slow": 50}

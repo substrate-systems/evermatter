@@ -39,7 +39,7 @@ from .. import (
     writer_lease,
 )
 from .. import structured_collections as collections
-from ..governance import connector_boundary
+from ..governance import connector_boundary, raw_protection
 from ..governance.principal import effective_principal
 from ..planning_values import PlanningValues
 from ..query_engine import reference_report
@@ -607,6 +607,40 @@ class CollectionWriter:
             manifests = self._released_manifests([entry for entry in entries if entry[0] in titled], authorize_path,
                                                  min(max_candidates, max_raw_candidates))
             return manifests, len(entries)
+
+    def discover_unfinished_titled(self, title, proof, *, semantic_profile) -> tuple:
+        """The manifests of the collections that carry ``title`` while their create or import has not finished.
+
+        Discovery leaves them out, since they are not admitted yet, but the title still names them, so a caller who
+        reads one hears what the same request by its manifest path hears (`preview.selected_writer`). Where every
+        collection is admitted, or none that is not carries ``title``, it reads nothing.
+        """
+        entries = [entry for entry in proof.unadmitted_titled(title)
+                   if entry.get("semantic_profile") in (None, semantic_profile)]
+        if not entries:
+            return ()
+        from . import served_import
+
+        # A store that is not admitted for another reason keeps the answer its title had.
+        intent = authority.pending_create(self.connection)
+        if intent is None or not (intent["kind"] == authority.CREATE or served_import.is_served(intent)):
+            return ()
+        participants = authority.intent_collection_ids(intent)
+        found = (self.released_unfinished(entry) for entry in entries if entry["collection_id"] in participants)
+        return tuple(manifest for manifest in found if manifest is not None)
+
+    def released_unfinished(self, entry):
+        """The released manifest of a collection that is not admitted yet, or None where the caller may not see it.
+
+        Path authorization refuses such a collection's files for every caller, so this decides as the read by its
+        path does, behind the raw-protection floor of that authorization.
+        """
+        try:
+            with self.read_collection(entry["collection_id"]) as manifest:
+                seen = raw_protection.permits(self.root, entry["manifest_path"], self._operation.who)
+                return manifest if seen else None
+        except collections.CollectionError:
+            return None
 
     def released_manifest(self, selector):
         """The manifest that `discover_collections` releases for the one admitted collection ``selector`` names, or None.
@@ -3394,10 +3428,11 @@ class CollectionWriter:
         # Reuse placement within this synchronous batch; each carrier still reads live state.
         with state_paths.resolution_scope():
             for key, values, _, path, before, _ in plans:
+                source = row_source(manifest, {"view_path": path})
                 advisory = records._due_state_carrier(
-                    self.root, manifest, path=path or manifest.path, key=key, values=values,
+                    self.root, manifest, path=source, key=key, values=values,
                     previous=None if before is None or _revived(before) else json.loads(before["values_json"]))
-                recurring.add(path=path or manifest.path, key=key, values=values)
+                recurring.add(path=source, key=key, values=values)
         result = {"due_state": advisory, **result} if advisory else result
         result = recurring.carry(result)
         result = self._reference_check(result, manifest, [values for _, values, *_ in plans])
@@ -3770,6 +3805,7 @@ class CollectionWriter:
                     outcome="committed",
                     audit_correlation=txn["transition_id"],
                     timeline=candidate.timeline.receipt(txn),
+                    named_item_hash=candidate.named_version,
                 )
                 self._precommit(manifest)
                 for guard in source_guards:
@@ -3838,7 +3874,10 @@ class CollectionWriter:
             self._precommit(manifest)
             self._insert_txn(txn, result)
         writer_lease.mark_active_mutation_committed()
-        return result
+        advisory = records._due_state_carrier(
+            self.root, manifest, path=row_source(manifest, before), key=key, values=None,
+            previous=json.loads(before["values_json"]))
+        return {"due_state": advisory, **result} if advisory else result
 
     def rebaseline_collection(self, collection, *, expected_manifest_hash, expected_container_hash,
                              acknowledged_gap_codes, why, request_id=None):

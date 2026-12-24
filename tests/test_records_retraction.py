@@ -159,6 +159,20 @@ def test_a_retracted_row_id_is_refused_like_an_absent_id(store):
     assert refusal(row_id) == refusal(absent) and refusal(row_id)[0] == "ITEM_NOT_FOUND"
 
 
+def test_an_id_read_before_a_retraction_edits_nothing_of_the_row_that_came_back(store):
+    """An edit of a row that its caller saw before the row was retracted is no edit of the row added again."""
+    create(store)
+    key = append(store, KEPT)
+    with preview_store(store.root, store.handle):
+        row_id = record_memory(store.root, "query", collection=CID, columns=["title"])["rows"][0]["id"]
+        retract(store, key)
+        store.append_record(CID, item={"title": KEPT, "count": 9}, item_key=key, why="observe again")
+        with pytest.raises(OpError) as stale:
+            record_memory(store.root, "update", collection=CID, item_id=row_id, changes={"title": WRONG}, why="try")
+    assert stale.value.code == "STALE_ITEM"
+    assert titles(store) == [KEPT]
+
+
 def test_the_person_reads_that_the_row_was_retracted_not_that_its_page_was_deleted(store):
     """The receipt names the collection's page, which stays; "Deleted -> <page>" tells the person it is gone."""
     create(store)

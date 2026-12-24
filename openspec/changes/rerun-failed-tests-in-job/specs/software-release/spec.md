@@ -51,7 +51,7 @@ CI SHALL run, for each pull request, draft or ready, the partial-tier jobs other
 - **AND** a failed acquisition prevents installation while a failed installation stops without automatic replay
 
 #### Scenario: Advisory measurements run outside release evidence
-- **WHEN** an advisory measurement, such as the MCP read latency comparison, is scheduled or dispatched
+- **WHEN** an advisory measurement, such as the retrieval latency measurement, is scheduled or dispatched
 - **THEN** it runs in its own workflow, nightly and on request
 - **AND** the Full run completes, and its receipt is issued, without waiting for it
 

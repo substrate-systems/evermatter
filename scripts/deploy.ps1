@@ -259,6 +259,7 @@ Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "bound"
 # Deploying the lockfile instead would be worse, not better: it pins torch
 # 2.12.0, and this host runs an accelerated build the lock cannot express (see
 # the cu132 note in the gate below). Lock-exact would downgrade the GPU away.
+Update-EvermatterServicePython -Python $servicePython
 $packagesBefore = Get-PackageSnapshot -PythonPath $servicePython
 Write-Host "`nUpgrading Evermatter to $Version (extras: $Extras) ..." -ForegroundColor Cyan
 & uv pip install --python $servicePython "exomem[$Extras]==$Version" --compile-bytecode

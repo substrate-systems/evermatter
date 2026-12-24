@@ -309,6 +309,15 @@ def _named_line(save: Named) -> str:
 _HELD = "The refused row is kept as a held candidate: send it again with held={held} and the corrected value."
 
 
+#: What follows the count in the notice and in a recall reply when every counted save is past its window: without it,
+#: agents told the person about another conversation's failure in answers to unrelated questions. It still has the
+#: person told, beside a save of theirs, so a conversation that only answers questions never brings it up. It reads
+#: the same for one save and for several.
+PAST_IS_NOT_NEWS = (
+    "This may come from another conversation. Leave it out of an answer about something else. Tell the person in one "
+    "line after you save something for them, or when they ask about their saves.")
+
+
 def lines(counts: Counts) -> list[str]:
     """The notice's lines for `counts`; none when nothing is unresolved and no cap is full."""
     if counts.unknown:
@@ -324,9 +333,12 @@ def lines(counts: Counts) -> list[str]:
 
     found = []
     if groups and counts.past_window:
-        # A save past its window is counted, never named: no title, reference, diagnostics or instruction to tell the
-        # person. The line names the review that lists it and, when one can be dismissed together, the offer to do so.
+        # A save past its window is counted, never named: no title, reference or diagnostics. The line names the
+        # review that lists it and, when one can be dismissed together, the offer to do so. Its reader is any
+        # conversation of the registration, so when nothing newer is counted it also says when to tell the person.
+        only_past = counts.past_window >= counts.failed and not counts.unconfirmed and not counts.named
         found.append(f"{', '.join(groups)}; {_review_route()} lists them." + (
+            f" {PAST_IS_NOT_NEWS}" if only_past else "") + (
             f" {DISMISSAL_GATHER}" if counts.gather_past else ""))
     elif groups:
         found.append(", ".join(groups) + "; see review.")
@@ -342,6 +354,18 @@ def lines(counts: Counts) -> list[str]:
         # Codes and references are for the agent's tools and the person's review; they are not the answer.
         found.append("Diagnostics: " + "; ".join(_diagnostics(save) for save in counts.named))
     return [*found, FULL_LINE] if counts.full else found
+
+
+def agree(one: str | None, other: str | None) -> bool | None:
+    """Whether the notices of two processes tell one caller the same. None when nobody can say: one of them could not
+    count the saves, or had no time for the names that the other gives (``Counts.named``)."""
+    if one == other:
+        return True
+    if UNKNOWN_LINE in (one, other):
+        return None
+    said = [(notice or "").split("\n") for notice in (one, other)]
+    counts = [[first, *(line for line in rest if line == FULL_LINE)] for first, *rest in said]
+    return None if counts[0] == counts[1] and counts[0] in said else False
 
 
 def _review_route() -> str:

@@ -39,13 +39,14 @@ def _note(title: str, body: str, frontmatter: str = "") -> str:
 
 @pytest.fixture
 def linked_vault(tmp_path: Path) -> Path:
-    """Nine pages. Resolved pairs: alpha to beta, gamma and the source; the source to beta; bob to ada.
+    """Nine pages. Resolved pairs: alpha to beta, gamma and the source; the source to beta; bob to ada; delta
+    to gamma, by a short frontmatter link.
 
     alpha's other links: `[[Beta]]` and a frontmatter `[[beta]]` name the beta that an edge already joins, so
     they add nothing; `[[Dup]]` is ambiguous (two pages share the title); `[[Missing]]` and `[[Ghost]]` and
     the frontmatter `[[Nowhere]]` name no page; `[[gamma-alias]]` names an alias that does not resolve yet;
-    a Records path has no graph node. delta's only link is a frontmatter bare name that the graph keeps as a
-    placeholder, though one page carries that name. beta repeats `[[Missing]]` and `[[Ghost]]`.
+    a Records path has no graph node. delta also names beta by a plain value, which is no link, so the graph
+    keeps a placeholder though one page carries that name. beta repeats `[[Missing]]` and `[[Ghost]]`.
     """
     vault = tmp_path / "vault"
     _write(
@@ -63,7 +64,7 @@ def linked_vault(tmp_path: Path) -> Path:
     _write(vault, f"{NOTES}/gamma.md", _note("Gamma", "Plain.", "aliases: [gamma-alias]\n"))
     _write(vault, f"{NOTES}/a/dup.md", _note("Dup", "Plain."))
     _write(vault, f"{NOTES}/b/dup.md", _note("Dup", "Plain."))
-    _write(vault, f"{NOTES}/delta.md", _note("Delta", "No body links.", 'related: ["[[gamma]]"]\n'))
+    _write(vault, f"{NOTES}/delta.md", _note("Delta", "No body links.", 'related: ["[[gamma]]", "beta"]\n'))
     _write(
         vault,
         f"{SOURCE}.md",
@@ -88,8 +89,8 @@ def test_link_states_count_each_link_once(linked_vault: Path) -> None:
     links = result["links"]
 
     assert links["link_pairs"] == {
-        "total": 14,
-        "resolved": 5,
+        "total": 15,
+        "resolved": 6,
         "resolved_by_alias": {
             "state": "unknown",
             "reason": "the stored edge does not record which resolution stage chose its target",
@@ -142,13 +143,13 @@ def test_page_classes_report_links_orphans_and_isolated_pages(linked_vault: Path
 
     compiled = classes["note_type_role"]["compiled"]
     assert compiled["pages"] == 6
-    assert compiled["resolved_link_pairs"]["mean"] == 0.5
+    assert compiled["resolved_link_pairs"]["mean"] == 0.6667
     assert compiled["resolved_link_pairs"]["median"] == 0
-    assert compiled["resolved_link_pairs"]["share_none"] == {"count": 5, "of": 6, "share": 0.8333}
+    assert compiled["resolved_link_pairs"]["share_none"] == {"count": 4, "of": 6, "share": 0.6667}
     assert compiled["derived_link_pairs"]["share_none"]["count"] == 6
-    # alpha, both dup pages and delta have no inbound edge; the dup pages and delta have no edge at all.
+    # alpha, both dup pages and delta have no inbound edge; the dup pages have no edge at all.
     assert compiled["orphans"] == {"count": 4, "of": 6, "share": 0.6667}
-    assert compiled["isolated"] == {"count": 3, "of": 6, "share": 0.5}
+    assert compiled["isolated"] == {"count": 2, "of": 6, "share": 0.3333}
     assert classes["note_type_role"]["entity"]["pages"] == 2
     assert classes["note_type_role"]["source"]["orphans"]["count"] == 0
     assert classes["anchor_kind"]["entity"]["pages"] == 2
@@ -248,7 +249,7 @@ def test_cli_prints_the_links_section(
     text = capsys.readouterr().out
     assert "Link health (graph generation" in text
     assert (
-        "14 link pairs, 5 resolved, 1 ambiguous, 6 forward references (4 distinct spellings), 2 unresolved."
+        "15 link pairs, 6 resolved, 1 ambiguous, 6 forward references (4 distinct spellings), 2 unresolved."
         in text
     )
     assert "role compiled: 6 pages" in text
@@ -256,15 +257,15 @@ def test_cli_prints_the_links_section(
 
     assert main(["relations", "census", "--json", "--vault", str(linked_vault)]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["links"]["link_pairs"]["resolved"] == 5
+    assert payload["links"]["link_pairs"]["resolved"] == 6
 
 
 def test_doctor_reports_the_link_counts(linked_vault: Path) -> None:
     check = doctor._check_relation_census(linked_vault)
 
     assert check.details["link_pairs"] == {
-        "total": 14,
-        "resolved": 5,
+        "total": 15,
+        "resolved": 6,
         "ambiguous": 1,
         "forward_reference": 6,
         "unresolved": 2,
