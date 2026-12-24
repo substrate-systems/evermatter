@@ -26,6 +26,7 @@ from test_read_page_parity import (  # noqa: F401
     call,
     derived,
     engine_read,
+    owner_frame,
     python_read,
     same_reply,
     save,
@@ -46,6 +47,8 @@ from evermatter import (
 from evermatter import server as server_module
 from evermatter.collection_store import connection
 from evermatter.governance import egress, scrubber
+from evermatter.vault_store import mode as store_mode
+from evermatter.vault_store import rederive
 
 pytestmark = pytest.mark.timeout(400)
 #: The whole file beside the text.
@@ -114,7 +117,7 @@ entries:
   tide-log:
     label: Tide log
     description: What a gauge wrote down.
-    attributes: {role: source, folder: Sources/Tides}
+    attributes: {role: source, folder: Tide logs}
 """
 #: Pages of those types, of shipped ones that no entry gives a role, and of one that no registry has, each with whether
 #: a read keeps its text as captured. Python reads a type in any case and without the spaces around it.
@@ -348,13 +351,25 @@ def readers(client: Client, engine_client: read_engine_client.ReadEngineClient, 
     return both, refused
 
 
+async def registered(root: Path, name: str, text: str) -> dict:
+    """The frame's state of a read, once a registry of the vault's own is in force. It is saved as a page is: the store
+    serves the registries, and a file that a test writes beside it counts for neither side. The save starts a pass over
+    every page."""
+    await asyncio.to_thread(save, root, f"Knowledge Base/_Schema/{name}", text)
+    async with asyncio.timeout(120):
+        while (await asyncio.to_thread(store_mode.status, root))["registry"] != rederive.CURRENT:
+            await asyncio.sleep(0.1)
+    return (await asyncio.to_thread(owner_frame, root))["state"]["read"]
+
+
 def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
     engine_client = opened(engine)
-    (vault_root / "Knowledge Base/_Schema/note-types.yaml").write_text(OVERLAY, encoding="utf-8")
 
     async def scenario():
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, vault_root)
+            state = await registered(vault_root, "note-types.yaml", OVERLAY)
+            assert "tide-log" in state["registry"]["raw_types"], "Python takes the vault's own types"
             others = {rel: text for rel, (text, _) in TYPED.items()} | {
                 rel: f"---\ntype: insight\ntitle: {title}\n---\n\nSee [[Odd scalars]].\n" for rel, title in SPELLED.items()
             } | {rel: "---\ntype: insight\n---\n\nPlain.\n" for rel in MISSPELLED} | {
@@ -601,11 +616,12 @@ def test_a_page_that_the_index_names_another_way_is_left_to_python(vault_root, e
 def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
     """A skill without its field is read and not followed, and a skill that is off must never read as one that is on."""
     engine_client = opened(engine)
-    (vault_root / "Knowledge Base/_Schema/statuses.yaml").write_text(LAID_UP, encoding="utf-8")
 
     async def scenario():
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, vault_root)
+            state = await registered(vault_root, "statuses.yaml", LAID_UP)
+            assert (state["skills"]["statuses"] or {}).get("laid-up") == "retired", "Python takes the vault's own statuses"
             moded, others = (
                 {f"{SKILLS}/{name}/SKILL.md": f"---\nname: {name}\ndescription: Do it.\n{keys}---\n\n{text}\n"
                  for name, (keys, text) in skills.items()}

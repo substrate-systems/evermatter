@@ -2558,8 +2558,8 @@ mod tests {
         ] {
             assert_eq!(told(&body), Err(Reason::PageUnported), "{body}");
         }
-        // A window of it, however short it is, and no error for an offset.
-        let cut = sources.window_at("## Extracted text\n\n[0:01] a\n[0:02] b\n", false, Some(0)).unwrap().unwrap();
+        // A window of it, however short it is, and no error for an offset. Without the heading, only a transcript has one.
+        let cut = sources.window_at("[0:01] a\n[0:02] b\n", false, Some(0)).unwrap().unwrap();
         assert_eq!(cut.body, "[0:01");
     }
 
