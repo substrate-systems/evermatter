@@ -294,12 +294,13 @@ def _in_force(vault_root: Path, key: str) -> _Rules | None:
 
 
 def _kept(vault_root: Path) -> _Rules | None:
-    """The rules in force that a process of this vault kept last."""
+    """The rules in force that a process of this vault kept last. An earlier release kept a name as it was typed."""
     from . import state_paths
 
     try:
         kept = json.loads((state_paths.vault_state_dir(vault_root) / KEPT_RULES_FILENAME).read_bytes())
-        return _Rules(_KEPT, str(kept["fingerprint"]), {name: [str(x) for x in kept[name]] for name in _empty_policy()})
+        return _Rules(_KEPT, str(kept["fingerprint"]), {
+            name: [_one_spelling(str(x)) for x in kept[name]] for name in _empty_policy()})
     except (OSError, ValueError, TypeError, KeyError):
         return None
 

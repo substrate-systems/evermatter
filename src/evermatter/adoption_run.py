@@ -869,8 +869,11 @@ def _compact_row(run: dict) -> dict:
 # --------------------------------------------------------------------------- #
 # inventory
 # --------------------------------------------------------------------------- #
-def _count_files(folder: Path) -> int:
-    return sum(len(files) for _dirpath, _dirs, files in os.walk(folder))
+def _count_files(root: Path, folder: Path, indexable: Callable[[str], bool] | None) -> int:
+    return sum(
+        len(files) if indexable is None else sum(indexable(_rel(root, Path(dirpath) / name)) for name in files)
+        for dirpath, _dirs, files in os.walk(folder)
+    )
 
 
 def _hidden(name: str) -> bool:
@@ -937,7 +940,8 @@ def walk_inventory(
     with its file count; ``hidden_files`` counts skipped hidden files. Rows are
     stat-only (no file reads); per-source sha256 is deferred to ``plan``. A file above the ceiling stays
     eligible when ``stage`` (a run that consumes) records an identity that its stat equals: adoption files
-    it by rename and copies nothing.
+    it by rename and copies nothing. A file in an `excluded` folder has no row and is in no count, as if it
+    were not there.
     """
     from . import client_artifacts
 
@@ -947,6 +951,7 @@ def walk_inventory(
     rows: list[dict] = []
     folders: list[dict] = []
     hidden_files = 0
+    indexable = access.indexable_filter(root)[1]
     if scan_root.is_dir():
         for dirpath, dirnames, filenames in os.walk(scan_root):
             dirnames.sort()
@@ -955,7 +960,7 @@ def walk_inventory(
             for d in dirnames:
                 dpath = Path(dirpath) / d
                 rel_dir = _rel(root, dpath)
-                if is_in_managed_root(rel_dir):
+                if is_in_managed_root(rel_dir) or (indexable is not None and not indexable(rel_dir)):
                     continue
                 if dpath.is_symlink():
                     rows.append(_row(rel_dir, 0, 0.0, eligible=False, reason="NOT_REGULAR_FILE"))
@@ -969,7 +974,7 @@ def walk_inventory(
                         {
                             "path": rel_dir, "kind": "folder", "bytes": 0, "mtime": mtime,
                             "eligible": False, "junk": False, "form": None,
-                            "reason": "HIDDEN_FOLDER", "files": _count_files(dpath),
+                            "reason": "HIDDEN_FOLDER", "files": _count_files(root, dpath, indexable),
                         }
                     )
                     continue
@@ -978,11 +983,13 @@ def walk_inventory(
             for fn in filenames:
                 if fn == import_stage.SERIES_FILE and import_stage.is_series_file(_rel(root, Path(dirpath) / fn)):
                     continue  # the series file is never an item to file, nor a hidden file to report
+                fpath = Path(dirpath) / fn
+                rel = _rel(root, fpath)
+                if indexable is not None and not indexable(rel):
+                    continue
                 if not include_hidden and _hidden(fn):
                     hidden_files += 1
                     continue
-                fpath = Path(dirpath) / fn
-                rel = _rel(root, fpath)
                 if is_in_managed_root(rel):
                     continue
                 try:
@@ -1055,7 +1062,7 @@ def probe_staleness(root: Path, run: dict) -> list[str]:
     for p in selected:
         fpath = root / p
         row = inv.get(p)
-        if not fpath.exists():
+        if not fpath.exists() or access.refuse_if_excluded(root, p):
             # Adoption removes a staged copy after it files it; that copy is not missing, it is consumed.
             # The flag settles it at once; the index is read only for a call that stopped before it saved.
             if not (outcomes.get(p) or {}).get("consumed") and (
