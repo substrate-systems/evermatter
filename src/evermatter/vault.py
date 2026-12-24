@@ -10614,8 +10614,8 @@ def _released_inbound_candidates(
 #
 # A link that names another page is no inbound link, and no writer of links to this page touches it. That
 # holds inside the caller's view, where a page that the caller may not see holds no name. A bare name has the
-# same rule, but not the same effect: a name that a withheld page shares is ambiguous for the owner and names
-# one page for the caller, and never names one page for the owner and another for the caller. A path in
+# same rule, but not the same effect: a file name that a withheld page shares is ambiguous for the owner and
+# names one page for the caller; it never names one page for the owner and another for the caller. A path in
 # another letter case can. So a restricted caller's move also rewrites a link that names a withheld page for
 # the owner, because leaving that one link would tell the caller that the page exists. The decision is made once, by the look-up; the later steps of
 # an operation take its keys (`case_link_keys`) and do not ask the resolver again.
