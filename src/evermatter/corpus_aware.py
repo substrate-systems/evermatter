@@ -395,6 +395,43 @@ def emit_write_advisory_groups(
     ]
 
 
+#: Said of a stored Source that could not be compared with the others.
+CAPTURE_UNCOMPARED = "This Source is saved, but it was not compared with earlier pages, so a near-duplicate may exist."
+
+
+def capture_warnings(vault_root: Path, *, self_path: str, title: str, body: str) -> list[str]:
+    """What ``add.add`` warns of a new Source beside what is stored, for a Source that another writer committed.
+
+    ``add`` looks before its commit. After one the new page itself is left out, and the answer is the same. Where ``add``
+    says nothing of a look that it could not make, this says so: the Source is stored by then, whatever happens here.
+    A process that can never encode a vector, such as one without the embeddings extra, compares nothing and says nothing.
+    """
+    from . import request_budget
+
+    if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+        return []
+    try:
+        from . import embeddings
+    except ImportError:
+        return []
+    if embeddings.backend_disabled():
+        return []
+    try:
+        if request_budget.skipped_at_deadline("capture.advisories"):
+            raise OverlapAdvisorySkipped("deadline")
+        cosines = _best_cosine_per_file(vault_root, title=title, body=body, strict=True)
+        duplicates = detect_duplicates(
+            vault_root, title=title, body=body, self_path=self_path, types_filter=["source"], precomputed=cosines)
+        overlaps = detect_contradictions(vault_root, title=title, body=body, self_path=self_path, precomputed=cosines)
+        return emit_write_advisory_groups(
+            vault_root, self_path=self_path,
+            groups=[("near-duplicate", duplicates), *detected_overlap_advisory_groups(overlaps)],
+            apply_declared_pair_filter=True)
+    except Exception as error:  # noqa: BLE001 - advisories never break a capture
+        log.debug("the advisories of a committed capture were not made (non-fatal): %s", error)
+        return [CAPTURE_UNCOMPARED]
+
+
 def emitted_write_advisory_groups(
     vault_root: Path,
     *,

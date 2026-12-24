@@ -725,7 +725,7 @@ CASES: tuple[Case, ...] = (
              SAVED),
         Step("save_evidence", {"scope": "harbor", "category": "logs", "name": "lamp-hours.txt", "text": "The lamp burned nine hours\n"},
              SAVED),
-    ), python=_PYTHONS),
+    )),
     # The core takes no save on a page that links to something outside its reach, so the cases above that leave such a link
     # in the tide log would take the core out of these. They use pages in which no case above leaves one.
     Case("add_observation/outside_page", (  # in the nested vault the link lands on a page that the store does not hold
@@ -883,4 +883,16 @@ from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
 CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
          *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_APPENDED)
+
+from .cases_sources import CASES as _SOURCES  # noqa: E402 - it takes the forms of a step from here
+
+CASES += _SOURCES
+
+from .cases_evidence import CASES as _EVIDENCE  # noqa: E402 - its cases are made of the names above
+
+CASES += _EVIDENCE
+
+from .cases_source_files import CASES as _SOURCE_FILES  # noqa: E402 - as above
+
+CASES += _SOURCE_FILES
 BY_ID = {case.id: case for case in CASES}

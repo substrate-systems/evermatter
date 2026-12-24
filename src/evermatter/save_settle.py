@@ -13,6 +13,8 @@ A commit here leaves `BY_PYTHON` in that place.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import logging
 import sqlite3
@@ -212,6 +214,8 @@ def _decide(root: Path, token: str) -> Settled:
                     tx.execute(_INSERT, (OUTCOME + token, CANCELLED))
                     found = dict(tx.execute("SELECT key, value FROM store_meta WHERE key IN (?, ?)",
                                             (OUTCOME + token, RESULT + token)))
+                    if found[OUTCOME + token] != SAVED:
+                        _take_back(root, tx, token)
             finally:
                 raw.execute(f"PRAGMA busy_timeout={connection.BUSY_TIMEOUT_MS}")
         kept = json.loads(found.get(RESULT + token, '{"terminal": null, "intents": []}'))
@@ -226,6 +230,41 @@ def _decide(root: Path, token: str) -> Settled:
     with write_intake.uncapped():  # the save has spent the cap on the core that went silent
         return server.call(lambda: work(preview.bound_writer(root)), wake_maintenance=False,
                            _accept_until=time.monotonic() + 3 * CORE_HOLD_SECONDS)
+
+
+def _take_back(root: Path, tx: sqlite3.Connection, token: str) -> None:
+    """Remove the file that a core gave its name before it died without a commit (`save/original.rs`).
+
+    The core's journal says which file it was about to place. It goes only while its bytes are the ones that the
+    journal names and no row of the store has it, inside the transaction that cancels the token: the save that is
+    served here afterwards then finds its name free. An empty folder may stay.
+    """
+    from . import save_audit
+    from .collection_store import connection
+
+    journal = connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME) / f"{token}.jsonl"
+    try:
+        written = journal.read_bytes().splitlines()
+    except FileNotFoundError:
+        return
+    placed: dict[str, str] = {}
+    for line in written:
+        with contextlib.suppress(ValueError):  # a core that died may have left half a line
+            entry = json.loads(line)
+            if "command" in entry:
+                placed.clear()  # the plan before this one was not committed
+            elif "original" in entry:
+                placed[entry["original"]] = entry["sha256"]
+    for path, sha256 in placed.items():
+        if tx.execute("SELECT 1 FROM store_binaries WHERE path = ?", (path,)).fetchone() is not None:
+            continue
+        file = root / path
+        if file.parent.resolve() != file.parent or file.is_symlink() or not file.is_file():
+            continue
+        with file.open("rb") as held:
+            is_same = hashlib.file_digest(held, "sha256").hexdigest() == sha256
+        if is_same:
+            file.unlink()
 
 
 def claim(store: IdempotencyStore, key: str, digest: str, token: str) -> bool:

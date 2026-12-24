@@ -24,10 +24,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import Context
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import (
     __version__,
@@ -59,6 +60,8 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "edit_note": ("inputs", "note", "new_page"),
     "supersede_note": ("inputs", "note", "new_page"),
     "save_episode": ("inputs", "source"),
+    "save_source": ("inputs", "source"),
+    "save_evidence": ("inputs", "note", "source", "evidence"),
     "add_record": ("record",),
     "edit_record": ("record",),
     "add_plan_item": ("record", "plans"),
@@ -80,6 +83,8 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "edit_memory": ("edit_note",),
     "replace_memory": ("supersede_note",),
     "episode_memory": ("save_episode",),
+    "capture_source": ("save_source",),
+    "preserve_evidence": ("save_evidence",),
     "record_memory": ("add_record", "edit_record", "change_records"),
     "plan_memory": ("add_plan_item", "edit_plan_item"),
     "manage_memory_file": ("manage_memory_file",),
@@ -99,6 +104,27 @@ _REST_SECONDS = 5.0
 #: `/metrics.json` serves both, so a label holds only names that the code gives.
 SAVES_METRIC = "evermatter_save_core_saves_total"
 TURN_METRIC = "evermatter_save_core_turn_ms"
+
+
+class Filed(NamedTuple):
+    """The files of one save, held for whoever makes it: the core, or this process after the core gave the save back."""
+
+    state: dict[str, Any] | None
+    """What the core reads as ``state.file``. None where only this process can keep the files."""
+    follow: Callable[[dict[str, Any]], None]
+    """Does for a terminal of the core what this process does after it kept such files itself."""
+
+
+def _source_files(manager: LeaseManager, root: Path, wire: Mapping[str, Any]) -> AbstractContextManager[Filed]:
+    from . import save_state_files
+
+    return save_state_files.hold(manager, root, wire)
+
+
+_FILED: dict[str, Callable[[LeaseManager, Path, Mapping[str, Any]], AbstractContextManager[Filed]]] = {
+    "save_source": _source_files,
+}
+"""Who holds the files of a save, by its public command. It stands around both writers, so that no file is claimed twice."""
 
 
 class _Passed(Exception):
@@ -342,24 +368,44 @@ def run(
     public = _OPERATIONS.get(wire["operation"]) if is_grouped else tool or _meant(command, arguments)
     if public not in carried or not is_on(public):  # another operation of the grouped command
         return command.leaf(*injected, **arguments), None
-    token = save_protocol.new_token()
-    try:
-        if tool is None:
-            raise _Passed("args_unported")
-        terminal = _save(manager, Path(injected[0]).resolve(), public, wire, token, key=key, public_key=public_key)
-        return terminal["leaf_result"], terminal
-    except _Passed as passed:
-        metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
-    # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for it:
-    # over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was saved.
-    held = key is not None and manager.idempotency.holds(key, token)
-    with save_settle.serving(token if held else None):
-        return command.leaf(*injected, **arguments), None
+    root = Path(injected[0]).resolve()
+    holder = _FILED.get(public) if tool is not None and wire.get("files") else None
+    with nullcontext() if holder is None else holder(manager, root, wire) as filed:
+        token = save_protocol.new_token()
+        try:
+            if tool is None or filed is not None and filed.state is None:
+                raise _Passed("args_unported")
+            terminal = _save(manager, root, public, wire, token, key=key, public_key=public_key,
+                             file=None if filed is None else filed.state)
+            if filed is not None:
+                filed.follow(terminal)
+            elif public == "save_source":
+                _advise_text(root, wire, terminal)
+            return terminal["leaf_result"], terminal
+        except _Passed as passed:
+            metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
+        # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for
+        # it: over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was
+        # saved.
+        held = key is not None and manager.idempotency.holds(key, token)
+        with save_settle.serving(token if held else None):
+            return command.leaf(*injected, **arguments), None
+
+
+def _advise_text(root: Path, wire: Mapping[str, Any], terminal: dict[str, Any]) -> None:
+    """Say of a kept text what it is near to. The core has no vectors, and says nothing of it. The hook of a file does this
+    for a file."""
+    from . import corpus_aware
+
+    source = terminal["leaf_result"]["source"]
+    source["warnings"] = [*source["warnings"], *corpus_aware.capture_warnings(
+        root, self_path=source["path"], title=wire["title"], body=wire["content"])]
+    terminal["warnings_count"] = len(source["warnings"])
 
 
 def _save(
     manager: LeaseManager, root: Path, public: str, wire: Mapping[str, Any], token: str,
-    *, key: str | None, public_key: str | None,
+    *, key: str | None, public_key: str | None, file: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The terminal of a save that the core committed. Raises `_Passed` while this process may still save instead."""
     try:
@@ -371,6 +417,8 @@ def _save(
                        exc_info=logger.isEnabledFor(logging.DEBUG))
         raise _Passed("error") from None
     route, frame, stands = request
+    if file is not None:
+        frame["state"] = {**frame["state"], "file": file}
     confirm: Callable[[int], str | None] = partial(_confirm, manager, root)
     if stands is not None:
         confirm = partial(_unless_moved, confirm, stands)
@@ -406,7 +454,8 @@ def _ask(
             break
         named.update(reply.unplaced)
         try:
-            frame = {**frame, "state": _state(route, public, reply.unplaced, wire)}
+            held = {name: part for name, part in frame["state"].items() if name == "file"}
+            frame = {**frame, "state": {**_state(route, public, reply.unplaced, wire), **held}}
         except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))

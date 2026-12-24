@@ -20,6 +20,7 @@ use super::canonical::{self, Stamp};
 use super::derived::{self, Known};
 use super::journal::{self, Journal};
 use super::lease::{Grant, Leases};
+use super::original::Stages;
 use super::plan::{Committed, Plan, Turn, Write};
 use super::token::Token;
 use super::{now_ns, rows, Command, Refusal, Timings};
@@ -89,9 +90,9 @@ pub struct Saved {
 
 /// Where a proof ends the process, or stops it.
 #[cfg(not(test))]
-fn reached(_: &'static str) {}
+pub fn reached(_: &'static str) {}
 #[cfg(test)]
-use super::proof::reached;
+pub use super::proof::reached;
 
 /// Commit `plan` once under the order's token, or refuse it with nothing written.
 pub fn commit(order: &Order, mut plan: Plan, timings: &mut Timings) -> Result<Saved, Refusal> {
@@ -100,9 +101,10 @@ pub fn commit(order: &Order, mut plan: Plan, timings: &mut Timings) -> Result<Sa
     let mut store = open(order.store)?;
     let known = plan.derived.take().map(Known::of);
     let mut journal = Journal::begin(&grant.journal, order.token, order.command, order.args)?;
-    let saved = keep(&store, &plan, &mut journal).and_then(|()| {
+    let mut stages = Stages::new(order.token);
+    let saved = stages.fill(&plan).and_then(|()| keep(&store, &plan, &mut journal)).and_then(|()| {
         reached("journal");
-        turn(order, &grant, plan, known, &mut store, &mut journal, timings)
+        turn(order, &grant, plan, known, &mut store, &mut journal, &mut stages, timings)
     });
     if !matches!(saved, Ok(_) | Err(Refusal::CommitUnknown)) {
         journal.discard();
@@ -115,19 +117,22 @@ fn since(began: Instant) -> f64 {
     began.elapsed().as_secs_f64() * 1000.0
 }
 
-/// Write the present bytes of every page that the plan changes to the journal.
+/// Write the present bytes of every page that the plan changes to the journal, and what each of its files will be.
 fn keep(store: &Connection, plan: &Plan, journal: &mut Journal) -> Result<(), Refusal> {
     for write in &plan.writes {
-        if let Some(held) = canonical::stored(store, write.page())? {
+        if let Write::Original { page, sha256, .. } = write {
+            journal.note(page, sha256)?;
+        } else if let Some(held) = canonical::stored(store, write.page())? {
             journal.keep(write.page(), &held)?;
         }
     }
     journal.sync()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn turn(
     order: &Order, grant: &Grant, mut plan: Plan, mut known: Option<Known>, store: &mut Connection, journal: &mut Journal,
-    timings: &mut Timings,
+    stages: &mut Stages, timings: &mut Timings,
 ) -> Result<Saved, Refusal> {
     let asked = Instant::now();
     let until = asked + WAIT;
@@ -156,6 +161,12 @@ fn turn(
         plan = anew(order.again, &tx, &stop, began + HOLD)?;
         known = plan.derived.take().map(Known::of);
         journal.anew()?;
+        stages.fill(&plan)?;
+        for write in &plan.writes {
+            if let Write::Original { page, sha256, .. } = write {
+                journal.note(page, sha256)?;
+            }
+        }
     }
     let images = canonical::images(&tx, &plan)?;
     for image in &images {
@@ -168,7 +179,7 @@ fn turn(
     }
 
     let now = order.turn_ns.unwrap_or_else(now_ns);
-    let moves = !images.is_empty() || plan.relations.is_some();
+    let moves = !plan.writes.is_empty() || plan.relations.is_some();
     let turn = Turn { revision: revision + i64::from(moves), at_ns: now };
     let records = plan.records.take().map_or(Ok(J::Null), |stage| stage(&tx, &turn))?;
     if moves {
@@ -187,10 +198,11 @@ fn turn(
     count(&tx, moves, plan.collection_free)?;
     let terminal = (plan.finish)(&Committed { revision: turn.revision, records });
     // The door follows a commit by its pages: their heat, the report on their rows, and what a new page is asked once.
+    // A file has none of these, and Python's batch leaves it out of all three.
     let named = |of: fn(&Write) -> bool| {
         J::Arr(plan.writes.iter().filter(|write| of(write)).map(|write| J::str(write.page().as_str())).collect())
     };
-    let pages = J::obj([("wrote", named(|_| true)), ("created", named(|write| matches!(write, Write::Create { .. })))]);
+    let pages = J::obj([("wrote", named(|write| !matches!(write, Write::Original { .. }))), ("created", named(|write| matches!(write, Write::Create { .. })))]);
     plan.intents.push(pages);
     let kept = J::obj([
         ("terminal", terminal.clone()),
@@ -209,8 +221,13 @@ fn turn(
     if began.elapsed() > HOLD {
         return Err(Reason::Deadline.into());
     }
+    // Until the commit, what is placed goes again before the turn's transaction ends.
+    let placed = stages.place(&plan.writes)?;
     reached("whole");
-    tx.commit().map_err(|_| Refusal::CommitUnknown)?;
+    let stands = tx.commit();
+    // A failed COMMIT may stand, and then the file is the save's. Whoever settles the token knows (`save_settle`).
+    placed.kept();
+    stands.map_err(|_| Refusal::CommitUnknown)?;
     reached("committed");
     boundary.advance(&grant.boundary.generation);
     reached("advanced");
