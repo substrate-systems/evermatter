@@ -437,6 +437,7 @@ def _save(conn: sqlite3.Connection, vault: Path, state: Path) -> None:
         DELETE FROM item_rows WHERE row_id = 1;
         DELETE FROM cells WHERE row_id = 1;
         INSERT INTO catalogue_changes(path, stamp) VALUES ('a.md', 'random');
+        INSERT INTO pages(path, title) VALUES (char(0) || 'path:it''s', 'a key that begins with NUL');
         CREATE TABLE typed(name TEXT PRIMARY KEY);
         INSERT INTO typed VALUES ('made by this save');
         COMMIT;
@@ -475,6 +476,7 @@ def test_the_capture_reads_what_a_whole_image_reads_and_the_undo_returns_every_b
         assert so_far.add(seen, captured.before) == (seen, [])
         assert {address.table for address in seen} >= {"pages", "fts", "cells", "item_rows", "typed", "file", "line"}
         assert seen[Address(STORE, "cells", ("c/k2", "f"))] == ("c/k2", "f", "three")
+        assert Address(STORE, "pages", ("\0path:it's",)) in seen
         assert bool(watch.keys()) == watched
         # The table that the last save made has no trigger yet.
         captured.ready()

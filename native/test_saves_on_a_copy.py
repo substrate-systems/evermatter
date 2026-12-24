@@ -46,7 +46,8 @@ def test_the_capture_misses_no_row_of_a_save_of_the_engine(tmp_path: Path, capsy
     code = cli.main(["--captured", "--candidate", "served", "--out", str(tmp_path / "out"),
                      *(part for case in CASES for part in ("--case", case))])
     told = capsys.readouterr()
-    assert code == 0, told.out[-3000:] + told.err
+    why = _board(tmp_path / "out")["broken"][:5] if code == 1 else []
+    assert code == 0, "\n".join([*why, told.out[-3000:], told.err])
 
 
 def test_drawn_saves_leave_what_python_leaves_and_the_copy_as_it_was(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

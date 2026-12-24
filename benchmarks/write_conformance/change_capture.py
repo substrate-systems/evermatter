@@ -101,6 +101,11 @@ class Watch:
             return {table: frozenset(keys) for table, keys in self._keys.items()}
 
 
+def _literal(value: str) -> str:
+    """The SQL that writes ``value`` as SQL. SQLite's own `quote` ends a text at its first NUL, with which some keys begin."""
+    return f"CASE typeof({value}) WHEN 'text' THEN 'CAST(x''' || hex({value}) || ''' AS TEXT)' ELSE quote({value}) END"
+
+
 def note(store: Path) -> None:
     """Have the store note the key of each row that a connection touches which no `Watch` watches."""
     with closing(sqlite3.connect(store, isolation_level=None)) as conn:
@@ -108,7 +113,7 @@ def note(store: Path) -> None:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(f"CREATE TABLE {NOTED} (key TEXT NOT NULL)")
         for number, (table, holder, operation, keys) in enumerate(found):
-            told = " ".join(f"INSERT INTO {NOTED} VALUES (json_array('{table}', {', '.join(f'quote({part})' for part in key)}));"
+            told = " ".join(f"INSERT INTO {NOTED} VALUES (json_array('{table}', {', '.join(map(_literal, key))}));"
                             for key in keys)
             conn.execute(f'CREATE TRIGGER {NOTED}_{number} AFTER {operation} ON "{holder}" WHEN {_TELLS}() <> \'\' BEGIN {told} END')
         conn.execute("COMMIT")
@@ -178,7 +183,7 @@ class Captured:
         return moved
 
     def _keys_noted(self, conn: sqlite3.Connection) -> dict[str, set[Row]]:
-        """The keys that the store noted since `ready`, by table. SQLite reads back what its `quote` wrote."""
+        """The keys that the store noted since `ready`, by table. SQLite reads back what `_literal` wrote."""
         found: dict[str, set[Row]] = {}
         if self._notes:
             for (line,) in conn.execute(f"SELECT DISTINCT key FROM {NOTED} WHERE rowid > ?", (self._noted,)).fetchall():
