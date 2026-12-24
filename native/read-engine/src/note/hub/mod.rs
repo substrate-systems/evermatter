@@ -229,7 +229,7 @@ pub fn decide(request: &Request, store: &Connection) -> Result<Decision, Refusal
     let answer = |route: Route| committed(given, ("path", J::str(&path)), warnings.len(), leaf.clone(), &[route.mark()]);
     let (known_route, moved) = (answer(Route::Known(None)), answer(Route::Moved));
 
-    let mut left = intents(&[], links::named_before(None, &page, rules, names)?);
+    let mut left = intents(&[], &side, links::named_before(None, &page, rules, names)?);
     left.push(J::obj([("promoted", promoted(&side, &after, &gained, &mut others)?)]));
     let (is_quiet, entities) = (basis.is_empty(), rules.entities.clone());
     Ok(Decision::Commit(Box::new(Plan {
