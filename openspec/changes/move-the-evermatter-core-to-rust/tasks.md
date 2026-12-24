@@ -1,0 +1,46 @@
+## 1. Scope and latency classes
+
+- [x] 1.1 Give every public command one latency class in `request_latency_contract.json`, and add the test that fails for a command without one.
+  - Proof: `tests/test_request_latency_contract.py` passes, and it fails when a command is taken out of both rows.
+- [x] 1.2 Record in `move-store-writer-out-of-process` which decisions D5 replaces.
+  - Proof: its proposal names this change and the three decisions.
+
+## 2. Pieces
+
+Each task closes when its piece's own change archives. That change holds the piece's tasks and proof. Section 3 holds them for reads 1.
+
+- [ ] 2.1 The judge of the installed service (`judge-core-commands-on-the-installed-service`). The check that a pull request passes is a later change of its own.
+- [ ] 2.2 Reads 1 (section 3), reads 2 and reads 3.
+- [ ] 2.3 The writer design, checked by an independent critic (`move-store-writer-out-of-process`).
+- [ ] 2.4 Writes 1.
+- [ ] 2.5 Reads 4.
+- [ ] 2.6 Writes 2.
+- [ ] 2.7 The ancillary commands.
+- [ ] 2.8 The protocol, with a setting that brings the Python listener and its filter back until 2.9.
+- [ ] 2.9 Retirement of Python's core paths, after an explicit approval.
+
+## 3. Reads 1 (design D10)
+
+- [x] 3.1 Answer page reads and records queries in the engine, and refuse every request that it cannot decide.
+  - Proof: `native/test_read_page_parity.py`, `native/test_query_records_parity.py` and the parity tests beside them compare it with Python.
+- [x] 3.2 Serve the owner's reads through the door, with the gate and the receipt.
+  - Proof: `tests/test_read_door_serve.py` and `tests/test_read_gate.py` change the store, the policy and the writer in the middle of a read. `native/test_read_door_service.py` gets the worker's own reply from the real service.
+- [x] 3.3 Compare live reads in shadow, and count what blocks the switch.
+  - Proof: `tests/test_read_door_shadow.py`, and in `native/test_read_door_service.py` an engine that is wrong on purpose and one that is out of time.
+- [x] 3.4 Cost nothing while the switches are off.
+  - Proof: `test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door` in `native/test_read_door_service.py` finds each process and each file in a service with a shadow, and none of them with the defaults.
+- [ ] 3.5 Replay recorded requests on a copy of the service's store, and judge both replies with the shadow's judge.
+- [ ] 3.6 Run the shadow on the installed service over one night and one restart, until `this_release.blocks_a_switch` holds nothing that result 3 of design D10 does not allow, and count every hand-back by its reason.
+- [ ] 3.7 Before the first switch: compare a sample of the replies that the door has served with the worker's, and count them as the shadow does, so that every later release is judged live too.
+- [ ] 3.8 Before the first switch: let a door that is `on` rest as the shadow does after repeated deadlines, so that a slow engine cannot make every read wait.
+- [ ] 3.9 Turn the two commands on for the installed service, one at a time, each when it has the three results of design D10.
+- [ ] 3.10 Publish the engine with each release and keep it in a folder of its own beside the service, without making a release or an install depend on it (design D11).
+  - Proof: `test_the_read_engine_cannot_hold_up_or_fail_a_release`, `test_a_retry_publishes_the_engine_wheels_of_the_first_build` and `tests/test_read_engine_by_hand.py`. This stays open until a release has put the wheels on PyPI.
+- [ ] 3.11 The installers fetch the engine once its project exists on PyPI, with a check of who published it. Until then an operator adds it by hand (`docs/release.md`).
+- [ ] 3.12 Take the lease credential from the door again: the worker states the owner of the collection store over the control link. Do this before `on` becomes anybody's default (design D10).
+
+## 4. Closure
+
+- [ ] 4.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
+  - Proof: a private report names the release and the window for each command.
+- [ ] 4.2 Archive this change with `openspec archive`. Run the strict gate before and after.

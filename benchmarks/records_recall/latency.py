@@ -58,6 +58,7 @@ def _boot(src: str, root: Path) -> None:
     os.environ["EVERMATTER_STATE_ROOT"] = str(root / "state")
     os.environ["EVERMATTER_WRITER_LEASE_STATE_DIR"] = str(root / "state" / "writer-lease")
     os.environ["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
+    os.environ["EVERMATTER_DISABLE_QUERY_LOG"] = "1"
     os.environ["EVERMATTER_VAULT_PATH"] = str(root / "vault")
     sys.path.insert(0, str(Path(src).resolve()))
     import evermatter

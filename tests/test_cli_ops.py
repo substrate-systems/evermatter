@@ -187,10 +187,10 @@ def test_leaf_contract_code_prefers_semantic_chain_over_leaf_prefix() -> None:
         raise ValueError(f"{cause.code}: {cause.reason}") from cause
     except ValueError as rewrapped:
         assert str(rewrapped) == "SEMANTIC_CONTRACT_VIOLATION: page has no semantic unit"
-        assert cli_ops.leaf_contract_code(rewrapped) == "missing_semantic_unit"
+        assert cli_ops.leaf_contract_code(rewrapped) == "MISSING_SEMANTIC_UNIT"
         # Parity with the client-facing envelope: the journal must not
         # diverge from what error_dict actually answers for the same error.
-        assert cli_ops.error_dict(rewrapped)["code"] == "missing_semantic_unit"
+        assert cli_ops.error_dict(rewrapped)["code"] == "MISSING_SEMANTIC_UNIT"
 
 
 def test_leaf_contract_code_semantic_chain_outranks_public_dict_and_own_code() -> None:

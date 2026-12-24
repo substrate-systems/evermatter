@@ -12,14 +12,16 @@ import hashlib
 import json
 import shutil
 import sys
+import threading
 import time
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from _upload_block import Sandbox, Wire, curl_wrapper
+from _upload_block import Sandbox, Wire, built, curl_wrapper
 from test_agent_upload_handoff import (  # noqa: F401 - `upload_env` is the fixture
     _mcp_client,
     _reply,
@@ -304,6 +306,57 @@ def test_an_unreachable_host_exits_3_before_any_byte_moves(upload_env, monkeypat
     assert not _stored(server.vault, b"bytes")
 
 
+@contextmanager
+def _recorder(status=404, location=None):
+    """A loopback host that notes the path of each request it gets and answers `status`."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append(self.path)
+            self.send_response(status)
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@needs_shell
+@pytest.mark.parametrize("trap", ["range", "redirect", "proxy", "settings"])
+def test_the_file_and_the_ticket_go_to_one_address_only(upload_env, monkeypatch, tmp_path, trap):  # noqa: F811
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"bytes")
+    for name in ("no_proxy", "NO_PROXY", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    with (_personal(upload_env, monkeypatch, tmp_path) as server, _recorder() as (elsewhere, leaked),
+          _recorder(307, f"{elsewhere}/upload") as (address, seen)):
+        url = f"{address}/[1-3]/upload" if trap == "range" else f"{address}/upload"
+        if trap == "redirect":
+            (server.sandbox.home / ".curlrc").write_text("location\n")
+        if trap == "settings":
+            (server.sandbox.home / ".curlrc").write_text(f'url = "{elsewhere}/upload"\nverbose\n')
+        if trap == "proxy":
+            monkeypatch.setenv("http_proxy", elsewhere)
+        reply = server.save(file)
+        rc, output = server.sandbox.send({"send": {**reply["send"], "url": url}}, file)
+
+    assert rc != TOOK, output
+    assert (len(seen), leaked) == (1, [])
+    assert reply["send"]["ticket"] not in output
+
+
 @needs_shell
 @pytest.mark.parametrize("status", [403, 404])
 def test_a_file_whose_parts_are_refused_goes_in_one_request(upload_env, monkeypatch, tmp_path, status):  # noqa: F811
@@ -396,6 +449,29 @@ def test_a_stale_block_file_is_not_run_and_a_fresh_copy_is(upload_env, monkeypat
     assert first == second == (5, "Upload block mismatch.\n")
     assert nothing_sent == []
     assert third[0] == TOOK and _body(third[1])["outcome"] == SAVED
+
+
+@needs_shell
+def test_two_skill_versions_on_one_machine_both_keep_uploading(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    from evermatter import upload_block
+
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    other = built(("```sh upload-block\n", "```sh upload-block\n# another version\n"))
+
+    with _personal(upload_env, monkeypatch, tmp_path) as server:
+        box = server.sandbox
+        ours, results = box.markdown, []
+        # Each assistant sets up once, when it first sends, and never again.
+        for markdown in (ours, other, ours, other):
+            box.markdown = markdown
+            file.write_bytes(file.read_bytes() + b"more\n")
+            results.append(box.send(server.save(file), file))
+
+    assert [(rc, _body(output)["outcome"]) for rc, output in results] == [(TOOK, SAVED)] * 4
+    # Each version's own copy instruction names the file that its run command reads.
+    for markdown in (ours, other):
+        assert markdown.count(f"upload-block-{upload_block.digest(markdown)[:12]}.sh") == 3
 
 
 @needs_shell

@@ -32,6 +32,7 @@ from .. import (
     graph_sync,
     held_fs,
     index_paths,
+    layout,
     lexstore,
     media_jobs,
     memory_refs,
@@ -762,6 +763,8 @@ def _memberships_for_path(
     vault_root: Path, path: Path, candidate: policy_module.Policy
 ) -> frozenset[str]:
     rel = path.relative_to(vault_root).as_posix()
+    if layout.at_former_place(rel):
+        return frozenset()  # only the unrestricted owner reads it, under every policy, so no change affects it
     if path.suffix.casefold() != ".md":
         try:
             return membership.evaluate_path_only(
@@ -773,6 +776,17 @@ def _memberships_for_path(
             ) from exc
     try:
         page = find_corpus.parse_page(path, path.stat().st_mtime, vault_root)
+        unread = None
+    except (OSError, UnicodeError) as exc:
+        page, unread = None, exc
+    if page is None:
+        # The file went missing or is being replaced, or it is no text. Its scopes are unknown, never none.
+        raise GovernanceError(
+            "MEMBERSHIP_UNRESOLVED",
+            f"cannot read {rel!r}, so its scopes are unknown; send the request again when the file is in place and "
+            "readable",
+        ) from unread
+    try:
         return membership.evaluate(page, candidate)
     except (OSError, UnicodeError, membership.MembershipUnresolved) as exc:
         raise GovernanceError(

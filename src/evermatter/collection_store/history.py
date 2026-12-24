@@ -71,7 +71,7 @@ def _refuse_unbound_effects(conn, txn):
         _fail(txn, reason[0])
 
 
-def _effect_material(conn, txn):
+def _effect_material(conn, txn, *, check=None):
     """Each effect's key, hash and sources, proving its stored version decodes to the hash it names.
 
     Reads one statement per payload layout that the event's versions use, in ordinal order, never one
@@ -104,6 +104,8 @@ def _effect_material(conn, txn):
             "WHERE e.txn_id=? AND v.encoding=? AND v.payload_generation IS ? AND i.collection_id=? "
             "ORDER BY e.ordinal", (txn["txn_id"], encoding, generation, collection_id))
         for ordinal, key, hash_after, payload_hash, schema_version, sources, *stored in cursor.fetchall():
+            if check is not None:
+                check()
             if layout is None:
                 values, body = json.loads(stored[0]), stored[1]
             else:
@@ -138,7 +140,7 @@ def _retract_material(conn, txn):
     return {"key": key, "retracted_version": version, "payload_hash": digest}
 
 
-def effects(conn, txn):
+def effects(conn, txn, *, check=None):
     """Reconstruct precisely the native v1 event's effect material."""
     receipt = json.loads(txn["receipt_json"])
     if txn["operation"] == "retract":
@@ -156,11 +158,11 @@ def effects(conn, txn):
             raise IndexError("a view move has no effect")
         return {"old_path": receipt["affected_paths"][0], "path": receipt["affected_paths"][1],
                 "generation": txn["generation_before"], "version": first[0]}
-    material = _effect_material(conn, txn)
+    material = _effect_material(conn, txn, check=check)
     return material if txn["operation"] == "bulk_upsert" else material[0] if material else None
 
 
-def verify_event(conn, txn):
+def verify_event(conn, txn, *, check=None):
     """Verify one immutable envelope without reading any activity file."""
     try:
         if txn["operation"] == "legacy_import":
@@ -189,6 +191,8 @@ def verify_event(conn, txn):
                 for row_id, key, version, payload, schema_version in conn.execute(
                     "SELECT v.row_id,i.item_key,v.row_version,v.payload_hash,v.schema_version FROM version_identity v "
                     "JOIN item_rows i ON i.row_id=v.row_id WHERE v.txn_id=?", (txn["txn_id"],)):
+                    if check is not None:
+                        check()
                     values, body = typed_storage.version_values(conn, row_id, version)
                     if tokens.payload_hash(schema_version, key, values, body) != payload:
                         _fail(txn, "imported version payload differs")
@@ -202,7 +206,7 @@ def verify_event(conn, txn):
                      ("transition_id", "collection_id", "operation", "generation_before", "generation_after",
                       "manifest_version_before", "manifest_version_after", "prev_event_hash", "committed_at",
                       "why", "request_hash")}
-            event.update(manifest_hash=manifest[0], effects=effects(conn, txn))
+            event.update(manifest_hash=manifest[0], effects=effects(conn, txn, check=check))
             version = txn.get("event_version", 1)
             if version == 2:
                 event.update(version_sources.event_fields(conn, txn))
@@ -216,15 +220,18 @@ def verify_event(conn, txn):
         _fail(txn, f"invalid event material ({type(error).__name__})")
 
 
-def verify(conn, cid, *, proofs=None, pending=None):
+def verify(conn, cid, *, proofs=None, pending=None, check=None):
     """Verify a collection prefix and store chain, optionally including the writer's final insert.
 
     The persisted watermark is derived evidence. A cold handle verifies from genesis;
     an invalid watermark never turns intact canonical history into a reported gap.
+    ``check`` raises to stop between events; ``proofs`` then keeps only what an earlier whole pass proved.
     """
     proofs = proofs if proofs is not None else PrefixProofs()
     sequence, head = proofs.store
     for txn in _rows(conn.execute("SELECT * FROM txns WHERE commit_seq>? ORDER BY commit_seq", (sequence,))):
+        if check is not None:
+            check()
         if txn["commit_seq"] != sequence + 1:
             _fail(txn, "store sequence gap")
         sequence += 1
@@ -247,7 +254,9 @@ def verify(conn, cid, *, proofs=None, pending=None):
     unmarked = (timeline.unmarked_facts(conn, cid, through)
                 if any(column[0] == "timeline_version" for column in txns.description) else frozenset())
     for txn in _rows(txns):
-        verify_event(conn, txn)
+        if check is not None:
+            check()
+        verify_event(conn, txn, check=check)
         if txn["txn_id"] in unmarked:
             _fail(txn, "a timeline fact without its marker")
         if txn["prev_event_hash"] != business or txn["generation_before"] != generation:
@@ -603,6 +612,7 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
                 "operation": txn["profile_operation"] or txn["operation"], "why": txn["why"],
                 "transition_id": txn["transition_id"], "before_item_hash": receipt.get("before_item_hash"),
                 "after_item_hash": receipt.get("after_item_hash"),
+                **({"named_item_hash": receipt["named_item_hash"]} if "named_item_hash" in receipt else {}),
                 "prior": {"values": values, "body": body, "payload_hash": effect[2]},
                 **timeline.revision(line, txn["txn_id"], txn["committed_at"], stated.get(txn["txn_id"])),
                 "binding": None, "actor": {"audience": txn["actor"]}}
@@ -689,13 +699,15 @@ def release_inputs(root):
 class PageContext:
     """One release projector; retained windows contain only bounded scalar evidence."""
 
-    def __init__(self, conn, root, manifest, *, cache=None, through=None, contract=None):
+    def __init__(self, conn, root, manifest, *, cache=None, through=None, contract=None, check=None):
         from ..governance import membership
         from ..vault_store import sensitivity_lineage
         from . import governance
 
         self.conn, self.root, self.manifest, self.cache = conn, root, manifest, cache
         self.through = through
+        # Raises to stop a pass over the history; a window is kept only once its pass has ended.
+        self.check = check
         found = _file_inputs(root)
         self.policy, self.tombstones, self.access, self.access_blocked = (
             found.policy, found.tombstones, found.access, found.access_blocked)
@@ -732,7 +744,8 @@ class PageContext:
         self.unresolved = False
         if cache is not None:
             cache.check()
-        verify(conn, manifest.collection_id, proofs=None if cache is None else cache.history)
+        verify(conn, manifest.collection_id, proofs=None if cache is None else cache.history,
+               check=check)
 
     def readers(self, path):
         from ..governance import projections
@@ -835,8 +848,9 @@ class PageContext:
                         or any(not self._allows(subject, readers, path) for path in historical_paths)):
                     return None
                 # An item view follows its row through filename maintenance. A summary row's page is its
-                # collection's, because conversion retired the item path. A log keeps the event's path.
-                paths = [original["canonical_path"] if self.layout == "markdown-log" else subject.basis.subject.path]
+                # collection's, because conversion retired the item path. A log row's page is the log where it is
+                # now, because a relayout moves the log away from the event's path.
+                paths = [subject.basis.subject.path]
             elif (not self._allows(self.manifest_subject, readers)
                   or any(not self._allows(self.manifest_subject, readers, path) for path in historical_paths)):
                 return None
@@ -864,6 +878,8 @@ class PageContext:
             ):
                 effects.setdefault(row[0], []).append(row[1:])
             for txn in batch:
+                if self.check is not None:
+                    self.check()
                 yield txn["txn_id"], self._project(txn, effects.get(txn["txn_id"], ()), readers)
 
     def window(self, path):

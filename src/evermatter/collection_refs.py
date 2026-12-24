@@ -107,7 +107,7 @@ def unknown_title_refusal(
         return None
 
     def absent() -> bool:
-        matches, unread = _titled(vault_root, selector, profile)
+        matches, unread, _ = _titled(vault_root, selector, profile)
         return not matches and not unread
 
     return refusal if _read_on_declaration(vault_root, budget, absent, profile=profile) is True else None
@@ -174,7 +174,7 @@ class TitleAmbiguity(OpError):
 
 def resolve_collection(
     vault_root: Path, selector: str | None, *, profile: str, unserved: Callable[[], str | None] | None = None,
-    certain: bool = False,
+    certain: bool = False, unfinished: Callable[[str], str | None] | None = None,
 ) -> str | None:
     """The manifest path of the collection `selector` names by title; `selector` otherwise.
 
@@ -186,24 +186,35 @@ def resolve_collection(
     in a store this thread does not serve, so whether it carries the title is unknown here. With
     `certain`, it answers there even when one readable collection carries the title, because an
     unread one may carry it too.
+
+    A collection whose create or import has not finished carries its title too, so the call that names
+    it goes on as one that names its path, and hears that path's refusal. `unfinished` answers instead
+    of the path for such a collection, for a call that must do more first.
     """
     if selector is None or names_a_manifest(selector.strip()):
         return selector
-    matches, unread = _titled(vault_root, selector, profile)
+    matches, unread, being_made = _titled(vault_root, selector, profile)
     if len(matches) > 1:
         # The refusal names these manifests, so each is recorded as released, as the inventory records it.
-        raise TitleAmbiguity(selector, record_governance.released_manifest_paths(vault_root, matches))
+        released = record_governance.released_manifest_paths(
+            vault_root, [path for path in matches if path not in being_made],
+            unfinished=being_made.intersection(matches))
+        raise TitleAmbiguity(selector, sorted(released))
     if unread and unserved is not None and (certain or not matches):
         return unserved()
+    if unfinished is not None and matches and matches[0] in being_made:
+        return unfinished(matches[0])
     return matches[0] if matches else selector
 
 
-def _titled(vault_root: Path, title: str, profile: str) -> tuple[list[str], int]:
-    """The manifest paths of the visible collections of `profile` that carry `title`, and how many more live in a store
-    this thread does not serve. Titles compare as the vault compares every title (`vault.title_key`)."""
+def _titled(vault_root: Path, title: str, profile: str) -> tuple[list[str], int, frozenset[str]]:
+    """The manifest paths of the visible collections of `profile` that carry `title`, how many more live in a store
+    this thread does not serve, and which paths name an unfinished collection. Titles compare as the vault compares
+    every title (`vault.title_key`)."""
     key = vault.title_key(title)
-    titles, unread = record_governance.visible_collection_titles(vault_root, semantic_profile=profile, title=title)
-    return sorted(path for found, path in titles if vault.title_key(found) == key), unread
+    titles, unread, being_made = record_governance.visible_collection_titles(
+        vault_root, semantic_profile=profile, title=title)
+    return sorted(path for found, path in titles if vault.title_key(found) == key), unread, being_made
 
 
 def row_id(profile: str, row: Mapping[str, Any]) -> str | None:
@@ -325,6 +336,19 @@ def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
     return no_such_row(named)
 
 
+def stale_row(item_id: str, current: str, moved: Sequence[str] = ()) -> tuple[str, dict[str, Any]]:
+    """The reason and the details of the `STALE_ITEM` refusal of `item_id`, whose row now has the id `current`.
+
+    `moved` names what an edit by that id writes and a later change also wrote, where the store can tell.
+    """
+    if not moved:
+        return (f"id {item_id} is stale: the row has changed and now has id {current}. "
+                "Query it again and retry with the current id."), {"current_id": current}
+    return (f"id {item_id} is stale: a later change also wrote {', '.join(moved)}, which this edit writes, and the "
+            f"row now has id {current}. Query it again and retry with the current id."
+            ), {"current_id": current, "moved_fields": list(moved)}
+
+
 def bound_row(
     item_id: str, matches: Sequence[tuple[str, str]], snapshot: str | None, *, profile: str, stale_ok: bool = False
 ) -> dict[str, str]:
@@ -354,12 +378,8 @@ def bound_row(
     key, version = matches[0]
     current = page_ids.part_id(key, version)
     if current != item_id and not stale_ok:
-        raise OpError(
-            "STALE_ITEM",
-            f"id {item_id} is stale: the row has changed and now has id {current}. "
-            "Query it again and retry with the current id.",
-            details={"current_id": current},
-        )
+        reason, details = stale_row(item_id, current)
+        raise OpError(ROW_STALE, reason, details=details)
     return {"item_key": key, "expected_item_version": version, "expected_container_hash": snapshot}
 
 
@@ -410,18 +430,19 @@ ROW_STALE = "STALE_ITEM"
 
 
 def snapshot_row_refusal(
-    vault_root: Path, selector: str, item_id: str, *, profile: str
+    vault_root: Path, selector: str, item_id: str, *, profile: str, stale_ok: bool = False
 ) -> tuple[OpError | None, dict[str, str] | None]:
     """The refusal or the binding of `item_id` in the served snapshot, read by the store's binder.
 
     Run inside `decide_on_declaration`'s read. `(None, None)` where the binder cannot answer or its
-    refusal is not one the snapshot proves.
+    refusal is not one the snapshot proves. `stale_ok` binds a stale id, for a caller that holds the edit to the
+    version it names.
     """
     from .collection_store import preview
 
     try:
         named = row_reference(item_id, profile=profile)
-        bound = preview.bind_row(vault_root, selector, named, profile=profile)
+        bound = preview.bind_row(vault_root, selector, named, profile=profile, stale_ok=stale_ok)
     except OpError as error:
         return (error if error.code in (ROW_NOT_FOUND, ROW_STALE) else None), None
     return None, bound

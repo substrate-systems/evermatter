@@ -27,7 +27,15 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath
 
-from .. import held_fs, record_formats, records, state_migration, vault, writer_lease
+from .. import (
+    held_fs,
+    read_engine_client,
+    record_formats,
+    records,
+    state_migration,
+    vault,
+    writer_lease,
+)
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..vault_store import availability
@@ -642,7 +650,7 @@ def _detach(session, manager):
         raise CollectionStoreError(takeover.BUSY, "the live store is still borrowed")
     with manager._lock:
         manager._collection_store = None
-    runtime._admitted_token = None
+    runtime.withdraw_admission()
     if _SERVING.get(session.root) is runtime:
         _SERVING.pop(session.root)
 
@@ -683,6 +691,7 @@ def _tombstone_store(session, at):
     availability.refuse_page_loss(session.root, "retiring the live collection store")
     path = session.path
     if path.exists():
+        read_engine_client.close_store()
         try:
             with closing(sqlite3.connect(path, isolation_level=None, timeout=0)) as live:
                 if live.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):

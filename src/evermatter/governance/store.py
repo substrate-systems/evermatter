@@ -43,9 +43,14 @@ _INITIALIZED_SIDECARS: OrderedDict[
 ] = OrderedDict()
 _INITIALIZED_SIDECARS_LOCK = threading.Lock()
 _Read = TypeVar("_Read")
-#: The `user_version` of a file that `open_connection` has created and not yet migrated. A read holds no lock against its
-#: creator, so it can open the file in that state and takes it for a store that is not there yet.
+#: The `user_version` of a file that `open_connection` has created and not yet migrated. It creates the schema in one
+#: transaction, so such a file holds no table. A read holds no lock against its creator, so it can open the file in that
+#: state and takes it for a store that is not there yet.
 _STORE_IN_CREATION = 0
+
+
+class _UnfinishedStore(FileNotFoundError):
+    """A file at `_STORE_IN_CREATION` that already holds a table, which a store in creation never does."""
 
 
 class UnsupportedGovernanceSchema(RuntimeError):
@@ -130,7 +135,12 @@ def _open_existing_read_connection(
                 from . import schema_v4
 
                 if version == _STORE_IN_CREATION:
-                    raise FileNotFoundError(path)
+                    # One statement, so that the version and the tables are of one snapshot.
+                    version, holds_schema = connection.execute(
+                        "SELECT user_version, EXISTS(SELECT 1 FROM sqlite_master) FROM pragma_user_version"
+                    ).fetchone()
+                    if version == _STORE_IN_CREATION:
+                        raise (_UnfinishedStore if holds_schema else FileNotFoundError)(path)
                 if version not in (SCHEMA_USER_VERSION, schema_v4.SCHEMA_USER_VERSION):
                     raise UnsupportedGovernanceSchema(
                         "governance read requires an existing v3 or v4 store",
@@ -567,7 +577,7 @@ def _acquire_policy_read(
         raise
 
 
-def authorization_session_schema_version(vault_root: Path) -> int | None:
+def authorization_session_schema_version(vault_root: Path, *, refuse_unfinished: bool = False) -> int | None:
     """Return exact v3/v4 for an existing protected store, never creating one.
 
     ``None`` means the store is not there yet: no sidecar exists at the bound path, or one exists at
@@ -578,7 +588,8 @@ def authorization_session_schema_version(vault_root: Path) -> int | None:
     `GovernanceStoreNewerSchema` for a version above v4, and as
     `GovernanceStoreContended` when a lock outlasted the read's wait.
     Callers that must keep treating both as "unavailable" use
-    `authorization_session_schema_version_if_readable`.
+    `authorization_session_schema_version_if_readable`.  With ``refuse_unfinished``, a file at
+    ``user_version`` 0 that already holds a table is unreadable too: it is not a new store.
     """
 
     path = sidecar_path(Path(vault_root))
@@ -592,6 +603,10 @@ def authorization_session_schema_version(vault_root: Path) -> int | None:
     try:
         connection, version = _open_existing_read_connection(vault_root)
         return version
+    except _UnfinishedStore:
+        if refuse_unfinished:
+            raise GovernanceStoreUnreadable from None
+        return None
     except FileNotFoundError:
         return None  # the file went, or was still being created, since the lstat above
     except UnsupportedGovernanceSchema as error:
@@ -961,6 +976,9 @@ def _open_connection_retained(
                 sidecar_store.apply_sidecar_pragmas(conn)
                 conn.execute("PRAGMA busy_timeout=0")  # `apply_sidecar_pragmas` sets 5000
                 conn.execute("PRAGMA synchronous=FULL")
+                if int(conn.execute("PRAGMA user_version").fetchone()[0]) == _STORE_IN_CREATION:
+                    # A new file gets its schema in one transaction: a read sees no table or the whole schema.
+                    conn.execute("BEGIN IMMEDIATE")
                 _migrate(conn)
                 if int(conn.execute("PRAGMA user_version").fetchone()[0]) <= SCHEMA_USER_VERSION:
                     sidecar_store.ensure_meta_table(conn, DATA_TABLE, "governance")

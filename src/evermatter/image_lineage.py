@@ -15,8 +15,10 @@ from . import request_budget
 _MAX_RENDERS = 4096
 _RENDERS: dict[bytes, tuple[str, str]] = {}
 _LOCK = threading.Lock()
-# Preparation and both publication checks share this slice of the save budget.
-_VERIFY_SECONDS = 0.25
+# Each is a ceiling for a store that does not answer: a read that ends returns at once. The page gets no parent link
+# when one runs out, so both must cover the first read of a process on a busy machine, not only a warm one.
+_READ_SECONDS = 2.0
+_RECHECK_SECONDS = 1.0
 _READERS = threading.BoundedSemaphore(2)
 
 
@@ -82,19 +84,19 @@ def declared(claim: dict) -> dict:
 
 
 class LineageCheck:
-    """One sender and one short read allowance across preparation and publication."""
+    """One sender, a read of the parent at preparation, and the rechecks around publication, which share one ceiling."""
 
     def __init__(self, root: Path, claim: dict):
         from . import artifact_recovery
 
         self.root = root
         self.claim = claim
+        self.recheck_left = _RECHECK_SECONDS
         self.who = artifact_recovery.delegated_principal()
-        self.remaining = _VERIFY_SECONDS
         self.parent = None
 
     def plan(self, digest: str) -> tuple[str | None, dict]:
-        self.parent = self._bounded_read(self._read_parent)
+        self.parent = self._bounded_read(self._read_parent, _READ_SECONDS)
         if self.parent is None:
             return None, declared(self.claim)
         key = _key(self.root, self.claim)
@@ -105,21 +107,27 @@ class LineageCheck:
         return self.parent[0], {**self.claim, "verdict": "verified", "decoder": proof[1]}
 
     def require_current(self) -> None:
-        if self.parent is not None and not self._bounded_read(self._parent_is_current):
+        if self.parent is None:
+            return
+        started = time.monotonic()
+        current = self._bounded_read(self._parent_is_current, self.recheck_left)
+        self.recheck_left -= time.monotonic() - started
+        if not current:
             raise ParentChanged
 
-    def _bounded_read(self, operation):
+    def _bounded_read(self, operation, seconds: float):
         from . import artifact_recovery, cloud_origin, reserved_paths, vault
         from .collection_store.connection import CollectionStoreError
 
-        if (not self.who.resolved or self.remaining <= 0
-                or not request_budget.can_afford(request_budget.DELIVERY_RESERVE_SECONDS + self.remaining)):
+        call = request_budget.current()
+        if call is not None:
+            seconds = min(seconds, call.remaining() - request_budget.DELIVERY_RESERVE_SECONDS)
+        if not self.who.resolved or seconds <= 0:
             return None
-        started = time.monotonic()
         request_origin = cloud_origin.current()
         origin = cloud_origin.RequestOrigin(request_origin.origin, None) if request_origin is not None else None
         try:
-            with request_budget.bound_to(self.remaining) as budget:
+            with request_budget.bound_to(seconds) as budget:
                 def read():
                     # The read needs the verified login and actual deadline, without the caller's writer authority.
                     token = request_budget.set_current(budget)
@@ -138,8 +146,6 @@ class LineageCheck:
                 vault.VaultPathError, CollectionStoreError, request_budget.ReadBudgetExhausted,
                 TimeoutError, OSError, UnicodeError):
             return None
-        finally:
-            self.remaining -= time.monotonic() - started
 
     def _read_parent(self) -> tuple | None:
         from . import artifact_recovery, duplicates, originals, transcript_links
@@ -178,6 +184,8 @@ class LineageCheck:
         from . import artifact_recovery
 
         _, held, descriptor, revision = self.parent
-        return self._session_active() and (
+        # The login comes last, so a login that ends during the slower binding read is still seen.
+        return (
             artifact_recovery.require_retained_binding(self.root, held, self.who, descriptor) == revision
+            and self._session_active()
         )

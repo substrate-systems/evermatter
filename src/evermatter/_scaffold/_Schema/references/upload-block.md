@@ -12,15 +12,17 @@ A skill that looks for `send.shell` is out of date: the plugin needs an update.
 ## Set up once
 
 1. Make a private folder: `mkdir -p "$HOME/.evermatter" && chmod 700 "$HOME/.evermatter"`
-2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block.sh`. When this file is on
-   your disk, copy it with your shell from this file's own path, so that no file tool has to ask:
-   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block.sh"`.
+2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block-@@UPLOAD_BLOCK_NAME@@.sh`. When
+   this file is on your disk, copy it with your shell from this file's own path, so that no file tool has to ask:
+   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block-@@UPLOAD_BLOCK_NAME@@.sh"`.
    Otherwise write it with your file tool.
 3. Run the command under "Run it" with the values of the reply.
 
-The run command carries the SHA-256 of this block. It changes with each plugin update, and the run command runs
-nothing when the file differs. If it prints `Upload block mismatch.`, copy the block again, once, from this text.
-If it prints that sentence a second time, stop. Tell the person you could not set up the uploader. Send nothing.
+The run command carries the SHA-256 of this block, and the file's name carries its first characters. Both change when
+an update changes the block, so assistants with different versions of this skill never share a file. The run command
+runs nothing when the file is missing or differs. If it prints `Upload block mismatch.`, copy the block again, once,
+from this text. If it prints that sentence a second time, stop. Tell the person you could not set up the uploader.
+Send nothing.
 
 ## Run it
 
@@ -33,7 +35,7 @@ Check every value that you copy from the reply before you run anything. Do not r
 `-._:/[]`. Ask for a new reply instead.
 
 ```sh
-( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; @@UPLOAD_BLOCK_SHA256@@*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block-@@UPLOAD_BLOCK_NAME@@.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; @@UPLOAD_BLOCK_SHA256@@*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
@@ -78,7 +80,10 @@ repeat that sentence.
 
 ## Imports and downloads
 
-A download needs no command. The reply carries a `link`. Give that link to the person, who opens it signed in.
+A download reply carries a `link`. To fetch files yourself from Evermatter Cloud, when your shell has network and
+`uvx` and there is a browser on the same computer as that shell, run the command of "Recover a stored original" in
+[tools](tools.md). Otherwise give each link to the person, who opens it signed in. That section says what to do for a
+file with no link.
 
 An import from a personal server stages a folder with `upload_files` and the lane `import`. Send its archive with
 this block, the lane `import` that you asked for and the archive's name.
@@ -107,7 +112,7 @@ unset T
 ONE=@@ONE_REQUEST_BYTES@@
 PART=@@PART_BYTES@@
 TUS='@@TUS_VERSION@@'
-SECRET='@@SECRET_HEADER@@'
+SESSION_HEADER='@@SECRET_HEADER@@'
 STATE='@@STATE_HEADER@@'
 SAVED='@@STATE_SAVED@@'
 ALREADY='@@STATE_ALREADY_SAVED@@'
@@ -133,6 +138,13 @@ say() { printf '%s\n' "$1"; }
 stop() { say "$1"; exit "$2"; }
 not_kept() { stop "Not kept this time: $1." 2; }
 reach() { stop 'Could not reach Evermatter.' 3; }
+# Every request goes to the one address of the reply: no `[1-3]` range in it is expanded, no redirect is followed, and no
+# proxy stands in front of a plain loopback host. `-q` leaves the person's curl settings file out, because one line there
+# can add an address or a trace of the ticket; proxy and certificate variables still count. It works only as the first word.
+fetch() {
+  case $u in http://*) set -- --noproxy '*' "$@" ;; esac
+  curl -q -g --no-location "$@"
+}
 # The last value of one response header in a `curl -D` dump, without its line ending.
 header() {
   awk -v k="$1" 'BEGIN { k = tolower(k) ":" } tolower($1) == k { sub(/^[^ \t]+[ \t]*/, ""); sub(/\r$/, ""); v = $0 } END { print v }' "$2" 2>/dev/null
@@ -175,7 +187,7 @@ session_refused() {
 # The session's own answer to a request that only read headers, for a refusal to print.
 fetch_body() {
   rm -f t.g
-  curl -s -m 30 -o t.g -H "Tus-Resumable: $TUS" -H @t.sec "$loc" >/dev/null 2>&1 || :
+  fetch -s -m 30 -o t.g -H "Tus-Resumable: $TUS" -H @t.sec "$loc" >/dev/null 2>&1 || :
 }
 # The kept session's location and secret are the server's values: they go to curl only when they have this shape.
 record_ok() {
@@ -192,7 +204,7 @@ record_ok() {
 }
 # The offset that the server holds, in $o. A request that gets no answer returns 1.
 head_offset() {
-  c=$(curl -s -m 30 -I -D t.y -o /dev/null -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @t.sec "$loc") || return 1
+  c=$(fetch -s -m 30 -I -D t.y -o /dev/null -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @t.sec "$loc") || return 1
   case $c in 2*) ;; *) fetch_body; session_refused "$c" t.y t.g ;; esac
   o=$(header upload-offset t.y)
   case $o in ''|*[!0-9]*) stop "$NOT_KNOWN" 1 ;; esac
@@ -214,7 +226,7 @@ one_request() {
   q=$(printf %s "$f" | sed 's/[\\"]/\\&/g')
   set -- -s -m 600 -D t.v -o t.r -w '%{http_code} %{size_upload}' -H @t.auth -F "file=@\"$q\""
   [ -z "$lane" ] || set -- "$@" --form-string "lane=$lane" --form-string hold=1 --form-string "filename=${name:-$base}"
-  c=$(curl "$@" "$u")
+  c=$(fetch "$@" "$u")
   x=$?
   [ "$x" = 0 ] || lost "$x" "${c##* }"
   # The status is the exit signal: 201 is a save and 202 holds or keeps the file; the body's outcome says which.
@@ -238,7 +250,7 @@ create() {
   meta=
   [ -z "$lane" ] || meta="filename $(b64 "${name:-$base}"),"
   printf 'Upload-Length: %s\nUpload-Metadata: %ssha256 %s\n' "$s" "$meta" "$(b64 "$h")" >t.n
-  c=$(curl -s -m 60 -D t.o -o t.c -w '%{http_code}' -X POST -H @t.auth -H @t.n -H "Tus-Resumable: $TUS" \
+  c=$(fetch -s -m 60 -D t.o -o t.c -w '%{http_code}' -X POST -H @t.auth -H @t.n -H "Tus-Resumable: $TUS" \
     "${u%/upload}$SESSIONS") || reach
   case $c in
     201) ;;
@@ -253,7 +265,7 @@ create() {
   esac
   loc=$(header location t.o)
   case $loc in /*) loc=${u%/upload}$loc ;; esac
-  sec=$(header "$SECRET" t.o)
+  sec=$(header "$SESSION_HEADER" t.o)
   record_ok || stop 'Not kept this time: the upload could not start.' 1
   printf '%s\n%s\n%s\n%s\n' "$loc" "$sec" "$s" "$h" >t.state && mv -f t.state state
 }
@@ -268,14 +280,14 @@ parts() {
   else
     create
   fi
-  printf '%s: %s\n' "$SECRET" "$sec" >t.sec
+  printf '%s: %s\n' "$SESSION_HEADER" "$sec" >t.sec
   head_offset || reach
   bytes=
   fails=0
   while [ "$o" -lt "$s" ]; do
     p=$o
     c=$(tail -c +$((o + 1)) "$f" | head -c "$PART" |
-      curl -s -m 600 -D t.y -o t.p -w '%{http_code} %{size_upload}' -X PATCH -H "Tus-Resumable: $TUS" \
+      fetch -s -m 600 -D t.y -o t.p -w '%{http_code} %{size_upload}' -X PATCH -H "Tus-Resumable: $TUS" \
         -H @t.sec -H "Upload-Offset: $o" -H 'Content-Type: application/offset+octet-stream' --data-binary @- "$loc")
     x=$?
     case ${c##* } in ''|0|*[!0-9]*) ;; *) bytes=1 ;; esac
@@ -297,7 +309,7 @@ parts() {
   # The last part starts the save; the session's state header says when it ends and how.
   i=0
   while :; do
-    c=$(curl -s -m 30 -D t.v -o t.g -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @t.sec "$loc") || stop "$NOT_KNOWN" 1
+    c=$(fetch -s -m 30 -D t.v -o t.g -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @t.sec "$loc") || stop "$NOT_KNOWN" 1
     case $c in 2*) ;; *) session_refused "$c" t.v t.g ;; esac
     st=$(header "$STATE" t.v)
     # Wait only while the commit runs. Any other state is its end.

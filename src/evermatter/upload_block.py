@@ -3,7 +3,8 @@
 The skill ships one POSIX `sh` and `curl` block in a fenced code block of
 `references/upload-block.md`. The block holds `@@NAME@@` placeholders for every protocol constant, so each
 constant lives once, in `upload_sessions.py` and the ticket modules. Packaging fills them through
-`package_skills.render_shipped_markdown`, then fills the SHA-256 of the filled block into the skill's run command.
+`package_skills.render_shipped_markdown`, then fills the SHA-256 of the filled block into the skill's run command
+and its first characters into the name of the private file.
 The run command hashes the agent's private copy of the block and runs it only on a match.
 """
 
@@ -15,6 +16,9 @@ from pathlib import Path
 from markdown_it import MarkdownIt
 
 DIGEST_PLACEHOLDER = "@@UPLOAD_BLOCK_SHA256@@"
+#: The start of that digest, in the name of the private file: two skill versions on one machine never share a file.
+NAME_PLACEHOLDER = "@@UPLOAD_BLOCK_NAME@@"
+NAME_CHARS = 12
 #: The fence that holds the block. The run command's own fence is plain `sh`, so the two never mix.
 BLOCK_INFO = "sh upload-block"
 #: A filled value lands inside single quotes, so none of these may appear in it.
@@ -100,7 +104,8 @@ def fill(markdown: str) -> str:
             raise RuntimeError(f"the upload block constant {name} cannot sit inside single quotes")
         markdown = markdown.replace(f"@@{name}@@", value)
     if DIGEST_PLACEHOLDER in markdown:
-        markdown = markdown.replace(DIGEST_PLACEHOLDER, digest(markdown))
+        sha256 = digest(markdown)
+        markdown = markdown.replace(DIGEST_PLACEHOLDER, sha256).replace(NAME_PLACEHOLDER, sha256[:NAME_CHARS])
     if "@@" in markdown:
         raise RuntimeError("the upload block holds a placeholder that no constant fills")
     return markdown
@@ -110,16 +115,18 @@ def fill(markdown: str) -> str:
 REFERENCE_NAME = "upload-block.md"
 
 
-def stale_copies(root: Path, built: str) -> list[str]:
+def stale_copies(root: Path, built: str, *, without_block: str) -> list[str]:
     """Each copy of the reference under `root` whose block differs from `built`, as a path relative to `root`.
 
-    `built` is the filled reference of this build. A copy that holds no block, or two, is stale too.
+    `built` is the filled reference of this build. A copy that holds no block, or two, is stale too, unless its whole
+    text is `without_block`: the reference of the edition that ships no uploader.
     """
     expected = block(built)
     stale = []
     for path in sorted(Path(root).rglob(REFERENCE_NAME)):
         try:
-            current = block(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+            current = expected if text == without_block else block(text)
         except (RuntimeError, UnicodeDecodeError):
             current = None
         if current != expected:

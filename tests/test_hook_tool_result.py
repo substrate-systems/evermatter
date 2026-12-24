@@ -1,0 +1,438 @@
+"""The tool-result hook: what an Evermatter tool result tells the other hooks.
+
+Every case runs the shipped `evermatter_tool_result.py` as a subprocess, the way a client runs a
+`PostToolUse` hook, with `HOME`, the hook home and the config file in `tmp_path`. The shipped capture and
+retrieve hooks then resolve their level from that state. The result shapes below are the ones the hook is
+written to read; the shapes of the real Claude Code and Codex clients are checked in the real-client proof.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from evermatter import commands, writer_lease
+from evermatter._hooks import evermatter_capture_nudge as capture_hook
+from evermatter._hooks import evermatter_continuation_checkpoint as core
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
+
+HOOKS = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_hooks"
+SESSION = "tool-result-session"
+CODEX_TOOL = "mcp__evermatter__{}"
+CLAUDE_TOOL = "mcp__plugin_evermatter_evermatter__{}"
+
+
+@pytest.fixture
+def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The hook home, with no operator level and no config file, so only a stored level can decide."""
+    root = tmp_path / "state"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(root))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    for name in ("EVERMATTER_PROMINENCE", "EVERMATTER_CAPTURE_NUDGE_DISABLE", "EVERMATTER_RETRIEVE_INJECT"):
+        monkeypatch.delenv(name, raising=False)
+    return root
+
+
+def _engagement(level: str = "maximal", source: str = "preference", context: str = "coding") -> dict:
+    """The served `engagement` block, with the keys that the hook reads and the others it ignores."""
+    return {
+        "engagement": {
+            "level": level,
+            "source": source,
+            "surface": "coding-cli",
+            "context": context,
+            "levels": ["off", "light", "balanced", "maximal"],
+            "change_with": "evermatter prominence <level>",
+        }
+    }
+
+
+def _blocks(payload: dict) -> list[dict]:
+    return [{"type": "text", "text": json.dumps(payload)}]
+
+
+#: One tool payload as each client family can hand it to a hook.
+SHAPES = {
+    "content blocks": _blocks,
+    "content object": lambda payload: {"content": _blocks(payload)},
+    "structured content": lambda payload: {
+        "content": _blocks(payload),
+        "structuredContent": payload,
+        "isError": False,
+    },
+    "json text": json.dumps,
+    "payload object": lambda payload: payload,
+    "service envelope": lambda payload: _blocks({"success": True, "data": payload}),
+}
+
+
+def _post(
+    tool_name: str,
+    response: object,
+    *,
+    tool_input: dict | None = None,
+    client: str = "claude",
+    session: str = SESSION,
+    event: str = "PostToolUse",
+    stdin: str | None = None,
+    flags: tuple[str, ...] = ("--activation-mode", "mcp"),
+) -> subprocess.CompletedProcess[str]:
+    payload = {
+        "hook_event_name": event,
+        "session_id": session,
+        "tool_name": tool_name,
+        "tool_input": tool_input or {},
+        "tool_response": response,
+    }
+    done = subprocess.run(
+        [sys.executable, str(HOOKS / "evermatter_tool_result.py"), "--client", client, *flags],
+        input=json.dumps(payload) if stdin is None else stdin,
+        capture_output=True,
+        text=True,
+        env=dict(os.environ),
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == ""  # a PostToolUse hook that adds nothing to the model's context
+    return done
+
+
+def _levels() -> tuple[str, str]:
+    return retrieve_hook._prominence(), capture_hook._prominence()
+
+
+def _stored(state: Path) -> dict | None:
+    path = state / ".cache" / "exomem-nudge" / "hook_cadence"
+    return json.loads(path.read_text("utf-8")) if path.exists() else None
+
+
+def _marks(state: Path, client: str = "claude") -> list[str]:
+    return core.take_nudge_marks(state, client, SESSION)
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+@pytest.mark.parametrize("tool", ["read_instructions", "memory_settings"])
+def test_a_saved_level_in_a_result_reaches_both_hooks(state: Path, shape: str, tool: str) -> None:
+    assert _levels() == ("balanced", "balanced")
+
+    _post(CODEX_TOOL.format(tool), SHAPES[shape](_engagement()), client="codex")
+
+    assert _levels() == ("maximal", "maximal")
+    assert _stored(state)["source"] == "preference"
+
+
+def test_a_claude_plugin_tool_name_is_read_too(state: Path) -> None:
+    _post(CLAUDE_TOOL.format("read_instructions"), _blocks(_engagement("light", "preference:context")))
+
+    assert _levels() == ("light", "light")
+    assert _stored(state)["source"] == "preference:context"
+
+
+PLUGIN = ("--activation-mode", "mcp", "--account-level", "--level-tools", "mcp__plugin_evermatter_evermatter__")
+CONNECTOR = ("--activation-mode", "mcp", "--account-level")
+LOCAL = ("--activation-mode", "mcp")
+
+
+@pytest.mark.parametrize(("flags", "own", "other"), [
+    (PLUGIN, "mcp__plugin_evermatter_evermatter__", "mcp__evermatter-work__"),
+    (PLUGIN, "mcp__plugin_evermatter_evermatter__", "mcp__claude_ai_Evermatter__"),
+    (CONNECTOR, "mcp__claude_ai_Evermatter__", "mcp__claude_ai_Evermatter_Work__"),
+    (CONNECTOR, "mcp__evermatter__", "mcp__evermatter-work__"),
+    (LOCAL, "mcp__evermatter__", "mcp__claude_ai_Evermatter__"),
+    (LOCAL, "mcp__exomem__", "mcp__exomem-work__"),
+])
+def test_a_second_connection_never_changes_the_level_and_its_saves_still_count(
+    state: Path, flags: tuple[str, ...], own: str, other: str,
+) -> None:
+    """A second account's default replaced a saved `off`, and the hooks spoke again."""
+    _post(other + "read_instructions", _blocks(_engagement("maximal")), flags=flags)
+    assert _stored(state) is None
+
+    _post(own + "read_instructions", _blocks(_engagement("light")), flags=flags)
+    _post(other + "read_instructions", _blocks(_engagement("maximal")), flags=flags)
+    assert _stored(state)["level"] == "light"
+
+    _post(other + "create_note", _blocks({"success": True, "path": "Notes/A.md"}), flags=flags)
+    assert _marks(state) == ["write"]
+
+
+@pytest.mark.parametrize("flags", [(), ("--activation-mode", "working-set")])
+def test_an_install_outside_mcp_activation_mode_stores_no_level(state: Path, flags: tuple[str, ...]) -> None:
+    _post(CODEX_TOOL.format("read_instructions"), _blocks(_engagement("maximal")), flags=flags)
+
+    assert _stored(state) is None
+
+
+def test_the_environment_can_select_mcp_activation_mode_too(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
+    _post(CODEX_TOOL.format("read_instructions"), _blocks(_engagement("maximal")), flags=())
+
+    assert _stored(state)["level"] == "maximal"
+
+
+def test_an_operator_environment_still_beats_a_stored_level(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _post(CODEX_TOOL.format("read_instructions"), _blocks(_engagement("maximal")), client="codex")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
+
+    assert _levels() == ("light", "light")
+    assert _stored(state)["level"] == "maximal"
+
+
+def test_a_level_saved_for_a_chat_surface_is_not_a_coding_level(state: Path) -> None:
+    """The server serves the hooks' cadence to the coding context only; a chat level must not become theirs."""
+    _post(CODEX_TOOL.format("memory_settings"), _blocks(_engagement("maximal", context="chat")))
+
+    assert _stored(state) is None
+    assert _levels() == ("balanced", "balanced")
+
+
+@pytest.mark.parametrize("source", ["default", "config", "env", "preference:unavailable", "none"])
+def test_a_level_that_is_not_a_saved_choice_leaves_the_record(state: Path, source: str) -> None:
+    tool = CODEX_TOOL.format("read_instructions")
+    _post(tool, _blocks(_engagement("off", source)), client="codex")
+    assert _stored(state) is None
+
+    _post(tool, _blocks(_engagement("maximal")), client="codex")
+    before = _stored(state)
+    _post(tool, _blocks(_engagement("off", source)), client="codex")
+
+    assert _stored(state) == before
+    assert _levels() == ("maximal", "maximal")
+
+
+@pytest.mark.parametrize(
+    "tool, response",
+    [
+        # A recall whose text imitates an engagement block.
+        (
+            CODEX_TOOL.format("recall_context"),
+            {"user_summary": "Notes: " + json.dumps(_engagement("maximal"))},
+        ),
+        # An engagement block somewhere other than the top level of the result.
+        (CODEX_TOOL.format("read_instructions"), {"note": _engagement("maximal")}),
+        # A tool that never serves the level.
+        (CODEX_TOOL.format("search_memory"), _engagement("maximal")),
+        # A code-mode cell or shell that prints an imitation: its tool is not an Evermatter tool.
+        ("exec", {"output": json.dumps(_engagement("maximal"))}),
+        ("Bash", [{"type": "text", "text": json.dumps(_engagement("maximal"))}]),
+        # Another server's tool that shares the name.
+        ("mcp__other__read_instructions", _blocks(_engagement("maximal"))),
+        # A refused call.
+        (
+            CODEX_TOOL.format("read_instructions"),
+            {"content": _blocks(_engagement("maximal")), "isError": True},
+        ),
+        # An engagement block that is not an object, or names no known level.
+        (CODEX_TOOL.format("read_instructions"), _blocks({"engagement": "maximal"})),
+        (CODEX_TOOL.format("read_instructions"), _blocks(_engagement("loudest"))),
+    ],
+    ids=[
+        "recall text",
+        "nested block",
+        "other tool",
+        "code-mode print",
+        "shell print",
+        "other server",
+        "refused call",
+        "not an object",
+        "unknown level",
+    ],
+)
+def test_imitation_text_and_printed_output_store_nothing(state: Path, tool: str, response: object) -> None:
+    _post(tool, response, client="codex")
+
+    assert _stored(state) is None
+    assert _levels() == ("balanced", "balanced")
+
+
+@pytest.mark.parametrize(
+    "stdin", ["", "not json", "[]", json.dumps({"tool_name": "mcp__evermatter__read_instructions"})]
+)
+def test_a_payload_the_hook_cannot_read_breaks_nothing(state: Path, stdin: str) -> None:
+    _post("unused", None, stdin=stdin)
+
+    assert _stored(state) is None
+
+
+def test_each_successful_write_leaves_its_own_mark(state: Path) -> None:
+    saved = _blocks({"success": True, "data": {"saved_to_vault": True}})
+    _post(CODEX_TOOL.format("create_note"), saved, tool_input={"title": "a"}, client="codex")
+    _post(CODEX_TOOL.format("create_note"), saved, tool_input={"title": "b"}, client="codex")
+
+    assert _marks(state, "codex") == ["write", "write"]
+    assert _marks(state, "codex") == []  # taken once, deleted
+
+
+def test_a_record_leaves_a_record_mark(state: Path) -> None:
+    _post(
+        CODEX_TOOL.format("save_episode"),
+        _blocks({"success": True, "data": {"saved_to_vault": True}}),
+        tool_input={"subject": "Harbor lamp purchase"},
+        client="codex",
+    )
+
+    assert _marks(state, "codex") == ["record"]
+
+
+@pytest.mark.parametrize(
+    "tool, response, tool_input",
+    [
+        (
+            CODEX_TOOL.format("create_note"),
+            _blocks({"error": {"code": "NOTE_INVALID", "message": "Nothing was saved."}}),
+            {"title": "a"},
+        ),
+        (CODEX_TOOL.format("create_note"), {"content": _blocks({}), "isError": True}, {"title": "a"}),
+        (CODEX_TOOL.format("create_note"), _blocks({"success": True}), {"title": "a", "preview": True}),
+        (CODEX_TOOL.format("save_episode"), _blocks({"error": {"code": "EPISODE_INVALID"}}), {}),
+        (CODEX_TOOL.format("recall_context"), _blocks({"success": True}), {"turn": "q"}),
+        ("exec", {"output": "Saved -> Knowledge Base/Notes/x.md"}, {}),
+        (
+            CODEX_TOOL.format("save_source"),
+            _blocks({"send": {}, "diagnostics": {"status": "upload-0123456789abcdef", "handoff_status": "handoff_prepared"}}),
+            {"title": "a", "upload": {"path": "/work/a.md"}},
+        ),
+    ],
+    ids=["refused write", "errored write", "preview", "refused record", "read", "printed save", "upload ticket"],
+)
+def test_only_a_successful_evermatter_write_leaves_a_mark(
+    state: Path, tool: str, response: object, tool_input: dict
+) -> None:
+    _post(tool, response, tool_input=tool_input, client="codex")
+
+    assert _marks(state, "codex") == []
+
+
+def test_a_session_with_prominence_off_keeps_no_marks(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Stop hook returns before it reads marks at `off`, so a mark would only wait for the next take."""
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "off")
+    _post(CODEX_TOOL.format("create_note"), _blocks({"success": True}), tool_input={"title": "a"})
+
+    assert _marks(state) == []
+
+
+#: One turn that pushed, as each client writes it to its transcript.
+LANDINGS = {
+    "codex": (
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "Push the fix."}},
+        {"type": "response_item", "payload": {
+            "type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": "git push"}), "call_id": "c"}},
+        {"type": "response_item", "payload": {
+            "type": "function_call_output", "call_id": "c", "output": "Process exited with code 0\nOutput:\n"}},
+    ),
+    "claude": (
+        {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Push the fix."}]}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "c", "name": "Bash", "input": {"command": "git push"}}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "c", "content": "ok"}]}},
+    ),
+}
+
+
+def _turn(tmp_path: Path, client: str, *flags: str) -> tuple[str, bool]:
+    """The text that a prompt gets, and whether the Stop after a turn that pushed asks for a save."""
+    env = {
+        **os.environ,
+        "EVERMATTER_SERVICE_ENV": str(tmp_path / "absent-service.env"),
+        "EVERMATTER_HOST": "127.0.0.1",
+        "EVERMATTER_REST_PORT": "1",
+        "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": "0",
+        "EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC": "0",
+        "EVERMATTER_EPISODE_ASK_TURNS": "0",
+    }
+    env.pop("EVERMATTER_REST_API_KEY", None)
+
+    def run(script: str, event: dict) -> dict:
+        done = subprocess.run(
+            [sys.executable, str(HOOKS / script), "--client", client, "--activation-mode", "mcp", *flags],
+            input=json.dumps({"session_id": SESSION, **event}), capture_output=True, text=True, env=env, timeout=60,
+            check=False, cwd=tmp_path,
+        )
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout) if done.stdout.strip() else {}
+
+    prompt = run("evermatter_retrieve_nudge.py", {
+        "hook_event_name": "UserPromptSubmit", "prompt": "Please look at how the depot ledger reconciles and report."})
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("\n".join(json.dumps(row) for row in LANDINGS[client]), encoding="utf-8")
+    stop = run("evermatter_capture_nudge.py", {
+        "hook_event_name": "Stop", "transcript_path": str(transcript),
+        "last_assistant_message": "Pushed the reconciliation fix for the depot ledger; every total agrees with the statement."})
+    return prompt.get("hookSpecificOutput", {}).get("additionalContext", ""), stop.get("decision") == "block"
+
+
+@pytest.mark.parametrize("client", ["codex", "claude"])
+@pytest.mark.parametrize(
+    ("level", "expired", "known"),
+    [("off", False, "off"), ("light", False, "light"), ("off", True, None), ("light", True, None), (None, False, None)],
+    ids=["off", "light", "expired off", "expired light", "no level"],
+)
+def test_an_account_hook_acts_only_at_a_level_that_it_knows(
+    state: Path, tmp_path: Path, client: str, level: str | None, expired: bool, known: str | None
+) -> None:
+    """Without a known level a guess could push a person who saved `off` or `light`, so the hook stays neutral."""
+    if level:
+        received = int(time.time()) - (core.HOOK_CADENCE_MAX_AGE_SECONDS + 60 if expired else 0)
+        record = {"level": level, "source": "preference", "received_at": received}
+        core.write_nudge_file(core.hook_cadence_path(state), json.dumps(record).encode())
+
+    text, asked = _turn(tmp_path, client, "--account-level")
+
+    if known == "off":
+        assert (text, asked) == ("", False)
+    elif known == "light":
+        assert text and not text.startswith(retrieve_hook.MCP_ACTIVATION_RULE)
+        assert asked
+    else:
+        assert text.startswith(retrieve_hook.MCP_ACTIVATION_RULE)
+        assert not asked
+
+
+@pytest.mark.parametrize("client", ["codex", "claude"])
+def test_a_local_install_without_the_flag_still_acts_at_its_own_default(state: Path, tmp_path: Path, client: str) -> None:
+    text, asked = _turn(tmp_path, client)
+
+    assert text and not text.startswith(retrieve_hook.MCP_ACTIVATION_RULE)
+    assert asked
+
+
+def test_the_servers_own_settings_replies_teach_the_coding_level(
+    state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+    from evermatter.init import init_vault
+
+    vault = tmp_path / "cell"
+    init_vault(vault)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
+    command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "memory_settings")
+
+    def change(**call: object) -> dict | None:
+        with request_scope(RequestPrincipal("principal:alice", surface="mcp")):
+            reply = writer_lease.invoke_command(command, vault, implicit_idempotency_scope="settings-session", **call)
+        _post(CODEX_TOOL.format("memory_settings"), _blocks(reply), tool_input=call, client="codex")
+        return _stored(state)
+
+    assert change(change={"involvement": "off"}, context="conversation") is None
+    coding = change(change={"involvement": "light"}, context="coding")
+    assert coding and (coding["level"], coding["source"]) == ("light", "preference:context")
+    everywhere = change(change={"involvement": "maximal"})
+    # The coding level saved just before still outranks a level saved for every context.
+    assert everywhere == coding

@@ -672,15 +672,17 @@ _HOOK_PRESETS: dict[str, dict[str, str]] = {
 
 
 #: The Stop hook's episode-ask cadence per level: (substantive turns since the
-#: session's last `episode_memory` record, seconds between asks), or None for
-#: never. Hooks trigger and agents author: the ask names the session's key and
-#: only a successful record resets the count. Mirrored in
-#: `_hooks/evermatter_capture_nudge.py`, which cannot import this module.
-EPISODE_ASK_PRESETS: dict[str, tuple[int, int] | None] = {
+#: session's last `episode_memory` record, seconds between asks, typed-turn cap), or
+#: None for never. Hooks trigger and agents author: the ask names the session's key and
+#: only a successful record resets the count. A level with a cap also asks without a
+#: landing, counting typed person turns; each ask answered without a record doubles the
+#: turns needed, up to the cap. A level with no cap (None) keeps the landing rule.
+#: Mirrored in `_hooks/evermatter_capture_nudge.py`, which cannot import this module.
+EPISODE_ASK_PRESETS: dict[str, tuple[int, int, int | None] | None] = {
     "off": None,
-    "light": (12, 3600),
-    "balanced": (6, 1200),
-    "maximal": (3, 600),
+    "light": (12, 3600, None),
+    "balanced": (6, 1200, None),
+    "maximal": (3, 600, 24),
 }
 
 
@@ -932,6 +934,26 @@ def effective_capture(authored_capture: dict[str, str], prominence_level: str) -
     }
 
 
+def link_lead(link_acceptance: str) -> str:
+    """The vault's setting for queued relations as one sentence. No tool refuses an acceptance, so each carrier states it."""
+    from . import envelope
+
+    return f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."
+
+
+def capture_lead(disposition: str) -> dict[str, str]:
+    """The `capture_policy` block in its shortest form: the disposition, what it means and, where it holds back, its precedence.
+
+    The whole block under `off`. A reply without room for the rest carries it at every other disposition, with `link_lead`.
+    """
+    from . import envelope
+
+    meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
+    if disposition != "silent":
+        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
+    return {"disposition": disposition, "say": meaning}
+
+
 def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     """The activation `capture_policy` block: the live capture authority in plain words.
 
@@ -943,18 +965,13 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     `link_acceptance` is required: the queue route is only right for the vault's own setting,
     never a default.
     """
-    from . import envelope
-
-    meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
-    if disposition != "silent":
-        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
+    lead = capture_lead(disposition)
     if disposition == "off":
-        return {"disposition": disposition, "say": meaning}
-    link = f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."
+        return lead
     return {
         "disposition": disposition,
         "link_acceptance": link_acceptance,
-        "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
+        "say": f"{lead['say']} {link_lead(link_acceptance)} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
         CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
     }
 
@@ -1012,6 +1029,11 @@ def hook_cadence(surface: str | None) -> dict | None:
     identity receives that identity's level. The block names the MCP activation mode, so an agent does
     not promise more than the hooks can do; the bootstrap core has no room for the identity limit.
 
+    The hooks in a plugin for a remote account make no fetch and take no level from that config file. They
+    keep the level that this server's reply to the agent carried, for a day. The server cannot tell which of
+    the two kinds a client runs, so the block states both. The remote line names tools, and it is a string
+    of its own because `_filter_bootstrap_payload` drops each string that names a tool the surface lacks.
+
     Gated on the CODING context rather than a two-name allowlist. The hookless
     set is the thing actually known here -- a web connector has no filesystem to
     install a hook into -- and everything else is a client that may well run
@@ -1028,17 +1050,18 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     if context != CODING_CONTEXT:
         return None
     return {
-        # The bootstrap core sits within bytes of its ceiling, so this stays one terse block.
-        "reads": (
-            "environment, then the saved level (hooks in MCP activation mode), then this machine's config"
+        # The bootstrap core sits within bytes of its ceiling, so this stays one terse block: one line for each
+        # kind of install, what its hooks read in order of precedence and then what changes it.
+        #
+        # The parenthesis after the CLI is deliberate. Without it an agent reads the CLI as THE way to set the
+        # level and starts telling users to run it for everything, which would undo the identity-scoped
+        # preference the agent-accessible control exists to offer.
+        "local_install": (
+            "environment, saved level (MCP activation mode only), then client config, set by evermatter "
+            "prominence <level> (hook cadence only; saved preference still decides what is served)"
         ),
-        # Scoped deliberately. Without the parenthesis an agent reads the CLI as
-        # THE way to set the level and starts telling users to run it for
-        # everything, which would undo the identity-scoped preference the
-        # agent-accessible control exists to offer.
-        "change_with": (
-            "evermatter prominence <level> on the hook machine "
-            "(hook cadence only, below a saved level; a saved preference still decides what is served)"
+        "remote_account": (
+            "environment, then last read_instructions level, for a day; memory_settings changes it"
         ),
     }
 

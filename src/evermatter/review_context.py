@@ -17,6 +17,7 @@ from . import (
     memory_refs,
     originals,
     reserved_paths,
+    source_corrections,
     vault,
 )
 from . import find as find_module
@@ -494,7 +495,7 @@ def _provenance_rows(
 ) -> list[dict[str, Any]]:
     rows = []
     for value in values:
-        path = _normalize_link(value)
+        path = _named_path(vault_root, value)
         if not path or not access.is_indexable(vault_root, path):
             continue
         rows.append(
@@ -505,6 +506,22 @@ def _provenance_rows(
             }
         )
     return rows
+
+
+def _named_path(vault_root: Path, value: str) -> str:
+    """The path that a provenance value names: the path that it writes, or its link's page.
+
+    A replaced Source keeps the name that the page writes.
+    """
+    path = _normalize_link(value)
+    if not value.startswith("[[") or _held(vault_root, path):
+        return path
+    named = epistemic_graph.linked_page(
+        next(iter(epistemic_graph.frontmatter_links(value)), ""), vault_root,
+        resolver=find_module.shared_resolver(vault_root),
+        visible=vault.writer_link_visibility(vault_root),
+    )
+    return path if named is None or source_corrections.silence(vault_root).covers(named) else named
 
 
 def _held(vault_root: Path, path: str) -> bool:

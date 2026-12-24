@@ -628,8 +628,8 @@ _DECLARED_UNBOUNDED_JOINS = {
         "semantic_contract.py",
         "publish_store_corpus",
         "flight.done.wait",
-    ): "S1 startup, standby and link-index warms join the store corpus build's lifetime; only "
-    "warm_corpus_context passes wait=True, and no request thread calls it",
+    ): "S1 startup, standby, link-index and store-corpus warms join the store corpus build's lifetime; "
+    "no request thread calls it",
     (
         "cell_original_offer.py",
         "_dumped",
@@ -727,6 +727,17 @@ _DECLARED_UNBOUNDED_JOINS = {
         "ServiceIngress._relay_stream",
         "self._ready.wait",
     ): "cancelled at each heartbeat timeout or client disconnect during SSE reattachment",
+    (
+        "read_door_ingress.py",
+        "DoorUpstream._carry",
+        "copy.ended.wait",
+    ): "a shadow copy's own task waits for the end of the worker's answer, which the ingress sets in finally; no caller "
+    "waits for it, and aclose cancels it",
+    (
+        "read_door_ingress.py",
+        "DoorUpstream._carry.content",
+        "copy.ended.wait",
+    ): "the body of the same copy waits for the same end; it stops with the copy's request, which the copy's task cancels",
     (
         "service_manager.py",
         "WorkerRuntime._interpreter_probe",

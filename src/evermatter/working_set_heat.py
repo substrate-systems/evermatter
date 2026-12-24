@@ -50,6 +50,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
+from . import read_door
 from .kbdir import managed_join, managed_relative, managed_split
 
 log = logging.getLogger(__name__)
@@ -1939,7 +1940,9 @@ def note_selection(
     and its thread are one act, so the pick can never be the deliberate act
     "after the mint" that unseats its own thread, even for a caller whose
     copy of the token lost the page to visibility (withheld means absent)."""
-    if channel not in (*SELECTION, "pick") or disabled():
+    paths = [str(path) for path in paths]
+    again = read_door.left_to_record("heat", paths=paths, reason=channel)
+    if again or channel not in (*SELECTION, "pick") or disabled():
         return False
     try:
         import time
@@ -1948,7 +1951,7 @@ def note_selection(
 
         wanted = [
             rel
-            for rel in dict.fromkeys(str(path) for path in paths)
+            for rel in dict.fromkeys(paths)
             if rel and _kb_relative(vault_root, Path(vault_root) / rel) == rel
         ]
         if not wanted:

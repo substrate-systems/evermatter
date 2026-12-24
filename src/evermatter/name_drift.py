@@ -145,12 +145,20 @@ def scan(vault_root: Path, pages: Iterable[Any]) -> Scan:
     was refused for, and which has not changed since, counts as refused (`record_refused`); the
     scan reads that memory and prepares nothing.
     """
-    from . import find, foreground_priority, memory_refs, relocate, request_budget, vault
+    from . import (
+        audit_pages,
+        find,
+        foreground_priority,
+        memory_refs,
+        relocate,
+        request_budget,
+        vault,
+    )
 
     root = Path(vault_root)
     basis = note_types.Basis(root)
     names = relocate.Names(root, resolver=lambda: find.writer_resolver_snapshot(root))
-    ordered = sorted(pages, key=lambda page: page.rel_path)
+    ordered = audit_pages.in_path_order(pages)
     remembered = _refusals(root)
     hashes = {page.rel_path: page.snapshot_hash for page in ordered} if remembered else {}
     drifted: list[Page] = []

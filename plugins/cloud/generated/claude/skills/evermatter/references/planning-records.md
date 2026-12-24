@@ -105,13 +105,15 @@ The `area` and `parent` fields take `evermatter://plan/<collection-uuid>/<plan-u
 collection for `collection_id` and `plan_id` before you write those fields. Display titles do not identify
 relationship targets.
 
-`edit_plan_item` takes `status` for a status move, or `changes` and `body` for a field edit, never both and never
-neither. An explicit intent change is a status move with the same guards and an audit `why`. An explicitly
+`edit_plan_item` takes `status` for a status move, and `changes` and `body` for other fields, in one call when both
+move. An explicit intent change is a status move with the same guards and an audit `why`. An explicitly
 completed outcome is `edit_plan_item(collection=..., plan_item=..., status="completed", why=...)`. A candidate
 becomes planned only with considering or committed intent and a non-inbox horizon. Set `status`, `commitment` and
-`horizon` together in one `changes` call, for example
+`horizon` together in one call, for example
 `changes={"status": "planned", "commitment": "considering", "horizon": "quarter"}`. Completion requires
-committed, non-inbox intent. Committed work-items and initiatives also need their declared parent. Inspect the
+committed, non-inbox intent. Committed work-items and initiatives also need their declared parent. An inbox item
+with no parent that the person reports done takes one call:
+`status="completed", changes={"commitment": "committed", "horizon": "week", "lifecycle": "archived"}`. Inspect the
 collection contract before you choose fields. A Records outcome alone never changes Planning. Never infer a
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
 
@@ -188,7 +190,7 @@ guards, and never replay an obsolete intent blindly.
 - Write Records: `records.create`, `records.revise`, `records.rebaseline`, `records.retract`, `records.discard`,
   `records.bulk_upsert` and `records.import`.
 - Connected sources: `records.refresh_source` saves a source's new items into its collection, and
-  `records.deliver_list` hands a list to a destination and returns its link. `read_instructions` on each names
+  `records.deliver_list` hands a list to a destination and returns its link. `read_instructions(topic=<operation>)` names
   the providers this service offers.
 - `plans.rebaseline` and `records.rebaseline` take the exact inspect-reported codes as `acknowledged_gap_codes`.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
@@ -213,8 +215,14 @@ name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. C
 relation that may target a collection. A plain link or another relation to a collection is not the page's typed
 relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
 
-**A saved file that holds tables.** When a save reply lists `tables`, the section's `text` leads with which
-tables to keep under the vault's capture setting: follow it. To keep one, send the table's `preview`, then the
+**A saved file that holds tables.** When a save reply lists `tables`, the capture setting in force
+says which tables to keep. Apply only its own line:
+
+- Capture is silent: keep each table the person will likely ask about or refresh now, without asking, and tell them in one sentence. Leave lookup lists and settings alone. Keep no rows only when the person said not to file or enter anything from the file; a request to keep or save the file is not that.
+- Capture is advisory: propose keeping the tables the person will likely ask about or refresh, and send the calls after they confirm. Leave lookup lists and settings alone.
+- Capture is off: keep a table as Records only when the person asks.
+
+Capture scopes outrank this for a table in a subject the owner lowered: follow them there. To keep one, send the table's `preview`, then the
 calls that the draft's `next` names: its `create` and `start`, or the call of a collection that already holds these
 rows.
 
@@ -270,7 +278,7 @@ graph sidecars, schema blocks or supersession internals, unless that detail chan
 |---|---|---|
 | `ask` | "what do I know," "find what I concluded," "show the context" | Reuse turn context; `search_memory` for gaps, then `read_page` or `search_memory(deep=true)` as needed ([recall](recall.md)) |
 | `create_note` | "remember this," "save this conclusion," "write this decision" | `create_note`; use `supersede_note` when it supersedes old knowledge |
-| `capture` | "save this article/source/transcript," "keep this receipt/record/proof" | Pick the lane first, then the transport. Raw material -> `save_source` (`content` for text, `files` for attachments). Proof-bearing -> `save_evidence` (`text` with `name` for text, `files` for attachments), and `upload={path}` on either save for a file on disk when the client has no file handles |
+| `capture` | "save this article/source/transcript," "keep this receipt/record/proof" | Pick the lane first, then the transport. Raw material -> `save_source` (`content` for text, `files` for attachments). Proof-bearing -> `save_evidence` (`text` with `name` for text, `files` for attachments). A file with no handle: [the upload-block reference](upload-block.md) |
 | `plan` | "save this feature idea," "file this bug for later," "what matters this week" | `query_plan_items` or `add_plan_item` for intended future state in a configured Planning collection |
 | `record` | "a dated measurement," "a completed session," "a transaction," "the current mileage" | `query_records` or `add_record` for observed state in a configured Record collection |
 | `review` | "review stale knowledge," "what needs attention," "what sources are unprocessed" | `list_review_items` and `decide_review_item`; explicit dismiss, snooze or reopen through `decide_review_item` |
@@ -479,8 +487,8 @@ Examples:
   `save_source(files=[...])`, classified on both axes. Do not reach for `save_evidence` because the file handle was
   convenient. The lane is what the artifact is for. A Source can be promoted to Evidence later when it turns out to
   be proof, while the reverse is refused.
-- "Keep this receipt for the warranty case" -> `save_evidence` (with `upload={path}` for a file on disk when
-  the client has no file handle), not a general note.
+- "Keep this receipt for the warranty case" -> `save_evidence` (for a file with no
+  handle, see [the upload-block reference](upload-block.md)), not a general note.
 - "I completed a dated training session" -> resolve exactly one compatible collection before `add_record(...)`.
   Keep the session as an observed Record, not a compiled conclusion. If none fits, `add_record` with
   `new_collection` creates a minimal collection under the served capture disposition, as above.

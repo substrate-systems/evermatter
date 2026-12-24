@@ -72,6 +72,14 @@
       "kind": "operator-step",
       "runbook": "docs/runbooks/cloud-platform-deploy.md#apply-the-active-secrets",
       "summary": "The secret matrix gained the key custodian's destinations; apply the re-signed active secrets first."
+    },
+    {
+      "id": "catalogue-build-profile",
+      "version": "0.259.1",
+      "scope": "platform",
+      "kind": "operator-step",
+      "runbook": "docs/runbooks/cloud-platform-deploy.md#build-a-catalogue-before-the-cell-stops",
+      "summary": "The catalogue build's memory limit is unproven above the rehearsed vault size; pass the catalogue-prewarm rehearsal for this release, or set cellctl.cataloguePrewarm to false for the upgrade."
     }
   ]
 }

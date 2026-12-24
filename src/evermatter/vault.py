@@ -508,8 +508,84 @@ def in_excluded_scan_dir(rel_path: str) -> bool:
     return False
 
 
-# `[[Target]]` or `[[Target|Alias]]`.
+# `[[Target]]` or `[[Target|Alias]]`. Scan a page with `iter_wikilinks`, never `finditer`.
 _WIKILINK_PATTERN = re.compile(r"\[\[([^\]\|\n]+?)(?:\|[^\]\n]*)?\]\]")
+
+
+@functools.lru_cache
+def _wikilink_stop(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    """What no target or alias of `pattern` may hold, so where its links can only close."""
+    return re.compile(r"\]" if pattern.match("[[a\na]]") else r"[\]\n]")
+
+
+def iter_wikilinks(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """`pattern.finditer(text)` for a `[[target]]` pattern, in linear time.
+
+    `finditer` tries every `[[` and reads on to the next `]` or line end each time, so a text of
+    unclosed openers costs the square of its length. `pattern` must let no `]` into a target or an
+    alias, and refuse one only for being empty: then every `[[` before the next stop can only close
+    there.
+    """
+    position, stop, stops = 0, -1, _wikilink_stop(pattern)
+    while (start := text.find("[[", position)) >= 0:
+        if stop < start + 2:
+            found = stops.search(text, start + 2)
+            stop = found.start() if found else len(text)
+        if not text.startswith("]]", stop):
+            position = stop  # No `[[` before it can close.
+        elif match := pattern.match(text, start):
+            yield match
+            position = match.end()
+        else:
+            # An empty target leaves a later `[[` free to open one; else none before the stop can.
+            position = start + 2 if text.startswith("|", start + 2) else stop
+
+
+@functools.lru_cache
+def _markdown_link_stops(pattern: re.Pattern[str]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """What no label, and what no target, of `pattern` may hold."""
+    return (
+        re.compile(r"\]" if pattern.match("[a\na](a)") else r"[\]\n]"),
+        re.compile(r"\)" if pattern.match("[a](a\na)") else r"[)\n]"),
+    )
+
+
+def iter_markdown_links(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """`pattern.finditer(text)` for a `[label](target)` pattern, in linear time.
+
+    As for `iter_wikilinks`, a text of unclosed openers costs `finditer` the square of its length.
+    `pattern` must let no `]` into a label and no `)` into a target, and refuse either only for being
+    empty: then every `[` before the next stop can only close there.
+    """
+    position, target_stop = 0, -1
+    label_stops, target_stops = _markdown_link_stops(pattern)
+    while (start := text.find("[", position)) >= 0:
+        found = label_stops.search(text, start + 1)
+        if found is None:
+            return
+        position = found.start()
+        if not text.startswith("](", position):
+            continue
+        if target_stop < position + 2:
+            found = target_stops.search(text, position + 2)
+            target_stop = found.start() if found else len(text)
+        if text.startswith(")", target_stop) and (match := pattern.match(text, start)):
+            yield match
+            position = match.end()
+
+
+def replace_matches(
+    text: str, matches: Iterable[re.Match[str]], replace: Callable[[re.Match[str]], str],
+) -> str:
+    """`pattern.sub(replace, text)`, over matches that one of the scans above finds."""
+    parts: list[str] = []
+    end = 0
+    for match in matches:
+        parts += (text[end : match.start()], replace(match))
+        end = match.end()
+    return "".join((*parts, text[end:]))
+
+
 # Markdown fences delimit YAML; the optional UTF-8 BOM stays outside the YAML block.
 _FM_OPEN = "(?:\ufeff)?---\\r?\\n"
 # An empty YAML block shares the opening fence's newline with the closing fence.
@@ -6141,6 +6217,19 @@ def _create_missing_guard_parents(
             _after_batch_parent_created(vault_root, relative)
 
 
+def _schedule_index_build(vault_root: Path | None) -> None:
+    """Ask for the activation index build of a batch that the live registry already holds.
+
+    The build records the registry's key as it starts. Asked for earlier, it can record the key from before the
+    batch, and the next recall then finds the index behind and answers without the page that was just saved.
+    """
+    if vault_root is None:
+        return
+    from . import working_set_runtime
+
+    working_set_runtime.schedule_after_write(Path(vault_root))
+
+
 def post_commit_batch_fanout(
     vault_root: Path | None,
     replaced: list[Path],
@@ -6157,6 +6246,7 @@ def post_commit_batch_fanout(
     if store_mode.store_mode_for_reads(Path(vault_root)):
         # The store commit derived every row of a store-mode vault; the sidecars this fan-out
         # refreshes belong to file mode, and nothing in store mode reads them.
+        _schedule_index_build(vault_root)
         return True
     # Register the self-authored replacements so the live watcher drops
     # their echo instead of re-embedding the same files a second time.
@@ -6171,6 +6261,7 @@ def post_commit_batch_fanout(
         corpus_publication = file_watcher.register_self_write_and_close(
             vault_root, replaced, publication_intents
         )
+    _schedule_index_build(vault_root)
     try:
         from . import index_sync
 
@@ -7689,9 +7780,9 @@ def _batch_atomic_write_locked(
 
         # A recall serves the catalogue's stored rows, so a skill page this batch wrote is folded once the command commits.
         context_catalogue.fold_written_skills(vault_root, _under_vault(vault_root, replaced))
-        from . import working_set_runtime
-
-        working_set_runtime.schedule_after_write(Path(vault_root))
+        if fast_receipt is None and not post_commit_fanout and publication_intents_out is None:
+            # Nothing below registers this batch and no caller owes its fan-out, so the build is asked for here.
+            _schedule_index_build(vault_root)
 
     if fast_receipt is not None:
         if canonical_commit_monotonic is None:  # pragma: no cover - receipt implies a batch
@@ -7711,6 +7802,7 @@ def _batch_atomic_write_locked(
                     vault_root, replaced, publication_intents
                 )
             publication_intents.clear()
+        _schedule_index_build(vault_root)
         with call_spans.span("commit_tail.batch_complete"):
             complete_active_derived_batch(
                 fast_receipt,
@@ -9951,7 +10043,7 @@ def _scan_wikilinks(text: str) -> list[tuple[int, str, str]]:
 
     out: list[tuple[int, str, str]] = []
     for lineno, line in enumerate(provenance.without_carriers(text).splitlines(), start=1):
-        for m in _WIKILINK_PATTERN.finditer(line):
+        for m in iter_wikilinks(_WIKILINK_PATTERN, line):
             out.append((lineno, line.strip()[:240], m.group(1).strip()))
     return out
 
@@ -12539,7 +12631,7 @@ def iter_body_wikilinks(
     if "[[" not in text:
         return
     masked = _mask_code_spans(text, check=check)
-    for match in _WIKILINK_PATTERN.finditer(masked):
+    for match in iter_wikilinks(_WIKILINK_PATTERN, masked):
         if check is not None:
             check()
         yield match
@@ -12701,9 +12793,14 @@ def render_title_links(
     holds none of the characters a link cannot carry, and `[[Title]]` written back resolves, by the
     same order and stem priority as a write (`normalize_wikilink`), to that same page. A duplicate
     title, a title that is another page's filename stem, and a withheld page therefore stay as
-    stored, and a withheld page's title is never read. Skips code, fences and origin carriers, as
-    a write does. The cost is one pass over the body and in-memory lookups.
+    stored, and a withheld page's title is never read. So does a link to a Source that a correction
+    replaced: its title can hold what the replacement leaves out. And so does a link to a page that the
+    access rules exclude, for the owner too: the resolver holds its title, and the exclusion covers it.
+    Skips code, fences and origin carriers, as a write does. The cost is one pass over the body and
+    in-memory lookups.
     """
+    from . import access, source_corrections
+
     admitted: dict[str, bool] = {}
 
     def keep(path: str) -> bool:
@@ -12723,13 +12820,22 @@ def render_title_links(
         return None if warning else candidate
 
     shown_by_target: dict[str, str | None] = {}
+    replaced = functools.cache(lambda: source_corrections.silence(vault_root))
+    indexable = functools.cache(lambda: access.indexable_filter(vault_root)[1])
+
+    def excluded(path: str) -> bool:
+        admits = indexable()
+        return admits is not None and not admits(path)
 
     def shown(target: str) -> str | None:
         if target not in shown_by_target:
             shown_by_target[target] = None
             candidate = resolve(target)
             title = candidate.display_title if candidate is not None else None
-            if candidate is not None and title and _LINK_TITLE_REFUSED.isdisjoint(title):
+            if (
+                candidate is not None and title and _LINK_TITLE_REFUSED.isdisjoint(title)
+                and not excluded(candidate.path) and not replaced().covers(candidate.path)
+            ):
                 link = f"[[{title}]]"
                 # A writer reads the link through the same masking, so it must come out whole.
                 whole = [found.group(0) for found in _rewritable_wikilinks(link)] == [link]
