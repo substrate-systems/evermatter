@@ -351,7 +351,7 @@ impl Transition<'_> {
 const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// The bytes that `base64url` made `text` of.
-fn bytes(text: &str) -> Option<Vec<u8>> {
+pub(super) fn bytes(text: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(text.len());
     for chunk in text.as_bytes().chunks(4) {
         let place = |letter: &u8| LETTERS.iter().position(|known| known == letter);

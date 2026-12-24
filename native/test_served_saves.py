@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import sys
 from pathlib import Path
 
@@ -28,6 +29,8 @@ pytestmark = [
 
 #: What Python also keeps in a nested vault, where a page outside the knowledge folder has the title that a link names.
 NESTED = {"save_episode": {"Python: add_observation page_unported"}}
+#: A case of the command in which the engine makes each save. Another case has a reason that would hide one that goes back.
+CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
 
 
 @pytest.mark.parametrize("layout", ["root", "nested"])
@@ -52,6 +55,9 @@ NESTED = {"save_episode": {"Python: add_observation page_unported"}}
     ("add_plan_item", {"args_unported", "registry_skew"}),
     ("edit_plan_item", set()),
     ("change_records", {"args_unported", "Python: add_record args_unported"}),
+    # A second append of as many bytes on one day, a page without a header, a source, the index, and an access policy.
+    ("manage_memory_file", {"args_unported", "governance", "name_unresolved", "not_owner", "page_unported",
+                            "Python: create_note vault_layout"}),
 ])
 def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     command: str, python_keeps: set[str], layout: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
@@ -65,6 +71,9 @@ def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     nested = NESTED.get(command, set()) if layout == "nested" else set()
     by_core = made.pop("core")
     assert {name.removeprefix(f"Python: {command} ") for name in made} == python_keeps | nested
+    if command in CORE:
+        steps = [step for file in tmp_path.rglob("candidate.pickle") for step in pickle.loads(file.read_bytes())["steps"]]
+        assert {step["python_made"] for step in steps if (step["at"][0], step["says"]) == (CORE[command], "saved")} == {None}
     # The daily audit judges the same saves from the store and the journal alone, and Python's own pages beside them.
     # A fixture in which the engine hands every save back has none to judge.
     audits = board["audits"].values()

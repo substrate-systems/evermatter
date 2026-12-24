@@ -107,6 +107,7 @@ fn decider(command: Command) -> Option<Decide> {
         Command::AddPlanItem => Some(crate::record::add_plan_item),
         Command::EditPlanItem => Some(crate::record::edit_plan_item),
         Command::ChangeRecords => Some(crate::record::change_records),
+        Command::ManageMemoryFile => Some(crate::note::manage_memory_file),
         Command::SaveSource
         | Command::SaveEvidence
         | Command::DecideReviewItem
@@ -115,7 +116,6 @@ fn decider(command: Command) -> Option<Decide> {
         | Command::ConfigureMemory
         | Command::ConnectMemory
         | Command::SchemaMemory
-        | Command::ManageMemoryFile
         | Command::ReserveSourceCapture
         | Command::SettleSourceCapture
         | Command::CreateGuardedNote

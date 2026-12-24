@@ -20,7 +20,7 @@ use crate::sha256::hex_digest;
 pub struct Policy {
     /// `scope_sets.Basis.epoch`.
     epoch: String,
-    scopes: Vec<Scope>,
+    pub(crate) scopes: Vec<Scope>,
     /// The scopes that a binding gives by path, in the order that Python asks them; None without a binding.
     bindings: Option<Vec<Binding>>,
     /// The registry files and folders that leave a page without the scope for the rest.
@@ -29,7 +29,7 @@ pub struct Policy {
 }
 
 #[derive(Deserialize)]
-struct Scope {
+pub(crate) struct Scope {
     id: String,
     /// Whether the scope takes what no other scope selects.
     residual: bool,

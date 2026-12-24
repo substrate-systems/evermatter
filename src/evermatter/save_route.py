@@ -64,10 +64,12 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "add_plan_item": ("record", "plans"),
     "edit_plan_item": ("record", "plans"),
     "change_records": ("record",),
+    "manage_memory_file": ("inputs", "note"),
 }
 #: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
 _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
     "records.retract": "change_records",
+    "files.append": "manage_memory_file",
 }
 #: The ported commands whose saves may go to the core. Every other one stays off by name until a release adds it here.
 _OPEN: tuple[str, ...] = ("add_observation",)  # nosemgrep: ep-word-set -- the commands that this release may switch on
@@ -80,6 +82,7 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "episode_memory": ("save_episode",),
     "record_memory": ("add_record", "edit_record", "change_records"),
     "plan_memory": ("add_plan_item", "edit_plan_item"),
+    "manage_memory_file": ("manage_memory_file",),
 }
 #: What the core may spend on a save. The client waits one second longer, and settling a silent core needs the rest of
 #: the five seconds within which this process has to save again.

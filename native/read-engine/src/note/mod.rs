@@ -4,6 +4,7 @@
 //! work out exactly gives the call back before anything is written, and so does every call that a rule of the vault
 //! refuses: Python words that refusal.
 
+mod append;
 pub mod args;
 mod claim;
 mod create;
@@ -147,6 +148,10 @@ pub fn create_note(request: &Request, store: &Connection) -> Result<Decision, Re
 
 pub fn supersede_note(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
     Ok(Decision::Commit(Box::new(superseded::plan(request, store)?)))
+}
+
+pub fn manage_memory_file(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    Ok(Decision::Commit(Box::new(append::plan(request, store)?)))
 }
 
 fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {

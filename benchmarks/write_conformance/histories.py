@@ -48,13 +48,14 @@ _DECK: dict[str, int] = {
     "recap": 2, "later_recap": 5,
     "note": 1, "linked_note": 1, "taken_note": 1, "freed_note": 1, "replaced_page": 2,
     "replace_text": 1, "tags_or_section": 1, "claim": 1, "replaced_claim": 1, "removed_claim": 1, "revert": 1,
+    "appended_text": 1,
     "row": 2, "corrected_row": 1, "row_again": 1, "retracted_row": 1,
     "plan": 1, "replan": 1,
     "source": 1, "removal_or_move": 1,
     "refusal": 2,
 }
 #: The command that a kind counts for where its call goes through the write door. Every other kind counts for the tool it calls.
-_AT_THE_DOOR = {"retracted_row": "change_records"}
+_AT_THE_DOOR = {"retracted_row": "change_records", "appended_text": "manage_memory_file"}
 #: What the second writer does inside a save, and between two.
 _INSIDE = ("same_page", "other_page", "linked_page", "same_name", "rename", "removal", "row")
 _BETWEEN = ("same_page", "other_page", "new_page", "rename", "removal", "row")
@@ -389,17 +390,19 @@ class _Writer:
 
     def _inside(
         self, page: _Page | None = None, link: _Page | None = None, title: str | None = None, *, may_go: bool = False,
+        by_path: bool = False,
     ) -> tuple[Edit | Row, ...]:
         """What the second writer commits inside the save that is drawn now: nothing, unless a commit is due.
 
         ``page`` is the page that the save changes, ``link`` one that it links to, and ``title`` a new page's.
+        ``by_path`` says that the call names the page by its path.
         The model takes the commit as made before the save, as it is in Python's twin.
         """
         if not self._inside_due:
             return ()
         vault = self.vault
         # A save that names its page by path would no longer mean this page once it has another file name.
-        by_title = page is not None and not page.fixed and vault.twins(page.title) == 1
+        by_title = page is not None and not page.fixed and not by_path and vault.twins(page.title) == 1
 
         def able(kind: str) -> bool:
             return {
@@ -681,6 +684,21 @@ class _Writer:
         page.before = None
         vault.changed = [each for each in vault.changed if each[0] is not page or each[1] in page.claims]
         page.versions.clear()  # an id may name the page as it is again
+        return True
+
+    def _appended_text(self) -> bool:
+        """A claim at the end of a page, under a heading of its own, so that no later save of another section takes it away."""
+        vault = self.vault
+        pages = vault.own()
+        if not pages:
+            return False
+        page = self.draw.choice(pages)
+        meanwhile = self._inside(page, by_path=True)
+        vault.keep(page)
+        claim = vault.sentence()
+        self._call("manage_memory", SAVED, meanwhile, operation="files.append", arguments={
+            "path": page.path(), "content": f"\n## Watch {vault.number()}\n\n- [finding] {claim} #harbor\n"})
+        page.claims.append(claim)
         return True
 
     # -- rows and plan items
