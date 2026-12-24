@@ -450,6 +450,8 @@ FAULTY = {
     "a tag": ("excluded:\n  - Private\n  - !Inbox\n", ("Private",)),
     "a star": ("excluded:\n  - Private/*\n", ()),
     "the whole managed folder": ("excluded:\n  - Knowledge Base\n", ()),
+    "a label in front of the name": ("excluded:\n  - path: Private\n", ("Private",)),
+    "no space after the dash": ("excluded:\n  -Private\n", ()),
     "a fault in the other tier": ("readonly:\n  - [Other]\nexcluded:\n  - Private\n", ("Private",)),
 }
 
@@ -483,7 +485,7 @@ def test_a_fault_never_opens_a_folder_that_was_closed(vault: Path, text: str) ->
     assert access.publication_policy_snapshot(vault).fingerprint == fingerprint
     state = access.bounded_policy_state(vault)
     assert state[0] == fingerprint and "Private" in state[1]["excluded"]
-    assert "last stay in force" in access.unread_rules(vault)
+    assert "in force before" in access.unread_rules(vault)
 
     config.write_text("excluded:\n  - Other\n", encoding="utf-8")
     assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_READ_WRITE
@@ -507,13 +509,12 @@ def test_a_restart_beside_a_broken_file_keeps_the_last_rules(vault: Path) -> Non
     config = _write_cfg(vault, "excluded:\n  - Private\n")
     good = access.policy_fingerprint(vault)
     config.write_text("excluded: [\n", encoding="utf-8")
-    access._CACHE.clear()  # what a new process starts with
-    access._FAULTS.clear()
+    _restart()
 
     assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
     assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
     assert access.policy_fingerprint(vault) == access.publication_policy_snapshot(vault).fingerprint == good
-    assert "last stay in force" in access.unread_rules(vault)
+    assert "in force before" in access.unread_rules(vault)
 
 
 @pytest.mark.parametrize(("text", "closed"), FAULTY.values(), ids=FAULTY)
@@ -524,8 +525,37 @@ def test_a_first_file_with_a_fault_closes_what_it_can_and_says_so(vault: Path, t
     assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == tier
     assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
     warning = access.unread_rules(vault)
-    assert ("Only the entries" if closed else "hides and protects no folder") in warning
+    assert "may be open" in warning
     assert not any(name in warning for name in ("Private", "Other", "Inbox", "Diary"))
+
+
+def _restart() -> None:
+    access._CACHE.clear()  # what a new process starts with
+    access._UNOPENED.clear()
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["same process", "restart"])
+@pytest.mark.parametrize("next_slip", ["version: 1\nexcluded: [Private\n", None], ids=["bad YAML", "cannot be opened"])
+def test_rules_beside_a_fault_outlast_the_next_slip(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, next_slip: str | None, restart: bool
+) -> None:
+    """Catches a fallback that remembers only a file without any fault, and so opens what a faulty file closed."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "version: 1\nexcluded: [Private]\n")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    if restart:
+        _restart()
+    if next_slip is None:
+        _install_blip(monkeypatch, "read_bytes", config, _sharing_violation()).active = True
+        config.write_text("version: 2\nexcluded: [Private]\n", encoding="utf-8")
+    else:
+        config.write_text(next_slip, encoding="utf-8")
+
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
+    assert "in force" in access.unread_rules(vault)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege there")
@@ -555,7 +585,7 @@ def test_each_reply_to_the_owner_says_that_the_file_cannot_be_used(vault: Path, 
     config.write_text("excluded:\n  - [Private]\n", encoding="utf-8")
     for name, arguments in calls:
         warning = owner_reply(monkeypatch, name, arguments)["access_warning"]
-        assert "(line 2)" in warning and "Private" not in warning, name
+        assert "line 2" in warning and "Private" not in warning, name
 
 
 def test_another_caller_hears_nothing_about_the_owners_rules(vault: Path) -> None:
@@ -577,8 +607,10 @@ def test_a_refusal_and_a_rest_reply_carry_the_warning_too(vault: Path, monkeypat
     _write_cfg(vault, "exclude:\n  - Private\n")
     refused = owner_reply(monkeypatch, "read_page", {"page": "no such page"})
     assert "error" in refused and "access_warning" in refused
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-key")
     with TestClient(server.build_server(require_auth=False).http_app(), base_url="http://127.0.0.1:8765") as client:
-        reply = client.post("/api/recall_context", json={"turn": "anything"}).json()
+        reply = client.post(
+            "/api/recall_context", json={"turn": "anything"}, headers={"Authorization": "Bearer test-key"}).json()
     assert "access_warning" in reply["data"], reply
 
 

@@ -168,7 +168,12 @@ def merge_access_yaml(existing_text: str | None, add_readonly: list[str], add_ex
         if not reading.whole:
             raise PersonalizeError(
                 "ACCESS_FILE_UNUSABLE", f"the access file has a fault: {reading.fault}. Correct it first; nothing was written.")
-        data = yaml.safe_load(existing_text) or {}
+        try:
+            data = yaml.safe_load(existing_text) or {}
+        except ValueError as error:  # YAML reads a name such as 2024-31-12 as a date, and there is no such day.
+            raise PersonalizeError(
+                "ACCESS_FILE_UNUSABLE", "the access file has a name that looks like a date. Put it in quotes; nothing was written."
+            ) from error
 
     def _merge(key: str, additions: list[str]) -> None:
         current = list(reading.tiers[key])

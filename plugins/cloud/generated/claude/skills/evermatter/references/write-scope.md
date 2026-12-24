@@ -108,7 +108,7 @@ excluded:          # hidden from search and embeddings, and unwritable
   genuinely private material.
 - The server reloads the file on the next call, so no restart is needed.
 - One folder name may stand in place of a list. A folder name is read as text, so `No` or `2024` needs no quotes.
-- A slip in the file opens nothing that was closed: the rules that were read last stay in force beside each entry
+- A slip in the file opens nothing that was closed: the rules in force before stay in force, beside each entry
   that can be read. Each reply then carries `access_warning`. Tell the user what it says at once, because a folder
   that they meant to hide may be open.
 - `init` does not ship the file. Without it, only `Sources/` and `Evidence/` (append-only) differ from
