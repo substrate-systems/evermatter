@@ -8,6 +8,7 @@ the core's commit stands, or it can never land. A save that is served here after
 
 Only the value ``saved`` proves a save. The core's commit also holds `RESULT` + T, the terminal and the
 intents of its reply as JSON, from which a lost reply is followed and a retry is answered, and its revision.
+A commit here leaves `BY_PYTHON` in that place.
 """
 
 from __future__ import annotations
@@ -33,6 +34,9 @@ logger = logging.getLogger(__name__)
 
 OUTCOME, RESULT = "core.outcome.", "core.result."
 SAVED, CANCELLED = "saved", "cancelled"
+#: The result of a save that this process made. The core's journal of its own attempt may still lie beside the store,
+#: and without this row the daily audit would take the save for one of the core's that lost its result.
+BY_PYTHON = '{"terminal": null, "intents": [], "by": "python"}'
 #: How long a core may keep this process from the vault boundary or the store's write lock before it is killed.
 CORE_HOLD_SECONDS = 2.0
 #: How long a claim is settled from its token. The core drops an outcome row seven days after its commit, and a
@@ -118,6 +122,7 @@ def turn(tx: sqlite3.Connection, *, requested: bool = False) -> None:
     if writer_lease.in_mutation_step() and not requested:
         return
     if tx.execute(_TURN, (OUTCOME + save.token, SAVED)).rowcount == 1:
+        tx.execute(_INSERT, (RESULT + save.token, BY_PYTHON))
         save.turned = True
     elif not save.turned:
         # Someone else saved it. This transaction rolls back, and the claim keeps the token for the next retry.

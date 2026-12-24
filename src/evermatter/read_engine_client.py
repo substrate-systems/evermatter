@@ -447,11 +447,12 @@ class ReadEngineClient:
         state: dict[str, Any] | None = None,
         wait_ms: int | None = None,
         answer: Callable[[str, Any], Any] | None = None,
+        rehearsal: bool = False,
     ) -> EngineReply:
         """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up.
 
         ``answer`` takes a question that the engine asks before it replies, and what the question is about. None from
-        it, or an exception, says that nobody could look.
+        it, or an exception, says that nobody could look. The engine's status does not count a ``rehearsal``.
         """
         wait_ms = budget_ms + self.hard_bound_ms if wait_ms is None else wait_ms
         deadline = time.monotonic() + wait_ms / 1000
@@ -467,6 +468,7 @@ class ReadEngineClient:
             "digests": {"due_state": None, "governance": None, "access": None, "registry": None, **(digests or {})},
             "state": state or {},
             "answers": answer is not None,
+            "rehearsal": rehearsal,
         }
         connection = None
         try:
@@ -502,6 +504,11 @@ class ReadEngineClient:
             revision=told.get("revision"),
             timings=dict(told.get("timings") or {}),
         )
+
+    def listing(self) -> str | None:
+        """What the engine says of the vault's folder listing: ``kept``, also where the walk has not ended yet, ``walks``
+        while every read walks, ``busy`` or ``none``. Raises ``EngineFailure``."""
+        return probe(self.socket_path).get("listing")
 
     # -- the store grant ---------------------------------------------------------------------------------
 

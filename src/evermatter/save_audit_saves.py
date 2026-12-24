@@ -62,6 +62,8 @@ class Found:
     outcomes: dict[str, str] = field(default_factory=dict)
     #: Every token with a result, readable or not.
     results: set[str] = field(default_factory=set)
+    #: How many saves of the window Python made after the core had been asked for them (`save_settle.turn`).
+    by_python: int = 0
 
 
 def made_ms(token: str) -> int:
@@ -139,6 +141,9 @@ def read(conn: sqlite3.Connection, order: Order) -> Found:
             continue
         if found.outcomes.get(token) != save_settle.SAVED:
             found.unread.append(("outcome_not_saved", token))
+            continue
+        if raw == save_settle.BY_PYTHON.encode():
+            found.by_python += is_due
             continue
         try:
             save = _read_result(token, raw)
