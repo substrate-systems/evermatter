@@ -1386,7 +1386,7 @@ def build_queue(
             elif status not in {"warming", "pending", "unavailable"}:
                 status = "warming"
         if epistemic_graph_module.graph_enabled() and _graph_was_built(vault_root):
-            review_lookup.note_unread()
+            review_lookup.note_unread(review_lookup.Unread("The list of relation suggestions is being rebuilt."))
         return {
             **batch,
             "status": status,
@@ -1400,6 +1400,12 @@ def build_queue(
             "next_action": "retry-relation-queue",
         }
 
+    if batch.get("pages_truncated") or batch.get("items_truncated"):
+        review_lookup.note_unread(review_lookup.Unread(
+            "The list of relation suggestions is longer than one read shows, and this id is not in that part.",
+            "List the review items again and use an id from that list. A retry of this id helps only "
+            "after some of the open relation suggestions are decided.",
+        ))
     groups: list[dict[str, Any]] = []
     for raw_group in batch.get("groups") or []:
         group = dict(raw_group)

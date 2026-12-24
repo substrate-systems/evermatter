@@ -288,8 +288,10 @@ def _by_item_id(vault_root, command: str, kwargs: Mapping[str, Any]) -> Mapping[
         return kwargs
     from . import commands, review_ids
 
-    bound = review_ids.bind_relation(
-        vault_root, lambda **kw: commands.op_review_memory(vault_root, **kw), item=str(kwargs["item_id"])
+    bound = review_ids.bind(
+        lambda **kw: commands.op_review_memory(vault_root, **kw),
+        item=str(kwargs["item_id"]),
+        modes=review_ids.RELATION_QUEUE_MODES,
     )
     return {
         **kwargs,

@@ -9235,8 +9235,11 @@ class LeaseManager:
                         )
                     except Exception:  # noqa: BLE001 - correlation recovery is advisory
                         pass
-        except request_side.HandedBack:
+        except request_side.HandedBack as owed:
             # No outcome: the request thread runs one read, then attempts this write again.
+            owed.details.update(request_id=request_id, receipt_id=receipt)
+            if effective_public_idempotency_key is not None:
+                owed.details["idempotency_key"] = effective_public_idempotency_key
             raise
         except BaseException as error:
             if isinstance(error, OpError):
@@ -9829,6 +9832,8 @@ class LeaseManager:
         received = False
         current: _StoreAttempt | None = None
         refusal_journal: list[Callable[[], None]] = []
+        # What the request thread read for this write, for every attempt of it.
+        read_results: dict[Any, Any] = {}
 
         def extend(completion_deadline: float) -> float | None:
             # The store has not taken the write, so it never ran: it keeps its place while its wait allows.
@@ -9879,8 +9884,12 @@ class LeaseManager:
                 # The queue refuses a write it never took, or still holds, before `invoke` can
                 # journal it.
                 on_refusal=partial(_record_store_queue_refusal, command, call_kwargs, server.root),
+            ),
+                on_refusal=partial(_record_read_refusal, command, call_kwargs, server.root),
+                results=read_results,
                 # The read can take seconds, and the writes in line do not need it.
-            ), before_read=wait.release_turn)
+                before_read=wait.release_turn,
+            )
 
         if keep_store and not _writes_absorb_contention():
             return call_server(routed)
@@ -11575,6 +11584,14 @@ def _record_store_queue_refusal(command, kwargs, root, error, waited_seconds):
     )
 
 
+def _record_read_refusal(command, kwargs, root, error, waited_seconds):
+    """Filter and journal the refusal of a read that a write handed back. No `invoke` sees it."""
+    from .governance.egress import postfilter_error
+
+    postfilter_error(command.name, error, root, request_kwargs=kwargs)
+    _record_store_queue_refusal(command, kwargs, root, error, waited_seconds)
+
+
 @dataclass(frozen=True)
 class _WorkerWriteRoute:
     server: StoreServer
@@ -11886,7 +11903,7 @@ def _collection_store_thread(func):
                             collection=kwargs.get("collection"),
                             # The queue refuses before `invoke` runs, so a refused write records itself here.
                             on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),
-                        ))
+                        ), on_refusal=partial(_record_read_refusal, command, kwargs, server.root))
                     return server.call(
                         lambda: func(command, *injected, **kwargs),
                         # A read hands the proof that routed it to the store thread, which skips its own.

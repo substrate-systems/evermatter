@@ -44,6 +44,8 @@ from . import (
 
 log = logging.getLogger(__name__)
 
+_UNREAD = review_lookup.Unread("The list of upkeep proposals could not be read.")
+
 UPKEEP_NAMESPACE = f"{review_state.REVIEW_NAMESPACE}upkeep/"
 UPKEEP_PREFIX = f"{context_refs.SCHEME}://{UPKEEP_NAMESPACE}"
 DEFAULT_REVIEW_LIMIT = 10
@@ -400,11 +402,11 @@ def review(
     if view is None or view.health.get("last_tick_at") is None:
         # A sidecar no tick has written yet holds only the worker's wait.
         if view is None and refusal != "missing":
-            review_lookup.note_unread()
+            review_lookup.note_unread(_UNREAD)
         return {**base, "status": "unavailable", **_unavailable(view, refusal)}
     payload = _payload(Path(vault_root))
     if payload is None:
-        review_lookup.note_unread()
+        review_lookup.note_unread(_UNREAD)
         return {**base, "status": "review_state_unavailable"}
     delivered = _deliveries(view)
     collected: list[tuple[tuple, dict[str, Any]]] = []

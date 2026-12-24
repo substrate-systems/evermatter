@@ -14321,8 +14321,9 @@ def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any
     # The command schema fixes the explicit guards that item_id replaces.
     if any(arguments.get(key) is not None for key in ("ref", "expected_hash", "expected_fingerprint")):
         raise ValueError("INVALID_MODE: item_id replaces ref, expected_hash and expected_fingerprint")
-    bound = review_ids_module.bind_relation(
-        vault_root, lambda **kw: op_review_memory(vault_root, **kw), item=item_id
+    bound = review_ids_module.bind(
+        lambda **kw: op_review_memory(vault_root, **kw), item=item_id,
+        modes=review_ids_module.RELATION_QUEUE_MODES,
     )
     source_path = bound.get("source_path")
     path = arguments.get("path") or source_path

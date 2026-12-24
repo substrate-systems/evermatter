@@ -262,13 +262,10 @@ class AttentionReport:
 
 def _held_pass(vault_root: Path, part: str, **selection: Any) -> review_pass.View | None:
     """The held pass that answers this read, or None where the read runs its own."""
-    finding = review_lookup.current()
-    if finding is not None and finding.own_pass:
-        return None
     held = review_pass.view(vault_root, part, **selection)
     if held is not None and (held.refreshing or held.changed):
         # A page written after the pass can hold an item that the pass does not list.
-        review_lookup.note_older_pass()
+        review_lookup.note_unread(review_lookup.Unread())
     return held
 
 
@@ -912,8 +909,8 @@ def _item_from_projection(
     the item as its page stands now, because a ref that a page-level check
     partitions per finding is shared with no other queue.
 
-    It answers only when the page's own re-check reproduces the stored entry's
-    id and one category, and the fingerprint a caller expects. Anything else
+    It answers only when the page's own re-check yields the stored entry's
+    id and one category, with the fingerprint a caller expects. Anything else
     returns None, and the caller takes the whole-vault path. A page that this
     caller may not see is not read: the caller's own whole-vault lookup answers,
     as it did before.
@@ -922,9 +919,9 @@ def _item_from_projection(
     from .governance import egress
 
     stored = due_state.stored_identity(vault_root, wanted)
-    if stored is None or (expected_fingerprint and stored[0] != expected_fingerprint):
+    if stored is None:
         return None
-    fingerprint, category, rel_path = stored
+    _, category, rel_path = stored
     visible = egress.visible_page_filter(Path(vault_root))
     if visible is not None and not visible(rel_path):
         return None
@@ -951,7 +948,7 @@ def _item_from_projection(
     for item in report.items:
         if item.item_id == wanted and item.categories == [category]:
             # A bare ref asks for the item as the page stands now, as the whole-vault path answers it.
-            return item if expected_fingerprint is None or item.fingerprint == fingerprint else None
+            return item if not expected_fingerprint or item.fingerprint == expected_fingerprint else None
     return None
 
 
@@ -1067,31 +1064,6 @@ def item_by_ref(
         )
 
 
-def item_for_decision(
-    vault_root: Path, reference: str, *, expected_fingerprint: str | None = None
-) -> AttentionItem:
-    """`item_by_ref` for a decision: it calls an item missing only after a complete read.
-
-    A held pass can predate the page that raised the item. Where it does, a miss is read again
-    without that pass, within the same request budget.
-    """
-    with review_lookup.lookup() as seen:
-        try:
-            return item_by_ref(vault_root, reference, expected_fingerprint=expected_fingerprint)
-        except ValueError:
-            if not seen.older_pass:
-                if seen.unread:
-                    raise queues_warming(vault_root) from None
-                raise
-    with review_lookup.lookup(own_pass=True) as seen:
-        try:
-            return item_by_ref(vault_root, reference, expected_fingerprint=expected_fingerprint)
-        except ValueError:
-            if seen.unread:
-                raise queues_warming(vault_root) from None
-            raise
-
-
 def continue_unit_referrers(vault_root: Path, reference: str, continuation: str) -> dict:
     """Continue the referring links or pages of an already admitted unit review item."""
     from .governance import egress
@@ -1172,8 +1144,10 @@ def _about(seconds: float) -> str:
     return f"about {round(seconds / 3600)} hours"
 
 
-def queues_warming(vault_root: Path) -> OpError:
-    """The retryable refusal of a lookup that could not read every queue, with what is true of the review pass.
+def queues_warming(vault_root: Path, unread: review_lookup.Unread | None = None) -> OpError:
+    """The refusal of a lookup that could not read every queue, with what is true of the review pass.
+
+    `unread` names a cause other than the pass, and what helps where a retry does not.
 
     A retry advice is promised only where a retry can find the lookup faster: a pass runs or is due
     within the retry wait, or no pass serves this call and its lookup is its own. After a failed or
@@ -1198,12 +1172,18 @@ def queues_warming(vault_root: Path) -> OpError:
     coming = reading.running_for is not None or (
         reading.next_pass_in is not None and reading.next_pass_in * 1000 <= QUEUES_WARMING_RETRY_MS
     )
-    if not reading.serves_caller or reading.state in (review_pass.UNAVAILABLE, review_pass.HELD):
+    if unread is not None and unread.why:
+        why = unread.why
+        summary = "That review item could not be opened. Nothing was decided."
+        fix = unread.fix or "Retry the same call with the same arguments."
+        retry = None if unread.fix else QUEUES_WARMING_RETRY_MS
+    elif not reading.serves_caller or reading.state in (review_pass.UNAVAILABLE, review_pass.HELD):
         # No pass answers this call, so its own lookup is all there is, as before.
         why = "No review pass answered this call, so it read every page itself."
         summary, fix, retry = (
             "That review item could not be opened in time.",
-            "Retry the same call with the same arguments.",
+            "Retry the same call once: this call left the pages that it read ready, so the next can get "
+            "further. If that ends the same way, list the review items again and use an id from that list.",
             QUEUES_WARMING_RETRY_MS,
         )
     elif coming:
@@ -1333,7 +1313,9 @@ def _resolve_item_by_ref(
     # wider view only contributes the component identities the default surface
     # cannot see, so a decision on this ref also quiets the opt-in signal that
     # shares it. One extra pass on an explicit, infrequent triage call.
-    if wider is not None and wider is not found:
+    # A caller that names the fingerprint of a one-family item was shown that signal alone.
+    shown_alone = expected_fingerprint == found.fingerprint and len(found.categories) == 1
+    if wider is not None and wider is not found and not shown_alone:
         extra = [
             (category, value)
             for category, value in review_state_module.component_fingerprints(

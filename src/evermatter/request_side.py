@@ -9,11 +9,16 @@ passes that read to `off_store_thread`. Where the store thread runs the write, t
 The binding therefore stays where it was, after the replay check of the idempotent claim. A repeated
 call replays its stored outcome and binds nothing.
 
-A result stays with its request, so the leaf can check it again before it commits (`recall`).
+A result stays with its request, so the leaf can check it again before it commits (`recall`). A read
+that refuses ends the write on the request thread.
+
+A command that the save intake queues or receipts must not hand back: a caller that left during the first
+attempt has no request thread that runs the read.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -34,6 +39,8 @@ class HandedBack(BaseException):
         super().__init__("a read runs on the request thread")
         self.key = key
         self.work = work
+        #: What names this call in a refusal, which the write adds on its way out.
+        self.details: dict[str, Any] = {}
 
 
 class _Side:
@@ -41,8 +48,8 @@ class _Side:
 
     __slots__ = ("results", "hands_back", "in_leaf")
 
-    def __init__(self, *, hands_back: bool) -> None:
-        self.results: dict[Any, tuple[Any, Exception | None]] = {}
+    def __init__(self, results: dict[Any, Any], *, hands_back: bool) -> None:
+        self.results = results
         #: Whether the caller of this attempt can take a read back.
         self.hands_back = hands_back
         #: True from the end of the binding: the leaf may have committed, so nothing is handed back.
@@ -52,34 +59,16 @@ class _Side:
 _SIDE: ContextVar[_Side | None] = ContextVar("evermatter_request_side", default=None)
 
 
-def _answer(kept: tuple[Any, Exception | None]) -> Any:
-    result, error = kept
-    if error is not None:
-        raise error
-    return result
-
-
-def _run(side: _Side | None, key: Any, work: Callable[[], Any]) -> Any:
-    try:
-        kept = (work(), None)
-    except Exception as error:  # noqa: BLE001 - the write raises it again where it asked for the read
-        kept = (None, error)
-    if side is not None:
-        side.results[key] = kept
-    return _answer(kept)
-
-
 def off_store_thread(vault_root: Path, key: Any, work: Callable[[], Any]) -> Any:
     """The result of the read `work`, which never runs on the vault's store thread.
 
-    `key` names the read within its request. A result or an error that the request already holds for
-    it answers at once.
+    `key` names the read within its request. A result that the request already holds answers at once.
     """
     from .collection_store import runtime
 
     side = _SIDE.get()
     if side is not None and key in side.results:
-        return _answer(side.results[key])
+        return side.results[key]
     if side is not None and side.hands_back and not side.in_leaf:
         raise HandedBack(key, work)
     if runtime.on_store_thread(vault_root):
@@ -90,19 +79,21 @@ def off_store_thread(vault_root: Path, key: Any, work: Callable[[], Any]) -> Any
             "Send the decision as a call of its own.",
             details={"committed": False},
         )
-    return _run(side, key, work)
+    result = work()
+    keep(key, result)
+    return result
 
 
 def keep(key: Any, result: Any) -> None:
     """Hold `result` under `key` for the leaf of this request."""
     if (side := _SIDE.get()) is not None:
-        side.results[key] = (result, None)
+        side.results[key] = result
 
 
 def recall(key: Any) -> Any:
-    """What this request holds under `key`, or None. A read that failed raises its error again."""
+    """What this request holds under `key`, or None."""
     side = _SIDE.get()
-    return _answer(side.results[key]) if side is not None and key in side.results else None
+    return side.results.get(key) if side is not None else None
 
 
 def in_leaf() -> bool:
@@ -119,7 +110,7 @@ def binding() -> Iterator[Callable[[], None]]:
     """
     side = _SIDE.get()
     if side is None or side.in_leaf:
-        side = _Side(hands_back=False)
+        side = _Side({}, hands_back=False)
     token = _SIDE.set(side)
 
     def bound() -> None:
@@ -132,25 +123,42 @@ def binding() -> Iterator[Callable[[], None]]:
         _SIDE.reset(token)
 
 
-def serve(vault_root: Path, attempt: Callable[[], Any], *, before_read: Callable[[], None] | None = None) -> Any:
-    """Run `attempt`, a write on the store thread, and each read that it hands back, on this thread."""
+def serve(
+    vault_root: Path,
+    attempt: Callable[[], Any],
+    *,
+    on_refusal: Callable[[Exception, float], None],
+    results: dict[Any, Any] | None = None,
+    before_read: Callable[[], None] | None = None,
+) -> Any:
+    """Run `attempt`, a write on the store thread, and each read that it hands back, on this thread.
+
+    `results` holds what the reads found. A caller that attempts its write several times passes the
+    same one each time. A read that refuses ends the write here: the store may have no time left to
+    take it again, and would then answer busy in place of the refusal. `on_refusal` gets that refusal
+    and the seconds that the read took.
+    """
     from .vault_store import read
 
-    side = _Side(hands_back=True)
+    side = _Side({} if results is None else results, hands_back=True)
     token = _SIDE.set(side)
     try:
         while True:
             try:
                 return attempt()
-            except HandedBack as owed:
-                key, work = owed.key, owed.work
+            except HandedBack as handed_back:
+                owed = handed_back
             if before_read is not None:
                 before_read()
+            started = time.monotonic()
             try:
                 # The same snapshot that a list of the review queues reads.
                 with read.request_snapshot(vault_root, catch_up=True, holder="review_decision"):
-                    _run(side, key, work)
-            except Exception as error:  # noqa: BLE001 - the next attempt raises it, so the write records its refusal
-                side.results.setdefault(key, (None, error))
+                    side.results[owed.key] = owed.work()
+            except Exception as error:
+                if isinstance(error, OpError):
+                    error.details.update(owed.details)
+                on_refusal(error, time.monotonic() - started)
+                raise
     finally:
         _SIDE.reset(token)

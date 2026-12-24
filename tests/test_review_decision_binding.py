@@ -9,6 +9,7 @@ import datetime as dt
 import hashlib
 import json
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,11 +27,14 @@ from evermatter import (
     context_refs,
     due_state,
     due_state_queue,
+    mutation_journal,
     relation_queue,
     request_budget,
     request_side,
     review_ids,
+    review_pass,
     review_state,
+    upkeep,
     vocabulary_review,
     writer_lease,
 )
@@ -38,6 +42,7 @@ from evermatter import audit as audit_module
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import runtime
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import read as store_read
 from evermatter.vault_store import write
 from evermatter.vocabulary_state import VocabularyState
 from evermatter.vocabulary_workflow import Evidence, make_item
@@ -121,6 +126,13 @@ def _add_unit(root: Path, number: int, page: str = PAGE) -> dict:
     )
 
 
+def _new_question(root: Path, number: int = 0) -> dict:
+    """The question that a save returns about a page that the stored entries never held."""
+    page = f"{FOLDER}/new-{number}.md"
+    _commit(root, page, _page(STEP - 3).replace("5a1", f"5c{number}"))
+    return {**_add_unit(root, STEP, page=page)["structure_suggestion"], "path": page}
+
+
 def _dismiss(root: Path, item: str, **arguments) -> dict:
     return call(root, "triage_memory", item_id=item, action="dismiss", why=WHY, **arguments)
 
@@ -151,7 +163,7 @@ def _no_audit(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def test_the_id_from_a_save_decides_before_the_index_holds_the_page(served, monkeypatch) -> None:
     """The look-up missed the page until a background thread stored it, and read every queue instead."""
     served.hold()
-    asked = _add_unit(served.root, STEP)["structure_suggestion"]
+    asked = _new_question(served.root)
 
     with _no_audit(monkeypatch):
         decided = _dismiss(served.root, asked["id"])
@@ -189,42 +201,74 @@ def test_the_item_of_a_deleted_page_is_not_found(served) -> None:
     assert _decisions(served.root) == before
 
 
-def test_more_new_pages_than_the_cap_refuse_with_a_retry(served, monkeypatch) -> None:
-    """A look-up that gives up on the newer pages calls a present item missing."""
-    monkeypatch.setattr(due_state, "_NEWER_PAGES_CAP", 1)
+@pytest.fixture
+def behind(served, monkeypatch, request) -> str:
+    """The id of a new question that the stored entries do not hold and may miss."""
     served.hold()
+    asked = _new_question(served.root)
+    if request.param == "too_many_pages":
+        monkeypatch.setattr(due_state, "_NEWER_PAGES_CAP", 1)
+        for number in range(3):
+            _commit(served.root, f"{FOLDER}/other-{number}.md", _page(2).replace("5a1", f"5b{number}"))
+    else:
+        monkeypatch.setattr(due_state_queue, "published_points", lambda _root: (None, False))
+    return asked["id"]
+
+
+BEHIND = pytest.mark.parametrize("behind", ["too_many_pages", "no_covered_point"], indirect=True)
+
+
+@BEHIND
+def test_the_queues_decide_an_id_that_the_index_may_miss(served, behind: str) -> None:
+    """An index that is behind refused each id of the owner, also one that a list had just shown."""
+    assert _dismiss(served.root, behind)["state"] == "dismissed"
+    assert served.reads and not any(on_store for _mode, on_store in served.reads)
+
+
+@BEHIND
+def test_a_miss_while_the_index_is_behind_answers_with_a_retry(served, behind: str) -> None:
+    """A look-up that gives up on the newer pages calls a present item missing."""
+    refused = _refused(served.root, "aaaaaaa.bbbb")
+
+    assert (refused.code, refused.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
+    assert refused.details["retry_after_ms"] > 0
+
+
+def test_an_index_that_is_behind_still_binds_the_entries_that_it_holds(served, monkeypatch) -> None:
+    """Each decision was refused until a rebuild ended, also one that the item's own page proves."""
     asked = _add_unit(served.root, STEP)["structure_suggestion"]
-    for number in range(3):
-        _commit(served.root, f"{FOLDER}/other-{number}.md", _page(2).replace("5a1", f"5b{number}"))
-
-    with _no_audit(monkeypatch):
-        refused = _refused(served.root, asked["id"])
-
-    assert refused.code == "REVIEW_QUEUES_WARMING"
-    assert refused.details["committed"] is False
-    served.release()
-    # The retry succeeds once the index holds the pages, also where no queued update names them.
-    _until(lambda: not _behind(served.root, asked["id"]))
-    assert _dismiss(served.root, asked["id"])["state"] == "dismissed"
-
-
-def _behind(root: Path, item: str) -> bool:
-    try:
-        due_state.stored_by_head(root, item.partition(".")[0])
-    except due_state.IndexBehind:
-        return True
-    return False
-
-
-def test_an_index_without_a_covered_point_refuses_with_a_retry(served, monkeypatch) -> None:
-    """An index that a lost update left incomplete answers as if it held every page."""
-    asked = _add_unit(served.root, STEP)["structure_suggestion"]
+    _until(lambda: due_state.stored_by_head(served.root, asked["id"].partition(".")[0]))
     monkeypatch.setattr(due_state_queue, "published_points", lambda _root: (None, False))
 
     with _no_audit(monkeypatch):
-        refused = _refused(served.root, asked["id"])
+        assert _dismiss(served.root, asked["id"])["state"] == "dismissed"
 
-    assert (refused.code, refused.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
+
+def test_the_newer_pages_are_checked_once_each_and_not_on_the_store_thread(served, monkeypatch) -> None:
+    """The checks of every newer page held up each save, again after each further commit."""
+    served.hold()
+    others = [f"{FOLDER}/other-{number}.md" for number in range(3)]
+    for number, page in enumerate(others):
+        _commit(served.root, page, _page(2).replace("5a1", f"5b{number}"))
+    asked = _new_question(served.root)
+    checked: list[tuple[str, bool]] = []
+    real = due_state.recheck_page
+
+    def recorded(root, category, page, **kwargs):
+        checked.append((page, runtime.on_store_thread(root)))
+        return real(root, category, page, **kwargs)
+
+    monkeypatch.setattr(due_state, "recheck_page", recorded)
+    with _no_audit(monkeypatch):
+        _dismiss(served.root, asked["id"])
+        assert {page for page, on_store in checked if on_store} == {asked["path"]}
+        assert set(others) <= {page for page, _on_store in checked}
+
+        checked.clear()
+        newest = _new_question(served.root, 1)
+        _dismiss(served.root, newest["id"])
+    assert newest["path"] in {page for page, _on_store in checked}
+    assert not {*others, asked["path"]} & {page for page, _on_store in checked}
 
 
 def test_a_lost_update_leaves_the_index_without_a_covered_point(served) -> None:
@@ -269,17 +313,24 @@ def test_no_queue_is_read_on_the_store_thread(served, monkeypatch) -> None:
     assert audited and not any(audited)
 
 
-def test_a_page_that_changes_between_the_look_up_and_the_save_is_refused(served, monkeypatch) -> None:
-    """The look-up runs before the save's turn, so its answer can be old when the decision commits."""
-    item, before = _debt(served.root), _decisions(served.root)
-    real = review_ids._complete_read
+def _after_the_look_up(monkeypatch, change) -> list[str]:
+    """Run `change` after the queues were read and before the decision commits. Returns the reads."""
+    real, looked_up = review_ids._read_for_id, []
 
     def read_then_change(*args, **kwargs):
         found = real(*args, **kwargs)
-        _commit(served.root, PAGE, _page(3))
+        looked_up.append(args[2])
+        change()
         return found
 
-    monkeypatch.setattr(review_ids, "_complete_read", read_then_change)
+    monkeypatch.setattr(review_ids, "_read_for_id", read_then_change)
+    return looked_up
+
+
+def test_a_page_that_changes_between_the_look_up_and_the_save_is_refused(served, monkeypatch) -> None:
+    """The look-up runs before the save's turn, so its answer can be old when the decision commits."""
+    item, before = _debt(served.root), _decisions(served.root)
+    _after_the_look_up(monkeypatch, lambda: _commit(served.root, PAGE, _page(3)))
 
     with pytest.raises(ValueError, match="REVIEW_ITEM_CHANGED"):
         _dismiss(served.root, item["id"])
@@ -300,12 +351,72 @@ def test_a_repeated_call_replays_after_its_item_is_decided_and_gone(served, monk
     assert served.reads == []
 
 
-def test_an_accept_reads_the_relation_queue_off_the_store_thread(served) -> None:
-    with pytest.raises(OpError) as refused:
-        call(served.root, "connect_memory", operation="accept-relation", item_id="aaaaaaa.bbbb", why=WHY)
+def test_a_found_item_outlives_an_attempt_that_ends_busy(served, monkeypatch) -> None:
+    """A save that waited its turn again read every queue again, and could end without an answer."""
+    item = _debt(served.root)
+    looked_up = _after_the_look_up(monkeypatch, lambda: None)
+    real, busy = review_ids.bind_decision, []
 
-    assert refused.value.code in {"ITEM_NOT_FOUND", "REVIEW_REFRESH_REQUIRED"}
-    assert served.reads and not any(on_store for _mode, on_store in served.reads)
+    def busy_once(*args, **kwargs):
+        bound = real(*args, **kwargs)
+        if not busy:
+            busy.append(True)
+            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Retry shortly.")
+        return bound
+
+    monkeypatch.setattr(review_ids, "bind_decision", busy_once)
+
+    assert _dismiss(served.root, item["id"])["ref"] == item["ref"]
+    assert busy and looked_up == [item["id"]]
+
+
+def test_an_item_that_is_withheld_after_the_look_up_answers_like_a_missing_one(served, monkeypatch) -> None:
+    """The look-up can run seconds before the commit, and the release rules can change between them."""
+    withheld = "Knowledge Base/Notes/Insights/Withheld fare rules.md"
+    _commit(served.root, withheld, _page(STEP - 1, page_type="insight").replace("5a1", "5d1"))
+    listed = call(served.root, "review_memory", mode="attention", categories=["relation_debt"], limit=0)
+    item = next(item for item in listed["items"] if item["path"] == withheld)
+    triage = next(c for c in commands.product_commands_for("mcp") if c.name == "triage_memory")
+
+    def answer(item_id: str) -> dict:
+        with request_scope(_audience("client-a")), pytest.raises(OpError) as refused:
+            writer_lease.invoke_command(triage, served.root, item_id=item_id, action="dismiss", why=WHY)
+        told = json.loads(json.dumps(refused.value.as_public_dict()).replace(item_id, "<item>"))
+        return {key: value for key, value in told.items() if key != "request_id"}
+
+    before = _decisions(served.root)
+    with monkeypatch.context() as patch:
+        looked_up = _after_the_look_up(patch, lambda: _withhold_notes_from(served.root, "client-a"))
+        refused = answer(item["id"])
+        assert looked_up == [item["id"]]
+    assert refused["code"] == "ITEM_NOT_FOUND"
+    assert refused == answer("aaaaaaa.bbbb")
+    assert _decisions(served.root) == before
+
+
+def test_no_save_that_the_intake_keeps_hands_a_read_back(notes, monkeypatch) -> None:
+    """A caller that left during the first attempt has no thread that reads for it, so a kept save would
+    stand as one with an unknown outcome and never run."""
+
+    def handed_back(_root, key, work):
+        raise request_side.HandedBack(key, work)
+
+    monkeypatch.setattr(request_side, "off_store_thread", handed_back)
+    monkeypatch.setattr(review_ids, "_vocabulary_item", lambda *_args: None)
+    plain, relation = f"{review_state.REVIEW_PREFIX}{'a' * 24}", relation_queue.relation_review_ref("a" * 24)
+    binding = [c for c in commands.product_commands_for("mcp") if c.prepare_arguments is not None]
+    assert {"triage_memory", "connect_memory"} <= {command.name for command in binding}
+    hands_back = set()
+    for command in binding:
+        for named in ({"item_id": "aaaaaaa.bbbb"}, {"item_id": plain}, {"item_id": relation}, {"ref": plain}, {"ref": relation}):
+            try:
+                command.prepare_arguments(notes, operation="accept-relation", action="dismiss", why=WHY, **named)
+            except request_side.HandedBack:
+                hands_back.add(command)
+            except (OpError, ValueError):
+                pass
+    assert [command.name for command in hands_back] == ["triage_memory"]
+    assert not any(command.busy_intake or command.receipted_intake for command in hands_back)
 
 
 def test_a_look_up_inside_another_write_is_refused_and_not_read(served) -> None:
@@ -352,23 +463,113 @@ def test_a_budget_that_ends_in_the_look_up_answers_with_a_retry(notes, monkeypat
     assert _decisions(notes) == before
 
 
-@pytest.mark.parametrize("item", ["aaaaaaa.bbbb", relation_queue.relation_review_ref("a" * 24)])
-def test_a_budget_that_ends_in_the_relation_queue_answers_with_a_retry(notes, monkeypatch, item: str) -> None:
-    """An acceptance whose look-up was cut short called the suggestion missing."""
-    real = relation_queue.build_queue
-
-    def spent(*args, **kwargs):
-        request_budget.current().deadline = 0.0
-        request_budget.checkpoint()
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(relation_queue, "build_queue", spent)
-    token = request_budget.set_current(request_budget.RequestBudget(seconds=600))
+@contextmanager
+def _budget(seconds: float) -> Iterator[None]:
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=seconds))
     try:
-        with pytest.raises(OpError) as refused:
-            commands._bind_connect_arguments(notes, operation="accept-relation", item_id=item, why=WHY)
+        yield
     finally:
         request_budget.reset_current(token)
+
+
+def _slow_audit(monkeypatch) -> None:
+    """Every whole-vault audit lasts until the budget of its request ends."""
+
+    def audit(*_args, **_kwargs):
+        while True:
+            request_budget.checkpoint()
+            time.sleep(0.02)
+
+    monkeypatch.setattr(audit_module, "audit", audit)
+
+
+def test_a_served_look_up_that_its_budget_ends_says_so_and_is_recorded(served, tmp_path, monkeypatch) -> None:
+    """The write went back to the store with no time left, and the store's busy answer hid the refusal."""
+    journal = tmp_path / "mutations.jsonl"
+    monkeypatch.setattr(mutation_journal, "journal_path", lambda: journal)
+    _slow_audit(monkeypatch)
+
+    with _budget(request_budget.DELIVERY_RESERVE_SECONDS + 2):
+        refused = _refused(served.root, "aaaaaaa.bbbb")
+
+    assert (refused.code, refused.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
+    # Whoever retries a wrong id for ever never learns that a list holds the current one.
+    assert "list the review items again" in refused.remediation
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert [(row["error_code"], row["request_id"]) for row in rows] == [
+        ("REVIEW_QUEUES_WARMING", refused.details["request_id"])
+    ]
+
+
+@pytest.mark.parametrize("item", ["aaaaaaa.bbbb", f"{review_state.REVIEW_PREFIX}{'a' * 24}"])
+def test_an_audit_that_the_budget_cut_short_proves_no_item_missing(notes, monkeypatch, item: str) -> None:
+    """An audit at its deadline returns what it has and only notes the rest."""
+    real = audit_module.audit
+
+    def short(*args, **kwargs):
+        request_budget.note_truncated("audit")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(audit_module, "audit", short)
+    with _budget(600), pytest.raises(OpError) as refused:
+        commands.op_triage_memory(notes, item_id=item, action="dismiss", why=WHY)
+    assert (refused.value.code, refused.value.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
+
+
+def test_an_item_of_a_small_queue_binds_before_a_whole_vault_audit(notes, monkeypatch) -> None:
+    """The audits came first, so on a large vault they took the budget and no such id ever bound."""
+    row = {"ref": f"{upkeep.UPKEEP_PREFIX}{'c' * 24}", "fingerprint": "d" * 24}
+    monkeypatch.setattr(upkeep, "review", lambda *_args, **_kwargs: {"items": [dict(row)]})
+    _slow_audit(monkeypatch)
+
+    with _budget(request_budget.DELIVERY_RESERVE_SECONDS + 1):
+        bound = commands._bind_triage_arguments(notes, item_id=review_ids.item_id(row))
+
+    assert (bound["ref"], bound["expected_fingerprint"]) == (row["ref"], row["fingerprint"])
+
+
+def test_look_ups_of_one_vault_audit_it_one_after_the_other(notes, monkeypatch) -> None:
+    """Several whole audits side by side slow each other down until none ends in its budget."""
+    real, running, most = audit_module.audit, [], []
+    monkeypatch.setattr(audit_module, "audit", lambda *args, **kwargs: _counted(running, most, real, args, kwargs))
+    answers: list[str] = []
+
+    def ask() -> None:
+        with pytest.raises(OpError) as refused:
+            commands._bind_triage_arguments(notes, item_id="aaaaaaa.bbbb")
+        answers.append(refused.value.code)
+
+    threads = [threading.Thread(target=ask) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert answers == ["ITEM_NOT_FOUND"] * 3
+    assert max(most) == 1
+
+
+def _counted(running: list, most: list, real, args, kwargs):
+    running.append(None)
+    most.append(len(running))
+    time.sleep(0.1)
+    try:
+        return real(*args, **kwargs)
+    finally:
+        running.pop()
+
+
+@pytest.mark.parametrize("item", ["aaaaaaa.bbbb", f"{review_state.REVIEW_PREFIX}{'a' * 24}"])
+@pytest.mark.parametrize("cause", ["older_pass", "underived_rows"])
+def test_a_miss_in_an_older_view_answers_with_a_retry(notes, monkeypatch, cause: str, item: str) -> None:
+    """A held pass, or a row that is still derived, can predate the page that raised the item."""
+    if cause == "older_pass":
+        held = review_pass.View([], None, frozenset(), "2026-01-01T00:00:00Z", refreshing=True)
+        monkeypatch.setattr(review_pass, "view", lambda *_args, **_kwargs: held)
+    else:
+        monkeypatch.setattr(store_read, "request_held_back", lambda _root: True)
+
+    with pytest.raises(OpError) as refused:
+        commands.op_triage_memory(notes, item_id=item, action="dismiss", why=WHY)
 
     assert (refused.value.code, refused.value.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
 
@@ -392,12 +593,23 @@ def test_a_queue_that_is_busy_is_not_an_empty_queue(notes, monkeypatch, restrict
 # --- the ids that a list gives -------------------------------------------------------------------
 
 
-def _mixed_vault(root: Path) -> None:
-    """Pages that several families flag, two of them on one page under one reference."""
-    _put(root, PAGE, _page(STEP))
-    _experiment(root, "fare-trial", started="2026-01-01", duration="30 days")
-    _question_page(root, "fare-sale", created="2026-05-01")
+@pytest.fixture(params=["files", "served"])
+def mixed(request, tmp_path: Path) -> Path:
+    """Pages that several families flag, two of them on one page under one reference, in both vault modes."""
+    if request.param == "files":
+        root = pages = request.getfixturevalue("notes")
+    else:
+        root, pages = request.getfixturevalue("served").root, tmp_path / "pages"
+    _put(pages, PAGE, _page(STEP))
+    written = [
+        PAGE, _experiment(pages, "fare-trial", started="2026-01-01", duration="30 days"),
+        _question_page(pages, "fare-sale", created="2026-05-01"),
+    ]
+    if pages != root:
+        for page in written:
+            _commit(root, page, (pages / page).read_text(encoding="utf-8"))
     due_state.reconcile(root)
+    return root
 
 
 def _listed(root: Path) -> list[dict]:
@@ -409,10 +621,9 @@ def _listed(root: Path) -> list[dict]:
     return [item for reply in replies for item in reply["items"]]
 
 
-def test_every_id_that_a_list_gives_binds_to_its_own_item(notes) -> None:
+def test_every_id_that_a_list_gives_binds_to_its_own_item(mixed) -> None:
     """A family that the look-up did not read, or read only fused with others, gave ids that bound nothing."""
-    _mixed_vault(notes)
-    listed = _listed(notes)
+    listed = _listed(mixed)
     given = {item["id"]: item for item in listed if "id" in item}
     families = {category for item in given.values() for category in item["categories"]}
     assert {"note_cohesion", "question_aging", "relation_debt", "unfinished_experiments"} <= families
@@ -420,27 +631,37 @@ def test_every_id_that_a_list_gives_binds_to_its_own_item(notes) -> None:
 
     for item_id, item in given.items():
         with request_side.binding():
-            bound = commands._bind_triage_arguments(notes, item_id=item_id)
+            bound = commands._bind_triage_arguments(mixed, item_id=item_id)
             assert context_refs.stored(bound["ref"]) == context_refs.stored(item["ref"])
             assert bound["expected_fingerprint"] == item["fingerprint"]
             assert review_ids.item_to_decide(
-                notes, bound["ref"], expected_fingerprint=bound["expected_fingerprint"]
+                mixed, bound["ref"], expected_fingerprint=bound["expected_fingerprint"]
             ).fingerprint == item["fingerprint"]
 
 
-def test_a_decision_on_a_narrowed_list_leaves_the_other_family_open(notes) -> None:
-    """The id of one family's item decided the item that its page shares with other families."""
-    _mixed_vault(notes)
-    by_ref: dict[str, list[dict]] = {}
-    for item in _listed(notes):
-        by_ref.setdefault(item["ref"], []).append(item)
-    alone = next(item for group in by_ref.values() if len({row["fingerprint"] for row in group}) > 1
-                 for item in group if item["categories"] == ["relation_debt"])
+def _of_the_trial(root: Path, **arguments) -> dict:
+    listed = commands.op_review_memory(root, mode="attention", limit=50, **arguments)
+    return next(item for item in listed["items"] if item["path"].endswith("fare-trial.md"))
 
-    decided = commands.op_triage_memory(notes, item_id=alone["id"], action="dismiss", why=WHY)
 
-    assert decided["fingerprint"] == alone["fingerprint"]
-    assert decided["categories"] == ["relation_debt"]
+@pytest.mark.parametrize("by", ["id", "ref"])
+def test_a_decision_on_a_narrowed_list_leaves_the_other_family_open(mixed, by: str) -> None:
+    """The default list shows only that the experiment has no links. Its dismissal put the overdue
+    experiment down too, which nobody had been shown."""
+    shown = _of_the_trial(mixed)
+    assert shown["categories"] == ["relation_debt"]
+    hidden = _of_the_trial(mixed, categories=["unfinished_experiments"])
+    assert hidden["ref"] == shown["ref"]
+    named = {"item_id": shown["id"]} if by == "id" else {
+        "ref": shown["ref"], "expected_fingerprint": shown["fingerprint"]
+    }
+
+    decided = call(mixed, "triage_memory", action="dismiss", why=WHY, **named)
+
+    assert (decided["fingerprint"], decided["categories"]) == (shown["fingerprint"], ["relation_debt"])
+    assert _of_the_trial(mixed, categories=["unfinished_experiments"])["fingerprint"] == hidden["fingerprint"]
+    with pytest.raises(StopIteration):
+        _of_the_trial(mixed)
 
 
 def test_an_item_that_no_decision_takes_has_no_id() -> None:
@@ -454,12 +675,11 @@ def test_an_item_that_no_decision_takes_has_no_id() -> None:
 
 
 @pytest.mark.parametrize("category", ["relation_debt", "note_cohesion"])
-def test_a_plain_review_reference_decides_its_item(notes, category: str) -> None:
+def test_a_plain_review_reference_decides_its_item(mixed, category: str) -> None:
     """The tool's own text allows a reference, which was read as a short id and matched nothing."""
-    _mixed_vault(notes)
-    item = next(item for item in _listed(notes) if item["categories"] == [category])
+    item = next(item for item in _listed(mixed) if item["categories"] == [category])
 
-    decided = commands.op_triage_memory(notes, item_id=item["ref"], action="dismiss", why=WHY)
+    decided = call(mixed, "triage_memory", item_id=item["ref"], action="dismiss", why=WHY)
 
     assert decided["ref"] == item["ref"]
     assert decided["state"] == "dismissed"
@@ -531,6 +751,19 @@ def test_a_relation_queue_that_is_not_ready_counts_as_unread(notes, monkeypatch,
     with pytest.raises(OpError) as refused:
         commands.op_triage_memory(notes, item_id="aaaaaaa.bbbb", action="dismiss", why=WHY)
     assert refused.value.code == code
+
+
+def test_a_relation_list_that_is_cut_counts_as_unread(notes, monkeypatch) -> None:
+    """A suggestion past the end of the list was called missing, and a retry alone never finds it."""
+    cut = {"status": "available", "groups": [], "pages_truncated": True, "items_truncated": False}
+    monkeypatch.setattr(
+        relation_queue.epistemic_graph_module.EpistemicGraphIndex, "relation_review_batch", lambda *_a, **_k: dict(cut)
+    )
+    with pytest.raises(OpError) as refused:
+        commands.op_triage_memory(notes, item_id="aaaaaaa.bbbb", action="dismiss", why=WHY)
+    assert refused.value.code == "REVIEW_QUEUES_WARMING"
+    assert "retry_after_ms" not in refused.value.details
+    assert "List the review items again" in refused.value.remediation
 
 
 def test_a_reference_that_names_nothing_is_not_found(notes) -> None:

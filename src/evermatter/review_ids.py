@@ -5,20 +5,21 @@ pack item keeps both for direct lookup across pages. The usual id is `<head of r
 still holds the ref and the fingerprint supplies the guards the decision needs, and a stale id is
 refused with the current one.
 
-A decision looks for its item in the stored due entries first, which also know the pages that were
-committed a moment ago (`due_state.stored_by_head`), and checks what it finds on the item's own page.
-Any other id takes one complete read of the review queues, on the request thread and within the
-request's budget (`request_side`). The leaf checks the item's pages again before it records anything
+A decision looks for its item in the stored due entries first, and checks what it finds on the item's
+own page. Any other id takes one look-up on the request thread, within the request's budget
+(`request_side`): the pages that were committed a moment ago (`due_state.check_newer_pages`), then a
+complete read of the review queues. The leaf checks the item's pages again before it records anything
 (`item_to_decide`).
 """
 
 from __future__ import annotations
 
 import functools
-import itertools
 import sys
+import threading
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -37,18 +38,21 @@ from .public_tools import REVIEW_QUEUES
 
 RELATION_QUEUE_MODES: tuple[str, ...] = (REVIEW_QUEUES["relation_suggestions"],)
 #: The reads that together hold every item a decision can put down, as `(mode, arguments)`. The other
-#: queues of `REVIEW_QUEUES` are parts of the first, or list what this decision does not take.
+#: queues of `REVIEW_QUEUES` are parts of the last, or list what this decision does not take. The small
+#: queues come first: a whole-vault pass can take the whole budget.
 DECISION_READS: tuple[tuple[str, dict[str, Any]], ...] = (
-    (REVIEW_QUEUES["due"], {"categories": list(attention.DECIDABLE_CATEGORIES)}),
-    (REVIEW_QUEUES["activation"], {}),
-    (REVIEW_QUEUES["relation_suggestions"], {}),
-    (REVIEW_QUEUES["imports"], {}),
     (REVIEW_QUEUES["upkeep"], {}),
+    (REVIEW_QUEUES["imports"], {}),
+    (REVIEW_QUEUES["relation_suggestions"], {}),
+    (REVIEW_QUEUES["activation"], {}),
+    (REVIEW_QUEUES["due"], {"categories": list(attention.DECIDABLE_CATEGORIES)}),
 )
+#: The reads of `DECISION_READS` that walk the whole vault. They share the plain review reference.
+_WHOLE_VAULT = frozenset({REVIEW_QUEUES["activation"], REVIEW_QUEUES["due"]})
 #: The limit of a whole read: each queue lists every item, or clamps to its own maximum page.
 _WHOLE = sys.maxsize
-#: The most queues of one page whose combinations are tried. An allowance: each more doubles them.
-_COMBINED_QUEUES_CAP = 10
+#: One whole-vault look-up at a time per vault, as several side by side only slow each other down.
+_WHOLE_VAULT_TURNS: dict[str, threading.Lock] = {}
 
 
 def item_id(item: Mapping[str, Any]) -> str | None:
@@ -125,61 +129,26 @@ def _stale(item: str, current: str | None) -> OpError:
     )
 
 
-def bind_relation(vault_root: Path, read: Callable[..., Any], *, item: str) -> dict[str, str]:
-    """The `ref`, `expected_fingerprint` and `source_path` that a relation suggestion's id or ref stands for.
+def bind(
+    read: Callable[..., Any], *, item: str, modes: tuple[str, ...]
+) -> dict[str, str]:
+    """The `ref`, `expected_fingerprint` and `source_path` (a relation suggestion's page) that `item` stands for.
 
-    `read(mode=..., limit=..., state=...)` is the review reader, which reads the queue off the store thread.
+    `read(mode=..., limit=..., [state=...])` is the review reader. It reads each queue whole, so
+    an item ranked anywhere binds, and records no surfacing. The first queue of `modes` that holds
+    the id's head decides; a held head with another version is stale.
     """
-    if relation_queue.is_relation_ref(item):
-        found = _relation_candidate(vault_root, item)
-        return {
-            "ref": item, "expected_fingerprint": found.fingerprint, "source_path": str(found.candidate["from"]),
-        }
-    return request_side.off_store_thread(
-        vault_root, ("relation-item", str(vault_root), item), lambda: _within_budget(vault_root, lambda: _bind_relation(read, item)),
-    )
-
-
-def _relation_candidate(vault_root: Path, ref: str) -> relation_queue.ResolvedCandidate:
-    return request_side.off_store_thread(
-        vault_root, ("relation-ref", str(vault_root), ref),
-        lambda: _within_budget(vault_root, lambda: relation_queue.resolve_candidate(vault_root, ref)),
-    )
-
-
-def _within_budget(vault_root: Path, work: Callable[[], Any]) -> Any:
-    """`work` under the request's budget. A read that the budget stopped refuses as not finished.
-
-    A caller that bound its own allowance keeps it, with its store bounds, and hears of its end itself.
-    """
-    if request_budget.current_checkpoint() is not None:
-        return work()
-    try:
-        with attention.whole_lookup(vault_root):
-            return work()
-    except OpError as error:
-        if error.code == "REVIEW_QUEUES_WARMING":
-            error.details.setdefault("committed", False)
-        raise
-
-
-def _passing(error: Exception) -> bool:
-    """Whether a queue's refusal ends by itself, so that the queue was not read."""
-    return isinstance(error, OpError) and error.details.get("status") == "retryable"
-
-
-def _bind_relation(read: Callable[..., Any], item: str) -> dict[str, str]:
     head = item.partition(".")[0]
-    for mode in RELATION_QUEUE_MODES:
+    for mode in modes:
         try:
+            # `state="all"` lets a dismissed or snoozed item be found to reopen; a queue without
+            # states ignores it.
             with review_lookup.lookup():
                 reply = read(mode=mode, limit=_WHOLE, state="all")
-        except (ValueError, OpError) as error:
-            if _passing(error):
-                raise
-            # A queue this principal or vault cannot read holds no item to bind.
+        except (ValueError, OpError):
+            # A queue this principal or vault cannot read holds no item to bind; the next one may.
             continue
-        if isinstance(reply, Mapping) and reply.get("retryable") is True:
+        if modes == RELATION_QUEUE_MODES and isinstance(reply, Mapping) and reply.get("retryable") is True:
             raise OpError(
                 "REVIEW_REFRESH_REQUIRED",
                 "The relation queue cannot confirm candidates yet. List the relation suggestions again and retry.",
@@ -202,11 +171,11 @@ def _bound(row: Mapping[str, Any]) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class _Found:
-    """One item that a complete read held, with the versions of its pages at that read."""
+    """What a decision binds, with the item and the versions of its pages where the leaf needs them."""
 
     bound: dict[str, str]
     item: attention.AttentionItem | None = None
-    pages: Mapping[str, str | None] | None = None
+    pages: Mapping[str, str | None] = field(default_factory=dict)
 
 
 def _page_versions(vault_root: Path, item: attention.AttentionItem) -> dict[str, str | None]:
@@ -221,21 +190,9 @@ def _page_versions(vault_root: Path, item: attention.AttentionItem) -> dict[str,
     return versions
 
 
-def _decision_key(vault_root: Path, ref: str, fingerprint: str | None) -> tuple[Any, ...]:
-    return ("decision", str(vault_root), context_refs.stored(ref), fingerprint)
-
-
-def _index_behind() -> OpError:
-    return OpError(
-        "REVIEW_QUEUES_WARMING",
-        "The list of open review items does not hold the newest pages yet, so nothing was decided.",
-        "Retry the same call with the same arguments.",
-        details={
-            "committed": False,
-            "user_summary": "That review item could not be opened yet. Nothing was decided.",
-            "retry_after_ms": attention.QUEUES_WARMING_RETRY_MS,
-        },
-    )
+def _found_item(vault_root: Path, ref: str, item: attention.AttentionItem) -> _Found:
+    bound = {"ref": ref, "expected_fingerprint": str(item.fingerprint)}
+    return _Found(bound, item, _page_versions(vault_root, item))
 
 
 def bind_decision(vault_root: Path, read: Callable[..., Any], *, item: str) -> dict[str, str]:
@@ -249,42 +206,44 @@ def bind_decision(vault_root: Path, read: Callable[..., Any], *, item: str) -> d
     A restricted audience is served fingerprints recomposed over what it may see, and the stored
     entries are the owner's. Its ids bind only from the queues it can read.
     """
-    from . import due_state
     from .governance import egress
 
     if context_refs.parse_ref(item, review_state.REVIEW_NAMESPACE) is not None:
-        return _bind_named(vault_root, item)
-    behind = False
-    if not egress.caller_restricted(Path(vault_root)):
-        try:
-            stored = due_state.stored_by_head(vault_root, item.partition(".")[0])
-        except due_state.IndexBehind:
-            stored, behind = [], True
-        for ref, fingerprint in stored:
-            if page_ids.part_id(ref, fingerprint) == item and (
-                not _page_item(ref)
-                or attention.item_from_page(vault_root, ref, expected_fingerprint=fingerprint) is not None
-            ):
-                return {"ref": ref, "expected_fingerprint": fingerprint}
-        for ref, _fingerprint in stored:
-            # A family that one page's check settles shares its reference with no other queue, so
-            # what the page yields now is the item's current state.
-            now = attention.item_from_page(vault_root, ref) if _page_item(ref) else None
-            if now is None or now.fingerprint is None:
-                continue
-            current = page_ids.part_id(ref, now.fingerprint)
-            if current != item:
-                raise _stale(item, current)
-            return {"ref": ref, "expected_fingerprint": now.fingerprint}
-    if (ref := _vocabulary_item(vault_root, item)) is not None:
-        return {"ref": ref}  # its decision carries the fingerprint itself
-    if behind:
-        raise _index_behind()
-    found = _off_store_thread(vault_root, ("item", str(vault_root), item), lambda: _complete_read(vault_root, read, item))
-    if found.item is not None:
-        ref, fingerprint = found.bound["ref"], found.bound["expected_fingerprint"]
-        request_side.keep(_decision_key(vault_root, ref, fingerprint), found)
-    return dict(found.bound)
+        found = _by_reference(vault_root, item, None, named=item)
+        # Each other family finds its own item by its reference.
+        return dict(found.bound) if found is not None else {"ref": item}
+    owner = not egress.caller_restricted(Path(vault_root))
+    found = _stored_entry(vault_root, item) if owner else None
+    if found is None:
+        if (ref := _vocabulary_item(vault_root, item)) is not None:
+            return {"ref": ref}  # its decision carries the fingerprint itself
+        found = _look_up(vault_root, ("id", item), lambda: _read_for_id(vault_root, read, item, owner=owner))
+    return dict(_kept(vault_root, found, named=item).bound)
+
+
+def _stored_entry(vault_root: Path, item: str) -> _Found | None:
+    """The item of the stored due entry with this id, proved on its page. It reads no queue."""
+    from . import due_state
+
+    stored = due_state.stored_by_head(vault_root, item.partition(".")[0])
+    for ref, fingerprint in stored:
+        if page_ids.part_id(ref, fingerprint) != item:
+            continue
+        if not _page_item(ref):
+            return _Found({"ref": ref, "expected_fingerprint": fingerprint})
+        now = attention.item_from_page(vault_root, ref, expected_fingerprint=fingerprint)
+        if now is not None:
+            return _found_item(vault_root, ref, now)
+    for ref, _fingerprint in stored:
+        # A family that one page's check settles shares its reference with no other queue, so
+        # what the page yields now is the item's current state.
+        now = attention.item_from_page(vault_root, ref) if _page_item(ref) else None
+        if now is None or now.fingerprint is None:
+            continue
+        if (current := page_ids.part_id(ref, now.fingerprint)) != item:
+            raise _stale(item, current)
+        return _found_item(vault_root, ref, now)
+    return None
 
 
 def _vocabulary_item(vault_root: Path, item: str) -> str | None:
@@ -299,66 +258,80 @@ def _vocabulary_item(vault_root: Path, item: str) -> str | None:
     return str(held["ref"])
 
 
-def _off_store_thread(vault_root: Path, key: Any, work: Callable[[], _Found]) -> _Found:
-    try:
-        return request_side.off_store_thread(vault_root, key, work)
-    except OpError as error:
-        if error.code == "REVIEW_QUEUES_WARMING":
-            error.details.setdefault("committed", False)
-        raise
+def _look_up(vault_root: Path, named: tuple[Any, ...], work: Callable[[], _Found]) -> _Found:
+    """The result of `work`, a read of the queues, off the store thread and within the request's budget."""
+
+    def looked_up() -> _Found:
+        try:
+            with attention.whole_lookup(vault_root):
+                try:
+                    found, refusal = work(), None
+                except OpError as error:
+                    # Raised below: a budget that cut a queue short takes the place of what was concluded.
+                    found, refusal = _Found({}), error
+            if refusal is not None:
+                raise refusal
+            return found
+        except OpError as error:
+            if error.code == "REVIEW_QUEUES_WARMING":
+                error.details.setdefault("committed", False)
+            raise
+
+    return request_side.off_store_thread(vault_root, ("look-up", str(vault_root), *named), looked_up)
 
 
-def _look_up(vault_root: Path, ref: str, fingerprint: str | None) -> _Found:
-    """The item that a plain review ref names, kept for the leaf under that ref and fingerprint."""
-
-    def work() -> _Found:
-        item = attention.item_for_decision(vault_root, ref, expected_fingerprint=fingerprint)
-        return _Found(
-            {"ref": ref, "expected_fingerprint": str(item.fingerprint)}, item, _page_versions(vault_root, item)
-        )
-
-    return _off_store_thread(vault_root, _decision_key(vault_root, ref, fingerprint), work)
+def _decision_key(vault_root: Path, ref: str, fingerprint: str | None) -> tuple[Any, ...]:
+    return ("decision", str(vault_root), context_refs.stored(ref), fingerprint)
 
 
-def _bind_named(vault_root: Path, ref: str) -> dict[str, str]:
-    """A decision by reference: it binds the item as it stands now."""
+def _kept(vault_root: Path, found: _Found, *, named: str | None) -> _Found:
+    """`found`, held for the leaf with what the caller named."""
+    if found.item is not None:
+        key = _decision_key(vault_root, found.bound["ref"], found.bound["expected_fingerprint"])
+        request_side.keep(key, (found, named))
+    return found
+
+
+def _by_reference(
+    vault_root: Path, ref: str, fingerprint: str | None, *, named: str | None
+) -> _Found | None:
+    """The item that a reference names, held for the leaf. None where its own family finds it without a queue read.
+
+    `named` is the reference where an id is taken: a missing item then refuses here. Without it the
+    leaf refuses, or clears the stance that a reference to a pair no queue lists still names.
+    """
     if relation_queue.is_relation_ref(ref):
-        found = _relation_candidate(vault_root, ref)
-        return {
-            "ref": ref, "expected_fingerprint": found.fingerprint, "source_path": str(found.candidate["from"]),
-        }
+        return _look_up(vault_root, ("ref", ref), lambda: _relation_candidate(vault_root, ref))
     if not _page_item(ref):
-        return {"ref": ref}  # each other family finds its own item by its reference
-    current = attention.item_from_page(vault_root, ref)
-    if current is not None:
-        return {"ref": ref, "expected_fingerprint": str(current.fingerprint)}
-    try:
-        found = _look_up(vault_root, ref, None)
-    except ValueError:
-        raise _not_found(ref) from None
-    request_side.keep(_decision_key(vault_root, ref, found.bound["expected_fingerprint"]), found)
-    return dict(found.bound)
+        return None
+    now = attention.item_from_page(vault_root, ref, expected_fingerprint=fingerprint)
+    if now is not None:
+        found = _found_item(vault_root, ref, now)
+    else:
+        found = _look_up(
+            vault_root, ("ref", ref, fingerprint), lambda: _read_for_reference(vault_root, ref, fingerprint, named)
+        )
+    if named is None:
+        request_side.keep(_decision_key(vault_root, ref, fingerprint), (found, None))
+        return found
+    return _kept(vault_root, found, named=named)
+
+
+def _relation_candidate(vault_root: Path, ref: str) -> _Found:
+    found = relation_queue.resolve_candidate(vault_root, ref)
+    return _Found({
+        "ref": ref, "expected_fingerprint": found.fingerprint, "source_path": str(found.candidate["from"]),
+    })
 
 
 def bind_reference(vault_root: Path, arguments: dict[str, Any]) -> dict[str, Any]:
-    """The arguments of a decision that names its item by `ref`, with what that reference needs looked up.
-
-    An item that is missing is no refusal here: the leaf refuses it, or clears the stance that a
-    reference to a pair no queue lists still names.
-    """
+    """The arguments of a decision that names its item by `ref`, with what that reference needs looked up."""
     ref = arguments.get("ref")
-    if not isinstance(ref, str):
+    if not isinstance(ref, str) or relation_queue.is_relation_ref(ref) and arguments.get("source_path") is not None:
         return arguments
-    if relation_queue.is_relation_ref(ref) and arguments.get("source_path") is None:
-        found = _relation_candidate(vault_root, ref)
-        return {**arguments, "source_path": str(found.candidate["from"])}
-    if _page_item(ref):
-        fingerprint = arguments.get("expected_fingerprint")
-        if attention.item_from_page(vault_root, ref, expected_fingerprint=fingerprint) is None:
-            try:
-                _look_up(vault_root, ref, fingerprint)
-            except ValueError:
-                pass
+    found = _by_reference(vault_root, ref, arguments.get("expected_fingerprint"), named=None)
+    if found is not None and "source_path" in found.bound:
+        return {**arguments, "source_path": found.bound["source_path"]}
     return arguments
 
 
@@ -369,120 +342,163 @@ def item_to_decide(
 
     A caller that bound nothing, such as a direct one, takes the whole look-up here.
     """
+    from .governance import egress
+
     if not _page_item(ref):
         # Another family's item is found by its own reference, without a queue read.
         return attention.item_by_ref(vault_root, ref, expected_fingerprint=expected_fingerprint)
-    found = request_side.recall(_decision_key(vault_root, ref, expected_fingerprint))
-    if found is None:
-        item = attention.item_from_page(vault_root, ref, expected_fingerprint=expected_fingerprint)
-        if item is not None:
-            return item
-        if not request_side.in_leaf():
-            return attention.item_for_decision(vault_root, ref, expected_fingerprint=expected_fingerprint)
-    elif not found.pages or _page_versions(vault_root, found.item) == found.pages:
-        return found.item
+    key = _decision_key(vault_root, ref, expected_fingerprint)
+    if request_side.recall(key) is None and not request_side.in_leaf():
+        with request_side.binding():
+            _by_reference(vault_root, ref, expected_fingerprint, named=None)
+            return item_to_decide(vault_root, ref, expected_fingerprint=expected_fingerprint)
+    found, named = request_side.recall(key) or (None, None)
+    if found is not None:
+        visible = egress.visible_page_filter(Path(vault_root))
+        if found.item is None or visible is not None and not all(map(visible, found.pages)):
+            if named is not None:
+                raise _not_found(named)
+            raise ValueError(f"REVIEW_ITEM_NOT_FOUND: no current review item for {ref}")
+        if _page_versions(vault_root, found.item) == found.pages:
+            return found.item
+    item = attention.item_from_page(vault_root, ref, expected_fingerprint=expected_fingerprint)
+    if item is not None:
+        return item
     raise ValueError(
         "REVIEW_ITEM_CHANGED: a page of this item changed while the decision was being saved, so "
         f"nothing was decided; refresh the worklist and inspect {ref} again"
     )
 
 
-def _complete_read(vault_root: Path, read: Callable[..., Any], item: str) -> _Found:
-    """Find `item` in the queues that a decision can take, or refuse it for what the read proved.
-
-    The read runs within the request's budget, checked between queues. ITEM_NOT_FOUND and STALE_ITEM
-    need a complete read; any part that was not read refuses with the retryable REVIEW_QUEUES_WARMING.
-    """
-    with attention.whole_lookup(vault_root):
-        found, refusal, older_pass = _read_queues(vault_root, read, item, own_pass=False)
-        if found is None and older_pass:
-            # The held pass can predate the page that raised, changed or closed the item.
-            found, refusal, _older = _read_queues(vault_root, read, item, own_pass=True)
-    if found is not None:
-        return found
-    raise refusal or _not_found(item)
+@contextmanager
+def _whole_vault_turn(vault_root: Path) -> Iterator[None]:
+    """Wait for this vault's other whole-vault look-up, at most as long as the request's budget."""
+    with request_budget.locked(_WHOLE_VAULT_TURNS.setdefault(str(vault_root), threading.Lock())):
+        yield
 
 
-def _read_queues(
-    vault_root: Path, read: Callable[..., Any], item: str, *, own_pass: bool
-) -> tuple[_Found | None, Exception | None, bool]:
+def _read_for_reference(vault_root: Path, ref: str, fingerprint: str | None, named: str | None) -> _Found:
+    from . import due_state
     from .governance import egress
+    from .vault_store import read as store_read
 
+    # The newer pages are checked as the owner's, so only the owner asks for them.
+    entries_whole = egress.caller_restricted(Path(vault_root)) or due_state.check_newer_pages(vault_root)
+    now = attention.item_from_page(vault_root, ref, expected_fingerprint=fingerprint)
+    if now is not None:
+        return _found_item(vault_root, ref, now)
+    with review_lookup.lookup() as seen, _whole_vault_turn(vault_root):
+        try:
+            item = attention.item_by_ref(vault_root, ref, expected_fingerprint=fingerprint)
+        except ValueError:
+            unread = seen.unread
+            if unread is None and (not entries_whole or store_read.request_held_back(vault_root)):
+                unread = review_lookup.INDEXING
+            if unread is not None:
+                raise attention.queues_warming(vault_root, unread) from None
+            if named is not None:
+                raise _not_found(named) from None
+            return _Found({})
+    return _found_item(vault_root, ref, item)
+
+
+def _read_for_id(vault_root: Path, read: Callable[..., Any], item: str, *, owner: bool) -> _Found:
+    """Find `item` in the newer pages and in the queues that a decision can take, or refuse it for what
+    the read proved.
+
+    ITEM_NOT_FOUND and STALE_ITEM need a complete read; any part that was not read refuses with the
+    retryable REVIEW_QUEUES_WARMING.
+    """
+    from . import due_state
+    from .vault_store import read as store_read
+
+    entries_whole = True
+    if owner:
+        entries_whole = due_state.check_newer_pages(vault_root)
+        if (found := _stored_entry(vault_root, item)) is not None:
+            return found
     head = item.partition(".")[0]
     current: str | None = None
     failed: Exception | None = None
-    restricted = egress.caller_restricted(Path(vault_root))
-    with review_lookup.lookup(own_pass=own_pass) as seen:
-        for mode, arguments in DECISION_READS:
-            request_budget.checkpoint()
-            try:
-                # `state="all"` lets a dismissed or snoozed item be found to reopen; a queue without
-                # states ignores it.
+    unread, vault_unread = [], []
+    for mode, arguments in DECISION_READS:
+        request_budget.checkpoint()
+        whole_vault = mode in _WHOLE_VAULT
+        try:
+            # `state="all"` lets a dismissed or snoozed item be found to reopen; a queue without
+            # states ignores it.
+            with review_lookup.lookup() as seen, _whole_vault_turn(vault_root) if whole_vault else nullcontext():
                 reply = read(mode=mode, limit=_WHOLE, state="all", **arguments)
-            except (ValueError, OpError) as error:
-                # A queue that another audience cannot read holds nothing for it to bind.
-                if not restricted or _passing(error):
-                    failed = failed or error
+        except (ValueError, OpError) as error:
+            # A queue that another audience cannot read holds nothing for it to bind.
+            if owner or isinstance(error, OpError) and error.details.get("status") == "retryable":
+                failed = failed or error
+            continue
+        here: str | None = None
+        for row in _items(reply):
+            if page_ids.part_head(str(row["ref"])) != head:
                 continue
-            for row in _items(reply):
-                if page_ids.part_head(str(row["ref"])) != head:
-                    continue
-                for candidate in _as_listed(vault_root, row, ordinary=mode == REVIEW_QUEUES["due"]):
-                    if item_id(candidate) == item:
-                        return _found(vault_root, candidate), None, seen.older_pass
-                    current = current or item_id(candidate)
-    if seen.unread:
-        return None, attention.queues_warming(vault_root), seen.older_pass
-    if failed is not None:
-        return None, failed, seen.older_pass
-    return None, _stale(item, current) if current is not None else None, seen.older_pass
+            for candidate in _as_listed(vault_root, row, ordinary=mode == REVIEW_QUEUES["due"]):
+                if item_id(candidate) == item:
+                    return _listed_item(vault_root, candidate)
+                here = here or item_id(candidate)
+        if here is not None and not whole_vault:
+            # No other queue holds this reference, so its row is the whole answer.
+            raise _stale(item, here)
+        current = here or current
+        if seen.unread is not None:
+            (vault_unread if whole_vault else unread).append(seen.unread)
+    if store_read.request_held_back(vault_root):
+        # A check can read rows that the store derives after a commit.
+        vault_unread.append(review_lookup.INDEXING)
+    if failed is None and current is not None and not vault_unread:
+        raise _stale(item, current)
+    reasons = [*vault_unread, *unread, *(() if entries_whole else (review_lookup.INDEXING,))]
+    if reasons:
+        raise attention.queues_warming(vault_root, min(reasons, key=lambda reason: bool(reason.fix)))
+    raise failed or _not_found(item)
 
 
-def _found(vault_root: Path, row: Mapping[str, Any]) -> _Found:
+def _listed_item(vault_root: Path, row: Mapping[str, Any]) -> _Found:
     bound = _bound(row)
     if not isinstance(row.get("reasons"), list) or not _page_item(bound["ref"]):
         return _Found(bound)
-    item = attention.AttentionItem(
+    return _found_item(vault_root, bound["ref"], attention.AttentionItem(
         path=str(row["path"]), score=float(row.get("score") or 0.0), severity=str(row.get("severity") or ""),
         categories=list(row["categories"]), reasons=list(row["reasons"]),
         proposed_fix=str(row.get("proposed_fix") or ""), item_id=review_state.parse_review_ref(bound["ref"]),
         ref=bound["ref"], target_ref=str(row["target_ref"]), related_refs=list(row.get("related_refs") or ()),
         fingerprint=bound["expected_fingerprint"], state=row.get("state"),
         triage_components=row.get("triage_components"), page_changed=bool(row.get("page_changed")),
-    )
-    return _Found(bound, item, _page_versions(vault_root, item))
+    ))
 
 
 def _as_listed(vault_root: Path, row: Mapping[str, Any], *, ordinary: bool) -> Iterator[Mapping[str, Any]]:
-    """`row` as each list of its queues shows it, the ordinary list first.
+    """`row` as the ordinary list shows it, then whole, then as the list of each single queue shows it.
 
     One page's findings of several queues fuse into one item, and a list of some of those queues shows
-    the same reference with the fingerprint of those alone. The whole read holds them all, so each
-    combination is composed from it.
+    the same reference with the fingerprint of those alone.
     """
     categories, reasons = row.get("categories"), row.get("reasons")
     if not (_page_item(str(row["ref"])) and isinstance(categories, list) and isinstance(reasons, list)):
         yield row
         return
     usual = [name for name in categories if not ordinary or name in attention.DEFAULT_ATTENTION_CATEGORIES]
-    item = _found(vault_root, row).item if usual != categories else None
-    if usual and item is not None:
+    if usual and usual != categories:
         listed = _part(vault_root, row, usual)
-        # The usual item shares its reference with signals that its list does not show. A decision on
-        # it puts those down too, as one by reference does.
-        listed["triage_components"] = [
-            pair for pair in review_state.component_fingerprints(vault_root, item, with_category=True)
-            if pair[0] not in usual and pair[1] != listed["fingerprint"]
-        ] or None
+        if len(usual) > 1:
+            # As a decision by reference does (`attention.item_by_ref`), one on a fused item also puts
+            # down the signals that share its reference. An item of one queue stands for itself.
+            whole = _listed_item(vault_root, row).item
+            listed["triage_components"] = [
+                pair for pair in review_state.component_fingerprints(vault_root, whole, with_category=True)
+                if pair[0] not in usual
+            ]
         yield listed
     yield row
-    if len(categories) > _COMBINED_QUEUES_CAP:
-        review_lookup.note_unread()
-        return
-    for size in range(1, len(categories)):
-        for chosen in itertools.combinations(categories, size):
-            if list(chosen) != usual:
-                yield _part(vault_root, row, list(chosen))
+    if len(categories) > 1:
+        for name in categories:
+            yield _part(vault_root, row, [name])
 
 
 def _part(vault_root: Path, row: Mapping[str, Any], categories: list[str]) -> dict[str, Any]:
