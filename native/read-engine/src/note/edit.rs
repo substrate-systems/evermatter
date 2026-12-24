@@ -10,14 +10,14 @@ use serde_json::Value;
 use super::args::{clean_tags, has_plain_lines, is_plain, reason, Detail};
 use super::edited::{live, replaced, sectioned, Position, View};
 use super::existing::{Edit, Held, Sides};
-use super::logged::Record;
 use super::names::{settled, Resolver};
-use super::page::Side;
+use super::page::{note_type, Side};
 use super::relations::Others;
-use super::review::Previewed;
+use super::review::{self, Previewed};
 use super::rules::Rules;
+use super::stated::{gained, rows};
 use super::terminal::{object, texts, Note};
-use super::{back, clock, links, require, tags, units, Vault};
+use super::{back, clock, links, logged, require, tags, units, Vault};
 use crate::derive::inputs::Layout;
 use crate::derive::resolve::{Found, Names};
 use crate::derive::text::is_line_end;
@@ -28,7 +28,6 @@ use crate::protocol::Reason::{ArgsUnported, PageUnported, VaultLayout};
 use crate::read::is_short_id;
 use crate::save::plan::Plan;
 use crate::save::{Refusal, Request};
-use crate::sha256::hex_digest;
 
 /// How the audit rows name the save, and how its history does.
 const COMMAND: &str = "edit_memory";
@@ -75,10 +74,10 @@ enum Action {
 /// One text for another.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Pair {
-    old_text: String,
-    new_text: String,
-    replace_all: Option<bool>,
+pub(super) struct Pair {
+    pub(super) old_text: String,
+    pub(super) new_text: String,
+    pub(super) replace_all: Option<bool>,
 }
 
 struct Call {
@@ -144,16 +143,16 @@ fn read(args: &Value, rules: &Rules) -> Result<Call, Refusal> {
 }
 
 /// What the caller's words become on the page, and what the caller sees of the page.
-struct Writer<'a, 's> {
-    store: &'a Connection,
-    rules: &'a Rules,
-    layout: &'a Layout,
-    names: &'a Names<'s>,
+pub(super) struct Writer<'a, 's> {
+    pub(super) store: &'a Connection,
+    pub(super) rules: &'a Rules,
+    pub(super) layout: &'a Layout,
+    pub(super) names: &'a Names<'s>,
 }
 
 impl Writer<'_, '_> {
     /// The body with one text for another, and what the caller learns of the links in the new one.
-    fn replaced(&self, body: &str, pair: &Pair) -> Result<(String, Vec<String>), Refusal> {
+    pub(super) fn replaced(&self, body: &str, pair: &Pair) -> Result<(String, Vec<String>), Refusal> {
         require(pair.old_text != pair.new_text, ArgsUnported)?;
         let view = View::of(body, |target| self.title(target))?;
         // Python words what it learns of a text once, however often the text goes in.
@@ -203,17 +202,18 @@ impl Writer<'_, '_> {
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
-    let (inputs, rules) = (&*vault.inputs, &*vault.rules);
+    let (inputs, rules) = (&*vault.inputs, &vault.rules);
     let call = read(&request.args, rules)?;
     settled(store, inputs, rules)?;
     // Python brings the index pages up to date on every edit.
     rules.listing.as_ref().ok_or_else(|| back(VaultLayout))?.check(store)?;
     let names = Resolver::over(store, inputs, rules)?;
     let held = Held::load(store, inputs, names.page(&call.note)?)?;
-    let [at, mut second] = clock(&request.given)?;
+    let mut times = clock(&request.given)?;
     if let Some(preview) = &call.review {
-        second = preview.stamp(request.given.at_ns)?.to_owned();
+        times[1] = preview.stamp(request.given.at_ns)?.to_owned();
     }
+    let [_, second] = &times;
 
     let writer = Writer { store, rules, layout: &inputs.layout, names: names.names() };
     let mut body = edited::body(&held.text.stored).to_owned();
@@ -250,37 +250,34 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
             (OPERATION, "tags".to_owned())
         }
     };
-    let new = held.with(store, inputs, edited(&held.text.stored, &body, &second, tagged))?;
+    let new = held.with(store, inputs, edited(&held.text.stored, &body, second, tagged))?;
     // An edit that changes nothing has no entry in the history.
     let has_new_tags = new.text.fields.get("tags") != held.text.fields.get("tags");
     require(new.text.body != held.text.body || has_new_tags, PageUnported)?;
 
     let (before, after) = (held.page(store, &vault, &held.text)?, held.page(store, &vault, &new.text)?);
     let (note, units) = (Side::of(&after, rules)?, units(&after)?);
-    require(!units.is_empty(), PageUnported)?; // Python keeps no note without a unit
+    // Python keeps no note without a unit. The page of an Entity may have none.
+    require(!units.is_empty() || !note_type(&after, rules)?.1.is_compiled, PageUnported)?;
+    let reason = review::kept(call.reason.as_deref(), &after, rules, &mut warnings)?;
     let note = Note { rules, inputs, side: &note, units: &units };
-    // Without the time of the day the token of a repeated call is the same.
-    let day = second.split('T').next().unwrap_or_default();
-    let token = [day, op, &held.path, &call.why, &new.text.stored].join("\0");
-    let record = Record {
-        token: &format!("edit:{}", hex_digest(token.as_bytes())),
-        kind: "edit",
-        path: &held.path,
-        before: Some(&held.base.sha256),
-        after: &after.source_hash,
-        at: &at,
-        placement: None,
-    };
-    let told = format!("> Edit via evermatter. {} Changed: {changed}.{}", strip(&call.why), record.block());
+    let mut others = Others::new(store, inputs, rules);
+    let told = [rows(&before, rules)?.0, rows(&after, rules)?.0];
+    let was = Side::of(&before, rules)?;
+    let gained = gained(Some((told[0].as_slice(), &was)), (told[1].as_slice(), note.side), names.names(), &mut others)?;
+    let told = ([&*told[0], &told[1]], gained);
+    let record = logged::edited(&held, &after, rules, (op, &call.why), &times, told)?;
+    let told = format!("> Edit via evermatter. {} Changed: {changed}.{record}", strip(&call.why));
     let edit = Edit {
         command: COMMAND,
         operation: OPERATION,
-        logged: (op, &second, told),
-        stamp: &second,
+        logged: (op, second, told),
+        stamp: second,
         why: Some(call.why.clone()),
-        reason: call.reason.as_deref(),
+        reason,
         review: call.review.as_ref(),
         relations: None,
+        has_judged: true,
         named: None,
         warnings: &warnings,
     };
@@ -294,6 +291,5 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         leaf.extend([("warnings", texts(&warnings)), ("semantic", semantic)]);
         Ok(object(leaf))
     };
-    let others = Others::new(store, inputs, rules);
     sides.plan(names.names(), edit, new.body.clone(), others, request.given.ids(), leaf)
 }

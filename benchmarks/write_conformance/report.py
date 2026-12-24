@@ -184,8 +184,8 @@ def history(made: History, run: Run, candidate: str, commands: Sequence[str]) ->
         "seed": made.seed, "layout": run.layout, "steps": len(made.saves), "saves": len(saves),
         "asked_of_the_core": dict(asked), "by_the_core": dict(core),
         "handed_back": dict(sorted(Counter(
-            f"{judged[save.step].tool}: {judged[save.step].python_made}" for save in saves
-            if judged[save.step].tool in commands and judged[save.step].python_made is not None).items())),
+            f"{save.command}: {judged[save.step].python_made}" for save in saves
+            if save.command in commands and judged[save.step].python_made is not None).items())),
         "second_writer": {
             "inside_a_save": len(inside), "of_these_the_core_saved": sum(judged[save.step].python_made is None for save in inside)
             if commands else 0, "between_two_saves": sum(step in judged for step in made.between),

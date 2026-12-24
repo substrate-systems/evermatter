@@ -58,7 +58,8 @@ EVERMATTER_READ_ENGINE_BINARY=<a release build of evermatter-read> \
 A case is short. A history is some two hundred saves in a row on one vault, so it shows a fault that needs a long life:
 state that the route kept too long, a page with fifty remarks, a name that was used, freed and used again. `histories.py`
 draws it from the seed: every ported command, saves that only Python makes, refusals, and a second writer who commits
-inside one save of eight and as often between two. The generator keeps a small model of the vault, so each step says what
+inside one save of eight and as often between two. A command that is newly ported gets an entry in its deck of kinds, and
+from then on each seed draws another history: compare runs of a seed only where the deck is the same. The generator keeps a small model of the vault, so each step says what
 Python must answer, and one that Python answers otherwise breaks the run. A shorter history is the beginning of a longer one.
 
 Every save and its reply are judged as a step of a case is, by the same declared differences. After every tenth save both

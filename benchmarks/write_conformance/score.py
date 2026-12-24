@@ -195,8 +195,8 @@ def compared(history: History, run: Run) -> int:
 def by_core(history: History, run: Run, commands: Sequence[str]) -> tuple[Counter[str], Counter[str]]:
     """The saves that ported commands asked for, by command, and those of them that the core made."""
     judged = {step.at.step: step for step in run.steps if step.at != OPENING}
-    asked = [judged[save.step] for save in history.saves if save.step in judged and judged[save.step].tool in commands]
-    return Counter(step.tool for step in asked), Counter(step.tool for step in asked if step.python_made is None)
+    asked = [save for save in history.saves if save.step in judged and save.command in commands]
+    return Counter(save.command for save in asked), Counter(save.command for save in asked if judged[save.step].python_made is None)
 
 
 def thin(history: History, run: Run, commands: Sequence[str]) -> list[str]:

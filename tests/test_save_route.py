@@ -26,6 +26,7 @@ from evermatter.governance.principal import owner_principal, request_scope
 
 PORTED = (
     "add_observation", "add_plan_item", "add_record", "create_note", "edit_note", "edit_plan_item", "edit_record", "save_episode",
+    "supersede_note",
 )
 
 
@@ -128,7 +129,7 @@ def test_no_command_is_on_with_a_sqlite_that_two_writers_can_damage(
 
 @pytest.mark.parametrize(("tool", "wire"), [
     ("add_observation", {"note": "Tide log", "category": "finding", "text": "The gauge stuck"}),
-    ("edit_note", {"action": "link_observation", "note": "Tide log", "span": "The gauge stuck"}),
+    ("edit_note", {"action": "link_observation", "note": "Tide log", "span": "The gauge stuck", "why": "Seen again"}),
 ])
 def test_a_save_with_links_reaches_the_core_in_the_words_of_its_tool(tool: str, wire: dict) -> None:
     """Catches links in the words of the grouped command, which the core refuses, so Python makes each such save."""

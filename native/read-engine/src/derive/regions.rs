@@ -352,10 +352,23 @@ fn strip(text: &[char]) -> &[char] {
     &text[start..end]
 }
 
+/// One block that can have a name, from its first line to where its text ends, before the mark on its last line.
+struct Placement {
+    kind: (Kind, usize),
+    start: usize,
+    end: usize,
+    name: Option<String>,
+}
+
 /// `obsidian_blocks(...).names`, with the block structure and code spans already known.
 pub fn block_names(text: &[char], structure: &[Token], code: &[Span]) -> Vec<BlockName> {
+    placements(text, structure, code).0
+}
+
+/// `obsidian_blocks`: the names, and the blocks that have one or can have one.
+fn placements(text: &[char], structure: &[Token], code: &[Span]) -> (Vec<BlockName>, Vec<Placement>) {
     let lines = Lines::new(text);
-    let mut names = Vec::new();
+    let (mut names, mut places) = (Vec::new(), Vec::<Placement>::new());
     let mut preceding: Vec<Option<(Kind, usize)>> = Vec::new();
     for token in structure {
         let Some((begin, stop)) = token.map.filter(|_| token.kind != Kind::Inline) else { continue };
@@ -374,10 +387,18 @@ pub fn block_names(text: &[char], structure: &[Token], code: &[Span]) -> Vec<Blo
                             start: lines.starts[begin - 1],
                             end: lines.start(stop),
                         });
+                        // The table or the code above it is the last block that has its kind of place.
+                        if let Some(place) = places.last_mut() {
+                            place.name = Some(name.iter().collect());
+                        }
                         continue;
                     }
                 }
             }
+        }
+        let (kind, start) = ((token.kind, token.level), lines.starts[begin]);
+        if matches!(token.kind, Kind::TableOpen | Kind::Fence | Kind::CodeBlock) {
+            places.push(Placement { kind, start, end: lines.ends[stop - 1], name: None });
         }
         if !matches!(token.kind, Kind::ParagraphOpen | Kind::HeadingOpen) {
             continue;
@@ -385,16 +406,77 @@ pub fn block_names(text: &[char], structure: &[Token], code: &[Span]) -> Vec<Blo
         let first = lines.starts[stop - 1];
         let line = &text[first..lines.ends[stop - 1]];
         let line = &line[..line.iter().rposition(|&c| !is_space(c)).map_or(0, |at| at + 1)];
-        let Some(mark) = (1..line.len()).rev().find(|&at| line[at] == '^' && line[at - 1] == ' ') else { continue };
-        if is_block_name(&line[mark + 1..]) && is_outside(text, first + mark, code) {
-            names.push(BlockName {
-                name: line[mark + 1..].iter().collect(),
-                start: first + mark - 1,
-                end: first + line.len(),
-            });
+        let mark = (1..line.len()).rev().find(|&at| line[at] == '^' && line[at - 1] == ' ');
+        let mark = mark.filter(|mark| is_block_name(&line[mark + 1..]) && is_outside(text, first + mark, code));
+        let name: Option<String> = mark.map(|mark| line[mark + 1..].iter().collect());
+        let end = first + mark.map_or(line.len(), |mark| mark - 1);
+        if let Some(name) = name.clone() {
+            names.push(BlockName { name, start: end, end: first + line.len() });
+        }
+        places.push(Placement { kind, start, end, name });
+    }
+    (names, places)
+}
+
+fn placed(text: &str) -> Result<(Vec<char>, Vec<Placement>), Unplaced> {
+    let text: Vec<char> = text.chars().collect();
+    let code = code_spans(&text)?;
+    let places = placements(&text, &blocks(&text, true).tokens, &code).1;
+    Ok((text, places))
+}
+
+/// `text` with `name` on its first paragraph, where no block of it has that name. None for one without a paragraph.
+pub fn with_block_name(text: &str, name: &str) -> Result<Option<String>, Unplaced> {
+    let (chars, places) = placed(text)?;
+    if places.iter().any(|place| place.name.as_deref() == Some(name)) {
+        return Ok(Some(text.to_owned()));
+    }
+    let first = places.iter().find(|place| place.kind.0 == Kind::ParagraphOpen);
+    Ok(first.map(|first| inserted(&chars, &[(first.end, format!(" ^{name}"))])))
+}
+
+/// `retain_block_names`: `after` with the names of the blocks of `before` that it still has, or whose place it has.
+pub fn retain_block_names(before: &str, after: &str) -> Result<String, Unplaced> {
+    let ((was, old), (text, new)) = (placed(before)?, placed(after)?);
+    let same_layout = old.iter().map(|place| place.kind).eq(new.iter().map(|place| place.kind));
+    let is_equal = |a: &Placement, b: &Placement| a.kind.0 == b.kind.0 && was[a.start..a.end] == text[b.start..b.end];
+    let is_same = |a: &Placement, b: &Placement| a.kind.0 == b.kind.0 && was[a.start..a.end] == was[b.start..b.end];
+    let only = |a: &Placement| {
+        let mut found = new.iter().enumerate().filter(|(_, b)| is_equal(a, b)).map(|(at, _)| at);
+        let at = found.next().filter(|_| found.next().is_none());
+        at.filter(|_| old.iter().filter(|b| is_same(a, b)).count() == 1)
+    };
+    let matches: Vec<Option<usize>> = old.iter().map(only).collect();
+    let mut kept: Vec<(&str, usize)> = Vec::new();
+    let named = old.iter().zip(&matches).filter_map(|(place, at)| Some((place.name.as_deref()?, (*at)?)));
+    // An unchanged block can move into the changed block's old place.
+    let mut changed = matches.iter().enumerate().filter(|(_, at)| at.is_none()).map(|(at, _)| at);
+    let changed = changed.next().filter(|at| same_layout && changed.next().is_none() && !matches.contains(&Some(*at)));
+    let changed = changed.and_then(|at| Some((old[at].name.as_deref()?, at)));
+    for (name, at) in named.chain(changed) {
+        let is_used = new[at].name.is_some() || new.iter().any(|place| place.name.as_deref() == Some(name));
+        if !is_used && !kept.iter().any(|(other, place)| *other == name || *place == at) {
+            kept.push((name, at));
         }
     }
-    names
+    kept.sort_by_key(|(_, at)| new[*at].end);
+    let marks = kept.into_iter().map(|(name, at)| match new[at].kind.0 {
+        Kind::ParagraphOpen | Kind::HeadingOpen => (new[at].end, format!(" ^{name}")),
+        _ => (new[at].end, format!("\n\n^{name}\n")), // it had its name in a line of its own
+    });
+    Ok(inserted(&text, &marks.collect::<Vec<_>>()))
+}
+
+/// The text with each piece at its place, in their order.
+fn inserted(text: &[char], pieces: &[(usize, String)]) -> String {
+    let (mut out, mut from) = (String::new(), 0);
+    for (at, piece) in pieces {
+        out.extend(&text[from..*at]);
+        out.push_str(piece);
+        from = *at;
+    }
+    out.extend(&text[from..]);
+    out
 }
 
 /// The block names in a unit's body, and the body without them.

@@ -78,7 +78,7 @@ _DOCS_TREES = ("docs", "openspec")
 # supply a value of the frame are left out: they change in too many pull requests for a Rust build in each.
 # `test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine` names a path that is missing.
 NATIVE_PATHS = (
-    "native/", "benchmarks/read_conformance/",
+    "native/", "benchmarks/read_conformance/", "benchmarks/write_conformance/",
     "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
     "src/evermatter/save_", "src/evermatter/collection_store/history.py", "src/evermatter/collection_store/timeline.py",
     "src/evermatter/collection_store/tokens.py", "src/evermatter/collection_store/writer.py",
@@ -249,7 +249,7 @@ def main(omitted: str) -> int:
             # release_evidence.py scope owns the Full decision; the workflow passes it here.
             # A missing or unexpected value must stop the job: a silent False would drop Full's runtimes.
             full = {"true": True, "false": False}[os.environ["FULL"]]
-            # Rust builds run on Full and on pull requests that change a native crate or the scoreboard that
+            # Rust builds run on Full and on pull requests that change a native crate or a scoreboard that
             # runs that crate's engine, never on other pushes.
             native = full or (event == "pull_request" and (
                 paths is None or any(path.startswith(NATIVE_PATHS) for path in paths)

@@ -2,6 +2,7 @@
 //!
 //! Python's writer gives the same bytes (`add._render_source`, `episode_memory._revised_text`).
 
+use super::sensitivity::Classes;
 use super::Body;
 use crate::derive::unicode::strip;
 use crate::derive::value::{load, Loaded, V};
@@ -33,6 +34,7 @@ pub struct Filed<'a> {
     pub key: &'a str,
     /// The time to the second, such as `2026-03-10T09:00:21Z`.
     pub captured: &'a str,
+    pub classes: Classes<'a>,
 }
 
 impl Shown<'_> {
@@ -51,6 +53,7 @@ impl Shown<'_> {
         if let Some(client) = self.client {
             lines.push(field("client", client)?);
         }
+        lines.extend(page.classes.line()?);
         lines.extend(["tags: []".to_owned(), format!("{INGESTED}: []")]);
         Some(self.document(&lines.join("\n")))
     }

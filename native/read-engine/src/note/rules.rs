@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::Connection;
 use serde::Deserialize;
 
+use super::entity::Ends;
 use super::naming::Naming;
 use super::page::stored;
 use super::routing::Routing;
@@ -38,6 +39,10 @@ pub struct Rules {
     /// The spellings that the vault adds, whose reach the engine does not know.
     own_categories: BTreeSet<String>,
     pub relations: BTreeMap<String, Relation>,
+    /// The spellings of relations to which the vault gives a meaning of its own.
+    pub own_relations: BTreeSet<String>,
+    /// The types of Entity that each relation takes. None where Python cannot read the types of the vault.
+    pub entity_ends: Option<Ends>,
     /// The version of the relations' registry, as an answer names it.
     pub registry: String,
     /// The class of each lifecycle status.
@@ -60,6 +65,8 @@ pub struct Rules {
     pub entities: String,
     /// The frontmatter keys that ask for a check that this engine does not have.
     pub foreign_fields: BTreeSet<String>,
+    /// The fields of a header that no save here sets, folded. None from a state that does not say.
+    pub fields: Option<BTreeSet<String>>,
     /// None in a vault where this engine does not work out where a new page goes.
     pub new: Option<New>,
     /// None while Python would write more of the index pages anew than the counts of a new note.
@@ -85,8 +92,9 @@ pub struct New {
     pub custody: String,
     /// The header field that holds a page's id.
     pub id_field: String,
-    /// What an answer says of the page's sensitivity, as JSON.
+    /// What an answer says of a page without a sensitivity class, as JSON.
     pub sensitivity: String,
+    pub classes: crate::classes::Rules,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +112,8 @@ pub struct NewType {
     pub needs_project: bool,
     /// Whether an answer says that sources are missing.
     pub needs_sources: bool,
+    /// The values that a call may give in `fields`. None where it may give none.
+    pub typed: Option<super::typed::Takes>,
 }
 
 impl NewType {
@@ -242,6 +252,8 @@ pub struct NoteType {
 #[serde(rename_all = "snake_case")]
 pub enum Class {
     Live,
+    /// Another page took the place of this one.
+    Superseded,
     #[serde(other)]
     Other,
 }
@@ -276,7 +288,7 @@ impl Rules {
 }
 
 /// `registry.token`: the ASCII letters and digits of a word, the rest between them as one `-`.
-fn token(written: &str) -> String {
+pub(super) fn token(written: &str) -> String {
     let words = written.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()));
     words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-")
 }

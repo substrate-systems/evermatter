@@ -21,9 +21,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks"))
 from write_conformance import cli, served  # noqa: E402
 
 pytestmark = [
-    pytest.mark.timeout(1500),
+    pytest.mark.timeout(2400),  # `edit_note` has many cases, and CI runs three other tests beside them
     pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine"),
 ]
+
+
+#: What Python also keeps in a nested vault, where a page outside the knowledge folder has the title that a link names.
+NESTED = {"save_episode": {"Python: add_observation page_unported"}}
 
 
 @pytest.mark.parametrize("layout", ["root", "nested"])
@@ -33,10 +37,15 @@ pytestmark = [
                          "Python: create_note page_unported", "Python: edit_note page_unported",
                          "Python: save_episode derivation_behind"}),
     ("create_note", {"args_unported", "derivation_behind", "page_unported", "vault_layout",
-                     "Python: add_observation page_unported", "Python: add_observation registry_skew"}),
-    ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner"}),
-    ("save_episode", {"args_unported", "class_scope", "derivation_behind", "registry_skew",
-                      "Python: add_observation args_unported", "Python: add_observation page_unported"}),
+                     "Python: add_observation registry_skew"}),
+    # A new header of an entity stays with Python, and so does a page that becomes one whose relations are reviewed.
+    ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported",
+                   "vault_layout", "Python: create_note vault_layout"}),
+    # An older page that another writer left, or that names pages already, stays with Python, and so does an entity. The
+    # index pages do not count such a page, so the next new note is Python's too.
+    ("supersede_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported", "vault_layout",
+                        "Python: add_observation page_unported", "Python: create_note vault_layout"}),
+    ("save_episode", {"args_unported", "derivation_behind", "registry_skew", "Python: add_observation args_unported"}),
     ("add_record", {"args_unported"}),
     ("edit_record", {"args_unported"}),
     ("add_plan_item", {"args_unported", "registry_skew"}),
@@ -51,8 +60,9 @@ def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     board = json.loads((tmp_path / "conformance.json").read_text(encoding="utf-8"))
     assert (board["different"], board["broken"]) == (0, [])
     made = board["layouts"][layout]["commits"]
+    nested = NESTED.get(command, set()) if layout == "nested" else set()
     by_core = made.pop("core")
-    assert {name.removeprefix(f"Python: {command} ") for name in made} == python_keeps
+    assert {name.removeprefix(f"Python: {command} ") for name in made} == python_keeps | nested
     # The daily audit judges the same saves from the store and the journal alone, and Python's own pages beside them.
     # A fixture in which the engine hands every save back has none to judge.
     audits = board["audits"].values()

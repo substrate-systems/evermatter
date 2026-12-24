@@ -20,6 +20,7 @@ from . import (
     indexes,
     memory_refs,
     recap_folder,
+    save_state_classes,
     sensitivity_classes,
     source_taxonomy,
     vocabulary_authority,
@@ -126,6 +127,7 @@ def state(vault_root: Path) -> dict[str, object]:
         "entities": entity_recurrence.entities_prefix(),
         "id_field": memory_refs.ID_FIELD,
         "class_field": sensitivity_classes.FIELD,
+        "classes": save_state_classes.state(vault_root),
         "secrets": [
             [list(form.anchors), list(form.also_requires), form.pattern] for form in scrubber.CREDENTIAL_PATTERNS
         ],

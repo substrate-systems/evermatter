@@ -467,7 +467,7 @@ fn link_edges(links: &Links, related: &HashSet<usize>, edges: &mut Vec<Edge>) ->
 }
 
 /// Each link with its line, counted from 1.
-fn on_lines<'t>(letters: &'t [char], links: &'t [Link]) -> impl Iterator<Item = (usize, &'t Link)> {
+pub fn on_lines<'t>(letters: &'t [char], links: &'t [Link]) -> impl Iterator<Item = (usize, &'t Link)> {
     let (mut line, mut previous) = (1, 0);
     links.iter().map(move |link| {
         line += letters[previous..link.span.0].iter().filter(|&&c| c == '\n').count();

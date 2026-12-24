@@ -11,9 +11,12 @@ mod created;
 mod draft;
 mod edit;
 pub mod edited;
+mod entity;
 mod existing;
+mod fields;
 #[cfg(test)]
 mod hostile;
+mod linked;
 mod links;
 mod logged;
 pub mod names;
@@ -22,11 +25,17 @@ pub mod page;
 #[cfg(test)]
 mod proof;
 mod relations;
+mod reverted;
 mod review;
 mod routing;
 mod rules;
+mod stated;
+mod superseded;
 mod tags;
+mod take;
 mod terminal;
+mod typed;
+mod unlinked;
 mod words;
 
 use std::borrow::Cow;
@@ -50,7 +59,7 @@ use crate::derive::temporal::DateTime;
 use crate::derive::units::{is_anchor, Form, Unit};
 use crate::edge::text::observation;
 use crate::json::J;
-use crate::protocol::Reason::{self, ArgsUnported, Governance, PageUnported, VaultLayout};
+use crate::protocol::Reason::{self, ArgsUnported, Governance, NameUnresolved, PageUnported, VaultLayout};
 use crate::save::plan::Plan;
 use crate::save::{Decision, Given, Refusal, Request};
 use crate::sha256::hex_digest;
@@ -62,8 +71,8 @@ const COMMAND: &str = "observe_memory";
 /// each one, so that an answer without it cannot pass for one that had nothing to say.
 ///
 /// The names are the answer's fields, and a structure question's kind. Python's other steps have nothing to say here:
-/// a promotion is for the page of an entity, and that call goes back to Python. A new file name follows a new title
-/// (`plan` keeps the title).
+/// a promotion is for a relation that the text of an Entity's page gains, and that call goes back to Python. A new
+/// file name follows a new title (`plan` keeps the title).
 const ADVICE_SKIPPED: [&str; 7] = [
     "ownership",           // the pages that were asked are in a file beside the store
     "note_cohesion",       // so are the decisions on this question
@@ -103,10 +112,9 @@ impl From<crate::derive::Refusal> for Refusal {
 }
 
 /// What the registries and the layout of the vault say, as Python states it.
-#[derive(Clone)]
 struct Vault {
     inputs: Arc<Inputs>,
-    rules: Arc<Rules>,
+    rules: Rules,
 }
 
 impl Vault {
@@ -121,7 +129,7 @@ impl Vault {
         request.agrees(!rules.has_contracts, "the vault has contracts of its own")?;
         request.agrees(rules.routing.fits(store)?, "the store's collections are not the ones of the state")?;
         require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
-        Ok(Vault { inputs: Arc::new(inputs), rules: Arc::new(rules) })
+        Ok(Vault { inputs: Arc::new(inputs), rules })
     }
 }
 
@@ -137,6 +145,10 @@ pub fn create_note(request: &Request, store: &Connection) -> Result<Decision, Re
     Ok(Decision::Commit(Box::new(create::plan(request, store)?)))
 }
 
+pub fn supersede_note(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    Ok(Decision::Commit(Box::new(superseded::plan(request, store)?)))
+}
+
 fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {
     units_in(page.reading, page.inputs)
 }
@@ -148,7 +160,17 @@ fn units_in<'a>(reading: &'a Reading, inputs: &Inputs) -> Result<Vec<&'a Unit>, 
 
 /// An edit of a stored note: of its text, or of one claim.
 fn changed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
-    if Act::of(&request.args).is_some() {
+    if fields::is_asked(&request.args) {
+        fields::plan(request, store)
+    } else if linked::is_asked(&request.args) {
+        linked::plan(request, store)
+    } else if unlinked::is_asked(&request.args) {
+        unlinked::plan(request, store)
+    } else if take::is_asked(&request.args) {
+        take::plan(request, store)
+    } else if reverted::is_asked(&request.args) {
+        reverted::plan(request, store)
+    } else if Act::of(&request.args).is_some() {
         observed(request, store)
     } else {
         edit::plan(request, store)
@@ -158,7 +180,7 @@ fn changed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
 /// One unit of a stored note that is new, takes the place of an older one or gets other words.
 fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
-    let (inputs, rules, given) = (&*vault.inputs, &*vault.rules, &request.given);
+    let (inputs, rules, given) = (&*vault.inputs, &vault.rules, &request.given);
     let (mut call, claim) = match Act::of(&request.args) {
         Some(act) => claim::read(act, &request.args, inputs, rules).map(|(call, claim)| (call, Some(claim)))?,
         None => (args::read(&request.args, inputs, rules)?, None),
@@ -169,12 +191,18 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let links = call.links.iter().map(|(label, target)| {
         // Python gives the relations of one kind their ids in the order of the ids of their ends.
         require(claim.is_none() || *label != rules.replacement.relation, ArgsUnported)?;
-        Ok(Link { label: label.clone(), path: names.target(target)?, unit: None })
+        let (path, unit) = stated::end(store, target, &path, names.names(), inputs)?;
+        Ok(Link { label: label.clone(), path, unit })
     });
     let mut links = links.collect::<Result<Vec<_>, Refusal>>()?;
-    let linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;
+    let mut linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;
     require(args::is_plain(&linked.text, rules), ArgsUnported)?;
-    call.observation.content = linked.text;
+    call.observation.content = std::mem::take(&mut linked.text);
+    if let Some(context) = &call.observation.context {
+        // Python keeps the links of a context as the caller spells them, and says nothing of one that leads nowhere.
+        let known = links::written(context, names.names(), &inputs.layout, &rules.editor)?;
+        require(known.warnings.is_empty(), NameUnresolved)?;
+    }
 
     let held = Held::load(store, inputs, path)?;
     let before = held.page(store, &vault, &held.text)?;
@@ -185,18 +213,20 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let (mut stored, mut unnamed) = (Cow::from(&held.text.stored), None);
     let (anchor, text) = match &old {
         Some((claim, old)) if claim.act != Act::Supersede => {
-            old.complete_words(claim, &mut call.observation, inputs, rules)?;
+            let level = old.complete_words(claim, &mut call, &held.text.body, inputs, rules)?;
             let name = match &old.unit.anchor {
                 Some(anchor) => anchor.clone(),
                 None => {
-                    let name = namer.name(&call.observation, None)?;
+                    // Python names an assessed claim from the words that it has, and another one from the new words.
+                    let words = if claim.act == Act::Assess { old.words()? } else { call.observation.clone() };
+                    let name = namer.name(&words, None)?;
                     unnamed = Some((name.clone(), old.references(&side)?));
                     name
                 }
             };
             require(!is_reserved(store, &side, &name)?, PageUnported)?;
             known.retain(|unit| !std::ptr::eq(*unit, old.unit));
-            let body = old.replaced(&held.text.body, &call.observation, &name);
+            let body = old.replaced(&held.text.body, &call.observation, &name, (level, call.dates > 0));
             (name, body.and_then(|body| observation::rebuilt(&stored, &body, &given.day)))
         }
         _ => {
@@ -227,7 +257,12 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let after = held.page(store, &vault, &new.text)?;
     let units = units(&after)?;
     let new_name = unnamed.as_ref().map(|(name, _)| name.as_str());
-    let (added, suffix) = only_changed((&known, new_name), &units, &call.observation, &anchor)?;
+    // The names that Obsidian finds the older claim's blocks by stay with them.
+    let carried: Vec<&String> = match &old {
+        Some((claim, old)) if claim.act != Act::Supersede => old.unit.block_names.iter().chain([&anchor]).collect(),
+        _ => Vec::new(),
+    };
+    let (added, suffix) = only_changed((&known, new_name), &units, &call.observation, (&anchor, &carried))?;
 
     let mut ids = given.ids();
     let mut others = Others::new(store, inputs, rules);
@@ -239,6 +274,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
             Some(relations::added(store, &note, &anchor, links, &mut others, &mut ids, told)?)
         }
     };
+    let reason = review::kept(call.reason.as_deref(), &after, rules, &mut linked.warnings)?;
     let step = claim.as_ref().map_or("add", |claim| claim.act.step());
     let note = terminal::Note { rules, inputs, side: &note, units: &units };
     let added = terminal::Added {
@@ -251,6 +287,10 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         body: &new.text.body,
         before: &held.base.sha256,
         after: &after.source_hash,
+        removed: old.as_ref().and_then(|(claim, old)| {
+            let is_moved = claim.act == Act::Assess && old.unit.form == Form::Compact;
+            is_moved.then(|| (old.unit, held.text.body.as_str(), old.name.clone()))
+        }),
     };
     let [_, second] = clock(given)?;
     let edit = Edit {
@@ -259,10 +299,11 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         logged: (OPERATION, &second, format!("> Structured semantic-unit {step} via observe_memory.")),
         stamp: &given.day,
         why: claim.as_ref().map(|claim| claim.why.clone()),
-        reason: call.reason.as_deref(),
+        reason,
         review: call.review.as_ref(),
         named: unnamed,
         relations,
+        has_judged: false,
         warnings: &linked.warnings,
     };
     let (vault, held, before, after) = (&vault, &held, &before, &after);
@@ -378,7 +419,7 @@ fn only_changed<'a>(
     (before, new_name): (&[&Unit], Option<&str>),
     after: &[&'a Unit],
     asked: &Observation,
-    anchor: &str,
+    (anchor, carried): (&str, &[&String]),
 ) -> Result<(&'a Unit, Option<Suffix<'a>>), Refusal> {
     let is_other = |unit: &&&Unit| unit.anchor.as_deref() != Some(anchor);
     let added = *after.iter().find(|unit| !is_other(unit)).ok_or_else(|| back(PageUnported))?;
@@ -406,7 +447,7 @@ fn only_changed<'a>(
     let words = keys.eq(&asked.categories)
         && (read == *asked || is_same_line)
         && added.relations.is_empty()
-        && added.block_names.is_empty();
+        && added.block_names.iter().all(|name| carried.contains(&name));
     let row = |key: &str| added.metadata.get(key).map(str::to_owned);
     let rows = [&asked.verdict, &asked.check_by, &asked.as_of, &asked.until];
     let form = if is_line { Form::Compact } else { Form::Rich };

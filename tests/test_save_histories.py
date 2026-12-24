@@ -81,9 +81,9 @@ def test_every_kind_occurs_in_each_history(seed: int) -> None:
     wanted = [*histories._DECK, *(f"inside {kind}" for kind in histories._INSIDE), *(f"between {kind}" for kind in histories._BETWEEN)]
     assert [kind for kind in wanted if not found[kind]] == []
     steps = [made.case.steps[save.step] for save in made.saves]
-    asked = Counter(step.tool for step in steps)
-    assert asked.keys() == {*save_route.commands(), "save_source", "manage_memory"}
-    assert [tool for tool, _ in asked.most_common(3)] == ["add_observation", "save_episode", "edit_note"]
+    asked = Counter(save.command for save in made.saves)
+    assert asked.keys() == {*save_route.commands(), "save_source", "manage_memory", "change_records"}
+    assert {command for command, _ in asked.most_common(3)} == {"add_observation", "save_episode", "edit_note"}
     calls = [call for call, step in zip(_shown(made), made.case.steps, strict=True) if step.expect == SAVED]
     remarks = [call[1] for call in calls if call[0] == "add_observation"]
     assert max(Counter(str(remark["note"]) for remark in remarks).values()) >= REMARKS
@@ -98,9 +98,10 @@ def _run(made: History, *, python: dict[int, str] | None = None, apart: int | No
     """The run of a history in which the core made each save that a ported command asked for, but for the steps in ``python``.
     Step ``apart`` differs, and the run ended after step ``reached``."""
     run, ported = Run("open", ROOT, commits=Counter(core=1)), save_route.commands()
+    saves = {save.step for save in made.saves if save.command in ported}
     run.steps.append(Scored(OPENING, "opening", "", ROOT))
     for number, step in enumerate(made.case.steps[:None if reached is None else reached + 1]):
-        by = (python or {}).get(number, None if step.tool in ported else READS)
+        by = (python or {}).get(number, None if number in saves else READS)
         diffs = [Diff("pages.title:value", "python 'a' / candidate 'b'")] if number == apart else []
         run.steps.append(Scored(At(made.case.id, number), "history", step.expect, ROOT, diffs, python_made=by, tool=step.tool))
     return run
@@ -118,9 +119,10 @@ def test_a_run_in_which_the_core_saved_is_no_empty_one() -> None:
 def test_a_core_that_hands_back_more_than_half_is_red() -> None:
     # Python makes such a save in both twins, so a core that does little never differs.
     made = history(1, STEPS)
-    asked = [save.step for save in made.saves if made.case.steps[save.step].tool in save_route.commands()]
-    kept = {next(step for step in asked if made.case.steps[step].tool == tool) for tool in save_route.commands()}
-    kept |= {next(save.step for save in made.saves if save.other)}
+    saves = [save for save in made.saves if save.command in save_route.commands()]
+    asked = [save.step for save in saves]
+    kept = {next(save.step for save in saves if save.command == command) for command in save_route.commands()}
+    kept |= {next(save.step for save in saves if save.other)}
     rest = [step for step in asked if step not in kept]
     more = len(asked) // 2 + 1
     [reason] = _thin(made, _run(made, python=dict.fromkeys(rest[:more], "args_unported")))
@@ -131,7 +133,7 @@ def test_a_core_that_hands_back_more_than_half_is_red() -> None:
 @pytest.mark.parametrize("command", save_route.commands())
 def test_a_ported_command_without_a_save_of_the_core_is_red(command: str) -> None:
     made = history(1, STEPS)
-    python = {save.step: "args_unported" for save in made.saves if made.case.steps[save.step].tool == command}
+    python = {save.step: "args_unported" for save in made.saves if save.command == command}
     [reason] = _thin(made, _run(made, python=python))
     assert reason.startswith(command)
 
@@ -262,6 +264,38 @@ def test_a_title_that_another_hand_frees_within_the_save_still_has_its_file() ->
         same = writer.steps[-1].arguments([])["type"] == page.type
         assert writer.steps[-1].expect == ("DRAFT_DESTINATION_OCCUPIED" if same else SAVED)
         assert len(writer.vault.pages) == (0 if same else 1)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_no_later_step_names_a_page_that_another_one_replaced(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Python refuses to change such a page, so a history that names one ends in a refusal that it did not foresee.
+    name, named = histories._Vault.name, []
+    monkeypatch.setattr(histories._Vault, "name", lambda vault, page: named.append(page.replaced) or name(vault, page))
+    assert histories.kinds(history(seed, STEPS))["replaced_page"] and named and not any(named)
+
+
+def test_a_page_in_the_place_of_another_is_found_when_another_hand_took_its_name() -> None:
+    writer = _met("same_name")
+    [old] = writer.vault.pages
+    assert writer._replaced_page() and writer._other_kind == "same_name"
+    _, taken, new = writer.vault.pages
+    assert old.replaced and new.title == taken.title and writer.steps[-1].expect == SAVED
+    # The product numbers the file, so only the reply tells its name. It gives the older page first.
+    replies = [*_replies(len(writer.steps) - 1), {"paths": ["Folder/old.md", "Folder/new-2.md"]}]
+    assert writer.vault.name(new)(replies) == "Folder/new-2.md"
+
+
+def test_a_row_that_another_hand_changed_within_the_save_is_not_taken_back() -> None:
+    stale = set()
+    for seed in range(8):  # the other hand changes this row, or adds one
+        writer = _met("row", "row")
+        writer.draw.seed(seed)
+        [row] = writer.vault.rows
+        assert writer._retracted_row() and writer._other_kind == "row"
+        stale.add(row in writer.vault.rows)
+        assert writer.steps[-1].expect == ("STALE_ITEM" if row in writer.vault.rows else SAVED)
+        assert (row.version is None) == (row in writer.vault.rows)
+    assert stale == {True, False}
 
 
 @pytest.mark.parametrize(("change", "code"), [
