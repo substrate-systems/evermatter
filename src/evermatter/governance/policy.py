@@ -1681,6 +1681,13 @@ def _followed_stamp(path: Path):
     return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns
 
 
+def files_stamp(vault_root: Path) -> tuple:
+    """The stats of the policy files and of the folders that hold them. A file or a folder that went away and came back
+    has another one, also with the same bytes. No file is read."""
+    root = governance_root(vault_root)
+    return tuple(_followed_stamp(root / kind) for kind in _DOCUMENT_KINDS), _signature(root)
+
+
 def _release_inputs(vault_root: Path, who) -> tuple:
     """What an unproven policy's release compares at fixed cost, whatever the size of the policy."""
     root = governance_root(vault_root)
