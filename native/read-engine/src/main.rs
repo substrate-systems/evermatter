@@ -32,6 +32,7 @@ mod prove;
 mod read;
 mod recall;
 mod records;
+mod registry_reads;
 mod resident;
 mod review;
 mod rows;
