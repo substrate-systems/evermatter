@@ -209,9 +209,11 @@ def loft_vault(root):
     released = {
         ORCHARD: note("Orchard", "Orchard notes."),
         CIDER: note("Cider", "Cider from the [[Orchard]].\n\n- [decision] press the [[Orchard]] apples\n\n"
-                    "## Relations\n\n- relates_to [[Orchard]]"),
+                    "## Relations\n\n- relates_to [[Orchard]]", "exomem_id: 5b0c2f0e-6d3a-4d57-9a51-3f1e8f0a7c21\n"),
     }
     store_vault(root, released, {"Knowledge Base/Notes/Shed/Ledger.md": note("Ledger", "Ledger page.", SECRET_TAG)})
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle, handle.transaction() as tx:
+        tx.execute("INSERT INTO store_unit_ids(id, parent_path, anchor) VALUES ('cider-unit', ?, 'press')", (CIDER,))
 
 
 def exclude_loft(root):
