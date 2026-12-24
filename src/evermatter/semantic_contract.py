@@ -1333,6 +1333,8 @@ class SemanticCorpusContext:
     resolver_link_index: Mapping[str, tuple[str, ...]] | None = field(default=None, repr=False, compare=False)
     #: Obsidian's rule over this snapshot's pages, made on the first link that no earlier step resolves.
     obsidian_rule: list = field(default_factory=list, init=False, repr=False, compare=False)
+    #: Which page authors each fact of `relation_facts`, by identity, made on the first page that a restricted writer judges.
+    fact_authors: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
     #: The prior-path claims its links resolved against when those are not the index's current
     #: ones: a move's after corpus binds the claims its commit leaves (`PriorClaims.with_pages`).
     prior_claims: Any = field(default=None, repr=False, compare=False)
@@ -7371,11 +7373,10 @@ def _derive_relation_facts(
     *,
     target_states: Mapping[str, SemanticPageState] | None = None,
     complete_authored_effects: bool = False,
-    writer_view: tuple[str, Callable[[str], bool]] | None = None,
+    visible: Callable[[str], bool] | None = None,
 ) -> tuple[RelationFact, ...]:
-    """`writer_view` is `(page path, visible)`: that page's targets resolve
-    only over the pages `visible` admits (a writer's own view, see
-    `vault.writer_link_visibility`); every other page resolves over all.
+    """With `visible`, the targets of `states` resolve only over the pages it admits (a writer's own view, see
+    `vault.writer_link_visibility`); without it they resolve over all.
     """
     resolved_states = target_states if target_states is not None else states
     raw_facts: list[dict[str, Any]] = []
@@ -7441,7 +7442,7 @@ def _derive_relation_facts(
                         "reverse": False,
                     }
                 )
-    return _relation_facts_from_rows(root, raw_facts, resolver, registry, resolved_states, writer_view)
+    return _relation_facts_from_rows(root, raw_facts, resolver, registry, resolved_states, visible)
 
 
 def stored_relationship_fact(
@@ -7484,7 +7485,7 @@ def _relation_facts_from_rows(
     resolver: vault.WikilinkResolver | None,
     registry: relation_registry.RelationRegistry,
     resolved_states: Mapping[str, SemanticPageState],
-    writer_view: tuple[str, Callable[[str], bool]] | None,
+    visible: Callable[[str], bool] | None,
 ) -> tuple[RelationFact, ...]:
     from .collection_store import aliases
 
@@ -7505,9 +7506,7 @@ def _relation_facts_from_rows(
                 root,
                 raw["raw_target"],
                 resolver,
-                writer_view[1]
-                if writer_view is not None and state.path == writer_view[0]
-                else None,
+                visible,
                 source_path=state.path,
                 retired=retired,
             )
@@ -7915,6 +7914,23 @@ def is_relation_review_current(
     )
 
 
+def _possible_link_authors(page: SemanticPageState, corpus: SemanticCorpusContext) -> set[str]:
+    """Every page with a relation that reaches `page`, or that would if other pages were absent."""
+    from . import prior_claims as claims_module
+
+    root = corpus.vault_root
+    claims = corpus.prior_claims if corpus.prior_claims is not None else claims_module.current(root)
+    keys = _resolver_dependency_keys(root, {page.path: page.title}) | _resolver_dependency_keys(
+        root, {prior.removesuffix(".md") + ".md": "" for prior in claims_module.changed_priors(claims, claims, (page.path,))}
+    )
+    if not corpus.fact_authors:
+        corpus.fact_authors.update((fact.identity, fact.authored_path) for fact in corpus.relation_facts)
+    reaching = (*corpus.outbound.get(page.path, ()), *corpus.inbound.get(page.path, ()))
+    return {fact.authored_path for fact in reaching} | {
+        corpus.fact_authors[identity] for key in keys for identity in corpus.raw_target_dependencies.get(key, ())
+    }
+
+
 def writer_view_relations(
     page: SemanticPageState,
     corpus: SemanticCorpusContext,
@@ -7926,10 +7942,11 @@ def writer_view_relations(
 
     For the owner, an ungoverned vault, or a page the writer may not see, the
     corpus facts as they stand and `None`. For any other writer judging a page
-    it may see: the page's own targets resolve only over the pages that writer
-    may see, and a fact a page withheld from it authors is dropped, so the
-    judgement reads as it would without those pages. The corpus itself, which
-    also feeds the published graph, keeps every fact.
+    it may see: the page's own targets, and those of every link that could reach
+    it, resolve only over the pages that writer may see, and a fact a page
+    withheld from it authors is dropped, so the judgement reads as it would
+    without those pages. The corpus itself, which also feeds the published
+    graph, keeps every fact.
 
     A caller judging many pages of one corpus passes the writer's `visible`
     (from `vault.writer_link_visibility`) rather than deciding it per page. The
@@ -7948,43 +7965,39 @@ def writer_view_relations(
         return (*outbound, *extra_out), (*inbound, *extra_in), None
     if resolver is None:
         resolver = corpus.link_resolver()
-    own = _derive_relation_facts(
+    authors = sorted(path for path in _possible_link_authors(page, corpus) - {page.path} if visible(path))
+    facts = _derive_relation_facts(
         corpus.vault_root,
-        {page.path: page},
+        {page.path: page, **{path: corpus.pages[path] for path in authors}},
         resolver,
         corpus.registry,
         target_states=corpus.pages,
-        writer_view=(page.path, visible),
+        visible=visible,
     )
-
-    def _kept(facts: Iterable[RelationFact]) -> list[RelationFact]:
-        return [
-            fact for fact in facts if fact.authored_path != page.path and visible(fact.authored_path)
-        ]
-
     return (
-        tuple(
-            sorted(
-                (*_kept(outbound), *(f for f in own if f.logical_source_path == page.path), *extra_out),
-                key=lambda item: item.identity,
-            )
-        ),
-        tuple(
-            sorted(
-                (*_kept(inbound), *(f for f in own if f.logical_target_path == page.path), *extra_in),
-                key=lambda item: item.identity,
-            )
-        ),
+        tuple(sorted(
+            (*(fact for fact in facts if fact.logical_source_path == page.path), *extra_out),
+            key=lambda item: item.identity,
+        )),
+        tuple(sorted(
+            (*(fact for fact in facts if fact.logical_target_path == page.path), *extra_in),
+            key=lambda item: item.identity,
+        )),
         visible,
     )
 
 
-def writer_visible(corpus: SemanticCorpusContext) -> Callable[[str], bool]:
-    """Whether the current writer may see a page; every page for the owner or an ungoverned vault."""
+def _writer_filter(corpus: SemanticCorpusContext) -> Callable[[str], bool] | None:
+    """The pages that the current writer may see; None for the owner or an ungoverned vault."""
     visible = corpus.writer_visibility
     if visible is _DECIDE:
         visible = vault.writer_link_visibility(corpus.vault_root)
-    return visible if callable(visible) else (lambda path: True)
+    return visible if callable(visible) else None
+
+
+def writer_visible(corpus: SemanticCorpusContext) -> Callable[[str], bool]:
+    """Whether the current writer may see a page; every page for the owner or an ungoverned vault."""
+    return _writer_filter(corpus) or (lambda path: True)
 
 
 def writer_authored_facts(
@@ -8013,7 +8026,7 @@ def writer_authored_facts(
         corpus.link_resolver(),
         corpus.registry,
         target_states=corpus.pages,
-        writer_view=(page.path, visible),
+        visible=visible,
     )
     return tuple(sorted((*authored, *stored), key=lambda item: item.identity))
 
@@ -8960,7 +8973,8 @@ def _self_mark_findings(
 
     The type is judged by the entity type's `self_identity` attribute, never by its key. A second holder
     refuses only the write that sets the mark: a mark that two pages already carry is reported by the
-    `owner_page` state, and it blocks no unrelated edit of either page.
+    `owner_page` state, and it blocks no unrelated edit of either page. A restricted writer never sets the
+    mark: an answer that followed from the holder would tell of a page withheld from that writer.
     """
     if page_fields.SHIPPED_IDENTITY_FIELDS.isdisjoint(page.frontmatter):
         return []
@@ -8991,6 +9005,14 @@ def _self_mark_findings(
                 governed_element_identity=identity, resolved_rule=("semantic_contract", name, "entity_type"),
             ))
         if before is not None and before.frontmatter.get(name) is True:
+            continue
+        if _writer_filter(corpus) is not None:
+            findings.append(ContractFinding(
+                code="SELF_MARK_OWNER_ONLY", severity="error", path=page.path, span=None,
+                detail=f"{name}: true marks the owner's own page, and this client cannot set it",
+                remediation=f"Remove {name} from this page. The owner sets it.",
+                governed_element_identity=identity, resolved_rule=("semantic_contract", name, "writer"),
+            ))
             continue
         status_basis = lifecycle_statuses.Basis(corpus.vault_root)
         # A page whose lifecycle class cannot be told holds the mark until someone shows it does not.

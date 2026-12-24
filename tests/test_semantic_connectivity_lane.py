@@ -370,6 +370,53 @@ def test_withheld_generic_target_and_absent_target_have_the_same_quality_feedbac
     assert "RELATION_AUTHORED_ALL_GENERIC" not in {finding["code"] for finding in results[0]}
 
 
+@pytest.mark.parametrize("link", ["guess", "Earlier guess", "Guess"], ids=["stem", "prior-stem", "title"])
+def test_a_link_to_a_new_page_counts_the_same_whether_a_withheld_namesake_makes_it_ambiguous(
+    tmp_path: Path, link: str
+) -> None:
+    """A visible page already links the new page, so only a withheld page of its name could leave it unconnected."""
+    from dataclasses import replace
+
+    from evermatter import prior_claims
+
+    guess = "Knowledge Base/Notes/Insights/guess.md"
+    claims = prior_claims.PriorClaims(tmp_path, False, [("Knowledge Base/Notes/Earlier guess.md", guess, "Earlier guess")])
+    page = _state(tmp_path, guess, _source(title="Guess"))
+    author = _state(
+        tmp_path, "Knowledge Base/Notes/Insights/a.md",
+        _source(title="A", body=_OBS + f"## Relations\n- supports [[{link}]]\n"),
+    )
+    title, stem = ("Guess", "guess") if link != "Earlier guess" else ("Earlier guess", "Earlier guess")
+    withheld = _state(
+        tmp_path, f"Knowledge Base/Notes/Patterns/{stem}.md", _source(title=title, page_type="pattern")
+    )
+
+    def judged(*states: semantic_contract.SemanticPageState, visible) -> list[str]:
+        corpus = replace(
+            semantic_contract.SemanticCorpusContext.from_states(
+                tmp_path, states, registry=relation_registry.core_registry(),
+                identity_census=semantic_contract.StableIdentityCensus(
+                    tuple(semantic_contract.StableIdentityEntry(state.path, None) for state in states)
+                ),
+                prior_claims=claims,
+            ),
+            writer_visibility=visible,
+        )
+        result = semantic_contract.evaluate(
+            before=None, after=page, operation="create", mode="precommit",
+            before_contracts=_contracts(), after_contracts=_contracts(),
+            before_corpus=corpus, after_corpus=corpus,
+        )
+        return [finding.code for finding in result.findings]
+
+    hides = lambda path: path != withheld.path  # noqa: E731
+    absent = judged(page, author, visible=hides)
+    assert judged(page, author, withheld, visible=hides) == absent
+    assert "RELATION_DISPOSITION_MISSING" not in absent
+    # The owner's own vault does hold the ambiguity, so the owner's answer keeps it.
+    assert "RELATION_DISPOSITION_MISSING" in judged(page, author, withheld, visible=None)
+
+
 def test_a_restricted_writers_links_resolve_over_one_resolver_however_many_pages_it_judges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
