@@ -28,9 +28,10 @@ def linked(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     }.items():
         (vault / rel).parent.mkdir(parents=True, exist_ok=True)
         (vault / rel).write_text(text, encoding="utf-8")
-    (vault / ACCESS_FILE).symlink_to(vault / KB / "Notes/Rules/deep/rules.yaml")
     writer = grant_writer(vault, tmp_path, monkeypatch, writable_paths=["**"], capture_paths=[KB])("external")
     prepare_vault(vault)
+    # The helper accepts no vault that holds a link, so the owner makes it afterwards.
+    (vault / ACCESS_FILE).symlink_to(vault / KB / "Notes/Rules/deep/rules.yaml")
     assert access.access_tier(vault, HIDDEN) == access.TIER_EXCLUDED
 
     def ask(who: str, **arguments):
