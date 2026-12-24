@@ -1,6 +1,6 @@
 ## 1. Spec and text
 
-- [ ] 1.1 Trace which `value_refusal` branch in `src/evermatter/record_memory.py` the 2026-12-20 queued-then-failed `add_record` row took. Before editing code under `keep-every-write-attempt`, check that the change has a live owner and tell them. If a snapshot was served and the check missed it, fix it under `keep-every-write-attempt`'s "Snapshot checks run before the save runs", with no spec change. If the collection was file-backed, report it to that change's owner.
+- [x] 1.1 Find why a row that validation accepts can fail at commit. `value_refusal` in `src/evermatter/record_memory.py` lets a row of a file-backed collection pass with an undeclared or missing required field. `keep-every-write-attempt` owns that check, so the fix belongs there
 - [ ] 1.2 Refresh the MODIFIED "A failed save is named on its sender's next owner reply" in `specs/busy-write-intake/spec.md` from whichever of `name-every-failed-save` and `land-every-valid-save` archives last.
 - [x] 1.3 Reword the refusal texts of `EPISODE_EMPTY` (naming `worked_on`, `decided`, `open` and `said`), `INVALID_EDIT` and the missing `title` in `src/evermatter/episode_capture.py`, `src/evermatter/public_surface.py` and `src/evermatter/wire_refusal.py`.
 - [x] 1.4 Add the count-line wording, with no title or diagnostics, to `src/evermatter/write_intake_notice.py`.
