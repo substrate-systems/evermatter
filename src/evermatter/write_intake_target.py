@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-from . import collection_profiles, collection_refs, memory_refs, operation_entries, page_ids
+from . import collection_profiles, collection_refs, memory_refs, operation_entries, page_ids, vault
 from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,8 @@ Verdict = Literal["match", "absent", "unknown"]
 #: one value, and None where no item could be derived: no lookup matches that row.
 Key = tuple[str, str | None]
 WHOLE = ""
+#: The collection part of an add that starts its own collection. A collection id is a UUID, so none begins so.
+FIRST_ROW = "new:"
 
 
 def key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
@@ -96,6 +98,20 @@ def _row_key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
         derived = derive(manifest, sent) if isinstance(sent, Mapping) else None
         head = page_ids.part_head(derived) if derived else None
     return manifest.collection_id, head
+
+
+def first_row_key(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> Key | None:
+    """The key of an add that starts its own collection: the title it gives, and the values of its declared natural key.
+
+    A refused add of this kind has no collection id, because the collection does not exist. The add that lands has
+    both keys, so it finds the refused one by this key.
+    """
+    title, item, declared = leaf.get("collection"), leaf.get("item"), leaf.get("new_collection")
+    names = declared.get("natural_key") if isinstance(declared, Mapping) else None
+    if (custody.effect != "append" or not isinstance(title, str) or not isinstance(item, Mapping)
+            or not isinstance(names, list) or not names or any(item.get(str(name)) is None for name in names)):
+        return None
+    return f"{FIRST_ROW}{vault.title_key(title)}", _text(sorted([str(name), item[str(name)]] for name in set(map(str, names))))
 
 
 def _text(value: Any) -> str | None:
