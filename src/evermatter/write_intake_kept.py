@@ -1750,17 +1750,22 @@ def _waits_in_queue(conn: sqlite3.Connection, intake_id: str) -> bool:
     if origin is not None and conn.execute(
         f"SELECT 1 FROM intake WHERE origin = ? AND {waiting}", (origin, intake_id)).fetchone() is not None:
         return True
-    if row["claim"] is None:
+    if row["claim"] is None or row["command"] != "edit_memory":
         return False
     # The queue files an edit under the JSON that came, and its claim covers the normalised form, so compare payloads.
     command = resolve_command(row["command"], commands.PRODUCT_COMMANDS)
-    return command is not None and any(
-        write_intake_access.recorded_scope(json.loads(queued["principal"])) == row["scope"]
-        and writer_lease.takes_claim(row["claim"], command, json.loads(queued["arguments"]))
-        for queued in conn.execute(
-            f"SELECT arguments, principal FROM intake WHERE command = ? AND arguments IS NOT NULL AND {waiting}",
-            (row["command"], intake_id))
-    )
+
+    def same(queued: Mapping[str, Any]) -> bool:
+        try:
+            principal, arguments = json.loads(queued["principal"]), json.loads(queued["arguments"])
+            return (write_intake_access.recorded_scope(principal) == row["scope"]
+                    and writer_lease.takes_claim(row["claim"], command, arguments))
+        except (ValueError, TypeError, AttributeError, KeyError):
+            return False  # a damaged row never runs, so it is nobody's resend
+
+    return command is not None and any(same(queued) for queued in conn.execute(
+        f"SELECT arguments, principal FROM intake WHERE command = ? AND arguments IS NOT NULL AND {waiting}",
+        (row["command"], intake_id)))
 
 
 def files_sent(conn: sqlite3.Connection, intake_id: str) -> tuple[int, bool]:
