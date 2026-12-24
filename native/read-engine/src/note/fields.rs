@@ -24,7 +24,7 @@ use crate::derive::unicode::{casefold, strip};
 use crate::derive::value::V;
 use crate::edge::text::patched::{patched, reads_alike, Value};
 use crate::json::J;
-use crate::protocol::Reason::{ArgsUnported, PageUnported};
+use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported};
 use crate::save::plan::Plan;
 use crate::save::{Refusal, Request};
 
@@ -139,7 +139,12 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let call = read(&request.args, rules, kept)?;
     settled(store, inputs, rules)?;
     let names = Resolver::over(store, inputs, rules)?;
-    let held = Held::load(store, inputs, names.page(&call.note)?)?;
+    let path = names.page(&call.note)?;
+    // Python finds no file at a path without its ending here, although every other edit does.
+    let name = strip(&call.note);
+    let is_bare = path.strip_suffix(".md").is_some_and(|bare| bare == name || bare == inputs.layout.join(name));
+    require(!is_bare, NameUnresolved)?;
+    let held = Held::load(store, inputs, path)?;
     let [_, mut second] = clock(&request.given)?;
     if let Some(preview) = &call.review {
         second = preview.stamp(request.given.at_ns)?.to_owned();

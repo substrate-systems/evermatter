@@ -125,7 +125,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     require(!units.is_empty() || !note_type(&after, rules)?.1.is_compiled, PageUnported)?;
     let id = &note.id;
     let is_reviewed_so = |text: &str| reviewed(text) == text;
-    // `Sides::plan` looks for the decisions of a page that takes a review by the hash of the text as it stands.
+    // `Sides::plan` finds the decisions of a page that takes a review only where the text is as a review reads it.
     let finds_all = is_reviewed_so(&held.text.stored) && is_reviewed_so(&new.text.stored);
     require(finds_all || !is_reviewed(&after, rules)? || !is_decided(store, rules, id)?, PageUnported)?;
     let note = Note { rules, inputs, side: &note, units: &units };

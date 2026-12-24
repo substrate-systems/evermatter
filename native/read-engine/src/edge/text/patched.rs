@@ -88,7 +88,7 @@ pub fn patched(stored: &str, field: &str, value: &Value, at: &str) -> Option<Bod
 const UPDATED: &str = "updated";
 
 /// Every field but the one that is set and the time of the save.
-fn others<'a>(fields: &'a V, field: &str) -> Vec<&'a (V, V)> {
+pub(super) fn others<'a>(fields: &'a V, field: &str) -> Vec<&'a (V, V)> {
     let V::Map(fields) = fields else { return Vec::new() };
     let is_other = |name: &V| name.as_str().is_none_or(|name| name != field && name != UPDATED);
     fields.iter().filter(|(name, _)| is_other(name)).collect()
