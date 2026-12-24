@@ -733,10 +733,16 @@ def bound_companion(
 ) -> tuple[str, dict[str, object], bytes] | None:
     """Return the first companion candidate whose pointer fields all name this original.
 
-    A malformed candidate raises UnicodeError or FrontmatterError; each caller decides what it means.
+    A malformed candidate raises UnicodeError or FrontmatterError; each caller decides what it means. The access
+    file has no companion: a page that names it must not let a job replace, move or erase the
+    rules. The cost falls on an owner who describes the access file in a page: its hash and a
+    stored copy are not used.
     """
+    from . import access
     from .vault import parse_frontmatter
 
+    if access.holds_access_rules(vault, relative):
+        return None
     for companion, data in companion_candidates(vault, relative, companions=companions):
         fields, _body, marker = parse_frontmatter(data.decode("utf-8"), custody=True)
         if marker is not None and bound_path(fields) == relative:

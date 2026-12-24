@@ -30,7 +30,9 @@ import functools
 import hashlib
 import json
 import logging
+import os
 import posixpath
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -139,6 +141,67 @@ ACCESS_FILENAME = "_access.yaml"
 
 def access_config_path(vault_root: Path) -> Path:
     return managed_root(vault_root) / ACCESS_FILENAME
+
+
+def holds_access_rules(vault_root: Path, rel_path: str) -> bool:
+    """Whether `rel_path` reaches the place of the access file: the file, any other name of it, or a path through it.
+
+    While the file is there, the disk says whether both are one file, whatever they are called. An empty place has
+    nothing to compare, and a file or a folder in it would set rules or close every page, so `_leads_to` asks for
+    the folder and the name. When the file is a link, it asks the same about the place that the link leads to.
+
+    A page that the store serves is not looked for on the disk, since a request reads such a page from the store alone.
+    """
+    from .vault_store import read as store_read  # It imports modules that import this one.
+
+    root, rules = Path(vault_root), access_config_path(vault_root)
+    if _leads_to(root, rel_path, rules):
+        return True
+    if not store_read.serves(root, rel_path):
+        try:
+            if (root / rel_path).samefile(rules):
+                return True
+        except (OSError, ValueError):  # One of the two is not there.
+            pass
+    if not rules.is_symlink():
+        return False
+    try:
+        return _leads_to(root.resolve(), rel_path, rules.resolve())
+    except (OSError, RuntimeError, ValueError):  # The link leads to itself or to another drive.
+        return False
+
+
+def _leads_to(root: Path, rel_path: str, file: Path) -> bool:
+    """Whether a step of `rel_path` has the folder of `file` and a name that some disk could open as its name.
+
+    Every step counts, also one that `..` leaves again: a writer that makes each folder on its way makes that one.
+    """
+    steps = rel_path.replace("\\", "/").split("/")
+    name = _letters(file.name)
+    return any(
+        _letters(step) == name and _is_folder(root, "/".join(steps[:at]), file.parent)
+        for at, step in enumerate(steps)
+    )
+
+
+def _letters(name: str) -> str:
+    """The ASCII letters and digits of `name`, without its case and without a Windows stream behind a colon.
+
+    Disks fold or ignore many other characters, and no two disks the same ones, so none of them counts.
+    """
+    folded = unicodedata.normalize("NFKD", name).casefold().split(":", 1)[0]
+    return "".join(char for char in folded if char.isascii() and char.isalnum())
+
+
+def _is_folder(root: Path, rel_path: str, folder: Path) -> bool:
+    """Whether `rel_path` is `folder`, for the disk or as another disk could read its text."""
+    try:
+        if (root / rel_path).samefile(folder):
+            return True
+    except (OSError, ValueError):
+        pass
+    asked, wanted = posixpath.normpath(rel_path), os.path.relpath(folder, root).replace(os.sep, "/")
+    return [_letters(part) for part in asked.split("/")] == [_letters(part) for part in wanted.split("/")]
 
 
 def _load_config(vault_root: Path) -> dict[str, list[str]]:
