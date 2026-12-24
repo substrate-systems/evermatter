@@ -122,7 +122,7 @@ The check SHALL name a file that is not proven kept once more at a later Stop, a
 
 ### Requirement: Files that only the reply names keep a pace
 
-Files that only the main reply names SHALL continue a turn at most once per cooldown of the capture reminder. Those that wait SHALL be named together at the first Stop after it, or with any other reminder that continues the turn before. Files that a helper's report names SHALL NOT wait for a cooldown.
+Files that only the main reply names SHALL continue a turn at most once per cooldown of the capture reminder. Those that wait SHALL be named together at the first Stop after it, or with a capture reminder or an episode ask that continues a turn before. Files that a helper's report names SHALL NOT wait for a cooldown.
 
 #### Scenario: Each reply names a new file
 

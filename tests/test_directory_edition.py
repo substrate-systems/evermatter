@@ -44,8 +44,13 @@ def test_the_file_reference_promises_no_more_removal_than_a_save_does() -> None:
     kept = "password: tide-lamp-42"
     assert capture_redaction.redact(kept) == capture_redaction.Redaction(kept, ())
     words = " ".join(directory_edition.FILE_ROUTES.split())
-    assert "Never keep a password, a PIN, a card security code or a live key, by any route." in words
+    assert "Never keep a payment card number, a card security code, a PIN, a password or a live key, by any route." in words
     assert "it keeps a short password as written" in words
+
+
+def test_a_failed_link_is_not_reported_as_evermatter_being_down() -> None:
+    text = flat("references/tools.md")
+    assert "read `if_transfer_fails` in the reply before you report it" in text and "never report it as down" in text
 
 
 @pytest.mark.parametrize("name", [

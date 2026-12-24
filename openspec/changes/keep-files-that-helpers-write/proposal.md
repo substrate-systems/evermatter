@@ -13,7 +13,7 @@ Four rules cause this together:
 
 - **A file check at the end of a turn.** On Claude Code, the Stop hook reads the last message of each helper that finished since its last look, and the reply itself. It decides after the older checks and in a fixed time, so it never holds them back. Files that they name count when they changed during that work, and so do files of the same type beside a file that a helper names.
 - **One short reminder.** It gives folders, counts, a few names, and the path of a private file that lists them all. It says how to keep them, and it covers an outside page or paper that a conclusion cites.
-- **Files that only the reply names keep a pace.** They continue a turn at most once per cooldown of the capture reminder, so an assistant that writes and names a file in each reply is not held each time.
+- **Files that only the reply names keep a pace.** They continue a turn at most once per cooldown of the capture reminder, which is 300 seconds at `balanced` and 60 at `maximal`. An assistant that writes and names a file in each short reply is not held each time. When each turn takes longer than the cooldown, each one is held.
 - **Only proof silences a file.** A file whose storage no reply proves is named once more at a later Stop, then never again. An upload ticket is no longer a save, also for the existing capture reminder.
 - **The engagement level decides whether the check runs, and `saving_without_asking` whether the agent saves.** At `off` and `light` the check is silent. The hook does not read `saving_without_asking`. At `balanced` or `maximal` with that setting off, the turn still continues once and the reminder points the agent at the setting.
 - **The adoption rule changes.** A helper's report that the work rests on is kept. Drafts and variants stay ephemeral.
@@ -22,7 +22,7 @@ Four rules cause this together:
 
 - **A file inside a git working tree is never named**, tracked or not, because every coding helper creates files there. Research reports that helpers write into a repository are still lost to memory.
 - A folder whose git directory lives elsewhere, such as a home folder with a dotfiles repository, does not look like a working tree. To detect it, the hook would have to run git. Hidden files and folders are left out, which covers most of such a tree.
-- Only Claude Code has the check. This change alters no served skill or reply text. The changed adoption rule therefore binds the agent for a helper's report only where the check runs. Other clients need a sentence in the skill, which is a later change of its own.
+- Only Claude Code has the check. This change alters no served skill or reply text. The changed adoption rule binds the agent on every client, and the hook only reinforces it. Until the served skill says the rule, an agent on another client is not told, so task 4.4 keeps this change open.
 - A report that names only the folder of its files ("all three are in this folder") gives no reminder.
 - A path with spaces that stands in a report without double quotes or backticks is not recognised. A file on a network path is never looked at.
 
@@ -37,6 +37,6 @@ Not in this change: a new hook registration, a new server operation and a new up
 
 ## Impact
 
-- Specs: `agent-bootstrap-contract` (six added requirements) and `generated-artifact-adoption` (one modified, one added).
+- Specs: `agent-bootstrap-contract` (seven added requirements) and `generated-artifact-adoption` (one modified, one added).
 - Code: `src/evermatter/_hooks/evermatter_capture_nudge.py`, a few lines in `evermatter_tool_result.py` and `evermatter_retrieve_nudge.py` beside it, and the generated plugin copies.
 - Size: about 360 added lines of hook code, comments and blank lines included, and about 730 lines of tests and cases.
