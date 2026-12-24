@@ -8,12 +8,13 @@ not exist inside a unit test. Everything else is the real module.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from evermatter import capture_sweep
+from evermatter import capture_sweep, request_budget
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -294,6 +295,41 @@ def test_unresolved_wikilinks_become_unpaged_mentions(tmp_path: Path) -> None:
     found = capture_sweep.hints(page, _corpus(tmp_path))
 
     assert found["unpaged_mentions"] == ["Venue booking system", "Client meeting"]
+
+
+def test_the_reminder_leaves_without_names_that_are_not_ready_in_time(
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock, tmp_path: Path
+) -> None:
+    """The reply waits for the reminder, and a name that no page answers to asks for a read of every Entity. In a vault
+    with many, that read decided how long the first save after a pause takes."""
+    _caller(monkeypatch, **HTTP_PRINCIPAL)
+    corpus = _corpus(tmp_path, entries=(("Knowledge Base/Notes/Insights/Tide table.md", "Tide table"),))
+    entities = [f"Knowledge Base/Entities/Organizations/Invented firm {number}.md" for number in range(30)]
+    corpus.pages = {path: SimpleNamespace(path=path, frontmatter={}) for path in entities}
+    made, read = capture_sweep._RegistryPage, []
+
+    def slowly(path: str, frontmatter: dict) -> object:
+        read.append(path)
+        time.sleep(0.02)
+        return made(path, frontmatter)
+
+    monkeypatch.setattr(capture_sweep, "_RegistryPage", slowly)
+    ref = "exomem://memory/00000001-0000-4000-8000-000000000000"
+    pause = capture_sweep.note_write(tmp_path, ref=ref)
+
+    def reminder(name: str, seconds: float | None) -> tuple[dict, int]:
+        read.clear()
+        page = _page("Knowledge Base/Notes/Insights/Harbour.md", ((name, 4),))
+        limit = None if seconds is None else request_budget.RequestBudget(seconds=seconds)
+        return capture_sweep.advisory(tmp_path, pause, page_state=page, corpus=corpus, names_limit=limit), len(read)
+
+    bare, unread = reminder("Tide table", None)
+    assert (bare["boundary"], bare["written_recently"]) == ("quiet-interval", [ref])
+    assert unread == 0, "no Entity is read for a name that a page answers to"
+    assert reminder("Venue booking system", None) == ({**bare, "unpaged_mentions": ["Venue booking system"]}, 30)
+    late, begun = reminder("Venue booking system", 0.1)
+    assert late == bare
+    assert begun <= 6, "the read stops at the limit, not at its end"
 
 
 def test_a_resolved_wikilink_is_not_an_unpaged_mention(tmp_path: Path) -> None:
