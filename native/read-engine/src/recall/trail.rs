@@ -20,7 +20,7 @@ use crate::read::Reader;
 use crate::search::pages::Pages;
 
 use super::anchors::{self, Anchor, Anchors};
-use super::catalogue::{self, Lag, Row, COLLECTION};
+use super::catalogue::{self, Lag, Row, World, COLLECTION};
 use super::resolve;
 use super::text::unlinked;
 use super::tokens::{name, run, tokens};
@@ -178,6 +178,14 @@ impl Trail {
             .get(&row.id)
             .is_some_and(|now| status.as_ref() == Some(&now.lifecycle) && row.title == unlinked(&now.title));
         if same { Ok(()) } else { Err(self.reason) }
+    }
+
+    /// Refuse when an item of a plan that is off the map is not as the store has it. Python looks at each of them,
+    /// because one that was opened again belongs on the map.
+    pub fn off_the_map(&self, world: &World, catalogue: &Connection, anchors: &Anchors) -> Result<(), Reason> {
+        let mapped: HashSet<&String> = world.map.iter().map(|row| &row.id).collect();
+        let mut plans = world.named.iter().filter(|(name, row)| row.anchor_kind == PLAN && **name == row.id);
+        plans.try_for_each(|(id, row)| if mapped.contains(id) { Ok(()) } else { self.stands(row, catalogue, anchors) })
     }
 
     /// Refuse a turn that may name a changed page: one word of a name is enough, because Python knows the names that

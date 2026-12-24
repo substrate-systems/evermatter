@@ -35,6 +35,9 @@ impl Part for Index {
         let reserve = (((packet + draft.reserved) as f64 * recall.frame.slice.share) as i64).min(described.max(0));
         let held = recall.asked.token.map.as_ref();
         let (graph, stale) = (&recall.graph, recall.trail.is_some());
+        if let Some(trail) = &recall.trail {
+            trail.off_the_map(&recall.world, recall.catalogue, &recall.anchors)?;
+        }
         let map = map(&recall.world, spelling, graph, held, stale, described - reserve, |row| recall.state(row))?;
         for (row, state) in &map.lines {
             recall.serves(draft, row, state.as_ref(), spelling.line(row, state.as_ref()))?;
