@@ -2573,6 +2573,13 @@ def capture_source_correction(
         raise source_capture.SourceCaptureError(
             "SOURCE_HASH_MISMATCH: expected_sha256 differs from the stored original this correction reuses"
         )
+    unreadable = (
+        "SOURCE_ORIGINAL_CHANGED: the stored original of this Source cannot be read; "
+        "correct it with the corrected file instead"
+    )
+    # The card can be released while its original is not: a copy would then hand out the withheld bytes.
+    if not source_corrections.may_read(vault_root, stored):
+        raise ValueError(unreadable)
     descriptor, name = tempfile.mkstemp(prefix="exomem-correction-", suffix=Path(str(filename)).suffix)
     staged_path = Path(name)
     digest = hashlib.sha256()
@@ -2587,10 +2594,7 @@ def capture_source_correction(
                 size += len(chunk)
     except (OSError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError):
         staged_path.unlink(missing_ok=True)
-        raise ValueError(
-            "SOURCE_ORIGINAL_CHANGED: the stored original of this Source cannot be read; "
-            "correct it with the corrected file instead"
-        ) from None
+        raise ValueError(unreadable) from None
     if digest.hexdigest() != recorded:
         staged_path.unlink(missing_ok=True)
         raise ValueError(

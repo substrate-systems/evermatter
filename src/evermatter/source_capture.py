@@ -9,7 +9,7 @@ import json
 import os
 import sqlite3
 import stat
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from typing_extensions import TypedDict
 
-from . import indexes, memory_refs, note_types, source_taxonomy, vault
+from . import indexes, memory_refs, note_types, request_budget, source_taxonomy, vault
 from .kbdir import managed_join
 
 
@@ -198,11 +198,20 @@ class CapturePageInput:
     bindings: tuple[tuple[str, str, int, bool], ...]
 
 
+def binding_card_names(target: str) -> tuple[str, ...]:
+    """The names from which a card binds the Markdown original at `target`, the usual one first."""
+    from .client_artifacts import _expected_companion_paths
+    from .governance import raw_protection
+    from .preserve import _sidecar_path
+
+    usual = _sidecar_path(Path(target), protected=raw_protection.marked(target)).as_posix()
+    others = (page.as_posix() for page in _expected_companion_paths(PurePosixPath(target), lane="source"))
+    return tuple(dict.fromkeys((usual, *others)))
+
+
 def capture_page_input(root: Path, path: str, data: bytes) -> CapturePageInput:
     """Parse one publisher-owned original, including companion descriptor validation."""
-    from .client_artifacts import _expected_companion_paths
-    from .governance import companions, raw_protection
-    from .preserve import _sidecar_path
+    from .governance import companions
     from .semantic_contract import _freeze
 
     fields: dict = {}
@@ -232,9 +241,7 @@ def capture_page_input(root: Path, path: str, data: bytes) -> CapturePageInput:
                     continue
                 if Path(target).suffix.lower() != ".md":  # Canonical page format.
                     continue
-                owners = tuple(p.as_posix() for p in _expected_companion_paths(PurePosixPath(target), lane="source"))
-                evidence_owner = _sidecar_path(Path(target), protected=raw_protection.marked(target)).as_posix()
-                valid = (path in owners or path == evidence_owner) and isinstance(digest, str) and type(size) is int and size >= 0
+                valid = path in binding_card_names(target) and isinstance(digest, str) and type(size) is int and size >= 0
                 if valid and governed:
                     try:
                         companions.classify_proposed_sibling(target, artifact_sha256=digest, artifact_size=size, companion=data)
@@ -453,11 +460,12 @@ def entry_at(target: Path) -> os.stat_result | None:
         raise
 
 
-def excluded_raw_pages_holding(root: Path, identity: str) -> list[str]:
-    """The raw pages in folders that the scan rule excludes, such as `_archive`, that claim `identity`.
+def excluded_raw_pages_holding(root: Path, identities: Collection[str]) -> dict[str, list[str]]:
+    """The raw pages in folders that the scan rule excludes, such as `_archive`, by the wanted id that each claims.
 
-    The index of identities has no row for these. The raw lanes are listed, and no page outside such a folder is
-    read. A page that cannot be read claims nothing here: one damaged page never decides about another.
+    The index of identities has no row for these. The raw lanes are listed once for all ids, and no page outside
+    such a folder is read, so the work does not depend on the ids. A page that cannot be read claims nothing here:
+    one damaged page never decides about another. A long look ends with its request.
     """
     from .collection_store import connection
     from .vault_store import mode, read
@@ -470,28 +478,39 @@ def excluded_raw_pages_holding(root: Path, identity: str) -> list[str]:
     def on_disk() -> Iterator[str]:
         for lane in lanes:
             for folder, _directories, files in os.walk(root / lane):
+                request_budget.checkpoint()
                 below = Path(folder).relative_to(root).as_posix()
                 yield from filter(excluded, (f"{below}/{name}" for name in files))
 
-    def claims(path: str) -> bool:
+    def claimed(path: str) -> str | None:
+        request_budget.checkpoint()
         try:
             info = entry_at(root / path)
-            return info is not None and memory_refs.claimed_id(
-                path, vault.read_bounded_guarded_bytes(root, path, limit=info.st_size)[0]) == identity
+            return None if info is None else memory_refs.claimed_id(
+                path, vault.read_bounded_guarded_bytes(root, path, limit=info.st_size)[0])
         except (OSError, vault.PathGuardError):
-            return False
+            return None
 
+    def stored(view: read.StoreSnapshot) -> Iterator[tuple[str, str | None]]:
+        for lane in lanes:
+            for page in view.pages(f"{lane}/"):
+                request_budget.checkpoint()
+                if excluded(page.path) and page.frontmatter_json is not None:
+                    yield page.path, memory_refs.read_identity(json.loads(page.frontmatter_json)).id
+
+    found: dict[str, list[str]] = {}
     try:
         if mode.store_mode_for_reads(root):
             with read.snapshot(root) as view:
-                return [
-                    page.path for lane in lanes for page in view.pages(f"{lane}/")
-                    if excluded(page.path) and page.frontmatter_json is not None
-                    and memory_refs.read_identity(json.loads(page.frontmatter_json)).id == identity
-                ]
+                holders = list(stored(view))
+        else:
+            holders = [(path, claimed(path)) for path in on_disk()]
     except (sqlite3.Error, connection.CollectionStoreError) as error:
         raise SourceCaptureError(LOOKUP_INCOMPLETE) from error
-    return sorted(filter(claims, on_disk()))
+    for path, identity in sorted(holders):
+        if identity is not None and identity in identities:
+            found.setdefault(identity, []).append(path)
+    return found
 
 
 def _raw_page_reader(root: Path, scope: ExitStack) -> Callable[[str], bytes | None]:

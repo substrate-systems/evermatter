@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import sys
 import threading
@@ -25,12 +26,14 @@ from evermatter import (
     guarded_notes,
     memory_refs,
     move_file,
+    request_budget,
     schema,
     semantic_contract,
     source_capture,
     source_corrections,
 )
 from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
 from evermatter.governance import egress, membership, policy, principal
 from evermatter.init import init_vault
@@ -82,9 +85,9 @@ def _before_the_rename(original: str) -> str:
 
 
 def _pair(number: int, original: str, *, outdated: bool = False) -> Pages:
-    data = f"---\ntags: [sealed]\n---\n# Survey {number}\n\nThe invented pier was measured.\n".encode()
+    data = f"---\nexomem_id: {_identity(number)}\ntags: [sealed]\n---\n# Survey {number}\n\nThe invented pier was measured.\n".encode()
     recorded = _before_the_rename(original) if outdated else original
-    return {original: data, _notes(original): _card(number, recorded, data)}
+    return {original: data, _notes(original): _card(number + 100_000, recorded, data)}
 
 
 def _stock(pages: int, *, outdated: bool = True) -> Pages:
@@ -172,6 +175,24 @@ def _correct_metadata(root: Path, path: str, data: bytes) -> dict:
         root, schema.load_source_schema(root), title="Pier survey", source_kind="session",
         correction=_correction(path, data),
     )
+
+
+def _withhold_unless(monkeypatch: pytest.MonkeyPatch, released: Callable[[str], bool]) -> None:
+    """A restricted caller to whom the policy releases only what `released` says."""
+    monkeypatch.setattr(egress, "caller_restricted", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(source_corrections, "_authorizer", lambda _root: released)
+
+
+def _seal(root: Path, scope: str) -> None:
+    """A policy scope that withholds what it selects from every audience but the owner."""
+    governance = vault_module.kb_root(root) / "_Governance"
+    for folder, text in (
+        ("scopes", f"governance_version: 1\nid: {SCOPE}\nname: Sealed\n{scope}\n"),
+        ("rules", f'governance_version: 1\nid: {RULE}\nscope_ids: ["{SCOPE}"]\naudience: external\nceiling: 0\n'),
+    ):
+        (governance / folder).mkdir(parents=True, exist_ok=True)
+        (governance / folder / "sealed.yaml").write_text(text)
+    _forget_policy()
 
 
 def _forget_policy() -> None:
@@ -373,29 +394,39 @@ def test_a_card_that_moved_without_its_file_is_never_told_to_name_its_own_folder
     if beside != "nothing":
         _keep_file(root, original, b"measured" if beside == "withheld" else b"another file")
     if beside == "withheld":
-        monkeypatch.setattr(source_corrections, "_authorizer", lambda _root: lambda path: path != original)
+        _withhold_unless(monkeypatch, lambda path: path != original)
     with pytest.raises(ValueError, match="^SOURCE_CORRECTION_CONTENT_REQUIRED: ") as caught:
         _correct_metadata(root, f"{original}.md", data)
     assert original not in str(caught.value)
 
 
-@pytest.mark.parametrize("beside", ["nothing", "other bytes", "withheld"])
+@pytest.mark.parametrize("beside", ["nothing", "other bytes"])
 def test_the_card_of_a_markdown_original_that_is_not_beside_it_keeps_its_path(
-    root: Path, put: Put, monkeypatch: pytest.MonkeyPatch, beside: str
+    root: Path, put: Put, beside: str
 ) -> None:
     survey = f"{SOURCES}/survey.md"
     pages = _pair(5, survey, outdated=True)
     if beside == "nothing":
         del pages[survey]
-    elif beside == "other bytes":
-        pages[survey] += b"A later line.\n"
     else:
-        monkeypatch.setattr(source_corrections, "_authorizer", lambda _root: lambda path: path != survey)
+        pages[survey] += b"A later line.\n"
     put(pages)
     with pytest.raises(ValueError, match="^SOURCE_CARD_OUTDATED: ") as caught:
         source_corrections.prepare_correction(root, _correction(_notes(survey), pages[_notes(survey)]))
     assert repr(_before_the_rename(survey)) in str(caught.value)
     assert "sets evidence_file" not in str(caught.value) and survey not in str(caught.value)
+
+
+def test_a_withheld_original_beside_its_outdated_card_is_not_told(
+    root: Path, put: Put, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nothing stands where the card says, so no release can be decided there and a restricted caller hears nothing.
+    survey = f"{SOURCES}/survey.md"
+    pages = _pair(5, survey, outdated=True)
+    put(pages)
+    _withhold_unless(monkeypatch, lambda path: path != survey)
+    with pytest.raises(source_corrections.SourceCorrectionUnavailable, match=GENERIC):
+        source_corrections.prepare_correction(root, _correction(_notes(survey), pages[_notes(survey)]))
 
 
 @pytest.mark.parametrize("withheld", ["the card", "the page"])
@@ -405,7 +436,7 @@ def test_a_withheld_page_is_never_named(
     data = _source(1)
     put({LEDGER: data, _notes(LEDGER): _card(2, _before_the_rename(LEDGER), data)})
     hidden = _notes(LEDGER) if withheld == "the card" else LEDGER
-    monkeypatch.setattr(source_corrections, "_authorizer", lambda _root: lambda path: path != hidden)
+    _withhold_unless(monkeypatch, lambda path: path != hidden)
     with pytest.raises(source_corrections.SourceCorrectionUnavailable) as caught:
         source_corrections.prepare_correction(root, _correction(LEDGER, data))
     with pytest.raises(source_corrections.SourceCorrectionUnavailable) as absent:
@@ -433,7 +464,7 @@ def _refusals_of_a_card(root: Path, put: Put, name: str, number: int) -> dict[st
 def test_a_withheld_original_reads_alike_changed_and_missing(
     root: Path, put: Put, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(source_corrections, "_authorizer", lambda _root: lambda path: path.endswith("-notes.md"))
+    _withhold_unless(monkeypatch, lambda path: path.endswith("-notes.md"))
     said = _refusals_of_a_card(root, put, "survey", 5)
     assert said["changed"] == said["missing"] == f"SourceCorrectionUnavailable: {source_corrections._NAMES_NO_SOURCE}"
 
@@ -446,16 +477,10 @@ def test_a_readable_original_that_changed_or_is_gone_names_its_card(root: Path, 
 
 
 @pytest.mark.parametrize("scope", ['paths: ["Sources/Sessions/survey-changed.md", "Sources/Sessions/survey-missing.md"]',
-                                   'tags: ["sealed"]'])
+                                   'tags: ["sealed"]',
+                                   f'refs: ["exomem://memory/{_identity(5)}", "exomem://memory/{_identity(6)}"]'])
 def test_a_policy_that_withholds_the_original_tells_nothing_of_it(root: Path, put: Put, scope: str) -> None:
-    governance = vault_module.kb_root(root) / "_Governance"
-    for folder, text in (
-        ("scopes", f"governance_version: 1\nid: {SCOPE}\nname: Sealed\n{scope}\n"),
-        ("rules", f'governance_version: 1\nid: {RULE}\nscope_ids: ["{SCOPE}"]\naudience: external\nceiling: 0\n'),
-    ):
-        (governance / folder).mkdir(parents=True, exist_ok=True)
-        (governance / folder / "sealed.yaml").write_text(text)
-    _forget_policy()
+    _seal(root, scope)
     with principal.request_scope(principal.RequestPrincipal(audience_id="external", surface="mcp")):
         said = _refusals_of_a_card(root, put, "survey", 5)
     assert said["changed"] == said["missing"] == f"SourceCorrectionUnavailable: {source_corrections._NAMES_NO_SOURCE}"
@@ -474,7 +499,7 @@ def test_a_withheld_second_holder_of_an_identity_is_not_told(
 ) -> None:
     copy = f"{SURVEYS}/copy.md"
     put({LEDGER: _source(1), copy: _source(1)})
-    monkeypatch.setattr(source_corrections, "_authorizer", lambda _root: lambda path: path != copy)
+    _withhold_unless(monkeypatch, lambda path: path != copy)
     with pytest.raises(source_corrections.SourceCorrectionUnavailable) as caught:
         source_corrections.prepare_correction(root, _correction(LEDGER, _source(1)))
     assert str(caught.value) == source_corrections._NAMES_NO_SOURCE
@@ -501,7 +526,7 @@ def test_a_lookup_that_did_not_finish_says_so(root: Path, put: Put, monkeypatch:
 
 
 @pytest.mark.parametrize("error", [
-    sqlite3.OperationalError("database is locked"), connection.CollectionStoreError("COLLECTION_STORE_BUSY", "busy"),
+    sqlite3.DatabaseError("disk image is malformed"), connection.CollectionStoreError("COLLECTION_STORE_CORRUPT", "damaged"),
 ])
 def test_an_index_that_fails_ends_in_a_coded_refusal(
     root: Path, put: Put, monkeypatch: pytest.MonkeyPatch, error: Exception
@@ -524,14 +549,18 @@ def _replaced(root: Path, put: Put, stands: str, others: Mapping[str, bytes] | N
     successor = _source(2, "Pier ledger, corrected").replace(
         b"title:", b"supersedes: exomem://memory/" + _identity(1).encode() + b"\ntitle:", 1)
     put({LEDGER: _source(1), stands: successor, **(others or {})})
-    receipt = source_corrections.receipt_root(root) / f"{_identity(1)}.json"
+    _receipt_for(root, 1, 2, SUCCESSOR)
+    return successor
+
+
+def _receipt_for(root: Path, old: int, new: int, new_path: str) -> None:
+    receipt = source_corrections.receipt_root(root) / f"{_identity(old)}.json"
     receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.write_text(json.dumps({
-        "version": 1, "old_ref": memory_refs.memory_ref(_identity(1)), "new_ref": memory_refs.memory_ref(_identity(2)),
-        "new_path": SUCCESSOR, "expected_hash": "0" * 64, "reason": "A wrong figure",
+        "version": 1, "old_ref": memory_refs.memory_ref(_identity(old)), "new_ref": memory_refs.memory_ref(_identity(new)),
+        "new_path": new_path, "expected_hash": "0" * 64, "reason": "A wrong figure",
         "timestamp": "2026-01-02T00:00:00+00:00",
     }))
-    return successor
 
 
 def test_a_moved_successor_is_found_beside_an_outdated_card(root: Path, put: Put) -> None:
@@ -655,3 +684,186 @@ def test_a_link_at_a_cards_name_is_named_as_the_thing_to_repair(root: Path, put:
     with (principal.request_scope(principal.RequestPrincipal(audience_id="external", surface="mcp")),
           pytest.raises(source_corrections.SourceCorrectionUnavailable, match=GENERIC)):
         source_corrections.prepare_correction(root, _correction(LEDGER, _source(1)))
+
+
+@pytest.mark.parametrize("scope", ['projects: ["harbour"]', 'tags: ["sealed"]', 'types: ["source"]'])
+@pytest.mark.parametrize("trouble", ["outdated", "missing", "link", "moved file"])
+def test_the_owner_of_a_vault_with_a_policy_hears_which_card_to_repair(
+    root: Path, mode: str, put: Put, scope: str, trouble: str
+) -> None:
+    survey, filed = f"{SOURCES}/survey.md", f"{SOURCES}/survey.pdf"
+    pages = _pair(5, survey, outdated=trouble == "outdated")
+    subject, named = _notes(survey), _notes(survey)
+    if trouble == "missing":
+        del pages[survey]
+    elif trouble == "link":
+        if mode == "store":
+            pytest.skip("a store holds no links")
+        pages, subject, named = {LEDGER: _source(1), f"{SURVEYS}/elsewhere.md": _source(2)}, LEDGER, _notes(LEDGER)
+    elif trouble == "moved file":
+        subject = named = f"{filed}.md"
+        pages = {subject: _card(5, _before_the_rename(filed), b"measured")}
+        _keep_file(root, filed, b"measured")
+    put(pages)
+    if trouble == "link":
+        (root / named).symlink_to(root / f"{SURVEYS}/elsewhere.md")
+    _seal(root, scope)
+    with (principal.request_scope(principal.owner_principal(surface="mcp")),
+          pytest.raises(ValueError, match="^SOURCE_CARD_OUTDATED: ") as caught):
+        if trouble == "moved file":
+            _correct_metadata(root, subject, pages[subject])
+        else:
+            source_corrections.prepare_correction(root, _correction(subject, pages[subject]))
+    assert repr(named) in str(caught.value)
+
+
+@contextmanager
+def _looks_into_archives(root: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Every raw folder listed and archived page read from files, and every page listed from the store."""
+    seen: list[str] = []
+    real_walk, real_pages = os.walk, read.StoreSnapshot.pages
+
+    def walk(top, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        for found in real_walk(top, *args, **kwargs):
+            if "_Governance" not in found[0]:
+                seen.append(f"folder {found[0]}")
+            yield found
+
+    def pages(view, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        for found in real_pages(view, *args, **kwargs):
+            seen.append(f"row {found.path}")
+            yield found
+
+    with monkeypatch.context() as patched, _bodies_read(root, patched) as bodies:
+        patched.setattr(os, "walk", walk)
+        patched.setattr(read.StoreSnapshot, "pages", pages)
+        yield seen
+        seen.extend(f"page {name}" for name in bodies if name.rsplit("/", 1)[-1].startswith("old-"))
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+def test_a_withheld_successor_costs_the_same_look_wherever_it_is(
+    root: Path, put: Put, monkeypatch: pytest.MonkeyPatch, restricted: bool
+) -> None:
+    looks = {}
+    old = {f"{SOURCES}/_archive/old-{number}.md": _source(number) for number in range(50, 53)}
+    put(old)
+    for step, state in enumerate(("in place", "live", "archived", "gone")):
+        first, second = 100 + 2 * step, 101 + 2 * step
+        ledger = f"{SOURCES}/ledger-{state}.md"
+        successor = _source(second, "Corrected").replace(
+            b"title:", b"supersedes: exomem://memory/" + _identity(first).encode() + b"\ntitle:", 1)
+        folder = {"in place": SOURCES, "live": SURVEYS}.get(state, f"{SOURCES}/_archive")
+        stands = f"{folder}/{state}-corrected.md"
+        put({ledger: _source(first), **({} if state == "gone" else {stands: successor})})
+        _receipt_for(root, first, second, f"{SOURCES}/{state}-corrected.md")
+    if restricted:
+        _withhold_unless(monkeypatch, lambda path: "corrected" not in path)
+    for state in ("in place", "live", "archived", "gone"):
+        with _looks_into_archives(root, monkeypatch) as seen:
+            if restricted or state == "gone":
+                with pytest.raises(source_corrections.SourceCorrectionUnavailable):
+                    source_corrections.resolve_current(root, f"{SOURCES}/ledger-{state}.md")
+            else:
+                source_corrections.resolve_current(root, f"{SOURCES}/ledger-{state}.md")
+        looks[state] = seen
+    assert looks["archived"] and looks["archived"] == looks["gone"]
+    assert looks["in place"] == looks["live"] == (looks["gone"] if restricted else [])
+
+
+def test_a_look_into_archives_ends_with_the_request(
+    root: Path, archived: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def spent() -> None:
+        raise request_budget.ReadBudgetExhausted
+
+    monkeypatch.setattr(request_budget, "checkpoint", spent)
+    with pytest.raises(request_budget.ReadBudgetExhausted):
+        source_capture.excluded_raw_pages_holding(root, {_identity(2)})
+
+
+def test_an_intact_but_withheld_original_is_never_copied(
+    root: Path, put: Put, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = f"{SOURCES}/survey.pdf"
+    data = _card(5, original, b"measured")
+    put({f"{original}.md": data})
+    said = {}
+    with monkeypatch.context() as patched:
+        with pytest.raises(ValueError) as caught:
+            _correct_metadata(root, f"{original}.md", data)
+        said["missing"] = str(caught.value)
+        _keep_file(root, original, b"measured")
+        _withhold_unless(patched, lambda path: path != original)
+        with pytest.raises(ValueError) as caught:
+            _correct_metadata(root, f"{original}.md", data)
+        said["withheld"] = str(caught.value)
+    assert said["withheld"] == said["missing"] and said["missing"].startswith("SOURCE_ORIGINAL_CHANGED: ")
+    assert "files" in _correct_metadata(root, f"{original}.md", data), "control: a readable original is reused"
+
+
+def test_a_busy_store_passes_its_own_code_through(
+    root: Path, put: Put, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    put({LEDGER: _source(1)})
+
+    def busy(*_args: object, **_kwargs: object) -> None:
+        raise connection.busy("The store is busy.")
+
+    monkeypatch.setattr(memory_refs, "paths_for_ids_read_only", busy)
+    with pytest.raises(OpError) as caught:
+        source_corrections.prepare_correction(root, _correction(LEDGER, _source(1)))
+    assert caught.value.code == "COLLECTION_STORE_BUSY"
+
+
+def _unanswered(root: Path) -> list[str]:
+    reply = commands.op_audit(root, categories=["source_correction_unanswered"], detail="full")
+    return [finding["detail"] for finding in reply["findings"]]
+
+
+def test_the_audit_knows_an_archived_successor_and_looks_once(
+    root: Path, put: Put, archived: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _unanswered(root) == []
+    looks: list[object] = []
+    real = source_capture.excluded_raw_pages_holding
+    monkeypatch.setattr(source_capture, "excluded_raw_pages_holding",
+                        lambda *args: looks.append(args) or real(*args))
+    for number in (60, 62):
+        put({f"{SOURCES}/lost-{number}.md": _source(number)})
+        _receipt_for(root, number, number + 1, f"{SOURCES}/never-{number}.md")
+    details = _unanswered(root)
+    assert len(details) == 2 and all("the replacement is gone" in detail for detail in details)
+    assert len(looks) == 1, "one look for the audit, not one for each receipt"
+
+
+def test_a_card_away_from_its_intact_original_is_told_to_go_back(root: Path, put: Put) -> None:
+    survey = f"{SOURCES}/survey.md"
+    pages = _pair(5, survey)
+    moved = _notes(survey).replace("/Sessions/", "/Sessions/later/")
+    put({survey: pages[survey], moved: pages[_notes(survey)]})
+    with pytest.raises(ValueError, match="^SOURCE_CARD_OUTDATED: ") as caught:
+        source_corrections.prepare_correction(root, _correction(moved, pages[_notes(survey)]))
+    said = str(caught.value)
+    assert f"moves that card to {_notes(survey)!r}" in said and "as it is now" not in said
+
+
+def test_a_protected_originals_card_is_told_its_right_name(root: Path, put: Put) -> None:
+    survey = f"{SOURCES}/__exomem_raw_v1__survey.md"
+    data = _source(1, "Survey")
+    card = _card(5, survey, data)
+    put({survey: data, _notes(survey): card})
+    with (principal.request_scope(principal.owner_principal(surface="mcp")),
+          pytest.raises(ValueError, match="^SOURCE_CARD_OUTDATED: ") as caught):
+        source_corrections.prepare_correction(root, _correction(_notes(survey), card))
+    assert f"moves that card to {survey + '.md'!r}" in str(caught.value)
+
+
+def test_a_card_with_a_broken_descriptor_is_told_which_field(root: Path, put: Put) -> None:
+    survey = f"{SOURCES}/survey.md"
+    pages = _pair(5, survey)
+    card = pages[_notes(survey)].replace(b"state: classified", b"state: unknown")
+    put({**pages, _notes(survey): card})
+    with pytest.raises(ValueError, match="^SOURCE_CARD_OUTDATED: ") as caught:
+        source_corrections.prepare_correction(root, _correction(_notes(survey), card))
+    assert "repairs governance_companion in that card" in str(caught.value)
