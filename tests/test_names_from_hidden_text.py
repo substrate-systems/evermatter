@@ -462,16 +462,20 @@ def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(
     find.clear_cache()
     _withhold_from_external(root_vault, "Insights/**")
     # A plan can say which entity it is about, and the check of that entity can refuse with its name.
-    load = curation.CurationStore.load_plan
-    monkeypatch.setattr(curation.CurationStore, "load_plan", lambda store, run_id: {
-        **load(store, run_id), "entity_candidate": {"identity": "Zebra restart lantern", "target_refs": []}})
+    store = curation.CurationStore
+    load, sealed = store.load_plan, store(root_vault).identities(plan["run_id"])
     stale = curation.CurationError("CURATION_BINDING_STALE", "the entity Zebra restart lantern changed")
-    monkeypatch.setattr(curation, "_validate_entity_candidate_plan", Mock(side_effect=stale))
-    with library_scope():
-        assert _curate(root_vault, "preview", run_id=plan["run_id"])["entity_candidate"]["identity"]
+    with monkeypatch.context() as about:
+        about.setattr(store, "load_plan", lambda self, run_id: {
+            **load(self, run_id), "entity_candidate": {"identity": "Zebra restart lantern", "target_refs": []}})
+        about.setattr(store, "identities", lambda self, run_id: sealed)
+        about.setattr(curation, "_validate_entity_candidate_plan", Mock(side_effect=stale))
+        with library_scope():
+            assert "Zebra restart lantern" in str(_curate(root_vault, "preview", run_id=plan["run_id"]))
+        with request_scope(RESTRICTED_WRITER):
+            shown = _curate(root_vault, "preview", run_id=plan["run_id"])
 
     with request_scope(RESTRICTED_WRITER):
-        shown = _curate(root_vault, "preview", run_id=plan["run_id"])
         with pytest.raises((OpError, ValueError)) as refused:
             _apply(root_vault, plan)
     hidden = TEXT if held == "namesake" else NAME + TEXT
