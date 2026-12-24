@@ -351,16 +351,18 @@ def refuse_placement_conflicts_across(sources: Iterable[Mapping[str, str]], *, s
 
 
 def dotenv_settings(
-    dotenv_path: str | os.PathLike[str] | None = None,
+    dotenv_path: str | os.PathLike[str] | None = None, *, interpolate: bool = True,
 ) -> tuple[dict[str, str], list[Conflict]]:
     """The values a `.env` file sets, renamed into `EVERMATTER_X`, with the file's own conflicts.
+
+    Without `interpolate`, a `${NAME}` in a value stays as written: no exported value enters a setting.
 
     The caller passes a trusted path: one that `dotenv_guard` checked, or the installer's `service.env`, which
     `agenda_session` reads.
     """
     import dotenv
 
-    renamed, conflicts = rename_settings(dotenv.dotenv_values(dotenv_path))
+    renamed, conflicts = rename_settings(dotenv.dotenv_values(dotenv_path, interpolate=interpolate))
     return {name: value for name, value in renamed.items() if value is not None}, conflicts
 
 

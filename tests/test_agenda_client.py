@@ -633,8 +633,8 @@ def elsewhere(request, own_session, tmp_path, monkeypatch):
             key: value for key, value in os.environ.items()
             if not key.startswith(("EVERMATTER_", "EXOMEM_", "KB_MCP_", "KB_", "FASTMCP_", "XDG_"))
         }
-        environment.update(**home, EVERMATTER_SERVICE_ENV=str(service_env),
-                           EVERMATTER_LOG_DIR=str(tmp_path / "logs"), **exported)
+        environment.update({**home, "EVERMATTER_SERVICE_ENV": str(service_env),
+                            "EVERMATTER_LOG_DIR": str(tmp_path / "logs"), **exported})
         return subprocess.run([sys.executable, "-m", "evermatter", *argv], capture_output=True, text=True,
                               env=environment, cwd=folder, timeout=120)
 
@@ -657,19 +657,113 @@ def test_an_exported_session_store_is_an_explicit_choice(choice, elsewhere, tmp_
     assert (tmp_path / "other-store").exists()
 
 
-def test_the_auth_commands_ignore_a_session_store_that_the_working_folder_names(elsewhere, own_session, tmp_path):
-    """Defect: `auth issue-local` in such a folder wrote a token that the service refused, and `auth sessions` listed
-    another store's sessions."""
-    owner = {"EVERMATTER_JWT_SIGNING_KEY": "synthetic-signing-root", "EVERMATTER_GITHUB_USER_ID": str(OWNER_ID),
-             "EVERMATTER_GITHUB_USERNAME": "example-owner", "EVERMATTER_BASE_URL": "https://memory.example"}
-    token = tmp_path / "issued-token"
-    issued = elsewhere("auth", "issue-local", "--client", "home", "--output", str(token), "--json", **owner)
+OWNER = {"EVERMATTER_JWT_SIGNING_KEY": "synthetic-signing-root", "EVERMATTER_GITHUB_USER_ID": str(OWNER_ID),
+         "EVERMATTER_GITHUB_USERNAME": "example-owner", "EVERMATTER_BASE_URL": "https://memory.example"}
+
+
+def _issue(command, tmp_path, name="issued-token", **exported):
+    return command("auth", "issue-local", "--client", "home", "--output", str(tmp_path / name), "--json",
+                   **{**OWNER, **exported})
+
+
+def _dotenv(tmp_path, *lines):
+    (tmp_path / "project" / ".env").write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+def test_the_auth_commands_say_which_store_they_use_when_the_folder_names_another(elsewhere, own_session, tmp_path):
+    """Defect: the folder's line was dropped in silence, so a person ended the sessions of a store they did not mean."""
+    from fastmcp import settings
+
+    dotenv = (tmp_path / "project" / ".env").read_text(encoding="utf-8")
+    store = str(settings.home / "oauth-sessions")
+    stopped = [_issue(elsewhere, tmp_path), elsewhere("auth", "revoke", "--all", **OWNER),
+               elsewhere("auth", "revoke", "--", "some-session", **OWNER)]
+    for result in stopped:
+        assert result.returncode == 2 and result.stdout == "", result
+        assert "FASTMCP_HOME" in result.stderr and store in result.stderr, result.stderr[-2000:]
+        assert "synthetic-signing-root" not in result.stderr
+    assert not (tmp_path / "issued-token").exists()
+    assert not settings.home.exists() and not (tmp_path / "other-store").exists()
+
+    _dotenv(tmp_path, "# no store")
+    issued = _issue(elsewhere, tmp_path)
     assert issued.returncode == 0, issued.stderr[-2000:]
     session_id = json.loads(issued.stdout)["session_id"]
-    assert [record.session_id for record in _sessions()] == [session_id]
-
-    listed = elsewhere("auth", "sessions", "--json", **owner)
+    (tmp_path / "project" / ".env").write_text(dotenv, encoding="utf-8")
+    listed = elsewhere("auth", "sessions", "--json", **OWNER)
     assert [row["session_id"] for row in json.loads(listed.stdout)["sessions"]] == [session_id], listed.stderr[-2000:]
-    revoked = elsewhere("auth", "revoke", "--json", "--", session_id, **owner)
-    assert json.loads(revoked.stdout)["revoked"] is True, revoked.stderr[-2000:]
+    assert "FASTMCP_HOME" in listed.stderr and store in listed.stderr
+
+    # The same folder in other words is no difference.
+    from_home = os.path.relpath(settings.home, tmp_path / "home")
+    for line in (f"export fastmcp_home='{settings.home.parent}/./{settings.home.name}/'",
+                 f"FASTMCP_HOME=${{HOME}}/{from_home}"):
+        _dotenv(tmp_path, line)
+        revoked = elsewhere("auth", "revoke", "--json", "--", session_id, **OWNER)
+        assert revoked.returncode == 0 and json.loads(revoked.stdout)["revoked"] is True, revoked.stderr
+        assert "FASTMCP_HOME" not in revoked.stderr, revoked.stderr
     assert not (tmp_path / "other-store").exists()
+
+
+@pytest.mark.parametrize("setting", ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "EVERMATTER_SERVICE_ENV", "EXOMEM_SERVICE_ENV",
+                                     "KB_MCP_CLOUD_CELL", "EVERMATTER_CLOUD_CELL"])
+def test_no_line_of_the_folder_moves_the_session_store(setting, elsewhere, own_session, tmp_path):
+    """Defect: a line that moves the default folders, or names another service.env, still picked the store."""
+    other = tmp_path / "other.env"
+    other.write_text(f"FASTMCP_HOME={tmp_path / 'other-store'}\n", encoding="utf-8")
+    value = {"SERVICE_ENV": str(other), "CLOUD_CELL": "1"}.get(setting.split("_", 1)[-1].removeprefix("MCP_"),
+                                                             str(tmp_path / "other-store"))
+    _dotenv(tmp_path, f"{setting}={value}")
+    issued = _issue(elsewhere, tmp_path)
+    assert issued.returncode == 0, issued.stderr[-2000:]
+    assert [record.session_id for record in _sessions()] == [json.loads(issued.stdout)["session_id"]]
+    assert not (tmp_path / "other-store").exists()
+
+
+def test_the_folder_cannot_combine_its_storage_with_an_exported_signing_key(elsewhere, tmp_path):
+    storage = ("EVERMATTER_OAUTH_STORAGE_URL=http://127.0.0.1:9/v1", "EVERMATTER_OAUTH_STORAGE_TOKEN=synthetic-token",
+               "EVERMATTER_OAUTH_STORAGE_NAMESPACE=folder")
+    _dotenv(tmp_path, *storage)
+    for result in (elsewhere("auth", "sessions", **OWNER), _issue(elsewhere, tmp_path),
+                   elsewhere("auth", "sessions", **OWNER, EVERMATTER_OAUTH_STORAGE_URL="http://127.0.0.1:9/v1")):
+        assert result.returncode == 2 and "EVERMATTER_OAUTH_STORAGE" in result.stderr, result
+        assert "synthetic" not in result.stderr
+    # With the key beside it the folder describes one deployment: the command gets as far as the storage.
+    _dotenv(tmp_path, *storage, "EVERMATTER_JWT_SIGNING_KEY=synthetic-signing-root")
+    without_key = {name: value for name, value in OWNER.items() if name != "EVERMATTER_JWT_SIGNING_KEY"}
+    reached = elsewhere("auth", "sessions", **without_key)
+    assert reached.returncode == 1 and "session authority unavailable" in reached.stderr, reached
+
+
+@pytest.mark.parametrize("line", ["export FASTMCP_HOME={}", "fastmcp_home={}", "FASTMCP_HOME={}"])
+@pytest.mark.parametrize("command", ["agenda", "sessions"])
+def test_a_chosen_settings_file_names_the_store_in_every_spelling(line, command, elsewhere, tmp_path):
+    """Defect: a line that fastmcp reads, but the hook's reader does not, lost to service.env."""
+    chosen = tmp_path / "home" / "chosen.env"
+    chosen.write_text(line.format(tmp_path / "other-store") + "\n", encoding="utf-8")
+    if command == "agenda":
+        result = elsewhere("agenda", FASTMCP_ENV_FILE="~/chosen.env")
+        assert json.loads(result.stdout)["error"]["details"] == {"cause": "session_settings_differ"}
+        assert (tmp_path / "other-store").exists()
+    else:
+        _dotenv(tmp_path, "# no store")
+        assert _issue(elsewhere, tmp_path, FASTMCP_ENV_FILE="~/chosen.env").returncode == 0
+        assert (tmp_path / "other-store").exists() and _sessions() == []
+
+
+def test_a_command_that_writes_needs_a_service_env_it_can_read(elsewhere, tmp_path):
+    """Defect: it warned and went on in the default store, which need not be the service's."""
+    _dotenv(tmp_path, "# no store")
+    damaged = tmp_path / "damaged.env"
+    damaged.write_bytes(b"FASTMCP_HOME=\xff\n")
+    for path in (damaged, tmp_path / "missing.env"):
+        named = {**OWNER, "EVERMATTER_SERVICE_ENV": str(path)}
+        for result in (_issue(elsewhere, tmp_path, EVERMATTER_SERVICE_ENV=str(path)),
+                       elsewhere("auth", "revoke", "--all", **named), elsewhere("auth", "revoke", "--", "x", **named)):
+            assert result.returncode == 2 and str(path) in result.stderr, result
+        listed = elsewhere("auth", "sessions", **named)
+        assert listed.returncode == 0 and str(path) in listed.stderr, listed
+        assert not (tmp_path / "issued-token").exists()
+        home = str(tmp_path / "named-store")
+        issued = _issue(elsewhere, tmp_path, f"token-{path.stem}", EVERMATTER_SERVICE_ENV=str(path), FASTMCP_HOME=home)
+        assert issued.returncode == 0, issued.stderr[-2000:]

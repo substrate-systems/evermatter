@@ -577,6 +577,12 @@ def _fresh_settings_conflict_record(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_installed_service_env(monkeypatch, tmp_path_factory):
+    """No test reads the `service.env` of a service installed on this machine; one that needs a file names its own."""
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path_factory.getbasetemp() / "no-installed-service.env"))
+
+
+@pytest.fixture(autouse=True)
 def _shipped_query_deadline(request, monkeypatch, _query_deadline_off_the_runner_clock):
     """A test marked `query_deadline` checks the shipped interactive and records profiles.
 

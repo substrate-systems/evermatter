@@ -381,3 +381,31 @@ def test_a_dotenv_that_agrees_with_the_environment_is_no_conflict(
 
     with pytest.raises(_Reached):
         cli.main(["auth", "revoke", "--all"])
+
+
+def test_auth_takes_only_its_own_settings_from_a_dotenv_and_expands_nothing_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a line could carry an exported value into another setting, and set names that are not Evermatter's."""
+    from evermatter import __main__ as cli
+
+    monkeypatch.setenv("SYNTHETIC_EXPORTED", "exported-value")
+    monkeypatch.setenv("EVERMATTER_CPU_THREADS", "")
+    for name in ("SYNTHETIC_FOREIGN", "HTTPS_PROXY", "EVERMATTER_CLOUD_CELL"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    _forget_leaked_env(monkeypatch)
+    service_env = os.environ["EVERMATTER_SERVICE_ENV"]
+    (tmp_path / ".env").write_text(
+        "EXOMEM_BASE_URL=https://memory.example/${SYNTHETIC_EXPORTED}\nSYNTHETIC_FOREIGN=1\n"
+        "HTTPS_PROXY=http://proxy.example\nKB_MCP_SERVICE_ENV=/other/service.env\nEXOMEM_CLOUD_CELL=1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    cli._load_cwd_dotenv(refuse_conflicts=True)
+
+    assert os.environ["EVERMATTER_BASE_URL"].startswith("https://memory.example/")
+    assert "exported-value" not in os.environ["EVERMATTER_BASE_URL"]
+    assert not {"SYNTHETIC_FOREIGN", "HTTPS_PROXY", "EVERMATTER_CLOUD_CELL"} & os.environ.keys()
+    assert os.environ["EVERMATTER_SERVICE_ENV"] == service_env

@@ -10,8 +10,8 @@ Everything stays inside the call's deadline: the setup, the mint and the request
 and the cleanup gets what remains.
 
 It reads the session settings as the service does: each setting from the environment, else from the service's
-`service.env`, and never from a `.env` in the folder it runs in. It imports the session settings and store, but never vault code: the store holds sessions, not
-notes.
+`service.env`, and never from a `.env` in the folder it runs in. It imports the session settings and store, but no
+vault code (except the guard of a file that an exported `FASTMCP_ENV_FILE` names): the store holds sessions, not notes.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -142,11 +142,14 @@ def take_service_store() -> str | None:
     """
     from . import env_compat
 
-    problem = None
+    path, problem = credentials.service_env_path(), None
     try:
         settings, _ = _read_service_env()
     except (OSError, UnicodeDecodeError) as error:
-        settings, problem = None, f"cannot read {credentials.service_env_path()} ({type(error).__name__})"
+        settings, problem = None, f"cannot read {path} ({type(error).__name__})"
+    else:
+        if settings is None and os.environ.get("EVERMATTER_SERVICE_ENV", "").strip():
+            problem = f"EVERMATTER_SERVICE_ENV names {path}, which is not a file"
     store = {name: value for name, value in (settings or {}).items() if is_store_setting(name)}
     env_compat.apply_settings(_yield_to_chosen_store(store), override=False)
     ignore_working_folder()
@@ -158,12 +161,35 @@ def is_store_setting(name: str) -> bool:
     return name.upper().startswith("FASTMCP_")
 
 
+def store_home(settings: Mapping[str, str]) -> str | None:
+    """The `FASTMCP_HOME` that `settings` holds in any case, as fastmcp reads it, or None."""
+    return next((value for name, value in settings.items() if name.upper() == "FASTMCP_HOME"), None)
+
+
 def _yield_to_chosen_store(settings: dict[str, str]) -> dict[str, str]:
-    """`settings` without `FASTMCP_HOME` when the file that an exported `FASTMCP_ENV_FILE` names sets it."""
-    chosen = os.environ.get("FASTMCP_ENV_FILE", "").strip()
-    if not chosen or not credentials.service_env_value("FASTMCP_HOME", Path(chosen)):
+    """`settings` without `FASTMCP_HOME` when the environment, or the file its `FASTMCP_ENV_FILE` names, sets it."""
+    if store_home(os.environ) is None and store_home(_read_chosen_file()) is None:
         return settings
-    return {name: value for name, value in settings.items() if name != "FASTMCP_HOME"}
+    return {name: value for name, value in settings.items() if name.upper() != "FASTMCP_HOME"}
+
+
+def _read_chosen_file() -> dict[str, str]:
+    """The settings of the file that an exported `FASTMCP_ENV_FILE` names; a file inside a vault counts for nothing.
+
+    Only a caller that exported the name reaches the guard, whose import loads vault code.
+    """
+    from . import env_compat
+
+    chosen = os.environ.get("FASTMCP_ENV_FILE", "").strip()
+    if not chosen or chosen == os.devnull:
+        return {}
+    from .dotenv_guard import dotenv_load_guard
+
+    path = dotenv_load_guard(Path(chosen).expanduser())
+    if path is None:
+        os.environ["FASTMCP_ENV_FILE"] = os.devnull  # fastmcp reads the same file when it loads
+        return {}
+    return env_compat.dotenv_settings(path)[0] if path.is_file() else {}
 
 
 def _read_service_env():

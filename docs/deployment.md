@@ -2134,9 +2134,25 @@ The command needs the same environment as `evermatter auth sessions`
 (`EVERMATTER_JWT_SIGNING_KEY`, `EVERMATTER_GITHUB_USER_ID` and `EVERMATTER_GITHUB_USERNAME`)
 and prints only the session id. Every `evermatter auth` command finds the local
 session store through `FASTMCP_HOME` in its environment, else in `service.env`,
-and never through a `.env` in the folder it runs in. Local tokens do not expire. `evermatter auth
-sessions` lists them with `ingress: local`; `evermatter auth revoke -- SESSION_ID`
-ends one, and `evermatter auth revoke --all` ends them with every other session.
+and never through a `.env` in the folder it runs in. From such a `.env` it takes
+only `EVERMATTER_*` settings (or their older names), without expanding exported
+values into them, and it ignores `EVERMATTER_SERVICE_ENV` and
+`EVERMATTER_CLOUD_CELL` there. `issue-local` and `revoke` stop with exit code 2,
+before they write anything, when:
+
+- that `.env` sets a `FASTMCP_HOME` other than the store in force;
+- `service.env` cannot be read, or `EVERMATTER_SERVICE_ENV` names a missing
+  file, and the environment sets neither `FASTMCP_HOME` nor shared storage.
+
+`sessions` prints a warning in both cases and goes on. Every one of the three
+stops when that `.env` picks the shared storage (`EVERMATTER_OAUTH_STORAGE_*`)
+for a signing key that only the environment holds.
+
+Local tokens do not expire. `evermatter auth sessions` lists them with `ingress: local`; `evermatter auth revoke -- SESSION_ID`
+ends one, and exits with code 1 when the store holds no such session.
+`evermatter auth revoke --all` ends them with every other session, and names the
+store it acted on. When that store holds no record of the signing key, no session
+ends and the exit code is 1: check the key, and which store the service uses.
 A request with a local token acts as the owner and is recorded as
 `principal_kind: owner-local`; access log lines carry `ingress=local` and the
 client label, never the token. Tokens give attribution and revocation, not
@@ -2164,7 +2180,7 @@ security boundary, because any process of your user can read the service
 configuration and run the command directly. To keep an excluded tenant away
 from this owner's memory, use a separate OS user or machine.
 `evermatter auth revoke` does not check who issued a session. `--all` ends every
-session, remote ones included. Nothing enforces who runs it, so a wrapper for
+session of the store it names, remote ones included. Nothing enforces who runs it, so a wrapper for
 agents should never offer `--all`; leave it to the operator.
 
 A client then points at `http://127.0.0.1:8764/mcp` with
@@ -2192,7 +2208,9 @@ A client then points at `http://127.0.0.1:8764/mcp` with
     another user keeps its own session store, so the service refuses its
     session even when that user can read `service.env`.
   - The command never reads a `.env` in the folder it runs in. If the service
-    takes `FASTMCP_HOME` from such a file, export the same value for the command.
+    takes `FASTMCP_HOME` from such a file, export the same value for the command,
+    or name the file in an exported `FASTMCP_ENV_FILE`. A file inside a vault is
+    not read.
   - The signing key can forge any owner session. Use the command's own
     session only for a script that runs as the service's user. Give a script
     under another user, or in a sandbox, a token file instead, never the key.

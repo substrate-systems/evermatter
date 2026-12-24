@@ -994,6 +994,11 @@ class SessionAuthority:
         except ValueError as error:
             raise SessionStoreUnavailable("session generation record is corrupt") from error
 
+    async def has_generation(self) -> bool:
+        """Whether this store holds a generation record for this signing key; unlike a read of it, creates none."""
+        raw = await self._storage.get(_GENERATION_KEY, collection=self.generations_collection)
+        return raw is not None
+
     async def replace_generation(self) -> str:
         replacement = self._new_generation()
         await self._storage.put(

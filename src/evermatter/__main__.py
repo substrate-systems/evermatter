@@ -299,6 +299,14 @@ class _DotenvConflict(Exception):
         self.keys = keys
 
 
+class _SessionStoreRefused(ValueError):
+    """The settings leave it open which session store the operator means; the message says what to set."""
+
+
+#: Settings that say where the service's own settings and mode come from: never the working folder's to choose.
+_SERVICE_PLACE_SETTINGS = ("EVERMATTER_SERVICE_ENV", "EVERMATTER_CLOUD_CELL")
+
+
 def _dotenv_conflict_message(command: str, conflict: _DotenvConflict) -> str:
     return (
         f"{command}: not run. The working-directory .env sets {', '.join(conflict.keys)} "
@@ -309,7 +317,7 @@ def _dotenv_conflict_message(command: str, conflict: _DotenvConflict) -> str:
     )
 
 
-def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
+def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> dict[str, str]:
     """Load the operator's cwd `.env`, as the local CLI always has.
 
     Never in a cloud cell: its environment is the pod spec, and "no `.env`
@@ -328,26 +336,32 @@ def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
     comparison uses the `.env`'s names renamed to `EVERMATTER_*`, so an
     `EXOMEM_X` line conflicts with an exported `EVERMATTER_X`.
 
-    With `refuse_conflicts`, the file's `FASTMCP_*` lines are left out: they
-    say where the session store is, which `agenda_session.take_service_store`
-    reads from the environment and the service's `service.env` only.
+    With `refuse_conflicts`, only Evermatter's own settings are taken from the
+    file, without the two that say where the service's settings come from, and
+    no exported value is expanded into them: any other line could move the
+    session store, which `agenda_session.take_service_store` finds through the
+    environment and the service's `service.env` only. The file's shared storage
+    is refused beside a signing key that only the environment holds.
+
+    Returns all that the file sets, also what was left out, as the service reads it.
     """
     from . import cloud_cell
 
     if refuse_conflicts:
         env_compat.refuse_process_conflicts(every_setting=True)
     if cloud_cell.cloud_mode_enabled():
-        return
+        return {}
     from .dotenv_guard import working_directory_dotenv
 
     dotenv_path = working_directory_dotenv()
     if dotenv_path is None:
-        return
-    settings, conflicts = env_compat.dotenv_settings(dotenv_path)
+        return {}
+    settings, conflicts = env_compat.dotenv_settings(dotenv_path, interpolate=not refuse_conflicts)
     if refuse_conflicts:
-        from .agenda_session import is_store_setting
-
-        settings = {key: value for key, value in settings.items() if not is_store_setting(key)}
+        settings = {
+            key: value for key, value in settings.items()
+            if key.startswith(env_compat.CANONICAL_PREFIX) and key not in _SERVICE_PLACE_SETTINGS
+        }
     env_compat.settle_conflicts(
         conflicts, source="the working-directory .env", refuse_all=refuse_conflicts
     )
@@ -357,35 +371,97 @@ def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
     )
     if replaced and refuse_conflicts:
         raise _DotenvConflict(replaced)
+    if refuse_conflicts:
+        _refuse_storage_for_an_exported_key(settings)
     if replaced:
         print(
             f"warning: the working-directory .env replaces exported {', '.join(replaced)}",
             file=sys.stderr,
         )
     env_compat.apply_settings(settings, override=True)
+    # Expanded as the service would read them, to compare with and never to apply.
+    return env_compat.dotenv_settings(dotenv_path)[0]
 
 
-def _load_session_settings() -> None:
-    """The settings of a command that opens the session store, in place before fastmcp loads and reads its own."""
-    _load_cwd_dotenv(refuse_conflicts=True)
-    from . import cloud_cell, env_compat
-    from .agenda_session import ignore_working_folder, take_service_store
+def _refuse_storage_for_an_exported_key(settings: dict[str, str]) -> None:
+    """Refuse a `.env` that picks the shared storage for a signing key that only the environment holds."""
+    from .session_settings import storage_identity
 
+    if not os.environ.get("EVERMATTER_JWT_SIGNING_KEY", "").strip() or settings.get("EVERMATTER_JWT_SIGNING_KEY"):
+        return
+    chosen = storage_identity({**os.environ, **settings})
+    if chosen[0] and chosen != storage_identity(os.environ):
+        raise _SessionStoreRefused(
+            "the working-directory .env sets EVERMATTER_OAUTH_STORAGE_* for a signing key that comes from the "
+            "environment. Export the same EVERMATTER_OAUTH_STORAGE_URL and EVERMATTER_OAUTH_STORAGE_NAMESPACE "
+            "beside the key, or run from a directory without that .env"
+        )
+
+
+def _load_session_settings(*, writes: bool = False) -> None:
+    """The settings of a command that opens the session store, in place before fastmcp loads and reads its own.
+
+    The service's store is found before the working folder's `.env` is applied, so no line of it can move the store.
+    A command that `writes` stops when it cannot tell which store the operator means; a listing says so and goes on.
+    """
+    from . import cloud_cell
+    from .agenda_session import ignore_working_folder, store_home, take_service_store
+    from .session_settings import storage_identity
+
+    env_compat.refuse_process_conflicts(every_setting=True)
     if cloud_cell.cloud_mode_enabled():
         ignore_working_folder()
-    elif (problem := take_service_store()) is not None:
-        print(f"warning: {problem}; the session store comes from this environment alone", file=sys.stderr)
+        env_compat.promote_legacy()
+        return
+    named = bool(storage_identity(os.environ)[0] or (store_home(os.environ) or "").strip())
+    problem = take_service_store()
+    folder = _load_cwd_dotenv(refuse_conflicts=True)
     env_compat.promote_legacy()
+    if problem is not None and not named:
+        if writes:
+            raise _SessionStoreRefused(
+                f"{problem}, so the service's session store is unknown. Correct that, or set FASTMCP_HOME to the "
+                "service's fastmcp folder"
+            )
+        print(f"warning: {problem}; the session store comes from this environment alone", file=sys.stderr)
+    if (ignored := _ignored_store(folder)) is not None:
+        if writes:
+            raise _SessionStoreRefused(
+                f"{ignored}. To use the store in force, run from another directory; to use the folder's, export "
+                "its FASTMCP_HOME"
+            )
+        print(f"warning: {ignored}", file=sys.stderr)
 
 
-def _build_auth_session_authority():
+def _ignored_store(folder: dict[str, str]) -> str | None:
+    """What to say when the working folder's `.env` names another session store than the one in force, or None."""
+    from .agenda_session import store_home
+    from .session_settings import session_store_name, storage_identity
+
+    home = store_home(folder)
+    if home is None:
+        return None
+    if storage_identity(os.environ)[0]:
+        # A folder that sets the shared storage itself keeps no sessions under its FASTMCP_HOME.
+        same = bool(storage_identity(folder)[0])
+    else:
+        from fastmcp import settings
+
+        same = os.path.realpath(home) == os.path.realpath(settings.home)
+    if same:
+        return None
+    return (f"the FASTMCP_HOME line in the working-directory .env is ignored; the session store in force is "
+            f"{session_store_name()}")
+
+
+def _build_auth_session_authority(*, writes: bool = False):
     """Load operator configuration and reuse the HTTP auth authority factory.
 
     Keeping this adapter tiny makes the CLI and HTTP paths share the exact same
     issuer, audience, storage namespace, and local-vs-HA selection without
     importing server auth during unrelated CLI startup.
     """
-    _load_session_settings()
+    _load_session_settings(writes=writes)
     base_url = os.environ.get("EVERMATTER_BASE_URL", "").strip().rstrip("/")
     if not base_url:
         raise ValueError("EVERMATTER_BASE_URL is required for session administration")
@@ -454,9 +530,12 @@ def _issue_local_main(args: argparse.Namespace) -> int:
         print(f"issue-local: {output} already exists; choose a new path", file=sys.stderr)
         return 2
     try:
-        _load_session_settings()
+        _load_session_settings(writes=True)
     except _DotenvConflict as conflict:
         print(_dotenv_conflict_message("auth issue-local", conflict), file=sys.stderr)
+        return 2
+    except _SessionStoreRefused as refusal:
+        print(f"auth issue-local: not run: {refusal}.", file=sys.stderr)
         return 2
     try:
         from .server_auth import build_local_session_authority
@@ -568,9 +647,12 @@ def _auth_main(argv: list[str]) -> int:
     from .auth_sessions import SessionStoreUnavailable
 
     try:
-        authority = _build_auth_session_authority()
+        authority = _build_auth_session_authority(writes=args.command == "revoke")
     except _DotenvConflict as conflict:
         print(_dotenv_conflict_message(f"auth {args.command}", conflict), file=sys.stderr)
+        return 2
+    except _SessionStoreRefused as refusal:
+        print(f"auth {args.command}: not run: {refusal}.", file=sys.stderr)
         return 2
     except (SessionStoreUnavailable, OSError):
         print(
@@ -587,7 +669,9 @@ def _auth_main(argv: list[str]) -> int:
             from .governance.principal import remote_owner_binding
 
             records = await authority.list_sessions()
-            current_generation = await authority.current_generation()
+            # Reading the generation creates it, so an empty store is left as it is: a record there would
+            # tell `revoke --all` that the store knows this signing key.
+            current_generation = await authority.current_generation() if records else ""
             binding = remote_owner_binding()
             return {
                 "sessions": [
@@ -603,6 +687,8 @@ def _auth_main(argv: list[str]) -> int:
             args.reason or ("operator-revoke-all" if args.revoke_all else "operator-revocation")
         ).strip()
         if args.revoke_all:
+            if not await authority.has_generation():
+                return {"revoked_all": False}
             await authority.replace_generation()
             return {"revoked_all": True}
         revoked = await authority.tombstone(args.session_id, reason=reason)
@@ -617,6 +703,19 @@ def _auth_main(argv: list[str]) -> int:
         )
         return 1
 
+    if args.command == "revoke" and args.revoke_all:
+        from .session_settings import session_store_name
+
+        store = session_store_name()
+        if not result["revoked_all"]:
+            print(
+                f"auth revoke --all: no session ended. The session store in force ({store}) holds no record of this "
+                "signing key; check EVERMATTER_JWT_SIGNING_KEY and which store the service uses.",
+                file=sys.stderr,
+            )
+            return 1
+        if args.json:
+            print(f"auth revoke --all: the session store is {store}", file=sys.stderr)
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
     elif args.command == "sessions":
@@ -637,12 +736,12 @@ def _auth_main(argv: list[str]) -> int:
                     f"{row['github_login']}  {row['issued_at']}"
                 )
     elif result.get("revoked_all"):
-        print("Revoked all durable MCP sessions.")
+        print(f"Revoked all durable MCP sessions in {store}.")
     elif result.get("revoked"):
         print(f"Revoked session {result['session_id']}.")
     else:
         print(f"Session {result['session_id']} was not found.")
-    return 0
+    return 1 if result.get("revoked") is False else 0
 
 
 def _sign_out_main(service: str | None) -> int:
