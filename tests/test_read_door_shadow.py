@@ -36,7 +36,7 @@ from evermatter import (
     state_paths,
     write_intake_notice,
 )
-from evermatter.governance import principal
+from evermatter.governance import connector_boundary, principal
 from evermatter.lease_coordinator import start_embedded
 from evermatter.read_door_process import DOOR, Door, Gate
 from evermatter.read_door_shadow import (
@@ -784,6 +784,8 @@ def halves(vault, shadow, monkeypatch):
     monkeypatch.setattr(DOOR, "link", SimpleNamespace(marks=lambda copy: [], dropped=0))
     monkeypatch.setattr(DOOR, "shadowed", read_door.Routes(
         {"read_page": "read_memory"}, {"/api/read_memory": "read_memory"}))
+    # The vault is as new as the test. By the time of its manifest that would be a change beside the first read.
+    os.utime(connector_boundary._manifest_location(vault), (0, 0))
     return Halves(vault, shadow)
 
 
