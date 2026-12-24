@@ -182,6 +182,7 @@ def test_the_handshake_greets_and_a_request_reads_only_inside_a_granted_window(e
     assert (inside.status, inside.reason, inside.revision) == ("not_served", UNREAD, 0)
     assert not inside.served and inside.intents == [] and inside.records == []
     assert inside.timings["wall_ms"] >= 0
+    assert ask(client, pin(), rehearsal=True).reason == UNREAD  # and no count of it
     counters = read_engine_client.probe(socket_path)["counters"]
     assert counters["not_served"] == {"store_closed": 1, UNREAD: 1}
     assert client.status()["state"] == "healthy"

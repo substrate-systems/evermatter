@@ -8,7 +8,8 @@ Only the worker writes the vault's state, so the door asks and tells over this s
   A door that leaves between two receipts says goodbye. After any other end, and before it lets the next door in, the
   worker counts the receipt that a killed door may have left half recorded (``receipts.close_exit_gap``).
 - **intents.** What a served request leaves to record (its log rows, its ledger row), sent after the reply left. The
-  door keeps at most ``QUEUE`` of them and counts what it drops; a lost one loses a log row, never a reply.
+  door keeps at most ``QUEUE`` of them and counts what it drops; a lost one loses a log row, never a reply. A door that
+  ends hands over what is left first, for as long as its end may take.
 - **state.** What a recall reads of the worker's memory, sent before the door needs it (``read_door_state``). Only a door
   that answers recalls opens it. Each lease answer names the number that the door has to hold.
 - **marks.** For a shadowed read, the door asks what the worker's own read left to record (``read_door.marks_of``).
@@ -208,6 +209,9 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
 class Link:
     """The door's end: the lease it holds now, and the queue of what its replies left to record."""
 
+    #: Whether the worker takes no more records of this door.
+    _cut = False
+
     def __init__(self, path: Path, *, oldest_window: Callable[[], float | None]) -> None:
         self._path, self._oldest_window = path, oldest_window
         self._lease_sock = self._connect("lease")
@@ -286,8 +290,16 @@ class Link:
 
     def _send_intents(self) -> None:
         self._intents_sock.settimeout(None)
-        while True:
-            self._intents_sock.sendall(self._queue.get())
+        try:
+            while True:
+                self._intents_sock.sendall(self._queue.get())
+                self._queue.task_done()
+        finally:
+            self._cut = True
+
+    def handed_over(self) -> bool:
+        """Whether nothing is left to send: the worker has every record, or takes none any more."""
+        return self._cut or not self._queue.unfinished_tasks
 
     def _follow_state(self) -> None:
         assert self._state_sock is not None

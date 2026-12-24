@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use crate::fold;
 use crate::protocol::Reason;
 use crate::read::{self, Identity, Reader, Sources};
 use crate::yaml::{self, Mode};
@@ -43,8 +44,8 @@ pub fn identities(receipts: &str, managed: &str) -> Result<Identities, Reason> {
     }
     let names = fs::read_dir(receipts).and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect());
     let names: Vec<_> = names.map_err(|_: io::Error| Reason::Replaced)?;
-    let held = names.iter().filter_map(|name| identity(name.to_str()?.strip_suffix(".json")?)).collect();
-    let held = Arc::new(held);
+    let held = names.iter().filter_map(|name| identity(name.to_str()?.strip_suffix(".json")?).transpose());
+    let held = Arc::new(held.collect::<Result<BTreeSet<_>, _>>()?);
     let since = |seconds: i64, more: i64| {
         let at = Duration::new(seconds.try_into().ok()?, more.try_into().ok()?);
         SystemTime::now().duration_since(SystemTime::UNIX_EPOCH + at).ok()
@@ -56,15 +57,22 @@ pub fn identities(receipts: &str, managed: &str) -> Result<Identities, Reason> {
     Ok(held)
 }
 
-/// `memory_refs.normalize_id`: the identity that a text spells, in any spelling of a UUID.
-fn identity(text: &str) -> Option<String> {
-    let text = text.trim().replace("urn:", "").replace("uuid:", "");
-    let digits = text.trim_matches(['{', '}']).replace('-', "").to_ascii_lowercase();
-    if digits.len() != 32 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
-        return None;
+/// `memory_refs.normalize_id` for the name of a receipt: the identity that it spells, or none where Python finds none.
+/// `uuid.UUID` reads its 32 characters as a number, so it takes a sign, a prefix, underscores and the digits of other
+/// scripts too. No code writes such a name, but a copy made by hand can have one, and the Source that it silences must
+/// not speak: the call goes to Python.
+fn identity(name: &str) -> Result<Option<String>, Reason> {
+    let name = read::py_strip(name).replace("urn:", "").replace("uuid:", "");
+    let digits = name.trim_matches(['{', '}']).replace('-', "").to_ascii_lowercase();
+    if digits.chars().count() != 32 {
+        return Ok(None);
+    }
+    if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        let number = |c: char| c.is_ascii_hexdigit() || c.is_numeric() || "_+x".contains(c) || fold::is_space(c);
+        return if digits.chars().all(number) { Err(Reason::Replaced) } else { Ok(None) };
     }
     let part = |from: usize, to: usize| &digits[from..to];
-    Some([part(0, 8), part(8, 12), part(12, 16), part(16, 20), part(20, 32)].join("-"))
+    Ok(Some([part(0, 8), part(8, 12), part(12, 16), part(16, 20), part(20, 32)].join("-")))
 }
 
 /// `raw_protection.marked` for one name, which can hold quoted characters (`%5F`). No letter outside ASCII folds to one
@@ -206,6 +214,22 @@ mod tests {
             assert!(listed().unwrap().contains(&id), "receipt {number}");
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A receipt that a person copied under another name still takes the old words back, and a stray file beside the
+    /// receipts must not stop each search.
+    #[test]
+    fn a_receipt_whose_name_only_python_reads_leaves_the_call_to_python() {
+        let bare = OLD.replace('-', "");
+        for name in [OLD.to_uppercase(), format!("{{{OLD}}}"), format!("urn:uuid:{bare}"), format!("\u{1c}{OLD} ")] {
+            assert_eq!(identity(&name), Ok(Some(OLD.to_owned())), "{name:?}");
+        }
+        for start in ["1234_678", "+2345678", "0x345678", "0X345678", "\u{661}\u{662}345678"] {
+            assert_eq!(identity(&format!("{start}-1234-4123-8123-123456789012")), Err(Reason::Replaced), "{start}");
+        }
+        for name in ["", "notes", &bare[1..], "notes about the old tide tables."] {
+            assert_eq!(identity(name), Ok(None), "{name}");
+        }
     }
 
     /// A long recording or a scan is kept as several pages, and each of them holds words that were taken back.
