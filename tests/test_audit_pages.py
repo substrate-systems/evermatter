@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import sys
+import uuid
 import weakref
 from pathlib import Path
 
 import pytest
 
-from evermatter import artifact_role_state, attention, audit_pages, find_types, semantic_contract
+from evermatter import (
+    artifact_role_state,
+    attention,
+    audit_pages,
+    find_types,
+    request_budget,
+    semantic_contract,
+)
 from evermatter import audit as audit_module
 from evermatter import vault as vault_module
 from evermatter.governance.principal import library_scope
@@ -109,11 +118,13 @@ def test_a_held_page_shares_resident_text_and_comes_back_equal(vault: Path) -> N
         path=root / "a" / "b.md", rel_path="a/b.md", frontmatter={"tags": ["x"]}, body="Body.\n", title="B",
         mtime=1.5, snapshot_hash="h", frontmatter_valid=False, vault_root=root,
     )
-    resident = "\nBody.\n"
+    # Text that nothing else holds, so that its owners can be counted.
+    resident = "".join(["\n", "Body.\n"])
     pages = audit_pages.HeldPages()
+    owners = sys.getrefcount(resident)
     pages.append(page, resident)
+    assert sys.getrefcount(resident) == owners + 1  # The page holds this text and no copy of its body.
     pages.append(find_types.ParsedPage(Path("odd.md"), "a/a.md", {}, "Own.\n", "A", 0.0), "Other text\n")
-    assert pages._rows[0][1] is resident
     first, second = pages
     assert first == page and first is not page and first.frontmatter is page.frontmatter
     assert second.path == Path("odd.md") and second.body == "Own.\n"
@@ -151,3 +162,73 @@ def test_the_role_index_holds_no_unit_descriptors_of_a_page_that_it_has_read(
     assert any(row["units"] for row in rows.values())
     assert dict(index["pages"]) == rows
     assert list(index["pages"]) == list(rows)
+
+
+def test_an_audit_under_a_request_budget_is_complete_over_pages_that_many_links_name(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The role pass reads a hub once for many links. Rows read, not time, end the budget here."""
+    notes = vault / "Knowledge Base" / "Notes" / "Insights"
+    notes.mkdir(parents=True, exist_ok=True)
+
+    def write(name: str, kind: str, units: list[str]) -> None:
+        identity = uuid.uuid5(uuid.NAMESPACE_URL, name)
+        (notes / f"{name}.md").write_text(
+            f"---\ntype: {kind}\nexomem_id: {identity}\nupdated: 2026-01-01\n---\n# {name}\n\n" + "\n".join(units) + "\n",
+            encoding="utf-8",
+        )
+
+    hubs, points, links = 3, 40, 8
+    for hub in range(hubs):
+        write(f"hub-{hub}", "insight", [f"- [claim] hub {hub} point {unit} ^u{unit}" for unit in range(points)])
+    for note in range(30):
+        write(f"note-{note}", "experiment" if note % 5 == 0 else "insight", [
+            # Every second link names one unit of the hub, the others the hub itself.
+            f"- [claim] reading {note} {link} [[hub-{(note + link) % hubs}{f'#u{(note + link) % points}' if link % 2 else ''}]] ^u{link}"
+            for link in range(links)
+        ])
+
+    def run(budget: request_budget.RequestBudget) -> audit_module.AuditReport:
+        with library_scope():
+            return audit_module.audit(
+                vault, categories=["artifact_role_promotion", "tag_inconsistency"], today=TODAY, budget=budget,
+            )
+
+    whole = run(request_budget.RequestBudget(seconds=600))
+    held = sum(len(page["units"]) for page in whole.role_state["pages"].values())
+    assert held > hubs * points
+
+    budget = request_budget.RequestBudget(seconds=600)
+    read, made, rows = artifact_role_state._PackedPages.__getitem__, {}, 0
+
+    def counted(self, path):
+        nonlocal rows
+        page = read(self, path)
+        if id(page["units"]) not in made:  # Unpacked by this read: the rows of an earlier read are kept in `made`.
+            made[id(page["units"])] = page["units"]
+            rows += len(page["units"])
+            if rows > 4 * held:
+                request_budget.current().deadline = 0
+        return page
+
+    monkeypatch.setattr(artifact_role_state._PackedPages, "__getitem__", counted)
+    report = run(budget)
+    assert not budget.truncated and not budget.skipped
+    assert report.metadata["coverage"]["complete"]
+    assert report.as_dict() == whole.as_dict()
+    assert 0 < rows <= 4 * held
+
+
+def test_a_link_to_a_whole_page_unpacks_no_units(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _varied(vault)
+    with library_scope():
+        index = audit_module.audit(vault, categories=["artifact_role_promotion"], today=TODAY).role_state
+    plain = {**index, "pages": dict(index["pages"])}
+    path = next(iter(plain["pages"]))
+
+    def forbidden(self, path):
+        pytest.fail(f"unpacked the units of {path}")
+
+    monkeypatch.setattr(artifact_role_state._PackedPages, "__getitem__", forbidden)
+    link = path.removesuffix(".md")
+    assert artifact_role_state._target(index, link, path) == artifact_role_state._target(plain, link, path)

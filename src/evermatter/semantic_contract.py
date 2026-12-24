@@ -6495,12 +6495,15 @@ def _build_corpus_context_uncached(
     # One basis for the whole build: a basis for each page would load the note-type registry once a page.
     # The census that captions the build holds the overlay, so a build that stands read one overlay.
     owner_type_basis = note_types.Basis(root, owner_local=True)
+    # What this build replaces. The enriched corpus keeps its state of each page that did not change, and that
+    # state shares the document held here, so the new structural state takes the same one when it is equal.
+    replaced = resident_pages(root)
 
     def consume(rel_path: str, source: str) -> None:
         if capture_inventory.raw_path(root, rel_path):
             raw_inputs[rel_path] = capture_inventory.input_from_bytes(root, rel_path, source.encode("utf-8"))
         if rel_path in eligible:
-            states[rel_path] = _parse_page_state(
+            state = _parse_page_state(
                 root,
                 rel_path,
                 source,
@@ -6509,6 +6512,10 @@ def _build_corpus_context_uncached(
                 owner_type_basis=owner_type_basis,
                 retain_candidates=False,
             )
+            held = replaced.get(rel_path)
+            if held is not None and held.source_hash == state.source_hash and held.document == state.document:
+                state = replace(state, document=held.document)
+            states[rel_path] = state
 
     identity_census, _ = _build_identity_census(root, consume=consume)
     split = managed_splitter()

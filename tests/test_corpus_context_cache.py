@@ -1881,6 +1881,34 @@ def test_an_enriched_page_shares_its_structural_document_unless_the_overlay_chan
     assert [unit.category for unit in enriched[two].document.units] == ["mooring"]
 
 
+def test_a_full_rebuild_keeps_the_document_that_both_states_of_an_unchanged_page_share(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An access policy edit rebuilds every page, while the enriched corpus keeps its states of the unchanged ones."""
+    from evermatter.governance.principal import library_scope
+
+    changed = "Knowledge Base/Notes/Insights/two.md"
+    (vault / _PAGE_REL).write_text(_page(title="One", body="- [fact] a plain fact\n"), encoding="utf-8")
+    (vault / changed).write_text(_page(title="Two", body="- [fact] an early fact\n"), encoding="utf-8")
+    build, builds = semantic_contract._build_corpus_context_uncached, []
+    monkeypatch.setattr(
+        semantic_contract, "_build_corpus_context_uncached",
+        lambda *args, **kwargs: builds.append(1) or build(*args, **kwargs),
+    )
+    with library_scope():
+        semantic_contract.build_corpus_context(vault)
+        before = _shared_context(vault).pages
+        builds.clear()
+        (vault / "Knowledge Base" / "_access.yaml").write_text("readonly:\n  - Archive\n", encoding="utf-8")
+        (vault / changed).write_text(_page(title="Two", body="- [fact] a later fact\n"), encoding="utf-8")
+        enriched = semantic_contract.build_corpus_context(vault).pages
+        structural = _shared_context(vault).pages
+    assert builds
+    assert structural[_PAGE_REL] is not before[_PAGE_REL]
+    assert [unit.content for unit in structural[changed].document.units] == ["a later fact"]
+    assert all(enriched[path].document is state.document for path, state in structural.items())
+
+
 def test_an_overlay_that_adds_nothing_costs_no_second_parse(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A vault starts with registry files that name their sections and leave them empty."""
     from evermatter.governance.principal import library_scope
