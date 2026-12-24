@@ -45,6 +45,9 @@ blocked, and the UserPromptSubmit hook (`evermatter_retrieve_nudge.py`) adds the
 that session's next prompt, once, if it is under 6 hours old. The episode ask below
 blocks in both modes.
 
+Headless runs. In `claude -p` the hook asks nothing, because its result holds only the last message and a turn that
+goes on would replace the answer. EVERMATTER_CAPTURE_NUDGE_HEADLESS=1 asks there too.
+
 Episode ask. Every K substantive turns (K and a cooldown by prominence,
 `_EPISODE_ASK_PRESETS`; EVERMATTER_EPISODE_ASK_TURNS / EVERMATTER_EPISODE_ASK_COOLDOWN_SEC
 override), and only once work has LANDED since the last ask or record
@@ -104,9 +107,11 @@ door leaves the turn as it was.
 
 File check (Claude Code, `balanced` and `maximal`; `_FileCheck`). At every Stop the hook also reads what the
 main and the helper transcripts gained. Files that a finished helper or the reply names, and nothing proves
-kept, are named in one reminder, at most twice each, whatever else the turn saved. Files that only the reply names
-continue a turn at most once per capture-reminder cooldown, and those that wait come together. The check runs after
-the two others are decided and only until a fixed time, and the next Stop goes on where it ended.
+kept, are named in one reminder, at most twice each, whatever else the turn saved. A file older than the session
+does not count, nor does a path in a code block of the reply or a file beside one that only the reply names. Files
+that only the reply names continue a turn at most once per capture-reminder cooldown, and those that wait come
+together. The check runs after the two others are decided and only until a fixed time, and the next Stop goes on
+where it ended.
 
 Native-MCP activation mode (`EVERMATTER_RETRIEVE_INJECT=mcp`, or the explicit
 `--activation-mode mcp`) disables both external inspection paths, including
@@ -131,6 +136,7 @@ import os
 import re
 import shlex
 import stat
+import struct
 import sys
 import threading
 import time
@@ -501,6 +507,16 @@ def _delivery() -> str:
     if isinstance(value, str) and value.strip().lower() == _DELIVERY_NEXT_TURN:
         return _DELIVERY_NEXT_TURN
     return "stop"
+
+
+def _headless() -> bool:
+    """Whether this is `claude -p`. Its result holds only the last message, so a turn that goes on after its answer
+    replaces that answer. A program on the Agent SDK receives every message, so it keeps the checks."""
+    return (
+        _hook_client() == "claude"
+        and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli"
+        and os.environ.get("EVERMATTER_CAPTURE_NUDGE_HEADLESS") != "1"
+    )
 
 
 #: The clients whose hook scripts run these hooks. Each mirror of `resolve_home` in
@@ -1680,6 +1696,47 @@ def _path_words(text: str) -> Iterator[str]:
                 yield word
 
 
+def _without_fences(text: str) -> str:
+    """A Markdown text without its fenced code blocks: what stands there is shown.
+
+    A fenced line that is only a path stays, because a list of results often stands in a fence. A fence that never closes
+    hides nothing: a needless name costs less than a lost report.
+    """
+    fence, hidden, kept = "", [], []
+    for line in text.split("\n"):
+        if fence:
+            hidden.append(line)
+            mark = re.fullmatch(r"[ \t>]*(`{3,}|~{3,})\s*", line)
+            if mark and mark[1].startswith(fence):
+                rows = (re.sub(r"^(?:[ \t>]|[-*+][ \t])+", "", shown).strip() for shown in hidden[1:-1])
+                # One word, or a full path whose folders have spaces: no second path and no option follows in it.
+                kept += [row for row in rows if re.fullmatch(r"\S+|(?:[/~]|[A-Za-z]:[\\/])(?:(?! [-/~]).)*\.\w+", row)]
+                fence, hidden = "", []
+            continue
+        # A list item or a quotation can open with a fence. A backtick later in the line makes it inline code.
+        mark = re.match(r"(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*(`{3,}(?=[^`]*$)|~{3,})", line)
+        if mark:
+            fence, hidden = mark[1], [line]
+        else:
+            kept.append(line)
+    return "\n".join([*kept, *hidden])
+
+
+def _created(path: str, info: os.stat_result) -> float:
+    """When a file was created, or 0 when the platform or its file system does not say. It can raise."""
+    if sys.platform == "win32":  # `st_ctime` is the creation time there before Python 3.12
+        return getattr(info, "st_birthtime", info.st_ctime)
+    if sys.platform != "linux":
+        return getattr(info, "st_birthtime", 0.0)
+    import ctypes  # only here: most Stops look at no file
+
+    found = ctypes.create_string_buffer(256)  # struct statx: its mask is at byte 0, the creation time at byte 80
+    # AT_FDCWD, AT_SYMLINK_NOFOLLOW and STATX_BTIME. The mask of the answer says whether the time is there.
+    failed = ctypes.CDLL(None).statx(-100, os.fsencode(path), 0x100, ctypes.c_uint(0x800), found)
+    mask, seconds, nanoseconds = struct.unpack_from("=I76xqI", found)
+    return seconds + nanoseconds / 1e9 if not failed and mask & 0x800 else 0.0
+
+
 def _local_path(base: str, word: str) -> str:
     """The path that `word` names under `base`, or `""` for a network or device path: to look at one contacts its host."""
     path = os.path.normpath(os.path.join(base, os.path.expanduser(word)))
@@ -1717,7 +1774,9 @@ class _FileCheck:
         with suppress(FileNotFoundError):
             self.stored = _state_core().read_nudge_file(self.place, _FILE_MAX_BYTES)
             *rows, self.memory = json.loads(self.stored)
-        self.files = {row["path"]: row for row in rows}
+        self.files, self.began = {row["path"]: row for row in rows}, 0.0  # 0: unknown, so no file is older
+        with suppress(Exception), open(transcript, "rb") as stream:
+            self.began = _row_time(next(row for row in _rows(stream) if "timestamp" in row))
 
     def look(self, data: dict) -> bool:
         """Take in what is new. False while more can follow: a helper runs, or the time ended before all was listed."""
@@ -1768,11 +1827,13 @@ class _FileCheck:
                     break
                 blocks = _content_blocks(row["message"])
                 last, said = row, [*([block.get("text"), block.get("input")] for block in blocks), *said]
-        texts = [text for text in _nested(reply or said) if isinstance(text, str)]
+        texts, main = [text for text in _nested(reply or said) if isinstance(text, str)], path == self.transcript
+        if main:  # a helper often lists its files in a fence
+            texts = map(_without_fences, texts)
         words = list(islice(dict.fromkeys(word for text in texts for word in _path_words(text)), _LOOK_NAMES))
         if words:
             self.memory["reports"].append({"cwd": last.get("cwd") or first["cwd"], "since": _row_time(first),
-                                           "words": words, "folders": [], "bare": [], "main": path == self.transcript})
+                                           "words": words, "folders": [], "bare": [], "main": main})
 
     def _read(self, path: Path) -> None:
         """Note the proofs in the rows that a transcript gained."""
@@ -1850,7 +1911,12 @@ class _FileCheck:
                 self.apart[folder] = self.transcript.parent in (real, *real.parents) or any(
                     os.path.exists(up / ".git") or up.name.startswith(".") for up in (real, *real.parents))
             if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= _FILE_MAX_BYTES and info.st_mtime >= since:
-                return 0.0 if self.apart[folder] or os.path.basename(path).startswith(".") else info.st_mtime
+                if self.apart[folder] or os.path.basename(path).startswith("."):
+                    return 0.0
+                with suppress(Exception):  # whatever goes wrong in this call, the file counts
+                    if 0 < _created(path, info) < self.began:
+                        return 0.0  # an older file that this session only changed
+                return info.st_mtime
         return 0.0
 
     def _digest(self) -> None:
@@ -2055,7 +2121,7 @@ def _stop(argv: list[str] | None) -> int:
     marked_write = marked_record or "write" in marks
 
     preset = _PROMINENCE_PRESETS.get(level)
-    if preset is None:  # no level is known: this turn's marks are spent and nothing is asked
+    if preset is None or _headless():  # no level, or no person: this turn's marks are spent and nothing is asked
         return 0
     if event.continuing:  # already blocked once
         tpath = data.get("transcript_path") or data.get("transcriptPath")

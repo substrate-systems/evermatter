@@ -15,6 +15,7 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,8 @@ from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 
 FILES, CAPTURE, EPISODE = "[Evermatter file check]", "[Evermatter capture check]", "[Evermatter episode check]"
 BEGAN = "2026-01-05T10:00:00.000Z"
+#: A day before the session started, an hour after it, and a day after it.
+BEFORE, EARLY, LATER = (datetime(2026, 1, *at, tzinfo=UTC).timestamp() for at in ((4, 10), (5, 11), (6, 10)))
 STATUS = "upload-0123456789abcdef"
 #: What `save_source` with `upload` answers, and what the upload block prints when the send is saved or only held.
 TICKET = {
@@ -84,6 +87,10 @@ class Session:
         path.write_text(text or f"About {name}.", encoding="utf-8")
         os.utime(path, (time.time() - age,) * 2)
         return path
+
+    def created(self, times: dict[Path, float]) -> None:
+        """Give files a creation time. Each other file has none that is known."""
+        self.monkeypatch.setattr(capture, "_created", lambda path, info: times.get(Path(path), 0.0))
 
     def say(self, path: Path, role: str, *blocks: dict, at: str = "") -> None:
         """Add one message as the client does: a row for each block, all with the message's id."""
@@ -543,6 +550,157 @@ def test_a_link_does_not_lead_past_the_folder_rules(session: Session) -> None:
     assert set(session.listed()) == {"tides.md"}
 
 
+@pytest.mark.parametrize(
+    "opening, closing",
+    [
+        ("```", "```"), ("```python title=x", "````  "), ("   ~~~", " ~~~"), ("````", "```\n~~~~\n```` x\n````"),
+        ("1. ```bash", "   ```"), ("- ```bash", "  ```"), ("   ```", "    ```"), ("> ```", "> ```"), ("```", None),
+    ],
+    ids=[
+        "plain", "info string", "indented tildes", "other fences inside",
+        "numbered item", "list item", "closed deeper", "quoted", "never closed",
+    ],
+)
+def test_a_path_in_a_fence_of_the_main_reply_does_not_count(session: Session, opening: str, closing: str | None) -> None:
+    """The fence ends where Markdown ends it, so a path after it counts again. One that never ends hides nothing."""
+    before, shown, after = (session.file(name) for name in ("a/before.md", "b/shown.md", "c/after.md"))
+    inside = closing.rpartition("\n")[0] if closing else ""
+    end = f"\n{closing.rpartition(chr(10))[2]}\nThe rest is in {after}." if closing else ""
+
+    session.stop(f"I wrote {before}.\n\n{opening}\n{inside}\ncat {shown}{end}")
+
+    assert set(session.listed()) == {"before.md", "after.md" if closing else "shown.md"}
+
+
+@pytest.mark.parametrize("mark", ["", "- ", "> "], ids=["plain", "bullets", "quoted"])
+def test_a_line_that_is_only_a_path_counts_in_a_fence_of_the_main_reply(session: Session, mark: str) -> None:
+    tides, gauges, shown = (session.file(name) for name in ("a/tides.md", "My Reports/gauges.md", "c/shown.md"))
+
+    session.stop(f"The reports:\n```\n{mark}{tides}\n{mark}{gauges}\n{mark}cat {shown}\n/bin/cat {shown}\n```\n```{shown}\nx = 1\n```")
+
+    assert set(session.listed()) == {"tides.md", "gauges.md"}
+
+
+@pytest.mark.parametrize("ticks", ["`", "```"])
+def test_a_path_in_inline_backticks_of_the_main_reply_counts(session: Session, ticks: str) -> None:
+    tides, gauges = session.file("a/tides.md"), session.file("b/gauges.md")
+
+    session.stop(f"{ticks}{tides}{ticks}\nis the report, {gauges} the other.")
+
+    assert set(session.listed()) == {"tides.md", "gauges.md"}
+
+
+def test_a_helper_that_lists_its_files_in_a_fence_is_read_whole(session: Session) -> None:
+    session.helper("a", _text(f"My files:\n```\n{session.file('a/tides.md')}\n{session.file('b/gauges.txt')}\n```"))
+
+    session.stop()
+
+    assert set(session.listed()) == {"tides.md", "gauges.txt"}
+
+
+@pytest.mark.parametrize("report", ["{out}/tides.md", "tides.md is in {out}."], ids=["path", "bare name"])
+@pytest.mark.parametrize("who, counted", [("main", {"tides.md"}), ("helper", {"tides.md", "gauges.md"}),
+                                          ("both", {"tides.md", "gauges.md"})])
+def test_neighbours_count_only_for_a_helper(session: Session, who: str, counted: set[str], report: str) -> None:
+    session.file("out/tides.md")
+    session.file("out/gauges.md")
+    text = report.format(out=session.work / "out")
+    if who != "main":
+        session.helper("a", _text(text))
+
+    session.stop("Done." if who == "helper" else text)
+
+    assert set(session.listed()) == counted
+
+
+@pytest.mark.parametrize("who", ["main", "helper"])
+def test_a_file_from_before_the_session_does_not_count(session: Session, who: str) -> None:
+    """The session appended to the log and to the old file beside the report. It wrote the report itself."""
+    log, tides, old = session.file("log/log.md"), session.file("out/tides.md"), session.file("out/old.md")
+    session.created({log: BEFORE, tides: LATER, old: BEFORE})
+    text = f"I wrote {tides} and added a line to {log}."
+    if who == "helper":
+        session.helper("a", _text(text))
+
+    reminder = session.stop(text if who == "main" else "Done.")
+
+    assert '"tides.md"' in reminder and "log.md" not in reminder
+    assert set(session.listed()) == {"tides.md"}
+
+
+def test_the_first_time_in_the_main_transcript_is_the_start_for_a_helper_too(session: Session) -> None:
+    """The main conversation made the file, and a helper that began later finished it."""
+    rows = session.transcript.read_text("utf-8")
+    session.transcript.write_text('{"type": "summary", "summary": "Tides"}\n' + rows, "utf-8")
+    tides, old = session.file("a/tides.md"), session.file("b/old.md")
+    session.created({tides: EARLY, old: BEFORE})
+    helper = session.transcript.with_suffix("") / "subagents" / "agent-a.jsonl"
+    session.say(helper, "user", _text("Finish the report."), at="2026-01-06T10:00:00.000Z")
+    session.say(helper, "assistant", _text(f"{tides}\n{old}"))
+
+    session.stop()
+
+    assert set(session.listed()) == {"tides.md"}
+
+
+@pytest.mark.parametrize("fault", [None, OSError, AttributeError, ImportError, OverflowError])
+@pytest.mark.parametrize("who", ["main", "helper"])
+def test_a_file_counts_when_nothing_tells_its_creation_time(
+    session: Session, who: str, fault: type[Exception] | None
+) -> None:
+    def created(*_: object) -> float:
+        if fault:
+            raise fault
+        return 0.0
+
+    session.monkeypatch.setattr(capture, "_created", created)
+    text = f"{session.file('a/tides.md')}\n{session.file('b/gauges.md')}"
+    if who == "helper":
+        session.helper("a", _text(text))
+
+    reminder = session.stop(text if who == "main" else "Done.")
+
+    assert '"tides.md"' in reminder and '"gauges.md"' in reminder
+
+
+def test_a_report_that_an_older_hook_stored_is_read_as_a_helpers(session: Session) -> None:
+    session.stop(f"I wrote {session.file('first.md')}.")
+    session.file("out/gauges.md")
+    *rows, memory = json.loads(session.list.read_text("utf-8"))
+    memory["reports"] = [{"cwd": str(session.work), "since": BEFORE, "words": [str(session.file("out/tides.md"))],
+                          "folders": [], "bare": []}]
+    session.list.write_text(json.dumps([*rows, memory]), "utf-8")
+
+    session.stop()
+
+    assert set(session.listed()) == {"first.md", "tides.md", "gauges.md"}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="statx is a call of Linux")
+def test_linux_tells_when_a_file_was_created(session: Session) -> None:
+    began = time.time()
+    path = session.file("tides.md", age=3600)  # the change time is an hour back, the creation time is not
+    if not (created := capture._created(str(path), os.lstat(path))):
+        pytest.skip("this file system keeps no creation time")
+
+    assert began - 1 <= created <= time.time() + 1
+    assert capture._created(str(path.with_name("gone.md")), os.lstat(path)) == 0
+
+
+@pytest.mark.parametrize(
+    "platform, info, created",
+    [("darwin", {"st_birthtime": 5.0, "st_ctime": 9.0}, 5.0), ("win32", {"st_birthtime": 5.0, "st_ctime": 9.0}, 5.0),
+     ("win32", {"st_ctime": 9.0}, 9.0), ("other", {"st_ctime": 9.0}, 0.0)],
+    ids=["macOS", "Windows", "Windows before Python 3.12", "unknown"],
+)
+def test_other_platforms_give_the_creation_time_with_the_file(
+    monkeypatch: pytest.MonkeyPatch, platform: str, info: dict[str, float], created: float
+) -> None:
+    monkeypatch.setattr(capture.sys, "platform", platform)
+
+    assert capture._created("tides.md", SimpleNamespace(**info)) == created
+
+
 def test_files_that_only_the_reply_names_hold_a_turn_once_per_cooldown(session: Session) -> None:
     """An agent that writes and names a file in each reply is not held at each Stop, and none of the files is lost."""
     session.monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", "300")
@@ -571,3 +729,14 @@ def test_a_file_beside_one_that_only_the_reply_names_is_not_listed(session: Sess
     session.file("scratch.md")
     reply = session.stop(f"See {session.file('report.md')}.")
     assert "report.md" in reply and "scratch.md" not in reply
+
+
+@pytest.mark.parametrize("entry, override, asked", [("sdk-cli", "", False), ("sdk-cli", "1", True), ("sdk-py", "", True),
+                                                    ("cli", "", True), ("claude-vscode", "", True)])
+def test_a_headless_run_keeps_its_answer(session: Session, entry: str, override: str, asked: bool) -> None:
+    """The caller of `claude -p` gets the last message only, so no check may add one."""
+    session.monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entry)
+    session.monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_HEADLESS", override)
+    session.call("Bash", {"command": "git push"}, "ok")
+    reply = session.stop(f"Wrote {session.file('tides.md')}.")
+    assert (CAPTURE in reply and FILES in reply) if asked else reply == ""

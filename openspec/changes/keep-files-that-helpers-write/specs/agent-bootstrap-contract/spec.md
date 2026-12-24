@@ -26,7 +26,7 @@ A client hook SHALL count a file as kept only when a reply proves it: a stored f
 
 ### Requirement: The Stop hook learns of files from reports
 
-On Claude Code, at the levels `balanced` and `maximal`, the Stop hook SHALL look for files that this session's work produced and that are not proven kept. It SHALL learn of them from the last message of each helper or workflow helper that finished since the last look, and from the reply of the main conversation. It SHALL NOT depend on which tool wrote a file or carried a report. While the client reports a running helper or workflow, the hook SHALL send no file check.
+On Claude Code outside headless runs, at the levels `balanced` and `maximal`, the Stop hook SHALL look for files that this session's work produced and that are not proven kept. It SHALL learn of them from the last message of each helper or workflow helper that finished since the last look, and from the reply of the main conversation. It SHALL NOT depend on which tool wrote a file or carried a report. While the client reports a running helper or workflow, the hook SHALL send no file check.
 
 #### Scenario: Helpers wrote reports and the conclusions were saved
 
@@ -82,6 +82,60 @@ A file that a report names SHALL count when it is regular, not empty and within 
 - **WHEN** a helper's report names a file that last changed before the helper started
 - **THEN** the hook does not name it
 
+### Requirement: The file check leaves out shown and older files
+
+In the main reply, a path inside a fenced code block SHALL NOT count unless it stands alone on its line, without a space or as a full path. A code block in a list item or a quotation SHALL end at its closing line, at any indentation. One that never closes SHALL hide no path. A helper's report SHALL be read whole. In every report, a file that was created before the session started SHALL NOT count. A file whose creation time is unknown or cannot be read SHALL count.
+
+#### Scenario: The main reply names one file of several
+
+- **WHEN** the main conversation names a report that it wrote, and another changed file of the same type lies beside it that no report names
+- **THEN** the hook names the report and not the other file
+
+#### Scenario: The main reply gives a bare name and its folder
+
+- **WHEN** the main reply gives the bare name of a report and, elsewhere in the text, the folder that holds it
+- **THEN** the hook names that report
+
+#### Scenario: The main reply only shows a file
+
+- **WHEN** the main reply holds a path only inside a longer line of a fenced code block, such as a command
+- **THEN** the hook does not name that file
+
+#### Scenario: The main reply lists its reports in a code block
+
+- **WHEN** the main reply lists the paths of reports in a fenced code block, each alone on its line
+- **THEN** the hook names those reports
+
+#### Scenario: A report follows a code block in a list
+
+- **WHEN** the main reply shows a code block in a list item and names a report after it
+- **THEN** the hook names that report
+
+#### Scenario: The main reply names a file in inline backticks
+
+- **WHEN** the main reply holds the path of a report in inline backticks
+- **THEN** the hook names that report
+
+#### Scenario: A helper lists its files in a fence
+
+- **WHEN** a helper's report lists the files that it wrote inside a fenced code block
+- **THEN** the hook names those files
+
+#### Scenario: The session added to an older file
+
+- **WHEN** the main reply or a helper's report names a file that was created before the session started and changed during it
+- **THEN** the hook does not name it
+
+#### Scenario: An editing tool replaced an older file
+
+- **WHEN** a tool saved an older file as a new file under the old name, so that the file system gives it a new creation time
+- **THEN** the hook can name it, because its creation time does not show its age
+
+#### Scenario: The creation time is unknown
+
+- **WHEN** a report names a file that changed during the work, and its creation time is missing or the call for it fails
+- **THEN** the hook names it
+
 ### Requirement: The file check is one short reminder with a full list
 
 The reminder SHALL give folders, counts, a bounded number of quoted names, and the path of one private file of the session that lists every file it covers. It SHALL say that `saving_without_asking` governs the saves, what to skip, that a cited outside source is kept too, and that the user is told which files could not be kept. Its text SHALL have byte ceilings that a test asserts. Only files that the list holds SHALL count as named.
@@ -131,7 +185,7 @@ Files that only the main reply names SHALL continue a turn at most once per cool
 
 ### Requirement: The file check stays local and bounded
 
-The hook SHALL call no service for the file check. It SHALL look for proofs at every Stop, in all rows that the transcripts gained since its last look. It SHALL bound its time, and no older reminder SHALL wait beyond that bound. An unfinished look, also one that was killed, SHALL continue at the next Stop. A missing or unreadable transcript, or a list that cannot be written, SHALL give no file check and no error.
+The hook SHALL call no service for the file check. Outside headless runs it SHALL look for proofs at every Stop, in all rows that the transcripts gained since its last look. It SHALL bound its time, and no older reminder SHALL wait beyond that bound. An unfinished look, also one that was killed, SHALL continue at the next Stop. A missing or unreadable transcript, or a list that cannot be written, SHALL give no file check and no error.
 
 #### Scenario: The time limit ends a look
 
