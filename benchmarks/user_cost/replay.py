@@ -72,6 +72,8 @@ WARM_SECONDS = 180.0
 #: How long after a change of the store a request is asked again while the engine loads.
 CATCH_UP_SECONDS = 30.0
 STOP_SECONDS = 10.0
+#: How long a request waits for the earlier ones of its phase that read an earlier store. One of them may never come.
+ORDER_SECONDS = 2.0
 #: What each step back adds to the schema number of a store file: more than a recorded store ever counts it on.
 STEP_BACK = 1 << 16
 #: How long a grant holds. Each save gets its own.
@@ -227,6 +229,11 @@ class ReplayArm:
         self._held: dict[str, dict[str, str | None]] = {"store": {}, "vault": {}}
         #: The latest state that the engine can hold something of, and how often the replay went back before it.
         self._latest, self._went_back = (0, False), 0
+        #: The requests of each phase that are replayed and did not end yet, and the state that each one reads.
+        self._due: dict[str, dict[int, int]] = defaultdict(dict)
+        for line in self.requests.values():
+            if line["by"] == "rust" or self._is_saved(line["n"]):
+                self._due[line["phase"]][line["n"]] = line["state"]
         self._counted = threading.Lock()
         self._rewritten: Counter[str] = Counter()
         self._facts: dict[str, Any] = {"restores": 0, "went_back": 0, "pages_written": 0, "frames_asked_again": 0, "engine_ns": {}}
@@ -272,10 +279,22 @@ class ReplayArm:
 
     def ask(self, request: dict[str, Any]) -> dict[str, Any]:
         """Replay one request of the plan. Nothing here raises: what goes wrong is a `failed` with its reason."""
+        try:
+            return self._answered(request)
+        finally:
+            if (recorded := self.requests.get(request["n"])) is not None:
+                with self._free:
+                    self._due[recorded["phase"]].pop(request["n"], None)
+                    self._free.notify_all()
+
+    def _is_saved(self, n: int) -> bool:
+        return any(_is_save(line) and (line["reply"] or {}).get("status") == "saved" for line in self.frames.get(n, []))
+
+    def _answered(self, request: dict[str, Any]) -> dict[str, Any]:
         recorded, frames = self.requests.get(request["n"]), self.frames.get(request["n"], [])
         if recorded is None:
             return _answer("failed", why="not_recorded")
-        is_saved = any(_is_save(line) and (line["reply"] or {}).get("status") == "saved" for line in frames)
+        is_saved = self._is_saved(request["n"])
         if recorded["by"] != "rust" and not is_saved:
             return _answer("refused", why=recorded["why"] or "served_by_python")
         frames = [line for line in frames if _is_save(line) or _sent_again(line)] if is_saved else frames
@@ -285,6 +304,7 @@ class ReplayArm:
         # The store changed under a read that `moved`, so the engine may have read the state before or after it.
         moved = recorded["moved"] and recorded["state"] + 1 < len(self.states)
         for state in (recorded["state"], recorded["state"] + 1) if moved else (recorded["state"],):
+            self._in_order(recorded, state)
             try:
                 return _answer("ok", by="rust", reply=self._replayed(state, frames))
             except Exception as error:  # noqa: BLE001 - one request that fails must not end the run
@@ -301,6 +321,17 @@ class ReplayArm:
                     "settings": {"engine": environment}, "versions": {"engine": told[-1]},
                     "engine_sha256": sha256(self.engine), "recorded_engine_sha256": self.about["engine_sha256"],
                     "memory_grant_bytes": self.about["memory_grant_bytes"], "omitted": list(OMITTED)}
+
+    def vectors(self) -> dict[str, Any]:
+        """The bytes that page vectors take in the engine, and what else it says that it holds."""
+        from evermatter import read_engine_client
+
+        try:
+            said = read_engine_client.probe(self.runtime / read_engine_client.SOCKET_NAME)
+        except read_engine_client.EngineFailure as silent:
+            return {"held": None, "why": f"the engine did not answer: {silent}"}
+        resident = said.get("resident") or {}
+        return {"held": (resident.get("page_vectors") or {}).get("bytes"), "engine": resident}
 
     def health(self) -> list[str]:
         """What makes a run of this arm worthless. An engine that had to go back loaded what it holds twice, and a real one
@@ -335,6 +366,16 @@ class ReplayArm:
         self._open = is_open
         served = (named["store_id"], named["instance_id"], fencing_token) if is_open else None
         read_gate._write(runtime_state.vault_folder(self.runtime, self.vault), read_gate._state(served, EPOCH))  # noqa: SLF001
+
+    def _in_order(self, recorded: dict[str, Any], state: int) -> None:
+        """Let the earlier requests that read an earlier store end first. The callers of a burst send at one moment, and the
+        one that comes first must not take the store away from another."""
+        due = self._due[recorded["phase"]]
+        before = lambda: [n for n, reads in due.items() if n < recorded["n"] and reads < state]  # noqa: E731
+        with self._free:
+            if not self._free.wait_for(lambda: not before(), ORDER_SECONDS):
+                for n in before():  # it did not come, so nobody waits for it again
+                    del due[n]
 
     @contextmanager
     def _at_state(self, state: int, copied: str | None) -> Iterator[None]:

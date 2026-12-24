@@ -15,6 +15,8 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 from collections import Counter
@@ -408,3 +410,10 @@ def test_a_look_at_the_vault_sees_each_file_and_no_link(tmp_path):
         change()
         assert states.moved(frozenset())
         states.take(frozenset())
+
+
+def test_the_box_of_a_recording_takes_what_every_box_takes(tmp_path):
+    """Catches a recording that ends before its first request: an arm gives its ports as numbers and its files as paths."""
+    process = record.Plain().popen([sys.executable, "-c", "import sys; print(sys.argv[1:])", 8080, tmp_path],
+                                   stdout=subprocess.PIPE, text=True)
+    assert process.communicate(timeout=30)[0].strip() == str(["8080", str(tmp_path)])

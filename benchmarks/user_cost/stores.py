@@ -85,7 +85,22 @@ def owed(root: Path) -> dict[str, int]:
                 found[table] = found.get(table, 0) + _count(
                     link, table, " WHERE failed_code IS NULL" if "failed_code" in columns else "")
             found["vectors"] = found.get("vectors", 0) + _count(link, "store_page_vectors", " WHERE owed = 1")
+    found["unstamped"] = _unstamped(root)
     return {name: count for name, count in found.items() if count}
+
+
+def _unstamped(root: Path) -> int:
+    """The pages of a store whose vectors nobody has compared with it yet. No queue names them: they only lack a line, and
+    until the last of them has one a search says that it is still starting up."""
+    from evermatter.vault_store import vectors as product
+
+    paths: dict[str, set[str]] = {"store_pages": set(), "store_page_vectors": set()}
+    for path in databases(root):
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)) as link:
+            for table, column in (("store_pages", "path"), ("store_page_vectors", "file_path")):
+                if _count(link, table):
+                    paths[table] |= {name for (name,) in link.execute(f'SELECT {column} FROM "{table}"')}  # noqa: S608
+    return sum(product.embeddable(name) for name in paths["store_pages"] - paths["store_page_vectors"])
 
 
 def _signs(root: Path) -> dict[str, tuple[int, int]]:
@@ -280,9 +295,11 @@ def _collect(root: Path) -> None:
 
 
 def _served(arm: Any, work: Callable[[Any], object]) -> None:
-    """Serve a vault, do ``work`` through its tools, and let it come to rest before it stops."""
+    """Serve a vault, do ``work`` through its tools, and let it come to rest before it stops. It rests before the work as
+    well: what a fresh store still derives gives way to each question, so a store that is asked all the time is not ready."""
     arm.start(Outside())
     try:
+        rest(arm.root, alive=arm.processes)
         work(arm)
         rest(arm.root, alive=arm.processes)
     except BaseException as error:
@@ -293,11 +310,12 @@ def _served(arm: Any, work: Callable[[Any], object]) -> None:
 
 
 def warm(arm: Any) -> None:
-    """Ask one recall and one search until each is answered in full. A plan has neither of them."""
+    """Ask one recall and one search until each is answered in full. A plan has neither of them. Nothing is measured yet, so
+    each may take as long as a store may take to come to rest."""
     from .arms import answered
 
-    answered(arm, {"tool": "recall_context", "arguments": {"turn": "Which lantern hangs at the bridge?"}})
-    answered(arm, {"tool": "search_memory", "arguments": {"query": "lantern bridge"}})
+    answered(arm, {"tool": "recall_context", "arguments": {"turn": "Which lantern hangs at the bridge?"}}, REST_SECONDS)
+    answered(arm, {"tool": "search_memory", "arguments": {"query": "lantern bridge"}}, REST_SECONDS)
 
 
 def _clean(root: Path) -> None:

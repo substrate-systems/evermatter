@@ -11,6 +11,7 @@ import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -108,6 +109,25 @@ def test_both_forms_have_a_vector_for_every_page(built):
         assert not missing, (mode, sorted(missing)[:5])
 
 
+def test_a_page_whose_vectors_were_never_compared_is_owed(tmp_path):
+    """Catches a store that seems to rest while a search still says that it is starting up."""
+    (tmp_path / "state").mkdir()
+    with closing(sqlite3.connect(tmp_path / "state/collections.sqlite")) as link:
+        link.execute("CREATE TABLE store_pages (path TEXT)")
+        link.executemany("INSERT INTO store_pages VALUES (?)", [
+            ("Knowledge Base/Notes/one.md",), ("Knowledge Base/Notes/two.md",), ("Knowledge Base/_Schema/roles.yaml",)])
+        link.commit()
+    assert stores.owed(tmp_path) == {"unstamped": 2}
+    with closing(sqlite3.connect(tmp_path / "state/.embeddings.sqlite")) as link:
+        link.execute("CREATE TABLE store_page_vectors (file_path TEXT, owed INTEGER)")
+        link.execute("INSERT INTO store_page_vectors VALUES ('Knowledge Base/Notes/one.md', 0)")
+        link.commit()
+        assert stores.owed(tmp_path) == {"unstamped": 1}
+        link.execute("INSERT INTO store_page_vectors VALUES ('Knowledge Base/Notes/two.md', 1)")
+        link.commit()
+    assert stores.owed(tmp_path) == {"vectors": 1}
+
+
 def test_only_the_store_form_has_a_store(built):
     assert store_file(built / "store/root").is_file()
     assert not store_file(built / "files/root").exists()
@@ -138,6 +158,19 @@ def test_a_copy_begins_with_the_same_bytes_and_belongs_to_its_place(built):
         shutil.rmtree(stores.LIVE / place, ignore_errors=True)
 
 
+def test_a_fresh_store_rests_before_it_is_asked(monkeypatch, tmp_path):
+    """Catches a build that asks a store all the time while it still derives: each question delays that, and the build of a
+    large vault then gives up."""
+    course = []
+    arm = SimpleNamespace(root=tmp_path, start=lambda box: course.append("start"), stop=lambda: course.append("stop"),
+                          processes=lambda: {})
+    monkeypatch.setattr(stores, "rest", lambda root, **more: course.append("rest"))
+    monkeypatch.setattr(arms, "answered", lambda arm, request, seconds=0: course.append((request["tool"], seconds)))
+    stores._served(arm, stores.warm)
+    asked = [(tool, stores.REST_SECONDS) for tool in ("recall_context", "search_memory")]
+    assert course == ["start", "rest", *asked, "rest", "stop"]
+
+
 def test_a_vault_is_never_built_over_another(built):
     with pytest.raises(FileExistsError):
         stores.build(built, notes=NOTES, seed=7)
@@ -148,7 +181,7 @@ def test_a_store_that_owes_work_is_not_at_rest(tmp_path):
     (tmp_path / "state/one").mkdir(parents=True)
     (tmp_path / "vault").mkdir()
     with closing(sqlite3.connect(tmp_path / "state/one/.embeddings.sqlite")) as link, link:
-        link.execute("CREATE TABLE store_page_vectors (path TEXT, owed INTEGER)")
+        link.execute("CREATE TABLE store_page_vectors (file_path TEXT, owed INTEGER)")
         link.execute("INSERT INTO store_page_vectors VALUES ('a', 1), ('b', 0)")
     assert stores.owed(tmp_path) == {"vectors": 1}
     with pytest.raises(TimeoutError, match="vectors"):

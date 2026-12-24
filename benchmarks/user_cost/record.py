@@ -25,7 +25,7 @@ import struct
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -452,7 +452,9 @@ def gather(out: Path, blobs: Blobs | None = None) -> dict[str, int]:
 class Plain:
     """A box that measures nothing and limits nothing."""
 
-    popen = staticmethod(subprocess.Popen)
+    @staticmethod
+    def popen(args: Sequence[Any], **kw: Any) -> subprocess.Popen:
+        return subprocess.Popen([*map(str, args)], **kw)
 
 
 def shown_settings(pids: dict[str, int]) -> dict[str, dict[str, str]]:

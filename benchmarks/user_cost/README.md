@@ -33,7 +33,8 @@ runs copy what they made. `run`, `block` and `pairs` are started as root, make t
 
    `--mix mix.json` gives a weight for each of the seven kinds, `--pace` the requests of the hour, `--burst` the requests
    for each of the four callers of the burst, who send together five times a second. An edit changes the sentence that the
-   catalogue names for the page as `line`.
+   catalogue names for the page as `line`. A trial that shortens the hour with `--phase-seconds hour=300` needs a plan of
+   its own with `--hour-seconds 300`; a block refuses a plan that its phases cannot hold.
 3. **Look at the lean settings**: `python -m user_cost.lean` prints each one with its reason, and those that were left
    alone. `--imports` lists what the imported modules hold.
 4. **Record the engine's frames**, which the arm `engine` replays. The recording is of one plan, one engine and one built
@@ -85,7 +86,7 @@ runs copy what they made. `run`, `block` and `pairs` are started as root, make t
 | File | What it holds |
 |---|---|
 | `store.json` | The catalogue of a built vault |
-| `plan.jsonl` | The requests, one to a line, with phase, kind, tool, arguments, time and caller |
+| `plan.jsonl` | The requests, one to a line, with phase, kind, tool, arguments, time and caller, and for a recall the name of its client |
 | `manifest.jsonl` | Two lines for each run, at its beginning and at its end, with the hashes of its files |
 | `<block>-<order>-<arm>/run.json` | What ran, when each phase began and ended, and whether the run is valid |
 | `.../samples.jsonl` | The memory of the box every 0.1 s. A line stands for one look and for `same` more that found nearly the same, and holds the highest of them |
@@ -125,6 +126,8 @@ runs copy what they made. `run`, `block` and `pairs` are started as root, make t
 - What a user really asks for. The mix and the pace are invented.
 - What an observation costs on a page that cites a Source. Rust gives it back to Python, so the observations of the plan go
   to pages that cite none. Every second page of the vault cites one.
+- How often Rust answers the recalls of a client that never saves a recap. From its eighth recall on, Python owes it the
+  advice to save one, and answers itself until a reply has room for the advice. In the plan a client asks five recalls.
 - What a full Rust stack costs. The arm `engine` leaves out the door, publishing, the file watcher and upkeep, so its
   number is no upper limit, also with the door added.
 - What a sleeping cell costs. The part "on demand" is calculated: the front was not measured, the share of cells that is

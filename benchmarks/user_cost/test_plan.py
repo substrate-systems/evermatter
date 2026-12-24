@@ -4,7 +4,7 @@ import json
 from collections import Counter
 
 import pytest
-from user_cost import plan
+from user_cost import plan, run
 
 CATALOGUE = {
     "notes": 600, "seed": 7, "mode": "store",
@@ -68,6 +68,27 @@ def test_phases_have_what_the_order_says():
     assert sum(gap >= 60_000 for gap in gaps) >= 10 and sum(gap <= 6_000 for gap in gaps) >= 25
 
 
+def test_the_default_plan_fits_into_the_default_phases():
+    """Catches saves that come too slowly for their phase: each run would then be worth nothing."""
+    made = plan.make(CATALOGUE, 7)
+    for phase, seconds in run.PHASES.items():
+        assert max((line["at_ms"] for line in made if line["phase"] == phase), default=0) < seconds * 1000, phase
+
+
+def test_a_short_hour_holds_its_requests_and_changes_none_of_them(tmp_path):
+    catalogue = tmp_path / "store.json"
+    catalogue.write_text(json.dumps(CATALOGUE), encoding="utf-8")
+    call = ["--catalogue", str(catalogue), "--seed", "7", "--burst", "50", "--pace", "5"]
+    assert plan.main([*call, "--out", str(tmp_path / "long")]) == 0
+    assert plan.main([*call, "--hour-seconds", "300", "--out", str(tmp_path / "short")]) == 0
+    long, short = ([json.loads(line) for line in (tmp_path / name).read_text().splitlines()] for name in ("long", "short"))
+    times = [line["at_ms"] for line in short if line["phase"] == "hour"]
+    assert len(times) == 5 and times == sorted(times) and times[-1] < 300_000
+    bare = lambda lines: [{**line, "at_ms": None} for line in lines]  # noqa: E731
+    assert bare(long) == bare(short)
+    assert plan.main([*call, "--hour-seconds", "0", "--out", str(tmp_path / "none")]) == 2
+
+
 def test_a_weight_of_zero_leaves_a_kind_out_and_changes_no_other_request():
     mix = {**plan.DEFAULT_MIX, "recall": 0, "edit": 0}
     made = _made(mix=mix)
@@ -118,13 +139,15 @@ def test_observations_go_to_pages_that_cite_no_source_and_edits_to_the_others_to
         plan.make({**CATALOGUE, "pages": [{**page, "cites": True} for page in pages]}, 7, burst_each=1)
 
 
-def test_every_second_recall_asks_for_all_the_room():
-    """Catches a plan in which no reply has room for the advice of a recap: Python then keeps each later recall."""
-    from evermatter import working_set
+def test_no_client_recalls_so_often_that_the_advice_of_a_recap_falls_due():
+    """Catches a plan whose recalls Python keeps for itself, because each reply is too full for the advice that it owes."""
+    from evermatter import episode_nudge
 
-    rooms = [line["arguments"].get("max_chars") for line in _made() if line["kind"] == "recall"]
-    assert Counter(rooms) == {None: (len(rooms) + 1) // 2, plan.ROOM: len(rooms) // 2}
-    assert plan.ROOM == working_set.MAX_BUDGET_CHARS
+    clients = Counter(line.get("client") for line in _made() if line["kind"] == "recall")
+    assert None not in clients and len(clients) > 1
+    # Two of them may be asked again in the warm-up before the advice falls due.
+    assert max(clients.values()) + 2 < episode_nudge.EPISODE_NUDGE_ACTIVATIONS
+    assert not any("client" in line for line in _made() if line["kind"] != "recall")
 
 
 def test_saves_go_to_pages_that_nothing_reads_and_an_edit_changes_a_sentence_of_the_page():

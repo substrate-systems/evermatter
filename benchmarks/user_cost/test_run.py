@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import json
 import os
 import shutil
@@ -16,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from user_cost import arms, block, run, stores
+from user_cost import arms, block, encoder, run, stores
 from user_cost import box as boxes
 from user_cost import lean as lean_module
 from user_cost.test_stores import built  # noqa: F401 - a fixture
@@ -71,6 +72,15 @@ class Stand:
     def stop(self):
         self.process.kill()
         self.process.wait()
+
+
+def for_the_ordinary_user(folder: Path) -> None:
+    """A run that root starts goes on as the ordinary user, who has to get into what root made here."""
+    if (who := boxes.account()) is not None:
+        for path in (folder, *folder.rglob("*")):
+            os.chown(path, who.pw_uid, who.pw_gid, follow_symlinks=False)
+        for parent in folder.parents[:2]:
+            parent.chmod(0o755)
 
 
 def request(n, phase, at_ms=0, caller=0, query="kelp", kind="search"):
@@ -346,6 +356,35 @@ def test_nobody_counts_calls_that_were_made_at_once():
     assert call()["end"] <= ends[-1] + 10_000
 
 
+def test_a_call_names_its_client_and_the_next_one_does_not():
+    """Catches a recall that comes from nobody: the product then counts all of them as one client's."""
+    heard = []
+
+    class Listener(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["content-length"]))
+            heard.append((self.headers["user-agent"], self.headers["authorization"]))
+            said = json.dumps({"result": {"structuredContent": {}}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(said)))
+            self.end_headers()
+            self.wfile.write(said)
+
+        def log_message(self, *said):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Listener) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        client = arms.Client(server.server_port, {"authorization": "proof"})
+        assert [client.call("recall_context", {}, name)[0] for name in ("client-3", None)] == ["ok", "ok"]
+        client._mine.link.close()
+        server.shutdown()
+    assert heard == [("client-3", "proof"), (None, "proof")]
+
+
 def test_a_lean_arm_gets_its_settings_on_top(monkeypatch, tmp_path):
     """Catches a lean arm that is only a second plain one: the comparison would show nothing."""
     monkeypatch.setattr(lean_module, "settings", lambda name: {"MALLOC_ARENA_MAX": name})
@@ -373,6 +412,27 @@ def test_a_lean_arm_gets_its_settings_on_top(monkeypatch, tmp_path):
     assert given["cell"]["EVERMATTER_CLOUD_RESOURCE_POLICY"] == "service-v1"
 
 
+def test_two_cells_can_stand_on_one_machine(tmp_path):
+    """Catches cells that share an id: the product binds a socket of that name, so only the first of them would start."""
+    one, two = (arms.cell(tmp_path / name, encoder.small()) for name in ("one", "two"))
+    assert one[arms.CELL_ID] != two[arms.CELL_ID] and one[arms.CELL_ID] == arms.cell(tmp_path / "one", encoder.small())[arms.CELL_ID]
+    assert {len(one[arms.CELL_ID]), len(two[arms.CELL_ID])} == {len(arms.SAME_CELL)}
+
+
+def test_the_replies_of_two_cells_differ_by_nothing_but_what_they_say(tmp_path):
+    """Catches an invented id that makes every reply of a cell differ, and a reply of another vault that no longer does."""
+    replies = []
+    for name in ("cell", "cell-lean"):
+        arm = arms.make(name, tmp_path / name)
+        said = {"text": arms.cell_id(arm.root), "store": {"vault_id": arms.cell_id(arm.root)}}
+        arm.client = SimpleNamespace(call=lambda tool, arguments, client, said=said: ("ok", said))
+        replies.append(arm.ask({"tool": "read_page", "arguments": {}})["reply"])
+    assert replies[0]["store"] == replies[1]["store"] == {"vault_id": arms.SAME_CELL}
+    assert replies[0]["text"] != replies[1]["text"]
+    arm.client = SimpleNamespace(call=lambda tool, arguments, client: ("ok", {"store": {"vault_id": "another"}}))
+    assert arm.ask({"tool": "read_page", "arguments": {}})["reply"] == {"store": {"vault_id": "another"}}
+
+
 def real_plan(vault: dict) -> list[dict]:
     """A few requests of each kind over a built vault."""
     page, collection = vault["pages"][0]["path"], vault["collections"][0]["name"]
@@ -396,6 +456,8 @@ def test_a_real_arm_serves_the_plan(built, tmp_path, arm):  # noqa: F811
     vault = json.loads((built / arms.MODES[arm] / "store.json").read_text())
     plan = tmp_path / "plan.jsonl"
     plan.write_text("".join(json.dumps(line) + "\n" for line in real_plan(vault)))
+    for folder in (tmp_path, built):
+        for_the_ordinary_user(folder)
     order = os.getpid()
     done = subprocess.run(
         [sys.executable, "-m", "user_cost.run", "--arm", arm, "--store", built, "--plan", plan, "--out", tmp_path / "out",
@@ -462,6 +524,19 @@ def test_every_arm_stands_at_every_place_over_the_blocks():
             assert next(again for arm, _, again in turn if arm == places[0]) is False
 
 
+def test_a_block_whose_plan_does_not_fit_is_refused_before_it_starts(order, tmp_path, capsys, monkeypatch):
+    """Catches a plan for a whole hour in a phase of five minutes: every arm would run to its end and be worth nothing."""
+    monkeypatch.setattr(run, "beside", lambda orders: pytest.fail("a run began"))
+    late = tmp_path / "late.jsonl"
+    late.write_text("".join(json.dumps(line) + "\n" for line in [*PLAN, request(6, "hour", at_ms=301_000)]))
+    call = ["--set", "files", "--block", "1", "--stores", str(order.store), "--plan", str(late), "--engine", "none",
+            "--out", str(tmp_path / "blocks")]
+    with pytest.raises(SystemExit):
+        block.main([*call, "--phase-seconds", "hour=300"])
+    assert "a request of hour is due after 301 s, and the phase has 300 s" in capsys.readouterr().err
+    assert not (tmp_path / "blocks").exists()
+
+
 @needs_box
 def test_an_arm_of_a_block_that_fails_does_not_end_the_others(order, tmp_path):
     """Catches a block that stops with its first failure, and runs that end before all have their last sample."""
@@ -469,11 +544,7 @@ def test_an_arm_of_a_block_that_fails_does_not_end_the_others(order, tmp_path):
     (tmp_path / "site/sitecustomize.py").write_text(SITE)
     for made in ("recording", "engine"):
         (tmp_path / made).write_text("a stand-in")
-    if (who := boxes.account()) is not None:
-        for path in (tmp_path, *tmp_path.rglob("*")):
-            os.chown(path, who.pw_uid, who.pw_gid)
-        for parent in tmp_path.parents[:2]:
-            parent.chmod(0o755)
+    for_the_ordinary_user(tmp_path)
     number = 1000 + os.getpid()
     names = {run.run_name(arm, number, place, again): arm for arm, place, again in block.turned("store", number)}
     done = subprocess.run(

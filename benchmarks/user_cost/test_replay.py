@@ -92,6 +92,15 @@ def test_each_kind_is_replayed_equal_and_what_python_served_is_named_with_its_re
     assert facts["omitted"] == list(replay.OMITTED) and facts["engine_sha256"] == facts["recorded_engine_sha256"]
 
 
+def test_the_engine_says_what_its_page_vectors_take(made):  # noqa: F811
+    """Without it one row of the first question has no number, in any measurement."""
+    with playing(made.out) as arm:
+        found = arm.vectors()
+    # The invented vault has no encoder, so its vectors take nothing. A real answer names what the engine does hold.
+    assert found["held"] == found["engine"]["page_vectors"]["bytes"] == 0
+    assert found["engine"]["page_words"]["state"] == "ready" and found["engine"]["page_words"]["bytes"] > 0
+
+
 def test_a_changed_letter_a_lost_frame_and_a_lost_answer_each_fail_their_request(made, tmp_path):  # noqa: F811
     kinds = by_kind(made)
     recall = next(line["n"] for line in made.lines(record.FRAMES) if line["n"] and line["frame"]["op"] == "recall" and line["answers"])
@@ -149,6 +158,21 @@ def test_two_replays_after_two_restores_give_the_same_in_any_order_and_from_seve
         other = second[n]
         assert (one["status"], one["why"]) == (other["status"], other["why"]), n
         assert replay.first_difference(replay.comparable({"reply": one["reply"]}), replay.comparable({"reply": other["reply"]})) is None
+
+
+def test_a_later_request_that_comes_first_does_not_take_the_store_from_an_earlier_one(made):  # noqa: F811
+    """Four callers send at one moment. When the store changed between two of their requests, the threads decide which of
+    them comes first, and a store that goes back makes the run worthless."""
+    served = [one for one in made.lines(record.REQUESTS) if one["by"] == "rust"]
+    late = served[-1]
+    early = [one for one in served if one["phase"] == late["phase"] and one["state"] < late["state"]]
+    assert early
+    with playing(made.out) as arm, ThreadPoolExecutor(1 + len(early)) as threads:
+        first = threads.submit(ask, arm, made, late["n"])
+        time.sleep(0.3)
+        others = [threads.submit(ask, arm, made, one["n"]) for one in early]
+        assert {one.result()["status"] for one in (first, *others)} == {"ok"}
+        assert arm.facts()["went_back"] == 0
 
 
 def test_each_save_leaves_the_recorded_store_and_two_in_a_row_do_not_hinder_each_other(made, tmp_path):  # noqa: F811

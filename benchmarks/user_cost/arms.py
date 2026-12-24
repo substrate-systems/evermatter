@@ -7,6 +7,7 @@ in the process that measures.
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -47,6 +48,8 @@ _INHERITED = ("PATH", "LANG", "LC_ALL", "TIKTOKEN_CACHE_DIR")
 _SETTINGS = ("EVERMATTER_", "EXOMEM_", "KB_MCP_", "MALLOC_", "OMP_", "MKL_", "OPENBLAS_", "HF_", "TRANSFORMERS_",
              "TOKENIZERS_", "PYTHON", "LD_PRELOAD")
 _SECRET = ("TOKEN", "SECRET", "_KEY", "PASSWORD")
+#: Every reply of a cell names the cell. The replies of two cells are compared, so each arm gives this in place of its own id.
+CELL_ID, SAME_CELL = "EVERMATTER_CLOUD_CELL_ID", "cell-user-cost-arm"
 _HEADERS = {"accept": "application/json, text/event-stream", "content-type": "application/json",
             "mcp-protocol-version": "2025-11-25"}
 
@@ -98,8 +101,14 @@ def _matrix_bytes() -> str:
     return str(int(share[:-2]) * MIB)
 
 
+def cell_id(root: Path) -> str:
+    """An invented id for the cell at ``root``, as long as every other. The product binds a socket of this name that is one
+    for the whole machine, and in a cluster each cell has a network of its own. Here the cells stand side by side."""
+    return "cell-" + hashlib.sha256(str(root).encode()).hexdigest()[:len(SAME_CELL) - len("cell-")]
+
+
 def cell(root: Path, model: Path) -> dict[str, str]:
-    """The settings of a cell, as the memory profile and the chart give them."""
+    """The settings of a cell, as the memory profile and the chart give them, with an id of its own."""
     sys.path.insert(0, str(REPOSITORY / "scripts"))
     from cell_memory_profile import cell_environment
 
@@ -107,7 +116,8 @@ def cell(root: Path, model: Path) -> dict[str, str]:
 
     machine = {name: os.environ[name] for name in _INHERITED if name in os.environ}
     found = cell_environment(root, encoder="onnx", base={**machine, RESOURCE_POLICY_ENV: "service-v1"})
-    return {**found, **common(root, model), "HOME": found["HOME"], "EVERMATTER_PASSAGE_MATRIX_BYTES": _matrix_bytes()}
+    return {**found, **common(root, model), "HOME": found["HOME"], "EVERMATTER_PASSAGE_MATRIX_BYTES": _matrix_bytes(),
+            CELL_ID: cell_id(root)}
 
 
 def personal(root: Path, model: Path, lease_url: str) -> dict[str, str]:
@@ -187,6 +197,15 @@ def error_of(reply: Any) -> dict[str, Any] | None:
     return None
 
 
+def _name_alike(reply: Any, own: str) -> None:
+    """Put `SAME_CELL` where a reply says which vault served it. Only the arm's own id goes: another one is a wrong reply."""
+    if isinstance(reply, dict):
+        for part in (reply, reply.get("result")):
+            store = part.get("store") if isinstance(part, dict) else None
+            if isinstance(store, dict) and store.get("vault_id") == own:
+                store["vault_id"] = SAME_CELL
+
+
 def settled(arm: Any, request: dict[str, Any], seconds: float = SETTLE_SECONDS) -> tuple[dict[str, Any], Counter[str]]:
     """The answer to ``request``, asked for again after each wait that a refusal names, and the refusals by code."""
     again: Counter[str] = Counter()
@@ -261,14 +280,15 @@ class Client:
         link.connect()
         return link
 
-    def _send(self, method: str, path: str, body: bytes | None = None) -> tuple[int, str, bytes]:
+    def _send(self, method: str, path: str, body: bytes | None = None, client: str | None = None) -> tuple[int, str, bytes]:
+        headers = {**self._headers, "user-agent": client} if client else self._headers
         for last in (False, True):
             link = getattr(self._mine, "link", None)
             fresh = link is None
             if fresh:
                 link = self._mine.link = self._open()
             try:
-                link.request(method, path, body, self._headers)
+                link.request(method, path, body, headers)
                 got = link.getresponse()
                 return got.status, got.getheader("content-type") or "", got.read()
             except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
@@ -286,12 +306,12 @@ class Client:
         status, _, content = self._send("GET", path)
         return status, json.loads(content) if content[:1] in (b"{", b"[") else None
 
-    def call(self, tool: str, arguments: dict[str, Any]) -> tuple[str, Any]:
-        """``ok``, ``refused`` or ``failed``, and the reply's own content."""
+    def call(self, tool: str, arguments: dict[str, Any], client: str | None = None) -> tuple[str, Any]:
+        """``ok``, ``refused`` or ``failed``, and the reply's own content. The call comes from the ``client`` of this name."""
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                            "params": {"name": tool, "arguments": arguments}}).encode()
         try:
-            status, kind, content = self._send("POST", "/mcp", body)
+            status, kind, content = self._send("POST", "/mcp", body, client)
         except (OSError, http.client.HTTPException) as error:
             return "failed", {"failure": repr(error)}
         text = content.decode(errors="replace")
@@ -450,7 +470,9 @@ class Worker(Arm):
         return {"worker": self.process.pid}
 
     def ask(self, request: dict[str, Any]) -> dict[str, Any]:
-        status, reply = self.client.call(request["tool"], request["arguments"])
+        status, reply = self.client.call(request["tool"], request["arguments"], request.get("client"))
+        if MODES[self.name] == "files":
+            _name_alike(reply, cell_id(self.root))
         return {"status": status, "by": "python", "why": None, "reply": reply}
 
     def stop(self) -> None:
@@ -550,7 +572,7 @@ class Managed(Arm):
         """Reading the counters takes time and a processor. So the answer says when it came, before they are read, and with
         ``later`` it has no ``by`` and ``why`` but a function ``who`` that reads them."""
         if not self.mixed:
-            status, reply = self.client.call(request["tool"], request["arguments"])
+            status, reply = self.client.call(request["tool"], request["arguments"], request.get("client"))
             return {"status": status, "by": "python", "why": None, "reply": reply}
         count, tell = (self._saves, self._saved) if request["tool"] == "add_observation" else (self._door, self._served)
         with self._lock:
@@ -564,7 +586,7 @@ class Managed(Arm):
             if alone and count not in self._seen:
                 self._seen[count] = count()
             before = self._seen.get(count) if alone else None
-            status, reply = self.client.call(request["tool"], request["arguments"])
+            status, reply = self.client.call(request["tool"], request["arguments"], request.get("client"))
             answer = {"status": status, "reply": reply, "end": moment()}
 
             def who() -> tuple[str | None, str | None]:
@@ -642,8 +664,6 @@ class Managed(Arm):
         return wrong
 
     def facts(self) -> dict[str, Any]:
-        import hashlib
-
         found = super().facts()
         if self.engine is not None:
             found["engine_sha256"] = hashlib.sha256(self.engine.read_bytes()).hexdigest()

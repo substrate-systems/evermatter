@@ -41,6 +41,18 @@ def met(out: Path, names: list[str]) -> list[str]:
     return [f"{one} and {two}" for (_, end, one), (begin, _, two) in zip(bursts, bursts[1:], strict=False) if begin < end]
 
 
+def too_late(plan: Path, seconds: dict[str, float]) -> str | None:
+    """Why no run of this plan can be whole: a request that is due after its phase is not sent."""
+    latest: dict[str, float] = {}
+    for line in plan.read_text(encoding="utf-8").splitlines():
+        request = json.loads(line)
+        latest[request["phase"]] = max(latest.get(request["phase"], 0.0), request["at_ms"] / 1000)
+    for phase, at in latest.items():
+        if phase not in run.CUT and at > seconds.get(phase, at):
+            return f"a request of {phase} is due after {at:g} s, and the phase has {seconds[phase]:g} s"
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     made = run.parser("python -m user_cost.block")
     made.add_argument("--set", choices=sorted(SETS), required=True)
@@ -49,6 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     given = made.parse_args(argv)
     if "engine" in SETS[given.set] and given.recording is None:
         made.error("the set `store` holds the arm `engine`, which needs --recording")
+    if refusal := too_late(given.plan, given.phase_seconds):
+        made.error(refusal)
     run.make_out(given.out)
     shared = ["--block", given.block, "--store", given.stores, "--plan", given.plan, "--out", given.out,
               "--engine", given.engine, "--engine-memory-mb", given.engine_memory_mb,

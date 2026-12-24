@@ -50,10 +50,13 @@ CALLERS = 4
 #: A caller whose answer is late sends the next one when it has it. What is left after 60 s is not sent.
 BURST_EACH = 300
 BURST_GAP_MS = 200
-HOUR_MS = 3_600_000
-#: The most characters that a recall takes as its `max_chars`.
-ROOM = 8_000
-SAVE_GAP_MS = 3_000
+HOUR_SECONDS = 3_600
+#: Recalls under one name of a client. From the eighth recall of a client that saved no recap, Python puts the advice to save
+#: one into the reply. When the reply is cut to its size, the advice goes and stays due, and Python keeps every recall of
+#: that client from then on. Some are asked again in the warm-up, so there is room below seven.
+RECALLS_OF_A_CLIENT = 5
+#: The last of the 60 saves is then due before their 120 s end.
+SAVE_GAP_MS = 2_000
 #: Folders whose pages are kept as they came: a save does not go there.
 _ORIGINALS = frozenset({"Sources", "Evidence"})
 
@@ -128,8 +131,9 @@ class Requests:
         # A stream may repeat itself by chance. One that gives nothing new for this long has nothing new.
         for key, arguments in itertools.islice(self._made[kind], 10_000):
             if key not in seen:
+                client = {"client": f"client-{len(seen) // RECALLS_OF_A_CLIENT + 1}"} if kind == "recall" else {}
                 seen.add(key)
-                return {"kind": kind, "tool": TOOLS[kind], "arguments": arguments}
+                return {"kind": kind, "tool": TOOLS[kind], "arguments": arguments, **client}
         raise PlanError(f"the catalogue has no more than {len(seen)} different requests of the kind {kind}")
 
     def _page_reads(self) -> Iterator[tuple[Any, Arguments]]:
@@ -179,12 +183,9 @@ class Requests:
             "Which notes say how the {0} goes with the {1}?",
             "I am working on the {0} today, what did we decide about the {1}?",
         )
-        # Every second one asks for all the room there is, as a reply that was cut tells the caller to. Python adds the advice
-        # to save a recap to a recall now and then, and until a reply has room for it, it keeps every recall for itself.
-        for turn in itertools.count(1):
+        while True:
             words = rng.sample(self._words, 2)
-            room = {} if turn % 2 else {"max_chars": ROOM}
-            yield frozenset(words), {"turn": rng.choice(sentences).format(*words), **room}
+            yield frozenset(words), {"turn": rng.choice(sentences).format(*words)}
 
     def _observations(self) -> Iterator[tuple[Any, Arguments]]:
         rng = self._random("observation")
@@ -229,14 +230,14 @@ def shares(mix: Mapping[str, float], count: int) -> dict[str, int]:
     return whole
 
 
-def moments(rng: random.Random, count: int) -> list[int]:
+def moments(rng: random.Random, count: int, seconds: int = HOUR_SECONDS) -> list[int]:
     """``count`` times in the hour: clumps of two to five, a few seconds apart, and quiet between them."""
     clumps: list[int] = []
     while sum(clumps) < count:
         clumps.append(min(rng.randint(2, 5), count - sum(clumps)))
     times: list[int] = []
     for place, size in enumerate(clumps):
-        slot = HOUR_MS / len(clumps)
+        slot = seconds * 1000 / len(clumps)
         at = place * slot + rng.random() * slot * 0.4
         for _ in range(size):
             times.append(int(at))
@@ -253,12 +254,12 @@ def _lines(requests: list[tuple[str, dict[str, Any], int, int]]) -> list[dict[st
 
 def make(
     catalogue: Mapping[str, Any], seed: int, *, mix: Mapping[str, float] | None = None, pace: int = DEFAULT_PACE,
-    burst_each: int = BURST_EACH,
+    burst_each: int = BURST_EACH, hour_seconds: int = HOUR_SECONDS,
 ) -> list[dict[str, Any]]:
     """The plan of a run, in the order of the phases. A kind with the weight 0 is in no phase."""
     mix = check_mix(mix or DEFAULT_MIX)
-    if pace < 1 or burst_each < 1:
-        raise PlanError("the pace and the burst are at least 1")
+    if pace < 1 or burst_each < 1 or hour_seconds < 1:
+        raise PlanError("the pace, the burst and the seconds of the hour are at least 1")
     source = Requests(catalogue, seed)
     reading, saving = ([kind for kind in kinds if mix[kind]] for kinds in (READING, SAVING))
     out: list[tuple[str, dict[str, Any], int, int]] = []
@@ -267,7 +268,7 @@ def make(
     rng = random.Random(f"{seed}:hour")
     kinds = [kind for kind, count in shares(mix, pace).items() for _ in range(count)]
     rng.shuffle(kinds)
-    for at_ms, kind in zip(moments(rng, pace), kinds, strict=True):
+    for at_ms, kind in zip(moments(rng, pace, hour_seconds), kinds, strict=True):
         out.append(("hour", source.take(kind), at_ms, 0))
     if reading:
         # Every caller goes through the kinds in turn, each from another one.
@@ -305,6 +306,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--mix", type=Path, help="a weight for each kind; without it all are alike, which is invented")
     parser.add_argument("--pace", type=int, default=DEFAULT_PACE, help="requests in the hour (invented)")
+    parser.add_argument("--hour-seconds", type=int, default=HOUR_SECONDS,
+                        help="how long the hour of the runs lasts, for a trial that shortens it with --phase-seconds")
     parser.add_argument("--burst", type=int, default=BURST_EACH, help="requests for each of the four callers")
     parser.add_argument("--for-pairs", type=int, metavar="N", help="N requests of each kind instead of the phases")
     args = parser.parse_args(argv)
@@ -314,7 +317,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.for_pairs is not None:
             plan = for_pairs(catalogue, args.seed, args.for_pairs, mix=mix)
         else:
-            plan = make(catalogue, args.seed, mix=mix, pace=args.pace, burst_each=args.burst)
+            plan = make(catalogue, args.seed, mix=mix, pace=args.pace, burst_each=args.burst,
+                        hour_seconds=args.hour_seconds)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with args.out.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write(text(plan))
