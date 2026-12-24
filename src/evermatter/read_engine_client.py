@@ -899,15 +899,21 @@ def _released_whole(root: Path) -> bool:
 
 def governance_digest(vault_root: str | os.PathLike[str]) -> str:
     """The frame's ``digests.governance``: what ``state.records`` decided a release by, which the door re-checks
-    before it releases a reply."""
+    before it releases a reply.
+
+    The stamps of the rules' files are in it too. A rule that was away while the engine read, and is back with the same
+    bytes, leaves the content equal and the stamps not.
+    """
     import hashlib
 
     from . import access, layout
     from .governance import lifecycle, policy
 
     root = Path(vault_root)
+    # The stamps come first, so a file that changes after them no longer matches at the release.
+    stamps = access.policy_file_stamp(root), policy.files_stamp(root)
     fingerprint, _rules, blocked = access._policy_state(root)  # noqa: SLF001
-    parts = (layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
+    parts = (stamps, layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
              sorted(lifecycle.tombstoned_paths(root)))
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
 

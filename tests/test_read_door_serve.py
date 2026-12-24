@@ -18,6 +18,7 @@ from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_vault_store_availability import LEASE_ENV, _enter_store_mode
 
 from evermatter import (
+    access,
     call_ledger,
     cli_ops,
     client_saves,
@@ -39,7 +40,7 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
-from evermatter.governance import egress, principal, raw_protection
+from evermatter.governance import egress, principal, raw_protection, receipts
 from evermatter.read_door_process import DOOR
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -364,6 +365,79 @@ def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, 
     assert door(OTHER)[0] == "served"
     ends = lambda: monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *_who, **_how: False)  # noqa: E731
     assert door(OTHER, before_append=ends)[::2] == ("governance_moved", [])
+
+
+def _exclude_unrelated_folder(vault):
+    access.access_config_path(vault).write_text("excluded: [Notes/Unrelated]\n", encoding="utf-8")
+
+
+def _receipts_written(vault):
+    logs = sorted((vault / "Knowledge Base/_Governance").glob("events/*/*.jsonl"))
+    return [json.loads(line)["event_type"] for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("rule", [_exclude_unrelated_folder, _deny_unrelated_folder_to_owner], ids=["access file", "policy"])
+def test_a_rule_that_lands_while_the_receipt_waits_for_its_lock_holds_the_page_back(door, vault, rule):
+    """Catches a page that leaves under a rule which withholds it. Without a policy its only receipt says that a credential
+    was masked. Another writer holds the receipt lock after the door's first check, and the rule lands in that wait."""
+    assert door()[0] == "served"
+    assert _receipts_written(vault) == ["credential_block"]
+    holds = threading.Event()
+
+    def other_writer():
+        with receipts._receipt_lock(vault):
+            holds.set()
+            rule(vault)
+
+    writer = threading.Thread(target=other_writer)
+
+    def meets_the_other_writer():
+        writer.start()
+        assert holds.wait(60)
+
+    assert door(before_append=meets_the_other_writer)[::2] == ("governance_moved", [])
+    writer.join(60)
+    assert _receipts_written(vault) == ["credential_block"], "the worker answers, and writes its own"
+
+
+def test_a_rule_that_lands_between_two_receipts_leaves_no_word_that_a_page_left(door, vault, monkeypatch):
+    """Catches a receipt for a page that the door kept back, where a reply needs two: one says that a credential was
+    masked, which the door did, and the other that the page left."""
+    _deny_unrelated_folder_to_owner(vault)
+    assert door(OTHER)[0] == "served"
+    assert _receipts_written(vault) == ["credential_block", "disclosure"]
+    append = receipts.append_event
+
+    def then_a_rule(*args, **how):
+        append(*args, **how)
+        _exclude_unrelated_folder(vault)
+
+    monkeypatch.setattr(receipts, "append_event", then_a_rule)
+    assert door(OTHER)[::2] == ("governance_moved", [])
+    assert _receipts_written(vault) == ["credential_block", "disclosure", "credential_block"]
+
+
+@pytest.mark.parametrize("gone", ["_access.yaml", "_Governance/rules/unrelated-owner.yaml", "_Governance/rules"])
+def test_a_rule_that_was_away_while_the_engine_read_holds_the_reply_back(ask, vault, gone):
+    """Catches a reply that was read while a rule was away. An editor saves by a delete and a write, and the rule is back
+    with the same bytes before the reply leaves. No record names the page that it withholds, which is only counted."""
+    _exclude_unrelated_folder(vault)
+    _deny_unrelated_folder_to_owner(vault)
+    asked = ("read_memory", {"path": OTHER},
+             {"path": OTHER, "body": "# Deploy", "cited_by": {"state": "ready", "items": [], "count": 7}}, [{"path": OTHER}])
+    assert ask(*asked)[0] == "served"
+    place = vault / "Knowledge Base" / gone
+
+    def away_and_back():
+        if place.is_dir():
+            place.rename(place.with_name("away")).rename(place)
+        else:
+            rule = place.read_bytes()
+            place.unlink()
+            place.write_bytes(rule)
+
+    assert ask(*asked, meanwhile=away_and_back)[::2] == ("governance_moved", [])
+    assert ask(*asked)[0] == "served", "control: the rule itself does not hold this reply back"
 
 
 @pytest.mark.parametrize("change", [("store", "other", 7), ("store", "instance", 8), None])
