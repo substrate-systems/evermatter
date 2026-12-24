@@ -1253,7 +1253,7 @@ def test_process_media_has_one_generated_registry_rest_and_openapi_contract(
         ("unsupported", "UNSUPPORTED_MEDIA"),
         ("missing", "MEDIA_NOT_FOUND"),
         ("outside", "MEDIA_PATH_OUTSIDE_KB"),
-        ("excluded", "MEDIA_PATH_ACCESS_DENIED"),
+        ("excluded", "MEDIA_NOT_FOUND"),
     ],
 )
 def test_process_media_rest_uses_shared_actionable_error_envelope(

@@ -564,7 +564,7 @@ def _kb_relative(rel_path: str, translated_for: Layout | None = None) -> str:
     ``Reference/x.md``); both normalize to the same KB-relative key.
     """
     rel = rel_path.replace("\\", "/").strip("/")
-    if "//" in rel or "./" in rel or rel.endswith("/."):
+    if "//" in rel or "/." in rel or rel.startswith("."):
         # A door opens `a/../b` and `./b` as `b`, so the rules judge the place that is opened.
         rel = posixpath.normpath(rel)
     parts = rel.split("/")
