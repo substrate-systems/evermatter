@@ -150,11 +150,11 @@ All three cases met their condition. The runs came before later edits: "secrets"
 
 The adoption requirement is changed, not given an exception. It covers a file handed to the user, and a helper's report that the work rests on. A file inside a git working tree and an edit to the user's own file stay out. The old rule left out every file in the user's workspace, which would also leave out a report in a plain folder there.
 
-Three served texts still say the old rule: `references/engagement.md` and `references/write-scope.md` of the skill, and `_ADOPTION_TRIGGER` in `prominence.py`, which goes into `capture_policy` and the instructions of `balanced` and `maximal`. A client with only the connector reads the third. This release leaves all three as they are. The rule is meant for every client. So far only the reminder on Claude Code tells an agent the new one. Task 4.6 ends that, and this change stays open until then.
+Three served texts still say the old rule: `references/engagement.md` and `references/write-scope.md` of the skill, and `_ADOPTION_TRIGGER` in `prominence.py`, which goes into `capture_policy` and the instructions of `balanced` and `maximal`. A client with only the connector reads the third. This release leaves all three as they are. The rule is meant for every client. So far only the reminder on Claude Code tells an agent the new one. Task 4.6 ends that, task 4.8 brings the check to other clients, and this change stays open until then.
 
 ## Alternatives rejected
 
-- **Only a sentence in the served skill.** It would reach every client and cost no extra turn. It was not tested, so this design does not claim that the hook is better. The sentence comes with task 4.6, with a run that has the sentence and no hook. If that run keeps the reports as often, the hook's file check can go.
+- **Only a sentence in the served skill.** It would reach every client and cost no extra turn. It was tested on the first case, with the skill and with the connector alone, and it did not lead to a save of the helpers' files. A phrase in the description of `save_source` did not either. So something has to look at the files. The sentence still comes with task 4.6, because it is the rule, and task 4.8 brings the check to other clients.
 - **Read every `Write` and shell command of the helpers.** In the trial it named far more scratch files than reports.
 - **A PostToolUse hook on `Write`, or a SubagentStop hook.** A new process or registration for facts that are on disk at Stop. The first is also blind to files that shell commands write.
 - **Names only, or every changed file in a named folder.** In the trial the first missed many reports, and the second added code and data.

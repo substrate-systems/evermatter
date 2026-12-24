@@ -32,7 +32,7 @@ A failure is never `none`. A pending page of a further bound product or of a par
 Each profile holds `domain`, `label`, `role` (`product` or `parent`), `pages`, `lines`, `live`, `omitted` and `unreadable`. A line keeps `ref`, `categories`, `text` and `review_due` as today.
 
 - `live` is the number of lines that this caller may see, and `omitted` those the ceiling cut. A profile that is only named has null for both.
-- `unreadable` counts the page's units with a parser error. A line that goes on below its row counts here too: a wrapped sentence, or exceptions in a nested list or an indented paragraph. A page with text and no line counts as one. A caller without unrestricted source access gets null, because the count could reveal a hidden line. An ordinary bullet beside the lines is not counted: it is no line.
+- `unreadable` counts the page's units with a parser error. A line that goes on below its row counts here too: a wrapped sentence, or exceptions in a nested list or an indented paragraph. A page with text and no line counts as one. For a caller without unrestricted source access a page with text and no line reads as `none`, and the count is null, because the count could reveal a hidden line. An ordinary bullet, a numbered item or a paragraph beside the lines is not counted: it is no line, and such a start logs `complete`.
 - Archived, superseded and expired lines stay out, as today.
 
 The route has its own compile function. It shares the reading and the admission with `compile_block` but not its size rule or its cache key, so every existing reply keeps its bytes. A test compares the replies before and after.
@@ -85,7 +85,7 @@ Each run of the entry that had a lane writes one `session profile` row, also whe
 | `shown`, `live`, `unreadable` | for the first bound product; null when not read |
 | `ready_ms` | from the entry's first statement until the answer was held; null without an answer |
 
-- `complete` means that shown equals live and `unreadable` is 0 or null. A page with a broken line is `cut`, because a goal may be in it. `complete` in under one second meets the mark. `cut`, `unavailable`, `timeout`, `no_path` and `failed` are misses.
+- `complete` means that shown equals live and `unreadable` is 0 or null. Any `unreadable` above 0 is `cut`, because a goal may be in it. The repair is on the page then, not in the service. `complete` in under one second meets the mark. `cut`, `unavailable`, `timeout`, `no_path` and `failed` are misses.
 - `none` is reported beside the mark. No product was known, or the product has no profile, or the header of its page is broken. So such a miss is not in the mark.
 - `off` and a run without a lane write no row.
 - A run that the client stops leaves no row. The number of `session start` rows of the same client, without those that say `session=none`, is a rough sign of how often that happens, not a count.

@@ -687,7 +687,8 @@ def _define_once(meanings: Sequence[dict[str, Any]], room: int) -> list[dict[str
 
 #: A row of a page that starts something of its own. Any other row with text goes on with the list item above it.
 _NEW_BLOCK = re.compile(r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|#{1,6}(?:\s|$)|[>|]|```|~~~|<!--|---|\*\*\*|___)")
-_HEADING = re.compile(r"\s*#{1,6}(?:\s|$)")
+#: A row that says nothing of its own: a heading or a placeholder comment.
+_HEADING = re.compile(r"\s*(?:#{1,6}(?:\s|$)|<!--.*-->\s*$)")
 
 
 def _indent(row: str) -> int:
@@ -794,7 +795,7 @@ class _SessionDomains:
             error.line for error in document.errors
             if error.line is not None and not any(unit.line <= error.line <= unit.end_line for unit in document.units)
         }
-        rows = page.body.split("\n")
+        rows = page.body.splitlines()  # as the unit parser counts them, also at U+2028 and a form feed
         served = {item.ref for item in items if item.path == path and item.text}  # the others are counted below
         starts = {unit.line for unit in document.units} | refused
         wrapped = sum(

@@ -2572,7 +2572,8 @@ def _session_timeouts_path(session_id: str) -> Path | None:
 def _printed_profiles_path(session_id: str) -> Path:
     """Where `--session-profile` records the domains it printed, for the `--session-start` entry of the same start.
 
-    A record is read only by its time, so an old one does no harm. The checkpoint hook removes it when the session ends.
+    A record is read only by its time, so an old one does no harm. The checkpoint hook removes it when
+    the client reports the end of the session, which Codex does not.
     """
     return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(".printed-profiles")
 

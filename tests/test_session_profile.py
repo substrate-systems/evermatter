@@ -450,7 +450,7 @@ def test_text_indented_below_a_line_is_counted_and_a_line_below_a_line_is_not(bo
     assert (entry["live"], entry["unreadable"]) == (6, 3)  # the first two and the inner line
 
 
-@pytest.mark.parametrize(("body", "state"), [("My goals, in prose.\n", "ready"), ("- A plain bullet.\n", "ready"), ("## Goals\n", "none")])
+@pytest.mark.parametrize(("body", "state"), [("My goals, in prose.\n", "ready"), ("- A plain bullet.\n", "ready"), ("## Goals\n<!-- Your goals here. -->\n", "none")])
 def test_a_page_with_text_and_no_line_is_told_and_not_none(bound, body, state) -> None:
     _profile(bound, "cooking", ["cooking"], body)
     _refresh(bound)
@@ -459,6 +459,18 @@ def test_a_page_with_text_and_no_line_is_told_and_not_none(bound, body, state) -
 
     assert reply["state"] == state
     assert [(entry["live"], entry["unreadable"]) for entry in reply["profiles"]] == [(0, 1)] * (state == "ready")
+
+
+def test_a_line_separator_from_pasted_text_costs_no_profile_and_hides_no_exception(bound) -> None:
+    _profile(
+        bound, "cooking", ["cooking"],
+        "Pasted\u2028text\u2028here.\n\n- [goal] Never ship on a Friday\u2028except a security fix. ^a\n- [goal] Second. ^b\n",
+    )
+    _refresh(bound)
+
+    entry = _entry(_ask(bound, ATLAS), "cooking")
+
+    assert (entry["live"], entry["unreadable"]) == (2, 1)
 
 
 def test_a_page_whose_only_line_is_broken_is_told_and_not_none(bound) -> None:
