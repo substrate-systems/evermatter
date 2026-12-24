@@ -429,15 +429,27 @@ def test_a_page_whose_file_is_written_after_the_commit_has_not_changed(served, m
     signed = working_set_index.page_signatures(served.root, PAGES)
 
     served.write_files()
-    _set(served, REWRITTEN, "summary", NEW)  # from here on a recall compares the pages of the index too
+    _set(served, REWRITTEN, "summary", NEW)
 
     now = working_set_index.page_signatures(served.root, PAGES)
     assert not [rel for rel in PAGES if now[rel] == signed[rel]], "control: each page has the time of its file"
     shown = _recall(served.root, "")["map"]
     assert {item.get("path") for item in shown["items"]} >= {DELETED, MOVED, SUPERSEDED, PROJECT, MILL, KILN}
     assert shown["overflow"].startswith("Not shown: 1."), "only the page that did change is left out"
+
+
+def test_a_save_leaves_the_names_of_the_other_pages_known(served, monkeypatch):
+    """The index signed a page of the store in one way and a recall in another. So after each save every page read as
+    changed, and until the index followed, a turn found only the few that the recall could read again."""
+    served.warm()
+    _freeze(monkeypatch)
+    monkeypatch.setattr(working_set_index, "READ_AGAIN_MAX", 0)
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
-    assert DELETED in str(_recall(served.root, "What does Quillon Harrow do?")), "the turn finds its person"
+    _set(served, REWRITTEN, "summary", NEW)
+
+    changed = _status(_recall(served.root, "What does Ottoline Crabtree do?")["anchors"])
+    assert REWRITTEN not in changed, "control: a recall compares the pages, and may read none again"
+    assert DELETED in _status(_recall(served.root, "What does Quillon Harrow do?")["anchors"])
 
 
 def test_a_rewritten_recap_is_shown_in_its_new_text(served, monkeypatch):
