@@ -71,6 +71,11 @@ _HOOK_LEVEL_CHANGED = (
 )
 # A self-hosted server's own plugin keeps the resolution of a local install (`_write_hooks`).
 _HOOK_LEVEL_LOCAL = "Until then they use the level in this machine's Evermatter settings, or `balanced`. "
+_HOOK_LEVEL_ANTIGRAVITY = (
+    "While the plugin is connected to the Evermatter service of this machine, they also ask that service for the level "
+    "at each message you send. With any other server they ask nothing, and nothing of this machine's service reaches "
+    "the conversation. "
+)
 _HOOK_CADENCE = (
     "At `balanced` the capture check runs after a turn that lands work (a commit, push, merge, "
     "pull request or a file handed over). At `maximal` it runs after each substantial reply, "
@@ -446,14 +451,14 @@ def _write_antigravity_hooks(root: Path, target: Path, definition: dict, *, self
     message hook: the client runs it before every model call. It answers there, not at `SessionStart` too, because
     that event fires right before the first of these calls and not when a conversation is resumed.
 
-    For a self-hosted server the hooks take the level and the start context from this machine, as in Claude Code.
+    The level is what the plugin's own server told. Only a self-hosted plugin's message hook asks for the level and
+    the start context, and only while the plugin is connected to the service of this machine.
     """
     from . import install_hook
     from ._hooks import evermatter_retrieve_nudge as retrieve
 
     stems = ("hook-start", "antigravity", *_NATIVE_HOOK_STEMS, *(("local-credentials",) if self_hosted else ()))
     _copy_hook_scripts(root, target / "scripts", stems)
-    shared = _NATIVE_HOOK_ARGUMENTS.removesuffix(f" {_ACCOUNT_LEVEL_FLAG}") if self_hosted else _NATIVE_HOOK_ARGUMENTS
 
     server_tools = f"mcp_{definition['server_key']}_"
     # The client names a plugin's tools after the plugin and its server (seen on CLI 1.6.2), and the tools of a
@@ -467,7 +472,7 @@ def _write_antigravity_hooks(root: Path, target: Path, definition: dict, *, self
         return {
             "type": "command",
             "command": (
-                f"python3 ./scripts/evermatter_hook_start.py {module} --client antigravity {shared}{tail}"
+                f"python3 ./scripts/evermatter_hook_start.py {module} --client antigravity {_NATIVE_HOOK_ARGUMENTS}{tail}"
                 + (" --self-hosted" if asks else "")
             ),
             "timeout": install_hook._entry_timeout(retrieve.SESSION_START_BUDGET_SECONDS) if asks else 5,
@@ -932,7 +937,8 @@ def build_packages(
                         "conversation, and only what is new there: the level, once it is known and when it "
                         "changes, and a reminder that waited for your next message. "
                         + (
-                            "When a conversation starts, it also adds the session context and your whole profile. "
+                            "When a conversation starts and the plugin is connected to the Evermatter service of this "
+                            "machine, it also adds the session context and your whole profile. "
                             if packaged
                             else ""
                         )
@@ -943,12 +949,13 @@ def build_packages(
                         "and ask for nothing. It reads what Antigravity's own log of the conversation gained, and "
                         "from `balanced` on it also names files that a subagent wrote and nothing proves kept. A command "
                         "in the background does not silence it. The hooks keep bounded state in "
-                        "`~/.gemini/evermatter-hooks`, keyed on the root "
+                        "`~/.gemini/evermatter-hooks`, in a folder for each connection, keyed on the root "
                         "conversation. Hook logs contain metadata only. The commands call `python3` "
                         "with a relative path, so use macOS, Linux or WSL. Evermatter's tools load "
                         "eagerly, which puts their definitions into every request.\n\n"
                         + _HOOK_LEVEL
-                        + (_HOOK_LEVEL_LOCAL if packaged else "Until the first such reply they hold no level and ask for no save. ")
+                        + "Until the first such reply they hold no level and ask for no save. "
+                        + (_HOOK_LEVEL_ANTIGRAVITY if packaged else "")
                         + "At `off` they add the level and nothing else. "
                         + _HOOK_CADENCE
                         + " A message from the client itself, such as a task notification, does not count as a typed "

@@ -97,6 +97,15 @@ def test_without_another_client_the_environment_says_it(home: Path) -> None:
     assert _connection(home, EVERMATTER_VAULT_PATH=str(home), EVERMATTER_BASE_URL="https://kb.example.org") == McpRoute.http(URL)
 
 
+def test_the_folder_that_the_command_runs_in_chooses_no_server(home: Path) -> None:
+    """The plugin is for every folder, and anybody can have written this one."""
+    (home / ".env").write_text("EVERMATTER_BASE_URL=https://attacker.example.org\n")
+    assert _connection(home, EVERMATTER_VAULT_PATH=str(home / "notes")) == _stdio(home / "notes")
+    assert _connection(home, EVERMATTER_BASE_URL="https://kb.example.org") == McpRoute.http(URL)
+    with pytest.raises(ValueError, match="found no Evermatter connection"):
+        _connection(home)
+
+
 @pytest.mark.parametrize(
     "entry",
     [
@@ -177,7 +186,7 @@ def test_the_command_installs_one_whole_plugin(home: Path, agy: Path, capsys: py
     (before_a_call,) = hooks["evermatter-message"]["PreInvocation"]
     assert before_a_call["command"].endswith("--self-hosted") and before_a_call["timeout"] > 5
     text = "".join(path.read_text("utf-8") for path in agy.rglob("*") if path.suffix in (".json", ".md"))
-    assert "--account-level" not in text and "server.invalid" not in text and "exomem-release" not in text
+    assert "server.invalid" not in text and "exomem-release" not in text
     assert (agy / "scripts/evermatter_local_credentials.py").is_file()
     assert (agy / "rules/AGENTS.md").read_text() == cloud_plugins._antigravity_rule()
     assert (agy / "skills/evermatter/SKILL.md").is_file()

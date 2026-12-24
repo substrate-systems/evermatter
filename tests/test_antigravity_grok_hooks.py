@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from evermatter import episode_capture
+from evermatter._hooks import evermatter_antigravity as antigravity
 from evermatter._hooks import evermatter_capture_nudge as hook
 from evermatter._hooks import evermatter_continuation_checkpoint as core
 from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
@@ -99,6 +100,11 @@ def _run(
         flags = (*OWN_TOOLS[client], *flags)  # as the edition's command
     assert module.main(["--client", client, *flags]) == 0
     return capsys.readouterr().out.strip()
+
+
+def _state(folder: Path, client: str = "antigravity") -> Path:
+    """Where the client's hooks keep their state. Antigravity's have a folder for each connection."""
+    return antigravity.connection_home(folder / "state") if client == "antigravity" else folder / "state"
 
 
 # ---- Antigravity ----
@@ -231,15 +237,15 @@ def test_a_subagent_write_quiets_nothing_it_never_asked_and_is_marked_under_the_
 ) -> None:
     agy.tool("create_note", SAVED, conversation=SUBAGENT, args={"title": "n"})
 
-    assert core.take_nudge_marks(tmp_path / "state", "antigravity", ROOT) == ["write"]
-    assert core.take_nudge_marks(tmp_path / "state", "antigravity", SUBAGENT) == []
+    assert core.take_nudge_marks(_state(tmp_path), "antigravity", ROOT) == ["write"]
+    assert core.take_nudge_marks(_state(tmp_path), "antigravity", SUBAGENT) == []
 
 
 def test_a_failed_antigravity_tool_call_leaves_no_mark(agy: Agy, tmp_path: Path) -> None:
     agy.tool("create_note", SAVED, error="tool call failed: permission denied")
     agy.tool("create_note", json.dumps({"success": False, "error": {"code": "rejected"}}))
 
-    assert core.take_nudge_marks(tmp_path / "state", "antigravity", ROOT) == []
+    assert core.take_nudge_marks(_state(tmp_path), "antigravity", ROOT) == []
 
 
 def test_a_call_without_a_root_conversation_records_no_mark(agy: Agy, tmp_path: Path) -> None:
@@ -248,7 +254,7 @@ def test_a_call_without_a_root_conversation_records_no_mark(agy: Agy, tmp_path: 
 
     _run(tool_result_hook, "antigravity", event, agy.monkeypatch, agy.capsys)
 
-    assert core.take_nudge_marks(tmp_path / "state", "antigravity", ROOT) == []
+    assert core.take_nudge_marks(_state(tmp_path), "antigravity", ROOT) == []
 
 
 def test_the_saved_level_in_a_result_string_reaches_the_hooks(agy: Agy, tmp_path: Path) -> None:
@@ -610,7 +616,7 @@ def test_a_cut_reply_reads_no_file_outside_the_conversation_and_survives_a_missi
 
     _run(tool_result_hook, client, event, monkeypatch, capsys)
 
-    assert core.stored_hook_cadence(tmp_path / "state") is None
+    assert core.stored_hook_cadence(_state(tmp_path, client)) is None
 
 
 @pytest.mark.parametrize(
@@ -669,7 +675,7 @@ def test_a_refused_save_that_names_a_file_leaves_no_mark(
 
     _run(tool_result_hook, client, event, monkeypatch, grok.capsys)
 
-    assert core.take_nudge_marks(tmp_path / "state", client, session) == []
+    assert core.take_nudge_marks(_state(tmp_path, client), client, session) == []
 
 
 @pytest.mark.parametrize(

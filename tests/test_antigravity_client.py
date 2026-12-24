@@ -189,6 +189,22 @@ def own(tmp_path: Path) -> Client:
     return made
 
 
+def starts_server(client: Client, vault: Path) -> None:
+    """The plugin of a vault, whose server the client starts itself. The stand-in is that server."""
+    install_hook(client, "--vault", str(vault))
+    config = client.home / ".gemini/config/plugins/evermatter/mcp_config.json"
+    servers = json.loads(config.read_text())
+    server = servers["mcpServers"]["evermatter"]
+    server.update(command=sys.executable, args=["-I", str(ROOT / "tests/antigravity_stand_in.py"), "stdio", f"{INSIDE}/stand-in"])
+    config.write_text(json.dumps(servers))
+
+
+def asked(client: Client) -> int:
+    """How often the hooks asked the service of this machine."""
+    calls = client.stand_in / "server.jsonl"
+    return calls.read_text().count('"route"') if calls.exists() else 0
+
+
 def level_line(level: str) -> str:
     return retrieve.LEVEL_LINE.format(level=level)
 
@@ -209,7 +225,7 @@ def saves(client: Client, level: str) -> None:
 
 def passes(client: Client, days: int) -> None:
     """The level that the hooks keep gets that much older."""
-    path = client.home / ".gemini/evermatter-hooks/.cache/exomem-nudge/hook_cadence"
+    [path] = client.home.glob(".gemini/evermatter-hooks/*/.cache/exomem-nudge/hook_cadence")
     kept = json.loads(path.read_text())
     path.write_text(json.dumps({**kept, "received_at": kept["received_at"] - days * 86400}))
     os.utime(path, (time.time() - max(days, 0.5) * 86400,) * 2)
@@ -348,12 +364,7 @@ def test_the_command_replaces_the_cloud_plugin_and_starts_a_server_of_its_own(cl
     assert f"{HOME}/work" in said
     assert install_hook(client, "--check").startswith("[ok]")
     assert client.run("plugin", "list").count("evermatter (") == 1
-    # The same server, on its standard input and output.
-    config = client.home / ".gemini/config/plugins/evermatter/mcp_config.json"
-    servers = json.loads(config.read_text())
-    server = servers["mcpServers"]["evermatter"]
-    server.update(command=sys.executable, args=["-I", str(ROOT / "tests/antigravity_stand_in.py"), "stdio", f"{INSIDE}/stand-in"])
-    config.write_text(json.dumps(servers))
+    starts_server(client, HOME / "work")
     client.say("root", root=[[LEVEL], [says("Done.")]])
     assert client.sent("root")[-1].count(level_line("balanced")) == 1
 
@@ -420,6 +431,41 @@ def test_without_a_service_on_this_machine_no_level_is_stated_before_the_server_
     client.level("light")
     client.say("root", root=[[runs("echo one")], [LEVEL], [says("Done.")]])
     assert [stated(text) for text in client.sent("root")] == [[], [], ["light"]]
+
+
+def test_nothing_of_this_machine_reaches_the_plugin_of_a_server_elsewhere(own: Client) -> None:
+    saves(own, "balanced")
+    install_hook(own, "--mcp-url", "https://team.example.org/mcp")
+    own.say("root", root=[[runs(COMMIT)], [says("Landed.")], DONE, DONE])
+    sent = own.sent("root")
+    assert len(sent) == 2 and " hook" not in sent[-1] and "lantern" not in sent[-1]
+    assert asked(own) == 0
+
+
+def test_the_plugin_of_another_vault_follows_only_what_its_own_server_tells(own: Client) -> None:
+    saves(own, "maximal")  # at the service of this machine
+    starts_server(own, HOME / "work")
+    own.level("balanced")
+    conversation = own.say("one", one=[[runs(COMMIT)], [says("Landed.")], DONE, DONE])
+    assert len(own.sent("one")) == 2 and " hook" not in own.sent("one")[-1]
+    own.say("two", conversation, two=[[LEVEL], [runs(COMMIT)], [says("Landed.")], DONE, DONE])
+    assert stated(own.sent("two")[-1]) == ["balanced"] and own.sent("two")[-1].count(CAPTURE) == 1
+    own.level("off")
+    own.say("three", conversation, three=[[LEVEL], [runs(COMMIT)], [says("Landed.")], DONE, DONE])
+    last = own.sent("three")[-1]
+    assert stated(last) == ["balanced", "off"] and last.count(CAPTURE) == 1 and "lantern" not in last
+    assert asked(own) == 0
+
+
+def test_the_plugin_of_this_machines_vault_asks_the_service_of_it(own: Client) -> None:
+    saves(own, "balanced")
+    settings = own.home / ".config/evermatter/service.env"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(f'EVERMATTER_VAULT_PATH="{HOME}/work"\n')
+    starts_server(own, HOME / "work")
+    own.say("root", root=[[runs(COMMIT)], [says("Landed.")], DONE, DONE])
+    last = own.sent("root")[-1]
+    assert stated(last) == ["balanced"] and last.count(CAPTURE) == 1 and last.count("The lantern stays lit.") == 1
 
 
 def test_a_server_of_ones_own_gets_the_reminder_after_a_landing(own: Client) -> None:

@@ -149,7 +149,7 @@ lives once. `hooks.json` registers three hooks, all from `scripts/` with `--clie
   server's release.
 - `Stop` runs the capture check, which reads the client's own log of the conversation.
 
-They keep state in `~/.gemini/evermatter-hooks` and key it on `rootConversationId`, so a subagent's tool results
+They keep state in `~/.gemini/evermatter-hooks`, in a folder for each connection, and key it on `rootConversationId`, so a subagent's tool results
 count toward the root conversation. The message and Stop hooks act only where `conversationId` equals
 `rootConversationId`. The Stop hook acts only when `terminationReason` is `NO_TOOL_CALL` and no continuation is
 active. A command that still runs does not silence it. Antigravity CLI 1.5.22 and App 2.38 are the first releases

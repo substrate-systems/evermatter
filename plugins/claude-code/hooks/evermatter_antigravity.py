@@ -6,13 +6,15 @@ they know, and their text into the client's reply.
 
 `main` answers `PreInvocation`, which the client runs before each model call, also in helpers and after each tool. It
 adds text only in the root conversation, and only a part that is new for it: the level, a reminder that the capture hook
-left, the notice about an old plugin and, for a self-hosted service (`--self-hosted`), the start context. The always-on
-rule carries the activation text. `{}` adds nothing, and any failure ends with it.
+left, the notice about an old plugin and, where the plugin is connected to the service of this machine
+(`--self-hosted`), the start context. The always-on rule carries the activation text. `{}` adds nothing, and any failure
+ends with it.
 
 `gained`, `claude_row`, `message`, `is_input` and `is_message` read the log, one JSON row per step. The client does not document
 that format. A row of an unknown kind is skipped, so a changed format makes the readers find nothing.
 
-`state_path`, `read_state` and `forget_old` keep what a hook knows of a conversation between two runs.
+`follow_connection` gives each server that the plugin is connected to its own state. `state_path`, `read_state` and
+`forget_old` keep what a hook knows of a conversation between two runs.
 
 Standard library only.
 """
@@ -25,6 +27,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
 import threading
 import time
@@ -40,7 +43,7 @@ _MESSAGE = re.compile(
     re.S,
 )
 _ENDED_TASK = re.compile(
-    r'\ATask id "[^"\n]*/task-(\d+)" finished with result:\n(?:Duration: [^\n]*\n)?Command exited with code (-?\d+)\.'
+    r'\ATask id "([^"\n]*/task-(\d+))" finished with result:\n(?:Duration: [^\n]*\n)?Command exited with code (-?\d+)\.'
 )
 _RESTARTED = "[Notice] All your subagents and background tasks have been stopped"
 _RESULT_HEAD = re.compile(r"\ACreated At: [^\n]*\n(?:Completed At: [^\n]*\n)?")
@@ -141,8 +144,8 @@ def claude_row(row: dict, conversation: str = "") -> dict | None:
             failed = row.get("exit_code") not in (None, 0)
         elif kind == "GENERIC" and row.get("status") in ("ERROR", "INVALID", "CANCELED"):  # nosemgrep: ep-word-set -- the client's closed statuses of a call that did not succeed.
             failed = True
-        elif ended := _ENDED_TASK.match((message(row) or ("", ""))[1]):
-            place, text, failed = ended[1], message(row)[1], ended[2] != "0"
+        elif (sent := message(row)) and (ended := _ENDED_TASK.match(sent[1])) and ended[1] == sent[0]:
+            place, text, failed = ended[2], sent[1], ended[3] != "0"  # a helper that writes this text has its own name
         if failed is not None:
             result = {"type": "tool_result", "tool_use_id": f"{conversation}{place}", "content": text}
             blocks.append({**result, "is_error": failed})
@@ -151,9 +154,82 @@ def claude_row(row: dict, conversation: str = "") -> dict | None:
     return {"type": role, "timestamp": row.get("created_at"), "message": {"role": role, "content": blocks}}
 
 
-# --- What a hook keeps about a conversation between two runs ---
+# --- The server that the plugin is connected to ---
 
-_KEPT = re.compile(r"antigravity_(?:said|stop|files)_")
+#: The client reads the connection from this file, and a person can edit it, so every run reads it again.
+_CONFIG = Path(__file__).resolve().parents[1] / "mcp_config.json"
+_ADDRESSES = ("serverUrl", "url", "httpUrl", "command")  # nosemgrep: ep-word-set -- the client's closed ways to name a server.
+_URL = re.compile(r"(https?)://([\w.-]+|\[::1\])(?::(\d+))?(/[^?#\s\\]*)?", re.I)
+
+
+def _own_server() -> dict | None:
+    """The plugin's one server, or None where its file names none, several or nothing that can be read."""
+    with suppress(Exception):
+        (server,) = json.loads(_CONFIG.read_bytes())["mcpServers"].values()
+        return server if isinstance(server, dict) else None
+    return None
+
+
+def connection_home(home: Path) -> Path:
+    """The folder in `home` for this connection's state. The connection can hold a key, so only its digest names it."""
+    server, told = _own_server(), b""
+    if server is not None:
+        told = json.dumps({**server, "tools": None}, sort_keys=True).encode()  # which tools load says nothing of the server
+    else:
+        with suppress(OSError):
+            told = _CONFIG.read_bytes()
+    digest = hashlib.sha256(told).hexdigest()[:32]
+    return home if home.name == digest else home / digest
+
+
+def follow_connection(core, home: Path) -> bool:  # noqa: ANN001
+    """Keep this run's state with its connection, and say whether only a level that the server told counts.
+
+    It always does until this machine's service, asked as the plugin's own server, says that no level is saved. Then
+    this machine's setting counts.
+    """
+    own = connection_home(home)
+    os.environ["EVERMATTER_HOOK_HOME"] = str(own)
+    return (core.stored_hook_cadence(own) or {}).get("source") != core.HOOK_CADENCE_NONE
+
+
+def _place(url: object) -> tuple | None:
+    """What an address names, or None for one that is no plain address, which two readers could read in two ways."""
+    found = _URL.fullmatch(url) if isinstance(url, str) else None
+    if not found:
+        return None
+    scheme, host = found[1].lower(), found[2].lower()
+    return scheme, host, int(found[3] or {"http": 80, "https": 443}[scheme]), (found[4] or "").rstrip("/").removesuffix("/mcp")
+
+
+def _own_lanes(retrieve):  # noqa: ANN001, ANN202
+    """The ways to this machine's service, as far as that service is the plugin's own server.
+
+    It is for a loopback address on the port that the hook would ask, and for the base URL or the vault that the
+    installer of the service wrote down. Another server has another memory and another level.
+    """
+    with suppress(Exception):
+        credentials, server = retrieve._local_credentials(), _own_server()
+        if server.get("disabled") or sum(name in server for name in _ADDRESSES) != 1:
+            return
+        installed = {
+            name: credentials.service_env_value(name, credentials.service_env_path())
+            for name in ("EVERMATTER_BASE_URL", "EVERMATTER_VAULT_PATH")
+        }
+        place = _place(server.get("serverUrl"))
+        own = place is not None and place == _place(installed["EVERMATTER_BASE_URL"])
+        if "command" in server:
+            given = {**server["env"]}
+            vault = "" if credentials._rename_aliases(given) else given["EVERMATTER_VAULT_PATH"]
+            own = os.path.isabs(vault) and os.path.samefile(vault, installed["EVERMATTER_VAULT_PATH"])
+        for lane in credentials.lanes(retrieve._rest_host()):
+            _, host, port, _ = _place(lane.origin) or ("", retrieve._rest_host(), retrieve._rest_port(), "")
+            local = place is not None and place[1] in credentials.LOOPBACK_HOSTS and place[2:] == (port, "")
+            if host in credentials.LOOPBACK_HOSTS and (own or local):
+                yield lane
+
+
+# --- What a hook keeps about a conversation between two runs ---
 
 
 def state_path(home: Path, kind: str, conversation: str) -> Path:
@@ -176,13 +252,23 @@ def read_state(core, path: Path) -> dict:  # noqa: ANN001
 
 
 def forget_old(core, home: Path) -> None:  # noqa: ANN001
-    """Delete what was kept of the conversations that no hook ran in for `RETENTION_NS`. Never raises."""
-    with suppress(Exception), core._open_secure_directory(home / ".cache" / "exomem-nudge", create=False) as directory:
-        core._require_trusted_directory(directory)
-        for name in filter(_KEPT.match, core._list_directory(directory)):
-            info = core._entry_stat(directory, name)
-            if info is not None and time.time_ns() - info.st_mtime_ns > core.RETENTION_NS:
-                core._unlink_at(directory, name)
+    """Delete what no hook has written for `RETENTION_NS`: of the connection in `home`, and of the others beside it.
+
+    Never raises.
+    """
+    homes = [home]
+    with suppress(OSError):
+        homes += [path for path in home.parent.iterdir() if re.fullmatch("[0-9a-f]{32}", path.name) and path != home]
+    if home.parent == Path.home() / ".gemini" / "evermatter-hooks":  # held the state of earlier releases, and no other client's
+        homes.append(home.parent)
+    for own in homes:
+        for folder in (own / ".cache" / "exomem-nudge", core.activation_token_path(own, "antigravity", "").parent):
+            with suppress(Exception), core._open_secure_directory(folder, create=False) as directory:
+                core._require_trusted_directory(directory)
+                for name in core._list_directory(directory):
+                    info = core._entry_stat(directory, name)
+                    if info and stat.S_ISREG(info.st_mode) and time.time_ns() - info.st_mtime_ns > core.RETENTION_NS:
+                        core._unlink_at(directory, name)
 
 
 # --- The notice about an old plugin ---
@@ -249,8 +335,8 @@ def _start_context(retrieve, asked: dict, started: float) -> list[str]:  # noqa:
 
 def _known_level(retrieve, core, home: Path) -> str | None:  # noqa: ANN001
     """The level, or None while neither the environment nor an answer in force says it: a person can have saved `off`."""
-    from_env = retrieve._canonical_level(os.environ.get("EVERMATTER_PROMINENCE"))
-    return from_env or (core.stored_hook_cadence(home, account=retrieve._account_level) and retrieve._prominence())
+    retrieve._account_level = follow_connection(core, home)
+    return retrieve._prominence()
 
 
 def _texts(argv: list[str]) -> list[str]:
@@ -263,7 +349,6 @@ def _texts(argv: list[str]) -> list[str]:
     parser.add_argument("--self-hosted", action="store_true")
     args = parser.parse_args(argv)
     retrieve = _retrieve()
-    retrieve._account_level = args.account_level
     conflicts = retrieve._normalize_env_aliases()
     os.environ.update(EVERMATTER_HOOK_CLIENT=args.client, EVERMATTER_RETRIEVE_INJECT=args.activation_mode)
     if args.hook_home is not None:
@@ -280,7 +365,8 @@ def _texts(argv: list[str]) -> list[str]:
     if not isinstance(root, str) or not root or data.get("conversationId") != root:
         return []
 
-    core, home = retrieve._state_core(), retrieve._hook_home()
+    core, home = retrieve._state_core(), connection_home(retrieve._hook_home())
+    level = _known_level(retrieve, core, home)
     path = state_path(home, "said", root)
     held = read_state(core, path)
     rows, at, fresh = gained(data.get("transcriptPath"), held.get("at", 0))
@@ -306,13 +392,17 @@ def _texts(argv: list[str]) -> list[str]:
         keep()  # before the requests: when the client ends this hook for its time, the next call must not wait again
 
     context: list[str] = []
+    if args.self_hosted:
+        retrieve._credentialed_lanes = lambda: _own_lanes(retrieve)
+        if level is None:  # until the answer comes, this machine's setting says whether the start context is wanted
+            retrieve._account_level = False
     if args.self_hosted and new and (held.get("start") or retrieve._prominence() == "off"):
         retrieve._refresh_saved_cadence(root, prompt, always=True)
     if args.self_hosted and not held.get("start") and retrieve._prominence() != "off":
         held["start"] = True
         keep()
         context = _start_context(retrieve, prompt, started)  # its reply brings the level too
-        if retrieve._prominence() == "off":  # nothing was shown, so all of it is still due at another level
+        if _known_level(retrieve, core, home) == "off":  # nothing was shown, so all of it is still due at another level
             context = []
             del held["start"]
             core._clear_activation_token(home, args.client, root)
@@ -320,11 +410,10 @@ def _texts(argv: list[str]) -> list[str]:
     if level and level != held.get("level"):
         held["level"] = level
         lines.append(retrieve.LEVEL_LINE.format(level=level))
-    if new and retrieve._prominence() != "off":
+    if new and level not in (None, "off"):
         lines.append(retrieve._deferred_capture_reminder(prompt))
-        if level:
-            with suppress(Exception):  # the other parts do not wait for it
-                lines.append(_old_plugin(retrieve, core, home, args.self_hosted))
+        with suppress(Exception):  # the other parts do not wait for it
+            lines.append(_old_plugin(retrieve, core, home, args.self_hosted))
     keep()
     return [text for text in ("\n\n".join(filter(None, lines)), *context) if text]
 

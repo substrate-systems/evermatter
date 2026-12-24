@@ -517,7 +517,8 @@ evermatter install-hook --client antigravity
 ```
 
 The command takes the connection that `evermatter setup` gave Claude Code or Codex for all projects, and
-installs the plugin with it. To name another one, add `--mcp-url URL` for a running server or `--vault PATH`
+installs the plugin with it. Without one it takes `EVERMATTER_BASE_URL` or `EVERMATTER_VAULT_PATH` from the
+environment, and never from a `.env` file. To name another one, add `--mcp-url URL` for a running server or `--vault PATH`
 for a local process. It refuses the address of Evermatter Cloud, which has the plugin above. The plugin replaces the Cloud plugin, and a later Cloud install replaces it. Run the
 command again after each update of the Evermatter package. `--check` compares the installed plugin with the
 package. `agy plugin uninstall evermatter` removes it.
@@ -551,10 +552,21 @@ unasked until it has the level.
 | `balanced` | Remind more often, and name files that a subagent wrote and nothing proves kept |
 | `maximal` | Also ask after a long reply, and for an episode record after a few typed turns without one |
 
-The hooks add text only when it is new in the conversation. With your own server they also add the session
-context and your whole profile when a conversation starts, and they ask it for your level at each message you
-send, so a change in another client holds from your next message. On Evermatter Cloud the assistant reads the
-profile from the server.
+The hooks add text only when it is new in the conversation. They follow the level that the plugin's own server
+told the assistant. Until it told one, and from a day after the last time, they add no level and remind of
+nothing. The level of one server never counts for another.
+
+When the plugin is connected to the Evermatter service of the same machine, the hooks also ask that service.
+They ask for your level at each message you send, so a change in another client holds from your next message.
+After `off` they ask once in five minutes, so turning the level on again can take that long. When a conversation
+starts, they add the session context and your whole profile. The connection counts as that service in these cases:
+
+- its address is on this machine, at the port that the hooks ask: `EVERMATTER_REST_PORT`, else 8765;
+- its address is the `EVERMATTER_BASE_URL` in the `service.env` of the service;
+- it starts a server for the vault that `service.env` names.
+
+With any other server, and on Evermatter Cloud, nothing of this machine's service reaches the conversation. The
+assistant then reads the profile from the server.
 
 When Antigravity shortens a long conversation, the text that the hooks added is gone. They add it again before
 the second model call that follows, because no hook runs before the first. When that first call answers you,
@@ -566,7 +578,7 @@ In a scripted run (`agy -p`) a reminder leads to a second answer, and both are p
 When the plugin is older than the server, the assistant tells you at most once in seven days, with the line to
 run. The hooks learn the server's version from its instructions, and send nothing over the network for it.
 
-The hooks keep bounded state in `~/.gemini/evermatter-hooks` and call `python3` with a relative path, so use
+The hooks keep bounded state in `~/.gemini/evermatter-hooks`, in a folder for each connection, and call `python3` with a relative path, so use
 macOS, Linux or WSL. On an older client, create `~/.gemini/config/rules/evermatter.md` with
 `trigger: always_on` in its front matter, put the text of `rules/AGENTS.md` from the archive under it and do not
 install the plugin.

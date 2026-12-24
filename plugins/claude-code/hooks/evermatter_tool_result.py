@@ -362,6 +362,10 @@ def _run(args: argparse.Namespace) -> int:
         return 0  # never guess where data lives
     if os.environ.get("EVERMATTER_CAPTURE_NUDGE_DISABLE"):
         return 0
+    core = capture._state_core()
+    antigravity = core.optional_sibling_module("evermatter_antigravity.py") if args.client == "antigravity" else None
+    if antigravity is not None:
+        capture._account_level = antigravity.follow_connection(core, capture._hook_home())
     raw = sys.stdin.read(_MAX_INPUT_BYTES + 1)
     if not raw.strip() or len(raw) > _MAX_INPUT_BYTES:
         return 0
@@ -379,7 +383,6 @@ def _run(args: argparse.Namespace) -> int:
         kept = None  # the cut text still says what it can
     if kept is not None:
         payloads = [kept]
-    core = capture._state_core()
     hook_home = capture._hook_home()
 
     mcp_mode = os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower() == "mcp"
@@ -387,8 +390,7 @@ def _run(args: argparse.Namespace) -> int:
     proven = _proven_level(tool_name, tool_input, payloads, args.account_level) if teaches else None
     if proven is not None:
         core.save_hook_cadence(hook_home, *proven, account=args.account_level)
-    if teaches and args.client == "antigravity":  # its plugin has no update of its own
-        antigravity = core.optional_sibling_module("evermatter_antigravity.py")
+    if teaches and antigravity is not None:  # its plugin has no update of its own
         for payload in payloads:
             antigravity.note_release(core, hook_home, _unwrapped(payload))
 

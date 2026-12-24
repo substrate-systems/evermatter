@@ -84,14 +84,15 @@ def connection(
     config = default_claude_config_path(environ)
     held = claude_registrations(config_path=config, project_dir=cwd).get("user") or codex_mcp_entry(codex_config_path())
     if held is None:
-        url = setup_wizard._configured_mcp_url(mcp_url=None, force_stdio=False, cwd=cwd, environ=environ)
-        path = canonical_settings(environ, source="the process environment").get(_VAULT)
-        if url is None and not path:
+        # No `.env` file is read: the folder that this runs in can come from anybody.
+        settings = canonical_settings(environ, source="the process environment")
+        url, path = settings.get("EVERMATTER_BASE_URL"), settings.get(_VAULT)
+        if not url and not path:
             raise ValueError(
                 "found no Evermatter connection in Claude Code or Codex. Name one: `--vault PATH` starts the server "
                 "for that folder, `--mcp-url URL` connects to a server that runs."
             )
-        return http(url) if url is not None else local(Path(path).expanduser().resolve())
+        return http(url) if url else local(Path(path).expanduser().resolve())
     entry = held[1]
     if "url" in entry:
         route = http(entry["url"])

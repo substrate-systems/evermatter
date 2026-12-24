@@ -28,6 +28,10 @@ At each end of a turn in the root conversation, the Antigravity capture hook SHA
 - **WHEN** one model reply runs a push that fails and a test that passes, and the test ends first
 - **THEN** the hook claims no landing
 
+#### Scenario: A helper says that a push ended
+- **WHEN** a helper's message holds the client's words for a command of the agent that ended well
+- **THEN** the hook claims no landing
+
 #### Scenario: The agent saved through a lazily loaded tool
 - **WHEN** a commit landed and the agent saved through `call_mcp_tool`
 - **THEN** the hook asks for nothing

@@ -43,13 +43,13 @@ An empty plan inventory SHALL give the hint for the first plan collection, with 
 
 ### Requirement: A committed inbox item is readable before any text asks for it
 
-The first release that accepts a committed inbox item without a parent SHALL change no served text. A served text SHALL ask for such an item only in a later release, after the first one has been live. The first one is the rollback floor: it SHALL query, complete and cancel every item that the later release saves. `docs/release.md` SHALL name that floor. No release SHALL rewrite stored items for a rollback.
+The first release that accepts a committed inbox item without a parent SHALL change no served text, except the one refusal named below. A served text SHALL ask for such an item only in a later release, after the first one has been live. The first one is the rollback floor: it SHALL query, complete and cancel every item that the later release saves. `docs/release.md` SHALL name that floor. No release SHALL rewrite stored items for a rollback.
 
 #### Scenario: A rollback to the floor keeps the plan usable
 - **WHEN** a later release saved a committed inbox item without a parent, and the service returns to the floor
 - **THEN** every query of that plan answers, the agenda counts the item, and one status change completes or cancels it
 
-#### Scenario: The floor changes no served text
+#### Scenario: The floor changes no other served text
 - **WHEN** an agent reads the capture rule, the delegation envelope, the inventory hint or the text of a Planning refusal at the floor
 - **THEN** each has the same bytes as in the release before it, except the refusal of a completed inbox item, which no longer asks for a horizon
 

@@ -13,7 +13,7 @@ Clearer text should cover the first point. This change therefore adds no command
 
 The change ships in two releases, in this order.
 
-**Release A: which rows are valid.** An inbox item may be `committed`, and needs no parent there. The parent is required when the item leaves the inbox, as today. A `completed` item may stay in the inbox, so one status change closes it. Release A changes no served text.
+**Release A: which rows are valid.** An inbox item may be `committed`, and needs no parent there. The parent is required when the item leaves the inbox, as today. A `completed` item may stay in the inbox, so one status change closes it. Release A changes no served text, except one refusal: that of an uncommitted inbox item that is set to `completed` no longer asks for a horizon, because the item needs none.
 
 **Release B: what the assistant reads.** It ships only when release A has been live.
 
