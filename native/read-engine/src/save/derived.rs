@@ -23,7 +23,7 @@ use crate::derive::unicode::{casefold, Version};
 use crate::derive::{standing, Derivation, Source};
 use crate::protocol::Reason;
 
-/// `lexstore.SCHEMA_VERSION`: the catalogue whose rows this engine writes. A test compares the two.
+/// The catalogue whose rows this engine writes, `lexstore.SCHEMA_VERSION` as a text. A test compares the two.
 pub const CATALOGUE_SCHEMA: &str = "23";
 /// How many pages outside the save, whose links it moves, one save derives again (`derivation.BATCH_PAGES`).
 pub const DEPENDENTS: usize = 32;
