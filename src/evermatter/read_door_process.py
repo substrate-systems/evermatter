@@ -43,6 +43,11 @@ WAIT_SECONDS = 0.25
 _SAMPLES = 256
 #: The pass of a read whose command this door leaves to the worker.
 WITHDRAWN = "withdrawn"
+#: The pass of every read that an ingress offers which compares no served reply (``read_door.COMPARES_HEADER``), and what
+#: the status says of each command that is on then.
+UNCOMPARED = "launcher_compares_nothing"
+REFRESH = ("the launcher is older than this door and compares no served reply, so the worker answers every read: refresh the"
+           " launcher")
 #: What a door waits for that cannot read which commands those are. It serves none of them meanwhile.
 UNREADABLE = "withdrawals_unreadable"
 #: How long the reads that run may go on once the door is told to end: the ingress waits no longer for any of them.
@@ -82,6 +87,8 @@ class Door:
         self._unkept: set[str] = set()
         #: Held while one of them is written or taken out, so that both places say the same.
         self._deciding = threading.Lock()
+        #: Whether the ingress said with its last offer that it compares served replies (``read_door.COMPARES_HEADER``).
+        self._compares = True
         self.waiting: str | None = "starting"
         #: The vault whose reads this process serves, once it may serve any.
         self.vault: Path | None = None
@@ -142,14 +149,17 @@ class Door:
 
     # -- the reads that run -----------------------------------------------------------------------------------------
 
-    def takes(self, attempt: read_door.Attempt, scope: Any, body: bytes | None) -> bool:
-        """Whether this door answers the request. One that it takes runs until ``finished``."""
+    def takes(self, attempt: read_door.Attempt, scope: Any, body: bytes | None, *, compares: bool) -> bool:
+        """Whether this door answers the request. One that it takes runs until ``finished``. ``compares`` says whether the
+        ingress that offers it compares served replies: only then can this door learn that it serves a wrong one."""
         with self._lock:
             command = None if body is None or self.routes is None else self.routes.command(scope, body)
-            taken = command is not None and command not in self.withdrawn
+            self._compares = compares
+            reason = UNCOMPARED if not compares else WITHDRAWN if command in self.withdrawn else None
+            taken = command is not None and reason is None
             self._running += taken
-        if command is not None and not taken:
-            attempt.reason = WITHDRAWN
+        if command is not None and reason is not None:
+            attempt.reason = reason
         return taken
 
     def withdraw(self, command: str, classes: list[str]) -> None:
@@ -176,6 +186,22 @@ class Door:
             for command, gone in unkept.items():
                 self.shadow.withdraw(command, gone["since"], gone["classes"])
                 self._unkept.discard(command)
+
+    def decide(self, asked: list[str]) -> int:
+        """What the service's owner posts, at once and without a restart: ``withdraw <command>`` leaves a command that is
+        on to the worker, and its name alone has a withdrawn one served again. The HTTP status for it, as for
+        ``serve_again``."""
+        match asked:
+            case ["withdraw", command]:
+                if self.shadow is None:
+                    return 503  # it serves nothing yet, and would forget this once it reads the store
+                if command not in read_door.commands_in("on"):
+                    return 404
+                self.withdraw(command, [read_door.OWNER])
+                return 200
+            case [command]:
+                return self.serve_again(command)
+        return 404
 
     def serve_again(self, command: str) -> int:
         """Serve a withdrawn command again, as only its owner asks. The HTTP status for that: 404 when it is not
@@ -250,6 +276,9 @@ class Door:
         handed_back = [] if self.shadow is None else self.shadow.handed_back()
         unproven = {} if self.shadow is None else _unproven(self.shadow)
         with self._lock:
+            if not self._compares:
+                # Under the one name that an older launcher prints in the service's status, too.
+                unproven = {command: [REFRESH, *unproven.get(command, ())] for command in read_door.commands_in("on")}
             return {
                 "release": __version__,
                 "waiting": self.waiting,
@@ -258,6 +287,8 @@ class Door:
                 "shadow": counted,
                 "handed_back": handed_back,
                 "on_unproven": unproven,
+                # The ingress of a newer launcher offers nothing to a door that does not say this.
+                "keeps_samples": True,
                 # None while the store has not said it yet: no command is served then either.
                 "withdrawn": None if self.shadow is None else dict(self.withdrawn),
                 "ready_after_seconds": None if self._ready_after is None else round(self._ready_after, 2),
@@ -317,9 +348,8 @@ class Gate:
             await self.app(scope, receive, send)
             return
         if scope["path"] == read_door.STATUS_PATH:
-            # The service's owner posts the name of a withdrawn command to have it served again.
-            named = (await _body(receive) or b"").decode("ascii", "replace").strip() if scope["method"] == "POST" else None
-            done = 200 if named is None else await asyncio.to_thread(DOOR.serve_again, named)
+            asked = await _body(receive) or b"" if scope["method"] == "POST" else None
+            done = 200 if asked is None else await asyncio.to_thread(DOOR.decide, asked.decode("ascii", "replace").split())
             found = await asyncio.to_thread(DOOR.status)
             await _reply(send, done, [(b"content-type", b"application/json")], json.dumps(found).encode())
             return
@@ -332,7 +362,8 @@ class Gate:
         reply: list[dict[str, Any]] = []
         body = await _body(receive)
         # Only a request the routes name reaches the application, so no write and no other route ever runs here.
-        taken = DOOR.takes(attempt, scope, body)
+        taken = DOOR.takes(
+            attempt, scope, body, compares=read_door.header(scope, read_door.COMPARES_HEADER) is not None)
         before = self._moment() if taken and attempt.sampled else ()
         try:
             if taken:

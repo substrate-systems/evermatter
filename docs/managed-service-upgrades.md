@@ -288,8 +288,10 @@ A refresh is due when any one of these holds. The script reads each from its own
 - `supervisor_revision`: the serving release is newer than the launcher's, and the installed
   `service_manager.py`, `service_ingress.py`, `service_upgrade.py`, `local_ingress.py` and
   `artifact_lifecycle.py` differ between the two venvs. The digest also includes
-  `managed_stop.py` when the release ships it. The script reads the files without importing
-  them. A rollback keeps the newer launcher.
+  `managed_stop.py`, `read_door.py`, `read_door_ingress.py`, `read_door_supervisor.py` and
+  `read_engine_supervisor.py` when the release ships them. The script reads the files without importing
+  them. The refresh installs the release that serves when the run starts, so after an upgrade the
+  launcher stays one release behind until the next one or `--refresh-launcher`. A rollback keeps the newer launcher.
 - `launcher_support_unproven`: the worker's `/health/ready` reports `original_storage` held for
   that reason.
 

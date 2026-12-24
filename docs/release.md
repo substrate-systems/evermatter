@@ -570,9 +570,12 @@ and run the step alone:
 The engine runs only once the service's owner has switched it on. That takes two things, once:
 
 - **The launcher's version.** The launcher starts the engine and the door, and an upgrade with a handoff replaces only
-  the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later. The status of an older launcher
-  has no `read_engine` entry. Once the worker serves such a release, `bash scripts/upgrade.sh --refresh-launcher` gives
-  the launcher the same one ([refresh the launcher](managed-service-upgrades.md#refresh-the-launcher-unattended)).
+  the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later for `shadow`, and a release after
+  0.259.0 for `on`. The status of a launcher before 0.259.0 has no `read_engine` entry. With 0.259.0 and a command that
+  is `on`, the worker answers every read, and the status says to refresh the launcher. Once the worker serves the release
+  that you need, `bash scripts/upgrade.sh --refresh-launcher` gives the launcher the same one
+  ([refresh the launcher](managed-service-upgrades.md#refresh-the-launcher-unattended)). An upgrade alone leaves the
+  launcher one release behind.
 - **The settings.** They belong in [the service environment file](managed-service-upgrades.md#the-service-environment-file):
 
   ```ini
@@ -589,8 +592,28 @@ The launcher reads the settings only when it starts, so restart the service afte
 `decided_at_service_start`. After that, no restart is needed: the launcher starts an engine that comes later, and
 changes to the one of the next release. A launcher of 0.259.0 still looks for an engine only when it starts.
 
-The service runs only the program in that folder and imports nothing from it. To turn the engine off, remove
-`EVERMATTER_READ_ENGINE` and restart. A folder that you only delete comes back with the next try or upgrade.
+The service runs only the program in that folder and imports nothing from it. A folder that you only delete comes back
+with the next try or upgrade.
+
+**On, and back.** In `shadow` the engine answers nobody, and the status counts how its replies compare with Python's.
+`blocks_a_switch` under `this_release` names what still forbids a switch.
+
+1. *On.* Set `EVERMATTER_READ_DOOR_READ_MEMORY` or `EVERMATTER_READ_DOOR_RECORD_MEMORY` to `on` and restart the service.
+   Switch one command at a time.
+2. *Off at once.* If you see a wrong reply, give the command back to Python with one call and no restart:
+
+   ```bash
+   curl -fsS --unix-socket "$socket" -d 'withdraw read_memory' http://localhost/internal/read-door
+   ```
+
+   `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other command is
+   `record_memory`. The answer lists the command under `withdrawn`. This holds after a restart too, but only for the
+   running release. The service does the same by itself when it finds and confirms a wrong reply.
+3. *On again.* Post the name alone: `-d 'read_memory'`.
+4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
+5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the words and paths of
+   requests whose replies differed. Once both commands are `off` and the service has restarted, delete it with its `-wal`
+   and `-shm` files. That also clears every withdrawn command and every count.
 
 The `python-qualification-RUN-ATTEMPT` artifact and job summary identify the tag,
 source, exact producer artifact, wheel and sdist hashes, and qualification time.

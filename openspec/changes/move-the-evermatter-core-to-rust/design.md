@@ -102,6 +102,7 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 - The ingress offers the door a matching request of at most 64 KiB. The door serves it whole or passes it. A pass has written nothing, and the worker then answers as if there were no door. A door that is late, or whose finished reply is too long or fails, can have written its receipt. While a command is `on`, a request that the worker has received for its caller is never sent again.
 - The door also passes a read that the time limit would cut, a records query that would lack a save which its caller has just sent, and a reply that is longer than the shadow compares (2 MiB). A page read sees the store's last commit, as Python's does.
 - The door serves only the vault owner's page reads and records queries.
+- The door serves only for an ingress that compares served replies, and the ingress offers reads only to a door that keeps them for that. The two can be of different releases: the ingress runs in the launcher, and an upgrade or a rollback replaces only the worker and the door. The ingress says it with a header on each offer, which it takes off a caller's own request, and the door says it in its status (`keeps_samples`). Without the header the door passes the read (`launcher_compares_nothing`), and its status says to refresh the launcher. The shadow needs neither.
 - The door serves only through an engine of its own release. With any other it never becomes ready (`engine_version`), so no older engine serves or counts under `this_release`.
 - The door tells the caller of failed saves as the worker does, from the same store.
 - A page read can ask for the whole file (`include_raw`), and the worker refuses that when the stored file holds a secret. The engine states the stored text where the reply shows it otherwise. The door scans that text as the worker does, and passes the read when it holds a secret or when the filter masks any part of the reply (`scrubbed`).
@@ -124,11 +125,14 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 | The engine is dead | at once | `engine_unavailable`, or `engine_exit` for a read that it had begun. The manager starts it again |
 | The engine hangs | after 0.75 seconds at most | `engine_timeout`. The manager ends it after three probes without an answer |
 | The engine has another release | at once: the door asks for no request | `engine_version` |
+| The launcher is older than the door and compares nothing | at once | `launcher_compares_nothing`, and for each command that is `on` that the launcher needs a refresh |
+| The door is older than the launcher, after a rollback of the worker | at once: the ingress offers it nothing | `door_keeps_no_samples` |
 | The lease coordinator refuses the credential, or does not answer | after 1.2 seconds at most. A door that is still starting asks for no request | `coordinator_refused` or `coordinator_unavailable` |
 | The door is dead | at once | `door_unreachable`. The manager starts another |
 | The door hangs | after 1.2 seconds | `door_silent`. The manager ends it after three probes without an answer |
 | Three reads of a command in a row are late | at once, for ten minutes | `resting`, with the reason and the end of the rest |
 | A second read confirms that a served reply was wrong | at once, for the rest of the release or until its owner clears it | `withdrawn`, with the classes and the time |
+| The owner sees a wrong reply and withdraws the command | at once, for as long | `withdrawn`, with the class `owner` and the time |
 | The door cannot read which commands were withdrawn | at once: the door asks for no request | `withdrawals_unreadable` |
 | The store has a schema that this release does not know | at once: a worker that cannot open the store gives no lease | The worker's own error, as without a door |
 | The writer changes or the store is replaced during the read | after 1.2 seconds at most, and the door writes no receipt | `gate_moved`, `gate_closed` or `store_closed` |
@@ -147,7 +151,7 @@ Alternative rejected: a door that forwards the request to the worker. Every live
 - It rests when the shadow rests, by the same rule: under memory pressure, and after three comparisons in a row without an answer of the door in time. The canary's reads are not compared.
 - A sampled reply counts as a comparison and in no share of the answered reads, because the door has counted it as served. `sampled` gives the number. `samples` in the ingress's status says how many replies the door kept for a comparison, and why others were lost.
 - A served reply that was wrong is with its caller already. The door logs a warning with the classes, and both processes read once more. When the two replies differ again while nothing moved, in a class that forbids a switch, the difference is confirmed. A move explains no `governance` difference. So one in the second pair confirms a first difference that no move explained, also when the store moved: a withdrawal without cause costs time, and a missed one shows a page. The door then hands back every read of that command (`withdrawn`), and the other command goes on. The status and the log name the command, the classes and the time, and nothing of a reply.
-- A withdrawn command stays with the worker until another release runs. A door also ends without anybody's decision (a slow worker, a memory limit, probes without an answer), so its restart brings nothing back. The door therefore keeps the withdrawal in the shadow's store, under its release, and reads it before it asks for a request. When it cannot read it, it asks for none. The service's owner can clear a command earlier: a POST to `/internal/read-door` on the door's private socket, with the command's name as its body. No later read tries the engine, as one does after a rest, because a right reply about one page says nothing about the page that was wrong. A withdrawal without cause costs what a door that is `off` costs: the worker answers that command's reads.
+- A withdrawn command stays with the worker until another release runs. A door also ends without anybody's decision (a slow worker, a memory limit, probes without an answer), so its restart brings nothing back. The door therefore keeps the withdrawal in the shadow's store, under its release, and reads it before it asks for a request. When it cannot read it, it asks for none. The service's owner can clear a command earlier: a POST to `/internal/read-door` on the door's private socket, with the command's name as its body. With `withdraw` before the name, the owner withdraws a command in the same way, without a restart, because the sample may take long to meet the reply that the owner saw. No later read tries the engine, as one does after a rest, because a right reply about one page says nothing about the page that was wrong. A withdrawal without cause costs what a door that is `off` costs: the worker answers that command's reads.
 - Nothing is withdrawn for a difference that the second read does not confirm, for a store that moves both times unless the first pair counted as wrong and the second one differs in `governance`, for a worker that does not answer in time, or for a class in `EXPLAINED`. A wrong reply that was found once still counts.
 
 Alternative rejected: to compare only a second read by the engine, as in the shadow. It would judge another reply than the caller got.
@@ -196,7 +200,12 @@ A `governance` difference counts at once and is never excused. The worker's seco
 
 **A busy worker.** The door ends when its worker takes more than five seconds to renew the lease, and the manager starts another. That costs the shadow reads, which are counted as handed back, and never the caller's time. The status counts the door's restarts by reason, and names this one `worker_slow`.
 
-**Off** is the default. The service then starts neither the engine nor the door, holds no copy of a request, and writes none of the files above. The settings are `EVERMATTER_READ_ENGINE`, the engine's memory grant `EVERMATTER_READ_ENGINE_MEMORY_MB`, without which no engine starts, and `EVERMATTER_READ_DOOR_READ_MEMORY` and `EVERMATTER_READ_DOOR_RECORD_MEMORY` for the two commands. The service reads them when it starts, so each change needs a restart.
+**Off** is the default. The service then starts neither the engine nor the door, holds no copy of a request, and writes none of the files above. The settings are `EVERMATTER_READ_ENGINE`, the engine's memory grant `EVERMATTER_READ_ENGINE_MEMORY_MB`, without which no engine starts, and `EVERMATTER_READ_DOOR_READ_MEMORY` and `EVERMATTER_READ_DOOR_RECORD_MEMORY` for the two commands. The service reads them when it starts, so each change needs a restart. The owner's withdrawal of one command needs none.
+
+**Follow-ups:**
+- A vault that the engine always refuses, for its root layout, its policy or its deleted collections, is still offered every read. The door should leave such a command out of its routes until that changes.
+- The engine reads the keys of a stored header with a reader of lines beside its YAML parser (`header_value` and `field_order` in `records.rs`). One reader should answer both.
+- The ingress goes on offering a withdrawn command, so its reads wait up to 1.2 seconds for a door that hangs. The door should leave a withdrawn command out of its routes.
 
 ### D11. The engine is an optional package of its own
 
@@ -210,7 +219,7 @@ An engine that is there stays when it does not say its version in time and no ot
 
 **An engine may come later.** Its wheels reach PyPI after the main package, so an upgrade right after a release finds none. When the switch is on and the memory is granted, the launcher keeps looking for the engine of the serving release and starts it when it is there. The worker of such a launcher runs the step again four times within a day. The worker does it because the launcher proves at every start of a worker that it has no unknown child, and uv would be one.
 
-Whatever fails leaves the install as it is: the folder then holds the reason, and the status shows it. A managed upgrade fetches while the old worker serves. An operator that predates this step hands the staging to the one of the checkout. The publisher is PyPI's statement, which the step does not verify against the signature log: whoever could forge it could also replace the main package.
+Whatever fails leaves the install as it is: the folder then holds the reason, and the status shows it. A managed upgrade fetches while the old worker serves. An install, and an upgrade in place, fetch only once the service runs again, because the fetch can take minutes. An operator that predates this step hands the staging to the one of the checkout. The publisher is PyPI's statement, which the step does not verify against the signature log: whoever could forge it could also replace the main package.
 
 The release publishes the package in jobs that no other job needs. A wheel on the GitHub release is the original of its platform, and a retry publishes it and never builds it again. When PyPI holds a file that is not the release's copy, the run fails and the main package still goes out.
 
@@ -230,7 +239,7 @@ The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Wi
 1. A piece merges with its switch `off`.
 2. The switch goes to `shadow` for reads. Writes complete the twin-vault comparison and the takeover drill.
 3. A service switches to `on` when it has the three results of D10.
-4. To undo, set the switch to `off` and restart the service. Python then serves every request. This holds until the retirement is approved, also after the protocol piece: a setting then brings the Python listener and its filter back. After a write command's undo, Python rebuilds the derived rows of every page that the core wrote.
+4. To undo at once, the owner withdraws the command (D10). To undo for good, set the switch to `off` and restart the service. Python then serves every request. This holds until the retirement is approved, also after the protocol piece: a setting then brings the Python listener and its filter back. After a write command's undo, Python rebuilds the derived rows of every page that the core wrote.
 5. The retirement piece removes a command's Python path after its soak.
 
 ## Open Questions

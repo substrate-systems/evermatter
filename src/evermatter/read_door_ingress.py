@@ -250,13 +250,15 @@ class DoorUpstream:
         rest, reason = self._rests[command], RESTING
         if rest.lets_in():
             reason, reply, sample = "door_unreachable", None, self._sample(command, body)
-            asked = [] if sample is None else [(read_door.SAMPLE_HEADER, sample.id.encode("ascii"))]
+            asked = [(read_door.COMPARES_HEADER, read_door.SERVED)]
+            if sample is not None:
+                asked.append((read_door.SAMPLE_HEADER, sample.id.encode("ascii")))
             try:
                 reason, reply = await self._ask(httpx.Request(
                     scope["method"], self._client.base_url.copy_with(raw_path=target), headers=[*headers, *asked], content=body))
             finally:
                 rest.ended(reason)
-                if sample is not None and (reply is None or reply.kept != asked[0][1]):
+                if sample is not None and (reply is None or reply.kept != sample.id.encode("ascii")):
                     sample, self._sampling = None, False
             if reply is not None:
                 self._served += 1
