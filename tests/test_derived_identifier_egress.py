@@ -61,7 +61,7 @@ ISSUER = "https://memory.example.test"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
 FIXED_MTIME = 1_780_000_000
 PRINCIPAL_AUDIENCE = "principal:" + "ab" * 32
-#: The access file hides a page from the owner too, so what the owner still sees or writes needs a rule.
+#: The access file hides a page from the owner too, so the owner's own checks need a rule.
 BY_RULE = pytest.mark.parametrize("hidden_by", ["rule"], indirect=True)
 AUDIENCES = ("external", PRINCIPAL_AUDIENCE)
 ONE_AUDIENCE = (PRINCIPAL_AUDIENCE,)
@@ -485,7 +485,8 @@ def test_restricted_context_reads_as_if_the_withheld_page_were_absent(
     assert answers["A"]["context-withheld-path"]["message"].startswith("NOT_FOUND")
     if hidden_by == "rule":  # The access file hides the page from the owner too.
         # The owner still receives the withheld page as a neighbour of beta.
-        owner = _call(vaults["A"], None, "connect_memory", operation="context", path=f"{NOTES}/beta.md")
+        beta = f"{NOTES}/beta.md"
+        owner = _call(vaults["A"], None, "connect_memory", operation="context", path=beta)
         assert f"{WITHHELD_DIR}/linker.md" in _text(owner)
 
 
@@ -543,8 +544,9 @@ def test_relation_proposals_read_as_if_the_withheld_page_were_absent(
     assert _text(answers["A"]) == _text(answers["B"])
     assert _text(answers["C"]) == _text(answers["B"])
     if hidden_by == "rule":  # The access file hides the page from the owner too.
+        alpha = f"{NOTES}/alpha.md"
         owner = _call(
-            vaults["A"], None, "connect_memory", operation="suggest-relations", path=f"{NOTES}/alpha.md"
+            vaults["A"], None, "connect_memory", operation="suggest-relations", path=alpha
         )
         assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
 

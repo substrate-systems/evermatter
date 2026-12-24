@@ -291,7 +291,7 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
             if _directory_kept(root, child_rel, include_hidden, disk):
                 kept.append(d)
             elif release_keep is not None and access.refuse_if_excluded(root, child_rel):
-                # A folder that holds only withheld files is not counted, whichever way they are withheld.
+                # A folder of withheld files only is not counted, whichever way they are withheld.
                 excluded_files += disk is not None and any(files for _, _, files in os.walk(disk))
             elif (not unsafe_name
                   and reserved_paths.omission_code(child_rel) is not None

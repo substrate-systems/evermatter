@@ -1732,7 +1732,7 @@ class CallerAdmission(AdmittedPredicate):
 
 
 def _absent_parent(vault_root: Path) -> Callable[[str], bool]:
-    """Whether a refused parent counts as absent for the current caller, decided once for each parent."""
+    """Whether a refused parent counts as absent for the current caller, decided once each."""
     from .governance import egress
     from .governance.principal import effective_principal
 
