@@ -17,8 +17,9 @@ use crate::sha256;
 use crate::store::Control;
 use crate::yaml::Y;
 
-/// `summary.MAX_PAGES` and `vault.SLUG_MAX_LENGTH`.
+/// `summary.MAX_PAGES`.
 const MAX_PAGES: usize = 16;
+/// `vault.SLUG_MAX_LENGTH`.
 const MAX_SLUG: usize = 100;
 /// The largest page that is read to see whether it is the published one. Python's own bound is higher.
 const MAX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
