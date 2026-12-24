@@ -2654,12 +2654,15 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     collection's placement layer is decided from the store's database while a
     store owns it and is withheld outright while the store is down, and a file
     page there can become store-owned without one byte changing, so no verdict
-    there is the page's own; `ownership.relevant` reads the path alone. A
+    there is the page's own; `ownership.relevant` reads the path alone. A scene
+    frame or a further part of a Source also takes the scopes of its video or
+    its Source, which can change while its own bytes stay. A
     withheld verdict also needs a readable page: the content floors refuse a
     read error the same way they refuse a restricted page, and a refusal that a
     retry could lift must not outlast the retry.
     """
-    if not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path):
+    if (not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path)
+            or membership_module.may_inherit(rel_path)):
         return False
     if withheld:
         from ..vault_store import read
@@ -2718,11 +2721,13 @@ def _readable_pages(vault_root: Path, rel_paths: Iterable[str]) -> set[str]:
 
 
 def _decision_is_page_local(decision: Decision) -> bool:
-    """Whether a decision read nothing beyond the page, the policy and the caller.
+    """Whether a decision read nothing beyond the page's scope membership, the policy and the caller.
 
     A bridge is approved against the pages it summarises, so a decision that
     carries bridge state also depends on other pages. Every other level comes
-    from the page's scope membership and the standing rules alone.
+    from the page's scope membership and the standing rules alone. The membership
+    can read a parent page too: `_page_local_path` refuses those paths, so a kept
+    verdict needs both tests.
     """
     return (decision.level != LEVEL_EXCERPT_REDACTED and decision.bridge is None
             and decision.release_reason is None and decision.release_grant_id is None

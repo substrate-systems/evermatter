@@ -884,6 +884,15 @@ def inheritance_edge(
     return None
 
 
+def may_inherit(rel_path: str) -> bool:
+    """Whether `inheritance_edge` can give the page at `rel_path` a parent, whatever the page says; pure."""
+    from .. import extraction_parts, scene_frames
+
+    page = Path(rel_path)
+    return (page.parent.name.casefold().endswith(scene_frames.FRAMES_DIR_SUFFIX)
+            or extraction_parts.source_page_for(page) is not None)
+
+
 def inheriting_folders(parent: str) -> tuple[str, ...]:
     """The store folders whose pages `inheritance_edge` can give the page at `parent` as their parent; pure.
 
