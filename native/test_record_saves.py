@@ -34,7 +34,17 @@ from fastmcp import Client
 from test_collection_store_s1_gate import _until as until
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_note_plans import binary  # noqa: F401
-from test_query_records_parity import CID, HARBOR, LINKS, PILOTS, PUBLIC, WORKS, call, collection
+from test_query_records_parity import (
+    CID,
+    HARBOR,
+    LINKED,
+    LINKS,
+    PILOTS,
+    PUBLIC,
+    WORKS,
+    call,
+    collection,
+)
 from test_read_engine import built_engine, engine, pinned, release, runtime_dir  # noqa: F401
 from test_read_page_parity import save, vault_root  # noqa: F401
 from test_save_protocol import client, grant  # noqa: F401
@@ -790,6 +800,83 @@ def test_a_save_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client
         # Without a point and a time, four of the faults of an edit change nothing.
         assert command != "edit_record" or conn.execute(f"SELECT count(*) FROM timeline_points JOIN version_effective USING (row_id,row_version) "  # noqa: S608
                             f"WHERE txn_id={NEW}").fetchone() == (1,)
+
+
+#: How a field names rows of the register of pilots, and the register of vessels with one such field and a list of them.
+NAMES_A_PILOT = f"{{type: string, references: {{collection: {LINKED}}}}}"
+MANNED = VESSELS.replace("  natural_key: [vessel]\n  fields:\n", f"""  natural_key: [vessel]
+  fields:
+    master: {NAMES_A_PILOT}
+    mates: {{type: array, items: {NAMES_A_PILOT}}}
+""")
+
+
+@contextmanager
+def referring(path: Path, field: str, option: dict[str, Any]) -> Iterator[None]:
+    """Let the stored header of the register have this option in the references of the field. Python's parser refuses an
+    option that it does not know, so no tool makes such a header."""
+    stored = "SELECT manifest_text,schema_json FROM collection_manifests WHERE collection_id=?"
+    guard = "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name='collection_manifests_append_only_update'"
+
+    def write(text: str, schema: str) -> None:
+        with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+            ((name, trigger),) = conn.execute(guard)
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(f"DROP TRIGGER {name}")
+            assert conn.execute("UPDATE collection_manifests SET manifest_text=?,schema_json=? WHERE collection_id=?",
+                                (text, schema, CID)).rowcount == 1
+            conn.execute(trigger)
+            conn.execute("COMMIT")
+
+    with closing(sqlite3.connect(path)) as conn:
+        ((text, schema),) = conn.execute(stored, (CID,))
+    changed = json.loads(schema)
+    spec = changed["fields"][field]
+    spec.get("items", spec)["references"].update(option)
+    (line,) = [line for line in text.splitlines() if line.startswith(f"    {field}: ")]
+    options = "".join(f", {name}: {json.dumps(value)}" for name, value in option.items())
+    write(text.replace(line, line.replace(LINKED, LINKED + options)), json.dumps(changed))
+    try:
+        yield
+    finally:
+        write(text, schema)
+
+
+def test_an_unknown_option_of_a_reference_hands_back_every_save(vault_root, store, client, grant, tmp_path):  # noqa: F811
+    """Catches a save that leaves out a rule of the owner: an option inside `references` that this engine does not know
+    may forbid the save of a row that names nobody, and the taking back of one."""
+    (tmp_path / "journal").mkdir()
+
+    async def made() -> list[str]:
+        async with Client(server_module.build_server(require_auth=False)) as server:
+            await collection(server, PILOTS, LINKS, [])
+            await collection(server, WORKS, MANNED, [{"vessel": "Heron", "crew": 1}, {"vessel": "Osprey", "crew": 1}])
+            return [await row_id(server, "Harbor works", vessel) for vessel in ("Heron", "Osprey")]
+
+    heron, osprey = asyncio.run(made())
+    call_of = {"collection": "Harbor works", "why": HARBOR_WHY}
+    calls = {
+        "add_record": {**call_of, "item": {"vessel": "Brent", "crew": 2}},
+        "edit_record": {**call_of, "record": heron, "changes": {"crew": 3}},
+        "change_records": {"operation": "records.retract", "arguments": {**call_of, "item_id": osprey}},
+    }
+    states = {command: stated(vault_root, command) for command in calls}
+
+    def saved(command: str) -> tuple[str, str | None]:
+        assert grant() is None
+        reply = asked(vault_root, client, store, command, calls[command], state=states[command])
+        return reply.status, reply.reason
+
+    for field, option in (("master", {"on_retract": "refuse"}), ("master", {"unique": True}), ("mates", {"on_retract": "refuse"})):
+        with referring(store[0], field, option):
+            before = tables(store[0])
+            for command in calls:
+                assert saved(command) == (save_protocol.REFUSED, "collection_shape"), (field, option, command)
+            assert tables(store[0]) == before, (field, option)
+    # An option that the engine does know, put into the header in the same way, stops none of them.
+    with referring(store[0], "master", {"key": {"pilot": "master"}}):
+        for command in calls:
+            assert saved(command)[0] == save_protocol.SAVED, command
 
 
 def test_a_plan_item_is_not_judged_by_a_registry_that_changed_since_the_state(vault_root, store, client, grant, tmp_path):  # noqa: F811

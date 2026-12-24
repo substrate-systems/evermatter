@@ -288,8 +288,8 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
 
 
 def _follow_registry(root: Path, saved: Mapping[str, Any]) -> None:
-    """What `registry.commit` does after its own commit: the oldest kept versions go, in a commit of their own, and the
-    new keys are recorded as promotions. Both are best effort. The caches of the registry follow the commit itself.
+    """What `registry.commit` does after its own commit: the new keys are recorded as promotions, and the oldest kept
+    versions go, in a commit of their own. Both are best effort. The caches of the registry follow the commit itself.
 
     The save took the vault's boundary in the core, so this process takes it here, on the thread that commits."""
     from . import promotions, registry_history, writer_lease
@@ -298,9 +298,10 @@ def _follow_registry(root: Path, saved: Mapping[str, Any]) -> None:
 
     def work() -> None:
         spec = registry_spec(saved["name"])
+        # First: a boundary that stays busy ends this work. A later save removes the old versions, and none records these keys.
+        promotions.record_registry(root, spec, tuple(saved["added"]), saved["rendered"], version=saved["version"])
         with writer_lease.active_manager().mutation_guard(root, operation="schema_memory"):
             registry_history._prune(root, spec.stem)  # noqa: SLF001
-        promotions.record_registry(root, spec, tuple(saved["added"]), saved["rendered"], version=saved["version"])
 
     try:
         if preview.bound_writer(root) is not None:

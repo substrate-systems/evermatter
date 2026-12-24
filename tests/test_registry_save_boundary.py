@@ -12,11 +12,14 @@ from evermatter import (
     commands,
     context_roles,
     document_forms,
+    promotions,
     registry_history,
+    save_door,
     save_route,
     vault,
     writer_lease,
 )
+from evermatter.collection_store import preview
 from evermatter.governance.principal import library_scope
 from evermatter.vocabulary import registry
 
@@ -120,3 +123,21 @@ def test_a_save_that_takes_no_boundary_itself_keeps_the_dispatchers(
           expected_hash=context_roles.load_roles(root).roles_hash)
     assert held[0] == ("start", True)
     assert all(is_held for _where, is_held in held)
+
+
+def test_a_busy_boundary_after_a_save_of_the_engine_loses_no_record_of_a_new_key(
+    root: Path, manager: writer_lease.LeaseManager, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new form would never be asked about again, because the engine's save left the record to a step that another
+    writer held up. The old versions can wait: every later save removes them."""
+    def busy(*_given: Any, **_named: Any) -> Any:
+        raise RuntimeError("another writer holds the boundary")
+
+    recorded: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(promotions, "record_registry", lambda _root, spec, added, rendered, *, version: recorded.append(
+        (spec.name, added, rendered, version)))
+    monkeypatch.setattr(preview, "bound_writer", lambda _root: object())
+    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
+    monkeypatch.setattr(manager, "mutation_guard", busy)
+    save_door._follow_registry(root, {"name": SPEC.name, "added": ["tide-table"], "rendered": "entries: {}\n", "version": "v1"})
+    assert recorded == [(SPEC.name, ("tide-table",), "entries: {}\n", "v1")]
