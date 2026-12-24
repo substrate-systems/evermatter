@@ -2,27 +2,40 @@
 
 Defect: the fields commit before the row, and that commit alone settled the save. A row that its save refused was
 reported as saved, directly as an uncertain commit and through the busy intake as applied, and its input was dropped.
+Defect: a row that only its own commit refused, such as one whose key names another row, left its field declared.
 """
 
 from __future__ import annotations
+
+import hashlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import pytest
 import test_collection_store_service
 from test_collection_store_service import (
     CID,
+    KEY,
     LATER,
     OTHER,
+    ROW,
     _store_thread_held_with_intake_on,
     _until,
     call,
 )
 from test_collection_store_summary import sqlite_text
+from test_media_store import selected_store as selected_store
 from test_snapshot_checks import _busy_save, _queued, _row, _save_in_flight
 
-from evermatter import record_memory, write_intake
+from evermatter import memory_refs, provenance, record_memory, write_intake
+from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
+from evermatter.collection_store import preview, record_inputs, runtime
+from evermatter.collection_store.writer import CollectionWriter
 
 service = test_collection_store_service.service
+original_service = test_collection_store_service.original_service
 
 # Each case: the save with its new field, the same save without it (which the commit refuses as it stands), the code.
 CASES = {
@@ -48,6 +61,50 @@ CASES = {
         "SCHEMA_FIELD_TYPE",
     ),
 }
+# The busy check reads no more than the row's preparation, so it refuses these at once.
+REFUSED_AT_ONCE = tuple(CASES)
+
+# A body that cites an original which the vault does not hold: the save reads it only after the row's own checks.
+LOST_ORIGINAL = provenance.encode_origin({"inputs": {"original": {
+    "representation": "original", "reference": memory_refs.memory_ref(OTHER), "version": "0" * 64, "size": 1}},
+    "assessments": [], "bindings": []})
+
+# The refusals that only the row's own commit gives, whatever its values: the check before the fields passes them.
+CASES |= {
+    "add, item key of another row": (
+        {"action": "append", "item_key": ROW, "item": {"title": "Later", "colour": "red"}},
+        {"action": "append", "item_key": ROW, "item": {"title": "Later"}},
+        "RECORD_ID_CONFLICT",
+    ),
+    # `title` is the collection's natural key, so the title alone names the row that `_calls` adds first.
+    "add, id column value of another row": (
+        {"action": "append", "item": {"title": "Second", "count": 5, "colour": "red"}},
+        {"action": "append", "item": {"title": "Second", "count": 5}},
+        "RECORD_ID_CONFLICT",
+    ),
+    "add, id column value of a row with its own key": (
+        {"action": "append", "item": {"title": "Canonical", "colour": "red"}},
+        {"action": "append", "item": {"title": "Canonical"}},
+        "RECORD_NATURAL_KEY_CONFLICT",
+    ),
+    "add, stale container": (
+        {"action": "append", "item_key": LATER, "item": {"title": "Later", "colour": "red"},
+         "expected_container_hash": "0" * 64},
+        {"action": "append", "item_key": LATER, "item": {"title": "Later"}, "expected_container_hash": "0" * 64},
+        "STALE_RECORD",
+    ),
+    "add, delivery refused": (
+        {"action": "append", "item_key": LATER, "item": {"title": "Later", "colour": "red"}, "delivery": {"no": 1}},
+        {"action": "append", "item_key": LATER, "item": {"title": "Later"}, "delivery": {"no": 1}},
+        "INVALID_DELIVERY",
+    ),
+    "add, original unavailable": (
+        {"action": "append", "item_key": LATER, "item": {"title": "Later", "colour": "red"}, "body": LOST_ORIGINAL},
+        {"action": "append", "item_key": LATER, "item": {"title": "Later"}, "body": LOST_ORIGINAL},
+        "ORIGIN_INPUT_UNAVAILABLE",
+    ),
+}
+ONLY_AT_COMMIT = tuple(case for case in CASES if case not in REFUSED_AT_ONCE)
 
 
 def _calls(root, case: str) -> tuple[dict, dict, str]:
@@ -60,6 +117,9 @@ def _calls(root, case: str) -> tuple[dict, dict, str]:
             call(root, "record_memory", action="update", collection=CID, item_id=row_id, changes={"count": 7},
                  why="count it")
         common["item_id"] = row_id
+    elif plain["item"]["title"] == "Second":
+        call(root, "record_memory", action="append", collection=CID, item={"title": "Second", "count": 1},
+             why="add it first")
     return {**common, **adding, "new_fields": ["colour"]}, {**common, **plain}, code
 
 
@@ -100,7 +160,7 @@ def test_a_save_whose_row_its_commit_refuses_is_refused_and_kept_before_it_decla
     _assert_refused_as_the_commit_refuses(root, refused.value, plain, code)
 
 
-@pytest.mark.parametrize("case", list(CASES))
+@pytest.mark.parametrize("case", REFUSED_AT_ONCE)
 def test_a_busy_save_whose_row_its_commit_refuses_is_refused_at_once_and_kept(service, monkeypatch, case):
     root = service.root
     adding, plain, code = _calls(root, case)
@@ -119,6 +179,180 @@ def test_a_busy_save_whose_row_its_commit_refuses_is_refused_at_once_and_kept(se
     assert _rows(root) == before
     assert _manifest_hash(root) == declared
     _assert_refused_as_the_commit_refuses(root, busy.value, plain, code)
+
+
+@pytest.mark.parametrize("case", ONLY_AT_COMMIT)
+def test_a_busy_save_that_only_its_commit_refuses_fails_at_replay_with_no_field_declared(service, monkeypatch, case):
+    """An open save can still change what refuses these rows, so they queue, as the same save without a field does."""
+    root = service.root
+    adding, plain, code = _calls(root, case)
+    before, declared = _rows(root), _manifest_hash(root)
+
+    outcome = _queued_outcome(service, monkeypatch, root, adding)
+
+    assert outcome["state"] == "failed"
+    assert outcome["error"]["code"] == code
+    assert outcome.get("committed") is not True
+    assert outcome["arguments"]["item"] == adding["item"]
+    assert _rows(root) == before
+    assert _manifest_hash(root) == declared
+
+
+def test_an_add_of_a_retracted_row_before_its_latest_point_declares_no_field(service):
+    """Its refusal names every field that the add would write too early, so the new field is one of them."""
+    root = service.root
+    call(root, "record_memory", action="append", collection=CID, item={"title": "Second", "count": 1}, why="add it")
+    (second,) = [row for row in _rows(root) if row["title"] == "Second"]
+    call(root, "record_memory", action="retract", collection=CID, item_id=second["id"], why="retract it")
+    before, declared = _rows(root), _manifest_hash(root)
+
+    with pytest.raises(OpError) as refused:
+        call(root, "record_memory", action="append", collection=CID, new_fields=["colour"],
+             item={"title": "Second", "count": 5, "colour": "red"}, effective_at="2020-01-01", why="add it again")
+
+    assert refused.value.code == "EFFECTIVE_BEFORE_CURRENT"
+    assert _rows(root) == before
+    assert _manifest_hash(root) == declared
+
+
+def _events(root) -> list[tuple]:
+    """Each committed event of the collection: its operation, its generations and its manifest versions."""
+    return runtime._server(root).call(lambda: preview.bound_writer(root).connection.execute(
+        "SELECT operation,generation_before,generation_after,manifest_version_before,manifest_version_after,request_id "
+        "FROM txns WHERE collection_id=? ORDER BY commit_seq", (CID,)).fetchall())
+
+
+LANDS = {
+    "add": {"action": "append", "item_key": LATER, "item": {"title": "Later", "colour": "red"}},
+    "edit": {"action": "update", "changes": {"colour": "red"}},
+}
+
+
+def _landing(root, case: str) -> dict:
+    named = {"item_id": _row(root)["id"]} if case == "edit" else {}
+    return {**LANDS[case], **named, "collection": CID, "new_fields": ["colour"], "why": "colour it"}
+
+
+@pytest.mark.parametrize("case", list(LANDS))
+def test_a_save_that_adds_a_field_commits_one_event_for_the_field_and_one_for_the_row(service, monkeypatch, case):
+    root = service.root
+    adding, before = _landing(root, case), _events(root)
+    commits = []
+    mutation = CollectionWriter._mutation
+
+    @contextmanager
+    def counted(writer, **options):
+        with mutation(writer, **options) as preparation:
+            yield preparation
+        commits.append(1)
+
+    monkeypatch.setattr(CollectionWriter, "_mutation", counted)
+    receipt = call(root, "record_memory", **adding)
+    added = _events(root)[len(before):]
+
+    assert receipt["automatic"] is True and receipt["added_fields"] == {"colour": "string"}
+    assert [event[0] for event in added] == ["revise", adding["action"]]
+    revise, row = added
+    assert revise[2] == row[1] and (revise[3] + 1, revise[4]) == (row[3], row[4])  # The row follows the field.
+    assert revise[5] == f"{row[5]}:fields"
+    assert len(commits) == 1
+
+
+@pytest.mark.parametrize("case", list(LANDS))
+def test_a_failure_as_the_row_is_recorded_takes_the_field_back_and_the_retry_lands_both(service, monkeypatch, case):
+    root = service.root
+    adding = _landing(root, case)
+    before, declared, events = _rows(root), _manifest_hash(root), _events(root)
+    insert = CollectionWriter._insert_txn
+
+    def failing(writer, txn, receipt, **options):
+        if txn["operation"] == adding["action"]:
+            raise collections.CollectionError("RECORD_PUBLICATION_FAILED", "record publication did not commit")
+        return insert(writer, txn, receipt, **options)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(CollectionWriter, "_insert_txn", failing)
+        with pytest.raises(OpError) as refused:
+            call(root, "record_memory", **adding)
+    assert refused.value.code == "RECORD_PUBLICATION_FAILED"
+    assert (_rows(root), _manifest_hash(root), _events(root)) == (before, declared, events)
+
+    assert call(root, "record_memory", **adding)["added_fields"] == {"colour": "string"}
+    assert [row["colour"] for row in _rows(root) if row["colour"]] == ["red"]
+    assert len(_events(root)) == len(events) + 2
+
+
+def test_two_saves_at_once_that_add_different_fields_both_land(service):
+    root = service.root
+    together = threading.Barrier(2)
+
+    def add(title: str, field: str) -> dict:
+        together.wait(5)
+        return _busy_save(root, "record_memory", action="append", collection=CID, item={"title": title, field: "x"},
+                          new_fields=[field], why="add it")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        saves = [pool.submit(add, "One", "colour"), pool.submit(add, "Two", "shape")]
+        added = [save.result(timeout=30)["added_fields"] for save in saves]
+
+    assert added == [{"colour": "string"}, {"shape": "string"}]
+    rows = call(root, "record_memory", action="query", collection=CID)["rows"]
+    assert {row["title"]: (row.get("colour"), row.get("shape")) for row in rows} == {
+        "Canonical": (None, None), "One": ("x", None), "Two": (None, "x")}
+
+
+def test_a_file_collection_keeps_the_field_of_a_row_that_only_its_write_refuses(service):
+    """A file collection has no transaction for both, so its field commits first; the save still ends as refused."""
+    root = service.root
+    save = {"action": "append", "collection": KEY, "item_key": LATER, "why": "add it"}
+    call(root, "record_memory", item={"title": "Later"}, **save)
+
+    with pytest.raises(OpError) as refused:
+        _busy_save(root, "record_memory", item={"title": "Later", "colour": "red"}, new_fields=["colour"], **save)
+
+    assert refused.value.code == "RECORD_ID_CONFLICT"
+    assert refused.value.details.get("committed") is not True
+    call(root, "record_memory", action="append", collection=KEY, item={"title": "Next", "colour": "red"}, why="add it")
+
+
+def _sourced(original_service) -> tuple:
+    """A served root and an add with a new field, whose body cites an original that is fetched off the store thread."""
+    started, reference, _path, payload, _page = original_service
+    body = provenance.encode_origin({"inputs": {"original": {
+        "representation": "original", "reference": reference, "version": hashlib.sha256(payload).hexdigest(),
+        "size": len(payload)}}, "assessments": [], "bindings": []})
+    return started.root, dict(action="append", collection=CID, item_key=LATER, item={"title": "Later", "colour": "red"},
+                              body=body, new_fields=["colour"], why="add it")
+
+
+def test_an_add_that_cites_an_original_lands_with_its_field(original_service):
+    root, adding = _sourced(original_service)
+
+    assert call(root, "record_memory", **adding)["added_fields"] == {"colour": "string"}
+
+    assert [(row["title"], row["colour"]) for row in _rows(root)] == [("Later", "red")]
+
+
+def test_a_field_added_while_an_original_is_fetched_makes_the_save_retry_and_both_fields_land(
+        original_service, monkeypatch):
+    root, adding = _sourced(original_service)
+    acquire, crossed = record_inputs.acquire, []
+
+    def crossing(*arguments, **options):
+        if not crossed:
+            crossed.append(True)
+            call(root, "record_memory", action="append", collection=CID, item_key=OTHER,
+                 item={"title": "Other", "shape": "round"}, new_fields=["shape"], why="add another")
+        return acquire(*arguments, **options)
+
+    monkeypatch.setattr(record_inputs, "acquire", crossing)
+    with pytest.raises(OpError) as moved:
+        call(root, "record_memory", **adding)
+    assert moved.value.code == "COLLECTION_STORE_BASIS_MOVED"
+
+    # The retry still adds the field, so the first attempt declared nothing.
+    assert call(root, "record_memory", **adding)["added_fields"] == {"colour": "string"}
+    assert {row["title"]: row["colour"] for row in _rows(root)} == {"Later": "red", "Other": None}
 
 
 @pytest.fixture
@@ -140,7 +374,7 @@ def test_a_row_that_only_its_commit_refuses_ends_the_save_as_that_refusal_not_as
     assert refused.value.details.get("committed") is not True
     assert refused.value.details["held"]["held_id"]  # The row's own commit keeps it as a held candidate.
     assert _rows(root) == before
-    assert _manifest_hash(root) != declared  # Only the row's commit refused it, after the fields were declared.
+    assert _manifest_hash(root) == declared  # The row's commit would have declared the field, and refused both.
 
 
 def test_a_queued_save_whose_row_only_its_commit_refuses_fails_with_its_input_kept(
@@ -165,7 +399,7 @@ def test_a_queued_save_whose_row_only_its_commit_refuses_fails_with_its_input_ke
     assert outcome.get("committed") is not True
     assert outcome["arguments"]["item"] == adding["item"]
     assert _rows(root) == before
-    assert _manifest_hash(root) != declared  # The fields committed first; the save still failed.
+    assert _manifest_hash(root) == declared  # The replay's commit refused the row, so no field was declared.
 
 
 def test_a_stale_edit_that_adds_a_field_beside_an_unmoved_one_applies_and_reads_back(service):

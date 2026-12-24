@@ -396,7 +396,8 @@ def record_memory(
         if automatic_collection.creates_from_row(action, collection, new_collection):
             return _append_creating(vault_root, values, new_collection, *unfinished)
         values, conversions = _as_row_call(
-            vault_root, action, values, lambda: _current_manifest(vault_root, collection, action)[0])
+            vault_root, action, values,
+            lambda: record_inputs.as_declared(_current_manifest(vault_root, collection, action)[0]))
         with (
             record_inputs.guards_rebound() if item_id is not None else nullcontext(),
             named_row,
@@ -1160,12 +1161,18 @@ def _with_new_fields(
 
     The addition is the ordinary `revise` (its guards, its audit event, the store's own writer for a store
     collection), under the bounds of `automatic_collection`. A field the collection already declares adds nothing, and
-    the row's own validation judges its value, so a replay of the call, or a second call with the same row, writes only the row. The fields
-    commit before the row, so the row is checked first under the manifest they make (`_refuse_row_save`): a row that
-    its save refuses declares no field. A refusal that only the row's commit sees leaves them declared, and the save
-    ends as that refusal, not as saved: the fields are a preparatory step (`writer_lease.mutation_step`), and the retry
-    adds nothing twice.
+    the row's own validation judges its value, so a replay of the call, or a second call with the
+    same row, writes only the row.
+
+    The row is checked first under the manifest that the fields make (`_refuse_row_save`), so a row
+    that its save refuses declares no field. In a store collection the row's own transaction then
+    stores the fields before the row (`record_inputs.declaring`), so a refusal that only the commit
+    sees rolls them back too. A file collection has no transaction for both: its fields commit
+    first, as a preparatory step (`writer_lease.mutation_step`). A refusal that only the row's write
+    sees leaves them declared and ends the save as that refusal, and the retry adds nothing twice.
     """
+    from .collection_store import record_inputs, unit_declarations
+
     current = cache(lambda: _current_manifest(vault_root, values["collection"], action))
     carried = _validate_new_fields(
         action, values, names, new_collection, held_values=_held_reader(vault_root, action, values, current)
@@ -1176,7 +1183,8 @@ def _with_new_fields(
     manifest, text, store_created = current()
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names}, vault_root, targets)
     if added:
-        _refuse_row_save(vault_root, action, values, (manifest, text, store_created), added)
+        declared = _declared_with(vault_root, manifest, text, added)
+        _refuse_row_save(vault_root, action, values, (manifest, store_created), declared)
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
@@ -1185,6 +1193,13 @@ def _with_new_fields(
                 _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),
             ) from refusal
         revision = _field_revision(vault_root, manifest, text, added, values["why"])
+        if store_created is not None and declared is not None:
+            stored = {name: value for name, value in revision.items() if name != "collection"}
+            stored["manifest_text"] = unit_declarations.with_unit_keys(
+                vault_root, revision["manifest_text"])
+            with record_inputs.declaring(declared, stored):
+                reply = record_memory(vault_root, action, **values)
+            return {**reply, "automatic": True, "added_fields": added}
         with writer_lease.mutation_step("fields", preparatory=True):
             revised = record_memory(vault_root, "revise", **revision)
         # The revise moved the container hash. A caller's guard that named the hash it revised from now names the
@@ -1212,21 +1227,21 @@ def _declared_with(
 
 
 def _refuse_row_save(
-    vault_root: Path, action: str, values: Mapping[str, Any], current: tuple[Any, str, bool | None],
-    added: Mapping[str, Any],
+    vault_root: Path, action: str, values: Mapping[str, Any], current: tuple[Any, bool | None],
+    declared: structured_collections.CollectionManifest | None,
 ) -> None:
-    """Refuse, before `added` is declared, whatever the row's own save refuses once it is, writing nothing.
+    """Refuse, before the new fields are declared, what the row's preparation refuses.
 
-    The row is checked as its save checks it, under the manifest with `added` declared, with the values that its call
-    carries (`_as_row_call`) and a held candidate that it resumes: an edit by a stale id that does not apply
+    The row is checked as its save checks it, under `declared`, the manifest with the fields, with
+    the values that its call carries (`_as_row_call`) and a held candidate that it resumes, and
+    nothing is written: an edit by a stale id that does not apply
     (`row_binding.named_version`), a value, or any other refusal of the row's preparation. A store collection is read
-    at the store's last commit; a file collection is checked as far as its row values. `current` is the manifest, its
-    text and the store-created flag (`_current_manifest`).
+    at the store's last commit; a file collection is checked as far as its row values. `current` is
+    the manifest and the store-created flag (`_current_manifest`).
     """
     from .collection_store import preview, record_inputs
 
-    manifest, text, store_created = current
-    declared = _declared_with(vault_root, manifest, text, added)
+    manifest, store_created = current
     if declared is None:
         return
     # The row's call converts its measured values under the manifest that the fields make, before the store reads them.

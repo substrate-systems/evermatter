@@ -1177,8 +1177,8 @@ A Records add or update with `new_fields` SHALL check its row, with the values i
 - **THEN** the edit is refused as the same edit without `colour` is, and `colour` is not declared
 
 #### Scenario: The row's commit refuses the row after its fields were declared
-- **WHEN** the fields that `new_fields` names commit and the row's own commit then refuses the row
-- **THEN** the save ends refused with that commit's code and its input kept, directly and through the busy intake, and is not reported as saved
+- **WHEN** the fields that `new_fields` names commit in a file-backed collection and the row's own write then refuses the row
+- **THEN** the save ends refused with that write's code and its input kept, directly and through the busy intake, and is not reported as saved
 
 ### Requirement: An applied stale edit keeps the version its caller named
 The receipt of an update that "A stale row edit applies when nothing it writes moved" applies SHALL carry `named_item_hash`, the version the id names, beside `before_item_hash`, the version the update was applied to. Row history SHALL show both. The reply SHALL carry `applied_to_current` with the stale id and the applied id. An update that adds fields with `new_fields` SHALL carry the same.
@@ -1186,3 +1186,18 @@ The receipt of an update that "A stale row edit applies when nothing it writes m
 #### Scenario: History of an applied stale edit
 - **WHEN** an edit by a stale id applies to the row's current version
 - **THEN** the row's history shows that revision with `named_item_hash` and `before_item_hash`, and they differ
+
+### Requirement: A refused save leaves no new field in a store collection
+On a collection that the store serves, the fields that `new_fields` names and the row SHALL commit together, as one event for the fields and one for the row. A save that ends as refused SHALL leave the collection's manifest as it was, whatever refuses it.
+
+#### Scenario: Only the row's commit refuses the row in the store
+- **WHEN** a caller adds a row to a collection that the store serves, with `new_fields` naming `colour` and an `item_key` that names another row
+- **THEN** the save ends refused `RECORD_ID_CONFLICT` with its input kept, directly and through the busy intake, no row is written, and `colour` is not declared
+
+#### Scenario: A row lands with its field in the store
+- **WHEN** a caller adds a row to a collection that the store serves, with `new_fields` naming `colour`, and nothing refuses it
+- **THEN** one commit holds the event that declares `colour` and, after it, the event that adds the row
+
+#### Scenario: Two saves add different fields at the same time
+- **WHEN** two callers add rows to one collection that the store serves at the same time, one with `new_fields` naming `colour` and one naming `shape`
+- **THEN** both rows land and the collection declares both fields

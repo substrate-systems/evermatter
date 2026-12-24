@@ -89,8 +89,9 @@ def from_snapshot(writer, name, collection, arguments):
         action, collection, public, arguments["request_id"])
     if replay is not None:
         return None, replay
-    if (declared_now := _DECLARING.get()) is not None and declared_now.collection_id == manifest.collection_id:
-        manifest = declared_now
+    if (declaring_now := declaration(manifest)) is not None:
+        declaring_now.require_current(manifest, writer._container(row))
+    manifest = as_declared(manifest)
     writer._rows_writable(manifest, action, timeline_given=timeline.given(public))
     prepare = append if name == "append_record" else update
     candidate = prepare(writer, row, manifest, declared, {**arguments, **deepcopy(public)})
@@ -170,28 +171,61 @@ def named_row(key: str, item_id: str):
         _NAMED_ROW.reset(token)
 
 
-# The manifest that a check of a row save reads in place of its collection's stored one (`declaring`).
-_DECLARING: ContextVar[collections.CollectionManifest | None] = ContextVar("record_declaring", default=None)
+@dataclass(frozen=True)
+class Declaration:
+    """The manifest that a row save's new fields make, and the `revise` arguments that store it.
+
+    A check of the row carries no `revision`: it reads a refusal and stores nothing.
+    """
+
+    manifest: collections.CollectionManifest
+    revision: Mapping[str, str] | None = None
+
+    def require_current(self, manifest, container_hash):
+        """Refuse as retryable when another save moved the collection after the draft."""
+        if self.revision is not None and (
+                manifest.manifest_version.hash != self.revision["expected_manifest_hash"]
+                or container_hash != self.revision["expected_container_hash"]):
+            raise connection.basis_moved("the collection changed after its new fields were drafted")
+
+
+# The declaration that row saves are prepared under, and that a save commits (`declaring`).
+_DECLARING: ContextVar[Declaration | None] = ContextVar("record_declaring", default=None)
 
 
 @contextmanager
-def declaring(manifest: collections.CollectionManifest):
-    """Prepare each row save of `manifest`'s collection in this block under `manifest`, which is not stored.
+def declaring(manifest: collections.CollectionManifest, revision: Mapping[str, str] | None = None):
+    """Prepare each row save of its collection in this block under `manifest`, not stored yet.
 
-    A save that declares fields before its row (`new_fields`) checks the row under the manifest that its fields make,
-    parsed in memory, before it declares any. Only a check that reads a candidate's refusal runs inside this block.
+    A save that declares fields (`new_fields`) checks its row under the manifest that its fields
+    make, parsed in memory. With `revision`, the save's own transaction stores that manifest before
+    the row (`CollectionWriter._declare_fields`), so a refused row leaves the stored one as it was.
     """
-    token = _DECLARING.set(manifest)
+    token = _DECLARING.set(Declaration(manifest, revision))
     try:
         yield
     finally:
         _DECLARING.reset(token)
 
 
+def declaration(manifest) -> Declaration | None:
+    """The declaration that a row save of `manifest`'s collection carries, or None."""
+    found = _DECLARING.get()
+    if found is None or found.manifest.collection_id != manifest.collection_id:
+        return None
+    return found
+
+
+def as_declared(manifest):
+    """The manifest that a row save is prepared under: the one it declares, else `manifest`."""
+    found = declaration(manifest)
+    return manifest if found is None else found.manifest
+
+
 def recheck_snapshot(writer, candidate):
     """Reauthorize and compare canonical data in the controller's fresh final snapshot."""
     row, manifest, declared = writer._collection(candidate.collection)
-    recheck_selected(writer, candidate, row, manifest, declared)
+    recheck_selected(writer, candidate, row, as_declared(manifest), declared)
 
 
 def recheck_selected(writer, candidate, row, manifest, declared):

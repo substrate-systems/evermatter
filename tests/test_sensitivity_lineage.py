@@ -1985,6 +1985,34 @@ def test_a_fenced_write_that_owes_more_row_proofs_than_one_write_settles_is_refu
     assert revised["outcome"] == "committed"
 
 
+def test_a_fenced_row_save_that_declares_a_field_proves_the_rows_that_the_field_owes(served, writer, tmp_path, monkeypatch):  # noqa: F811
+    """A save that declares a field in its row's transaction owes the proofs of the declaration before it writes the
+    row, and settles them there, as the declaration's own transaction did."""
+    from test_collection_store_writer import CID, manifest_text
+
+    from evermatter import structured_collections
+    from evermatter.collection_store import record_inputs
+
+    restrict_external(served, HEALTH)
+    recorder = fenced_recorder(served, tmp_path, monkeypatch)
+    with request_scope(OWNER):
+        writer.append_record(CID, item={"title": "Tide table"}, item_key=TIDES_KEY, why="capture")
+    settle_lineage(served, writer)
+    linked = manifest_text().replace(
+        "    count: {type: integer}\n", "    count: {type: integer}\n    about: {type: link, relation: cites}\n")
+    with request_scope(OWNER):
+        path = writer.manifest_text(CID)[0].path
+    declared = structured_collections.parse_manifest_bytes(served, path, linked.encode())
+    revision = {"manifest_text": linked, "why": "declare a source link", **owner_guards(writer, CID)}
+
+    with request_scope(recorder), record_inputs.declaring(declared, revision):
+        appended = writer.append_record(CID, item={"title": "Harbour log"}, why="capture")
+
+    assert appended["outcome"] == "committed"
+    with request_scope(OWNER):
+        assert "about" in writer.manifest_text(CID)[0].schema.fields
+
+
 @pytest.mark.parametrize("saves_waiting", [False, True])
 def test_deleting_a_page_whose_classes_are_unknown_keeps_its_citers_withheld(stored, writer, monkeypatch, saves_waiting):  # noqa: F811
     """Defect: deleting a page whose label cannot be read releases the notes that cite it, though they may still

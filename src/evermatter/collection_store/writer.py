@@ -3549,7 +3549,8 @@ class CollectionWriter:
         if self._record_inputs is not None and digest != self._record_inputs.request_hash:
             raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record request identity changed")
         if self._record_inputs is not None and self._record_inputs.recheck_in_leaf:
-            record_inputs.recheck_selected(self, self._record_inputs, row, manifest, declared)
+            record_inputs.recheck_selected(
+                self, self._record_inputs, row, record_inputs.as_declared(manifest), declared)
         self._rows_writable(manifest, "append", timeline_given=effective_at is not None)
         candidate = self._record_inputs or record_inputs.append(self, row, manifest, declared, arguments)
         values, body, resumed, key = candidate.values, candidate.body, candidate.resumed, candidate.key
@@ -3569,9 +3570,10 @@ class CollectionWriter:
             result = error if error.code == "VIEW_INPUT_CHANGED" else self._hold(
                 manifest, error, candidate.hold_candidate, why, hold, resumed)
         else:
-            before_container = self._container(row)
             if expected_container_hash is not None:
-                records._expect_hash(expected_container_hash, before_container, "container")
+                records._expect_hash(expected_container_hash, self._container(row), "container")
+            row, manifest = self._declare_fields(row, manifest)
+            before_container = self._container(row)
             self._twins(manifest.collection_id, key, _natural_key(manifest, values))
             existing = self._item(manifest.collection_id, key)
             revived = None if existing is not None else self._retracted(manifest.collection_id, key)
@@ -3681,11 +3683,35 @@ class CollectionWriter:
             appended.result, appended.manifest, appended.key, appended.values, appended.candidate)
         if isinstance(result, collections.CollectionError):
             raise result
+        self._refresh_declared(manifest)
         return records.with_coerced(self._with_sensitivity(
             self._item_carriers(result, manifest, key=key, values=values, link_notes=candidate.link_notes,
                                 related_notes=candidate.related_notes,
                                 path=result["affected_paths"][0] if manifest.view_mode == "items" else manifest.path),
             manifest, key, values), candidate.coerced)
+
+    def _declare_fields(self, row, manifest):
+        """Store, in its transaction, the fields that this row save declares (`declaring`).
+
+        The revise is a chained event of its own, with its own request identity, and the row follows
+        it in the same commit: a refused row rolls the declaration back. Returns the collection row
+        and manifest to write the row under.
+        """
+        carried = record_inputs.declaration(manifest)
+        if carried is None or carried.revision is None:
+            return row, manifest
+        with writer_lease.mutation_step("fields"):
+            self.revise_collection(manifest.collection_id, **carried.revision, _joined=True)
+        # A new field can owe each row's class proof again: settle them, as a revise's own end does.
+        self._recheck_publication(manifest.collection_id)
+        row = self._collection_row(manifest.collection_id)
+        return row, self._collection_manifest(row)[0]
+
+    def _refresh_declared(self, manifest):
+        """After the commit: a revise's due-state refresh, for a row save that declared fields."""
+        carried = record_inputs.declaration(manifest)
+        if carried is not None and carried.revision is not None:
+            records._refresh_manifest_due_state(self.root, manifest)
 
     def _with_sensitivity(self, result, manifest, key, values):
         """``result`` with the `sensitivity` its row carries, the way a page capture reports it.
@@ -3752,7 +3778,8 @@ class CollectionWriter:
             if self._record_inputs is not None and digest != self._record_inputs.request_hash:
                 raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record request identity changed")
             if self._record_inputs is not None and self._record_inputs.recheck_in_leaf:
-                record_inputs.recheck_selected(self, self._record_inputs, row, manifest, declared)
+                record_inputs.recheck_selected(
+                    self, self._record_inputs, row, record_inputs.as_declared(manifest), declared)
             self._rows_writable(manifest, operation, timeline_given=timeline.given(arguments))
             candidate = self._record_inputs or record_inputs.update(self, row, manifest, declared, arguments)
             key, before, resumed = candidate.key, candidate.before, candidate.resumed
@@ -3767,6 +3794,10 @@ class CollectionWriter:
                     preparation.setdefault("_origin_inputs", []).append(origin_inputs)
                 for guard in candidate.guards:
                     self._recheck_guard(guard)
+                stored = row
+                row, manifest = self._declare_fields(row, manifest)
+                if row is not stored:
+                    before = self._item(manifest.collection_id, key)
                 if _prepare is not None:
                     preparation.update({"manifest": manifest, "item_key": key, "path": before["view_path"],
                                         "container_hash": self._container(row), "item_version": self._version(before),
@@ -3829,6 +3860,7 @@ class CollectionWriter:
                 self._insert_txn(txn, result)
         if isinstance(result, collections.CollectionError):
             raise result
+        self._refresh_declared(manifest)
         carried = self._item_carriers(
             result, manifest, path=row_source(manifest, before), key=key, values=final,
             previous=old_values, link_notes=candidate.link_notes)
@@ -4116,9 +4148,15 @@ class CollectionWriter:
         expected_container_hash,
         why,
         request_id=None,
+        _joined=False,
     ):
+        """Replace the collection's manifest.
+
+        ``_joined`` runs inside the transaction of a row save that declares fields
+        (`_declare_fields`), which commits it and reports the commit.
+        """
         records._validate_why(why)
-        with self._mutation():
+        with nullcontext() if _joined else self._mutation():
             identity, digest, replay = self._identity(
                 "revise",
                 collection,
@@ -4230,6 +4268,8 @@ class CollectionWriter:
             )
             self._precommit(proposed)
             self._insert_txn(txn, receipt)
+        if _joined:
+            return receipt
         writer_lease.mark_active_mutation_committed()
         records._refresh_manifest_due_state(self.root, proposed)
         return receipt
