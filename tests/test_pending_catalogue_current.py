@@ -22,6 +22,8 @@ import numpy as np
 import pytest
 import test_pending_recall_delta as delta
 from test_adoption_paging import _stage
+from test_deleted_pages_leave_recall import OWNER, PAGES, Served, _freeze, _managed, _recall
+from test_deleted_pages_leave_recall import _text as _entry
 from test_derived_identifier_egress import _govern, _principal
 from test_pending_recall_delta import _lane2_state, managed_runtime  # noqa: F401
 from test_recall_integration import _PageReadSentinel
@@ -104,8 +106,9 @@ def _search(vault: Path, query: str, mode: str = "keyword") -> list[str]:
     pending_recall.reset()
     find_module.reset_page_and_result_caches()
     assert pending_recall.overlay(vault).outcome == "degraded"
-    search = delta._keyword if mode == "keyword" else delta._hybrid
-    return search(vault, query)
+    # The caller reads no graph edge of the pages that the search releases.
+    hits = find_module.find(vault, query=query, scope="kb-only", mode=mode, limit=5, released_out=set())
+    return [hit.path for hit in hits]
 
 
 def test_a_waiting_page_with_its_current_text_indexed_is_found(tmp_path: Path) -> None:
@@ -408,7 +411,9 @@ def test_filters_and_browse_read_the_row_of_a_waiting_page(tmp_path: Path, low_l
     def browse(**options) -> list[str]:
         pending_recall.reset()
         find_module.reset_page_and_result_caches()
-        hits = find_module.find(tmp_path, query="", scope="kb-only", mode="keyword", limit=50, **options)
+        hits = find_module.find(
+            tmp_path, query="", scope="kb-only", mode="keyword", limit=50, released_out=set(), **options,
+        )
         return [hit.path for hit in hits]
 
     old = _text("The slipway is open.").replace("---\n", "---\ntags: [dredged]\n", 1)
@@ -438,7 +443,12 @@ def test_a_reply_stays_incomplete_when_every_waiting_page_is_released(tmp_path: 
     find_module.reset_page_and_result_caches()
 
     degraded: list[str] = []
-    assert len(delta._keyword(tmp_path, "waiting page", degraded=degraded)) == 3
+    released: set[str] = set()
+    found = find_module.find(
+        tmp_path, query="waiting page", scope="kb-only", mode="keyword", limit=5,
+        degraded_out=degraded, released_out=released,
+    )
+    assert {hit.path for hit in found} == released == pending_recall.overlay(tmp_path).waiting
     assert find_module._PENDING_VISIBILITY_COMPONENT in degraded
     assert not find_module._FIND_CACHE
 
@@ -502,7 +512,9 @@ def _released_with_older_evidence(vault: Path, monkeypatch: pytest.MonkeyPatch) 
 
 def _hits(vault: Path, query: str, **options) -> list[dict]:
     failed: list[str] = []
-    hits = find_module.find(vault, query=query, scope="kb-only", failed_out=failed, limit=5, **options)
+    hits = find_module.find(
+        vault, query=query, scope="kb-only", failed_out=failed, limit=5, released_out=set(), **options,
+    )
     assert failed == []
     return [hit.as_dict() for hit in hits]
 
@@ -984,3 +996,52 @@ def test_a_search_says_the_same_while_the_word_index_lags(
     assert pending_recall.overlay(tmp_path).empty
     reply = commands.op_ask_memory(tmp_path, query="ordinary operations", mode="keyword", graph=False)
     assert reply["hits"] and reply["notice"] == INDEXING
+
+
+@pytest.mark.parametrize("many_wait", [True, False], ids=["above-the-limit", "below-the-limit"])
+def test_the_next_recall_and_the_next_search_show_the_same_text_of_a_page_that_waits(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch, many_wait: bool
+) -> None:
+    """Each decides alone which text it may show: a recall compares its pages with the vault, and a search reads the
+    pages that wait. No background pass runs after the change, so each must notice it by itself."""
+    rewritten, deleted = (f"Knowledge Base/Entities/People/{name}.md" for name in ("ottoline-crabtree", "quillon-harrow"))
+    fields, _body = PAGES[rewritten]
+    texts = [_entry(({**fields, "summary": said}, f"{said}.")) for said in ("Counts zetaold herring", "Keeps zetanew ledgers")]
+    gone = _entry((PAGES[deleted][0], "Repairs the zetagone barometer."))
+    delta._seed_corpus(tmp_path)
+    delta._write(tmp_path, rewritten, texts[0])
+    delta._write(tmp_path, deleted, gone)
+    delta._prime(tmp_path)
+
+    def recalled() -> str:
+        turns = ("", "What does Ottoline Crabtree do?", "What does Quillon Harrow do?")
+        return str([_recall(tmp_path, turn) for turn in turns])
+
+    def found(word: str) -> list[str]:
+        find_module.reset_page_and_result_caches()
+        with request_scope(OWNER):
+            hits = commands.op_ask_memory(tmp_path, query=word, mode="keyword", graph=False)["hits"]
+        return [hit["path"] for hit in hits]
+
+    with _managed(tmp_path, monkeypatch):
+        Served(tmp_path).warm()
+        before = recalled()
+        assert "zetaold" in before and "Quillon Harrow" in before, "control"
+        assert found("zetaold") == [rewritten] and found("zetagone") == [deleted], "control"
+        _freeze(monkeypatch)
+        _publish(tmp_path, "batch-people", (rewritten, *texts), (deleted, gone, None))
+        # The last step of each save. Without it no reader knows that a file changed.
+        freshness.on_files_changed(tmp_path, changed=[tmp_path / rewritten], deleted=[tmp_path / deleted])
+        if many_wait:
+            _overflow(tmp_path)
+        pending_recall.reset()
+        for indexed in (False, True):
+            if indexed:
+                _index(tmp_path, rewritten, texts[1])
+            said = recalled()
+            assert not [word for word in ("zetaold", "zetagone", "Quillon Harrow") if word in said]
+            assert found("zetaold") == found("zetagone") == []
+            # Above the limit a search finds the new text from the moment that the word index holds it.
+            exact = _indexed_hash(tmp_path, rewritten) == delta._digest(texts[1])
+            assert found("zetanew") == ([rewritten] if exact or not many_wait else [])
+        assert "zetanew" in said

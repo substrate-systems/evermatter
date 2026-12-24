@@ -151,6 +151,7 @@ class PendingOverlay:
     after_hashes: Mapping[str, str | None] = field(default_factory=dict)
     #: Every path that waits. `paths` leaves out the pages that `releasing` released; this set keeps them.
     #: Evidence that does not come from the word index (vectors, images, graph edges) must respect this set.
+    #: `find` releases pages only for a search that reads no edge of its hits.
     waiting: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
@@ -239,6 +240,9 @@ class PendingOverlay:
 EMPTY_OVERLAY: Final = PendingOverlay(
     outcome="ready", failure_code=None, snapshot_generation=0, rows={}
 )
+#: The same for an offline caller whose custody cannot be read. It is not `ready`, so the reply says that saved
+#: pages may be missing.
+UNREADABLE_OVERLAY: Final = replace(EMPTY_OVERLAY, outcome="degraded")
 
 
 @dataclass(frozen=True, slots=True)

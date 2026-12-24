@@ -4725,6 +4725,8 @@ def _find_paths(root: Path, query: str) -> tuple[list[str] | None, list[str]]:
         hits = find_module.find(
             root, query=query, mode="keyword", limit=5, graph=False,
             degraded_out=degraded,
+            # The check asks only whether a page is found by its words.
+            released_out=set(),
         )
     except find_module.RetrievalIndexWarming as warming:
         # The index that the import just wrote to has not caught up. That is a state to wait out, not a search

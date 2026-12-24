@@ -771,7 +771,7 @@ class FreshnessSnapshot:
 
     @property
     def released_paths(self) -> frozenset[str]:
-        """The waiting pages that the word lanes may use. Their unit vectors and graph edges can hold an older text."""
+        """The waiting pages that the word lanes may use. Their unit vectors can hold an older text."""
         return frozenset() if self._pending is None else self._pending.released
 
     def proven_recall_paths(self, scope: str) -> frozenset[str]:
@@ -1550,7 +1550,8 @@ def _validated_find_limit(
 def _request_pending_coverage(
     vault_root: Path, *, managed: bool, timings: FindTimings | None,
 ) -> pending_recall.PendingOverlay:
-    """The waiting pages of this request. A request that takes none into account gets the ready, empty overlay."""
+    """The waiting pages of this request. A store-mode request has none, and an offline caller whose custody cannot
+    be read goes on without them."""
     from . import pending_recall
 
     # A store-mode commit writes no pending custody: its snapshot is the whole answer, and a
@@ -1566,8 +1567,22 @@ def _request_pending_coverage(
                 raise RetrievalIndexWarming(
                     site="pending_visibility_incomplete", status="temporarily_unavailable",
                 )
-            pending = pending_recall.EMPTY_OVERLAY
+            pending = pending_recall.UNREADABLE_OVERLAY
         return pending
+
+
+#: Set while the caller of a search walks the graph from its hits (`graph_walk_follows`).
+_GRAPH_WALK_FOLLOWS: ContextVar[bool] = ContextVar("evermatter_find_graph_walk_follows", default=False)
+
+
+@contextmanager
+def graph_walk_follows() -> Iterator[None]:
+    """The caller walks the graph from the hits of the searches made inside, so those release no waiting page."""
+    token = _GRAPH_WALK_FOLLOWS.set(True)
+    try:
+        yield
+    finally:
+        _GRAPH_WALK_FOLLOWS.reset(token)
 
 
 def _released_to_words(
@@ -1576,7 +1591,9 @@ def _released_to_words(
     """`pending` without the waiting pages whose exact current text the request's own catalogue view holds.
 
     The proof reads two stored hashes and no page (`PendingOverlay.releasing`). A request without a retained
-    view has no proof, so it keeps every waiting page suppressed.
+    view has no proof, so it keeps every waiting page suppressed. The proof covers the page's text alone: the
+    graph can still hold the edges of an older text, or none yet. So only `find` calls this, and only for a
+    search that reads no edge of its hits.
     """
     if view is None or pending.ready:
         return pending
@@ -1794,6 +1811,7 @@ def find(
     dimension_check_out: dict[str, int] | None = None,
     dimension_groups_out: list[dimension_display.GroupRequest] | None = None,
     partial_coverage_out: list[str] | None = None,
+    released_out: set[str] | None = None,
     _catalog_admission: Any | None = None,
     _pending_coverage: Any | None = None,
     _cache_probe: bool = False,
@@ -1834,6 +1852,11 @@ def find(
     dimension groups (`structured_filters.requested_groups`) and the search
     returns units, it receives one `dimension_display.GroupRequest` for the
     selected units, which `dimension_display.group_hits` turns into the groups.
+
+    `released_out`: optional caller-owned set. A caller that passes it reads no graph
+    edge of a page in it. Then a search without a relation or dimension filter also finds
+    the waiting pages whose current text only the word index is proven to hold, and adds
+    their paths here. Without it, such pages stay hidden while they wait.
 
     `scope` controls the walk root:
     - "kb" (default): only the managed root. Compiled material + sources.
@@ -2057,10 +2080,6 @@ def find(
         _pending_coverage if _pending_coverage is not None
         else _request_pending_coverage(vault_root, managed=managed_runtime, timings=timings)
     )
-    if not _cache_probe:
-        # From here `pending` suppresses what the word index cannot answer for. Vectors, images and
-        # graph evidence, the notice and the caches read `pending.waiting`, which holds every waiting page.
-        pending = _released_to_words(pending, catalog_view, timings)
     # Admission is part of resolving the projection, and used to be the one
     # material region between two spans: measured at request level it looked
     # like unattributed time. Folding it into `recall_projection` reports it
@@ -2279,6 +2298,15 @@ def find(
         updated_after = updated_before = None
         recency_days = None
 
+    if (
+        released_out is not None and not _cache_probe and not _GRAPH_WALK_FOLLOWS.get()
+        and not relations and not relation_of and dimension_lookups is None
+    ):
+        # From here `pending` suppresses what the word index cannot answer for. Vectors, images, the
+        # graph lane, the notice and the caches read `pending.waiting`, which holds every waiting page.
+        pending = _released_to_words(pending, catalog_view, timings)
+        released_out.update(pending.released)
+
     # One freshness snapshot + one parsed-page memo per request: every
     # consumer below (relation filter, hot cache, BM25, resolver, auto-widen, boost passes)
     # shares them instead of re-walking / re-stat'ing. The snapshot is built first because a
@@ -2302,11 +2330,10 @@ def find(
     # surfaced to the response envelope — a documented follow-up; the deprecated
     # key still resolves and matches correctly.
     def _relations():
-        paths, provenance, findings = _resolve_relation_filter(
+        return _resolve_relation_filter(
             vault_root, relations=relations, relation_of=relation_of,
             relation_direction=relation_direction, keep=admit_path, snapshot=snapshot,
         )
-        return None if paths is None else paths - snapshot.released_paths, provenance, findings
 
     relation_paths, relation_provenance = None, {}
     if deferred_relations:
@@ -5806,13 +5833,6 @@ def _dimension_edges(
             # Debt (make-epistemic-language-dynamic design): the outcome advises a retry, though
             # after a direct file edit only a reconcile ends this state.
             raise RetrievalIndexWarming(site="relation_graph_rebuilding", status="warming")
-    released = snapshot.released_paths
-    if released:
-        # Only the word index is proven to hold a released page's text; the graph can hold its older edges.
-        edges = replace(edges, edges=tuple(
-            edge for edge in edges.edges
-            if edge.source_path not in released and edge.target_path not in released
-        ))
     return edges
 
 
@@ -5900,13 +5920,10 @@ def _check_dimensions_on_hits(
     )
     dimensions = epistemic_dimensions.UnitDimensions.from_edges(lookups, edges.edges)
     checked = plan.with_dimensions(dimensions)
-    # A released page's edges are unknown, and a negated dimension would read them as absent.
-    released = snapshot.released_paths
     kept = [
         hit
         for hit in hits
-        if hit.parent_path not in released
-        and structured_filters.evaluate_filter(
+        if structured_filters.evaluate_filter(
             checked, page={"path": hit.parent_path}, unit=_unit_view_of(hit)
         )
     ]

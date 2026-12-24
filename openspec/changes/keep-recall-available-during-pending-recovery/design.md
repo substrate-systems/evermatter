@@ -26,7 +26,7 @@ Keep the existing content hydration bound; overflow carries the footprint and no
 Use one partial covering index over active rows so retired history does not determine request cost.
 
 `PendingOverlay` distinguishes exact, degraded, and unavailable coverage.
-Its suppression methods use every custody path. A request can make one narrowed copy that leaves out released pages, for the word lanes only ("Release a waiting page that the word index holds exactly"). Its page methods expose only proven current content.
+Its suppression methods use every custody path. A search that reads no graph edge of its hits can make one narrowed copy that leaves out released pages, for the word lanes only ("Release a waiting page that the word index holds exactly"). Its page methods expose only proven current content.
 Keep uncertain paths distinct from proven tombstones.
 After body hydration loses its fence, obtain one fresh footprint-only snapshot and serve degraded coverage.
 Do not cache degraded results or claim current complete coverage.
@@ -65,13 +65,30 @@ A waiting path without a hydrated page is **released** when the `after_hash` of 
 
 **Lost fence.** When body hydration loses its fence, `overlay()` takes a second, path-only snapshot. This happens below the limit too. The after hashes then come from that second snapshot, which reads them and their order in the same transaction as its paths. The hashes of the first snapshot are not used, because a save can lie between the two. Above the limit the first snapshot loads no body, so a save that comes after it has spoiled no proof: that snapshot is the answer, and the next request keeps it for as long as the generation holds.
 
+**Which searches may use a release.** The proof covers the text of a page and says nothing about its graph edges. The graph can hold the edges of an older text, or none yet, and nothing records which. A reader of edges that meets a released page would therefore serve an old edge as current, or read a missing edge as "has none". So `find` makes the release in one place, and only for a search that reads no edge of its hits. The caller says so with `released_out`; without it, and for every caller that is not named here, a waiting page stays hidden above the limit, as before this change. `find` releases nothing when the search has a relation filter or a dimension filter or a dimension group, whatever the caller says.
+
+These readers of edges, unit dimensions and relations can meet a waiting page:
+
+| Reader | Above the limit |
+| --- | --- |
+| Relation filter, and the relations of one page (`relations`, `relation_of`) | releases nothing |
+| `unit.dimension` in a filter, on a whole scan and on the hits; the marks of a dimension group | releases nothing |
+| Graph lane of a hybrid search: seeds, neighbours, link counts | leaves out every waiting page itself |
+| Persons and things that a question names (referents) | gets only the hits that were not released |
+| Pack, with and without `graph_enrich` | releases nothing |
+| Context of a question (`memory_context`), topic brief, related pages (`suggest_related`) | releases nothing |
+
+The check of a finished import asks only whether a page is found by its words, so it uses a release. The pointers of a picture come from its current text, citations have their own index, and supersession in a pack comes from the frontmatter, so none of them reads an edge.
+
+**Known gap at or below the limit.** The overlay holds the current text of a waiting page there, so the page is found. It still answers a relation or dimension filter by the edges that the graph holds, which can come from its older text, and a pack can name such an edge. That was so before this change, and the reply says that saved pages are still being indexed.
+
 **One narrowed copy.** `find` keeps the full overlay and makes one copy whose paths leave out the released pages. A consumer gets one of the two. The full overlay is the default: a consumer that asks `pending_recall.overlay()` itself never sees a release.
 
 | Consumer | Footprint | Reason and effect |
 | --- | --- | --- |
 | Word lanes: keyword, titles, substrings, BM25, also inside hybrid | narrowed | One transaction wrote their rows and the hash. `find_candidates.py` passes one suppression to vectors, images and BM25 today; BM25 gets its own. |
 | Hydration of a hit (`_resolve_page`, the keyword reader), temporal order, parent hints | narrowed | The full overlay answers "covered, no page" and drops the hit. With the narrowed copy the page is read from disk and compared with the view. |
-| Lexical units, filters and browse over the catalogue | narrowed | Same transaction. Two filters read the graph and leave the released pages out: the relation filter and the dimension filter. The graph can hold the edges of an older text, or none yet. So a search with such a filter can miss a page that waits, as it did before this change, and the notice says so. It never returns a released page because of an old edge, and a negated dimension never takes a missing edge for "no such relation". A page that does not wait can still match the relation filter by an old edge of a waiting page, as before this change. |
+| Lexical units, filters and browse over the catalogue | narrowed | Same transaction. A search with a relation or dimension filter has no narrowed copy (see above). |
 | The caller's published verdicts | narrowed | Only pages that are not released are decided again (see Privacy). |
 | Page vectors | full | Their rows can hold an older text. The lane subtracts the full footprint from the paths that it may search, before it takes the best rows. It dropped every waiting page before this change too, but after it took the best rows, so old vectors took places. This includes `score_listed` in `find_candidates.py`, which scores a given list of pages by their vectors. |
 | Unit vectors | released pages left out | One stale unit empties the lane, and a long queue holds many. So the lane subtracts the released pages before it takes the best rows. A waiting page that the overlay holds is not released, and for it the lane works as before: a page that was just saved is found by the meaning of a unit as soon as that unit's vector is current, and until then its stale unit still empties the lane. |
@@ -110,6 +127,7 @@ Alternatives:
 - Drop suppression and trust the terminal check: rows of old text take result places, and enter counts and filters, before the check drops them.
 - Compare modification times: a copy or a restore can keep the time and change the text.
 - Give each consumer its own flag: more places to forget one. Two overlays leave the code of the word lanes as it is.
+- Let each reader of edges judge a released page: a filter then has to know "unknown" beside "has" and "has none", also for the page at the other end of an edge, and each new reader must remember it. The search by words is what an import needs, so the other searches wait for the graph.
 
 **Limit of this decision.** It shows what the word index holds and does not make the word index faster. A page with no row yet stays hidden, correctly.
 
@@ -255,7 +273,7 @@ Completed batches with live custody remain eligible even when no component has a
 ### Preserve failures that represent unknown authority
 
 Malformed custody, unreadable storage, unsafe paths, inconsistent lineage, and policy failures remain explicit unavailable outcomes.
-Those states cannot provide a trustworthy suppression footprint.
+Those states cannot provide a trustworthy suppression footprint. An offline caller, such as the command line without a running service, still gets an answer, marked as one that may miss saved pages.
 Ordinary lag, an unreadable pending page, or a legitimate burst instead reduces known coverage.
 The former protects data and authorization; the latter avoids making unrelated recall pay for delayed index work.
 
@@ -263,6 +281,7 @@ The former protects data and authorization; the latter avoids making unrelated r
 
 - Large active footprints use memory and metadata time. Check their query plan against substantial retired history and measure active backlog cost.
 - A wrong release would show an outdated page. The newest save, the index and the file must hold the same hash, and the tests in `tests/test_pending_catalogue_current.py` cover an older text, a deletion, a move, two waiting saves, a later edit, a private page and a replaced Source.
+- A new reader of edges can meet a released page. The release is asked for and not given, and `tests/test_waiting_page_edges.py` asks every listed reader about a kept, a dropped and a new relation, above and below the limit.
 - Two footprints can be confused. The full one is the default, the table above names each consumer, and one test for each group of consumers holds an older text in the other index.
 - An omitted pending page reduces answer completeness. Disclose the omission and keep partial answers out of shared caches.
 - Missing reference identity can hide a duplicate. Preserve typed unavailability for exact identifier operations that need a uniqueness proof.

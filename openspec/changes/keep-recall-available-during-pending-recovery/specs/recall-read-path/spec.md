@@ -214,6 +214,30 @@ Only words, titles, substrings, lexical units, filters, catalogue browse and the
 - **THEN** the hit carries the page's path and no `ref`, and a hit on one of its units keeps its `unit_ref`
 - **AND** a read by that path returns the page
 
+### Requirement: Only a search that reads no graph edge uses a release
+
+A search SHALL use a release only when neither the search nor its caller reads a graph edge of its hits. A relation filter, a dimension filter, a dimension group, a pack, the context of a question, a topic brief and related pages SHALL leave every waiting page hidden above the hydration limit. The search for named persons and things SHALL leave released hits out. An unlisted caller SHALL get no released page.
+
+#### Scenario: A page keeps, drops or gains a relation
+
+- **WHEN** more pages wait than the hydration limit, and the newest text of one of them keeps, drops or adds a relation to another page
+- **THEN** each reader of edges gives the same answer before and after the word index takes that text
+- **AND** a negated dimension returns no unit of the other page while the graph holds the relation
+
+#### Scenario: A plain search for the new words
+
+- **WHEN** the word index has taken the newest text of that page
+- **THEN** a plain search for its words returns it, in keyword and in hybrid mode
+
+### Requirement: An offline search says when the waiting list cannot be read
+
+A search without a running service whose list of waiting pages cannot be read SHALL answer from the indexes, SHALL mark the reply as one that may miss saved pages, and SHALL NOT enter shared caches.
+
+#### Scenario: The waiting list is damaged
+
+- **WHEN** the list of waiting pages cannot be read and no service runs
+- **THEN** a search returns its hits with the mark for pages that are still being indexed
+
 ### Requirement: A release weakens no privacy rule
 
 A released page SHALL pass every admission check that a page with no custody passes, and SHALL reveal no path, count or reason to a caller who may not see it. Recall SHALL reuse a restricted caller's published verdict for a released page as it does for a page with no custody, and SHALL decide anew only the waiting pages that are not released.

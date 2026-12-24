@@ -50,7 +50,7 @@ def _answers(root) -> dict[str, set[str] | str]:
     for name, (options, _expected) in SEARCHES.items():
         find.clear_cache()
         try:
-            hits = find.find(root, scope="kb-only", limit=5, **options)
+            hits = find.find(root, scope="kb-only", limit=5, released_out=set(), **options)
         except Exception as error:  # noqa: BLE001 - one broken search must not hide the others
             answers[name] = f"{type(error).__name__}: {error}"
         else:
@@ -87,5 +87,6 @@ def test_an_offline_caller_answers_every_kind_of_search_when_custody_is_unreadab
     monkeypatch.setattr(freshness, "recall_pending_coverage", lambda _root: unreadable)
 
     assert _answers(tmp_path) == EXPECTED
-    coverage = find._request_pending_coverage(tmp_path, managed=False, timings=None)
-    assert type(coverage) is pending_recall.PendingOverlay and coverage.ready and not coverage.waiting
+    degraded: list[str] = []
+    assert find.find(tmp_path, query="zetalamp", mode="keyword", degraded_out=degraded)
+    assert find._PENDING_VISIBILITY_COMPONENT in degraded, "the reply says that saved pages may be missing"
