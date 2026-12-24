@@ -2072,17 +2072,18 @@ def with_update_notice(result: typing.Any, vault_root: Path) -> typing.Any:
     return {key: item for key, item in result.items() if key != "update_notice"} | {"update_notice": notice}
 
 
-def _transport_room(vault_root: Path) -> int:
-    """Characters that the transport adds to this reply after the tool returned: each is measured by its own code."""
-    from . import recall_fit, reporting_detail, write_intake, write_intake_notice
-    from .governance import principal as principal_module
+def _finds(fitted: typing.Any) -> tuple[int, ...]:
+    """How much of what the turn reached a fitted recall holds, to compare by: a first lead and a rule in force, then
+    the blocks, then their items and rows. A recall that did not fit holds less than any that did."""
+    from . import recall_fit
 
-    room = reporting_detail.room(vault_root) + write_intake.unsettled_room()
-    # The conditions of `server.SaveNoticeMiddleware`, which reads the notice again.
-    if not mcp_selects_read_view() and not write_intake.preparing_reference():
-        notice = write_intake_notice.save_notice(vault_root, principal_module.effective_principal())
-        room += recall_fit.added_chars(lambda reply: write_intake_notice.with_save_notice(reply, notice))
-    return room
+    if fitted is None:
+        return (-1,)
+    held = {name: len(recall_fit._items(fitted.packet.get(name), name)) for name in recall_fit._REACHED}  # noqa: SLF001
+    rows = sum(len(entry.get("rows") or ()) for name in recall_fit._ROWS  # noqa: SLF001
+               for entry in (fitted.packet.get(name) or {}).get("entries") or ())
+    return (bool(held["task_context"]) + bool(held["standing_rules"]),
+            sum(bool(fitted.packet.get(name)) for name in held), sum(held.values()) + rows)
 
 
 def fitted_recall(
@@ -2102,9 +2103,12 @@ def fitted_recall(
         episode_nudge,
         recall_fit,
         release_notes,
+        reporting_detail,
         served_context,
         working_set,
         working_set_learning,
+        write_intake,
+        write_intake_recall,
     )
 
     added = {key: reply[key] for key in appended}
@@ -2117,15 +2121,29 @@ def fitted_recall(
     if pending is not None:
         added["update_notice"] = pending[0]
     size = working_set.clamp_budget(arguments.get("max_chars"))
+    # The conditions of `server.SaveNoticeMiddleware`, which leaves a recall that this settled as it is.
+    # They go into the fitted reply below, in one form for the room and the text.
+    notices, released = write_intake_recall.read(
+        vault_root, released, notice=not mcp_selects_read_view() and not write_intake.preparing_reference())
     # A packet too small for the policy has none in full detail either: `with_owed` adds it for the fit alone.
     policy_in_full = "capture_policy" in released
     released = capture_carrier.with_owed(
         released, vault_root, arguments.get("continuity"), purpose=arguments.get("purpose"))
-    fitted = recall_fit.fit(
-        released, added, size - _transport_room(vault_root), turn=str(arguments.get("turn") or ""),
+    fit = functools.partial(
+        recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""),
         own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.MAX_BUDGET_CHARS,
         policy_in_full=policy_in_full,
     )
+    size_left = size - reporting_detail.room(vault_root)
+    form = write_intake_recall.WHOLE
+    room = notices.room(form)
+    fitted = fit(size_left - room)
+    if room and _finds(fitted) != _finds(recall_fit.Fitted(released, {})):
+        # The notices give way to each find without room, and only as far as that lets the reply hold more finds.
+        forms = {level: fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]}
+        most = max(map(_finds, forms.values()))
+        if most > _finds(fitted):
+            form, fitted = next((level, found) for level, found in forms.items() if _finds(found) == most)
     row = released.get("served_context_id")
     if "episode_due" in released and (fitted is None or "episode_due" in fitted.cut):
         episode_nudge.undelivered(vault_root)
@@ -2149,7 +2167,7 @@ def fitted_recall(
         served_context.restate(vault_root, row, fitted.packet)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
-    return reply
+    return notices.send(reply, form)
 
 
 def peek_request_id() -> str | None:
