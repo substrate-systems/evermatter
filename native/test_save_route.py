@@ -155,12 +155,26 @@ def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
         yield found
 
 
+def _confirmed(send: Callable[[], dict]) -> dict:
+    """The answer to a call with a key, sent again while the service could not confirm the caller's access after the call
+    ran, as on a machine that is too busy for that check. The save may be made by then, so this needs the key."""
+    for _ in range(5):
+        reply = send()
+        if (reply.get("error") or {}).get("code") != "AUTHORIZATION_CHANGED_BEFORE_RESULT":
+            break
+        time.sleep(0.5)
+    return reply
+
+
 def _observe(service: Service, page: str, text: str, key: str | None = None) -> dict:
     """The answer to one observation, sent again under its key while the service says that it is busy."""
     for _ in range(20):
-        reply = service.mcp("add_observation", {
-            "note": page, "category": "finding", "text": text, "unlinked_reason": "An invented remark stands alone.",
-        }, service.owner, key=key)
+        def sent() -> dict:
+            return service.mcp("add_observation", {
+                "note": page, "category": "finding", "text": text, "unlinked_reason": "An invented remark stands alone.",
+            }, service.owner, key=key)
+
+        reply = sent() if key is None else _confirmed(sent)
         if key is None or "error" not in reply or not reply["error"].get("retryable"):
             break
         time.sleep(0.5)
@@ -429,9 +443,10 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     moored: list[str] = []
 
     def moor(buoy: str, **more: object) -> None:
-        reply = service.mcp("add_record", {"collection": "Invented moorings", "why": "An invented round.",
-                                           "item": {"buoy": buoy, "tons": 3}, **more}, service.owner)
-        assert "error" not in reply, (reply, service.tail())
+        reply = _confirmed(lambda: service.mcp("add_record", {
+            "collection": "Invented moorings", "why": "An invented round.", "item": {"buoy": buoy, "tons": 3}, **more,
+        }, service.owner, key="moor-" + buoy.replace(" ", "-")))
+        assert "error" not in reply, (reply["error"], service.tail())
         moored.append(buoy)
 
     def recap(summary: str, **more: object) -> str:
@@ -441,9 +456,9 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
                 "subject": "Tiller care", "summary": summary, "worked_on": ["Opened the oil"], **more,
             }, service.owner, key=summary.lower().replace(" ", "-"))
 
-        if (reply := sent()).get("state") == "queued":
+        if (reply := _confirmed(sent)).get("state") == "queued":
             _until_none_waits(service)
-            reply = sent()
+            reply = _confirmed(sent)
         assert "episode" in reply, (reply, service.tail())
         return reply["episode"]
 
