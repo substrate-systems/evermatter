@@ -28,7 +28,9 @@ from evermatter import (
     commands,
     context_catalogue,
     context_views,
+    epistemic_graph,
     freshness,
+    graph_sync,
     readiness,
     schema,
     working_set,
@@ -221,10 +223,11 @@ def _change_all(served: Served) -> None:
 UNSAID = ("Quillon Harrow", "Repairs the marmalade barometer", DELETED, MOVED, OLD, WHEEL, WHEEL_TALK, BELLOWS)
 #: What the map no longer says of the two pages that retired. The views that list retired pages keep them.
 RETIRED = ("Paints the ferry signs", "Mends every lantern on the pier")
+NEWS = "What is new at the Tidewater Mill and the Lime Kiln?"
 #: The session overview, a turn that names each changed page, and one that names nothing here.
 TURNS = (
     "", "What does Quillon Harrow do?", "What does Isolde Fennimore do?", "What does Barnaby Thistlewood do?",
-    "What does Ottoline Crabtree do?", "What is new at the Tidewater Mill and the Lime Kiln?",
+    "What does Ottoline Crabtree do?", NEWS,
     "How did my last sourdough bake turn out?",
 )
 
@@ -466,6 +469,12 @@ def test_a_recall_abstains_when_the_pages_cannot_be_compared(served, monkeypatch
     assert not packet["anchors"] and "Quillon Harrow" not in str(packet)
 
 
+def _wait_for_the_graph(root: Path) -> None:
+    """The graph follows a change of the pages in a thread of its own, and a recall in that time has no connections."""
+    graph_sync.await_active_rebuild(root)
+    assert epistemic_graph.EpistemicGraphIndex(root).available()
+
+
 def _replies(root: Path, monkeypatch, caller) -> dict[tuple[str, str], object]:
     """Every whole reply that a caller can ask for here, without the tokens and the id that are new in each reply."""
     refs = (
@@ -526,15 +535,20 @@ def test_a_change_of_a_withheld_page_changes_no_word_that_a_restricted_caller_he
     with monkeypatch.context() as held:
         _freeze(held)
         _change_what_the_caller_sees(served)
+        _wait_for_the_graph(served.root)
         without = _replies(served.root, held, caller)
+        pointers = without["anchors", NEWS]["pointers"]
+        assert WHEEL in [pointer["title"] for pointer in pointers if pointer["role"] == "connections"], "control"
 
         _set(served, KILN, "summary", "Burns nothing now")
+        # No wait here: whether the graph that follows this change takes a connection away is the question.
         said = _replies(served.root, held, caller)
 
     assert not (apart := _apart(without, said)), apart
     assert _names_withheld(said) == []
     assert said["maps", ""]["abstention"]["reason"] == "index_warming", "this caller is never served the older map"
     served.warm()
+    _wait_for_the_graph(served.root)
     later = {("maps", turn): _recall(served.root, turn, caller) for turn in ("", *TURNS_OF_CHANGED, f"What does {RETITLED} do?")}
     listed = _status(later["maps", ""]["map"]["items"])
     assert listed[REWRITTEN][0].startswith(RETITLED) and not listed.keys() & {SUPERSEDED, PROJECT}

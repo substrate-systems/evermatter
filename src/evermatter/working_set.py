@@ -2221,7 +2221,8 @@ def read_connections(
 
     # A request never stacks the O(corpus) cold proof of an inherited sidecar (#1454), as in the find graph lane.
     index = epistemic_graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=epistemic_graph.SINGLE_FLIGHT)
-    if not index.available():
+    # `visible` also opens the graph: a lag of pages this caller may not see must not cost it a connection.
+    if not index.available(reader=visible):
         return None
     registry = relation_registry.load_registry(vault_root)
     plans = planning_values.PlanningValues(Path(vault_root))
@@ -2250,7 +2251,7 @@ def read_connections(
             neighbors = index.neighbors_for(
                 list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
                 derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
-                admits=by_path.__contains__, governed=governed,
+                admits=by_path.__contains__, governed=governed, reader=visible,
             )
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
@@ -2638,6 +2639,7 @@ def _graph_neighbours(
             max_edges=GRAPH_MAX_EDGES,
             traversal_profile=GRAPH_TRAVERSAL_PROFILE,
             keep=keep,
+            reader=keep,
             # Activation consumes nodes, never unavailable-graph diagnostics.
             include_lag=False,
             governed=governed,

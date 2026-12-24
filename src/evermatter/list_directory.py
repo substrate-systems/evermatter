@@ -119,6 +119,8 @@ class ListDirectoryResult:
 class ListDirectoryError(Exception):
     code: str
     reason: str
+    #: Whether the folder is there and open to this caller, and only its listing failed. The reply does not say so.
+    unread: bool = False
 
     def as_dict(self) -> dict:
         return {"code": self.code, "reason": self.reason}
@@ -390,7 +392,7 @@ def _list_directory(
         )
     except reserved_paths.ReservedPathLeafError:
         raise ListDirectoryError(
-            code="NOT_FOUND", reason=f"path does not exist: {rel_path}"
+            code="NOT_FOUND", reason=f"path does not exist: {rel_path}", unread=True
         ) from None
 
     entries = [
