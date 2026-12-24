@@ -561,8 +561,8 @@ def test_a_restart_keeps_the_outcome_of_what_ended_before_it(client: Client) -> 
     assert CAPTURE in client.stop("Committed.")
 
 
-@pytest.mark.parametrize("before", ["off", "cancelled"])
-def test_only_the_latest_turn_is_asked_about(client: Client, monkeypatch: pytest.MonkeyPatch, before: str) -> None:
+@pytest.mark.parametrize(("before", "then"), [("off", "What time is it?"), ("off", "/tell-the-time"), ("cancelled", "What time is it?")])
+def test_only_the_latest_turn_is_asked_about(client: Client, monkeypatch: pytest.MonkeyPatch, before: str, then: str) -> None:
     client.log.person("Good morning")
     client.stop("Good morning.")
     client.log.person("Commit the lamp table")
@@ -575,7 +575,7 @@ def test_only_the_latest_turn_is_asked_about(client: Client, monkeypatch: pytest
         monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     else:
         assert client.stop(reason="USER_CANCELED") == ""
-    client.log.person("What time is it?")
+    client.log.person(then)
     client.log.ended(task)
 
     assert client.stop("Noon.") == ""

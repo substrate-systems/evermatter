@@ -859,7 +859,7 @@ class _AntigravityTurn:
     One message can bring several such Stops, because each helper and each command that ends wakes the agent. So a
     call counts at the first Stop after its outcome, and `message`, the place of the row that a person wrote, once.
     Of a landing that still runs, `running` keeps the place until its end, unless a save made meanwhile answers it.
-    What came before the latest message counts no more: at `off` and after a cancel no Stop read it.
+    What came before the person's latest input counts no more: at `off` and after a cancel no Stop read it.
     """
 
     def __init__(self, data: dict, conversation: str) -> None:
@@ -878,6 +878,7 @@ class _AntigravityTurn:
         for row in rows:
             if self.log.is_message(row):
                 self.held["message"] = row.get("step_index")
+            if self.log.is_input(row):
                 kept = {place: call for place, call in kept.items() if place in calls and place not in results}
                 calls, said, results = {**kept}, [], {}
             if self.log.is_restart(row):  # what ended before it keeps its outcome

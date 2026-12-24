@@ -9,7 +9,7 @@ adds text only in the root conversation, and only a part that is new for it: the
 left, the notice about an old plugin and, for a self-hosted service (`--self-hosted`), the start context. The always-on
 rule carries the activation text. `{}` adds nothing, and any failure ends with it.
 
-`gained`, `claude_row`, `message` and `is_message` read the log, one JSON row per step. The client does not document
+`gained`, `claude_row`, `message`, `is_input` and `is_message` read the log, one JSON row per step. The client does not document
 that format. A row of an unknown kind is skipped, so a changed format makes the readers find nothing.
 
 `state_path`, `read_state` and `forget_old` keep what a hook knows of a conversation between two runs.
@@ -81,9 +81,14 @@ def _content(row: dict) -> str:
     return row["content"] if isinstance(row.get("content"), str) else ""
 
 
+def is_input(row: dict) -> bool:
+    """Whether the row is what a person typed: a message, or a bare command, which can start a turn too."""
+    return (row.get("type"), row.get("source")) == ("USER_INPUT", "USER_EXPLICIT")
+
+
 def is_message(row: dict) -> bool:
     """Whether the row is what a person wrote to the agent. A hook's own text has another source."""
-    return (row.get("type"), row.get("source")) == ("USER_INPUT", "USER_EXPLICIT") and not _BARE_COMMAND.match(_content(row))
+    return is_input(row) and not _BARE_COMMAND.match(_content(row))
 
 
 def message(row: dict) -> tuple[str, str] | None:
