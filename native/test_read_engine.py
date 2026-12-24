@@ -222,6 +222,19 @@ def test_a_request_that_the_engine_cannot_read_leaves_the_engine_to_the_others(e
     assert client.status()["state"] == "healthy"
 
 
+def test_the_request_after_one_of_a_wrong_shape_gets_its_answer(engine, store):
+    """Catches a client that keeps the connection which the engine ended with its refusal: the next request fails on it."""
+    _, socket_path = engine
+    _, pin = store
+    client = read_engine_client.ReadEngineClient(socket_path, retry_after=HANG_SECONDS, **PATIENT)
+    client.reopen_store(1)
+    assert ask(client, pin()).reason == UNREAD
+    misshapen = ask(client, pin(), principal=None)
+    assert (misshapen.served, misshapen.reason) == (False, "bad_frame")
+    assert ask(client, pin()).reason == UNREAD
+    assert client.status()["state"] == "healthy"
+
+
 def test_close_ends_every_window_drops_every_connection_and_refuses_until_reopen(engine, store):
     process, socket_path = engine
     path, pin = store

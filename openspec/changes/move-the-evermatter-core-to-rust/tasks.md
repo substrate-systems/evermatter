@@ -69,6 +69,7 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: the same two files, and the scoreboard in both layouts.
 - [ ] 5.5 Answer the hook's session fetch, which comes over the REST path. The engine answers as the MCP surface does and refuses every other one, so these recalls stay with Python until then. The shadow counts them as `surface`.
 - [ ] 5.6 Run the shadow on the installed service, choose the time limit from `if_on_ms`, and turn recalls on when the command has the three results.
+- [ ] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches and recalls, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
 
 ## 6. Closure
 
