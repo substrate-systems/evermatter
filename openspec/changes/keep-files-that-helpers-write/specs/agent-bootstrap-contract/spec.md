@@ -126,6 +126,11 @@ In the main reply, a path inside a fenced code block SHALL NOT count unless it s
 - **WHEN** the main reply or a helper's report names a file that was created before the session started and changed during it
 - **THEN** the hook does not name it
 
+#### Scenario: An editing tool replaced an older file
+
+- **WHEN** a tool saved an older file as a new file under the old name, so that the file system gives it a new creation time
+- **THEN** the hook can name it, because its creation time does not show its age
+
 #### Scenario: The creation time is unknown
 
 - **WHEN** a report names a file that changed during the work, and its creation time is missing or the call for it fails

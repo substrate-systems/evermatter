@@ -1218,7 +1218,8 @@ def _log_session_profile(outcome: str, counts: dict, ready_ms: int | None) -> No
     """
     try:
         fields = {**{name: counts.get(name) for name in ("shown", "live", "unreadable")}, "ready_ms": ready_ms}  # nosemgrep: ep-word-set -- the row's closed count fields.
-        written = " ".join(f"{name}={'null' if value is None else int(value)}" for name, value in fields.items())
+        # A malformed count reads as unread: it must not cost the row.
+        written = " ".join(f"{name}={value if type(value) is int else 'null'}" for name, value in fields.items())
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} session profile | outcome={outcome} {written}\n"
         _state_core().write_nudge_file(_hook_home() / "evermatter-retrieve-nudge.log", row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 - hook must never break a session start
@@ -2571,8 +2572,7 @@ def _session_timeouts_path(session_id: str) -> Path | None:
 def _printed_profiles_path(session_id: str) -> Path:
     """Where `--session-profile` records the domains it printed, for the `--session-start` entry of the same start.
 
-    The suffix lives in this script alone: both entries run it, and no lifecycle event has to clear a record that is
-    read only by its time.
+    A record is read only by its time, so an old one does no harm. The checkpoint hook removes it when the session ends.
     """
     return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(".printed-profiles")
 

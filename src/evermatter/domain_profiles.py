@@ -16,7 +16,7 @@ import os
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -687,6 +687,32 @@ def _define_once(meanings: Sequence[dict[str, Any]], room: int) -> list[dict[str
 
 #: A row of a page that starts something of its own. Any other row with text goes on with the list item above it.
 _NEW_BLOCK = re.compile(r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|#{1,6}(?:\s|$)|[>|]|```|~~~|<!--|---|\*\*\*|___)")
+_HEADING = re.compile(r"\s*#{1,6}(?:\s|$)")
+
+
+def _indent(row: str) -> int:
+    row = row.expandtabs(4)
+    return len(row) - len(row.lstrip())
+
+
+def _goes_on(rows: Sequence[str], unit: Any, starts: Collection[int]) -> bool:
+    """Whether a line of one row has more text on the page: a wrapped row, or anything indented below its bullet that
+    is no line of its own, such as the exceptions in a nested list or a paragraph after a blank row."""
+    if unit.end_line < len(rows) and rows[unit.end_line].strip() and not _NEW_BLOCK.match(rows[unit.end_line]):
+        return True
+    margin, nested = _indent(rows[unit.line - 1]), None
+    for number, row in enumerate(rows[unit.end_line:], unit.end_line + 1):
+        if not row.strip():
+            continue
+        indent = _indent(row)
+        if indent <= margin:
+            return False
+        if number in starts:
+            nested = indent
+        elif nested is None or indent <= nested:  # deeper text belongs to the nested line, which counts it itself
+            return True
+    return False
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -752,8 +778,8 @@ class _SessionDomains:
     def _unreadable(self, path: str, items: Sequence[working_set.LaneItem], basis: lifecycle_statuses.Basis) -> int:
         """The page's units that no line shows whole.
 
-        Those with a parser error, an empty text or no address of their own, and those that go on in a second row of
-        the page: the grammar reads one row, so the line lacks the rest.
+        Those with a parser error, an empty text or no address of their own, and those that go on below their row:
+        the grammar reads one row, so the line lacks the rest. A page with text and no line counts as one.
         """
         page = self._documents.get(path)
         if page is None or page.frontmatter.get("superseded_by"):
@@ -770,12 +796,14 @@ class _SessionDomains:
         }
         rows = page.body.split("\n")
         served = {item.ref for item in items if item.path == path and item.text}  # the others are counted below
+        starts = {unit.line for unit in document.units} | refused
         wrapped = sum(
             1 for unit in document.units
-            if unit.unit_ref in served and unit.form == "compact" and unit.end_line < len(rows)
-            and rows[unit.end_line].strip() and not _NEW_BLOCK.match(rows[unit.end_line])
+            if unit.unit_ref in served and unit.form == "compact" and _goes_on(rows, unit, starts)
         )
-        return max(0, len(document.units) - shown) + len(refused) + wrapped
+        # A page of this domain that holds text and no line at all: its goals stand there in a form that nobody reads.
+        prose = not document.units and not refused and any(row.strip() and not _HEADING.match(row) for row in rows)
+        return max(0, len(document.units) - shown) + len(refused) + wrapped + prose
 
     def failed(self, domain: str) -> bool:
         return self._read.get(domain) is None

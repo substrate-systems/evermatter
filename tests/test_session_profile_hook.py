@@ -322,6 +322,24 @@ def test_without_a_lane_the_entry_ends_at_once_and_leaves_no_row(monkeypatch, ca
     assert time.monotonic() - started < 1.0 and _rows(tmp_path) == []
 
 
+def test_a_count_that_is_no_number_costs_no_row(monkeypatch, tmp_path) -> None:
+    hook._log_session_profile("cut", {"shown": 1, "live": "1 x", "unreadable": True}, 12)
+
+    assert _row(tmp_path) == {"outcome": "cut", "shown": "1", "live": "null", "unreadable": "null", "ready_ms": "12"}
+
+
+@pytest.mark.parametrize(("ended", "kept"), [(False, True), (True, False)])
+def test_only_the_end_of_a_session_clears_what_its_start_printed(ended, kept) -> None:
+    checkpoint = hook._state_core()
+    record = hook._printed_profiles_path(SESSION)
+    hook._record_printed_profiles(SESSION, ["lantern"])
+
+    checkpoint._clear_activation_token(hook._hook_home(), hook._hook_client(), SESSION, ended=ended)
+
+    assert record.suffix == checkpoint.ACTIVATION_PRINTED_PROFILES_SUFFIX
+    assert record.exists() is kept
+
+
 def test_the_first_prompt_brings_the_packets_profile_once_more_as_before(monkeypatch, capsys) -> None:
     """The entry stores no continuity token, so it acknowledges nothing for the prompt's own fetch."""
     asked = _service(monkeypatch, profile=_reply(), packet=_short_packet())

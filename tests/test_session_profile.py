@@ -435,6 +435,32 @@ def test_a_line_that_goes_on_in_a_second_row_is_counted(bound) -> None:
     assert (entry["live"], entry["omitted"], entry["unreadable"]) == (3, 0, 1)
 
 
+def test_text_indented_below_a_line_is_counted_and_a_line_below_a_line_is_not(bound) -> None:
+    _profile(
+        bound, "cooking", ["cooking"],
+        "- [goal] Never ship on a Friday, except: ^a\n  - a security fix\n  - a lost release\n"
+        "- [goal] Never ship at night. ^b\n\n  This does not hold for a security fix.\n"
+        "- [goal] Outer. ^c\n  - [goal] Inner. ^d\n    - of the inner line\n"
+        "- [goal] Whole. ^e\n  - [goal] Also whole. ^f\n\nA paragraph.\n",
+    )
+    _refresh(bound)
+
+    entry = _entry(_ask(bound, ATLAS), "cooking")
+
+    assert (entry["live"], entry["unreadable"]) == (6, 3)  # the first two and the inner line
+
+
+@pytest.mark.parametrize(("body", "state"), [("My goals, in prose.\n", "ready"), ("- A plain bullet.\n", "ready"), ("## Goals\n", "none")])
+def test_a_page_with_text_and_no_line_is_told_and_not_none(bound, body, state) -> None:
+    _profile(bound, "cooking", ["cooking"], body)
+    _refresh(bound)
+
+    reply = _ask(bound, ATLAS)
+
+    assert reply["state"] == state
+    assert [(entry["live"], entry["unreadable"]) for entry in reply["profiles"]] == [(0, 1)] * (state == "ready")
+
+
 def test_a_page_whose_only_line_is_broken_is_told_and_not_none(bound) -> None:
     _profile(bound, "cooking", ["cooking"], BROKEN)
     _refresh(bound)

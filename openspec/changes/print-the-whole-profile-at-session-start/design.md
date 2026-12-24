@@ -32,7 +32,7 @@ A failure is never `none`. A pending page of a further bound product or of a par
 Each profile holds `domain`, `label`, `role` (`product` or `parent`), `pages`, `lines`, `live`, `omitted` and `unreadable`. A line keeps `ref`, `categories`, `text` and `review_due` as today.
 
 - `live` is the number of lines that this caller may see, and `omitted` those the ceiling cut. A profile that is only named has null for both.
-- `unreadable` counts the page's units with a parser error. A sentence that goes on in a second row counts here too. A caller without unrestricted source access gets null, because the count could reveal a hidden line. Ordinary bullets are not counted: they are no lines.
+- `unreadable` counts the page's units with a parser error. A line that goes on below its row counts here too: a wrapped sentence, or exceptions in a nested list or an indented paragraph. A page with text and no line counts as one. A caller without unrestricted source access gets null, because the count could reveal a hidden line. An ordinary bullet beside the lines is not counted: it is no line.
 - Archived, superseded and expired lines stay out, as today.
 
 The route has its own compile function. It shares the reading and the admission with `compile_block` but not its size rule or its cache key, so every existing reply keeps its bytes. A test compares the replies before and after.

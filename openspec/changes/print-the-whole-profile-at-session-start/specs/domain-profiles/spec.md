@@ -49,6 +49,16 @@ The first bound product SHALL be served by whole lines in page order, up to 8,00
 - **THEN** the served line holds them
 - **AND** a page withheld from the caller that the context links withholds the line
 
+#### Scenario: Text stands indented below a line
+
+- **WHEN** a goal ends with "except:" and its exceptions stand in a nested list or an indented paragraph below it
+- **THEN** `unreadable` counts the unit, and a nested line with its own category does not count
+
+#### Scenario: A profile page has text and no line
+
+- **WHEN** the page of the session's product holds only prose or plain bullets, and the caller has unrestricted source access
+- **THEN** the reply names the page with `live` 0 and `unreadable` 1, and its state is not `none`
+
 #### Scenario: A line that goes on in a second row
 - **WHEN** a unit's sentence goes on in the next row of the page, which the grammar does not read
 - **THEN** `unreadable` counts the unit
