@@ -413,8 +413,13 @@ def difference(theirs: dict, ours: dict) -> str:
 def at_one_time(theirs: Any, ours: Any) -> Any:
     """The engine's packet with Python's `read_at` where the clock turned between the two answers."""
     if isinstance(theirs, dict) and isinstance(ours, dict):
-        return {name: at_one_time(theirs.get(name), value) if name != "read_at" else later(theirs.get(name), value)
+        same = {name: at_one_time(theirs.get(name), value) if name != "read_at" else later(theirs.get(name), value)
                 for name, value in ours.items()}
+        if same.get("read_at") != ours.get("read_at") and isinstance(same.get("summary"), str):
+            # The summary beside it names the minute of that moment.
+            was, now = (f"read at {block['read_at'][11:16]} UTC" for block in (ours, same))
+            same["summary"] = same["summary"].replace(was, now)
+        return same
     if isinstance(theirs, list) and isinstance(ours, list) and len(theirs) == len(ours):
         return [at_one_time(*pair) for pair in zip(theirs, ours, strict=True)]
     return ours
