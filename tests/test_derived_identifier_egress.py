@@ -63,6 +63,22 @@ FIXED_MTIME = 1_780_000_000
 PRINCIPAL_AUDIENCE = "principal:" + "ab" * 32
 #: The access file hides a page from the owner too, so the owner's own checks need a rule.
 BY_RULE = pytest.mark.parametrize("hidden_by", ["rule"], indirect=True)
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """The access file hides pages in the vaults with a store only.
+
+    This is the slowest module, and what the access file hides is decided by path, alike in both
+    kinds of vault. The smaller modules that import `hidden_by` run every combination.
+    """
+    marks = metafunc.definition.iter_markers("parametrize")
+    named = " ".join(str(mark.args[0]) for mark in marks)
+    if "vault_backend" not in named and "hidden_by" not in named:
+        cases = [("file", "rule"), ("store", "rule"), ("store", "excluded")]
+        both = pytest.mark.parametrize(("vault_backend", "hidden_by"), cases, indirect=True)
+        metafunc.definition.add_marker(both)  # A mark replaces the parameters of the two fixtures.
+
+
 AUDIENCES = ("external", PRINCIPAL_AUDIENCE)
 ONE_AUDIENCE = (PRINCIPAL_AUDIENCE,)
 # (audience, response detail). The leaf decides for the audience and never receives the detail, which only
@@ -2959,7 +2975,7 @@ def test_a_guests_referents_count_as_if_the_marked_entity_were_absent(tmp_path: 
     assert guest[0]["referents"] == guest[1]["referents"]
 
 
-
+@BY_RULE
 def test_the_owner_keeps_referent_counts_while_the_service_binds_its_store_writer(
     tmp_path: Path, vault_backend: str
 ) -> None:
