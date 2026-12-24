@@ -1471,7 +1471,8 @@ def _referrer_outcome(
             if (reason := access.writable_reason(vault_root, path)) is not None
         ]
         refusals.extend(protected)
-        # The view of a managed preview reads the page, so it is asked only about a file that is there.
+        # The view of a managed preview reads the page, so it is asked only about a file that
+        # is there.
         occupied = not protected and store_read.holds_file(vault_root, destination)
         if occupied and (visible is None or visible(destination)):
             refusals.append({
