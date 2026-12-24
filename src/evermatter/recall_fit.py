@@ -175,6 +175,21 @@ def fit(
     return best
 
 
+def finds(fitted: Fitted | None) -> tuple[int, ...]:
+    """How much of what the turn reached a fitted recall holds, to compare the forms of its save notices by.
+
+    That is a first lead and a rule in force, then the blocks, then their items and rows. A recall that did not fit holds
+    less than any that did. `_Cutting._held` compares the forms of the status within one cut, by the levels of the blocks:
+    it also weighs an own skill, and never the count of the items.
+    """
+    if fitted is None:
+        return (-1,)
+    held = {name: len(_items(fitted.packet.get(name), name)) for name in _REACHED}
+    rows = sum(len(entry.get("rows") or ()) for name in _ROWS for entry in (fitted.packet.get(name) or {}).get("entries") or ())
+    return (bool(held["task_context"]) + bool(held["standing_rules"]),
+            sum(bool(fitted.packet.get(name)) for name in held), sum(held.values()) + rows)
+
+
 class _Cutting:
     """One reply being cut. Each optional block has a level: its fullest form, fewer items below it, and 0 for none."""
 

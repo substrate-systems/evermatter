@@ -36,7 +36,6 @@ from test_write_intake_notice import (
 from evermatter import (
     auth_sessions,
     cloud_cell,
-    command_surface,
     disk_report,
     lexstore,
     recall_fit,
@@ -104,7 +103,7 @@ def _each_room_fitted_once() -> Iterator[None]:
             return limits[0] + self.room(write_intake_recall.WHOLE) - self.room(level)
 
         every = [fit(*asked[0], limit(level), **asked[1]) for level in write_intake_recall.LEVELS]
-        best = max(range(len(every)), key=lambda level: command_surface._finds(every[level]))  # noqa: SLF001
+        best = max(range(len(every)), key=lambda level: recall_fit.finds(every[level]))
         sent.append((form, json.dumps(reply)) == (best, json.dumps(every[best].reply)))
         return send(self, reply, form)
 

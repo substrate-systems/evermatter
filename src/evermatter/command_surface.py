@@ -2072,20 +2072,6 @@ def with_update_notice(result: typing.Any, vault_root: Path) -> typing.Any:
     return {key: item for key, item in result.items() if key != "update_notice"} | {"update_notice": notice}
 
 
-def _finds(fitted: typing.Any) -> tuple[int, ...]:
-    """How much of what the turn reached a fitted recall holds, to compare by: a first lead and a rule in force, then
-    the blocks, then their items and rows. A recall that did not fit holds less than any that did."""
-    from . import recall_fit
-
-    if fitted is None:
-        return (-1,)
-    held = {name: len(recall_fit._items(fitted.packet.get(name), name)) for name in recall_fit._REACHED}  # noqa: SLF001
-    rows = sum(len(entry.get("rows") or ()) for name in recall_fit._ROWS  # noqa: SLF001
-               for entry in (fitted.packet.get(name) or {}).get("entries") or ())
-    return (bool(held["task_context"]) + bool(held["standing_rules"]),
-            sum(bool(fitted.packet.get(name)) for name in held), sum(held.values()) + rows)
-
-
 def fitted_recall(
     released: dict[str, typing.Any], reply: dict[str, typing.Any], appended: Iterable[str],
     arguments: Mapping[str, typing.Any], vault_root: Path,
@@ -2138,14 +2124,14 @@ def fitted_recall(
     form = write_intake_recall.WHOLE
     room = notices.room(form)
     fitted = fit(size_left - room)
-    if room and _finds(fitted) != _finds(recall_fit.Fitted(released, {})):
+    if room and recall_fit.finds(fitted) != recall_fit.finds(recall_fit.Fitted(released, {})):
         # The notices give way to each find without room, and only as far as that lets the reply hold more finds.
         # A form that takes the room of a longer one gets the same reply, so only the longer one is tried.
         rooms = {room: form}
         for level in write_intake_recall.LEVELS[1:]:
             rooms.setdefault(notices.room(level), level)
         forms = {level: fitted if level == form else fit(size_left - taken) for taken, level in rooms.items()}
-        form = max(forms, key=lambda level: _finds(forms[level]))
+        form = max(forms, key=lambda level: recall_fit.finds(forms[level]))
         fitted = forms[form]
     row = released.get("served_context_id")
     if "episode_due" in released and (fitted is None or "episode_due" in fitted.cut):
