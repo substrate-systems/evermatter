@@ -267,8 +267,12 @@ def test_a_redeem_while_the_same_save_waits_in_the_queue_writes_nothing(
     with _Hold(holder, vault):
         queued = _send(_command(command), vault, sent)["queued_write"]
         assert queued["status"] == "accepted"
+        write_intake.stop(vault)  # the vault is free before the queue gets to this save
+    try:
         with pytest.raises(OpError) as refused:
             _redeem(vault, ref)
+    finally:
+        write_intake.start(vault)
 
     assert (refused.value.code, refused.value.details["status"]) == ("MUTATION_BUSY", "retryable")
     _wait_for_state(vault, queued["ref"], write_intake.APPLIED)
