@@ -145,19 +145,43 @@ After the window the `unsettled_writes` block SHALL drop the titles and referenc
 - **WHEN** a failure is open, past its window and within its seven days
 - **THEN** the block is present and its count is at least one
 
-### Requirement: Two states have no window
+### Requirement: Two states limit the window
 
-A login that holds a receipt under an older access identifier outside the scope index SHALL have no window and no retirement in its `unsettled_writes` block. A registration whose failed or kept saves fill the bounded age read SHALL have neither in the block nor in the notice. `land-every-valid-save` sets both for retirement. There a reply SHALL name saves up to its usual limit whatever their age, and `user_summary` SHALL carry the block's sentences.
+A login that holds a receipt under an older access identifier outside the scope index SHALL have no retirement in its `unsettled_writes` block. The window SHALL still decide which of its saves the block names, and the block SHALL count the others. A registration whose failed or kept saves fill the bounded age read SHALL have neither in the block nor in the notice. There a reply SHALL name saves up to its usual limit whatever their age.
+
+#### Scenario: One older receipt leaves an old save as a count
+
+- **WHEN** a login holds an applied save under an older access identifier outside the index, and a failed and a kept save past their window
+- **THEN** its `unsettled_writes` counts both and names neither, and `user_summary` says nothing of them
 
 #### Scenario: One older receipt keeps a new failure named
 
-- **WHEN** a login holds an applied save under an older access identifier outside the index and a failure past its window
-- **THEN** its `unsettled_writes` still names that failure, while the notice only counts it
+- **WHEN** the same login has a failure inside its window
+- **THEN** its `unsettled_writes` names that failure
 
 #### Scenario: A backlog that fills the read has no window
 
 - **WHEN** one sign-in holds as many failed saves as the age read reaches, all past their window
 - **THEN** the notice and `unsettled_writes` name the newest ones up to their usual limit
+
+### Requirement: Save notices leave a recall its answer
+
+In a connector recall that is cut to a size, `save_notice`, `unsettled_writes` and their part of `user_summary` SHALL together take at most a quarter of that size. They SHALL keep the counts, the review call that lists every save, and the names that still have room: first the saves that are not confirmed, then the newest. The rest SHALL yield, whatever another requirement asks a notice to carry. They SHALL NOT make a recall fail for want of room.
+
+#### Scenario: Many new failures beside a question
+
+- **WHEN** a login has more kept and failed saves inside their window than a quarter of the reply can name, and recalls at the default size
+- **THEN** the reply answers the question, gives the exact counts and the review call, and says how many saves it does not name
+
+#### Scenario: A very small recall
+
+- **WHEN** a quarter of the asked size does not hold the counts and the review call
+- **THEN** the reply says only that earlier saves need attention and names the review call
+
+#### Scenario: Replies that keep the whole notices
+
+- **WHEN** the same login saves something, opens the queued-write review or recalls in full detail
+- **THEN** the notices keep the refusals, the redeem calls and the gather offer that the other requirements ask for
 
 ### Requirement: A reply's summary speaks only of saves inside their window
 

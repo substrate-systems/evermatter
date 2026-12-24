@@ -60,9 +60,17 @@ A failure still clears only by its own call, a redeem, a settlement or the perso
 
 ### The dismissal offer outlives the window
 
-Inside the window, the one-link dismissal offer goes with the names. After the window, when any counted save can be gathered, the count line keeps the offer: the queued-write review route and one sentence that at wrap-up the agent prepares one dismissal for the handled saves. The sentence is the existing gather constant or derived from it, not a copy. Without it, wrap-up preparation, which usually comes well after 15 minutes, would silently stop.
+Inside the window, the one-link dismissal offer goes with the names. After the window, when any counted save can be gathered, the count line keeps the offer: the queued-write review route and one sentence that at wrap-up the agent prepares one dismissal for the handled saves. The sentence is the existing gather constant or derived from it, not a copy. Without it, wrap-up preparation, which usually comes well after 15 minutes, would silently stop. A recall that is cut to a size leaves the offer out when it does not fit; the next save reply and the review carry it.
 
 The window length is read from an environment variable with the 15-minute default, so the outcome runner can shorten it; no owner setting exposes it.
+
+### A recall gives its room to the answer
+
+A recall that is cut to a size reserves the room of the save notices first. A few saves with long titles, each with its refusal, its redeem call and the gather offer in two places, then left no room for the answer, and the recall failed. A person who asks a question needs the answer more than the details of an earlier save.
+
+So in such a recall all save notices together take at most a quarter of the size. They keep the exact counts and the review call, then as many names as fit. The review already gives each title, refusal and redeem call, and the gather offer. A save reply and a recall in full detail keep the whole notices, so the conversation that sent a failed save hears of it as before.
+
+**Alternative:** a longer reply. A client can cut it at any place, which is why the size exists. **Alternative:** no save notice in a recall. A new conversation that only asks would then never learn of a failed save.
 
 ### The queued-then-failed row is diagnosed under the existing contract
 
@@ -93,7 +101,8 @@ Installed release: the same two-conversation check through Claude Code against t
 - One client registration has one slot for these reads, and a list read holds it for its checks. While the login check is slow, a second conversation's list read can be refused for longer than before, and its recall can say that earlier saves could not be checked. The save notice has checks of its own and is not affected.
 - Nothing records that the person was told, so each later conversation that saves something says it again, until the save is dismissed or its seven days end. On a local service the gather offer beside the count is the way to stop it. A cloud caller has no gather offer and cannot dismiss a save, so there it repeats for up to seven days.
 - On a cloud service a later sign-in is not told of an earlier sign-in's failure: its block counts it in the diagnostics alone, and there is no save notice. It learns of it from the review or the memory settings.
-- A login that still holds any receipt under an older access identifier, even an applied one, has neither window nor retirement in its `unsettled_writes` block, because its count of older failures would mix every age. An unrelated reply can then name its failures up to the block's limit, new ones included, for as long as that receipt stands, while the notice on the same reply leaves them out. The block behaved so before this change.
+- A login that still holds a receipt under an older access identifier has no retirement in its `unsettled_writes` block, because its count of older failures mixes every age. So its count can hold saves that failed more than seven days ago. The names follow the window there as well: a name needs only the save's own time, not the mixed count.
+- A recall that is cut to a size can leave out the name of a save that failed a minute ago, when many failed at once. The count and the review call stay, and the next save's reply names it.
 - A registration whose failed or kept saves fill the age read (256 in one sign-in, or more than 64 further sign-ins that hold one) has no window either: replies name its newest saves whatever their age. Failures past their seven days still fill that read until they are dismissed, and a cloud caller cannot dismiss, so there the state lasts.
 - A person whose agent saves nothing for seven days after a failure, and who does not ask, is not told.
 - A cloud reply carries no `save_notice`, so there only the block's own `summary` asks the agent to tell the person. That an agent acts on it there is unproven until task 4.0's cloud run.

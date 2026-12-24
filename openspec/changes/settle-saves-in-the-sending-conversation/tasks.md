@@ -19,6 +19,8 @@
 - [x] 2.6 Keep what is past its window out of a reply's `user_summary`, list in the queued-write review the registration's failed and kept saves that a lookup by reference reaches, and title a record or plan save by its item (`src/evermatter/write_intake.py`).
 - [x] 2.7 Give each login check of a list read the allowance of a lookup by reference, answer a last check that ran out of time as retryable, and word a refused list read as a read (`src/evermatter/write_intake_access.py`, `src/evermatter/write_intake.py`, `src/evermatter/governance/authorization_transport.py`). Tests in `tests/test_write_intake.py`.
 - [x] 2.8 Count a refused save as a failed one in the review's summary and in the memory settings, own and other sign-ins' alike, and leave a superseded one out of both; title a session recap by its subject (`src/evermatter/write_intake.py`, `src/evermatter/memory_settings.py`, `src/evermatter/operation_entries.py`). Tests in `tests/test_write_intake_notice.py`.
+- [ ] 2.9 The window decides the names of a login with an older receipt too ("Two states limit the window").
+- [ ] 2.10 The bound for all save notices of a recall that is cut to a size, one place for the room that is reserved and the text that is sent ("Save notices leave a recall its answer").
 
 ## 3. Tests
 
@@ -26,6 +28,7 @@
 - [x] 3.2 In `tests/test_write_intake_notice.py`, prove that a failure past its window stays counted and listed by the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call), that the notice and `unsettled_writes` stop naming it on the same reply, and that an unrelated conversation hours after an idle sender's failure gets only the count line.
 - [x] 3.3 In `tests/test_command_surface_typed_refusals.py` and `tests/test_episode_capture.py`, assert that `EPISODE_EMPTY`, each `INVALID_EDIT` and a missing `title` name their argument. Assert the argument, not the wording.
 - [x] 3.4 In `tests/test_write_intake_notice.py`, prove the mixed state, a recall reply with only old failures, the later sign-in's review and the record and plan titles.
+- [ ] 3.5 Tests for both, first, at the text that the server sends: old kept saves beside an older receipt, more new saves than fit, the smallest size, rows of a collection that survive the notices, and a save reply that stays whole.
 
 ## 4. Real-model proof and installed checks
 
