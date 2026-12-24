@@ -345,11 +345,11 @@ def test_a_launcher_that_compares_nothing_is_served_nothing_and_told_so(on, monk
     the status reads as on a healthy first day. An upgrade replaces the door, and not the launcher."""
     asks = read_door_ingress.DoorUpstream._ask
 
-    async def of_0_259_0(door, request):
+    async def of_0_259_0(door, command, request):
         """The offer had no word of a comparison, and the reply had no sample."""
         for name in (read_door.COMPARES_HEADER, read_door.SAMPLE_HEADER):
             request.headers.pop(name.decode("ascii"), None)
-        return await asks(door, request)
+        return await asks(door, command, request)
 
     async def scenario():
         async with on:
