@@ -1087,7 +1087,7 @@ impl Reader<'_> {
     /// The derivation backlog is one the port reads: every waiting page records the id it claims
     /// (`derivation.claimants`, vault_store/derivation.py:197), and no more wait than
     /// `UNDERIVED_CAP`, past which Python refuses a read by id.
-    fn backlog_readable(&self) -> Result<(), Reason> {
+    pub(crate) fn backlog_readable(&self) -> Result<(), Reason> {
         if !self.has_column("store_derivation_queue", "claim")? {
             return Err(Reason::DerivationBehind);
         }

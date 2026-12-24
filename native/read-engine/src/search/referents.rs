@@ -375,6 +375,9 @@ fn entities(reader: &Reader, pages: &Pages, config: &Config) -> Result<Vec<Entit
         if pages.in_layer(&folder)? {
             return Err(Reason::PageUnported);
         }
+        if pages.behind()?.below(&folder) {
+            return Err(Reason::DerivationBehind);
+        }
         let rows: Vec<(String, String, Option<String>, bool, bool)> = reader
             .conn
             .prepare_cached(
