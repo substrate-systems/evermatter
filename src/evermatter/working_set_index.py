@@ -172,8 +172,6 @@ ANCHOR_KINDS: tuple[str, ...] = (
     "plan",
     "project",
 )
-#: The kind of an anchor that names one Planning item.
-PLAN_ANCHOR_KIND = "plan"  # nosemgrep: ep-word-literal -- a closed anchor kind that ANCHOR_KINDS declares
 #: The kind of an anchor that the project registry declares. It has no page of its own.
 PROJECT_ANCHOR_KIND = "project"
 #: The kind of an anchor that names one thing: the referents stage's kind.
@@ -2023,7 +2021,7 @@ def _held_store_manifests(vault_root: Path, paths: Collection[str]) -> tuple[Any
 
 
 def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Candidate]:
-    from . import planning, planning_values
+    from . import planning
 
     try:
         result = planning.query(
@@ -2041,7 +2039,6 @@ def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Can
     item_pages = _planning_item_pages(vault_root, manifest)
     writer = selected_writer(vault_root, manifest)
     signature = manifest.manifest_version.hash if writer is not None else _source_signature(Path(vault_root) / rel)
-    classes = planning_values.PlanningValues(Path(vault_root), server_side=True)
     out: list[_Candidate] = []
     for row in rows:
         values = row.get("values") if isinstance(row, Mapping) else None
@@ -2057,41 +2054,26 @@ def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Can
         # items filed together are complementary, and naming the collection
         # still selects every item in it.
         item_page = item_pages.get(str(values.get("plan_id") or "")) or None
+        kind_field = str(values.get("kind") or "").strip()
+        tags = _strings(values.get("tags"))
         out.append(
-            _plan_candidate(
-                values, title, classes,
+            _Candidate(
                 anchor_id=f"plan:{rel}#{normalize(title)}",
                 path=item_path or rel,
                 ref=item_page,
                 row_ref=_store_row_ref(manifest, values) if writer is not None and item_page in (None, rel) else "",
+                title=title,
+                kind="plan",
+                lifecycle=normalize(values.get("lifecycle") or "active") or "active",
+                signature=_signature(title, "", extra=(kind_field, *tags)),
+                aliases=(),
+                terms=terms_of(" ".join((title, kind_field, *tags))),
+                categories=("action",),
                 source_signature=(f"{signature}:{row.get('item_version', '')}" if writer is not None
                                   else f"{signature}:{normalize(title)}"),
             )
         )
     return out
-
-
-def _plan_candidate(values: Mapping[str, Any], title: str, classes: Any, **identity: Any) -> _Candidate:
-    """The anchor of one Planning item, from its values.
-
-    An item that is done or dropped keeps `lifecycle: active` until somebody archives it. Its anchor is archived at
-    once, so nothing lists the item as an open plan, and a turn that names it still finds it.
-    """
-    kind_field = str(values.get("kind") or "").strip()
-    tags = _strings(values.get("tags"))
-    lifecycle = normalize(values.get("lifecycle") or "active") or "active"
-    if classes.planning_class(values.get("status")) not in (None, "open"):
-        lifecycle = "archived"  # nosemgrep: ep-word-literal -- lifecycle is Planning's fixed set, not a vocabulary
-    return _Candidate(
-        **identity,
-        title=title,
-        kind=PLAN_ANCHOR_KIND,
-        lifecycle=lifecycle,
-        signature=_signature(title, "", extra=(kind_field, *tags)),
-        aliases=(),
-        terms=terms_of(" ".join((title, kind_field, *tags))),
-        categories=("action",),
-    )
 
 
 def _store_row_ref(manifest: Any, values: Mapping[str, Any]) -> str:
@@ -2611,25 +2593,16 @@ def records_manifests(
     )
 
 
-@dataclass
-class _Discovery:
-    """What one update found out about the collections of the store, for its write to record beside the stamp."""
-
-    #: Whether it could not read collections that a store owns (`store_unread`).
-    store_unread: bool = False
-    #: `record_governance.stored_plan_heads` from before the update read any collection, or None when it is unknown.
-    plan_heads: Mapping[str, str] | None = None
-
-
-#: THIS update's discovery. A box like `_PENDING_MANIFESTS` and for the same reason.
-_DISCOVERY: ContextVar[_Discovery | None] = ContextVar("exomem_working_set_discovery", default=None)
+#: Whether THIS update's discovery could not read collections that a store owns. A box like `_PENDING_MANIFESTS`
+#: and for the same reason; `_write` records it beside the freshness stamp (`store_unread`).
+_STORE_UNREAD: ContextVar[list[bool] | None] = ContextVar("exomem_working_set_store_unread", default=None)
 
 
 def _note_store_unread(unread: bool) -> None:
     """Hold whether this update's discovery missed store collections until its write records it."""
-    found = _DISCOVERY.get()
-    if found is not None:
-        found.store_unread = unread
+    box = _STORE_UNREAD.get()
+    if box is not None:
+        box[0] = unread
 
 
 def _note_discovered_manifests(manifests: Sequence[Any] | None) -> None:
@@ -2692,38 +2665,24 @@ _CATALOGUE_TABLES: tuple[str, ...] = (*(table for table, _columns in _ANCHOR_TAB
 _AnchorRows = tuple[frozenset[Any], ...]
 
 
-def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
-    """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`), and the
-    state of each Planning collection that it read (`plans_behind`). A build that missed some carried the rows of
-    before, so the states of before stand too."""
-    if found.store_unread:
+def _record_store_unread(conn: sqlite3.Connection, unread: bool) -> None:
+    """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`)."""
+    if unread:
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('store_unread', '1')")
-        return
-    conn.execute("DELETE FROM index_meta WHERE key = 'store_unread'")
-    if found.plan_heads is not None:
-        conn.execute(
-            "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('plan_heads', ?)",
-            (json.dumps(dict(found.plan_heads), sort_keys=True),),
-        )
+    else:
+        conn.execute("DELETE FROM index_meta WHERE key = 'store_unread'")
 
 
-def _begin_discovery(vault_root: Path) -> _Discovery:
-    """Install this update's own box for what its discovery finds, and return it.
+def _begin_discovery() -> list[bool]:
+    """Install this update's own box for what its discovery finds, and return the unread flag's box.
 
     Read at every publish point of the update. A fresh one per update is what keeps two concurrent updates
     of one vault out of each other's way, so it is never reset: the next update replaces it.
     """
-    from . import record_governance
-
     _PENDING_MANIFESTS.set([None])
-    found = _Discovery()
-    try:
-        # Before any item is read, so a commit during the build leaves the index behind and never ahead.
-        found.plan_heads = record_governance.stored_plan_heads(vault_root)
-    except Exception:  # noqa: BLE001 - the recorded states then stand, and a request asks for another build
-        log.debug("activation index: the Planning collections' states are unavailable", exc_info=True)
-    _DISCOVERY.set(found)
-    return found
+    unread_box = [False]
+    _STORE_UNREAD.set(unread_box)
+    return unread_box
 
 
 def _anchor_rows(
@@ -3207,25 +3166,6 @@ class WorkingSetIndex:
             return False
         return bool(row and row[0])
 
-    def plans_behind(self) -> frozenset[str]:
-        """The manifests of the Planning collections in the store that have a commit since the last build read them.
-
-        A commit to a collection moves no freshness key, so an index at the current key can still name an item as it
-        was, name one that is gone, or lack a new one. None is named while no build has read any, as on a host that
-        never gets a writer: every recall there would call the map old without end.
-        """
-        from . import record_governance
-
-        now = record_governance.stored_plan_heads(self.vault_root)
-        conn = self._connect()
-        if now is None or conn is None:
-            return frozenset()
-        row = conn.execute("SELECT value FROM index_meta WHERE key = 'plan_heads'").fetchone()
-        if row is None and self.store_unread():
-            return frozenset()
-        read = json.loads(row[0]) if row else {}
-        return frozenset(path for path in now.keys() | read.keys() if now.get(path) != read.get(path))
-
     def project_registry_hash(self) -> str:
         """Effective project registry this generation's anchors were built from."""
         conn = self._connect()
@@ -3369,7 +3309,7 @@ class WorkingSetIndex:
         restricted caller's own filter is its `asked`, so no page it may not see takes one of its reads.
 
         With `collections`, only they are compared: an index at a store's freshness key has every page as it is, but
-        that key covers no collection's manifest. The Planning items are always compared (`follow_the_plans`).
+        that key covers no collection's manifest.
         """
         from . import record_governance
 
@@ -3398,58 +3338,10 @@ class WorkingSetIndex:
                 entity_type=candidate.entity_type, relationship=candidate.relationship,
                 source_signature=candidate.source_signature,
             )
-        self._moved |= self._plans_now()
-
-    def follow_the_plans(self) -> None:
-        """From here on `anchors` of this reader gives each Planning item of the store as it is now.
-
-        An item that changed has its title and state of now. One that is gone or archived has no row. A new one has
-        none until the build.
-        """
-        self._moved = self._plans_now()
-
-    def _plans_now(self) -> dict[str, AnchorRow | None]:
-        """The rows of the Planning items that changed since the last build, by anchor id; None for one to leave out."""
-        from . import planning_values, record_governance, structured_collections
-
-        moved: dict[str, AnchorRow | None] = {}
-        classes = planning_values.PlanningValues(self.vault_root, server_side=True)
-        for path in sorted(self.plans_behind()):
-            named = []
-            for row in self._anchor_rows():
-                if row.kind == PLAN_ANCHOR_KIND and row.anchor_id.startswith(f"plan:{path}#"):
-                    item = structured_collections.parse_plan_ref(row.row_ref) if row.row_ref else None
-                    named.append((row, item[1] if item is not None else row.ref or ""))
-            now = record_governance.stored_plan_items(
-                self.vault_root, path, {name: row.source_signature.rpartition(":")[2] for row, name in named})
-            for row, name in named:
-                version, values = now.get(name, ("", None))
-                if version and values is None:
-                    continue  # the item is as the build read it
-                title = str((values or {}).get("title") or "").strip()
-                # Only a build reads the links of a title as the caller may see them.
-                # nosemgrep: ep-word-literal -- lifecycle is Planning's fixed set, not a vocabulary
-                if values is None or not title or "[[" in title or values.get("lifecycle") != "active":
-                    moved[row.anchor_id] = None
-                    continue
-                candidate = _plan_candidate(
-                    values, title, classes, anchor_id=row.anchor_id, path=row.path, ref=row.ref, row_ref=row.row_ref,
-                    source_signature=f"{row.source_signature.rpartition(':')[0]}:{version}",
-                )
-                moved[row.anchor_id] = replace(
-                    row, title=candidate.title, lifecycle=candidate.lifecycle, signature=candidate.signature,
-                    terms=candidate.terms, source_signature=candidate.source_signature,
-                )
-        return moved
 
     def _candidate_now(self, row: AnchorRow, signature: str) -> _Candidate | None:
         """What the page or manifest of `row` makes as it reads now; None when it is no anchor or cannot be read."""
-        from . import (
-            activation_conventions,
-            recall_policy,
-            record_governance,
-            structured_collections,
-        )
+        from . import activation_conventions, recall_policy, record_governance, structured_collections
         from .cli_ops import OpError
         from .collection_store.connection import CollectionStoreError
 
@@ -3729,7 +3621,7 @@ class WorkingSetIndex:
             )
             if carried is not None:
                 return carried
-        found = _begin_discovery(self.vault_root)
+        unread_box = _begin_discovery()
         observed: dict[str, Any] = {}
         # Shared inputs derive from the owner; external serves apply caller authorization.
         with principal.owner_local_producer(self.vault_root, "working_set_index"):
@@ -3760,7 +3652,7 @@ class WorkingSetIndex:
                         "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('freshness_key', ?)",
                         (freshness_stamp,),
                     )
-                _record_discovery(conn, found)
+                _record_store_unread(conn, unread_box[0])
                 generation = sidecar_store.bump_meta(conn, "generation")
                 vector_token = sidecar_store.read_meta_token(conn)
                 conn.commit()
@@ -3778,7 +3670,7 @@ class WorkingSetIndex:
             _publish_pending_manifests(self.vault_root, generation, token=vector_token)
             return {"anchors": base.anchor_count, "generation": generation, "vectors": len(plan.rows)}
         if not changed:
-            unchanged_token, report = self._settle_unchanged(conn, base, freshness_stamp, found)
+            unchanged_token, report = self._settle_unchanged(conn, base, freshness_stamp, unread_box[0])
             if unchanged_token == base.token:
                 self._remember_build(unchanged_token, observed, plan, candidates)
             else:
@@ -3805,7 +3697,7 @@ class WorkingSetIndex:
                     "('freshness_key', ?)",
                     (freshness_stamp,),
                 )
-            _record_discovery(conn, found)
+            _record_store_unread(conn, unread_box[0])
             conn.execute(
                 "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
                 "('learned_alias_rejected', ?)",
@@ -3882,14 +3774,14 @@ class WorkingSetIndex:
                 _BUILT.popitem(last=False)
 
     def _settle_unchanged(
-        self, conn: sqlite3.Connection, base: _AppliedCatalogue, freshness_stamp: str | None, found: _Discovery
+        self, conn: sqlite3.Connection, base: _AppliedCatalogue, freshness_stamp: str | None, store_unread: bool
     ) -> tuple[tuple[int, int, int], dict[str, Any]]:
         """Record the freshness key of an update that found the catalogue as `base` left it, and publish.
 
         The vault did not move, so the rows and the generation must not either; only the stamp advances, so
         the next request stops asking. Returns the sidecar's token after it and the update's report.
         """
-        self._stamp(conn, freshness_stamp, found)
+        self._stamp(conn, freshness_stamp, store_unread=store_unread)
         token = sidecar_store.read_meta_token(conn)
         if token == base.token:
             self._keep_applied(base)
@@ -3909,8 +3801,8 @@ class WorkingSetIndex:
     ) -> dict[str, Any] | None:
         """The report of an update that read nothing again because nothing it reads has moved, else None.
 
-        In store mode most commits that move the store revision, which the freshness key is made of, change
-        no knowledge-base page, and a collection commit itself moves no revision. A build that finds the
+        In store mode every commit moves the store revision the freshness key is made of, yet most of them
+        (a record appended, a view reconciled) change no knowledge-base page, and a build that finds the
         rows as they are costs a walk of the whole corpus. This update asks the change log which pages
         commits named since the last write (`_patched_listing`) and, when it names none this walk lists,
         checks the rest of what that write read (`_BuildInputs`) and only stamps the new key. It leaves the
@@ -3941,14 +3833,14 @@ class WorkingSetIndex:
         if patched is None or patched[2]:
             return None
         listing = patched[0]
-        found = _begin_discovery(root)
+        unread_box = _begin_discovery()
         with principal.owner_local_producer(root, "working_set_index"):
             collections = _collection_candidates(root, carried=self._carried_candidates)
         foreground_priority.check_cancelled()
         # The same sidecar still: another writer's commit during the reads above is not covered by them.
         if collections != held.collections or sidecar_store.read_meta_token(conn) != token:
             return None
-        settled, report = self._settle_unchanged(conn, base, freshness_stamp, found)
+        settled, report = self._settle_unchanged(conn, base, freshness_stamp, unread_box[0])
         if settled != token:
             self._forget_build()
             return report
@@ -4287,8 +4179,8 @@ class WorkingSetIndex:
                 (plan.fingerprint,),
             )
 
-    def _stamp(self, conn: sqlite3.Connection, freshness_stamp: str | None, found: _Discovery) -> None:
-        """Record the freshness key and what the build found of the store's collections, without touching the
+    def _stamp(self, conn: sqlite3.Connection, freshness_stamp: str | None, *, store_unread: bool) -> None:
+        """Record the freshness key and whether the build missed store collections, without touching the
         write generation."""
         try:
             if freshness_stamp is not None:
@@ -4297,7 +4189,7 @@ class WorkingSetIndex:
                     "('freshness_key', ?)",
                     (freshness_stamp,),
                 )
-            _record_discovery(conn, found)
+            _record_store_unread(conn, store_unread)
             conn.commit()
         except sqlite3.Error:
             log.debug("activation index freshness stamp could not be written", exc_info=True)

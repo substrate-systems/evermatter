@@ -72,6 +72,17 @@ struct Ledger {
     manifest: Arc<Manifest>,
 }
 
+impl Ledger {
+    /// Record the collection once, for the door to decide the release of each entry that names it.
+    fn record(&self, records: &mut Vec<Record>) {
+        if records.iter().any(|record| record.unit == self.id) {
+            return;
+        }
+        let (path, unit) = (self.path.clone(), self.id.clone());
+        records.push(Record { path, unit, revision: self.revision, fragment: String::new(), whole: false });
+    }
+}
+
 /// The `evidence` of a lead whose own title or alias the turn spells.
 const NAMED: &str = "exact_alias";
 
@@ -272,6 +283,7 @@ impl Rules {
                 let cites = (ledger.id.clone(), subject.field.clone());
                 if !full {
                     entries.push(maker.capped(&head, cites));
+                    ledger.record(&mut records);
                     continue;
                 }
                 let named = ledger.manifest.method.as_ref().ok_or(Reason::CollectionShape)?;
@@ -300,15 +312,7 @@ impl Rules {
                     None => None,
                 };
                 entries.push(maker.entry(&head, cites, read.columns, subject, found)?);
-                if !records.iter().any(|record: &Record| record.unit == ledger.id) {
-                    records.push(Record {
-                        path: ledger.path.clone(),
-                        unit: ledger.id.clone(),
-                        revision: ledger.revision,
-                        fragment: String::new(),
-                        whole: false,
-                    });
-                }
+                ledger.record(&mut records);
             }
         }
         Ok((entries, records, visits))

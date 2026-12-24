@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import zipfile
 from base64 import urlsafe_b64encode
@@ -1004,6 +1005,16 @@ def test_uv_stderr_tail_scrubs_a_url_login_that_is_not_escaped(login: str) -> No
     tail = service_upgrade._uv_stderr_tail(f"error: https://{login}@index.example/simple does not answer".encode())
     assert "inven" not in tail and "ted" not in tail and "word" not in tail
     assert tail.startswith("error: https://") and tail.endswith("@index.example/simple does not answer")
+
+
+def test_uv_stderr_tail_looks_at_each_word_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a failed upgrade that hangs on one long word with many schemes and no login."""
+    from evermatter import service_upgrade
+
+    monkeypatch.setattr(service_upgrade, "scrub_text", lambda text: (text, 0))
+    began = time.process_time()
+    assert service_upgrade._uv_stderr_tail(b"a://" * 16_000)
+    assert time.process_time() - began < 1
 
 
 def test_uv_stderr_tail_keeps_a_line_without_a_login() -> None:
