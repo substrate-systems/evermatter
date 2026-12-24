@@ -212,7 +212,7 @@ pub fn draft<'a>(
     let units = units(&page)?;
     require(side.id == id && !units.is_empty(), PageUnported)?;
 
-    let (route, basis) = rules.routing.advice(store, &page, &side, &units, rules)?;
+    let (route, basis) = rules.routing.advice(store, &page, &side, &units, inputs, rules)?;
     let linked = if related.1.is_empty() { connecting(store, &page, rules, names.names())? } else { 0 };
     let is_connected = older.is_some() || !related.1.is_empty() || linked > 0;
     require(is_connected || call.reason.is_some(), PageUnported)?;

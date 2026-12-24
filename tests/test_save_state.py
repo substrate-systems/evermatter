@@ -247,6 +247,30 @@ def test_the_engine_gets_no_vault_whose_pages_it_reads_otherwise(words, is_as_sh
     assert save_state_notes._reads_as_shipped(language) is is_as_shipped
 
 
+@pytest.mark.parametrize(("definition", "is_known"), [
+    ({}, True),
+    ({"traits": ["position"], "teach": "What the sky did that day.", "skill": "sky-watch"}, True),
+    ({"traits": ["standing"]}, True),
+    ({"traits": ["standing", "page_claim"]}, False),
+    ({"traits": ["question"]}, False),
+    ({"aliases": ["sky"]}, False),
+    ({"scope": {"projects": ["burrows"]}}, False),
+    ({"scope": {"page_types": ["insight"]}}, False),
+    ({"status": "deprecated", "replaced_by": "fact"}, False),
+])
+def test_the_engine_gets_a_category_of_the_vault_only_when_it_reads_it_as_python_does(definition, is_known):
+    """Catches a unit that the engine files under a category which Python reads otherwise on some page or by some name."""
+    language = semantic_language_registry.load_registry(proposal={"schema_version": 1, "kinds": {}, "categories": {
+        "weather": {"description": "What the sky did", **definition}}})
+    assert not language.findings
+
+    known, others = save_state_notes._own_categories(language)
+
+    assert (known, others) == (({"weather"}, []) if is_known else (set(), sorted({"weather", *definition.get("aliases", [])})))
+    named = save_state_notes._categories(language, known).get("weather")
+    assert named == (["weather", "extension"] if is_known else None)
+
+
 def test_a_kind_that_the_vault_adds_sends_its_next_save_to_python(door):
     """Catches a vault that still goes to the engine after its owner gave it a kind of its own."""
     assert door.settled()["is_sound"]

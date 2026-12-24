@@ -1,0 +1,139 @@
+"""The engine saves notes under the categories that a vault adds, as Python does, or gives the call back.
+
+Python's reading of the registry is the measure. The calls below run in a vault with invented categories of each kind, and
+the engine plans and answers each one as Python does, or gives it back by its name, in the way of `test_note_plans.py`.
+The service then stores and answers the case of `write_conformance/cases_own_categories.py` as Python does, in every table.
+
+Run it as `test_note_plans.py`, with the engine that ``EVERMATTER_READ_ENGINE_BINARY`` names for the service.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+import test_note_plans as plans
+from test_note_plans import (
+    ADD,
+    CREATE,
+    EDIT,
+    Step,
+    add,
+    assessed,
+    binary,
+    change,
+    claimed,
+    corrected,
+    note,
+    page,
+    reworded,
+)
+from write_conformance import cli, served
+from write_conformance.cases_own_categories import CASES, OTHERS, registered
+
+__all__ = ["binary"]  # a fixture of that module
+
+pytestmark = pytest.mark.timeout(1500)
+UNITS = "\n\n## Observations\n"
+#: A page whose lines all stand under categories that the engine knows, and a heading with the word of one of them.
+GAUGE = f"{UNITS}- [low_water] Two feet #harbor ^gauge\n- [ebb_mark] Three marks\n\n## Proof\n\nThe chart is wet."
+#: Each spelling of a category that only Python judges.
+LEFT = [*OTHERS, "flood"]
+
+
+def own() -> list[Step]:
+    return [(tool, arguments, None) for tool, arguments in registered(0)]
+
+
+#: What the engine makes of each call, by the tool: an equal plan, or the reason that it gives.
+CALLS: dict[str, dict[str, list[Step]]] = {
+    ADD: {
+        "known": [
+            *own(), note("Gauge pier", "Seen from the pier."),
+            add("Gauge pier", "It stood at two feet", category="low_water"),
+            add("Gauge pier", "Slack for an hour", category=["Slack Water", "finding"], tags=["harbor"]),
+            add("Gauge pier", "The ebb left marks", category=["finding", "ebb mark", "barnacle"], as_of="2026-02-01"),
+            add("Gauge pier", "The chart is wet", category="proof", kind="hypothesis", verdict="Confirmed"),
+            add("Gauge pier", "A line of a shipped category"),
+        ],
+        # Python takes the first call. The page then holds the unit, so each later save of it is Python's too.
+        "given_back": [step for word in LEFT for step in (
+            note(f"Pier of {word}", "Seen from the pier."),
+            add(f"Pier of {word}", "One mark", "page_unported", category=word),
+            add(f"Pier of {word}", "Another mark", "page_unported"))],
+    },
+    CREATE: {
+        "known": [
+            *own(), page("Gauge pier", units=GAUGE),
+            page("Slack pier", units=f"{UNITS}- [Slack Water, finding, barnacle] An hour"),
+        ],
+        "given_back": [page(f"Pier of {word}", units=f"{UNITS}- [{word}] One mark", back="page_unported") for word in LEFT],
+    },
+    EDIT: {
+        "known": [
+            *own(), note("Gauge pier", "Seen from the pier.", GAUGE),
+            reworded("Gauge pier", "Seen", "Heard"),
+            reworded("Gauge pier", "[ebb_mark] Three", "[slack water] Two"),
+            change("Gauge pier", "set_tags", tags=["quay"]),
+            corrected("Gauge pier", "gauge", "Three feet"),
+            corrected("Gauge pier", "gauge", "Three feet", category="ebb_mark"),
+            claimed("Gauge pier", "gauge", "Four feet", category="low_water"),
+            assessed("Gauge pier", span="Two marks", check_by="2026-02-03", kind="hypothesis"),
+        ],
+        "given_back": [step for word in LEFT for step in (
+            note(f"Pier of {word}", "Seen from the pier."),
+            reworded(f"Pier of {word}", "[finding]", f"[{word}]", "page_unported"))],
+    },
+}
+STEPS = {tool: {case: {at: back for at, (used, _, back) in enumerate(steps) if used == tool} for case, steps in calls.items()}
+         for tool, calls in CALLS.items()}
+
+
+@pytest.mark.parametrize("tool", CALLS)
+@pytest.mark.parametrize("layout", plans.LAYOUTS)
+def test_the_calls_are_planned_as_python_plans_them_or_given_back(
+    binary: str, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, layout: str, tool: str,
+) -> None:
+    """Catches a category of the vault that the answer calls unknown, a unit that Python files elsewhere or warns of, and
+    a call that comes back under another name. One test for all of a tool's calls, since one recording serves them."""
+    monkeypatch.setattr(plans, "CALLS", CALLS)
+    monkeypatch.setattr(plans, "STEPS", STEPS)
+    made = plans.recorded(binary, tmp_path_factory, layout, tool)
+
+    def captures(_layout: str, _tool: str) -> dict[tuple[str, int], dict[str, Any]]:
+        return made
+
+    plans.test_every_call_of_the_cases_is_compared(captures, layout, tool)
+    faults = []
+    for (case, step), call in made.items():
+        proofs = [plans.test_a_call_is_planned_as_python_plans_it_or_given_back]
+        if STEPS[tool][case][step] is None:
+            assert "plan" in call, f"Python itself saves nothing in {case} {step}: {call['error']} {call['reply']}"
+            proofs.append(plans.test_the_stored_result_is_pythons_apart_from_its_advice)
+        for proof in proofs:
+            try:
+                proof(captures, layout, tool, case, step)
+            except (AssertionError, KeyError) as fault:
+                faults.append(f"{case} {step} {call['args']}: {fault!r}")
+                break
+    assert not faults, "\n\n".join(faults)
+
+
+@pytest.mark.parametrize("layout", plans.LAYOUTS)
+@pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine")
+def test_the_service_stores_and_answers_the_case_as_python_does(
+    layout: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Catches a wrong row of a unit under a category of the vault, which no plan shows, and a save that the engine
+    leaves to Python although it knows each category of the page."""
+    asked = [part for case in CASES for part in ("--case", case.id)]
+    cli.main(["--candidate", "served", *asked, "--layout", layout, "--out", str(tmp_path)])
+    board = json.loads((tmp_path / "conformance.json").read_text(encoding="utf-8"))
+    assert (board["different"], board["broken"]) == (0, []), "\n".join(capsys.readouterr())
+    made = board["layouts"][layout]["commits"]
+    saves = [step for case in CASES for step in case.steps if step.tool in CALLS]
+    assert made.pop("core") >= len(saves), made  # the save of the categories may be the engine's too
+    assert not [reason for reason in made if any(tool in reason for tool in CALLS)]

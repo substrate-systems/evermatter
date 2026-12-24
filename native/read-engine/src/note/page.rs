@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension};
 
 use super::entity::Kind;
-use super::rules::{Class, NoteType, Rules};
+use super::rules::{Class, Known, NoteType, Rules};
 use super::{back, require};
 use crate::derive::inputs::{Direction, Inputs, Place};
 use crate::derive::interpret::{number, recognised};
@@ -263,6 +263,17 @@ pub fn kind<'r>(unit: &Unit, inputs: &'r Inputs, rules: &'r Rules) -> Option<&'r
         Form::Compact => Some(&inputs.compact_kind),
         Form::Rich => rules.kinds.get(&unit.kind).map(String::as_str),
     }
+}
+
+/// The category that each spelling of the unit names, the first one first. A heading that names none in a row, and whose
+/// words no registry holds as one, has that of its kind (`semantic_units._selected_category`).
+pub fn categories<'r>(unit: &'r Unit, inputs: &'r Inputs, rules: &'r Rules) -> Result<Vec<&'r str>, Refusal> {
+    let is_of_its_kind = unit.form == Form::Rich && unit.metadata.get("category").is_none();
+    let named = |(_, key): &'r (String, String)| match rules.category(key)? {
+        (_, Known::Open) if is_of_its_kind => kind(unit, inputs, rules),
+        (name, _) => Some(name),
+    };
+    unit.categories.iter().map(named).collect::<Option<_>>().ok_or_else(|| back(PageUnported))
 }
 
 /// What tells whether a unit changed: of its own words for a named one, and of its place among equals for another.

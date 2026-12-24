@@ -37,6 +37,7 @@ from . import (
     memory_schema,
     note_types,
     page_fields,
+    positions,
     project_keys,
     record_governance,
     relation_endpoints,
@@ -52,6 +53,7 @@ from . import (
     sensitivity_classes,
     source_corrections,
     source_custody,
+    standing_rules,
     structure_promotion,
     structured_collections,
     tag_variants,
@@ -94,16 +96,32 @@ def _dated_kind(language: semantic_language_registry.SemanticLanguageRegistry) -
 def _reads_as_shipped(language: semantic_language_registry.SemanticLanguageRegistry) -> bool:
     """Whether the engine reads this vault's pages as Python does: it knows only the shipped kinds, labels and traits.
 
-    Categories that the vault adds change nothing here, because the state names them (`own_categories`).
+    Categories that the vault adds change nothing here, because the state names each of them (`_own_categories`).
     """
     own = (language.kinds, language.kind_label_entries, language.category_trait_entries, *language.label_entries.values())
     return not language.findings and not any(own)
 
 
-def _categories(language: semantic_language_registry.SemanticLanguageRegistry) -> dict[str, list[str]]:
-    """Each known spelling of a category, with the category it names and how."""
+def _own_categories(language: semantic_language_registry.SemanticLanguageRegistry) -> tuple[set[str], list[str]]:
+    """The categories of the vault that the engine knows as Python does, and the spellings of all others.
+
+    A category is known when it is active, holds for every page, has one name, and has only traits that the engine's part
+    of a save does not read. Another trait may change the claim by which its page is compared with other pages.
+    """
+    unread = {positions.TRAIT, standing_rules.TRAIT}
+    known = {
+        key for key, definition in language.categories.items()
+        if language.resolve_category(key).status == "extension" and not definition.aliases and definition.traits <= unread
+    }
+    return known, sorted({*language.categories, *language.category_aliases} - known)
+
+
+def _categories(
+    language: semantic_language_registry.SemanticLanguageRegistry, own: set[str],
+) -> dict[str, list[str]]:
+    """Each known spelling of a category, with the category it names and how. ``own`` holds those that the vault adds."""
     found = {label: language.resolve_category(label)
-             for label in {*language.core_categories, *language.core_category_aliases}}
+             for label in {*language.core_categories, *language.core_category_aliases, *own}}
     return {label: [str(resolution.resolved), resolution.status] for label, resolution in found.items()}
 
 
@@ -525,6 +543,7 @@ def rules(vault_root: Path) -> dict[str, object]:
     """What the registries and the layout say, whatever the store holds."""
     language, relations = semantic_language_registry.load_registry(vault_root), relation_registry.load_registry(vault_root)
     own_relations, basis = _own_relations(relations), note_types.Basis(vault_root)
+    known_categories, other_categories = _own_categories(language)
     statuses = registry.load(lifecycle_statuses.SPEC, None).entries
     manifest = activation_manifest.manifest_path(vault_root)
     return {
@@ -540,8 +559,8 @@ def rules(vault_root: Path) -> dict[str, object]:
             "relation": unit_edges.supersession_edge(relations, "")[0],
             "relations": sorted(relations.keys_with("replaces")),
         },
-        "categories": _categories(language),
-        "own_categories": sorted({*language.categories, *language.category_aliases}),
+        "categories": _categories(language, known_categories),
+        "own_categories": other_categories,
         "relations": _relations(relations),
         "own_relations": own_relations,
         # `source_closure._eligible_path`.

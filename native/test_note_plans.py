@@ -273,6 +273,18 @@ CALLS[ADD] = {
         note("Barnacle pier", "Intro.", UNIT + "".join(f"\n- [barnacle {n}] Kind {n}" for n in range(9))),
         add("Barnacle pier", "One more", category=["finding", "barnacle ten"]),
     ],
+    # The words of a heading that name a kind and no category file its unit under that kind: in the counts of the answer,
+    # and for a collection that claims pages by their category.
+    "heading_words": [
+        note("Worded pier", "Seen from the pier.", "\n\n## Results\n\nIt stayed lit.\n\n## Todo\n- tags: harbor\n\nTrim it."),
+        add("Worded pier", "The lamp is trimmed"),
+        declared("Quay results", 2, """claims:
+  terms: [sounding]
+  match: {category: [result], tags: [sounding]}
+"""),
+        change_of(note("Sounded pier", "Seen from the pier.", "\n\n## Results\n\nFour fathoms."), tags=["sounding"]),
+        add("Sounded pier", "Five fathoms", "surface"),
+    ],
     # A relation within one note both leaves and enters it. The engine leaves the making of one to Python.
     "own_relation": [
         add(FOG, "Fog again", "args_unported", relation=("depends_on", FOG)),
@@ -503,6 +515,7 @@ CALLS[CREATE] = {
         # The answer counts the units by their kinds, whatever word of a kind the heading has.
         page("Headed pier", "Intro.", units="\n\n## Decisions\n- category: requirement\n\nKeep the quay lit.\n\n"
              "## Finding\n- category: finding\n\nIt is lit.\n\n## DECISION:\n- category: requirement\n\nKeep it so.\n"),
+        page("Worded pier", "Intro.", units="\n\n## Claims\n\nThe quay is dry.\n\n## Open threads\n\nWho dried it?\n"),
         page("Barnacle pier", units=UNIT + "".join(f"\n- [barnacle {n}] Kind {n}" for n in range(9))),
         page("Fenced pier", "Intro.\n\n```\n[[No such page]]\n# not a head\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |"),
         page("Carriage pier", "Line one\r\nline two", back="args_unported"),

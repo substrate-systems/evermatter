@@ -36,7 +36,7 @@ pub struct Rules {
     pub replacement: Replacement,
     /// Each known spelling of a category, with the category it names and how.
     categories: BTreeMap<String, (String, Known)>,
-    /// The spellings that the vault adds, whose reach the engine does not know.
+    /// The spellings that the vault adds and Python alone judges (`save_state_notes._own_categories`).
     own_categories: BTreeSet<String>,
     pub relations: BTreeMap<String, Relation>,
     /// The spellings of relations to which the vault gives a meaning of its own.
@@ -196,6 +196,8 @@ impl Finding {
 pub enum Known {
     Core,
     Alias,
+    /// The vault adds it, for every page and under this one name.
+    Extension,
     /// No registry holds it. It names itself, and a review may take it up.
     Open,
 }
@@ -205,6 +207,7 @@ impl Known {
         match self {
             Known::Core => "core",
             Known::Alias => "alias",
+            Known::Extension => "extension",
             Known::Open => "open",
         }
     }
@@ -270,7 +273,7 @@ pub enum Class {
 }
 
 impl Rules {
-    /// The category that a normalized spelling names, and how. None where a vocabulary of the vault decides.
+    /// The category that a normalized spelling names, and how. None where only Python can say.
     pub fn category<'a>(&'a self, key: &'a str) -> Option<(&'a str, Known)> {
         match self.categories.get(key) {
             _ if self.own_categories.contains(key) => None,
