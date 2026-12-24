@@ -22,6 +22,7 @@ from . import (
     note_types,
     procedure_approval,
     procedure_approval_operation,
+    read_engine_client,
     reserved_paths,
     semantic_blocks,
     semantic_index,
@@ -49,6 +50,8 @@ def approvals_frame_state(vault_root: Path) -> dict[str, Any]:
             "folders": managed_join(procedure_approval.LEDGER_DIRNAME).split("/"),
         },
         "key": {"anchor": str(route.trust_root), "folders": list(route.held_relative.parts[:-1])},
+        # Python opens the key only from an anchor that it can hold, so the engine may too.
+        "key_held_fs": read_engine_client.held_fs_available(route.trust_root),
         "key_file": route.held_relative.name,
         "temporary": held_fs.PUBLISH_TEMP_PREFIX,
         "entry_limit": procedure_approval._ENTRY_LIMIT_BYTES,  # noqa: SLF001
@@ -108,8 +111,11 @@ def _stated(root: Path) -> dict[str, Any] | None:
     language = semantic_language_registry.load_registry(root)
     if types.loaded_dependency()[0] == registry.UNAVAILABLE or statuses.findings or language._has_error_findings():  # noqa: SLF001
         return None
-    _fingerprint, tiers, fail_closed = access._policy_state(root)  # noqa: SLF001
-    if fail_closed:
+    # As in the read part (`read_engine_client._access_frame`): the stamp first, so that a file that changes after it
+    # differs from that part's stamp, and the rules of the file itself.
+    stamp = access.policy_file_stamp(root)
+    _fingerprint, tiers, fail_closed = access.unbounded_policy_state(root)
+    if fail_closed or not (isinstance(stamp, tuple) or stamp == access.MISSING_POLICY_FINGERPRINT):
         return None
     return {
         "parser": semantic_index.PARSER_VERSION,
@@ -117,6 +123,7 @@ def _stated(root: Path) -> dict[str, Any] | None:
         "compact_kind": semantic_kinds.compact_kind(),
         "max_categories": semantic_units.MAX_CATEGORIES,
         "managed_prefix": managed_join(""),
+        "access": list(stamp) if isinstance(stamp, tuple) else None,
         "readonly": list(layout.read_selectors(tuple(tiers["readonly"]))),
         "append_only": sorted(access.append_only_areas()),
         "unplaced_names": ["index.md", "log.md"],  # nosemgrep: ep-word-set -- the two file names in activation.structurally_placed
