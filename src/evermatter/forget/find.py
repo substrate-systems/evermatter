@@ -6,7 +6,7 @@ import hashlib
 import re
 import threading
 import time
-from collections import Counter, OrderedDict
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,7 @@ MAX_WORDINGS = 10
 _REPLY_RESERVE_SECONDS = request_budget.DELIVERY_RESERVE_SECONDS + 5.0
 _WAIT_SECONDS = 600.0
 _RUNS_KEPT = 4
+_FINISHED_KEPT_SECONDS = 1800.0
 _ROOM_FOR_NUMBERS = 500
 _MARK_RE = re.compile(
     r"(?P<run>[0-9a-f]{16}):(?P<full>p?)(?P<place>\d{1,9}):(?P<item>\d{1,9}):(?P<offset>\d{1,9}):(?P<check>[0-9a-f]{16})", re.ASCII)
@@ -88,22 +89,38 @@ def _start_again(message: str) -> OpError:
     )
 
 
-#: The searches that a later call can go on with, the last used one last. They are lost with the process.
-_runs: OrderedDict[str, Run] = OrderedDict()
+#: The searches that a later call can go on with. They are lost with the process.
+_runs: dict[str, Run] = {}
 _runs_lock = threading.Lock()
+_sweeper: threading.Timer | None = None
+
+
+def _sweep() -> None:
+    """Drop each finished search that nobody asked for in half an hour, and look again while one is kept."""
+    global _sweeper
+    with _runs_lock:
+        old = time.monotonic() - _FINISHED_KEPT_SECONDS
+        for name in [name for name, run in _runs.items() if run.ties.done and run.asked_at <= old]:
+            del _runs[name]
+        _sweeper = None
+        if _runs:
+            _sweeper = threading.Timer(_FINISHED_KEPT_SECONDS / 6, _sweep)
+            _sweeper.daemon = True
+            _sweeper.start()
 
 
 def _run(asked: str, name: str) -> Run | None:
     with _runs_lock:
         if not name:
-            run = Run(asked)
+            run = Run(asked, asked_at=time.monotonic())
+            while len(_runs) >= _RUNS_KEPT:
+                # A finished search can be made again, and one that still runs would lose what it has read.
+                del _runs[min(_runs, key=lambda name: (not _runs[name].ties.done, _runs[name].asked_at))]
             _runs[run.name] = run
-            while len(_runs) > _RUNS_KEPT:
-                _runs.popitem(last=False)
             return run
         run = _runs.get(name)
         if run is not None and run.asked == asked:
-            _runs.move_to_end(name)
+            run.asked_at = time.monotonic()
             return run
     return None
 
@@ -137,6 +154,8 @@ def _find(vault_root: Path, wordings: Sequence[str], known: tuple[str, ...], nex
         raise _start_again("A text of the list has changed since its last part.") from None
     finally:
         run.lock.release()
+        if _sweeper is None:
+            _sweep()
 
 
 def _answer(
@@ -149,8 +168,7 @@ def _answer(
     started = time.monotonic()
     words, places = Wordings(wordings, look), Places(vault_root)
     scan = Scan(run, words, places, clock)
-    # A text that was too slow to show beside the reading gets a call of its own.
-    complete = run.ties.done if run.slow is not None else scan.go(known)
+    complete = scan.go(known)
     # What was kept for the reply may be used now.
     clock.moved = False
     at = Position(int(mark["place"]), int(mark["item"]), int(mark["offset"])) if mark else Position()
@@ -181,16 +199,28 @@ def _answer(
     listed = answer["to_read"]
     if mark is not None and mark["full"]:
         return _in_full(part, run, at, mark["check"], answer)
-    after = part.fill(at, check=mark["check"] if mark else "", complete=complete)
+    try:
+        if scan.homes.closed and (run.places or run.ties.items):
+            # Where the pages stand now is learned before the first text, and the next call goes on with it.
+            scan.homes.pages()
+        after = part.fill(at, check=mark["check"] if mark else "", complete=complete)
+    except Stopped:
+        after = at
+    run.handed = max(run.handed, after.place + (after.offset > 0))
     answer["found"], listed["texts"], answer["found_not_shown"] = part.found, part.to_read, len(run.places) - after.place
     answer["diagnostics"]["places"] = part.references
     if complete:
-        listed["not_read"] = len(run.ties.items) - after.item
-    if not complete or answer["found_not_shown"] or listed["not_read"]:
+        listed["not_read"] = len(run.ties.items) - after.item + sum(number < after.item for number in run.withheld)
+        if run.withheld:
+            answer["notes"].append(reply.KEPT_BACK)
+    if not complete or answer["found_not_shown"] or after.item < len(run.ties.items):
         listed["next"] = f"{run.name}:{after.place}:{after.item}:{after.offset}:{part.going_on[:16] or _check(run, after)}"
     elif not any("full" in entry for entry in part.found):
         answer["next_steps"] = reply.steps(more=False)
-    answer["diagnostics"]["not_checked_paths"] = part.paths(list(run.unread))
+    try:
+        answer["diagnostics"]["not_checked_paths"] = part.paths(list(run.unread))
+    except Stopped:
+        pass
     return answer
 
 
@@ -213,11 +243,10 @@ def _check(run: Run, at: Position) -> str:
 
 
 def _notes(words: Wordings, known: tuple[str, ...], run: Run, *, complete: bool, counted: bool) -> list[str]:
-    notes = [reply.NO_LINK]
+    notes = [reply.NO_LINK, *([reply.DELETED_ROWS] if run.databases else [])]
     if words.short:
-        numbers = ", ".join(map(str, words.short))
         notes.append(
-            f"Wording {numbers} is very short, so it finds many places. Many of them can be other words that contain it, "
+            f"Wording {reply.numbers(words.short)} is very short, so it finds many places. Many of them can be other words that contain it, "
             "and files that are no text were not searched for it."
         )
     if not counted:
@@ -227,6 +256,8 @@ def _notes(words: Wordings, known: tuple[str, ...], run: Run, *, complete: bool,
             "The search stopped early. The files that it did not reach are counted under not_checked, and linked texts can "
             "still be missing. Call again with `next` from to_read: the search goes on from the last place read."
         )
-    elif missing := [str(number) for number in range(1, len(known) + 1) if number not in run.ties.met]:
-        notes.append(f"Known page {', '.join(missing)} was not found. Check its reference or path.")
+        return notes
+    notes.append(reply.LAST_LOOK)
+    if missing := [number for number in range(1, len(known) + 1) if number not in run.ties.met]:
+        notes.append(f"Known page {reply.numbers(missing)} was not found. Check its reference or path.")
     return notes

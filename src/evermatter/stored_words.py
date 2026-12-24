@@ -16,7 +16,25 @@ from pathlib import Path
 
 
 @dataclass(frozen=True, slots=True)
+class Home:
+    """How an entry of a store leads to the page or collection that its text belongs to.
+
+    Each way gives memory references, which are followed to where that page stands now, or paths. A store
+    without any says that nothing leads to a page: its text is not shown while a folder is closed.
+    """
+
+    #: Fields of a document or columns of a row, with a dot before a field inside another one.
+    fields: tuple[str, ...] = ()
+    #: Columns whose value the database itself turns into references or paths, each with the query that does it.
+    lookups: tuple[tuple[str, str], ...] = ()
+    #: What the path of the file says.
+    named: Callable[[str], tuple[str, ...]] | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class StoredWords:
+    #: Every owner has to say it, so that no new store shows the text of a closed folder.
+    home: Home
     #: The store's id in the reserved-path registry, for a store that has one.
     family: str = ""
     #: Else the role of its folder, one of the roles below, and its files there.
@@ -26,8 +44,8 @@ class StoredWords:
     kind: str = ""
     #: Columns and fields that hold a key or a token. In a table of names and values, such a name hides its row.
     secrets: tuple[str, ...] = ()
-    #: The field that names the page whose text an entry holds. The text of a page in a closed folder stays closed.
-    page: str = ""
+    #: A database whose rows the record store's own modules decode.
+    records: bool = False
     #: The field that names the memory an entry belongs to, and whether such a value means the memory at a path.
     memory: str = ""
     is_memory: Callable[[str, Path], bool] | None = None

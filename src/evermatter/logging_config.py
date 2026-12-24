@@ -13,7 +13,7 @@ from queue import Full, Queue
 
 from . import machine_paths
 from .log_events import JsonLinesFormatter
-from .stored_words import LOGS, StoredWords
+from .stored_words import LOGS, Home, StoredWords
 
 # Windows cannot share a single RotatingFileHandler across processes (the
 # rename-on-rotate step fails when another process holds the file open), and
@@ -40,6 +40,7 @@ def _logged_for(value: str, vault_root: Path) -> bool:
 #: Every log of the program lies in this folder. Only the log of activations says which memory a line is about.
 STORED_WORDS = StoredWords(
     folder=LOGS, files=("*.log", "*.log.*", "*.jsonl", "*.jsonl.*"), memory="vault_hash", is_memory=_logged_for,
+    home=Home(("written_path", "path")),
 )
 _HTTP_LOG_DRAIN_SECONDS = 0.5
 

@@ -12,13 +12,17 @@ from typing import TYPE_CHECKING
 from .. import context_refs, memory_refs, reserved_paths
 from ..cli_ops import OpError
 from ..governance import trusted_views
-from ..stored_words import StoredWords
+from ..stored_words import Home, StoredWords
 
 if TYPE_CHECKING:
     from .unit_anchors import AliasRebinding
 
 UnitLocator = tuple[str, str, str | None]
-STORED_WORDS = StoredWords(family=reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID)
+STORED_WORDS = StoredWords(
+    family=reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID,
+    # The file stands beside its page and carries the page's name.
+    home=Home(named=lambda path: (path[:-len(reserved_paths.RELATIONS_FILE_SUFFIX)],)),
+)
 
 
 def unit_source(tx: Connection) -> str:

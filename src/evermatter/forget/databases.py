@@ -12,6 +12,8 @@ import hashlib
 import os
 import re
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
@@ -27,8 +29,13 @@ if TYPE_CHECKING:
 SIDECARS = ("-wal", "-shm", "-journal")  # nosemgrep: ep-word-set -- SQLite fixes these file endings.
 #: File endings under which a file that SQLite refuses is a damaged database and no other kind of file.
 _SUFFIXES = (".sqlite", ".sqlite3", ".db")  # nosemgrep: ep-word-set -- Customary file endings of one file format.
+#: How SQLite begins the two side files whose changes it reads itself.
+_SIDECAR_STARTS = {"-wal": b"\x37\x7f\x06", "-journal": b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"}
 _SMALLEST_PAGE = 512
+#: The names under which SQLite gives the number of a row, unless a column has taken them.
+_NUMBER_NAMES = ("rowid", "_rowid_", "oid")  # nosemgrep: ep-word-set -- SQLite fixes these names.
 _PROGRESS_STEPS = 20_000
+_READ_END_SECONDS = 30.0
 _UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
@@ -46,11 +53,13 @@ class Table:
     columns: list[str]
     #: The primary key, else nothing: the row number then finds a row again.
     key: list[str]
-    #: Whether SQLite numbers the rows, so that a reading can go on from a number.
-    numbered: bool
+    #: The name under which SQLite gives a row's number, so that a reading can go on from it. Empty without one.
+    number: str
     #: The columns that name one row: the last of the primary key and of each unique index.
     naming: list[str]
     declaration: str
+    #: Whether the key alone names one row. An ordinary table can hold it empty in several rows.
+    exact: bool = True
 
 
 @dataclass(slots=True)
@@ -63,13 +72,18 @@ class Row:
     #: The value of the first primary key column. Rows of several tables that share it are one entry with its versions.
     family: tuple[str, object] | None
     names: tuple[str, ...]
+    #: The columns as they are stored, which lead to the page that the row belongs to.
+    stored: dict[str, object]
     #: A typed row that its own layout cannot read.
     unread: bool = False
 
     @property
     def address(self) -> tuple[object, ...]:
         """What finds the row again. A key that is written text can hold the words, so its digest stands for it."""
-        return tuple(key_part(value) for value in self.key)
+        parts = tuple(key_part(value) for value in self.key)
+        # Two rows can hold one key: empty, or in bytes that are no text and read alike.
+        alike = any(value is None or (isinstance(value, str) and "\ufffd" in value) for value in self.key)
+        return (*parts, self.number) if alike and self.number is not None else parts
 
     @property
     def after(self) -> object:
@@ -92,46 +106,62 @@ class Database:
     layouts: dict[str, Layout] = field(default_factory=dict)
     #: Why the rows are not the whole database.
     partial: str = ""
+    #: Where the last page ends, when more bytes follow it.
+    end: int = 0
     before: dict[str, tuple[int, int]] = field(default_factory=dict)
     _shared: dict[str, object] = field(default_factory=dict)
 
     @property
     def changed(self) -> bool:
         """Whether the file was written while it was read as one that nobody writes."""
-        return "-shm" not in self.before and _state(self.path) != self.before
+        return "-shm" not in self.before and state(self.path) != self.before
 
     def rows(self, table: Table, after: object = None) -> Iterator[Row]:
         """The rows of a table in a fixed order, from the first or after the one that `after` names."""
-        start: tuple[object, ...] | None = None
+        if after is not None and table.number:
+            yield from self._select(table, f"WHERE {table.number} > ?", (after,))
+            return
+        passed = 0
         if after is not None:
-            start = (after,) if table.numbered else next(
-                (key for key in self._keys(table) if tuple(map(key_part, key)) == after), None)
-        where = ""
-        if start is not None:
-            by = "rowid" if table.numbered else f"({_listed(table.key)})"
-            where = f"WHERE {by} > ({', '.join('?' * len(start))})"
-        yield from self._select(table, where, start or ())
+            passed = next((number for number, key in enumerate(self._keys(table), 1) if tuple(map(key_part, key)) == after), 0)
+        before = None
+        for row in self._select(table, "", (), passed):
+            if not table.exact and row.address == before:
+                self.partial = "a table has rows that nothing tells apart"
+                continue
+            before = row.address
+            yield row
 
     def row(self, table_name: str, address: tuple[object, ...]) -> Row | None:
         table = next((table for table in self.tables if table.name == table_name), None)
         if table is None:
             return None
-        columns = table.key or ["rowid"]
+        columns = [*map(_quoted, table.key), table.number]
         known = [(column, value) for column, value in zip(columns, address, strict=False)
                  if not (isinstance(value, str) and value.startswith("sha256:"))]
-        where = " AND ".join(f"{'rowid' if column == 'rowid' else _quoted(column)} IS ?" for column, _value in known)
+        where = " AND ".join(f"{column} IS ?" for column, _value in known)
         rows = self._select(table, f"WHERE {where}" if where else "", tuple(value for _column, value in known))
         return next((row for row in rows if row.address == address), None)
+
+    def asked(self, query: str, value: object) -> list[str]:
+        """The texts that a store's own query gives for a value; none where this database lacks the tables for it."""
+        try:
+            rows = self.conn.execute(query, (value,)).fetchall()
+        except sqlite3.Error as error:
+            if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                raise Stopped from None
+            return []
+        return [text for row in rows for text in row if isinstance(text, str)]
 
     def _keys(self, table: Table) -> Iterator[tuple[object, ...]]:
         yield from self.conn.execute(f"SELECT {_listed(table.key)} FROM {_quoted(table.name)} ORDER BY {_listed(table.key)}")  # noqa: S608 - names of this file's own schema, quoted
 
-    def _select(self, table: Table, where: str, values: tuple[object, ...]) -> Iterator[Row]:
-        number = "rowid" if table.numbered else "NULL"
-        order = "rowid" if table.numbered else _listed(table.key)
+    def _select(self, table: Table, where: str, values: tuple[object, ...], passed: int = 0) -> Iterator[Row]:
+        number = table.number or "NULL"
+        order = table.number or _listed(table.key)
         try:
             for number_, *cells in self.conn.execute(
-                f"SELECT {number}, {_listed(table.columns)} FROM {_quoted(table.name)} {where} ORDER BY {order}", values,  # noqa: S608 - names of this file's own schema, quoted
+                f"SELECT {number}, {_listed(table.columns)} FROM {_quoted(table.name)} {where} ORDER BY {order} LIMIT -1 OFFSET {passed}", values,  # noqa: S608 - names of this file's own schema, quoted
             ):
                 yield self._row(table, number_, dict(zip(table.columns, cells, strict=True)))
         except sqlite3.DataError:
@@ -148,6 +178,7 @@ class Database:
             None if first is None else (table.key[0], first),
             tuple(value for column in table.naming if isinstance(value := cells[column], str)
                   and (_UUID_RE.fullmatch(value) or value.lower().endswith(".md"))),
+            cells,
         )
         if (layout := self.layouts.get(table.name)) is not None:
             columns = (*layout.value_columns, "r")
@@ -176,15 +207,23 @@ def may_be_database(path: Path, size: int) -> bool:
 
 
 @contextmanager
-def opened(path: Path, stop: Callable[[], bool]) -> Iterator[Database]:
-    """The database at `path` in one consistent state, with every ordinary table that it declares."""
-    before = _state(path)
+def opened(path: Path, stop: Callable[[], bool], *, records: bool = False) -> Iterator[Database]:
+    """The database at `path` in one consistent state, with every ordinary table that it declares.
+
+    `records` says that it is the program's own record store, whose modules then say how its rows are read.
+    """
+    before = state(path)
     try:
         with closing(_connected(path, before, stop)) as conn:
             database = Database(conn, path, _tables(conn), set(), before=before)
             if "-shm" not in before and before.keys() & {"-wal", "-journal"}:
                 database.partial = "the last changes of this database are in a file that only its program may open"
-            _know_rows(database, stop)
+            if records:
+                _know_rows(database, stop)
+            pages, size = (conn.execute(f"PRAGMA {name}").fetchone()[0] for name in ("page_count", "page_size"))
+            # With a write-ahead log the file keeps old pages until the program shortens it.
+            if "-wal" not in before and before[""][0] > pages * size:
+                database.end = pages * size
             yield database
     except sqlite3.DatabaseError as error:
         _raise(error, path)
@@ -214,7 +253,47 @@ def _raise(error: sqlite3.DatabaseError, path: Path) -> None:
     raise Unreadable("the database is damaged or could not be opened") from None
 
 
-def _state(path: Path) -> dict[str, tuple[int, int]]:
+def side_file(path: Path) -> bool:
+    """Whether SQLite keeps the file at `path` beside a database, and not a person who gave it such a name."""
+    for suffix in SIDECARS:
+        if path.name.endswith(suffix):
+            main = path.with_name(path.name.removesuffix(suffix))
+            if not (main.is_file() and may_be_database(main, main.stat().st_size)):
+                return False
+            if (start := _SIDECAR_STARTS.get(suffix)) is not None:
+                with path.open("rb") as stream:
+                    return stream.read(len(start)) == start
+            # Opening a `-shm` file would drop the locks of this process, so its database is asked instead.
+            try:
+                with opened(main, bool):
+                    return True
+            except NotADatabase:
+                return False
+            except Unreadable:
+                return True
+    return False
+
+
+#: Reads the end of a file in a process of its own, which holds no lock on it that closing could drop.
+_READ_END = (
+    "import sys; path, start, most = sys.stdin.buffer.read().split(b'\\0'); stream = open(path, 'rb'); "
+    "stream.seek(int(start)); sys.stdout.buffer.write(stream.read(int(most)))"
+)
+
+
+def bytes_after(path: Path, start: int) -> bytes:
+    """What follows the last page of a database. The path goes in over a pipe, because others can see arguments."""
+    asked = b"\0".join((os.fsencode(path.absolute()), str(start).encode(), str(MAX_UNPACKED_BYTES).encode()))
+    try:
+        return subprocess.run(  # noqa: S603 - this interpreter with a fixed script
+            [sys.executable, "-I", "-c", _READ_END], input=asked, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=_READ_END_SECONDS, check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Unreadable from None
+
+
+def state(path: Path) -> dict[str, tuple[int, int]]:
     """Size and time of the file and of each file beside it that holds anything."""
     found = {}
     for suffix in ("", *SIDECARS):
@@ -228,7 +307,7 @@ def _state(path: Path) -> dict[str, tuple[int, int]]:
 
 
 def _tables(conn: sqlite3.Connection) -> list[Table]:
-    tables = [Table("sqlite_master", ["type", "name", "sql"], ["type", "name"], True, [], "")]
+    tables = [Table("sqlite_master", ["type", "name", "sql"], ["type", "name"], "rowid", [], "")]
     unnumbered = {row[1] for row in conn.execute("PRAGMA table_list") if row[4]}
     for name, sql in conn.execute(
         "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL ORDER BY name"
@@ -243,7 +322,10 @@ def _tables(conn: sqlite3.Connection) -> list[Table]:
             if index[2]:
                 naming += [part[2] for part in conn.execute(f"PRAGMA index_info({_quoted(index[1])})") if part[2]][-1:]
         names = [column[1] for column in columns]
-        tables.append(Table(name, names, key, name not in unnumbered, list(dict.fromkeys(naming)), sql))
+        taken = {column.lower() for column in names}
+        number = "" if name in unnumbered else next((number for number in _NUMBER_NAMES if number not in taken), "")
+        exact = bool(number) or name in unnumbered
+        tables.append(Table(name, names, key if number or key else names, number, list(dict.fromkeys(naming)), sql, exact))
     return tables
 
 
@@ -253,7 +335,7 @@ def _know_rows(database: Database, stop: Callable[[], bool]) -> None:
 
     names = {table.name for table in database.tables}
     try:
-        if "typed_encoding_mappings" in names and "collections" in names:
+        if "typed_encoding_mappings" in names:
             database.rebuilt = schema.rebuildable_tables(database.conn)
             database.layouts = typed_storage.row_layouts(database.conn)
             # A query table of rows that stand in full elsewhere.
@@ -262,7 +344,7 @@ def _know_rows(database: Database, stop: Callable[[], bool]) -> None:
         if database.path.name == derived_rows.FILENAME:
             database.rebuilt = names | {"sqlite_master"}
             if store.is_file():
-                with closing(_connected(store, _state(store), stop)) as beside:
+                with closing(_connected(store, state(store), stop)) as beside:
                     database.layouts = derived_rows.row_layouts(beside)
     except (sqlite3.Error, typed_storage.TypedStorageError, ValueError, KeyError) as error:
         if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:

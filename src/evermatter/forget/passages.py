@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -15,8 +16,9 @@ from .letters import Wordings, fold
 from .ties import Links, mark
 from .unpack import Allowance, Piece
 
-#: An export up to this size is one entry, and a longer paragraph is shown by the lines around the words.
+#: An export up to this size is shown whole, and a longer paragraph by what stands around the words.
 ENTRY_CHARS = 4000
+_ENTRY_FIELDS = 100
 _AROUND_CHARS = 400
 _MAX_AROUND = 20
 #: Shorter words stand in random bytes by chance.
@@ -28,6 +30,9 @@ HEADER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---", re.DOTALL)
 _NAMING_RE = re.compile(r"[0-9a-fA-F-]{16,}|[\w+.-]+:\S+|[^\n]*/[^\n/]*\.\w{1,6}|[\d\s:.,TZ+-]*|[\[\]{}]+")
 
 _DIGEST_RE = re.compile(r"[0-9a-f]{40,}")
+_WIDE_RE = re.compile(r"\s{2,}")
+#: A line of a packed part that goes on in the next line.
+_WRAPPED_RE = re.compile(r"\s*[A-Za-z0-9+/_-]{40,}\r?")
 
 Hits = list[tuple[Piece, list[tuple[int, int]]]]
 
@@ -45,6 +50,8 @@ class Unit:
     #: Many entries, each on lines of its own.
     lines: bool = False
     row: Row | None = None
+    #: What the database says of the page or collection of the row, asked for only while a folder is closed.
+    looked_up: tuple[str, ...] = ()
     unread: bool = False
     #: Where the next part of a long file starts.
     next: Address | None = None
@@ -61,7 +68,7 @@ class Unit:
 
     @property
     def export(self) -> bool:
-        """A file that nobody but its maker knows: its entries are shown, and the rest of it is not read."""
+        """A file that nobody but its maker knows: what holds the words is shown, and the rest of it is not read."""
         from .folders import MEMORY
 
         return self.row is None and self.file.folder.role == MEMORY and (
@@ -86,11 +93,24 @@ class View:
         return "\n".join(f"{where}: {text}" if where else text for where, text in self.parts)
 
 
-def spans(piece: Piece, wordings: Wordings) -> set[tuple[int, int]]:
-    return wordings.spans(piece.text, least_letters=_LEAST_LETTERS_IN_BYTES if piece.binary else 0)
+def identities(header: str) -> set[str]:
+    """The ids that a page's header gives."""
+    from .. import memory_refs
+
+    named = (line.partition(":")[2].strip().strip("\"'") for line in header.splitlines()
+             if line.startswith(memory_refs.IDENTITY_KEYS))
+    return {identity for value in named if (identity := memory_refs.normalize_id(value)) is not None}
 
 
-def hits(pieces: Iterable[Piece], wordings: Wordings) -> Hits:
+def spans(piece: Piece, wordings: Wordings, over: int = 0) -> set[tuple[int, int]]:
+    """The lines of each wording in a text, without what ends in the first `over` lines: the part before has those."""
+    if piece.where is not None and piece.line is not None and piece.line <= over:
+        return set()
+    found = wordings.spans(piece.text, least_letters=_LEAST_LETTERS_IN_BYTES if piece.binary else 0)
+    return {span for span in found if span[1] > over} if over and piece.where is None else found
+
+
+def hits(pieces: Iterable[Piece], wordings: Wordings, over: int = 0) -> Hits:
     """The texts that hold a wording, with the lines. What was opened stands for its packed or written form."""
     found: list[tuple[Piece, list[tuple[int, int]]]] = []
     around: list[int] = []
@@ -98,7 +118,7 @@ def hits(pieces: Iterable[Piece], wordings: Wordings) -> Hits:
     for piece in pieces:
         while around and found[around[-1]][0].depth >= piece.depth:
             around.pop()
-        lines = spans(piece, wordings)
+        lines = spans(piece, wordings, over)
         if piece.variant and around:
             lines -= set(found[around[-1]][1])
         if lines:
@@ -124,15 +144,13 @@ def view(unit: Unit, wordings: Wordings, found: Hits, *, secrets: bool, full: bo
         if spans(unit.pieces[0], wordings):
             return shown
     texts = [piece for piece in unit.pieces if _says(piece, secrets)]
-    if full or (unit.export and found and sum(len(piece.text) for piece in texts) <= ENTRY_CHARS and texts):
+    small = unit.export and found and len(texts) <= _ENTRY_FIELDS and sum(
+        len(piece.text) + len(str(piece.where or "")) for piece in texts) <= ENTRY_CHARS
+    if full or small:
         shown.parts += [(str(piece.where or ""), piece.text) for piece in texts]
         # Where only the written form holds the words, as with two values of one line, it is shown too.
         texts_shown = set(map(id, texts))
         found = [hit for hit in found if id(hit[0]) not in texts_shown]
-    elif unit.export and found:
-        shown.more = True
-        _entries(unit, found, texts, wordings, shown)
-        return shown
     for piece, lines in found:
         _passages(piece, lines, wordings, shown)
     return shown
@@ -165,48 +183,36 @@ def _labels(unit: Unit, piece: Piece, lines: list[tuple[int, int]]) -> Iterator[
 
 def _passages(piece: Piece, lines: list[tuple[int, int]], wordings: Wordings, shown: View) -> None:
     """The paragraphs that hold the words, or of a long one what stands around them."""
-    label, rest = str(piece.where or ""), iter(lines)
-    line = next(rest, None)
-    texts = []
+    found: list[list[str]] = []
+    number = until = 0
     for first, last, text in paragraphs(piece.text):
-        while line is not None and line[1] < first:
-            line = next(rest, None)
-        if line is None:
+        # Words with an empty line between them stand in two paragraphs, which are then shown as one.
+        goes_on, begins = until >= first, number < len(lines) and lines[number][0] <= last
+        while number < len(lines) and lines[number][0] <= last:
+            until, number = max(until, lines[number][1]), number + 1
+        if goes_on:
+            found[-1].append(text)
+        elif begins:
+            found.append([text])
+        elif number == len(lines):
             break
-        if line[0] > last:
-            continue
+    texts: list[str] = []
+    for held in found:
+        text = "\n\n".join(held)
         if len(text) <= ENTRY_CHARS and not piece.binary:
-            shown.shown.add(said(text))
+            shown.shown.update(map(said, held))
             texts.append(text)
         else:
-            shown.more = True
             texts.extend(around(text, wordings))
     if texts:
-        shown.parts.append((label, "\n[…]\n".join(texts)))
+        shown.parts.append((str(piece.where or ""), "\n[…]\n".join(texts)))
     shown.more = True
-
-
-def _entries(unit: Unit, found: Hits, texts: list[Piece], wordings: Wordings, shown: View) -> None:
-    """The entry of an export that holds the words: the fields beside the one with the words, or its line."""
-    parents = {id(piece.where.parent) for piece, _lines in found if piece.where is not None and piece.where.parent}
-    beside = [piece for piece in texts if piece.where is not None and id(piece.where.parent) in parents]
-    for piece in beside:
-        text = piece.text if len(piece.text) <= ENTRY_CHARS else "\n".join(around(piece.text, wordings))
-        if text:
-            shown.parts.append((str(piece.where), text))
-    entries = set(map(id, beside))
-    for piece, lines in found:
-        if id(piece) not in entries:
-            rows = piece.text.split("\n")
-            for first, last in lines:
-                text = "\n".join(rows[first - 1 : last])
-                text = text if len(text) <= ENTRY_CHARS and not piece.binary else "\n".join(around(text, wordings))
-                if text:
-                    shown.parts.append((f"{piece.where or ''} line {first}".strip(), text))
 
 
 def around(text: str, wordings: Wordings) -> list[str]:
     """What stands beside each wording in a text that is too long or too mixed to show."""
+    # In the form that is compared, or an accent on its own and a wide gap make the words longer than is looked at.
+    text = _WIDE_RE.sub(lambda gap: "\n" if "\n" in gap[0] else " ", unicodedata.normalize("NFC", text))
     beside = wordings.longest + 80
     ranges: list[list[int]] = []
     for count, start in enumerate(
@@ -269,12 +275,17 @@ def sayings(unit: Unit, *, secrets: bool) -> Iterator[tuple[Piece, str]]:
 def lines_with(unit: Unit, wordings: Wordings) -> set[int]:
     """The lines of a file of many entries that hold a wording, counted from the first of this part."""
     numbers: set[int] = set()
+    lines, over = unit.whole.split("\n"), unit.at.over
+    # A packed part that goes on beyond those lines was seen by the part before only to its end.
+    wrapped = over
+    while wrapped and _WRAPPED_RE.fullmatch(lines[wrapped - 1]):
+        wrapped -= 1
     for piece in unit.pieces:
-        for start, end in spans(piece, wordings):
+        for start, end in spans(piece, wordings, over if piece.line is None else wrapped):
             inside = piece.where is not None and piece.line is None
             numbers.update((1,) if inside else range(start, end + 1) if piece.line is None else (piece.line,))
     if wordings.differ_in_names:
-        for number, line in enumerate(unit.whole.split("\n"), 1):
+        for number, line in enumerate(lines[over:], over + 1):
             links = Links()
             links.add(line)
             if wordings.in_names(links.tails()):
@@ -302,7 +313,7 @@ def readable(text: str, wordings: Wordings, *, full: bool) -> tuple[str, bool]:
     pieces = list(unpack.texts(text, Allowance()))
     if pieces[0].opened:
         text = "\n".join(f"{piece.where}: {piece.text}" for piece in pieces if _says(piece, False)) or text
-    elif not spans(pieces[0], wordings) and (found := hits(pieces, wordings)):
+    if not wordings.lines(text) and (found := hits(pieces, wordings)):
         text = found[0][0].text
     if full or len(text) <= ENTRY_CHARS:
         return text, False

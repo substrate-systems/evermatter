@@ -15,7 +15,7 @@ from typing import Any
 
 from . import context_refs, memory_refs
 from .kbdir import managed_join
-from .stored_words import StoredWords
+from .stored_words import Home, StoredWords
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ SCHEMA_VERSION = 4
 # Old readers refuse it rather than dropping durable consideration state.
 _READABLE_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4})
 STATE_FILENAME = ".review-state.json"
-STORED_WORDS = StoredWords(family="review-state")
+STORED_WORDS = StoredWords(family="review-state", home=Home())
 #: Raised from 4 MiB with the sectioned schema, and MEASURED rather than picked.
 #:
 #: The number. At the cardinality the design's stress gate names — 50,000

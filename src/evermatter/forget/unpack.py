@@ -1,6 +1,6 @@
 """Stored bytes as texts to compare: JSON, base64, gzip and stored replies are opened, within fixed bounds.
 
-Nothing here runs or rebuilds a stored object. What a bound leaves out is recorded on the `Allowance`,
+Nothing here runs a stored object. What a bound leaves out is recorded on the `Allowance`,
 so that the search counts the file as not checked instead of free of the words.
 """
 
@@ -9,11 +9,13 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import io
 import json
+import pickle
 import pickletools
 import re
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from urllib.parse import unquote
 
@@ -23,7 +25,7 @@ MAX_MEMBERS = 50_000
 MAX_DEPTH = 6
 #: JSON up to this size is parsed, which names the field that holds the words. A larger one is read as text.
 MAX_JSON_BYTES = 8 * 1024 * 1024
-#: Bytes shorter than this that are no text are taken for a word or a key, not for an unread document.
+#: Bytes shorter than this that nothing opens are taken for a word or a key, not for an unread document.
 OPAQUE_BYTES = 256
 _STEP_BYTES = 64 * 1024
 #: Four letters of base64 hold three signs, and most short words read as base64 of something.
@@ -42,6 +44,7 @@ _ESCAPE_RE = re.compile(r'\\(?:(["\\/])|([abefnrtv0N_LP ])|u([0-9a-fA-F]{4})|x([
 _PERCENT_RE = re.compile(r"%[0-9a-fA-F]{2}")
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
 _CONTROL_RE = re.compile("[\x00-\x08\x0e-\x1a\x1c-\x1f]")
+_LETTERS_RE = re.compile(r"[^\W\d_]{4}")
 # A run starts only where no run stands before it, so a long run is read once and not from each of its letters.
 _BASE64_RUN_RE = re.compile(
     r"(?<![A-Za-z0-9+/_-])(?:[A-Za-z0-9+/]{40,}+\r?\n)++[A-Za-z0-9+/]*+={0,2}"
@@ -123,6 +126,16 @@ class Piece:
 class _Pairs(list):  # type: ignore[type-arg]
     """The names and values of one object, also those that the object gives twice."""
 
+    def __setitem__(self, name: object, value: object) -> None:  # type: ignore[override]
+        super().append((name, value))
+
+    def append(self, value: object) -> None:
+        """A damaged stream can add to an object as to a list."""
+        super().append(("", value))
+
+    def extend(self, values: Iterable[object]) -> None:
+        super().extend(("", value) for value in values)
+
 
 def decoded(data: bytes) -> str | None:
     """`data` as text, or None when it is none."""
@@ -137,29 +150,58 @@ def decoded(data: bytes) -> str | None:
         return None
 
 
+_GZIP = b"\x1f\x8b"
+
+
+def _starts_a_pickle(data: bytes) -> bool:
+    return data[:1] == b"\x80" and data[1:2] != b"" and data[1] <= pickle.HIGHEST_PROTOCOL
+
+
+def _starts_zlib(data: bytes) -> bool:
+    return data[:1] == b"\x78" and len(data) > 2 and int.from_bytes(data[:2], "big") % 31 == 0
+
+
+def _in_two_bytes(data: bytes) -> str | None:
+    """Text with two bytes for each letter and no mark in front, or None. Its zero bytes stand beside plain letters,
+    and whether at even or odd places says the order."""
+    if not (zeros := data.count(0)) or data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return None
+    whole = data[: len(data) // 2 * 2]
+    first = whole[::2].count(0)
+    if 16 * zeros < len(whole) or min(first, zeros - first) * 8 > zeros:
+        return None
+    try:
+        text = whole.decode("utf-16-be" if first * 2 > zeros else "utf-16-le")
+    except UnicodeDecodeError:
+        return None
+    return None if not text or _CONTROL_RE.search(text) else text
+
+
 def pieces(
     data: bytes, allowance: Allowance, where: Field | None = None, line: int | None = None, depth: int = 0,
     secret: bool = False,
 ) -> Iterator[Piece]:
     """Every text in `data`, packed ones included, until the allowance is spent."""
-    if data.startswith(b"\x1f\x8b"):
+    if data.startswith(_GZIP):
         yield from _inflated(data, allowance, where, line, depth, secret)
         return
-    if data[:1] == b"\x80" and data[1:2] and data[1] <= 5 and data.endswith(b"."):
+    if _starts_a_pickle(data):
         yield from _stored_object(data, allowance, where, line, depth, secret)
         return
-    text = decoded(data)
-    if text is not None:
-        # Two bytes for each letter and no mark in front: it decodes, and no word in it can be found.
-        if 0 < data.count(0) < len(data) <= 4 * data.count(0) and not data.startswith((b"\xff\xfe", b"\xfe\xff")):
+    text, two_bytes = decoded(data), _in_two_bytes(data)
+    if _starts_zlib(data) and (text is None or _CONTROL_RE.search(text)):
+        yield from _inflated(data, allowance, where, line, depth, secret)
+    elif two_bytes is not None:
+        # The order of the bytes is a guess, so they are also searched as they are and count as no text.
+        yield from texts(two_bytes, allowance, where, line, depth, secret)
+        yield from _as_bytes(data, allowance, where, line, depth, secret)
+    elif text is None:
+        yield from _as_bytes(data, allowance, where, line, depth, secret)
+    else:
+        if len(data) <= 4 * data.count(0) and data.strip(b"\0") and not data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            # It decodes, and between so many zero bytes no word can be found.
             allowance.opaque = True
         yield from texts(text, allowance, where, line, depth, secret)
-        return
-    if data[:1] == b"\x78" and len(data) > 2 and int.from_bytes(data[:2], "big") % 31 == 0:
-        yield from _inflated(data, allowance, where, line, depth, secret)
-        return
-    allowance.opaque = True
-    yield Piece(data.decode("utf-8", "replace"), where, 1 if line is None else line, True, depth, secret=secret)
 
 
 def texts(
@@ -174,7 +216,9 @@ def texts(
         return
     document = _document(text)
     packed = _packed_whole(text) if document is None else None
-    yield Piece(text, where, line, depth=depth, opened=document is not None or packed is not None, secret=secret)
+    # A short word can look like packed bytes by chance, so it stays a text of its own.
+    opened = document is not None or (packed is not None and _surely_packed(packed))
+    yield Piece(text, where, line, depth=depth, opened=opened, secret=secret)
     if document is not None:
         yield from _leaves(document, allowance, where, line, depth, secret)
         return
@@ -215,12 +259,12 @@ def _leaves(
         if not rounds % ROUNDS:
             allowance.look()
         path, value, hidden = stack.pop()
-        if isinstance(value, dict):
-            value = _Pairs(value.items())
-        if isinstance(value, list):
+        if isinstance(value, (dict, list, tuple)):
             if id(value) in seen:
                 continue
             seen.add(id(value))
+        if isinstance(value, dict):
+            value = _Pairs(value.items())
         if isinstance(value, _Pairs):
             for number, (key, item) in enumerate(reversed(value)):
                 if not number % ROUNDS:
@@ -229,7 +273,7 @@ def _leaves(
                 field = Field(name, path)
                 stack.append((field, item, hidden or name in allowance.secrets))
                 yield Piece(name, Field(FIELD_NAME, path), line or 1, depth=depth + 1, secret=hidden)
-        elif isinstance(value, list):
+        elif isinstance(value, (list, tuple)):
             many = len(value) > _MOST_SHOWN_NUMBERS
             for number in range(len(value), 0, -1):
                 if not number % ROUNDS:
@@ -238,13 +282,21 @@ def _leaves(
                 if not (many and isinstance(item, (int, float))):
                     stack.append((Field(f" {number}", path) if path else Field(f"entry {number}"), item, hidden))
         elif isinstance(value, (int, float)):
-            yield Piece(json.dumps(value), path or Field("text"), line, depth=depth + 1, secret=hidden)
-        elif isinstance(value, (str, bytes)) and value:
+            try:
+                number_ = json.dumps(value)
+            except ValueError:  # Python writes out no number of so many digits
+                allowance.opaque = True
+                continue
+            yield Piece(number_, path or Field("text"), line, depth=depth + 1, secret=hidden)
+        elif isinstance(value, (str, bytes, bytearray)) and value:
+            value = bytes(value) if isinstance(value, bytearray) else value
             if not allowance.take(len(value)):
                 return
             # A field's own lines are counted, so the place reads "content, line 3".
             read = texts if isinstance(value, str) else pieces
-            if isinstance(value, str) or depth + 1 < MAX_DEPTH:
+            if isinstance(value, bytes) and depth + 1 >= MAX_DEPTH:
+                allowance.cut = True
+            else:
                 yield from read(value, allowance, path or Field("text"), line, depth + 1, hidden)  # type: ignore[operator]
 
 
@@ -291,10 +343,18 @@ def _unpacked_base64(run: str) -> bytes | None:
         data = base64.b64decode(letters + "=" * (-len(letters) % 4), validate=True)
     except (binascii.Error, ValueError):
         return None
-    if data.startswith(b"\x1f\x8b") or len(data) >= OPAQUE_BYTES:
-        return data
+    return data if _surely_packed(data) or _opens(data) or _LETTERS_RE.search(data.decode("utf-8", "replace")) else None
+
+
+def _surely_packed(data: bytes) -> bool:
+    if data.startswith(_GZIP) or len(data) >= OPAQUE_BYTES or (_starts_a_pickle(data) and data.endswith(pickle.STOP)):
+        return True
     text = decoded(data)
-    return data if text and not _CONTROL_RE.search(text) else None
+    return bool(text) and not _CONTROL_RE.search(text)
+
+
+def _opens(data: bytes) -> bool:
+    return data.startswith(_GZIP) or _starts_a_pickle(data) or _starts_zlib(data) or _in_two_bytes(data) is not None
 
 
 def _base64_parts(
@@ -316,7 +376,7 @@ def _run_parts(run: str) -> list[bytes]:
     """What one run of base64 letters holds. The line after a packed line can be ordinary text, so each is tried."""
     lines = run.split()
     whole = None if _HEX_RE.fullmatch(run) else _unpacked_base64("".join(lines))
-    if len(lines) < 2 or (whole is not None and (whole.startswith(b"\x1f\x8b") or decoded(whole) is not None)):
+    if len(lines) < 2 or (whole is not None and (_opens(whole) or decoded(whole) is not None)):
         return [] if whole is None else [whole]
     parts = [part for item in lines if not _HEX_RE.fullmatch(item) and (part := _unpacked_base64(item)) is not None]
     return parts or ([] if whole is None else [whole])
@@ -325,8 +385,9 @@ def _run_parts(run: str) -> list[bytes]:
 def _inflated(
     data: bytes, allowance: Allowance, where: Field | None, line: int | None, depth: int, secret: bool,
 ) -> Iterator[Piece]:
-    unpacked, position, cut = bytearray(), 0, False
+    unpacked, position, start, cut = bytearray(), 0, 0, False
     while data[position : position + 1] and not cut:
+        start = position
         # 47 reads a gzip or a zlib header.
         stream = zlib.decompressobj(47)
         # Fed in steps, so that a file of many small parts is not copied whole for each of them.
@@ -343,11 +404,18 @@ def _inflated(
             allowance.cut = True
             del unpacked[allowance.unpacked :]
         elif not stream.eof:
-            allowance.opaque = True
             break
         position -= len(stream.unused_data)
-        if data[position : position + 2] != b"\x1f\x8b" or not allowance.take(0):
+        start = position
+        if data[position : position + 2] != _GZIP or not allowance.take(0):
             break
+    if start == 0 and not unpacked:
+        # It only began like a packed text.
+        text = decoded(data)
+        yield from _as_bytes(data, allowance, where, line, depth, secret) if text is None else texts(
+            text, allowance, where, line, depth, secret)
+        return
+    yield from left_over(data[start:], allowance, where, line, depth, secret)
     if not unpacked:
         return
     if depth >= MAX_DEPTH:
@@ -358,6 +426,8 @@ def _inflated(
         while unpacked and unpacked[-1] >= 0x80:
             unpacked.pop()
     allowance.take(len(unpacked))
+    if where is None and decoded(unpacked) is None and not _opens(unpacked):
+        allowance.opaque = True
     label = Field(", unpacked", where) if where else Field("unpacked")
     yield from pieces(bytes(unpacked), allowance, label, line, depth + 1, secret)
 
@@ -365,64 +435,99 @@ def _inflated(
 def _stored_object(
     data: bytes, allowance: Allowance, where: Field | None, line: int | None, depth: int, secret: bool,
 ) -> Iterator[Piece]:
-    """The texts of a pickled reply under their names. The stream is listed, never loaded, so nothing in it can run."""
+    """The texts of a pickled reply under their names, and its bytes, because a stream can drop what it holds."""
     try:
-        listed = _listed(data, allowance)
+        end, stream = _without_hashes(data, allowance)
+        loader = _Loader(io.BytesIO(stream))
+        document = loader.load()
     except Stopped:
         raise
     except Exception:  # noqa: BLE001 - a damaged stream raises whatever its opcode readers raise
+        yield from _as_bytes(data, allowance, where, line, depth, secret)
         allowance.opaque = True
-        yield Piece(data.decode("utf-8", "replace"), where, line or 1, True, depth, secret=secret)
         return
-    document = listed[0] if len(listed) == 1 else listed
-    yield from _leaves(document, allowance, where or Field("stored reply"), line, depth, secret)
+    yield Piece(data[:end].decode("utf-8", "replace"), where, line or 1, True, depth, opened=True, secret=secret)
+    where = where or Field("stored reply")
+    yield from _leaves(document, allowance, where, line, depth, secret)
+    yield from _leaves(loader.names, allowance, Field(", names", where), line, depth, secret)
+    yield from left_over(data[end:], allowance, where, line, depth, secret)
 
 
-def _listed(data: bytes, allowance: Allowance) -> list[object]:
-    """What a pickle puts on its stack, as names with values and lists. A call that it asks for becomes the list of its parts."""
-    stack: list[object] = []
-    kept: list[object] = []
-    memo: dict[object, object] = {}
-    mark = object()
-    for number, (opcode, argument, _position) in enumerate(pickletools.genops(data)):
+class _StandIn(list):  # type: ignore[type-arg]
+    """Any object that a stream asks for: a list of what the stream gives it. It is never equal to another one."""
+
+    __hash__ = object.__hash__
+
+    def __new__(cls, *values: object, **named: object) -> _StandIn:
+        made = super().__new__(cls)
+        list.extend(made, (*values, _Pairs(named.items())))
+        return made
+
+    def __init__(self, *_values: object, **_named: object) -> None:
+        """`list` would empty the object again."""
+
+    def __setitem__(self, name: object, value: object) -> None:  # type: ignore[override]
+        self.append(_Pairs([(name, value)]))
+
+    def __setstate__(self, state: object) -> None:
+        self.append(state)
+
+    add = list.append
+
+
+class _Loader(pickle.Unpickler):
+    """The standard reader of pickles, which can run nothing here.
+
+    It is safe because a stream reaches code only through a name, and every name gives `_StandIn`, which keeps
+    what it gets. `pickle` itself refuses a persistent id, and `_without_hashes` a number of the extension registry.
+    """
+
+    def __init__(self, stream: io.BytesIO) -> None:
+        super().__init__(stream)
+        self.names: list[str] = []
+
+    def find_class(self, module: str, name: str) -> type:
+        if module == __name__:
+            return _Pairs if name == _Pairs.__name__ else _StandIn
+        self.names.append(f"{module}.{name}")
+        return _StandIn
+
+
+def _without_hashes(data: bytes, allowance: Allowance) -> tuple[int, bytes]:
+    """Where the stream ends, and the stream with a plain list in the place of every dict and set.
+
+    A crafted key takes a dict hours to hash, and nothing can stop it. The walk also checks each length, and that
+    no entry of the memo has a number so high that `pickle` reserves the whole memory for it.
+    """
+    pairs, items = (f"c{__name__}\n{kind.__name__}\n)R".encode() for kind in (_Pairs, _StandIn))
+    instead = {"EMPTY_DICT": pairs, "EMPTY_SET": items, "DICT": b"l", "FROZENSET": b"l", "PROTO": b"", "FRAME": b""}
+    kept, start, skipped = [data[:2]], 2, False
+    for number, (opcode, argument, position) in enumerate(pickletools.genops(data)):
         if not number % ROUNDS:
             allowance.look()
-        name = opcode.name
-        if name in ("MEMOIZE", "PUT", "BINPUT", "LONG_BINPUT"):  # nosemgrep: ep-word-set -- opcodes of the pickle format
-            memo[len(memo) if argument is None else argument] = stack[-1]
-        elif name in ("GET", "BINGET", "LONG_BINGET"):  # nosemgrep: ep-word-set -- opcodes of the pickle format
-            stack.append(memo[argument])
-        elif name == "MARK":
-            stack.append(mark)
-        elif isinstance(argument, (str, bytes, bytearray, int, float)) and not opcode.stack_before and opcode.stack_after:
-            stack.append(bytes(argument) if isinstance(argument, bytearray) else argument)
-        else:
-            taken = []
-            if pickletools.markobject in opcode.stack_before:
-                while (value := stack.pop()) is not mark:
-                    taken.append(value)
-            for _ in range(sum(item not in (pickletools.markobject, pickletools.stackslice) for item in opcode.stack_before)):
-                taken.append(stack.pop())
-            taken.reverse()
-            if name in ("SETITEM", "SETITEMS"):  # nosemgrep: ep-word-set -- opcodes of the pickle format
-                # The object is taken last from below its new items, so it stands first.
-                target = taken.pop(0)
-                pairs = list(zip(taken[::2], taken[1::2], strict=True))
-                target.extend(pairs if isinstance(target, _Pairs) else map(list, pairs))  # type: ignore[attr-defined]
-                stack.append(target)
-            elif name in ("APPEND", "APPENDS", "ADDITEMS"):  # nosemgrep: ep-word-set -- opcodes of the pickle format
-                target = taken.pop(0)
-                target.extend(taken)  # type: ignore[attr-defined]
-                stack.append(target)
-            elif name == "DUP":
-                stack.extend(taken * 2)
-            elif name == "EMPTY_DICT":
-                stack.append(_Pairs())
-            elif name == "DICT":
-                stack.append(_Pairs(zip(taken[::2], taken[1::2], strict=True)))
-            elif opcode.stack_after:
-                stack.append(taken)
-            elif name in ("POP", "POP_MARK", "STOP"):  # nosemgrep: ep-word-set -- opcodes of the pickle format
-                # What a stream drops can still be words that stand in it.
-                kept.extend(taken)
-    return kept + stack
+        if skipped:
+            start, skipped = position, False
+        if opcode.name.startswith("EXT") or ("PUT" in opcode.name and argument > number):
+            raise pickle.UnpicklingError
+        if opcode.name in instead:
+            kept += data[start:position], instead[opcode.name]
+            skipped = True
+    return position + 1, b"".join([*kept, data[start : position + 1]])
+
+
+def _as_bytes(
+    data: bytes, allowance: Allowance, where: Field | None, line: int | None, depth: int, secret: bool,
+) -> Iterator[Piece]:
+    """Bytes that nothing here opens. A short one inside a row or a text is a word or a key and leaves nothing unread."""
+    allowance.opaque = allowance.opaque or where is None or len(data) >= OPAQUE_BYTES
+    yield Piece(data.decode("utf-8", "replace"), where, line or 1, True, depth, secret=secret)
+
+
+def left_over(
+    data: bytes, allowance: Allowance, where: Field | None = None, line: int | None = None, depth: int = 0, secret: bool = False,
+) -> Iterator[Piece]:
+    """What follows the end of a packed text or stored object. Zero bytes only fill a block."""
+    if data.strip(b"\0"):
+        label = Field(", after its end", where) if where else Field("after the end")
+        yield from _as_bytes(data, allowance, label, line, depth, secret)
+        allowance.opaque = True

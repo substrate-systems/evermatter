@@ -45,7 +45,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..stored_words import StoredWords
+from ..stored_words import Home, StoredWords
 
 if TYPE_CHECKING:
     from alembic.config import Config
@@ -188,7 +188,19 @@ APPEND_ONLY_TABLES = (*_V1_APPEND_ONLY_TABLES, "version_identity", "import_membe
 #: of trusting a copied one. ``item_date_state`` copies and resets to warming, as ``item_reference_state`` does.
 DERIVED_INDEX_TABLES = ("item_references", "field_spans", "field_span_state", "item_dates")
 
-STORED_WORDS = StoredWords(family="collection-store", secrets=("query_cursor_key",), page="path")
+_COLLECTION = "SELECT collection_id, manifest_path, source_path FROM collections WHERE collection_id"
+_UNIT = "SELECT parent_ref, parent_path FROM store_unit_ids WHERE id"
+STORED_WORDS = StoredWords(
+    family="collection-store", secrets=("query_cursor_key",), records=True,
+    home=Home(("path", "view_path", "parent_path", "parent_ref"), (
+        ("collection_id", f"{_COLLECTION} = ?"),
+        ("row_id", f"{_COLLECTION} IN (SELECT collection_id FROM item_rows WHERE row_id = ?)"),
+        ("txn_id", f"{_COLLECTION} IN (SELECT collection_id FROM txns WHERE txn_id = ?)"),
+        ("job_id", f"{_COLLECTION} IN (SELECT collection_id FROM import_jobs WHERE job_id = ?)"),
+        ("source_unit_id", f"{_UNIT} = ?"),
+        ("relationship_id", f"{_UNIT} IN (SELECT source_unit_id FROM store_relationships WHERE id = ?)"),
+    )),
+)
 
 
 def rebuildable_tables(conn: sqlite3.Connection) -> set[str]:

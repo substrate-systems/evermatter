@@ -100,7 +100,7 @@ from .mutation_terminal import (
     COMMITTED_FAILURE_CODE as _COMMITTED_FAILURE_CODE,
 )
 from .privacy_log import content_private_logging_enabled
-from .stored_words import LEASES, StoredWords
+from .stored_words import LEASES, Home, StoredWords
 
 if TYPE_CHECKING:
     from .collection_store.runtime import StoreServer
@@ -120,6 +120,7 @@ _IMPLICIT_RETRY_TTL_SECONDS = 600.0
 STORED_WORDS = StoredWords(
     folder=LEASES, files=("idempotency-*.sqlite",), kind="stored reply",
     secrets=("commit_token", "commit_secret"), memory="receipt_root", is_memory=lambda value, root: os.path.realpath(value) == os.path.realpath(root),
+    home=Home(("result.leaf_result.ref", "result.path", "arguments.path", "arguments.manifest_path", "arguments.collection")),
 )
 
 _REQUEST_BOUND_REMOTE_SURFACES = frozenset({"mcp", "rest"})

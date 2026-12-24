@@ -17,10 +17,10 @@ from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from typing_extensions import TypedDict
 
 from . import access, cli_ops, memory_refs, note_types, reserved_paths, source_capture, vault
-from .stored_words import StoredWords
+from .stored_words import Home, StoredWords
 
 RECEIPT_MAX_BYTES = 16 * 1024
-STORED_WORDS = StoredWords(family="source-corrections")
+STORED_WORDS = StoredWords(family="source-corrections", home=Home(("old_ref", "new_ref", "new_path")))
 MAX_HOPS = 32
 
 

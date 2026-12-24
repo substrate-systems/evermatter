@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .. import held_fs, record_formats, state_paths, vault
 from .. import structured_collections as collections
-from ..stored_words import StoredWords
+from ..stored_words import Home, StoredWords
 from . import summary
 from .connection import CollectionStoreError
 
@@ -38,7 +38,16 @@ CHANGED, MISSING = "changed", "missing"
 MARKDOWN_ITEMS = collections.MARKDOWN_ITEMS_STORAGE
 #: The reserved tree under the vault's state root (reserved_paths "collection-archive").
 ARCHIVE_TREE = ".collection-archive"
-STORED_WORDS = StoredWords(family="collection-archive")
+
+
+def _archived(path: str) -> tuple[str, ...]:
+    """The collection and the page that a kept file was, from its place `<collection>/<transaction>/files/<path>`."""
+    _root, _found, below = path.partition(f"{ARCHIVE_TREE}/")
+    collection, _slash, rest = below.partition("/")
+    return collection, rest.partition("/files/")[2]
+
+
+STORED_WORDS = StoredWords(family="collection-archive", home=Home(("collection_id", "files.path"), named=_archived))
 _MANIFEST = "manifest.json"
 
 

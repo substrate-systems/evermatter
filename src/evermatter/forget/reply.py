@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import passages
-from .folders import HELPERS_ELSEWHERE, LAST, File
+from . import folders, passages
+from .folders import HELPERS_ELSEWHERE, LAST, Address, File
+from .passages import Unit
 from .scan import Place, Scan
 from .ties import ToRead
 from .unpack import Stopped
@@ -23,13 +25,28 @@ _SHOWN_CHARS = 12_000
 #: No text is cut shorter than this at the end of a part. It waits for the next one instead.
 _LEAST_BYTES = 2_000
 _PATHS = 20
+#: What the names of the fields with the words may take. A stored name can be as long as a text.
+_WHERE_BYTES = 3_000
+_NAME_CHARS = 200
+_ROW_PARTS = 20
+_NUMBERS_NAMED = 20
 
 STRONGEST_ANSWER = (
-    "The most you may ever claim after a removal: the words are gone wherever they were found as whole words, and a "
-    "text with no link to these pages that says it in other words could still be there and was not read. For now "
+    "The most you may ever claim after a removal: the words are gone wherever they were found as whole words, but "
+    "for what the notes say can still be there, and a text with no link to these pages that says it in other words "
+    "could still be there and was not read. For now "
     "nothing was removed."
 )
 NO_LINK = "Texts with no link to a found page were not read. They are in neither list."
+LAST_LOOK = (
+    "A page or save that was stored or moved while the search made its last look over the files can be missing from these lists."
+)
+DELETED_ROWS = "Bytes of rows that were deleted earlier can still stand in a database file."
+KEPT_BACK = (
+    "Texts that belong to a folder closed to assistants, or that name no page while one is closed, are linked to a found place "
+    "too. They are not listed and count as not read."
+)
+TOO_SLOW = "too slow to show: this text takes longer to read than one call may last"
 REST_NOT_READ = "the rest of this file was not read for other words"
 GONE = "(this text could not be read again; find again)"
 
@@ -100,7 +117,14 @@ def clean(text: str) -> str:
 
 
 def size(value: object) -> int:
-    return len(json.dumps(value))
+    """The bytes of a value in the reply, which is JSON in UTF-8."""
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+
+
+def numbers(listed: Sequence[int]) -> str:
+    """Numbers of what the call gave, as many as a sentence can hold."""
+    named = ", ".join(map(str, listed[:_NUMBERS_NAMED]))
+    return named if len(listed) <= _NUMBERS_NAMED else f"{named} and {len(listed) - _NUMBERS_NAMED} more"
 
 
 def _fitting(text: str, room: int) -> str:
@@ -109,6 +133,10 @@ def _fitting(text: str, room: int) -> str:
     while (taken := size(text)) > room:
         text = text[: max(1, len(text) * room // taken - 1)]
     return text
+
+
+class Withheld(Exception):
+    """A text to read belongs to a closed folder."""
 
 
 class Part:
@@ -127,17 +155,17 @@ class Part:
         run = self.scan.run
         while at.place < len(run.places):
             place = run.places[at.place]
-            entry, text, now = self._time(lambda place=place: self.place(place), at)
+            entry, text, now = self._time(lambda place=place: self.place(place), place.at, {"kind": place.kind, "where": []})
             if entry is None:
                 return at
             entry = {"number": at.place + 1, **entry}
             if "text_left_out" in entry:
                 del entry["text_left_out"]
-                entry["full"] = f"{run.name}:p{at.place}:0:0:{place.check[:16]}"
-            reference = {"number": at.place + 1, "check": now or place.check}
+                entry["full"] = f"{run.name}:p{at.place}:0:0:{now[:16]}"
+            reference = {"number": at.place + 1, "check": now or self._sealed(place.check)}
             if "table" in entry:
-                reference |= {"table": entry.pop("table"), "row": list(place.at.row)}
-            left = self._put(self.found, entry, text, at.offset, check, place.check, size(reference))
+                reference |= {"table": entry.pop("table"), "row": self._row(place.at.row, shown="not_shown" not in entry)}
+            left = self._put(self.found, entry, text, at.offset, check, now, size(reference))
             if left is None:
                 return at
             self.references.append(reference)
@@ -146,7 +174,13 @@ class Part:
                 return at
         while complete and at.item < len(run.ties.items) and len(self.to_read) < PART:
             item = run.ties.items[at.item]
-            entry, text, now = self._time(lambda item=item: self.item(item), at)
+            try:
+                entry, text, now = self._time(
+                    lambda item=item: self.item(item), item.text.at, {"kind": item.text.kind, "why": item.why})
+            except Withheld:
+                run.withheld.add(at.item)
+                at = Position(at.place, at.item + 1)
+                continue
             if entry is None:
                 return at
             left = self._put(self.to_read, entry, text, at.offset, check, now, 0)
@@ -160,39 +194,44 @@ class Part:
     def whole(self, number: int, offset: int, check: str) -> int | None:
         """List one place with all of its text. Gives where the rest starts, None without one."""
         place = self.scan.run.places[number]
-        entry, text, now = self._time(lambda: self.place(place, full=True), (number, offset))
+        entry, text, now = self._time(
+            lambda: self.place(place, full=True), place.at, {"kind": place.kind, "where": []})
         if entry is None:
             return offset
-        if check != now[:16] or place.hidden:
+        if check != now[:16] and "not_shown" not in entry:
             raise Outdated
         entry.pop("table", None)
         return self._put(self.found, {"number": number + 1, **entry}, text, offset, check, now, 0) or None
 
-    def _time(self, read: Any, at: object) -> tuple[dict[str, Any] | None, str, str]:
-        """Read one text for the list, or nothing when the time is up. One that is too slow for a whole call is listed so."""
-        run = self.scan.run
+    def _time(
+        self, read: Callable[[], tuple[dict[str, Any], str, str]], at: Address, named: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, str, str]:
+        """Read one text for the list, or nothing when the time is up. One that alone takes a whole call is only named."""
         if (self.found or self.to_read) and self.scan.clock.last():
             return None, "", ""
         try:
-            read_ = read()
+            return read()
+        except Withheld:
+            raise
         except Stopped:
             if self.found or self.to_read:
                 return None, "", ""
-            if run.slow != at:
-                run.slow = at
-                return None, "", ""
-            read_ = {"kind": "unknown"}, "(this text takes longer to read than one call may last)", ""
-        run.slow = None
-        return read_
+            why = TOO_SLOW
+        except Exception:  # noqa: BLE001 - whatever the text makes its reader raise, the others are still listed
+            why = GONE
+        file = self.scan.places.file(at.file)
+        return named | ({} if file is None else self._named(file)) | {"not_shown": why}, "", ""
 
     def _put(
         self, listed: list[dict[str, Any]], entry: dict[str, Any], text: str, offset: int, check: str, now: str, beside: int,
     ) -> int | None:
         """Add an entry with the text from `offset` on. Gives where its rest starts, 0 without one, None without room."""
-        if offset:
+        if offset and "not_shown" not in entry:
             if check != now[:16]:
                 raise Outdated
             entry["goes_on"] = "this is the next part of the text"
+        else:
+            offset = 0
         rest, base = clean(text[offset:]), size(entry) + beside + 40
         if (self.found or self.to_read) and self.room < base + min(size(rest), _LEAST_BYTES):
             return None
@@ -213,26 +252,40 @@ class Part:
         file = scan.places.file(place.at.file)
         if file is None:
             return {"kind": place.kind}, GONE, ""
-        entry: dict[str, Any] = {"kind": place.kind, **self._stands(file), "where": []}
-        named = place.at.start == 0 and not place.at.table and scan.wordings.in_name(file.path.name)
-        if named:
+        entry: dict[str, Any] = {"kind": place.kind, "where": []}
+        if place.at.start == 0 and not place.at.table and scan.wordings.in_name(file.path.name):
             entry["where"].append("folder name" if file.directory else "file name")
-        if file.directory or place.hidden:
-            return entry | ({"not_shown": place.hidden} if place.hidden else {}), "", place.check
+        if file.directory or place.named:
+            hidden = self._kept_back(file) or ("" if file.directory else scan.places.hidden(file))
+            hidden = folders.REBUILT if place.hidden == folders.REBUILT else hidden
+            if not hidden:
+                return entry | self._stands(file), "", place.check
+        else:
+            hidden = folders.REBUILT if place.hidden == folders.REBUILT else scan.places.hidden(file)
+        if hidden:
+            return self._not_shown(entry, file, hidden, place)
         unit = scan.again(place.at, place.kind)
         if unit is None:
-            return entry, GONE, ""
-        if unit.row is not None:
-            entry["table"] = clean(unit.row.table.name)
+            return entry | self._stands(file), GONE, ""
         view = scan.shown(unit, full=full)
+        table = {} if unit.row is None else {"table": clean(unit.row.table.name)[:_NAME_CHARS]}
+        if view.hidden:
+            return self._not_shown(entry | {name: text for name, text in table.items() if not scan.wordings.in_name(text)},
+                                   file, view.hidden, place)
+        entry |= self._stands(file) | table
         now = unit.check
         if unit.lines:
             now = passages.check_of(*(text for _line, text in passages.entries(unit, passages.lines_with(unit, scan.wordings))))
-        if view.hidden:
-            return entry | {"not_shown": view.hidden}, "", now
         if view.withheld:
             entry["other_entries_not_shown"] = view.withheld
-        entry["where"] += list(map(clean, view.where[:PART]))
+        room, where = _WHERE_BYTES, list(map(clean, view.where))
+        for label in where[:PART]:
+            room -= size(label)
+            if room < 0:
+                break
+            entry["where"].append(label)
+        if (left := len(where) + ("file name" in entry["where"]) - len(entry["where"])) > 0:
+            entry["where_left_out"] = left
         text = view.text
         if (unit.lines or unit.export) and view.more:
             entry["rest"] = REST_NOT_READ
@@ -242,23 +295,49 @@ class Part:
             text = text[:_SHOWN_CHARS]
         return entry, text, now
 
+    def _not_shown(self, entry: dict[str, Any], file: File, why: str, place: Place) -> tuple[dict[str, Any], str, str]:
+        return entry | self._named(file, look=True) | {"not_shown": why}, "", self._sealed(place.check)
+
+    def _sealed(self, check: str) -> str:
+        """A check number that nobody can compare with one of a guessed text."""
+        return hashlib.blake2b(check.encode(), key=self.scan.run.secret, digest_size=32).hexdigest()
+
+    def _row(self, row: tuple[object, ...], *, shown: bool) -> list[object]:
+        if len(row) > _ROW_PARTS:
+            return [self._sealed(repr(row))]
+        return [self._sealed(part)[:16] if isinstance(part, str) and part.startswith("sha256:") and not shown else part
+                for part in row]
+
+    def _kept_back(self, file: File) -> str:
+        """Why the access rule lets only the kind and the folder of a file be said, judged without opening it."""
+        return self.scan.withheld(Unit(file, "", Address(file.address), [], ""))
+
     def item(self, item: ToRead) -> tuple[dict[str, Any], str, str]:
         """A text to read as it is listed. A page is only named, because the assistant reads it with its own tool."""
         text, scan = item.text, self.scan
         file = scan.places.file(text.at.file)
         if file is None:
             return {"kind": text.kind, "why": item.why}, GONE, ""
-        entry: dict[str, Any] = {"kind": text.kind, **self._stands(file), "why": item.why}
+        own = file.folder.role == folders.MEMORY and scan.places.words(file) is None
+        if scan.places.hidden(file) == folders.CLOSED or (own and self._kept_back(file)):
+            raise Withheld
         if text.hidden:
-            return entry | {"not_shown": text.hidden}, "", ""
+            return {"kind": text.kind, **self._named(file, look=True), "why": item.why, "not_shown": text.hidden}, "", ""
+        entry: dict[str, Any] = {"kind": text.kind, **self._stands(file), "why": item.why}
         if text.page and item.only is None:
             return entry | {"read_with": "read_page"}, "", ""
         if text.lines:
-            shown = scan.entries_to_read(text).text
-            return entry, shown, passages.check_of(shown)
+            view = scan.entries_to_read(text)
+            if view.withheld and not view.parts:
+                raise Withheld
+            if view.withheld:
+                entry["other_entries_not_shown"] = view.withheld
+            return entry, view.text, passages.check_of(view.text)
         unit = scan.again(text.at, text.kind)
         if unit is None:
             return entry, GONE, ""
+        if scan.withheld(unit):
+            raise Withheld
         only = None if item.only is None else frozenset(item.only)
         return entry, passages.all_of(unit, secrets=scan.keeps_secrets(file), only=only), unit.check
 
@@ -267,13 +346,25 @@ class Part:
         rebuilt = self.scan.places.rank(file) == LAST
         return {"folder": file.folder.label, "path": clean(file.rel.partition("/")[0] if rebuilt else file.rel)}
 
+    def _named(self, file: File, *, look: bool = False) -> dict[str, str]:
+        """Where a file stands that is not shown: without its path when that holds a wording, by its memory id instead."""
+        in_name = self.scan.wordings.in_name
+        if not in_name((stands := self._stands(file))["path"]):
+            return stands
+        inside = file.rel
+        while in_name(inside):
+            inside = inside.rpartition("/")[0]
+        page = look and file.folder.role == folders.MEMORY and folders.kind(file) == "page"
+        identity = next(iter(sorted(self.scan.homes.identities(file))), "") if page else ""
+        return {"folder": file.folder.label, "inside": clean(inside)} | ({"memory_id": identity} if identity else {})
+
     def paths(self, addresses: list[Any]) -> list[dict[str, str]]:
         """Where the files stand that were not checked, as many as there is room for."""
         listed = []
         for address in addresses[:_PATHS]:
             file = self.scan.places.file(address.file)
             if file is not None:
-                entry = self._stands(file)
+                entry = self._named(file) if self._kept_back(file) else self._stands(file)
                 self.room -= size(entry) + 2
                 if self.room < 0:
                     break

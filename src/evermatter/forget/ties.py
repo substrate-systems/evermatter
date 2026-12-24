@@ -19,14 +19,14 @@ from .unpack import ROUNDS
 if TYPE_CHECKING:
     from .folders import Address
 
-_UUID_RE = re.compile(r"(?<![0-9a-fA-F-])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9a-fA-F-])")
-_WIKILINK_RE = re.compile(r"\[\[([^\[\]\n|#]{1,400})")
+UUID_RE = re.compile(r"(?<![0-9a-fA-F-])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9a-fA-F-])")
+WIKILINK_RE = re.compile(r"\[\[([^\[\]\n|#]{1,400})")
 _FILE_ENDING_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{1,6}(?![A-Za-z0-9])")
 #: Signs that no path holds, so a written path starts after the last of them.
 _NOT_IN_PATH_RE = re.compile(r"[\n\t\"'`\[\]()|<>{}]")
 _MAX_PATH_CHARS = 400
 #: An entry of the activity log names its page after the bar, without a file ending.
-_LOG_HEADING_RE = re.compile(r"^## \[[^\]\n]*\] [^|\n]*\|[ \t]*([^\n]+?)[ \t\r]*$", re.MULTILINE)
+LOG_HEADING_RE = re.compile(r"^## \[[^\]\n]*\] [^|\n]*\|[ \t]*([^\n]+?)[ \t\r]*$", re.MULTILINE)
 _NOTE_SUFFIX = ".md"
 #: A file name inside a sentence can start at any of its last words.
 _MAX_NAME_WORDS = 16
@@ -50,11 +50,11 @@ class Links:
     cut: bool = False
 
     def add(self, text: str, look: Callable[[], object] = bool) -> None:
-        found = [(_UUID_RE, lambda match: self.ids.add(match[0].lower()))]
+        found = [(UUID_RE, lambda match: self.ids.add(match[0].lower()))]
         if "[[" in text:
-            found.append((_WIKILINK_RE, lambda match: self.names.add(plain_name(match[1]))))
+            found.append((WIKILINK_RE, lambda match: self.names.add(plain_name(match[1]))))
         if "## [" in text:
-            found.append((_LOG_HEADING_RE, lambda match: self.names.add(plain_name(match[1]))))
+            found.append((LOG_HEADING_RE, lambda match: self.names.add(plain_name(match[1]))))
         if "." in text:
             found.append((_FILE_ENDING_RE, lambda match: self.names.update(_written_names(text, match))))
         for pattern, keep in found:
@@ -121,7 +121,7 @@ class Text:
     found: bool = False
     #: A row that joins others and has no text of its own to read.
     silent: bool = False
-    #: What a found version, recap, row, save or draft says beside the passage that is shown: its paragraphs as digests.
+    #: The paragraphs of a found text as digests: all of a page, which is shown whole, else those beside the shown passage.
     beside: tuple[int, ...] = ()
 
 
@@ -167,7 +167,7 @@ class _Names:
 
 @dataclass(slots=True)
 class Ties:
-    """The ties of all texts of a search. It goes through them three times and can stop after any text."""
+    """The ties of all texts of a search. It goes through them four times and can stop after any text."""
 
     texts: list[Text] = field(default_factory=list)
     #: Paragraphs that a shown page says, and later each one that an entry of the list says.
@@ -189,17 +189,16 @@ class Ties:
 
     def add(self, text: Text) -> None:
         self.texts.append(text)
-        self._all.add(text.names)
 
-    def drop(self, count: int) -> None:
-        """Forget the texts from number `count` on, because their file is read again."""
-        del self.texts[count:]
+    def drop(self, file: tuple[int, ...], start: int = 0) -> None:
+        """Forget the texts of a file from number `start` on, because it is read again."""
+        self.texts[start:] = [text for text in self.texts[start:] if text.at.file != file]
 
     def go(self, look: Callable[[], object], known: Sequence[str], entries: Callable[[Text], bool]) -> None:
         """Tie the texts, on from where an earlier call stopped. `entries` says whether a log has an entry to read."""
-        asked = [(number, {mark(match.lower()) for match in _UUID_RE.findall(page)}, ends(plain_name(page)))
+        asked = [(number, {mark(match.lower()) for match in UUID_RE.findall(page)}, ends(plain_name(page)))
                  for number, page in enumerate(known, 1)]
-        steps = (lambda number, text: self._source(number, text, asked),
+        steps = (self._learn, lambda number, text: self._source(number, text, asked),
                  lambda number, text: self._names_a_source(number, text, entries), self._list)
         while self._round < len(steps):
             while self._next < len(self.texts):
@@ -210,7 +209,22 @@ class Ties:
         if not self.done:
             # Logs come last: each read of a page adds a line to one, and a new last text moves no other.
             self.items.sort(key=lambda item: (item.text.lines, _ORDER[item.why], not item.text.page))
+            self._let_go()
             self.done = True
+
+    def _let_go(self) -> None:
+        """Keep of all texts only what tells later whether the line of a log names a found place."""
+        kept = _Names()
+        for text in self.texts:
+            kept.add([name for name in text.names if name[-1] in self._sources.files])
+        self._all, self._targets, self.texts = kept, _Names(), []
+        for numbers in (self.said, self._moved, self._named, self._here, self._families):
+            numbers.clear()
+
+    def _learn(self, _number: int, text: Text) -> None:
+        self._all.add(text.names)
+        if text.page:
+            self.said.update(text.beside)
 
     def _source(self, number: int, text: Text, asked: list[tuple[int, set[int], Name]]) -> None:
         own = _Names()
@@ -250,7 +264,7 @@ class Ties:
             self._families.add(text.family)
 
     def _list(self, number: int, text: Text) -> None:
-        if text.found:
+        if text.found and not text.page:
             beside = tuple(paragraph for paragraph in dict.fromkeys(text.beside) if paragraph not in self.said)
             self.said.update(beside)
             if beside:
