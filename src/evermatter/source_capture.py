@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
 import os
 import sqlite3
 import stat
-from collections.abc import Callable, Mapping
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
@@ -417,9 +418,80 @@ class RawPageStanding:
     page: CapturePageInput
     #: The cards of this page that do not match the original they record, the page itself included.
     unsettled: tuple[str, ...]
-    #: A card at one of this page's card names records these bytes, wherever it says that they are.
+    #: A card at one of this page's card names records these bytes, and no other page is stored where it says.
     recorded_by_card: bool
     inputs: Mapping[str, CapturePageInput]
+
+
+class _NotAPageFile(OSError):
+    """A link or a device has the name: no page is stored there, and no later try finds one."""
+
+
+#: What stands at a card's name but cannot be read as a card, so it cannot prove that it binds nothing.
+UNREADABLE_CARD = CapturePageInput("", -1, {}, False, True, ())
+
+
+def card_names(path: str) -> tuple[str, ...]:
+    """Every name that some reader accepts for the card of the Markdown original at `path`.
+
+    A protected original too has both: RAW protection and a governed move also pair it with `<stem>-notes.md`.
+    """
+    from .preserve import _sidecar_paths
+
+    return tuple(card.as_posix() for card in _sidecar_paths(Path(path), protected=False, source=True))
+
+
+def entry_at(target: Path) -> os.stat_result | None:
+    """What stands at `target`, None when nothing does or when the file system can hold no such name."""
+    try:
+        return target.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG:
+            return None
+        raise
+
+
+def excluded_raw_pages_holding(root: Path, identity: str) -> list[str]:
+    """The raw pages in folders that the scan rule excludes, such as `_archive`, that claim `identity`.
+
+    The index of identities has no row for these. The raw lanes are listed, and no page outside such a folder is
+    read. A page that cannot be read claims nothing here: one damaged page never decides about another.
+    """
+    from .collection_store import connection
+    from .vault_store import mode, read
+
+    lanes = tuple(managed_join(lane) for lane in vault.APPEND_ONLY_KB_SUBPATHS)
+
+    def excluded(path: str) -> bool:
+        return memory_refs.may_claim_id(path) and vault.in_excluded_scan_dir(path)
+
+    def on_disk() -> Iterator[str]:
+        for lane in lanes:
+            for folder, _directories, files in os.walk(root / lane):
+                below = Path(folder).relative_to(root).as_posix()
+                yield from filter(excluded, (f"{below}/{name}" for name in files))
+
+    def claims(path: str) -> bool:
+        try:
+            info = entry_at(root / path)
+            return info is not None and memory_refs.claimed_id(
+                path, vault.read_bounded_guarded_bytes(root, path, limit=info.st_size)[0]) == identity
+        except (OSError, vault.PathGuardError):
+            return False
+
+    try:
+        if mode.store_mode_for_reads(root):
+            with read.snapshot(root) as view:
+                return [
+                    page.path for lane in lanes for page in view.pages(f"{lane}/")
+                    if excluded(page.path) and page.frontmatter_json is not None
+                    and memory_refs.read_identity(json.loads(page.frontmatter_json)).id == identity
+                ]
+    except (sqlite3.Error, connection.CollectionStoreError) as error:
+        raise SourceCaptureError(LOOKUP_INCOMPLETE) from error
+    return sorted(filter(claims, on_disk()))
 
 
 def _raw_page_reader(root: Path, scope: ExitStack) -> Callable[[str], bytes | None]:
@@ -440,11 +512,12 @@ def _raw_page_reader(root: Path, scope: ExitStack) -> Callable[[str], bytes | No
         return stored
 
     def on_disk(path: str) -> bytes | None:
-        try:
-            size = (root / path).lstat().st_size
-        except FileNotFoundError:
+        info = entry_at(root / path)
+        if info is None or stat.S_ISDIR(info.st_mode):
             return None
-        return vault.read_bounded_guarded_bytes(root, path, limit=size)[0]
+        if not stat.S_ISREG(info.st_mode) or vault._is_reparse(info):
+            raise _NotAPageFile(path)
+        return vault.read_bounded_guarded_bytes(root, path, limit=info.st_size)[0]
 
     return on_disk
 
@@ -452,11 +525,10 @@ def _raw_page_reader(root: Path, scope: ExitStack) -> Callable[[str], bytes | No
 def raw_page_standing(root: Path, path: str) -> RawPageStanding | None:
     """Classify one raw page as `canonical_pages` does, without reading any page that cannot bind it.
 
-    A card binds an original only from the names that `_expected_companion_paths` gives, so a card at
-    any other name says nothing about this page. Each such name is longer than the original's, so
-    following the cards of a card ends. None means that no page is stored at `path`.
+    A card binds an original only from the names that `card_names` gives, so a card at any other name
+    says nothing about this page. Each such name is longer than the original's, so following the cards
+    of a card ends. None means that no page is stored at `path`.
     """
-    from .client_artifacts import _expected_companion_paths
     from .collection_store import connection
 
     inputs: dict[str, CapturePageInput] = {}
@@ -466,36 +538,42 @@ def raw_page_standing(root: Path, path: str) -> RawPageStanding | None:
             waiting: list[tuple[str, str | None]] = [(path, None)]
             while waiting:
                 candidate, original = waiting.pop()
-                data = read_page(candidate)
+                try:
+                    data = read_page(candidate)
+                except _NotAPageFile:
+                    if original is None:
+                        return None
+                    inputs[candidate] = UNREADABLE_CARD
+                    continue
                 if data is None:
                     if original is None:
                         return None
                     continue
                 item = capture_page_input(root, candidate, data)
-                # A page that declares no original, or another one, is an ordinary page at a card's name.
-                if original is not None and not item.invalid and not any(
-                    target == original or not valid for target, _digest, _size, valid in item.bindings
-                ):
+                # Only a page that declares no Markdown original is an ordinary page at a card's name.
+                if original is not None and not item.invalid and not item.bindings:
                     continue
                 inputs[candidate] = item
-                waiting.extend(
-                    (card.as_posix(), candidate)
-                    for card in _expected_companion_paths(PurePosixPath(candidate), lane="source")
-                )
+                waiting.extend((card, candidate) for card in card_names(candidate))
             for item in tuple(inputs.values()):
                 for target, _digest, _size, valid in item.bindings:
-                    if valid and target not in inputs and (data := read_page(target)) is not None:
-                        inputs[target] = capture_page_input(root, target, data)
+                    # Another spelling of a path names no page, as in the full classification.
+                    if not valid or target in inputs or PurePosixPath(target).as_posix() != target:
+                        continue
+                    with suppress(_NotAPageFile):
+                        if (data := read_page(target)) is not None:
+                            inputs[target] = capture_page_input(root, target, data)
     except (OSError, sqlite3.Error, connection.CollectionStoreError, vault.PathGuardError) as error:
         raise SourceCaptureError(LOOKUP_INCOMPLETE) from error
     canonical, unsettled = classify_capture_inputs(inputs)
     page = inputs[path]
-    cards = {card.as_posix() for card in _expected_companion_paths(PurePosixPath(path), lane="source")}
     return RawPageStanding(
         path in canonical, page, tuple(sorted(unsettled)),
         any(
-            (digest, size) == (page.sha256, page.size) and PurePosixPath(target).name == PurePosixPath(path).name
-            for card in cards & canonical for target, digest, size, _valid in inputs[card].bindings
+            (digest, size) == (page.sha256, page.size) and (target == path or target not in inputs)
+            and PurePosixPath(target).name.casefold() == PurePosixPath(path).name.casefold()
+            for card in canonical.intersection(card_names(path))
+            for target, digest, size, _valid in inputs[card].bindings
         ),
         inputs,
     )

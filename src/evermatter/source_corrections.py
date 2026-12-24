@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -39,6 +40,10 @@ T = TypeVar("T")
 class SourceCorrectionUnavailable(ValueError):
     def __init__(self, message: str = "SOURCE_UNAVAILABLE: source is unavailable") -> None:
         super().__init__(message)
+
+
+class SourceIdentityShared(SourceCorrectionUnavailable):
+    """Another page that the caller may read holds the Source's id, so the two cannot be told apart."""
 
 
 # The same words whether the page is missing, withheld or no Source, so the refusal reveals none of them.
@@ -196,29 +201,49 @@ _LOOKUP_INCOMPLETE = (
 )
 
 
-def card_outdated(card: str, recorded: str | None) -> SourceCardRefusal:
+def card_outdated(card: str, recorded: str | None, place: str | None = None) -> SourceCardRefusal:
     """The refusal for a card that does not match its original. `recorded` is the path that the card gives, if any.
 
-    The caller may read `card`. The original stands beside its card, so only the folder in the card can be old.
+    The caller may read `card`. `place` is where the original was found, beside its card with the bytes that the
+    card records, for a caller who may read it. Without it no new path is proved, so the text advises none: the
+    path in the card can be the only right one left.
     """
-    beside = None if recorded is None else str(PurePosixPath(card).with_name(PurePosixPath(recorded).name))
-    if beside is None:
-        problem, remedy = "cannot be read as a card", "repairs the fields at the top of that card"
-    elif beside == recorded:
-        problem = f"does not describe its original {beside!r} as it is now"
+    if recorded is None:
+        problem = "cannot be read as a card"
+        remedy = "repairs the fields at the top of that card, or puts the page itself there if it is a link"
+    elif place is None:
+        problem = f"does not describe its original {recorded!r} as it is now"
         remedy = "puts the original back as it was, or repairs the fields at the top of that card"
+    elif place == recorded:
+        problem = f"has the bytes of its original {recorded!r} right, but is not a valid card for it"
+        remedy = "repairs that card"
     else:
-        problem = "still names the place where its original was before a move"
-        remedy = f"sets evidence_file and governance_companion.artifact_path in that card, where present, to {beside!r}"
+        problem = "does not name the place where its original is now"
+        remedy = f"sets evidence_file and governance_companion.artifact_path in that card, where present, to {place!r}"
     return SourceCardRefusal(
         f"SOURCE_CARD_OUTDATED: nothing was saved, because the card {card!r} {problem}; "
         f"the vault owner {remedy}, then send the correction again"
     )
 
 
+def may_read(root: Path, path: str, authorize: Callable[[str], bool] | None = None) -> bool:
+    """Whether the caller may read a path that a page's own fields give; the answer never says if it is stored."""
+    try:
+        return (authorize or _authorizer(root))(PurePosixPath(path).as_posix())
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+        return False
+
+
 def _raw_page(root: Path, path: str) -> source_capture.RawPageStanding | None:
     """The page's standing, None for a page outside the raw lanes or one that is gone."""
     return source_capture.raw_page_standing(root, path) if vault.in_append_only_tree(path) is not None else None
+
+
+def _sees_every_name(root: Path, path: str) -> bool:
+    """Whether the caller may know what stands at `path`, for a link, which has no bytes that a release could judge."""
+    from .governance import egress
+
+    return not access.refuse_if_excluded(root, path) and egress.unrestricted_source_access(root, purpose=None)
 
 
 def _refuse_unsettled(root: Path, standing: source_capture.RawPageStanding) -> None:
@@ -227,28 +252,35 @@ def _refuse_unsettled(root: Path, standing: source_capture.RawPageStanding) -> N
         return
     card = standing.unsettled[0]
     item = standing.inputs[card]
-    # A path that misses its place explains more than a changed original does.
-    recorded = None if item.invalid else min(item.bindings, key=lambda binding: binding[3])[0]
     authorize = _authorizer(root)
-    if not authorize(card) or (recorded in standing.inputs and not authorize(recorded)):
+    if not authorize(card) and not (item is source_capture.UNREADABLE_CARD and _sees_every_name(root, card)):
         raise SourceCorrectionUnavailable
+    if item.invalid:
+        raise card_outdated(card, None)
+    # A path that misses its place explains more than a changed original does.
+    recorded, digest, size, _valid = min(item.bindings, key=lambda binding: binding[3])
+    # Asked before anything says whether the original is there, so a missing and a withheld one read alike.
+    if not may_read(root, recorded, authorize):
+        raise SourceCorrectionUnavailable
+    for place in (
+        *(page for page in standing.inputs if card in source_capture.card_names(page)),
+        PurePosixPath(card).with_name(PurePosixPath(recorded).name).as_posix(),
+    ):
+        if card not in source_capture.card_names(place) or not may_read(root, place, authorize):
+            continue
+        found = standing.inputs.get(place)
+        if found is None:
+            beside = _raw_page(root, place)
+            found = None if beside is None else beside.page
+        if found is not None and (found.sha256, found.size) == (digest, size):
+            raise card_outdated(card, recorded, place)
     raise card_outdated(card, recorded)
 
 
 def _require_canonical_page(root: Path, path: str, source: str) -> None:
     """Refuse a page that a card binds as its original, reading only the cards that can."""
-    from .governance import raw_protection
-    from .preserve import _sidecar_paths
-
-    for companion in _sidecar_paths(Path(path), protected=raw_protection.marked(path), source=True):
-        try:
-            (root / companion).lstat()
-        except FileNotFoundError:
-            continue
-        break
-    else:
-        return
-    _canonical_standing(root, path, source)
+    if any(source_capture.entry_at(root / card) is not None for card in source_capture.card_names(path)):
+        _canonical_standing(root, path, source)
 
 
 def _canonical_standing(root: Path, path: str, source: str) -> source_capture.RawPageStanding:
@@ -264,25 +296,32 @@ def _canonical_standing(root: Path, path: str, source: str) -> source_capture.Ra
 def _identity_owners(root: Path, identity: str, *, besides: str | None = None) -> list[str]:
     """The canonical raw pages that hold `identity` now, from the index of identities and each page it names.
 
+    The index has no row for a page in a folder that the scan rule excludes, such as `_archive`, where a person may
+    have moved a Source. Those folders are looked through only when the index names no owner.
+
     A page that a card records as its original is bytes, not an owner, also while the card names the place
     where that original was before a move: the bytes that the card records prove which file it describes.
     """
-    owners = []
-    for path in memory_refs.paths_for_ids_read_only(root, [identity]).get(identity, ()):
-        if path == besides:
-            continue
+    from .collection_store import connection
+
+    def owns(path: str) -> bool:
         try:
             standing = _raw_page(root, path)
         except source_capture.SourceCaptureError:
             if not _authorizer(root)(path):
                 raise SourceCorrectionUnavailable from None
             raise
-        if standing is None:
-            continue
-        if (memory_refs.read_identity(standing.page.fields).id == identity
-                and standing.canonical and not standing.recorded_by_card):
-            owners.append(path)
-    return owners
+        return (standing is not None and memory_refs.read_identity(standing.page.fields).id == identity
+                and standing.canonical and not standing.recorded_by_card)
+
+    try:
+        named = memory_refs.paths_for_ids_read_only(root, [identity]).get(identity, ())
+    except (sqlite3.Error, connection.CollectionStoreError) as error:
+        raise source_capture.SourceCaptureError(source_capture.LOOKUP_INCOMPLETE) from error
+    owners = [path for path in named if path != besides and owns(path)]
+    if owners or besides in named:
+        return owners
+    return [path for path in source_capture.excluded_raw_pages_holding(root, identity) if path != besides and owns(path)]
 
 
 def _canonical_reference_path(root: Path, reference: str) -> str:
@@ -712,8 +751,16 @@ def prepare_correction(root: Path, value: SourceCorrection) -> CorrectionPlan:
             raise SourceCorrectionUnavailable
         _canonical_standing(root, path, text)
         identity = memory_refs.read_identity(metadata).id
-        if identity is not None and _identity_owners(root, identity, besides=path):
-            raise SourceCorrectionUnavailable
+        others = [] if identity is None else _identity_owners(root, identity, besides=path)
+        if others:
+            authorize = _authorizer(root)
+            readable = next(filter(authorize, others), None)
+            if readable is None:
+                raise SourceCorrectionUnavailable
+            raise SourceIdentityShared(
+                f"SOURCE_ID_SHARED: nothing was saved, because {readable!r} holds the same id as this Source; "
+                "the vault owner removes one of the two or gives it an id of its own, then send the correction again"
+            )
         reference = memory_refs.ref_from_markdown(text)
         if reference is None or identity != memory_refs.parse_memory_ref(reference):
             preview, apply = cli_ops.backfill_ids_route()
@@ -729,6 +776,8 @@ def prepare_correction(root: Path, value: SourceCorrection) -> CorrectionPlan:
         plan = CorrectionPlan(correction, path, reference, text, (guard, receipt_guard))
         plan.require_authority(root)
         return plan
+    except SourceIdentityShared:
+        raise
     except source_capture.SourceCaptureError:
         # Reached only for a page that the caller may read (`_read_page`), so this says nothing of a withheld one.
         raise SourceCardRefusal(_LOOKUP_INCOMPLETE) from None

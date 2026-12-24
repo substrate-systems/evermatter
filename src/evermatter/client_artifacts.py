@@ -2497,10 +2497,29 @@ def _commit_staged_sources(
     return out if wrote_import_receipt else _unless_written(out)
 
 
-def _names_an_earlier_place(page: str, stored: str) -> bool:
-    """Whether the Source page is the card of a file beside it that it records in another folder."""
+def _original_beside(vault_root: Path, page: str, stored: str, sha256: object) -> str | None:
+    """Where the original of the card `page` stands when that card records it in another folder.
+
+    None unless the file beside the card holds the recorded bytes and the caller may read it: a card that moved
+    without its original still names the right place.
+    """
+    from . import media_store, reserved_paths, source_corrections
+
     beside = PurePosixPath(page).with_name(PurePosixPath(stored).name)
-    return beside.as_posix() != stored and PurePosixPath(page) in _expected_companion_paths(beside, lane="source")
+    if (
+        beside.as_posix() == stored
+        or PurePosixPath(page) not in _expected_companion_paths(beside, lane="source")
+        or not source_corrections.may_read(vault_root, beside.as_posix())
+    ):
+        return None
+    digest = hashlib.sha256()
+    try:
+        with media_store.open_original(vault_root, beside.as_posix()) as original:
+            while chunk := original.stream.read(1 << 20):
+                digest.update(chunk)
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError):
+        return None
+    return beside.as_posix() if digest.hexdigest() == sha256 else None
 
 
 def capture_source_correction(
@@ -2538,8 +2557,8 @@ def capture_source_correction(
     if source_fields.get("source_type") is None:
         raise add_module.kind_required(vault_root, supplied=None)
     recorded, stored, filename = (metadata.get(name) for name in ("binary_sha256", "evidence_file", "original_filename"))
-    if isinstance(stored, str) and _names_an_earlier_place(plan.old_path, stored):
-        raise source_corrections.card_outdated(plan.old_path, stored)
+    if isinstance(stored, str) and stored and (place := _original_beside(vault_root, plan.old_path, stored, recorded)):
+        raise source_corrections.card_outdated(plan.old_path, stored, place)
     if (
         not all(isinstance(value, str) and value for value in (recorded, stored, filename))
         # The page is vault data: an original outside its own folder is some other file's bytes.
