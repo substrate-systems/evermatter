@@ -2,7 +2,7 @@
 
 ### Requirement: A failed save is named on its sender's next owner reply
 
-After its count line, the `save_notice` of an owner reply, read or write, SHALL name up to five failed saves of the caller's client registration, newest first, for 15 minutes after each failure and on the reply to any call that resends or settles that save. Each save's reference, code, tool and refusal text SHALL appear only in one diagnostics line. After that window, every owner reply SHALL carry one count line with the queued-write review route and no title, reference or diagnostics, and the line SHALL name the review with a tool that the serving surface lists. When every save that the notice counts is past its window (no named save, no save that is not confirmed and no failure inside its window), that line, and the count sentence of a recall reply's block, SHALL also say that the save may come from another conversation, that the agent leaves it out of an answer about something else, and that it tells the person in one line after it saves something for them, or when they ask about their saves; in every other state that line SHALL NOT say so. The block's sentence follows the same rule for the saves that the block itself counts, which are the caller's own sign-in's. The queued-write review SHALL give each save's title to a caller who may read stored details, and SHALL list the failed and kept saves of the caller's client registration to exactly the callers, and under exactly the guard, that a lookup by reference applies to them, from at most as many other sign-ins as the notice ranks for its names, so that it lists what the notice counts. For such a caller, the memory settings SHALL count those saves among the ones that the list shows, beside the caller's own failed and kept saves; another sign-in's kept save joins that count when its grace ends, and a failure that no login is matched to yet keeps the count and next step that `unify-durable-write-receipts` sets. The list's own summary SHALL count each failed save, and each kept save that no later save superseded, as a failed one; the list SHALL mark a superseded save, and neither the summary nor the settings SHALL count it. When a counted save can be gathered, that line SHALL also carry the gather offer: one sentence that at wrap-up the agent prepares one dismissal for the handled saves, from the one constant that the gather line uses. Inside the window the dismissal offer SHALL go with the names. The window SHALL change only what a reply names, never what clears a failure: "A named failure clears only by its own call, a redeem, a settlement or the person" decides that. A failed save SHALL stay counted and listed by the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) until then or for its seven days. The window SHALL apply to failed saves and start at the failure time, never at the time of a reply; a kept row that its grace period hides SHALL start it when the grace ends. A save whose outcome is not confirmed SHALL keep its current naming and settle step. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration's failed saves SHALL stay out of the notice and `user_summary`; their count stays in a save or recall reply's diagnostics. The window SHALL be read from an environment variable, 15 minutes when it is unset; no owner setting SHALL expose it.
+After its count line, the `save_notice` of an owner reply, read or write, SHALL name up to five failed saves of the caller's client registration, newest first, for 15 minutes after each failure and on the reply to any call that resends or settles that save. Each save's reference, code, tool and refusal text SHALL appear only in one diagnostics line. After that window, every owner reply SHALL carry one count line with the queued-write review route and no title, reference or diagnostics, and the line SHALL name the review with a tool that the serving surface lists. When every save that the notice counts is past its window (no named save, no save that is not confirmed and no failure inside its window), that line, and the count sentence of a recall reply's block, SHALL also say that the save may come from another conversation, that the agent leaves it out of an answer about something else, and that it tells the person in one line after it saves something for them, or when they ask about their saves; in every other state that line SHALL NOT say so. The block's sentence follows the same rule for the saves that the block itself counts, which are the caller's own sign-in's. The queued-write review SHALL give each save's title to a caller who may read stored details, and SHALL list the failed and kept saves of the caller's client registration to exactly the callers, and under exactly the guard, that a lookup by reference applies to them, from at most as many other sign-ins as the notice ranks for its names, so that it lists what the notice counts. For such a caller, the memory settings SHALL count those saves among the ones that the list shows, beside the caller's own failed and kept saves; another sign-in's kept save joins that count when its grace ends, and a failure that no login is matched to yet keeps the count and next step that `unify-durable-write-receipts` sets. The list's own summary SHALL count each failed save, and each kept save that no later save superseded, as a failed one; the list SHALL mark a superseded save, and neither the summary nor the settings SHALL count it. When a counted save can be gathered, that line SHALL, outside a compact recall, also carry the gather offer: one sentence that at wrap-up the agent prepares one dismissal for the handled saves, from the one constant that the gather line uses. Inside the window the dismissal offer SHALL go with the names. The window SHALL change only what a reply names, never what clears a failure: "A named failure clears only by its own call, a redeem, a settlement or the person" decides that. A failed save SHALL stay counted and listed by the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) until then or for its seven days. The window SHALL apply to failed saves and start at the failure time, never at the time of a reply; a kept row that its grace period hides SHALL start it when the grace ends. A save whose outcome is not confirmed SHALL keep its current naming and settle step. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration's failed saves SHALL stay out of the notice and `user_summary`; their count stays in a save or recall reply's diagnostics. The window SHALL be read from an environment variable, 15 minutes when it is unset; no owner setting SHALL expose it.
 
 #### Scenario: A failed save is named inside its window
 
@@ -41,7 +41,7 @@ After its count line, the `save_notice` of an owner reply, read or write, SHALL 
 #### Scenario: A corrected save leaves the failed one counted with the gather offer
 
 - **WHEN** the window has passed and a queued update ended failed and the agent has sent a corrected update that applies
-- **THEN** every owner reply carries the count, the queued-write review route and the gather offer
+- **THEN** every owner reply carries the count and the queued-write review route, and every one but a compact recall the gather offer
 - **AND** the failed update stays counted until it is dismissed or settled
 
 #### Scenario: The window length can be shortened
@@ -132,7 +132,7 @@ After the window the `unsettled_writes` block SHALL drop the titles and referenc
 
 - **WHEN** a failed save is past its window
 - **THEN** a recall or save reply's `unsettled_writes` carries the count per login scope and no title, reference or lead sentence
-- **AND** it carries the queued-write review route and the gather offer when a counted save can be gathered
+- **AND** it carries the queued-write review route and, outside a compact recall, the gather offer when a counted save can be gathered
 
 #### Scenario: Rows that stay named keep their lead
 
@@ -147,12 +147,17 @@ After the window the `unsettled_writes` block SHALL drop the titles and referenc
 
 ### Requirement: Two states limit the window
 
-A login that holds a receipt under an older access identifier outside the scope index SHALL have no retirement in its `unsettled_writes` block. The window SHALL still decide which of its saves the block names, and the block SHALL count the others. A registration whose failed or kept saves fill the bounded age read SHALL have neither in the block nor in the notice. There a reply SHALL name saves up to its usual limit whatever their age.
+A login that holds a receipt under an older access identifier outside the scope index SHALL have no retirement in its `unsettled_writes` block. Its block SHALL name saves inside their window only, and count as past it each save that is older than seven days or whose age it does not read. A registration whose failed or kept saves fill the bounded age read SHALL have neither, in the block and in the notice: a reply names saves up to its usual limit whatever their age.
 
 #### Scenario: One older receipt leaves an old save as a count
 
 - **WHEN** a login holds an applied save under an older access identifier outside the index, and a failed and a kept save past their window
 - **THEN** its `unsettled_writes` counts both and names neither, and `user_summary` says nothing of them
+
+#### Scenario: The older receipt is itself a failed save
+
+- **WHEN** a login's only failed save stands under an older access identifier outside the index
+- **THEN** its `unsettled_writes` counts that save as an old one, gives the review route, and `user_summary` says nothing of it
 
 #### Scenario: One older receipt keeps a new failure named
 
@@ -164,24 +169,29 @@ A login that holds a receipt under an older access identifier outside the scope 
 - **WHEN** one sign-in holds as many failed saves as the age read reaches, all past their window
 - **THEN** the notice and `unsettled_writes` name the newest ones up to their usual limit
 
-### Requirement: Save notices leave a recall its answer
+### Requirement: Save notices give way to a recall's answer
 
-In a connector recall that is cut to a size, `save_notice`, `unsettled_writes` and their part of `user_summary` SHALL together take at most a quarter of that size. They SHALL keep the counts, the review call that lists every save, and the names that still have room: first the saves that are not confirmed, then the newest. The rest SHALL yield, whatever another requirement asks a notice to carry. They SHALL NOT make a recall fail for want of room.
+A compact connector recall SHALL leave out the gather offer, say that the review tells how to clear a save, and name each save in one field only. When a lead, a rule or any other find would otherwise get no room, the refusals, then the redeem calls, then the names SHALL yield to it. The counts, the review route, the step for a save that is not confirmed, the sentence that keeps old failures out of other answers and the unknown state SHALL NOT yield.
 
 #### Scenario: Many new failures beside a question
 
-- **WHEN** a login has more kept and failed saves inside their window than a quarter of the reply can name, and recalls at the default size
-- **THEN** the reply answers the question, gives the exact counts and the review call, and says how many saves it does not name
+- **WHEN** a login has five failed and five kept saves with long titles inside their window, and recalls at the default size about something that its memory holds
+- **THEN** the reply holds leads that answer the question, the exact counts and the review route, and says how many saves it does not name
 
-#### Scenario: A very small recall
+#### Scenario: Old failures beside a question
 
-- **WHEN** a quarter of the asked size does not hold the counts and the review call
-- **THEN** the reply says only that earlier saves need attention and names the review call
+- **WHEN** a login has only failures past their window and recalls about something else
+- **THEN** the reply holds the counts, the review route and the sentence that keeps them out of the answer, and no gather offer
+
+#### Scenario: A reply with room
+
+- **WHEN** a login has one new failure and the reply has room for it
+- **THEN** the reply names the save with its refusal and its redeem call, once
 
 #### Scenario: Replies that keep the whole notices
 
 - **WHEN** the same login saves something, opens the queued-write review or recalls in full detail
-- **THEN** the notices keep the refusals, the redeem calls and the gather offer that the other requirements ask for
+- **THEN** the notices keep the refusals, the redeem calls and the gather offer
 
 ### Requirement: A reply's summary speaks only of saves inside their window
 
@@ -248,7 +258,7 @@ The stored title of a save SHALL be its own title. An added record or plan item 
 
 ### Requirement: The unsettled block keeps the way to every counted failure
 
-After the window, the `unsettled_writes` block SHALL keep the queued-write review route and, when a counted save can be gathered, the gather offer, so a fresh conversation reaches every name in one call. An unreadable count SHALL be a visible unknown, never 0.
+After the window, the `unsettled_writes` block SHALL keep the queued-write review route and, outside a compact recall, the gather offer when a counted save can be gathered, so a fresh conversation reaches every name in one call. An unreadable count SHALL be a visible unknown, never 0.
 
 #### Scenario: A fresh conversation reaches every failure
 

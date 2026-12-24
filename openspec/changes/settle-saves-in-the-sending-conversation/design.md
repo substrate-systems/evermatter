@@ -50,7 +50,7 @@ The window starts at the failure time, or, for a kept row that its grace period 
 The `unsettled_writes` block on recall and save replies and the `save_notice` share one retirement rule today (`write_intake_notice.retirement`). The window is applied there, so after it the block keeps its counts and drops titles, references and its lead sentence, exactly as the notice does. This narrows `keep-every-write-attempt`'s requirement for the block, with its owner's agreement and on its owner's conditions, which keep that requirement's reason, that a failure stays reachable from every conversation:
 
 - After the window the block keeps an exact count per login scope. It never shows 0 or drops the block while a failure is open; an unreadable count is a visible unknown.
-- After the window the block keeps the queued-write review route and, when a counted save can be gathered, the gather offer, so a fresh conversation reaches every name in one call, when the review answers (see Risks).
+- After the window the block keeps the queued-write review route and, outside a compact recall, the gather offer when a counted save can be gathered, so a fresh conversation reaches every name in one call, when the review answers (see Risks).
 - A cloud reply keeps the count and the review route without the gather offer, because a cloud caller cannot decide a dismissal there; this is the existing cloud rule.
 - What clears a row, and how rows are keyed by scope, do not change. This change ticks none of that change's tasks.
 
@@ -60,17 +60,21 @@ A failure still clears only by its own call, a redeem, a settlement or the perso
 
 ### The dismissal offer outlives the window
 
-Inside the window, the one-link dismissal offer goes with the names. After the window, when any counted save can be gathered, the count line keeps the offer: the queued-write review route and one sentence that at wrap-up the agent prepares one dismissal for the handled saves. The sentence is the existing gather constant or derived from it, not a copy. Without it, wrap-up preparation, which usually comes well after 15 minutes, would silently stop. A recall that is cut to a size leaves the offer out when it does not fit; the next save reply and the review carry it.
+Inside the window, the one-link dismissal offer goes with the names. After the window, when any counted save can be gathered, the count line keeps the offer: the queued-write review route and one sentence that at wrap-up the agent prepares one dismissal for the handled saves. The sentence is the existing gather constant or derived from it, not a copy. Without it, wrap-up preparation, which usually comes well after 15 minutes, would silently stop. A compact recall leaves the offer out and points to the review, which carries it. Task 4.0 proves that a wrap-up that starts with a recall still reaches the link.
 
 The window length is read from an environment variable with the 15-minute default, so the outcome runner can shorten it; no owner setting exposes it.
 
-### A recall gives its room to the answer
+### Save notices give way to a recall's answer
 
-A recall that is cut to a size reserves the room of the save notices first. A few saves with long titles, each with its refusal, its redeem call and the gather offer in two places, then left no room for the answer, and the recall failed. A person who asks a question needs the answer more than the details of an earlier save.
+A recall that fits a size reserves the room of the save notices first. A few saves with long titles, each with its refusal and its redeem call, and the gather offer in two fields, then left no room for the answer, and the recall failed. A person who asks a question needs the answer more than the details of an earlier save.
 
-So in such a recall all save notices together take at most a quarter of the size. They keep the exact counts and the review call, then as many names as fit. The review already gives each title, refusal and redeem call, and the gather offer. A save reply and a recall in full detail keep the whole notices, so the conversation that sent a failed save hears of it as before.
+So a compact connector recall says less from the start. It leaves out the gather offer, the longest text, and says instead that the review tells how to clear a save. The review, a save reply and a recall in full detail keep the offer. Each save is named in one field. When both channels would name it, the block does, because it holds the redeem call, and the notice counts it.
 
-**Alternative:** a longer reply. A client can cut it at any place, which is why the size exists. **Alternative:** no save notice in a recall. A new conversation that only asks would then never learn of a failed save.
+When that is still too much, the notices yield to anything that the turn reached: refusals first, then redeem calls, then names. The review gives all three. What never yields is what a person or the next step cannot do without: the counts, the review route, the step for a save that is not confirmed, the sentence that keeps old failures out of other answers, and the unknown state. The room that is reserved and the text that is sent come from one place, also when the final login check withholds the names.
+
+This agrees with "A fitted reply keeps its status" (`context-activation`): the unsettled saves stay, and they shorten only for a find. The offer is not part of that reply any more, so nothing is cut from a reply that fits.
+
+**Alternative:** a fixed share of the size for the notices. It cuts them also where there is room, and at a small size it still refuses the recall. **Alternative:** a longer reply. A client can cut it at any place, which is why the size exists. **Alternative:** no save notice in a recall. A new conversation that only asks would then never learn of a failed save.
 
 ### The queued-then-failed row is diagnosed under the existing contract
 
@@ -101,8 +105,8 @@ Installed release: the same two-conversation check through Claude Code against t
 - One client registration has one slot for these reads, and a list read holds it for its checks. While the login check is slow, a second conversation's list read can be refused for longer than before, and its recall can say that earlier saves could not be checked. The save notice has checks of its own and is not affected.
 - Nothing records that the person was told, so each later conversation that saves something says it again, until the save is dismissed or its seven days end. On a local service the gather offer beside the count is the way to stop it. A cloud caller has no gather offer and cannot dismiss a save, so there it repeats for up to seven days.
 - On a cloud service a later sign-in is not told of an earlier sign-in's failure: its block counts it in the diagnostics alone, and there is no save notice. It learns of it from the review or the memory settings.
-- A login that still holds a receipt under an older access identifier has no retirement in its `unsettled_writes` block, because its count of older failures mixes every age. So its count can hold saves that failed more than seven days ago. The names follow the window there as well: a name needs only the save's own time, not the mixed count.
-- A recall that is cut to a size can leave out the name of a save that failed a minute ago, when many failed at once. The count and the review call stay, and the next save's reply names it.
+- A login that still holds a receipt under an older access identifier has no retirement in its `unsettled_writes` block, because its count of older failures mixes every age. So its count can hold saves that failed more than seven days ago, or whose age it does not know. It counts them as old, and the names follow the window: a name needs only the save's own time.
+- A compact recall can leave out the refusal or the name of a save that failed a minute ago. The count and the review route stay. A conversation that only asks, and never opens the review, may not hear which save it was.
 - A registration whose failed or kept saves fill the age read (256 in one sign-in, or more than 64 further sign-ins that hold one) has no window either: replies name its newest saves whatever their age. Failures past their seven days still fill that read until they are dismissed, and a cloud caller cannot dismiss, so there the state lasts.
 - A person whose agent saves nothing for seven days after a failure, and who does not ask, is not told.
 - A cloud reply carries no `save_notice`, so there only the block's own `summary` asks the agent to tell the person. That an agent acts on it there is unproven until task 4.0's cloud run.
