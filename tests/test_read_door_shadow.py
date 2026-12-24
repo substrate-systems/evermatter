@@ -236,7 +236,7 @@ ANOTHER = [{"name": "berth", "ref": "Knowledge Base/Skills/berth/SKILL.md"}]
     (UNLISTED, LISTED, "worker_warming", ("$.reply.skill.files",)),
     (UNLISTED, SKILL, "worker_warming", ("$.reply.skill.files",)),
     (UNLISTED, {**LISTED, "skills": ANOTHER}, "differs",
-     ("governance", "truth", "$.reply.skill.skills[].*:value", "$.reply.skill.skills[].ref:value", "worker_warming")),
+     ("$.reply.skill.skills[].*:value", "$.reply.skill.skills[].ref:value", "worker_warming")),
     (UNLISTED, {**LISTED, "follow": "Run no step."}, "differs", ("$.reply.skill.follow:value", "worker_warming")),
     (UNLISTED, UNLISTED, "same", ()),
     (LISTED, UNLISTED, "differs", None),
