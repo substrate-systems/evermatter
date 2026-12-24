@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 from contextlib import closing
+from dataclasses import replace
 
 # This namespace and record version are a closed storage protocol, not vocabulary.
 PREFIX = "legacy-original:"
@@ -188,8 +189,52 @@ def view_basis(conn, projection):
     return (expected, False) if expected is not None and expected == projection["published_sha256"] else None
 
 
-def current_view_matches(conn, projection, raw):
-    """Prove an imported view's bytes still describe its current canonical content."""
+def _same_item_contract(root, conn, cid, raw):
+    """Whether the current manifest reads the imported item bytes ``raw`` as the imported one did.
+
+    The parsed manifests are compared whole, so a part that a later release adds withholds the
+    bytes until it is named here. Only the parts named here may differ: no reader of an item uses
+    them. An added optional field may differ too, while the bytes do not hold it. What every row
+    inherits for its release (projects, tags, classes, the sensitivity floor) must be equal.
+    """
+    from .. import structured_collections as collections
+    from .. import vault
+    from ..planning_values import PlanningValues
+
+    versions = conn.execute(
+        "SELECT c.manifest_path,m.manifest_text,m.governance_json FROM collections c "
+        "JOIN collection_manifests m ON m.collection_id=c.collection_id "
+        "AND m.manifest_version IN (1,c.manifest_version) WHERE c.collection_id=? "
+        "ORDER BY m.manifest_version", (cid,)).fetchall()
+    if len(versions) != 2 or versions[0][2] is None or versions[0][2] != versions[1][2]:
+        return False
+    planning = PlanningValues(root, server_side=True)
+    try:
+        imported, current = (
+            collections.parse_manifest_bytes(root, path, text.encode(), planning_values=planning)
+            for path, text, _metadata in versions)
+        added = current.schema.fields.keys() - imported.schema.fields.keys()
+        if added:
+            held = vault.parse_frontmatter(raw.decode(), strict=True)[0]
+            if any(name in held or current.schema.fields[name].required for name in added):
+                return False
+    except ValueError:
+        # Text that no longer parses proves nothing about these bytes.
+        return False
+    shared = {name: spec for name, spec in current.schema.fields.items() if name not in added}
+    return replace(
+        imported, title=current.title, manifest_version=current.manifest_version,
+        manifest_stable_hash=current.manifest_stable_hash, audit_head=current.audit_head,
+        views=current.views, normalized_views=current.normalized_views,
+        view_diagnostics=current.view_diagnostics, sql_views=current.sql_views,
+    ) == replace(current, schema=replace(current.schema, fields=shared))
+
+
+def current_view_matches(conn, projection, raw, *, root=None):
+    """Prove an imported view's bytes still describe its current canonical content.
+
+    Without ``root`` no manifest is parsed, so an item of a revised collection is not proved.
+    """
     from .connection import CollectionStoreError
 
     kind = projection["kind"]
@@ -201,19 +246,19 @@ def current_view_matches(conn, projection, raw):
         ).fetchone()
         if current != (1,):
             return False
-    elif kind == "item":
-        # A revised schema can reinterpret unchanged row bytes; require their original contract.
-        current = conn.execute(
-            "SELECT manifest_version FROM collections WHERE collection_id=?",
-            (projection["collection_id"],),
-        ).fetchone()
-        if current != (1,):
-            return False
     try:
         basis = view_basis(conn, projection)
     except CollectionStoreError:
         return False
-    return basis is not None and hashlib.sha256(raw).hexdigest() == basis[0]
+    if basis is None or hashlib.sha256(raw).hexdigest() != basis[0]:
+        return False
+    if kind != "item":
+        return True
+    # A revised schema can reinterpret unchanged row bytes; require their original contract.
+    cid = projection["collection_id"]
+    current = conn.execute(
+        "SELECT manifest_version FROM collections WHERE collection_id=?", (cid,)).fetchone()
+    return current == (1,) or (root is not None and _same_item_contract(root, conn, cid, raw))
 
 
 def backfill(writer, check):

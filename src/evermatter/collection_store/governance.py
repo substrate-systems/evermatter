@@ -3915,7 +3915,8 @@ class OperationAuthorization:
                 cache._remember(cache.render_proofs, key, proof, _MAX_CACHED_SUBJECTS)
             return True
         # Migration preserves initial source bytes before asynchronous stamping.
-        return legacy_originals.current_view_matches(self.conn, projection, content)
+        return legacy_originals.current_view_matches(
+            self.conn, projection, content, root=self.root)
 
     def allows_file(
         self, path: str, *, content_sha256: str | Callable[[], str] | None = None
