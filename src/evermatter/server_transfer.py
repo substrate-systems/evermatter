@@ -293,6 +293,7 @@ def _preserve_under_guard(
     )
     limit = kwargs["max_bytes"]
     staged_seen: list[tuple[str, int]] = []
+    kept: list[dict] = []
 
     def attempt() -> Any:
         with upload_stage.stage(
@@ -300,16 +301,23 @@ def _preserve_under_guard(
             pooled=preserve_module.pools_evidence_original(vault_root, artifact.name),
         ) as staged:
             staged_seen.append((staged.sha256, staged.size))
-            return _commit_on_writer(
-                vault_root, writer_lease.UPLOAD_PRESERVE,
-                lambda: preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs).as_dict(),
-            )
+
+            def preserve() -> dict:
+                kept[:] = [preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs).as_dict()]
+                return dict(kept[0])
+
+            return _commit_on_writer(vault_root, writer_lease.UPLOAD_PRESERVE, preserve)
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    recovered = _committed_reply_receipt(
-        result,
-        recover=lambda: _recovered_evidence_receipt(
+
+    def recover() -> dict | None:
+        # What the save itself says of a file that it stored spares a second read of the original. Its warnings
+        # can name other folders, which this reply may not release. A save that found the bytes in an earlier
+        # page is looked up, because that lookup asks whether this caller may read the page.
+        if kept and kept[0].get("state") == "stored":
+            return {**kept[0], "warnings": []}
+        return _recovered_evidence_receipt(
             vault_root, scope=kwargs["scope"], category=kwargs["category"], filename=kwargs["filename"],
             sha256=staged_seen[-1][0] if staged_seen else "",
             size=staged_seen[-1][1] if staged_seen else None,
@@ -317,8 +325,9 @@ def _preserve_under_guard(
             raw_protection=bool(kwargs.get("raw_protection")),
             description=kwargs.get("description"),
             diarize=kwargs.get("diarize"),
-        ),
-    )
+        )
+
+    recovered = _committed_reply_receipt(result, recover=recover)
     receipt = result if recovered is None else recovered
     return {**receipt, "derived_sync": fanout.derived_sync}
 
@@ -3305,6 +3314,7 @@ def register_transfer_routes(
                     headers=exc.headers,
                 )
             return JSONResponse(held, status_code=201)
+        from . import add as add_module
         from . import archive_members
 
         preserve_module = _preserve_module()
@@ -3333,7 +3343,6 @@ def register_transfer_routes(
                 # The lane came off the token; the title is ordinary data and may
                 # come off the form, falling back to the filename so a capture is
                 # never refused for want of a label.
-                from . import add as add_module
                 from . import schema as schema_module
 
                 title = str(form.get("title") or "").strip() or filename
@@ -3378,6 +3387,11 @@ def register_transfer_routes(
             return JSONResponse(
                 {"code": exc.code, "reason": exc.reason, "missing": exc.missing},
                 status_code=status,
+            )
+        except add_module.AddError as exc:
+            return JSONResponse(
+                {"code": exc.code, "reason": exc.reason, "missing": exc.missing},
+                status_code=413 if exc.code == "TOO_LARGE" else 400,
             )
         except archive_members.ArchiveError as exc:
             return JSONResponse(

@@ -5946,7 +5946,8 @@ def test_a_reused_evidence_save_whose_reply_is_withheld_names_the_file_it_kept(s
 @pytest.mark.parametrize("lane", ["evidence", "source", "archive"])
 def test_a_protected_upload_answers_its_own_receipt(stored, upload_env, monkeypatch, lane):  # noqa: F811
     """An upload token names no reader, so the release of a protected save's reply gave the `/upload` door nothing.
-    The door answered 500 for a file that it had stored, and a client that sent it again as a Source stored it twice."""
+    The door answered 500 for a file that it had stored, and a client that sent it again as a Source stored it twice.
+    An archive always got its receipt, so its lane only guards that."""
     import io
     import zipfile
 
@@ -6110,11 +6111,10 @@ def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_rece
     assert (stored / (receipt.get("stored_path") or receipt["path"])).read_bytes() == LABEL
 
 
-def test_a_source_upload_whose_reply_is_withheld_after_its_commit_reports_unknown(stored, upload_env, monkeypatch):  # noqa: F811
-    """A committed Source capture whose reply is withheld answers the honest unknown receipt:
-    `unknown` with `REPLY_WITHHELD` and the worker's reason in diagnostics, no redeem step. A
-    digest lookup cannot stand in for it: every Source upload writes its own page even for
-    bytes already stored, so a digest hit names another capture's page, not this outcome."""
+def test_a_source_upload_whose_reply_is_withheld_after_its_commit_names_its_own_page(stored, upload_env, monkeypatch):  # noqa: F811
+    """A committed Source capture whose reply is withheld answers the page that this capture wrote. A digest
+    lookup cannot give it: every Source upload writes its own page even for bytes already stored, so a digest
+    hit names another capture's page, not this outcome."""
     import httpx
     from fastmcp import FastMCP
 
@@ -6152,13 +6152,10 @@ def test_a_source_upload_whose_reply_is_withheld_after_its_commit_reports_unknow
     assert "first-capture" in first.json()["path"], first.json()
     assert second.status_code == 201, second.text
     receipt = second.json()
-    assert receipt["state"] == "unknown", receipt
-    assert receipt["code"] == "REPLY_WITHHELD", receipt
-    assert receipt["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken"
     assert "first-capture" not in second.text
-    assert "path" not in receipt and "next" not in receipt
+    assert receipt["hash"] == hashlib.sha256(data).hexdigest() and "code" not in receipt, receipt
     # The withheld reply's capture committed its own page beside the first capture's.
-    assert store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%second-capture%"), second.text
+    assert store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%second-capture%") == [(receipt["path"],)]
 
 
 def test_a_committed_arrival_save_the_name_lookup_misses_reports_already_stored(stored, upload_env, monkeypatch):  # noqa: F811
