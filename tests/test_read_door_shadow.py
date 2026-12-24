@@ -824,6 +824,8 @@ RULE = "Knowledge Base/_Governance/rules/unrelated-owner.yaml"
 @pytest.mark.parametrize("change", ["the level", "a setting of the machine", "a rule", "a rule less", "the access file"])
 def test_a_changed_setting_or_rule_of_access_is_a_change_between_two_reads(vault, change):
     """Catches a right engine whose reply is held against a level or an access rule of after it, and so counts as wrong."""
+    for folder in ("scopes", "rules"):
+        ((vault / RULE).parents[1] / folder).mkdir(parents=True, exist_ok=True)
     _deny_unrelated_folder_to_owner(vault)
     if change == "a rule":
         (vault / RULE).unlink()

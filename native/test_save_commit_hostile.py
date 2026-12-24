@@ -249,8 +249,15 @@ def test_a_store_that_only_took_the_next_number_takes_the_same_rows(saves: dict[
         assert "revision" in save.save(token=token), number
         assert save.meta("schema_version") == number
         save.sql(*_meta("schema_version", "any"))
-        kept.append(save.tables())
+        kept.append(_unminted(save.tables()))
     assert kept[0] == kept[1]
+
+
+def _unminted(tables: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The rows without what the store itself draws at random in each save (`stored_rows.DECLARED`)."""
+    drawn = ("('revision_token', ", "('frequency_revision', ")
+    rows = {name: [row for row in tables[name] if not row.startswith(drawn)] for name in ("store_meta", "meta")}
+    return {**tables, **rows, "unit_revisions": [row.rsplit(", ", 1)[0] for row in tables["unit_revisions"]]}
 
 
 def _entity(frame: dict[str, Any]) -> None:

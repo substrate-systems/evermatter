@@ -60,6 +60,10 @@ SAMPLE_HEADER = b"x-evermatter-internal-sample"
 #: launcher, and an upgrade replaces only the worker and the door. So an ingress without this may be an older one, under
 #: which a wrong reply would go on unseen, and the door serves nothing for it.
 COMPARES_HEADER = b"x-evermatter-internal-compares"
+#: On every request that the ingress offers: when it stops waiting for the door, by ``time.monotonic``, which every process
+#: of one machine reads alike. The worker answers after that, so the door then sends nothing and records nothing. An older
+#: launcher sends no such header, and the door counts the time from when it got the request.
+UNTIL_HEADER = b"x-evermatter-internal-until"
 
 #: The one class of a command that its owner withdrew. One that the door withdrew has the classes of the wrong reply.
 OWNER = "owner"
@@ -71,6 +75,8 @@ BUDGET_MS = 1000
 #: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
 BUDGETS_MS = {"ask_memory": (1000, 5000), RECALL: (1000, 5000)}
 SILENCE_MS = 200
+#: What the door leaves of that wait for a finished reply to reach the ingress.
+SEND_MS = 10
 #: How long past its own part of the budget the engine may answer before the door gives it up.
 ENGINE_LATE_MS = 100
 #: The largest request body the ingress holds back for a door; a larger one goes straight to the worker.
@@ -155,6 +161,8 @@ class Attempt:
     """One request in the door, from its first byte to its outcome."""
 
     started: float = field(default_factory=time.monotonic)
+    #: When the ingress stops waiting for it (``UNTIL_HEADER``), if the ingress said so. Nobody waits for a copy.
+    until: float | None = None
     #: What it asks for, once that is known.
     command: str | None = None
     #: True once the reply may leave: every check passed and the receipt, if one was due, is committed.
@@ -186,7 +194,14 @@ class Attempt:
         return (time.monotonic() - self.started) * 1000
 
     def remaining_ms(self) -> float:
-        return budget_ms(self.command, copy=self.shadow or self.rehearsal) - self.elapsed_ms()
+        """What is left of the budget. A door that stood still gets its request late, and then less is left than it
+        used itself."""
+        left = budget_ms(self.command, copy=self.shadow or self.rehearsal) - self.elapsed_ms()
+        return left if self.until is None else min(left, (self.until - time.monotonic()) * 1000 - SILENCE_MS)
+
+    def late(self, needs_ms: float = 0) -> bool:
+        """Whether the ingress stops waiting before ``needs_ms`` more have passed. The worker answers then."""
+        return self.remaining_ms() < needs_ms - SILENCE_MS
 
     def take_back(self) -> None:
         """Undo what a reply claimed that does not leave."""
@@ -230,6 +245,14 @@ def header(scope: Mapping[str, Any], name: bytes) -> bytes | None:
     """The one value of an internal header, or None when there is none, or more than one."""
     values = [value for found, value in scope.get("headers") or () if found == name]
     return values[0] if len(values) == 1 else None
+
+
+def waits_until(scope: Mapping[str, Any]) -> float | None:
+    """When the ingress that offers this request stops waiting, or None when it did not say."""
+    try:
+        return float(header(scope, UNTIL_HEADER) or b"")
+    except ValueError:
+        return None
 
 
 def pass_header(reason: str, ms: float) -> tuple[bytes, bytes]:

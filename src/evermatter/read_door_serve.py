@@ -5,9 +5,11 @@ module decides whether its reply may leave, with the worker's own functions: the
 the release decision for each record live against the store, and the receipt. It holds the read gate from before the
 engine reads until the receipt is committed, so no store transition runs in between.
 
-A page is released by a decision made here, after the engine read it. A records reply is released by what the frame
-told the engine: the engine serves rows only where the policy releases every row to the owner, and leaves out what the
-frame withholds. So what the frame decided by is compared again before the reply leaves (``_recheck``).
+One rule releases every reply. A record names each page that the reply shows or gives a number for, and is decided
+here, after the engine read it. A page that only decides has no record: one that takes a place in a ranking, one that is
+counted beside the listed ones, one that a chain did not reach. The governance covers those. The engine answers only an
+owner from whom nothing is withheld, or, for records, leaves out what the frame withholds. So the governance that the call
+began under is compared before the reply leaves (``_recheck``), and a caller with rules gets no reply of the engine's.
 
 Every other end is a ``Pass``: the worker answers, and nothing is recorded here. Nothing that decides a release is
 kept from one request to the next (``_forget``).
@@ -63,12 +65,12 @@ _long = threading.BoundedSemaphore(read_door.SLOTS - 1)
 @dataclass(frozen=True)
 class _Held:
     """What the reply was read under, which its release checks again: the gate's window and the lease that opened it,
-    the connector configuration, and for records and a recall the governance that the frame decided by."""
+    the connector configuration and the governance."""
 
     window: read_gate.Window
     lease: read_gate.Lease
     boundary: str
-    governance: str | None = None
+    governance: str
 
 
 class Pass(cli_ops.OpError):
@@ -196,8 +198,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     records, search, recall = (command.name == name for name in (
         "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
     asks = _asks(command.name)
-    held = _Held(window, lease, read_engine_client.boundary_digest(root),
-                 read_engine_client.governance_digest(root) if records or recall else None)
+    held = _Held(
+        window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root))
     with ownership.read_scope(root) as owners:
         before = read_door_search.commits(root) if search and arguments.get("deep") else None
         answer = _ask(attempt, held, command, root, arguments, started)
@@ -344,9 +346,10 @@ def _decided(reply: dict[str, Any], paths: list[str]) -> Iterator[tuple[tuple[st
 
 
 def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
-    """The release check (D10): the store, the writer, the connector configuration, and the governance that a frame of
-    records or of a recall decided by, are still the ones that the reply was read under."""
-    from .governance import policy
+    """The release check (D10): the store, the writer, the connector configuration and the governance are still the ones
+    that the reply was read under, and nothing is withheld from the caller."""
+    from .governance import policy, raw_protection
+    from .governance.principal import effective_principal
     from .read_door_process import DOOR
 
     # The lease is renewed while a request runs; a renewal for another writer is not this window's.
@@ -355,10 +358,12 @@ def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
         raise Pass("gate_moved")
     if read_engine_client.boundary_digest(root) != held.boundary:
         raise Pass("configuration_moved")
-    if held.governance is not None:
-        with policy.outside_request_policy_snapshot():
-            if read_engine_client.governance_digest(root) != held.governance:
-                raise Pass("governance_moved")
+    with policy.outside_request_policy_snapshot():
+        if read_engine_client.governance_digest(root) != held.governance:
+            raise Pass("governance_moved")
+    # The engine asked this too, but an owner's session can end while it reads.
+    if not raw_protection.has_unrestricted_access(root, effective_principal()):
+        raise Pass("governance_moved")
     if attempt.remaining_ms() <= 0:
         raise Pass("budget")
 
@@ -391,10 +396,8 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
     defaults = _defaults(command.name)
     given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
     reserved_ms = RELEASE_MS + engine.hard_bound_ms
-    digests = {"connector_boundary": held.boundary}
+    digests = {"connector_boundary": held.boundary, "governance": held.governance}
     answers = None
-    if held.governance is not None:
-        digests["governance"] = held.governance
     if command.name != "record_memory":
         if command.name == read_door_search.COMMAND:
             given.pop("deep", None)  # the engine finds the hits, and `packed` adds their pack
