@@ -116,6 +116,8 @@ def _build(root: Path, pages: dict[str, str], rules: str = "") -> Path:
     _materialize(root, files, "external")
     (root / KB / "_access.yaml").unlink()
     _make(root, creations(root, {SHELF: _SHELF_TEXT} | made))
+    if not mode.store_mode_for_reads(root):  # The log tells what was made before the folder was closed, as it should.
+        (root / LOG).write_text(files[LOG], encoding="utf-8")
     (root / KB / "_access.yaml").write_text(files[f"{KB}/_access.yaml"], encoding="utf-8")
     _regraph(root)
     return root
