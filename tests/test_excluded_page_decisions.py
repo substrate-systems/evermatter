@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from _hidden_by import hidden_by as hidden_by
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
@@ -27,6 +29,7 @@ from test_governance_egress import _hit
 from evermatter import duplicates
 from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.published_admission import admission_of
 
 OPEN, HIDDEN, ABSENT = f"{NOTES}/open.md", f"{WITHHELD_DIR}/plan.md", f"{WITHHELD_DIR}/none.md"
 
@@ -91,6 +94,14 @@ def _verdict_on_a_link(vault: Path, path: str) -> str:
         return egress.direct_text_references_verdict(vault, f"See [[{path.removesuffix('.md')}]].")
 
 
+def _refused_successor(vault: Path, path: str) -> frozenset[str]:
+    """The names that the search results drop, where a hit names the page as its successor."""
+    _reset()
+    hit = replace(_hit(OPEN), superseded_by=[f"[[{path.removesuffix('.md')}]]"])
+    with request_scope(_principal("external")):
+        return egress.annotate_hits(vault, [hit]).withheld_paths
+
+
 def test_every_decision_withholds_a_hidden_page_from_a_restricted_caller(
     tmp_path: Path, hidden_by: str
 ) -> None:
@@ -106,6 +117,7 @@ def test_every_decision_withholds_a_hidden_page_from_a_restricted_caller(
         == _verdict_on_a_link(vault, ABSENT)
         == egress.TEXT_REFUSED
     )
+    assert _refused_successor(vault, HIDDEN) == {HIDDEN}
 
     if hidden_by == "excluded":  # Without a rule, only `_access.yaml` hides a page.
         for part in ("scopes", "rules"):
@@ -121,3 +133,36 @@ def test_every_decision_withholds_a_hidden_page_from_a_restricted_caller(
             == _verdict_on_a_link(vault, ABSENT)
             == egress.TEXT_RELEASED
         )
+        assert _refused_successor(vault, HIDDEN) == _refused_successor(vault, ABSENT) == set()
+
+
+@pytest.mark.parametrize("hidden_by", ["rule"], indirect=True)  # The test writes `_access.yaml`.
+def test_the_key_of_a_kept_verdict_names_the_access_file_that_withholds_a_page(
+    tmp_path: Path,
+) -> None:
+    page = _page("Plan", "Marmalade notes.", type="insight")
+    vault = _materialize(tmp_path / "vault", {OPEN: page, HIDDEN: page}, "external")
+    access_file = vault / KB / "_access.yaml"
+
+    def keys(who) -> list:
+        _reset()
+        with request_scope(who):
+            filters = egress.content_admission(vault, who), egress.restricted_release_filter(vault)
+            return [admission_of(keep).identity() for keep in filters if keep is not None]
+
+    def with_entry(who, folder: str) -> list:
+        access_file.write_text(f"excluded:\n  - {folder}\n", encoding="utf-8")
+        return keys(who)
+
+    external, owner = _principal("external"), owner_principal()
+    plain = keys(external), keys(owner)
+    assert None not in (*plain[0], *plain[1])
+    # Each entry gives each filter of a restricted caller a key of its own.
+    assert len(plain[0]) == 2
+    for keys_of_one_filter in zip(
+        plain[0], with_entry(external, "Notes/Withheld"), with_entry(external, "Notes"), strict=True
+    ):
+        assert len(set(keys_of_one_filter)) == 3
+    assert keys(owner) == plain[1]
+    access_file.unlink()
+    assert keys(external) == plain[0]
