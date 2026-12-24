@@ -119,24 +119,33 @@ def test_a_refused_delete_of_a_recap_says_how_to_leave_a_part_out(vault, source_
 
 
 def test_following_a_refused_delete_leaves_the_part_in_no_field_of_the_later_text(vault, source_schema):
-    """A correction keeps the fields a call leaves out, so the refusal has to name the ones that may hold the part."""
-    kept = {"why_captured": "Odile asked for it.", "tags": ["odile"], "url": "https://example.com/odile"}
-    old = add.add(vault, source_schema, source_type="session", title="Lessons", content="Odile sings. Bram bakes.", **kept)
+    """A correction keeps the fields a call leaves out, so the refusal names each one that this page holds."""
+    old = commands.op_capture_source(
+        vault, source_schema, title="Lessons", content="Odile sings. Bram bakes.", source_kind="odile-notes",
+        why_captured="Odile asked for it.", tags=["odile"], projects=["odile-choir"], url="https://example.com/odile",
+        domain="odile", document_form="odile-letter",
+    )["source"]
+    text = (vault / old["path"]).read_text(encoding="utf-8")
 
     with pytest.raises(delete_file.DeleteFileError) as caught:
-        delete_file.delete_file(vault, path=old.path, confirm=True)
-    assert "A field you leave out is kept as it is" in caught.value.reason
-    assert "also pass why, tags and url without the part" in caught.value.reason
-    assert '("" or [] clears one)' in caught.value.reason
+        delete_file.delete_file(vault, path=old["path"], confirm=True)
+    named = caught.value.reason.split("unless you pass them: ")[1].split(". ")[0].split(", ")
+    without = {
+        "source_kind": "session", "why": "", "tags": [], "projects": [], "url": "", "domain": "music", "document_form": "",
+    }
+    assert set(named) == set(without)
+    assert len(named) == len(add.correction_carry(text))
 
     later = commands.op_capture_source(
-        vault, source_schema, title="Lessons", content="Bram bakes.", why_captured="", tags=[], url="",
+        vault, source_schema, title="Lessons", content="Bram bakes.",
         correction={
-            "supersedes": old.ref, "reason": "Asked to leave a part out.",
-            "expected_hash": vault_module.content_hash((vault / old.path).read_text(encoding="utf-8")),
+            "supersedes": old["ref"], "reason": "Asked to leave a part out.",
+            "expected_hash": vault_module.content_hash(text),
         },
-    )
-    assert "odile" not in (vault / later["source"]["path"]).read_text(encoding="utf-8").lower()
+        **{"why_captured" if name == "why" else name: without[name] for name in named},
+    )["source"]
+    assert "odile" not in later["path"].lower()
+    assert "odile" not in (vault / later["path"]).read_text(encoding="utf-8").lower()
 
 
 def test_a_refused_delete_reads_no_kept_recording(vault, monkeypatch):
