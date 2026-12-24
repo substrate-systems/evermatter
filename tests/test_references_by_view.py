@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
 import shutil
 from collections.abc import Callable
@@ -159,8 +160,13 @@ def _wrong_read(vaults: dict[str, Path], audience: str, label: str, command: str
             (answer.get("seed") or {}).pop("query", None)  # The caller's own words.
             for item in answer.get("items") or ():
                 item.pop("first_surfaced_at", None)  # The time of this call.
+    texts = {variant: _text(answer) for variant, answer in answers.items()}
+    for variant in ("A", "C"):  # No assert here: pytest's own difference of two long texts takes minutes.
+        shared = len(os.path.commonprefix([texts[variant], texts["B"]]))
+        if texts[variant] != texts["B"]:
+            return f"{variant}: {texts[variant][max(0, shared - 100): shared + 200]!r}, B: {texts['B'][shared: shared + 200]!r}"
     try:
-        _tells_nothing(_same(answers, label), label, told)
+        _tells_nothing(answers["A"], label, told)
     except AssertionError as error:
         return str(error)[:600]
     return None
@@ -179,19 +185,41 @@ def test_every_form_reads_as_the_marker_through_every_read(tmp_path: Path, audie
     assert wrong == {}
 
 
+@pytest.mark.parametrize("hidden_by", ["rule"], indirect=True)  # The vault is built with no `_access.yaml`.
+def test_an_exclusion_counts_from_its_first_request_to_its_last(tmp_path: Path) -> None:
+    """The vault was built, indexed and read before the exclusion, so each kept answer and each index holds the page."""
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _probe()}, WITHHELD, "external", "Notes/Sealed/**")
+    asked = ("read_memory", "find", "find-units", "graph-context", "inbound-links", "context-hidden-title", "browse_memory")
+
+    def telling() -> set[str]:
+        return {label for label in asked if _wrong_read(vaults, "external", label, *_READS[label])}
+
+    for _ in range(2):  # The first round builds the caches that the second one reads.
+        before = telling()
+    # The control: without an exclusion each of these reads tells the page, by its name or by its text.
+    assert before == set(asked)
+
+    for vault in vaults.values():
+        (vault / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Notes/Withheld\n", encoding="utf-8")
+    assert telling() == set()
+    for vault in vaults.values():
+        (vault / "Knowledge Base/_access.yaml").unlink()
+    assert telling() == before
+
+
 @pytest.mark.parametrize("hidden_by", ["excluded"], indirect=True)  # Without a rule only `_access.yaml` hides a page.
+@pytest.mark.parametrize("remembers", [True, False], ids=["with-a-deletion", "with-no-deletion"])
 @pytest.mark.parametrize("audience", AUDIENCES)
-def test_a_vault_without_rules_that_remembers_a_deleted_page_tells_nothing_of_an_excluded_one(
-    tmp_path: Path, audience: str
-) -> None:
+def test_a_vault_without_rules_tells_nothing_of_an_excluded_page(tmp_path: Path, audience: str, remembers: bool) -> None:
     """The record of a deletion under a rule outlives the rule, and the reader then has a gate but no policy."""
     sealed = f"{NOTES}/Sealed/old.md"
     vaults = _twins(tmp_path, {**_filler(), PROBE: _probe(), sealed: _page("Old", "Gone soon.", type="insight")}, WITHHELD, audience)
     for vault in vaults.values():
-        _call(vault, owner_principal(), "manage_memory_file", operation="delete", path=sealed, confirm=True, force_orphan=True)
+        if remembers:
+            _call(vault, owner_principal(), "manage_memory_file", operation="delete", path=sealed, confirm=True, force_orphan=True)
         for part in ("scopes", "rules"):
             shutil.rmtree(vault / "Knowledge Base/_Governance" / part)
-        assert lifecycle.tombstoned_paths(vault) and policy.load(vault).empty
+        assert bool(lifecycle.tombstoned_paths(vault)) is remembers and policy.load(vault).empty
     _ask(vaults, audience, "activate_context", turn="What does the probe page cite?")  # Builds the index of names.
     wrong = {label: error for label, (command, kwargs) in _READS.items()
              if (error := _wrong_read(vaults, audience, label, command, kwargs, told=()))}

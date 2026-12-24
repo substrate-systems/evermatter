@@ -27,7 +27,7 @@ from evermatter import duplicates
 from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
 
-OPEN, HIDDEN = f"{NOTES}/open.md", f"{WITHHELD_DIR}/plan.md"
+OPEN, HIDDEN, ABSENT = f"{NOTES}/open.md", f"{WITHHELD_DIR}/plan.md", f"{WITHHELD_DIR}/none.md"
 
 
 def _asked(keep: Callable[[str], bool] | None, path: str) -> bool:
@@ -72,6 +72,12 @@ def _shown(vault: Path, who, path: str) -> set[str]:
         return {name for name, decide in DECISIONS.items() if decide(vault, path)}
 
 
+def _verdict_on_a_link(vault: Path, path: str) -> str:
+    _reset()
+    with request_scope(_principal("external")):
+        return egress.direct_text_references_verdict(vault, f"See [[{path.removesuffix('.md')}]].")
+
+
 def test_every_decision_withholds_a_hidden_page_from_a_restricted_caller(tmp_path: Path, hidden_by: str) -> None:
     page = _page("Plan", "Marmalade notes.", type="insight")
     vault = _materialize(tmp_path / "vault", {OPEN: page, HIDDEN: page}, "external")
@@ -79,6 +85,7 @@ def test_every_decision_withholds_a_hidden_page_from_a_restricted_caller(tmp_pat
     assert _shown(vault, _principal("external"), HIDDEN) == set()
     assert _shown(vault, _principal("external"), OPEN) == set(DECISIONS)
     assert _shown(vault, owner_principal(), HIDDEN) == set(DECISIONS)  # The unrestricted owner's answers do not change.
+    assert _verdict_on_a_link(vault, HIDDEN) == _verdict_on_a_link(vault, ABSENT) == egress.TEXT_REFUSED
 
     if hidden_by == "excluded":  # Without a rule, only `_access.yaml` hides a page.
         for part in ("scopes", "rules"):
@@ -88,3 +95,4 @@ def test_every_decision_withholds_a_hidden_page_from_a_restricted_caller(tmp_pat
         assert _shown(vault, _principal("external"), HIDDEN) == named
         assert _shown(vault, _principal("external"), OPEN) == set(DECISIONS)
         assert _shown(vault, owner_principal(), HIDDEN) == set(DECISIONS)
+        assert _verdict_on_a_link(vault, HIDDEN) == _verdict_on_a_link(vault, ABSENT) == egress.TEXT_RELEASED
