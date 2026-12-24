@@ -171,7 +171,7 @@ fn named(store: &Connection, stem: &str) -> Result<Vec<String>, Refusal> {
 
 /// The names in `folder`, whichever way the store spells the folder, and the ones that its moved pages left, in the
 /// form in which a path check reads them.
-fn beside(store: &Connection, folder: &str) -> Result<BTreeSet<String>, Refusal> {
+pub(crate) fn beside(store: &Connection, folder: &str) -> Result<BTreeSet<String>, Refusal> {
     let folder = casefold(&nfc(folder));
     let mut found = BTreeSet::new();
     let mut rows = store.prepare(

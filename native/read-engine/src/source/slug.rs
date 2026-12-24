@@ -5,17 +5,17 @@ use unicode_normalization::UnicodeNormalization;
 /// The ASCII letters and digits of `title` in words with `-` between them, the words that fit in `max` letters. Empty
 /// where the title has none. None for a letter whose ASCII spelling this module does not know.
 pub fn of(title: &str, max: usize) -> Option<String> {
-    if title.contains('&') && title.contains(';') {
-        return None; // Python reads an HTML character reference
-    }
     let mut ascii = String::new();
-    // A typed apostrophe parts two words. One that comes from another mark joins them.
+    // A typed apostrophe parts two words. One that comes from another mark, a wide one too, joins them.
     for c in title.replace('\'', "-").nfkd() {
         match spelled(c)? {
             "'" => {}
             spelled if spelled.is_empty() && c.is_ascii() => ascii.push(c.to_ascii_lowercase()),
             spelled => ascii.push_str(spelled),
         }
+    }
+    if ascii.contains('&') && ascii.contains(';') {
+        return None; // Python reads an HTML character reference, and reads it here: wide letters can spell one
     }
     let bytes = ascii.as_bytes();
     let is_digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
@@ -56,6 +56,7 @@ pub fn of(title: &str, max: usize) -> Option<String> {
 fn spelled(c: char) -> Option<&'static str> {
     Some(match c {
         '\0' => return None,
+        '\'' => "'",
         c if c.is_ascii() => "",
         // An accent goes, and a pictograph past the 16-bit letters too.
         '\u{300}'..='\u{34e}' | '\u{360}'..='\u{362}' | '\u{ad}' | '\u{200c}'..='\u{200f}' | '\u{10000}'.. => "'",
@@ -95,6 +96,7 @@ mod tests {
             ("Tõnu’s õ Š ž → ok", "tonus-o-s-z-ok"),
             ("a\u{1f331}b, £5 and 5€", "ab-ps5-and-5eur"),
             ("a\u{fe0f}b x≈y x² ﬁne", "a-b-x-y-x2-fine"),
+            ("Harbor keeper\u{ff07}s log", "harbor-keepers-log"),
             ("--", ""),
             ("aaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb cc dd", "aaaaaaaaaaaaaaaaaaaa-cc-dd"),
             ("word word word word word word word word abcdefgh", "word-word-word-word-word-word-word-word"),
@@ -102,7 +104,7 @@ mod tests {
             assert_eq!(of(title, 40).as_deref(), Some(name), "{title}");
         }
         assert_eq!(of(&"a".repeat(50), 40), Some("a".repeat(40)));
-        for unknown in ["港口", "R&amp;D", "Ω"] {
+        for unknown in ["港口", "R&amp;D", "Rope \u{ff06}amp\u{ff1b} tar", "Rope \u{fe60}amp\u{37e} tar", "Ω"] {
             assert_eq!(of(unknown, 40), None, "{unknown}");
         }
     }

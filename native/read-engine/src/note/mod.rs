@@ -21,23 +21,23 @@ mod linked;
 pub(crate) mod links;
 mod logged;
 pub mod names;
-mod naming;
+pub(crate) mod naming;
 pub mod page;
 #[cfg(test)]
 mod proof;
 mod relations;
 mod reverted;
 mod review;
-mod routing;
+pub(crate) mod routing;
 mod rules;
 mod stated;
 mod superseded;
-mod tags;
+pub(crate) mod tags;
 mod take;
 mod terminal;
 mod typed;
 mod unlinked;
-mod words;
+pub(crate) mod words;
 
 use std::borrow::Cow;
 use std::collections::HashSet;

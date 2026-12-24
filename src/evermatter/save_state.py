@@ -4,7 +4,7 @@ The core plans a save by what Python's registries, projections, files and decisi
 A part that is stated once too often costs time; a part that is stale gives another answer than Python would. So each
 part has a basis here, the marks of all that it is read from, and a part whose marks moved is read again before the next
 save. How a part is read stands with its form: `save_state_rows`, `save_state_entity_names`,
-`save_state_notes`, `save_state_sources`.
+`save_state_notes`, `save_state_sources`, `save_state_evidence`.
 """
 
 from __future__ import annotations
@@ -112,6 +112,10 @@ def _loose(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
         f" EXCEPT SELECT path FROM {pages} WHERE in_vault = 1) ORDER BY path"))  # the store's own table names
 
 
+def _beside(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
+    return *_editor(root, view), *_loose(root, view)
+
+
 def _registries(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     """The vault's own vocabularies and projects, how its folders and its access policy are set, and which folder an
     editor opens."""
@@ -209,6 +213,13 @@ def _listings(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     return counted, _files(root, view), owners, entity_types.load_entity_types(root).fingerprint_value
 
 
+def _evidence(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
+    """The registries, the access policy, and where an original's bytes go."""
+    from . import save_state_evidence
+
+    return *save_state_evidence.marks(root), *_registries(root, view)
+
+
 @dataclass(frozen=True)
 class _Part:
     """One part of the state: under which name the core reads it, the marks of what it is read from, and how it is read."""
@@ -223,7 +234,9 @@ class _Part:
 
 def _parts() -> tuple[_Part, ...]:
     from . import save_state_entity_names as names
+    from . import save_state_evidence as evidence
     from . import save_state_notes as notes
+    from . import save_state_originals as originals
     from . import save_state_rows as rows
     from . import save_state_sources as sources
 
@@ -242,13 +255,16 @@ def _parts() -> tuple[_Part, ...]:
         _Part("source", None, _sources, lambda root, _store: sources.state(root)),
         _Part("source", "corrected", lambda root, _view: tuple(notes.corrected(root)),
               lambda root, _store: notes.corrected(root)),
+        _Part("source", "others", _beside, sources.others),
         _Part("source", "on_disk", _source_folders, lambda root, _store: sources.on_disk(root)),
         _Part("source", "listed", _listings, sources.listed),
+        _Part("source", "originals", originals.basis, lambda root, _store: originals.state(root)),
+        _Part("evidence", None, _evidence, lambda root, _store: evidence.state(root)),
     )
 
 
 #: The names of all parts.
-OWNERS = ("inputs", "note", "new_page", "source")
+OWNERS = ("inputs", "note", "new_page", "source", "evidence")
 
 
 class Kept:
