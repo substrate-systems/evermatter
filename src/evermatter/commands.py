@@ -9739,7 +9739,7 @@ def read_memory_stored(
     Procedures: approval, when present, is approved, stale (owner) or unapproved; absent reads unapproved.
 
     Args:
-        path: Vault-relative path or KB shorthand.
+        path: Vault-relative path, KB shorthand or skill:// address.
         frontmatter_only: Only frontmatter.
         include_history: Edit/supersession history.
         links: Inbound/outbound wikilinks.
@@ -9769,6 +9769,14 @@ def read_memory_stored(
     if expand_embeds and (unit_ref is not None or frontmatter_only or include_raw or brief
                          or continuation is not None or offset is not None or context_views_module.in_view_namespace(path)):
         raise ValueError("INVALID_EMBED_READ_OPTIONS: expand_embeds requires a page body read")
+    # A skill's file may be named by the address its skill result gives. Only this read takes that spelling: it
+    # becomes the file's vault path here, before any part of the read, and `resolve_page`, which writes share, never
+    # sees it.
+    if path.strip().startswith("skill://"):
+        from . import skills_extension
+
+        with principal_module.declared_purpose_scope(purpose):
+            path = skills_extension.file_path(vault_root, path.strip())
     if brief:
         # A brief is a derived view over one subject, never a page: it takes none of a page's read options.
         if unit_ref is not None or frontmatter_only or include_history or links or include_raw or units or offset is not None:

@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import anyio
 from fastmcp import FastMCP
@@ -161,12 +161,75 @@ def _offered(
         return _catalogue_offer(root, who)
 
 
-def _catalogue_offer(root: Path, who: principal.RequestPrincipal) -> tuple[_Offer, context_views.CallerView] | None:
-    view = context_views.CallerView.current(root)
+def _ready_catalogue(root: Path) -> Any:
+    """The context catalogue, or None while it is not ready. The one that takes it closes it."""
     # Without the current store stamp, even a held offer walks the whole catalogue on each unmanaged read.
     stamp = name_lookup_stamp(store_read.recall_checkpoint(root, "kb")) if store_mode.store_mode_for_reads(root) else ""
     state, catalogue, _stale = context_catalogue.ensure(root, freshness_stamp=stamp)
-    if state != READY or catalogue is None:
+    return catalogue if state == READY else None
+
+
+def _offerable(root: Path, view: context_views.CallerView, entries: list[Any]) -> dict[str, _Skill]:
+    """The catalogue's skill `entries` that a `skill://` address can name, by name."""
+    # A name outside the Agent Skills format is refused by the client; a name two skills share names no one of them.
+    named = [entry for entry in entries if vault_skills.name_fits_format(entry.skill)]
+    shared = {name for name, count in Counter(entry.skill for entry in named).items() if count > 1}
+    named = [entry for entry in named if entry.skill not in shared]
+    # The unit decision that admits a catalogue line, so a release-gated vault withholds a skill here as it does there.
+    verdicts = egress.classify_units(
+        root,
+        [skills_context.served_unit({"ref": entry.ref or entry.path, "name": entry.skill}, entry.path) for entry in named],
+        purpose=view.purpose,
+    )
+    return {
+        entry.skill: _Skill(entry.skill, entry.path, entry.ref or entry.path, entry.source_signature)
+        for entry, verdict in zip(named, verdicts, strict=True)
+        if verdict == egress.UNIT_KEPT
+    }
+
+
+def file_path(root: Path, address: str) -> str:
+    """The vault path of the file that `skill://<name>/<path>` names for the bound caller, for a page read to read.
+
+    `<path>` is relative to the skill's folder, percent-encoded as `uri` writes it; no path and `SKILL.md` name the
+    skill's page. The skill is looked up in the caller's own view and the read of the returned path takes its own release
+    decision, so a caller this extension does not serve reads what that path gives it. A withheld, switched-off or
+    unknown skill or file is the same NOT_FOUND as any other address that names none. A file that is no UTF-8 text is
+    UNREADABLE.
+    """
+    name, _, path = address.removeprefix(SCHEME).partition("/")
+    path = unquote(path) or vault_skills.SKILL_FILE
+    catalogue = _ready_catalogue(root) if vault_skills.enabled() else None
+    if catalogue is not None:
+        view = context_views.CallerView.current(root)
+        try:
+            entries = skills_context.live_skills(view, catalogue, offer=vault_skills.served_to_client)
+        finally:
+            catalogue.close()
+        skill = _offerable(root, view, [entry for entry in entries if entry.skill == name]).get(name)
+        if skill is not None:
+            if path == vault_skills.SKILL_FILE:
+                return skill.path
+            # Only a listed file of this folder that the caller may read matches, so no `path` leads out of it.
+            listed = skill_files.list_files(root, skill.path, limit=skill_files.SCAN_MAX)
+            file = next((file for file in listed.files if file.path == path), None)
+            if file is not None:
+                if not skill_files.is_text(root, file):
+                    raise ValueError(
+                        f"UNREADABLE: file is not UTF-8 text, so a page read cannot open it. Open {address} with "
+                        "this app's resource tool if it has one, or ask the person to open the file."
+                    )
+                return file.ref
+    raise ValueError(
+        f"NOT_FOUND: file does not exist: {address}. Use a skill name and a path from that skill's file list, "
+        "or read the file by its vault path."
+    )
+
+
+def _catalogue_offer(root: Path, who: principal.RequestPrincipal) -> tuple[_Offer, context_views.CallerView] | None:
+    view = context_views.CallerView.current(root)
+    catalogue = _ready_catalogue(root)
+    if catalogue is None:
         return None
     key = (str(root), who.audience_id, view.purpose)
     try:
@@ -182,21 +245,7 @@ def _catalogue_offer(root: Path, who: principal.RequestPrincipal) -> tuple[_Offe
         entries = skills_context.live_skills(view, catalogue, set(pending), offer=vault_skills.served_to_client)
     finally:
         catalogue.close()
-    # A name outside the Agent Skills format is refused by the client; a name two skills share names no one of them.
-    named = [entry for entry in entries if vault_skills.name_fits_format(entry.skill)]
-    shared = {name for name, count in Counter(entry.skill for entry in named).items() if count > 1}
-    named = [entry for entry in named if entry.skill not in shared]
-    # The unit decision that admits a catalogue line, so a release-gated vault withholds a skill here as it does there.
-    verdicts = egress.classify_units(
-        root,
-        [skills_context.served_unit({"ref": entry.ref or entry.path, "name": entry.skill}, entry.path) for entry in named],
-        purpose=view.purpose,
-    )
-    skills = {
-        entry.skill: _Skill(entry.skill, entry.path, entry.ref or entry.path, entry.source_signature)
-        for entry, verdict in zip(named, verdicts, strict=True)
-        if verdict == egress.UNIT_KEPT
-    }
+    skills = _offerable(root, view, entries)
     skillset = hashlib.sha256(json.dumps(sorted((skill.path, skill.name) for skill in skills.values())).encode()).hexdigest()
     offer = _Offer(key, token, _now(), view, skills, skillset, {})
     with _LOCK:
@@ -206,18 +255,21 @@ def _catalogue_offer(root: Path, who: principal.RequestPrincipal) -> tuple[_Offe
     return offer, view
 
 
-def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str) -> str:
+def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str, files: tuple[skill_files.FolderFile, ...]) -> str:
     """The `skill` block of a read, as the delimited text that ends a served `SKILL.md`.
 
     A client reads this file and never calls `read_page`, so the follow text and the linked skills arrive here. The
     follow text is the one `skill_block` gives a page read. A linked skill is named only when this extension lists it,
-    because the client reaches no other, and as "from this server" because the client chooses the server's key.
+    because the client reaches no other, and as "from this server" because the client chooses the server's key. An app
+    without a resource tool reaches the skill's `files` by their addresses (`file_path`).
     """
     block = skill_block.live(root, skill.path, body, caller=offer.view)
     linked = [item["name"] for item in block["skills"] if item["name"] in offer.skills and item["name"] != skill.name]
     lines = [TRAILER_BEGIN, block["follow"]]
     if linked:
         lines.append("Skills this skill links: " + "; ".join(f"the skill `{name}` from this server" for name in linked) + ".")
+    if files:
+        lines.append(f"Without a resource tool, `read_page` opens a supporting text file by `{SCHEME}{skill.name}/<path>`.")
     lines.append(TRAILER_END)
     return "\n\n" + "\n".join(lines) + "\n"
 
@@ -229,7 +281,7 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     page = served.page
     if page.frontmatter.get("name") != skill.name or not isinstance(page.frontmatter.get("description"), str):
         return None
-    data = (page.head + "\n" + page.body + _trailer(root, offer, skill, page.body)).encode("utf-8")
+    data = (page.head + "\n" + page.body + _trailer(root, offer, skill, page.body, listed.files)).encode("utf-8")
     resources = [{"uri": uri(skill.name), "digest": skill_serving.resource_digest(data), "size": len(data)}]
     resources += [
         {"uri": uri(skill.name, file.path), "digest": digest, "size": size}
