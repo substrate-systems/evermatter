@@ -61,8 +61,14 @@ from ._hooks.evermatter_continuation_checkpoint import (
     _require_trusted_directory,
 )
 from .hook_stamp import STAMP_NAME
+from .stored_words import HELPERS, StoredWords
 
 _HOOK_DIR_SRC = Path(__file__).parent / "_hooks"
+#: What the hooks keep in the user's cache: their logs and checkpoints. The `.activation` tokens beside them are not named here.
+STORED_WORDS = StoredWords(
+    folder=HELPERS,
+    files=("*.log", "current.json", "previous.json", "*/current.json", "*/previous.json", "*/refresh.v1.json", ".pending-*.json"),
+)
 # (python script, bash wrapper, hook event) — the hooks this installs.
 _HOOK_SPECS = (
     ("evermatter_capture_nudge.py", "evermatter-capture-nudge.sh", "Stop"),

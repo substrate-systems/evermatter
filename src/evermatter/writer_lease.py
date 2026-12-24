@@ -100,6 +100,7 @@ from .mutation_terminal import (
     COMMITTED_FAILURE_CODE as _COMMITTED_FAILURE_CODE,
 )
 from .privacy_log import content_private_logging_enabled
+from .stored_words import LEASES, StoredWords
 
 if TYPE_CHECKING:
     from .collection_store.runtime import StoreServer
@@ -115,6 +116,11 @@ _COORDINATOR_USER_AGENT = (
 # 60s was shorter than one abandoned-write investigation; 10 minutes covers a
 # human noticing the timeout, checking state, and retrying.
 _IMPLICIT_RETRY_TTL_SECONDS = 600.0
+#: The replies kept for a repeated call. A row names its memory only until its command has finished.
+STORED_WORDS = StoredWords(
+    folder=LEASES, files=("idempotency-*.sqlite",), kind="stored reply",
+    secrets=("commit_token", "commit_secret"), memory="receipt_root", is_memory=lambda value, root: os.path.realpath(value) == os.path.realpath(root),
+)
 
 _REQUEST_BOUND_REMOTE_SURFACES = frozenset({"mcp", "rest"})
 # Maintenance modes whose writes remote surfaces admit. Each one is governed by

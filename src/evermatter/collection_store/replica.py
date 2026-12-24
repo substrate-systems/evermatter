@@ -21,6 +21,7 @@ from pathlib import Path
 from .. import call_spans, held_fs, reserved_paths, state_paths
 from ..cli_ops import OpError
 from ..kbdir import Layout, managed_root, managed_root_rel
+from ..stored_words import StoredWords
 from . import authority, connection, legacy_originals, schema, snapshot, tokens
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ class PublicationResult:
 
 #: Each publication's private workspace beside the replica is this prefix and its intent token.
 WORKSPACE_PREFIX = ".exomem-collection-replica-work-"
+STORED_WORDS = StoredWords(family=reserved_paths.REPLICA_DESCRIPTOR_ID)
 #: A copy writes its stage within its publication deadline. A workspace that nothing has touched for
 #: this long belongs to no running copy, so doctor reports it as kept.
 KEPT_WORKSPACE_AGE_SECONDS = 60 * 60

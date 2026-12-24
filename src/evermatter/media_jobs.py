@@ -29,7 +29,10 @@ from .asr_facts import AsrFacts
 from .asr_runtime import COMPUTE_RUNTIME_MARKERS, is_compute_runtime_failure
 from .capture_metadata import CaptureFacts
 from .ocr_facts import MAX_EXTRACTION_ENGINE_BYTES, OcrFacts, OcrWords
+from .stored_words import StoredWords
 from .vault import parse_frontmatter
+
+STORED_WORDS = StoredWords(family="media-jobs-store")
 
 PENDING = "pending"
 RUNNING = "running"

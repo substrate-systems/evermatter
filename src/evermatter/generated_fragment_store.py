@@ -24,10 +24,12 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validat
 from . import held_fs, memory_refs, reserved_paths, source_custody, state_paths, vault
 from .source_capture import validate_sha256
 from .source_custody import OwnerLocator, ProducerBirth
+from .stored_words import StoredWords
 
 OWNER = "generated_fragment_store"
 log = logging.getLogger(__name__)
 DESCRIPTOR_ID = "generated-fragments"
+STORED_WORDS = StoredWords(family=DESCRIPTOR_ID)
 INDEX_DESCRIPTOR_ID = "generated-fragments-index"
 # These protocol bounds limit metadata I/O, journal retention and each caller-driven step.
 MAX_RECORD_BYTES = 64 * 1024

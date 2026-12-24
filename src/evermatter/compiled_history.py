@@ -46,6 +46,7 @@ from . import (
 )
 from .governance.principal import OWNER_AUDIENCE, effective_principal
 from .kbdir import managed_join
+from .stored_words import StoredWords
 from .vault_store import mode as store_mode
 from .vault_store import read as store_read
 
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
     from . import semantic_contract
 
 ENTRY_VERSION = 1
+STORED_WORDS = StoredWords(family="compiled-history", page="path")
 #: The `operation` an episode revision's entry carries; the semantic writer names its own.
 EPISODE_OPERATION = "episode_revision"
 #: The `operation` of the entry that the recap fold writes for a revision it retires from the Sources tree.

@@ -16,10 +16,10 @@
 - [x] 2.4 Serve it to the owner with full access only, with one refusal for everyone else.
 - [x] 2.5 Keep the wordings out of the past-search list, the save queue, the logs and the stored replies and claims.
 - [x] 2.6 Put the choosing steps and the strongest allowed answer in the reply and in the generic skill scaffold.
-- [ ] 2.7 Read what cannot be rebuilt first and rows one at a time, list what can be built again once, say in the reply when the search is not complete, and let the next call read on from the last place read. Prove it with a file that takes longer than one call, and prove that the lists of all calls together equal those of one search without a limit.
-- [ ] 2.8 Give the found list in parts of 64 KB with the passage that holds the words, put what else a version, recap, row, save or draft says into the list to read, keep every reply under the limit, and let a call fetch one place in full.
-- [ ] 2.9 Let the owner module declare a field or file whose text is not for a reply, and prove one invented secret for each such store beside words that are shown, the settings of a version control tool, a `.env` file, a page version that is shown and one whose page is closed, a shared store with one memory, with two, and with two state roots, and a moved memory folder.
-- [ ] 2.10 Compare each row by its decoded values, for every field type and row form, and count a store's own keys as read.
+- [x] 2.7 Read what cannot be rebuilt first and rows one at a time, list what can be built again once, say in the reply when the search is not complete, and let the next call read on from the last place read. Prove it with a file that takes longer than one call, and prove that the lists of all calls together equal those of one search without a limit.
+- [x] 2.8 Give the found list in parts of 64 KB with the passage that holds the words, put what else a version, recap, row, save or draft says into the list to read, keep every reply under the limit, and let a call fetch one place in full.
+- [x] 2.9 Let the owner module declare a field or file whose text is not for a reply, and prove one invented secret for each such store beside words that are shown, the settings of a version control tool, a `.env` file, a page version that is shown and one whose page is closed, a shared store with one memory, with two, and with two state roots, and a moved memory folder.
+- [x] 2.10 Compare each row by its decoded values, for every field type and row form, and count a store's own keys as read.
 - [ ] 2.11 Get two independent reviews.
 
 ## 3. Piece 2: remove

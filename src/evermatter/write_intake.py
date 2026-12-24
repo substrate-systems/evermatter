@@ -65,6 +65,7 @@ from . import (
 )
 from .cli_ops import OpError
 from .governance.principal import RequestPrincipal
+from .stored_words import StoredWords
 
 if TYPE_CHECKING:
     from .writer_lease import ReplayOrigin
@@ -72,6 +73,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 STORE_ID = "write-intake-store"
+STORED_WORDS = StoredWords(family=STORE_ID, page="path")
 OWNER = "write_intake"
 NAMESPACE = "queued-write/"
 REF_PREFIX = f"{context_refs.SCHEME}://{NAMESPACE}"

@@ -406,6 +406,24 @@ def validate_history_bindings(conn) -> None:
 # --- reads ------------------------------------------------------------------
 
 
+def row_layouts(conn) -> dict[str, Layout]:
+    """The layout of every typed table that holds rows, by the table's name: current rows and all earlier versions."""
+    from . import index_migrations
+
+    layouts = {}
+    for collection_id, generation, encoded in conn.execute(
+        "SELECT collection_id, generation, layout_json FROM typed_encoding_mappings"
+    ).fetchall():
+        layout = _layout(collection_id, generation, encoded)
+        layouts[layout.version_table] = layout
+        if layout.encoding == TYPED_V1:
+            layouts[layout.current_table] = layout
+    collections = {layout.collection_id for layout in layouts.values()}
+    for _plan, layout in index_migrations.ready_native_layouts(conn, collections, check=lambda: None).values():
+        layouts[layout.current_table] = layout
+    return layouts
+
+
 def collection_encoding(conn, collection_id: str) -> str:
     row = conn.execute("SELECT encoding FROM collections WHERE collection_id=?", (collection_id,)).fetchone()
     if row is None:

@@ -17853,7 +17853,8 @@ def op_find_statement(
     Args:
         wordings: The words to look for. Case and line breaks do not matter; accents do.
         known: Pages you already know hold the statement: refs or paths.
-        next: The value of to_read.next, for the next texts to read. Repeat the other arguments.
+        next: The value of to_read.next, to go on with the search and its lists, or of `full` of one place, to
+            see that place whole. Repeat the other arguments.
     """
     from .forget.find import find
 

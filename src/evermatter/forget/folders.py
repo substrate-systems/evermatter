@@ -1,16 +1,31 @@
-"""What a search reads: every file in the memory folder, the program's own folders and the helpers' folders."""
+"""What a search reads, in which order, and whose text a reply may show."""
 
 from __future__ import annotations
 
 import os
 import stat
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+
+from ..stored_words import HELPERS, JOURNALS, LEASES, LOGS, SHARED, StoredWords, declaration
+from .ties import mark
 
 #: The name of the places that a search on this computer cannot reach.
 HELPERS_ELSEWHERE = "helper files on your other computers"
 UNKNOWN = "unknown"
+MEMORY, STATE = "memory", "state"
+
+#: Why a place is listed without its text.
+UNVOUCHED = "a file of this kind can hold a key or a sign-in, so its text is not shown"
+SECRET = "the words stand in a key or a token, which is not shown"  # noqa: S105 - a sentence for the reply
+CLOSED = "this folder is closed to assistants, so its text is not shown"
+SHARED_ENTRY = "several memories share this place and the entry does not say whose it is, so its text is not shown"
+OTHER_MEMORY = "the entry belongs to another memory, so its text is not shown"
+ON_ITS_PAGE = "a picture, a recording or a PDF is judged by the text on its own page"
+REBUILT = "the program builds this again from your pages and records, so its text is not shown"
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,14 +34,23 @@ class Folder:
 
     label: str
     path: Path
+    role: str
     #: The kind of a file in it that nothing more exact names.
     kind: str = UNKNOWN
-    memory: bool = False
-    #: The state folder of this memory, whose file families the registry knows.
-    state: bool = False
-    #: Files written line by line, each line an entry of its own.
-    lines: bool = False
     skip: Callable[[str], bool] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Address:
+    """Where a text stands, without a word of it: names of folders and files can be made of the words."""
+
+    #: The folder's number and a digest of each name below it.
+    file: tuple[int, ...]
+    table: int = 0
+    row: tuple[object, ...] = ()
+    #: The part of a long file: its first byte and first line.
+    start: int = 0
+    line: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,28 +64,156 @@ class File:
     regular: bool = True
     directory: bool = False
 
+    @property
+    def address(self) -> tuple[int, ...]:
+        return mark(f"{self.folder.label}\n{self.folder.path}"), *map(mark, self.rel.split("/"))
 
-def searched(vault_root: Path) -> tuple[list[Folder], bool]:
-    """The folders to search in reading order, and whether a helper folder is on this computer."""
-    from .. import logging_config, machine_paths, query_log, state_paths, writer_lease
 
-    folders = [
-        Folder("memory folder", Path(vault_root), memory=True),
-        Folder("program state folder", state_paths.vault_state_dir(vault_root), state=True),
-        # Beside the folder of this memory stand files that all memories share, and folders of other memories.
-        Folder("program state folder", state_paths.state_store_root(), skip=state_paths.is_vault_state_key),
-        Folder("program state folder", writer_lease.get_manager().config.state_dir),
-        *(
-            Folder("import journal folder", machine_paths.resolved_journal_folder(name), "import journal")
-            for name in machine_paths.JOURNAL_FOLDERS
-        ),
-        *(
-            Folder("log folder", path, "program log", lines=True)
-            for path in dict.fromkeys((logging_config.resolve_log_dir(), query_log.current_log_dir()))
-        ),
-    ]
-    helpers = [folder for folder in _helpers() if folder.path.exists()]
-    return [folder for folder in folders if folder.path.exists()] + helpers, bool(helpers)
+class Places:
+    """The folders of one search and what is known about the computer that keeps them."""
+
+    def __init__(self, vault_root: Path) -> None:
+        from .. import logging_config, machine_paths, query_log, state_paths, writer_lease
+
+        self.vault_root = Path(vault_root)
+        own, root = state_paths.vault_state_dir(vault_root), state_paths.state_store_root()
+        leases = writer_lease.get_manager().config.state_dir
+        listed = [
+            Folder("memory folder", self.vault_root, MEMORY),
+            Folder("program state folder", own, STATE),
+            # Beside the folder of this memory stand files that all memories share, and folders of other memories.
+            Folder("program state folder", root, SHARED, skip=state_paths.is_vault_state_key),
+            Folder("program state folder", leases, LEASES),
+            *(Folder("log folder", path, LOGS, "program log")
+              for path in dict.fromkeys((logging_config.resolve_log_dir(), query_log.current_log_dir()))),
+            *(Folder("import journal folder", machine_paths.resolved_journal_folder(name), JOURNALS, "import journal")
+              for name in machine_paths.JOURNAL_FOLDERS),
+        ]
+        helpers = [folder for folder in _helpers() if folder.path.exists()]
+        self.helpers_here = bool(helpers)
+        self.folders = [folder for folder in listed if folder.path.exists()] + helpers
+        #: State folders of other memories, or of this one before it was moved. Their names carry a folder's name.
+        self.other_states = sum(
+            state_paths.is_vault_state_key(name) and Path(root, name) != own and Path(root, name).is_dir()
+            for name in _names(root)
+        )
+        served = writer_lease._commit_generation_path(leases, self.vault_root)
+        self._shared = self.other_states > 0 or any(
+            name.endswith(served.suffix) and name != served.name for name in _names(served.parent)
+        )
+
+    def walk(self, done: set[int] | frozenset[int], look: Callable[[], object]) -> Iterator[File]:
+        """Every file and folder once, except those in `done`. A folder joins `done` when all in it was handed out."""
+        seen: set[str] = set()
+        # A searched folder inside another one is read once, under its own name.
+        own = {os.path.realpath(folder.path) for folder in self.folders}
+        for folder in self.folders:
+            if folder.path.is_file():
+                yield File(folder, folder.path.name, folder.path, folder.path.stat().st_size)
+                continue
+            pending = [("", iter(_entries(folder, "", folder.path, seen)))]
+            while pending:
+                prefix, entries = pending[-1]
+                file = next(entries, None)
+                if file is None:
+                    pending.pop()
+                    if prefix and isinstance(done, set):
+                        done.add(mark(repr(File(folder, prefix, folder.path, 0).address)))
+                elif not file.directory:
+                    yield file
+                elif not (folder.skip and folder.skip(file.path.name)) and mark(repr(file.address)) not in done:
+                    if os.path.realpath(file.path) not in own:
+                        yield file
+                        # Not at each file: what earlier calls have read must cost this one next to nothing.
+                        look()
+                        pending.append((file.rel, iter(_entries(folder, file.rel, file.path, seen))))
+
+    def file(self, address: tuple[int, ...]) -> File | None:
+        """The file at an address, found by looking into the folders on its way alone."""
+        for folder in self.folders:
+            if folder.path.is_file():
+                file = File(folder, folder.path.name, folder.path, folder.path.stat().st_size)
+                if file.address == address:
+                    return file
+            elif File(folder, "", folder.path, 0).address[0] == address[0]:
+                rel, path, found = "", folder.path, None
+                for part in address[1:]:
+                    found = next((file for file in _entries(folder, rel, path, set()) if mark(file.path.name) == part), None)
+                    if found is None:
+                        break
+                    rel, path = found.rel, found.path
+                if found is not None:
+                    return found
+        return None
+
+    def left(self, rank: int, done: set[int], again: set[int], stop: Callable[[], bool]) -> tuple[Counter[str], bool]:
+        """The files still to read after pass `rank` by kind, not opened, and whether the time was enough to count them."""
+        kinds: Counter[str] = Counter()
+        for file in self.walk(frozenset(), bool):
+            if file.directory:
+                if sum(kinds.values()) > _QUICKLY_COUNTED and stop():
+                    return kinds, False
+                continue
+            own, key = self.rank(file), mark(repr(file.address))
+            if own > rank or (own == rank and key not in done) or (key in again and not (rank == LAST and key in done)):
+                kinds[kind(file)] += 1
+        return kinds, True
+
+    def rank(self, file: File) -> int:
+        """When a file is read: first what nothing can build again, then what no rule places, last what can be rebuilt."""
+        family = _family(file)
+        if file.directory:
+            return 0
+        if family in _rebuildable() and file.folder.role == STATE:
+            return LAST
+        if file.folder.role == MEMORY:
+            return int(family is None and not (file.rel.lower().endswith(".md") or _in_bin(file) or is_list(file)))
+        return int(self.words(file) is None)
+
+    @staticmethod
+    def words(file: File) -> StoredWords | None:
+        return declaration(_family(file), file.folder.role, file.rel)
+
+    def hidden(self, file: File) -> str:
+        """Why the file is listed without its text; empty when it is shown."""
+        from .. import access
+
+        if file.folder.role != MEMORY:
+            return "" if self.words(file) is not None else UNVOUCHED
+        if access.refuse_if_excluded(self.vault_root, file.rel):
+            return CLOSED
+        if _family(file) is not None:
+            return "" if self.words(file) is not None else UNVOUCHED
+        dotted = any(part.startswith(".") for part in file.rel.split("/"))
+        return UNVOUCHED if dotted and not file.rel.lower().endswith(".md") else ""
+
+    def closed(self, page: str) -> bool:
+        from .. import access
+
+        try:
+            return access.refuse_if_excluded(self.vault_root, page)
+        except (OSError, ValueError):
+            return True
+
+    def whose(self, file: File, named: str, words: StoredWords | None) -> str:
+        """Why an entry of a shared place is not shown, from the memory that it names."""
+        if file.folder.role in (MEMORY, STATE):
+            return ""
+        if named and words is not None and words.is_memory is not None:
+            return "" if words.is_memory(named, self.vault_root) else OTHER_MEMORY
+        return SHARED_ENTRY if self._shared else ""
+
+
+LAST = 2
+#: Files that are counted whatever the time, because it takes a moment.
+_QUICKLY_COUNTED = 10_000
+
+
+def _names(path: Path) -> list[str]:
+    try:
+        return os.listdir(path)
+    except OSError:
+        return []
 
 
 def _helpers() -> Iterator[Folder]:
@@ -81,63 +233,58 @@ def _helpers() -> Iterator[Folder]:
         for path in paths:
             if path not in seen:
                 seen.add(path)
-                yield Folder("assistant helper folder", path, "helper file", lines=path.suffix == ".log")
+                yield Folder("assistant helper folder", path, HELPERS, "helper file")
 
 
-def walk(folders: list[Folder], stop: Callable[[], bool]) -> Iterator[File]:
-    """Every file of the folders once, the pages of the memory first. A folder is reported for its name alone."""
-    seen: set[str] = set()
-    # A searched folder inside another one is read once, under its own name.
-    own = {os.path.realpath(folder.path) for folder in folders}
-    for folder in folders:
-        if folder.path.is_file():
-            yield File(folder, folder.path.name, folder.path, folder.path.stat().st_size)
-            continue
-        found = list(_walk(folder, seen, own, stop))
-        yield from sorted(found, key=lambda file: (not file.rel.lower().endswith(".md"), file.rel)) if folder.memory else found
-
-
-def _walk(folder: Folder, seen: set[str], own: set[str], stop: Callable[[], bool]) -> Iterator[File]:
-    pending = [(folder.path, "")]
-    while pending and not stop():
-        directory, prefix = pending.pop()
-        real = os.path.realpath(directory)
-        if real in seen or (prefix and real in own):
-            continue
-        seen.add(real)
+def _entries(folder: Folder, prefix: str, directory: Path, seen: set[str]) -> list[File]:
+    """What stands in one folder, by name. A folder that cannot be listed is itself a file that cannot be read."""
+    real = os.path.realpath(directory)
+    if real in seen:
+        return []
+    seen.add(real)
+    try:
+        with os.scandir(directory) as listing:
+            entries = sorted(listing, key=lambda entry: entry.name)
+    except OSError:
+        return [File(folder, prefix or ".", directory, 0, regular=False)]
+    files = []
+    for entry in entries:
+        rel = f"{prefix}/{entry.name}" if prefix else entry.name
         try:
-            with os.scandir(directory) as listing:
-                entries = sorted(listing, key=lambda entry: entry.name)
+            info = entry.stat(follow_symlinks=False)
         except OSError:
-            yield File(folder, prefix.rstrip("/") or ".", directory, 0, regular=False)
+            files.append(File(folder, rel, Path(entry.path), 0, regular=False))
             continue
-        for entry in entries:
-            rel = prefix + entry.name
-            try:
-                info = entry.stat(follow_symlinks=False)
-            except OSError:
-                yield File(folder, rel, Path(entry.path), 0, regular=False)
-                continue
-            if stat.S_ISDIR(info.st_mode):
-                if folder.skip is None or not folder.skip(entry.name):
-                    yield File(folder, rel, Path(entry.path), 0, directory=True)
-                    pending.append((Path(entry.path), rel + "/"))
-            else:
-                yield File(folder, rel, Path(entry.path), info.st_size, regular=stat.S_ISREG(info.st_mode))
+        files.append(File(folder, rel, Path(entry.path), info.st_size,
+                          regular=stat.S_ISREG(info.st_mode), directory=stat.S_ISDIR(info.st_mode)))
+    return files
+
+
+def _family(file: File) -> str | None:
+    from .. import reserved_paths
+
+    if file.folder.role not in (MEMORY, STATE):
+        return None
+    return reserved_paths.classify_logical(file.rel).descriptor_id
+
+
+@lru_cache(maxsize=1)
+def _rebuildable() -> frozenset[str]:
+    from .. import reserved_paths
+
+    return frozenset(item.id for item in reserved_paths.internal_state_registry() if item.rebuildable is True)
 
 
 def kind(file: File) -> str:
     """What a reply calls the place: the registry's name for the program's own files, else what the path shows."""
-    from .. import kbdir, media_types, reserved_paths, trash_metadata
+    from .. import media_types
 
-    if file.folder.memory or file.folder.state:
-        classified = reserved_paths.classify_logical(file.rel)
-        if classified.descriptor_id is not None:
-            return classified.descriptor_id.replace("-", " ")
-    if not file.folder.memory:
-        return file.folder.kind
-    inside = kbdir.managed_split(file.rel) or ""
-    if inside.split("/")[0] == trash_metadata.TRASH_SUBPATH:
+    if (family := _family(file)) is not None:
+        return family.replace("-", " ")
+    if file.folder.role != MEMORY:
+        words = Places.words(file)
+        return words.kind if words is not None and words.kind else file.folder.kind
+    if _in_bin(file):
         return "bin entry"
     if is_list(file):
         return "index or activity log"
@@ -147,20 +294,16 @@ def kind(file: File) -> str:
     return UNKNOWN if media is None else f"{media} file"
 
 
+def _in_bin(file: File) -> bool:
+    from .. import kbdir, trash_metadata
+
+    return (kbdir.managed_split(file.rel) or "").split("/")[0] == trash_metadata.TRASH_SUBPATH
+
+
 def is_list(file: File) -> bool:
     """Whether the file is a generated listing or activity log, whose lines each speak of another page."""
     from .. import fold_leaf, kbdir
 
-    return file.folder.memory and (
+    return file.folder.role == MEMORY and (
         fold_leaf.is_navigation(file.rel) or (kbdir.managed_split(file.rel) or "").startswith("_archive/logs/")
     )
-
-
-def rebuilt(file: File) -> bool:
-    """Whether the program builds the file again from the pages, so that it holds no text of its own."""
-    from .. import reserved_paths
-
-    if not file.folder.state:
-        return False
-    family = reserved_paths.classify_logical(file.rel).descriptor_id
-    return any(item.id == family and item.rebuildable is True for item in reserved_paths.internal_state_registry())

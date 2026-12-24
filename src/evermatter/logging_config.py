@@ -13,6 +13,7 @@ from queue import Full, Queue
 
 from . import machine_paths
 from .log_events import JsonLinesFormatter
+from .stored_words import LOGS, StoredWords
 
 # Windows cannot share a single RotatingFileHandler across processes (the
 # rename-on-rotate step fails when another process holds the file open), and
@@ -28,6 +29,18 @@ _LOG_FILENAMES: dict[str, str] = {
     "door": "exomem-door.log",
 }
 _HTTP_LOG_QUEUE_SIZE = 256
+
+
+def _logged_for(value: str, vault_root: Path) -> bool:
+    from . import query_log
+
+    return value == query_log._vault_hash(vault_root)
+
+
+#: Every log of the program lies in this folder. Only the log of activations says which memory a line is about.
+STORED_WORDS = StoredWords(
+    folder=LOGS, files=("*.log", "*.log.*", "*.jsonl", "*.jsonl.*"), memory="vault_hash", is_memory=_logged_for,
+)
 _HTTP_LOG_DRAIN_SECONDS = 0.5
 
 

@@ -9,14 +9,16 @@ from dataclasses import asdict, dataclass
 from sqlite3 import Connection, OperationalError
 from typing import TYPE_CHECKING
 
-from .. import context_refs, memory_refs
+from .. import context_refs, memory_refs, reserved_paths
 from ..cli_ops import OpError
 from ..governance import trusted_views
+from ..stored_words import StoredWords
 
 if TYPE_CHECKING:
     from .unit_anchors import AliasRebinding
 
 UnitLocator = tuple[str, str, str | None]
+STORED_WORDS = StoredWords(family=reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID)
 
 
 def unit_source(tx: Connection) -> str:

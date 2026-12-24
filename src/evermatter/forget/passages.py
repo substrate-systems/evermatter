@@ -1,0 +1,333 @@
+"""What a reply shows of one stored text: the words with what stands around them, and what else the text says."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from bisect import bisect_right
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+
+from . import unpack
+from .databases import Row
+from .folders import SECRET, UNKNOWN, Address, File
+from .letters import Wordings, fold
+from .ties import Links, mark
+from .unpack import Allowance, Piece
+
+#: An export up to this size is one entry, and a longer paragraph is shown by the lines around the words.
+ENTRY_CHARS = 4000
+_AROUND_CHARS = 400
+_MAX_AROUND = 20
+#: Shorter words stand in random bytes by chance.
+_LEAST_LETTERS_IN_BYTES = 4
+_NAMED_CHARS = 400
+
+HEADER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---", re.DOTALL)
+#: Values that name something and say nothing: digests, references, paths, dates and numbers.
+_NAMING_RE = re.compile(r"[0-9a-fA-F-]{16,}|[\w+.-]+:\S+|[^\n]*/[^\n/]*\.\w{1,6}|[\d\s:.,TZ+-]*|[\[\]{}]+")
+
+_DIGEST_RE = re.compile(r"[0-9a-f]{40,}")
+
+Hits = list[tuple[Piece, list[tuple[int, int]]]]
+
+
+@dataclass(slots=True)
+class Unit:
+    """One text of the search as it was read: a file, a part of a long one, or one row of a database."""
+
+    file: File
+    kind: str
+    at: Address
+    pieces: list[Piece]
+    #: The number that shows later whether the text changed.
+    check: str
+    #: Many entries, each on lines of its own.
+    lines: bool = False
+    row: Row | None = None
+    unread: bool = False
+    #: Where the next part of a long file starts.
+    next: Address | None = None
+
+    @property
+    def page(self) -> bool:
+        return self.kind == "page" and self.row is None and not self.lines and bool(self.whole)
+
+    @property
+    def whole(self) -> str:
+        """The text of the file itself."""
+        first = self.pieces[0] if self.pieces else None
+        return first.text if first is not None and first.where is None and not first.binary else ""
+
+    @property
+    def export(self) -> bool:
+        """A file that nobody but its maker knows: its entries are shown, and the rest of it is not read."""
+        from .folders import MEMORY
+
+        return self.row is None and self.file.folder.role == MEMORY and (
+            self.kind == UNKNOWN or self.kind.endswith(" file"))
+
+
+@dataclass(slots=True)
+class View:
+    where: list[str] = field(default_factory=list)
+    #: Each shown text with the name of its field or its line.
+    parts: list[tuple[str, str]] = field(default_factory=list)
+    #: Paragraphs that are shown whole.
+    shown: set[int] = field(default_factory=set)
+    #: Some of the text is not in `parts`.
+    more: bool = False
+    #: Why nothing is shown, and why other entries of the same part of a log are not.
+    hidden: str = ""
+    withheld: str = ""
+
+    @property
+    def text(self) -> str:
+        return "\n".join(f"{where}: {text}" if where else text for where, text in self.parts)
+
+
+def spans(piece: Piece, wordings: Wordings) -> set[tuple[int, int]]:
+    return wordings.spans(piece.text, least_letters=_LEAST_LETTERS_IN_BYTES if piece.binary else 0)
+
+
+def hits(pieces: Iterable[Piece], wordings: Wordings) -> Hits:
+    """The texts that hold a wording, with the lines. What was opened stands for its packed or written form."""
+    found: list[tuple[Piece, list[tuple[int, int]]]] = []
+    around: list[int] = []
+    superseded: set[int] = set()
+    for piece in pieces:
+        while around and found[around[-1]][0].depth >= piece.depth:
+            around.pop()
+        lines = spans(piece, wordings)
+        if piece.variant and around:
+            lines -= set(found[around[-1]][1])
+        if lines:
+            superseded.update(number for number in around if found[number][0].opened)
+        around.append(len(found))
+        found.append((piece, sorted(lines)))
+    return [hit for number, hit in enumerate(found) if hit[1] and number not in superseded]
+
+
+def view(unit: Unit, wordings: Wordings, found: Hits, *, secrets: bool, full: bool = False) -> View:
+    """What is shown of a page, a version, a row or an export that holds a wording."""
+    shown = View()
+    for piece, lines in found:
+        shown.where.extend(_labels(unit, piece, lines))
+    shown.where = list(dict.fromkeys(shown.where))
+    if secrets and (kept := [hit for hit in found if _showable(hit[0], secrets)]) != found:
+        found = kept
+        if not found:
+            return View(hidden=SECRET)
+    if unit.page:
+        shown.parts = [("", unit.whole)]
+        found = [hit for hit in found if hit[0] is not unit.pieces[0]]
+        if spans(unit.pieces[0], wordings):
+            return shown
+    texts = [piece for piece in unit.pieces if _says(piece, secrets)]
+    if full or (unit.export and found and sum(len(piece.text) for piece in texts) <= ENTRY_CHARS and texts):
+        shown.parts += [(str(piece.where or ""), piece.text) for piece in texts]
+        # Where only the written form holds the words, as with two values of one line, it is shown too.
+        texts_shown = set(map(id, texts))
+        found = [hit for hit in found if id(hit[0]) not in texts_shown]
+    elif unit.export and found:
+        shown.more = True
+        _entries(unit, found, texts, wordings, shown)
+        return shown
+    for piece, lines in found:
+        _passages(piece, lines, wordings, shown)
+    return shown
+
+
+def _says(piece: Piece, secrets: bool) -> bool:
+    return not (piece.opened or piece.variant or piece.binary) and _showable(piece, secrets) and not _is_name(piece)
+
+
+def _is_name(piece: Piece) -> bool:
+    return piece.where is not None and piece.where.name == unpack.FIELD_NAME
+
+
+def _showable(piece: Piece, secrets: bool) -> bool:
+    """In a store with secrets, only a text of its own field: a written form can hold a secret as well."""
+    return not piece.secret and not (secrets and (piece.opened or piece.binary))
+
+
+def _labels(unit: Unit, piece: Piece, lines: list[tuple[int, int]]) -> Iterator[str]:
+    label = str(piece.where or "")
+    for line, _last in lines:
+        if piece.binary:
+            yield label or "bytes that are no text"
+        elif not label:
+            yield f"line {line}"
+        else:
+            place = label if piece.line is None or unit.row is not None else f"{label} in line {piece.line}"
+            yield f"{place}, line {line}" if "\n" in piece.text else place
+
+
+def _passages(piece: Piece, lines: list[tuple[int, int]], wordings: Wordings, shown: View) -> None:
+    """The paragraphs that hold the words, or of a long one what stands around them."""
+    label, rest = str(piece.where or ""), iter(lines)
+    line = next(rest, None)
+    texts = []
+    for first, last, text in paragraphs(piece.text):
+        while line is not None and line[1] < first:
+            line = next(rest, None)
+        if line is None:
+            break
+        if line[0] > last:
+            continue
+        if len(text) <= ENTRY_CHARS and not piece.binary:
+            shown.shown.add(said(text))
+            texts.append(text)
+        else:
+            shown.more = True
+            texts.extend(around(text, wordings))
+    if texts:
+        shown.parts.append((label, "\n[…]\n".join(texts)))
+    shown.more = True
+
+
+def _entries(unit: Unit, found: Hits, texts: list[Piece], wordings: Wordings, shown: View) -> None:
+    """The entry of an export that holds the words: the fields beside the one with the words, or its line."""
+    parents = {id(piece.where.parent) for piece, _lines in found if piece.where is not None and piece.where.parent}
+    beside = [piece for piece in texts if piece.where is not None and id(piece.where.parent) in parents]
+    for piece in beside:
+        text = piece.text if len(piece.text) <= ENTRY_CHARS else "\n".join(around(piece.text, wordings))
+        if text:
+            shown.parts.append((str(piece.where), text))
+    entries = set(map(id, beside))
+    for piece, lines in found:
+        if id(piece) not in entries:
+            rows = piece.text.split("\n")
+            for first, last in lines:
+                text = "\n".join(rows[first - 1 : last])
+                text = text if len(text) <= ENTRY_CHARS and not piece.binary else "\n".join(around(text, wordings))
+                if text:
+                    shown.parts.append((f"{piece.where or ''} line {first}".strip(), text))
+
+
+def around(text: str, wordings: Wordings) -> list[str]:
+    """What stands beside each wording in a text that is too long or too mixed to show."""
+    beside = wordings.longest + 80
+    ranges: list[list[int]] = []
+    for count, start in enumerate(
+        start for start in range(0, len(text), _AROUND_CHARS)
+        if wordings.lines(text[max(0, start - beside) : start + _AROUND_CHARS + beside])
+    ):
+        if count == _MAX_AROUND:
+            break
+        if ranges and start - beside <= ranges[-1][1]:
+            ranges[-1][1] = start + _AROUND_CHARS + beside
+        else:
+            ranges.append([max(0, start - beside), start + _AROUND_CHARS + beside])
+    return ["".join(sign if sign.isprintable() or sign == "\n" else " " for sign in text[start:end]).replace("\ufffd", " ")
+            for start, end in ranges]
+
+
+def paragraphs(text: str) -> Iterator[tuple[int, int, str]]:
+    """The paragraphs of a text with their first and last line. Each field of a page's header is one of its own."""
+    lines = text.split("\n")
+    header = HEADER_RE.match(text)
+    fields = 0 if header is None else header[0].count("\n") + 1
+    start = None
+    for number, line in enumerate(lines, 1):
+        if number <= fields or not line.strip():
+            if start is not None:
+                yield start, number - 1, "\n".join(lines[start - 1 : number - 1])
+                start = None
+            if line.strip():
+                yield number, number, line
+        elif start is None:
+            start = number
+    if start is not None:
+        yield start, len(lines), "\n".join(lines[start - 1 :])
+
+
+def said(paragraph: str) -> int:
+    """What a paragraph says, whatever its line breaks."""
+    return mark(" ".join(fold(paragraph).split()))
+
+
+def sayings(unit: Unit, *, secrets: bool) -> Iterator[tuple[Piece, str]]:
+    """Every paragraph of a text that says something: more than names, numbers and the choices that its table declares."""
+    declaration = unit.row.table.declaration if unit.row is not None else ""
+    for piece in unit.pieces:
+        if not _says(piece, secrets):
+            continue
+        for _first, _last, text in paragraphs(piece.text):
+            value = text.partition(": ")[2] or text if HEADER_RE.match(piece.text) else text
+            value = value.strip().strip("\"'")
+            if len(value) <= _NAMED_CHARS and (
+                _NAMING_RE.fullmatch(value) or f"'{value}'" in declaration or (unit.row is None and " " not in value)
+            ):
+                continue
+            yield piece, text
+
+
+# Files of many entries.
+
+
+def lines_with(unit: Unit, wordings: Wordings) -> set[int]:
+    """The lines of a file of many entries that hold a wording, counted from the first of this part."""
+    numbers: set[int] = set()
+    for piece in unit.pieces:
+        for start, end in spans(piece, wordings):
+            inside = piece.where is not None and piece.line is None
+            numbers.update((1,) if inside else range(start, end + 1) if piece.line is None else (piece.line,))
+    if wordings.differ_in_names:
+        for number, line in enumerate(unit.whole.split("\n"), 1):
+            links = Links()
+            links.add(line)
+            if wordings.in_names(links.tails()):
+                numbers.add(number)
+    return numbers
+
+
+def entries(unit: Unit, numbers: Iterable[int]) -> Iterator[tuple[int, str]]:
+    """The first line and the text of each entry that one of the lines belongs to. In an activity log it has several lines."""
+    lines = unit.whole.split("\n")
+    starts = [number for number, line in enumerate(lines, 1) if line.startswith("## [")]
+    kept = 0
+    for number in sorted(numbers):
+        if number <= kept:
+            continue
+        start, kept = number, number
+        if (entry := bisect_right(starts, number)):
+            start = starts[entry - 1]
+            kept = starts[entry] - 1 if entry < len(starts) else len(lines)
+        yield start, "\n".join(lines[start - 1 : kept]).rstrip()
+
+
+def readable(text: str, wordings: Wordings, *, full: bool) -> tuple[str, bool]:
+    """One entry as a person reads it, its fields by name, and whether something was left out."""
+    pieces = list(unpack.texts(text, Allowance()))
+    if pieces[0].opened:
+        text = "\n".join(f"{piece.where}: {piece.text}" for piece in pieces if _says(piece, False)) or text
+    elif not spans(pieces[0], wordings) and (found := hits(pieces, wordings)):
+        text = found[0][0].text
+    if full or len(text) <= ENTRY_CHARS:
+        return text, False
+    return "\n[…]\n".join(around(text, wordings)) or text[:ENTRY_CHARS], True
+
+
+def check_of(*parts: object) -> str:
+    checked = hashlib.sha256()
+    for part in parts:
+        checked.update(part if isinstance(part, bytes) else repr(part).encode("utf-8", "replace"))
+    return checked.hexdigest()
+
+
+def all_of(unit: Unit, *, secrets: bool, only: frozenset[int] | None = None) -> str:
+    """A text to read, or those of its paragraphs that `only` names. Digests say nothing to a person."""
+    shown = View()
+    if only is None:
+        shown.parts = [(str(piece.where or ""), piece.text) for piece in unit.pieces
+                       if _says(piece, secrets) and not _DIGEST_RE.fullmatch(piece.text)]
+        return shown.text
+    texts: dict[int, tuple[Piece, list[str]]] = {}
+    left = set(only)
+    for piece, text in sayings(unit, secrets=secrets):
+        if said(text) in left:
+            left.discard(said(text))
+            texts.setdefault(id(piece), (piece, []))[1].append(text)
+    shown.parts = [(str(piece.where or ""), "\n\n".join(paragraphs_)) for piece, paragraphs_ in texts.values()]
+    return shown.text

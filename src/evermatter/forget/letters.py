@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 #: A wording with at most this many letters stands inside many other words.
 SHORT = 3
+_ROUNDS = 1024
 
 
 def fold(text: str) -> str:
@@ -36,7 +37,8 @@ def _form(text: str, *, names_only: bool = False) -> _Form:
 class Wordings:
     """The wordings of one search, each in its written form and in the forms a file name gives it."""
 
-    def __init__(self, wordings: Sequence[str]) -> None:
+    def __init__(self, wordings: Sequence[str], look: Callable[[], object] = bool) -> None:
+        self._look = look
         self.short = [
             number for number, wording in enumerate(wordings, 1)
             if sum(character.isalnum() for character in wording) <= SHORT
@@ -48,6 +50,7 @@ class Wordings:
         self._forms = [_form(text, names_only=names_only) for text, names_only in forms.items()]
         #: Whether some form counts only where a file is named, so that links must be looked at on their own.
         self.differ_in_names = any(form.names_only for form in self._forms)
+        self.longest = max(map(len, forms))
 
     def lines(self, text: str, *, first: int = 1, names: bool = False, least_letters: int = 0) -> list[int]:
         """The lines of `text` on which a wording starts, counted from `first`."""
@@ -63,7 +66,9 @@ class Wordings:
             if (form.names_only and not names) or form.letters < least_letters or form.probe not in folded:
                 continue
             line, position = first, 0
-            for match in form.pattern.finditer(folded):
+            for number, match in enumerate(form.pattern.finditer(folded)):
+                if not number % _ROUNDS:
+                    self._look()
                 line += folded.count("\n", position, match.start())
                 position = match.start()
                 found.add((line, line + folded.count("\n", match.start(), match.end())))

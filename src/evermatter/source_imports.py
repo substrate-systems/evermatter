@@ -24,11 +24,13 @@ from . import (
     vault,
 )
 from .governance.principal import effective_principal, owner_local_producer
+from .stored_words import StoredWords
 
 if TYPE_CHECKING:
     from .governance.lifecycle import ReceiptLifecycle
 
 OWNER = "source_imports"
+STORED_WORDS = StoredWords(family="source-imports")
 _MAX_ID_CHARS = 256
 _MAX_RECEIPT_BYTES = 8192
 # A receipt needs one generated Source companion. An oversized edit stays available through ordinary reads.

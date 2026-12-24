@@ -1,39 +1,31 @@
-"""One file of the search: where a wording stands in it, its links, and whether it could be read."""
+"""The reading of every file: which texts hold a wording, what they link to, and what could not be read.
+
+A `Run` is what a search knows so far. It lives in this process alone and holds numbers, ids and digests,
+so that the next call goes on from the last place read. A `Scan` is one call that takes a run further.
+"""
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
-from bisect import bisect_right
-from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+import secrets
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field, replace
 
-from . import databases, folders, unpack
-from .databases import Row
-from .folders import File
+from . import databases, folders, passages, unpack
+from .folders import Address, File, Places
 from .letters import Wordings
-from .ties import Links, Text, plain_name
+from .passages import Unit
+from .ties import Links, Text, Ties, ends, mark, plain_name
+from .unpack import Piece, Stopped
 
 #: A file up to this size is read as one text; a larger one in parts that end at a line break.
 WINDOW_BYTES = 8 * 1024 * 1024
 #: Bytes that are no text are searched up to this size; the rest of a larger file is not checked.
 MAX_BINARY_BYTES = 64 * 1024 * 1024
-#: A file that is no page is shown whole up to this many characters, else by its matching lines.
-MAX_WHOLE_CHARS = 64 * 1024
-#: The lines of one log that a reply shows, newest last.
-MAX_SHOWN_LINES = 200
-#: Shorter words stand in random bytes by chance.
-LEAST_LETTERS_IN_BYTES = 4
-_AROUND = 80
-#: A shorter value stays visible beside what it holds as base64, because it can be a plain word.
-_LEAST_PACKED_SHOWN = 64
-#: Values that name something and say nothing: digests, references, paths, dates and numbers.
-_NAMING_RE = re.compile(r"[0-9a-fA-F-]{16,}|[\w+.-]+:\S+|[^\n]*/[^\n/]*\.\w{1,6}|[\d\s:.,TZ+-]*|[\[\]{}]+")
-_DIGEST_RE = re.compile(r"[0-9a-f]{40,}")
+_ATTEMPTS = 3
 
-_HEADER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---", re.DOTALL)
 _TITLE_RE = re.compile(r"^title:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
 _HEX_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -42,85 +34,140 @@ _HEX_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 class Place:
     """One stored place that holds a wording."""
 
-    file: File
+    at: Address
     kind: str
-    where: list[str]
-    #: What is shown: the name of each field, empty for a file's own text, with its whole text.
-    parts: list[tuple[str, str]]
     #: The number that shows later whether the place changed.
     check: str
-    row: Row | None = None
-    lines_not_shown: int = 0
+    #: Why it is listed without its text; empty when it is shown.
+    hidden: str = ""
+    #: Only the name of the file or folder holds a wording.
+    named: bool = False
 
 
 @dataclass(slots=True)
-class Reading:
-    where: list[str] = field(default_factory=list)
-    parts: list[tuple[str, str]] = field(default_factory=list)
-    checked: hashlib._Hash = field(default_factory=hashlib.sha256)
-    lines_not_shown: int = 0
-    unread: bool = False
+class Run:
+    """One search over all its calls."""
+
+    #: What the calls of the search have in common, as a digest.
+    asked: str
+    name: str = field(default_factory=lambda: secrets.token_hex(8))
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    rank: int = 0
+    #: The files and folders that this pass has read, and where it stands inside the next one.
+    done: set[int] = field(default_factory=set)
+    inside: tuple[int, object] | None = None
+    #: Databases with tables that are left for the last pass.
+    derived: set[int] = field(default_factory=set)
+    files: int = 0
+    places: list[Place] = field(default_factory=list)
+    ties: Ties = field(default_factory=Ties)
+    unread: dict[Address, str] = field(default_factory=dict)
+    #: Originals whose only copy is in a separate store, by kind.
+    elsewhere: dict[int, str] = field(default_factory=dict)
+    #: Documents whose words are read out onto a page of their own, and what such pages speak for.
+    media: list[tuple[Address, str, int, int]] = field(default_factory=list)
+    read_out: set[int] = field(default_factory=set)
+    read: bool = False
+    #: Whether the last call already used all its time on the text that comes next.
+    stuck: bool = False
+    #: The place in the lists whose text the last call had no time to show.
+    slow: object = None
 
 
 class Unchecked(Exception):
     """The file cannot be read."""
 
 
+class Clock:
+    """Says when a call has to stop. What a call reads first may take nearly all its time, so every call gets further."""
+
+    def __init__(self, left: Callable[[], float | None], reserve: float, last: float) -> None:
+        self._left, self._reserve, self._last = left, reserve, last
+        self.moved = self.spent = False
+        self.limited = left() is not None
+
+    def __call__(self) -> bool:
+        left = self._left()
+        self.spent = left is not None and left <= (self._reserve if self.moved else self._last)
+        return self.spent
+
+    def last(self) -> bool:
+        left = self._left()
+        return left is not None and left <= self._last
+
+
 class Scan:
-    """The state of one search over many files."""
+    """One call of a search."""
 
-    def __init__(self, wordings: Wordings, stop: Callable[[], bool]) -> None:
-        self.wordings = wordings
-        self.stop = stop
-        self.places: list[Place] = []
-        self.texts: list[Text] = []
-        self.unchecked: Counter[str] = Counter()
-        self.unchecked_paths: list[tuple[str, str]] = []
-        self.files = 0
-        #: Documents whose words are read out onto a page of their own.
-        self._media: list[tuple[File, str]] = []
-        self._read_out: set[str] = set()
-        self._elsewhere: dict[str, tuple[File, str]] = {}
+    def __init__(self, run: Run, wordings: Wordings, places: Places, clock: Clock) -> None:
+        self.run, self.wordings, self.places, self.clock = run, wordings, places, clock
 
-    def leave(self, file: File, kind: str) -> None:
-        self.unchecked[kind] += 1
-        self.unchecked_paths.append((file.folder.label, file.rel))
+    def go(self, known: tuple[str, ...]) -> bool:
+        """Read on until everything is read and tied, or until the call has to stop."""
+        run = self.run
+        try:
+            while run.rank <= folders.LAST:
+                for file in self.places.walk(run.done, self._look):
+                    again = run.rank == folders.LAST and mark(repr(file.address)) in run.derived
+                    if again or self.places.rank(file) == run.rank:
+                        self.file(file)
+                run.rank, run.done, run.inside = run.rank + 1, set(), None
+            if not run.read:
+                self._judge_documents()
+                run.read = True
+            run.ties.go(self._look, known, self._speaks_of_a_found_page)
+        except Stopped:
+            return False
+        return True
+
+    def _look(self) -> None:
+        if self.clock():
+            raise Stopped
+
+    def _whole_unit(self, read: Callable[[], object]) -> bool:
+        """Read one text, or give it up when it alone took longer than a call for the second time."""
+        try:
+            read()
+        except Stopped:
+            if self.clock.moved or not self.run.stuck:
+                self.run.stuck = not self.clock.moved
+                raise
+            self.clock.moved, self.run.stuck = True, False
+            return False
+        self.clock.moved, self.run.stuck = True, False
+        return True
 
     def file(self, file: File) -> None:
+        run, address = self.run, file.address
+        key = mark(repr(address))
+        if key in run.done:
+            return
+        self._look()
         kind = "folder" if file.directory else folders.kind(file)
-        named = self.wordings.in_name(file.path.name if "/" in file.rel else file.rel)
+        at = Address(address)
+        named = self.wordings.in_name(file.path.name)
         if file.directory:
-            if named:
-                self._place(file, kind, ["folder name"], [], _digest(file.rel))
+            # The folder's own number marks that all in it was read.
+            if (own := mark(f"name {key}")) not in run.done:
+                run.done.add(own)
+                if named:
+                    run.places.append(Place(at, kind, passages.check_of(file.rel), named=True))
             return
-        if _beside_a_database(file):
-            return
-        self.files += 1
-        before = len(self.places)
-        try:
-            self._contents(file, kind, named)
-        except (Unchecked, OSError):
-            self.leave(file, kind)
-        if named and not any(place.file is file for place in self.places[before:]):
-            self._place(file, kind, ["file name"], [], _digest(f"{file.rel}\n{file.size}"))
+        if not _beside_a_database(file):
+            # A record store is read once for its rows and once more for what it derives from them.
+            first = self.places.rank(file) == run.rank
+            run.files += first and run.inside is None
+            try:
+                self._contents(file, kind, named)
+            except (Unchecked, OSError):
+                run.unread[at] = kind
+            if named and first and not any(place.at.file == address for place in run.places):
+                hidden = folders.REBUILT if run.rank == folders.LAST else self.places.hidden(file)
+                run.places.append(Place(at, kind, passages.check_of(file.rel, file.size), hidden, named=True))
+        run.done.add(key)
+        run.inside = None
 
-    def finish(self) -> None:
-        """Count the documents that no read-out text speaks for, once every page was read."""
-        local = {file.rel for file, _kind in self._media}
-        for file, kind in self._media:
-            digest = _HEX_DIGEST_RE.search(file.path.name)
-            if file.rel not in self._read_out and (digest is None or digest[0] not in self._read_out):
-                self.leave(file, kind)
-        for original, (page, kind) in self._elsewhere.items():
-            if original not in local and not os.path.lexists(page.folder.path / original):
-                self.unchecked[kind] += 1
-                self.unchecked_paths.append((page.folder.label, original))
-
-    def _place(
-        self, file: File, kind: str, where: list[str], parts: list[tuple[str, str]], check: str,
-        *, row: Row | None = None, lines_not_shown: int = 0,
-    ) -> None:
-        self.places.append(Place(file, kind, where, parts, check, row, lines_not_shown))
+    # What a file holds.
 
     def _contents(self, file: File, kind: str, named: bool) -> None:
         from .. import media_types
@@ -129,13 +176,14 @@ class Scan:
             if not self._read_under_its_own_name(file):
                 raise Unchecked
             return
-        media = media_types.media_type_for(file.rel) if file.folder.memory else None
-        document = f"{media} file"
+        media = media_types.media_type_for(file.rel) if file.folder.role == folders.MEMORY else None
+        if media is not None:
+            digest = _HEX_DIGEST_RE.search(file.path.name)
+            document = Address(file.address), f"{media} file", mark(file.rel), mark(digest[0]) if digest else 0
         if media is not None and file.path.suffix.lower() in _never_text():
             # Its words are the text that was read out of it, which stands on its page.
-            self._media.append((file, document))
-            if named:
-                self._text(file, document).found = True
+            self.run.media.append(document)
+            self.run.ties.add(replace(self._text(Unit(file, document[1], document[0], [], "")), found=named, hidden=folders.ON_ITS_PAGE))
             return
         if databases.may_be_database(file.path, file.size):
             try:
@@ -145,161 +193,155 @@ class Scan:
                 pass
             except databases.Unreadable:
                 raise Unchecked from None
-        if not file.size:
-            self._text(file, kind)
-            return
-        text = self._text(file, kind)
-        reading = self._read(file, kind, text)
-        if media is not None and (media in media_types.DOC_READERS or reading.unread):
-            self._media.append((file, document))
-        elif reading.unread and not folders.rebuilt(file):
-            self.leave(file, kind)
-        if not text.lines and self.wordings.in_names(text.links.tails()):
-            reading.where.append("a link")
-        if reading.where:
-            text.found = True
-            where = [*(["file name"] if named else []), *reading.where]
-            self._place(file, kind, where, reading.parts, reading.checked.hexdigest(),
-                        lines_not_shown=reading.lines_not_shown)
-        elif named:
-            text.found = True
-            self._place(file, kind, ["file name"], self.whole(file), reading.checked.hexdigest())
+        at: Address | None = Address(file.address)
+        inside = self.run.inside
+        if inside is not None and inside[0] == mark(repr(file.address)) and isinstance(inside[1], Address):
+            at = inside[1]
+        while at is not None:
+            part = at
+            units: list[Unit] = []
 
-    def _read_under_its_own_name(self, file: File) -> bool:
-        """Whether a link leads to a file or folder of the same searched folder, which is read there."""
-        try:
-            target = file.path.resolve(strict=True)
-        except (OSError, RuntimeError):
-            return False
-        return target.is_relative_to(file.folder.path.resolve())
+            def read(part: Address = part, units: list[Unit] = units) -> None:
+                unit = self.unit(file, kind, part)
+                self._keep(unit, named)
+                units.append(unit)
 
-    def _text(self, file: File, kind: str, row: Row | None = None) -> Text:
-        text = Text(file, kind, row=row, lines=row is None and _by_lines(file, kind))
-        if row is None:
-            text.names.add(plain_name(file.rel))
-        if not folders.rebuilt(file):
-            self.texts.append(text)
-        return text
-
-    # Files.
-
-    def _read(self, file: File, kind: str, text: Text) -> Reading:
-        reading = Reading()
-        with _opened(file) as stream:
-            data = stream.read(WINDOW_BYTES + 1)
-            if len(data) <= WINDOW_BYTES:
-                self._whole(data, file, kind, text, reading)
-            elif unpack.decoded(data[: data.rfind(b"\n") + 1] or data) is None or b"\n" not in data:
-                data += stream.read(MAX_BINARY_BYTES - len(data) + 1)
-                if len(data) > MAX_BINARY_BYTES:
-                    reading.unread = True
-                self._whole(data[:MAX_BINARY_BYTES], file, kind, text, reading)
-            else:
-                text.lines = kind != "page"
-                self._windows(stream, data, text, reading)
-        return reading
-
-    def _whole(self, data: bytes, file: File, kind: str, text: Text, reading: Reading) -> None:
-        allowance = unpack.Allowance(stop=self.stop)
-        pieces = list(unpack.pieces(data, allowance))
-        reading.unread = reading.unread or allowance.cut or allowance.opaque
-        self._note(file, pieces, text)
-        whole = pieces[0].text if pieces and not pieces[0].where and not pieces[0].binary else ""
-        parsed = any(piece.where and piece.line is None for piece in pieces)
-        # A document that is written over several lines is one entry, wherever it is kept.
-        text.lines = text.lines and bool(whole) and not (parsed and "\n" in whole.strip())
-        if text.lines:
-            self._lines(whole, pieces, 1, reading)
-            return
-        reading.where = _where(self._hits(pieces), pieces)
-        reading.checked.update(data)
-        if reading.where:
-            reading.parts = [("", whole)] if kind == "page" and whole else self._parts(pieces)
-
-    def _windows(self, stream, data: bytes, text: Text, reading: Reading) -> None:  # noqa: ANN001
-        first = 1
-        while data:
-            if self.stop():
+            if not self._whole_unit(read):
                 raise Unchecked
-            end = data.rfind(b"\n") + 1 or len(data)
-            window, rest = data[:end], data[end:]
-            allowance = unpack.Allowance(stop=self.stop)
-            pieces = list(unpack.pieces(window, allowance))
-            reading.unread = reading.unread or allowance.cut or allowance.opaque
-            self._note(text.file, pieces, text)
-            self._lines(pieces[0].text, pieces, first, reading)
-            first += window.count(b"\n")
-            more = stream.read(WINDOW_BYTES)
-            data = rest + more
+            [unit] = units
+            if media is not None and (media in media_types.DOC_READERS or unit.unread):
+                if unit.at.start == 0:
+                    self.run.media.append(document)
+            elif unit.unread and self.run.rank != folders.LAST:
+                self.run.unread[Address(file.address)] = kind
+            if self.run.rank == folders.LAST and self.run.places and self.run.places[-1].at.file == file.address:
+                return
+            at = unit.next
+            self.run.inside = (mark(repr(file.address)), at)
+            if at is not None:
+                self._look()
 
-    def _lines(self, whole: str, pieces: list[unpack.Piece], first: int, reading: Reading) -> None:
-        """Keep the lines of a file of many entries that hold a wording."""
-        numbers: set[int] = set()
-        for piece in pieces:
-            for start, end in self._spans(piece):
-                inside = piece.where and piece.line is None
-                numbers.update((1,) if inside else range(start, end + 1) if piece.line is None else (piece.line,))
-        if self.wordings.differ_in_names:
-            numbers.update(number for number, line in enumerate(whole.split("\n"), 1) if self._link_holds(line))
-        self.keep_lines(whole, numbers, first, reading)
+    def _keep(self, unit: Unit, named: bool = False) -> None:
+        """Remember what the search found in one text."""
+        run, file = self.run, unit.file
+        if run.rank == folders.LAST:
+            if any(passages.spans(piece, self.wordings) for piece in unit.pieces):
+                run.places.append(Place(Address(file.address), unit.kind, unit.check, folders.REBUILT))
+            return
+        text, place = self._text(unit), None
+        if unit.lines:
+            if numbers := passages.lines_with(unit, self.wordings):
+                shown = self.shown(unit, numbers)
+                check = passages.check_of(*(entry for _line, entry in passages.entries(unit, numbers)))
+                place = Place(unit.at, unit.kind, check, shown.hidden)
+                text.found = True
+        else:
+            found = passages.hits(unit.pieces, self.wordings)
+            linked = self.wordings.in_names(self._links(unit).tails())
+            if found or linked or named:
+                shown = self.shown(unit)
+                place = Place(unit.at, unit.kind, unit.check, shown.hidden, named=not found and not linked)
+                text.found = True
+                if unit.page and not text.hidden:
+                    run.ties.said.update(passages.said(text_) for _a, _b, text_ in passages.paragraphs(unit.whole))
+                elif not shown.hidden and not unit.export:
+                    beside = (passages.said(text_) for _piece, text_ in passages.sayings(unit, secrets=self.keeps_secrets(file)))
+                    text.beside = tuple(paragraph for paragraph in beside if paragraph not in shown.shown)
+        # A store that nobody vouches for is one place, however many of its rows hold the words.
+        if place is not None and not (self.places.hidden(file) and run.places and run.places[-1].at.file == unit.at.file):
+            run.places.append(place)
+        run.ties.add(text)
+
+    def shown(self, unit: Unit, numbers: set[int] | None = None, *, full: bool = False) -> passages.View:
+        """What a reply shows of a found text, or why it shows nothing of it."""
+        if (hidden := self._hidden(unit)):
+            return passages.View(hidden=hidden)
+        if not unit.lines:
+            shown = passages.view(
+                unit, self.wordings, passages.hits(unit.pieces, self.wordings), secrets=self.keeps_secrets(unit.file), full=full)
+            if self.wordings.in_names(self._links(unit).tails()):
+                shown.where.append("a link")
+            return shown
+        view = passages.View(more=True)
+        words = self.places.words(unit.file)
+        numbers = passages.lines_with(unit, self.wordings) if numbers is None else numbers
+        first = unit.at.line - 1
+        reasons = set()
+        for line, entry in passages.entries(unit, numbers):
+            if reason := self.places.whose(unit.file, _names_memory(entry, words), words):
+                reasons.add(reason)
+                continue
+            view.where += [f"line {number + first}" for number in sorted(numbers) if line <= number <= line + entry.count("\n")]
+            view.parts.append((f"line {line + first}", passages.readable(entry, self.wordings, full=full)[0]))
+        if reasons:
+            view.hidden, view.withheld = ("", min(reasons)) if view.parts else (min(reasons), "")
+        return view
+
+    def _hidden(self, unit: Unit) -> str:
+        file, words = unit.file, self.places.words(unit.file)
+        if hidden := self.places.hidden(file):
+            return hidden
+        if words is None:
+            return ""
+        cells = unit.row.cells if unit.row is not None else None
+        if cells is not None and any(value in words.secrets for value in cells.values() if isinstance(value, str)):
+            return folders.SECRET
+        if words.page and any(self.places.closed(page) for page in _values(unit, words.page)):
+            return folders.CLOSED
+        if unit.lines:
+            return ""
+        return self.places.whose(file, next(_values(unit, words.memory), "") if words.memory else "", words)
+
+    def keeps_secrets(self, file: File) -> bool:
+        words = self.places.words(file)
+        return words is not None and bool(words.secrets)
+
+    # What a text links to and which page it is.
 
     @staticmethod
-    def keep_lines(whole: str, numbers: Iterable[int], first: int, reading: Reading) -> None:
-        """Keep each line, or in an activity log the whole entry that the line belongs to."""
-        lines = whole.split("\n")
-        starts = [number for number, line in enumerate(lines, 1) if line.startswith("## [")]
-        kept = 0
-        for number in sorted(numbers):
-            reading.where.append(f"line {number + first - 1}")
-            if number <= kept:
-                continue
-            start, kept = number, number
-            if (entry := bisect_right(starts, number)):
-                start = starts[entry - 1]
-                kept = starts[entry] - 1 if entry < len(starts) else len(lines)
-            text = "\n".join(lines[start - 1 : kept]).rstrip()
-            reading.parts.append((f"line {start + first - 1}", text))
-            reading.checked.update(text.encode("utf-8", "surrogatepass") + b"\n")
-        if (over := len(reading.parts) - MAX_SHOWN_LINES) > 0:
-            reading.lines_not_shown += over
-            del reading.parts[:over]
-
-    def _link_holds(self, text: str) -> bool:
+    def _links(unit: Unit, look: Callable[[], object] = bool) -> Links:
         links = Links()
-        links.add(text)
-        return self.wordings.in_names(links.tails())
+        for piece in unit.pieces:
+            if not (piece.binary or piece.secret or piece.opened):
+                links.add(piece.text, look)
+        return links
 
-    def _spans(self, piece: unpack.Piece) -> set[tuple[int, int]]:
-        return self.wordings.spans(piece.text, least_letters=LEAST_LETTERS_IN_BYTES if piece.binary else 0)
+    def _text(self, unit: Unit) -> Text:
+        links = self._links(unit, self._look)
+        if links.cut:
+            unit.unread = True
+            self.run.unread[Address(unit.at.file)] = unit.kind
+        ids: set[str] = set()
+        names = {plain_name(unit.file.rel)} if unit.row is None else set()
+        for piece in unit.pieces:
+            if not (piece.binary or piece.opened) and (header := passages.HEADER_RE.match(piece.text)) is not None:
+                self._header(unit.file, piece, header[1], ids, names)
+        family, silent = None, False
+        if unit.row is not None:
+            family = unit.row.family and mark(repr((unit.at.file, unit.row.family)))
+            for name in unit.row.names:
+                (names if name.lower().endswith(".md") else ids).add(plain_name(name))
+            silent = next(passages.sayings(unit, secrets=self.keeps_secrets(unit.file)), None) is None
+        return Text(
+            unit.at, unit.kind, frozenset(map(mark, ids)), tuple(map(ends, names)), frozenset(map(mark, links.ids)),
+            tuple(map(ends, links.names)), family, unit.lines, unit.page, self._hidden(unit), silent=silent,
+        )
 
-    def _hits(self, pieces: list[unpack.Piece]) -> list[tuple[unpack.Piece, int]]:
-        return [(piece, start) for piece in pieces for start, _end in sorted(self._spans(piece))]
-
-    def _note(self, file: File, pieces: Iterable[unpack.Piece], text: Text) -> None:
-        """Remember what the texts link to and which page they are."""
-        for piece in pieces:
-            if piece.binary:
-                continue
-            text.links.add(piece.text)
-            if (header := _HEADER_RE.match(piece.text)) is not None:
-                self._header(file, piece, header[1], text)
-
-    def _header(self, file: File, piece: unpack.Piece, header: str, text: Text) -> None:
+    def _header(self, file: File, piece: Piece, header: str, ids: set[str], names: set[str]) -> None:
         from .. import memory_refs, originals
 
-        identities = [line.partition(":") for line in header.splitlines() if line.startswith(memory_refs.IDENTITY_KEYS)]
-        text.ids.update(
-            identity for _key, _colon, value in identities
-            if (identity := memory_refs.normalize_id(value.strip().strip("\"'"))) is not None
-        )
+        for line in header.splitlines():
+            if line.startswith(memory_refs.IDENTITY_KEYS):
+                identity = memory_refs.normalize_id(line.partition(":")[2].strip().strip("\"'"))
+                ids.update({identity} if identity is not None else ())
         if (title := _TITLE_RE.search(header)) is not None:
-            text.names.add(plain_name(title[1].strip("\"'")).replace("/", " "))
-        if not piece.where and file.folder.memory and any(
+            names.add(plain_name(title[1].strip("\"'")).replace("/", " "))
+        if piece.where is None and file.folder.role == folders.MEMORY and any(
             key in header for key in (*originals.SCALAR_POINTERS, originals.NESTED_PATH_KEY)
         ):
-            self._companion(file, piece.text)
+            self._companion(piece.text)
 
-    def _companion(self, file: File, page: str) -> None:
+    def _companion(self, page: str) -> None:
         """Note what the page of a saved original says about it: its read-out text, and where its bytes are."""
         from .. import extract, media_types, originals, preserve
         from ..vault import FrontmatterError, parse_frontmatter
@@ -312,153 +354,195 @@ class Scan:
         if original is None:
             return
         if preserve.extracted_text(page).replace(extract.NO_TEXT_DETECTED, "").strip():
-            self._read_out.add(original)
+            self.run.read_out.add(mark(original))
             if (binding := originals.binary_binding(fields)) is not None:
-                self._read_out.add(binding.sha256)
-        if originals.stored_reference(fields.get("stored_object")) is not None:
+                self.run.read_out.add(mark(binding.sha256))
+        if originals.stored_reference(fields.get("stored_object")) is not None and not os.path.lexists(
+            self.places.vault_root / original
+        ):
             media = media_types.media_type_for(original)
-            self._elsewhere[original] = (file, folders.UNKNOWN if media is None else f"{media} file")
+            self.run.elsewhere[mark(original)] = folders.UNKNOWN if media is None else f"{media} file"
 
-    # What is shown.
+    def _judge_documents(self) -> None:
+        """Count the documents that no read-out text speaks for, now that every page was read."""
+        for at, kind, path, digest in self.run.media:
+            if path not in self.run.read_out and digest not in self.run.read_out:
+                self.run.unread[at] = kind
 
-    def whole(self, file: File) -> list[tuple[str, str]]:
-        """The text of a file that is read whole, as a reply shows it."""
+    def _read_under_its_own_name(self, file: File) -> bool:
+        """Whether a link leads to a file or folder of the same searched folder, which is read there."""
+        try:
+            target = file.path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return False
+        return target.is_relative_to(file.folder.path.resolve())
+
+    # Reading one text, also a second time for a reply.
+
+    def _allowance(self, file: File) -> unpack.Allowance:
+        words = self.places.words(file)
+        return unpack.Allowance(stop=self.clock, secrets=() if words is None else words.secrets)
+
+    def unit(self, file: File, kind: str, at: Address) -> Unit:
+        """A file as one text, or the part of a long one that starts at `at`."""
+        allowance = self._allowance(file)
         with _opened(file) as stream:
-            data = stream.read(WINDOW_BYTES)
-        pieces = list(unpack.pieces(data, unpack.Allowance()))
-        if folders.kind(file) == "page" and pieces and not pieces[0].where and not pieces[0].binary:
-            return [("", pieces[0].text)]
-        return self._parts(pieces, all_parts=True)
+            stream.seek(at.start)
+            data = stream.read(WINDOW_BYTES + 1)
+            after, cut = None, False
+            lines = at.start > 0
+            if not lines and len(data) > WINDOW_BYTES:
+                lines = b"\n" in data and unpack.decoded(data[: data.rfind(b"\n") + 1]) is not None
+                if not lines:
+                    data += stream.read(MAX_BINARY_BYTES - len(data) + 1)
+                    cut = len(data) > MAX_BINARY_BYTES
+                    data = data[:MAX_BINARY_BYTES]
+            if lines and len(data) > WINDOW_BYTES:
+                # A line longer than a part is cut, and words across the cut are not seen.
+                cut = b"\n" not in data[:WINDOW_BYTES]
+                data = data[: WINDOW_BYTES if cut else data.rfind(b"\n", 0, WINDOW_BYTES) + 1]
+                after = replace(at, start=at.start + len(data), line=at.line + data.count(b"\n"))
+        pieces = list(unpack.pieces(data, allowance))
+        unit = Unit(file, kind, at, pieces, passages.check_of(data), unread=cut or allowance.cut or allowance.opaque, next=after)
+        # A document that is written over several lines is one entry, wherever it is kept.
+        unit.lines = lines or (bool(unit.whole) and _by_lines(file, kind) and not (
+            pieces[0].opened and "\n" in unit.whole.strip()))
+        return unit
 
-    def row(self, row: Row) -> list[tuple[str, str]]:
-        return self._parts(_row_pieces(row, unpack.Allowance()), all_parts=True, of_row=True)
+    def row_unit(self, file: File, kind: str, row: databases.Row) -> Unit:
+        allowance, pieces = self._allowance(file), []
+        for name, value in row.cells.items():
+            secret, where = name in allowance.secrets, unpack.Field(name)
+            if isinstance(value, bytes) and len(value) < unpack.OPAQUE_BYTES and unpack.decoded(value) is None:
+                # The program's own key: too short for a document, and no wording can stand in it.
+                continue
+            if isinstance(value, bytes):
+                pieces.extend(unpack.pieces(value, allowance, where, secret=secret))
+            else:
+                pieces.extend(unpack.values(value, allowance, where, secret=secret))
+        check = passages.check_of(row.table.name, row.key, sorted(row.cells.items()))
+        return Unit(file, kind, Address(file.address, mark(row.table.name), row.address), pieces, check, row=row,
+                    unread=row.unread or allowance.cut or allowance.opaque)
 
-    def tied_lines(self, file: File, tied: Callable[[Links], bool]) -> Reading:
-        """The entries of a log that `tied` accepts and that hold no wording themselves."""
-        reading, first = Reading(), 1
-        with _opened(file) as stream:
-            data = stream.read(WINDOW_BYTES)
-            while data and not self.stop():
-                end = data.rfind(b"\n") + 1 or len(data)
-                whole = data[:end].decode("utf-8", "replace")
-                entries = Reading()
-                self.keep_lines(whole, self._lines_where(whole, tied), first, entries)
-                for label, text in entries.parts:
-                    if not any(self.wordings.lines(piece.text) for piece in unpack.texts(text, unpack.Allowance())):
-                        reading.parts.append((label, text))
-                reading.lines_not_shown += entries.lines_not_shown
-                first += whole.count("\n")
-                data = data[end:] + stream.read(WINDOW_BYTES)
-        return reading
-
-    @staticmethod
-    def _lines_where(whole: str, tied: Callable[[Links], bool]) -> Iterator[int]:
-        for number, line in enumerate(whole.split("\n"), 1):
-            links = Links()
-            for piece in unpack.texts(line, unpack.Allowance()):
-                links.add(piece.text)
-            if (links.ids or links.names) and tied(links):
-                yield number
-
-    def _parts(
-        self, pieces: list[unpack.Piece], *, all_parts: bool = False, of_row: bool = False,
-    ) -> list[tuple[str, str]]:
-        """The fields of a file or row with their texts: all of them, or in a large one those that hold a wording."""
-        texts: dict[str, unpack.Piece] = {}
-        for piece in pieces:
-            texts.setdefault(piece.where, piece)
-        # What was opened is shown opened, and the packed or written form of it only where it was not.
-        for where in _written_forms(texts):
-            del texts[where]
-        if not all_parts and sum(len(piece.text) for piece in texts.values()) > MAX_WHOLE_CHARS:
-            texts = {where: piece for where, piece in texts.items() if self._spans(piece)}
-        if of_row:
-            # The digests of a row say nothing to a person. One that holds a wording stays.
-            texts = {where: piece for where, piece in texts.items()
-                     if _DIGEST_RE.fullmatch(piece.text) is None or self._spans(piece)}
-        return [(where, self._shown(piece)) for where, piece in texts.items()]
-
-    def _shown(self, piece: unpack.Piece) -> str:
-        if not piece.binary and (len(piece.text) <= MAX_WHOLE_CHARS or _HEADER_RE.match(piece.text)):
-            return piece.text
-        lines = piece.text.split("\n")
-        shown = []
-        for number in sorted({start for start, _end in self._spans(piece)})[:MAX_SHOWN_LINES]:
-            line = " ".join(lines[number - 1 : number + 1])
-            shown.extend(self._around(line) if len(line) > MAX_WHOLE_CHARS or piece.binary else [line])
-        return "\n".join(shown)
-
-    def _around(self, line: str) -> Iterator[str]:
-        """The words beside each wording in a line that is too long or too mixed to show."""
-        step = MAX_WHOLE_CHARS // 64
-        for start in range(0, len(line), step):
-            part = line[max(0, start - _AROUND) : start + step + _AROUND]
-            if self.wordings.lines(part):
-                yield "".join(character if character.isprintable() else " " for character in part).replace("\ufffd", " ")
+    def again(self, at: Address, kind: str) -> Unit | None:
+        """The text at an address as it is now, or None when it is gone."""
+        file = self.places.file(at.file)
+        if file is None:
+            return None
+        try:
+            if not at.table:
+                return self.unit(file, kind, at)
+            with databases.opened(file.path, self.clock) as database:
+                table = next((table for table in database.tables if mark(table.name) == at.table), None)
+                row = None if table is None else database.row(table.name, at.row)
+                return None if row is None else self.row_unit(file, kind, row)
+        except (Unchecked, OSError, databases.Unreadable, databases.NotADatabase):
+            return None
 
     # Databases.
 
     def _database(self, file: File, kind: str) -> None:
-        contents = databases.read(file.path, self.stop)
-        unread = bool(contents.partial)
-        # A store that holds the pages itself lists the search tables that it derives from them and may drop.
-        derived = {row.cells.get("name") for row in contents.rows if row.table == "store_mode_objects"}
-        declared = {row.key[1]: row.cells["sql"] for row in contents.rows if row.table == "sqlite_master"}
-        whole = folders.rebuilt(file)
-        for row in contents.rows:
-            if self.stop():
-                unread = True
+        run = self.run
+        kept = len(run.places), len(run.ties.texts), run.inside
+        for _attempt in range(_ATTEMPTS):
+            with databases.opened(file.path, self.clock) as database:
+                self._tables(file, kind, database)
+                partial = database.partial
+            if not database.changed:
                 break
-            rebuilt = whole or row.table in derived
-            allowance = unpack.Allowance(stop=self.stop)
-            pieces = _row_pieces(row, allowance)
-            unread = unread or allowance.cut or (allowance.opaque and not rebuilt)
-            text = Text(file, kind, row=row) if rebuilt else self._text(file, kind, row)
-            if not rebuilt:
-                self._note(file, pieces, text)
-                text.silent = not _says_something(pieces, str(declared.get(row.table, "")))
-                for name in row.names:
-                    identity = name if not name.lower().endswith(".md") else None
-                    text.ids.update({identity} if identity else ())
-                    text.names.update(() if identity else {plain_name(name)})
-            where = _where(self._hits(pieces), pieces)
-            if self.wordings.in_names(text.links.tails()):
-                where.append("a link")
-            if where:
-                text.found = True
-                check = hashlib.sha256(repr((row.table, row.key, sorted(row.cells.items()))).encode("utf-8", "replace"))
-                self._place(file, kind, where, self._parts(pieces, of_row=True), check.hexdigest(), row=row)
-        if unread:
-            self.leave(file, kind)
+            del run.places[kept[0] :]
+            run.ties.drop(kept[1])
+            run.inside = kept[2]
+        else:
+            raise Unchecked
+        if partial:
+            run.unread[Address(file.address)] = kind
+
+    def _tables(self, file: File, kind: str, database: databases.Database) -> None:
+        run, key = self.run, mark(repr(file.address))
+        last = run.rank == folders.LAST
+        if database.rebuilt and not last:
+            run.derived.add(key)
+        whole = self.places.rank(file) == folders.LAST
+        names = {mark(table.name) for table in database.tables}
+        inside = run.inside[1] if run.inside is not None and run.inside[0] == key else None
+        resumed = inside if isinstance(inside, tuple) and inside[0] in names else None
+        # Where the last row read is gone, its table is read again, and no row of it is kept twice.
+        seen = {text.at for text in run.ties.texts if text.at.file == file.address} if inside is not None else set()
+        for table in database.tables:
+            number, after = mark(table.name), None
+            if (whole or table.name in database.rebuilt) is not last:
+                continue
+            if resumed is not None:
+                if resumed[0] != number:
+                    continue
+                after, resumed = resumed[1], None
+            for row in database.rows(table, after):
+                if Address(file.address, number, row.address) not in seen and not self._whole_unit(
+                    lambda row=row: self._row(file, kind, row)
+                ):
+                    run.unread[Address(file.address)] = kind
+                run.inside = (key, (number, row.after))
+                if last and run.places and run.places[-1].at.file == file.address and run.places[-1].hidden == folders.REBUILT:
+                    return
+                self._look()
+
+    def _row(self, file: File, kind: str, row: databases.Row) -> None:
+        unit = self.row_unit(file, kind, row)
+        if unit.unread and self.run.rank != folders.LAST:
+            self.run.unread[Address(file.address)] = kind
+        self._keep(unit)
+
+    # The entries of a log that speak of a found page.
+
+    def _speaks_of_a_found_page(self, text: Text) -> bool:
+        found: list[bool] = []
+        self._whole_unit(lambda: found.append(bool(self.entries_to_read(text).parts)))
+        return not found or found[0]
+
+    def entries_to_read(self, text: Text) -> passages.View:
+        """The entries that name a found place and hold no wording themselves."""
+        unit = self.again(text.at, text.kind)
+        view = passages.View()
+        if unit is None or not unit.lines:
+            return view
+        words, first = self.places.words(unit.file), unit.at.line - 1
+        for line, entry in passages.entries(unit, self._lines_that_tie(unit.whole)):
+            pieces = list(unpack.texts(entry, unpack.Allowance(stop=self.clock)))
+            if not any(passages.spans(piece, self.wordings) for piece in pieces) and not self.places.whose(
+                unit.file, _names_memory(entry, words), words
+            ):
+                view.parts.append((f"line {line + first}", passages.readable(entry, self.wordings, full=True)[0]))
+        return view
+
+    def _lines_that_tie(self, whole: str) -> Iterator[int]:
+        for number, line in enumerate(whole.split("\n"), 1):
+            links = Links()
+            for piece in unpack.texts(line, unpack.Allowance(stop=self.clock)):
+                links.add(piece.text)
+            if (links.ids or links.names) and self.run.ties.names_a_source(
+                frozenset(map(mark, links.ids)), tuple(map(ends, links.names))
+            ):
+                yield number
+
+
+def _names_memory(entry: str, words: folders.StoredWords | None) -> str:
+    """The memory that one line of a shared log names; empty when it names none."""
+    if words is None or not words.memory or not entry.startswith("{"):
+        return ""
+    return next((piece.text for piece in unpack.texts(entry, unpack.Allowance())
+                 if piece.where is not None and piece.where.parent is None and piece.where.name == words.memory), "")
+
+
+def _values(unit: Unit, name: str) -> Iterator[str]:
+    """The values of one named field at the top of a document or row."""
+    return (piece.text for piece in unit.pieces if piece.where is not None and piece.where.parent is None and piece.where.name == name)
 
 
 def _never_text() -> frozenset[str]:
     from .. import media_types
 
     return media_types.AUDIO_EXTS | media_types.VIDEO_EXTS | media_types.IMAGE_EXTS | media_types.PDF_EXTS
-
-
-def _row_pieces(row: Row, allowance: unpack.Allowance) -> list[unpack.Piece]:
-    pieces: list[unpack.Piece] = []
-    for column, value in row.cells.items():
-        read = unpack.texts if isinstance(value, str) else unpack.pieces
-        pieces.extend(read(value, allowance, column, 1))
-    return pieces
-
-
-def _says_something(pieces: list[unpack.Piece], declaration: str) -> bool:
-    """Whether a row holds more than names, numbers and the choices that its own table declares."""
-    texts = {piece.where: piece for piece in reversed(pieces)}
-    written = _written_forms(texts)
-    return any(
-        where not in written and not piece.binary and _NAMING_RE.fullmatch(piece.text) is None
-        and f"'{piece.text}'" not in declaration
-        for where, piece in texts.items()
-    )
-
-
-def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
 
 
 def _beside_a_database(file: File) -> bool:
@@ -472,39 +556,7 @@ def _beside_a_database(file: File) -> bool:
 def _by_lines(file: File, kind: str) -> bool:
     if kind == "page":
         return False
-    return file.folder.lines or file.rel.endswith((".jsonl", ".log")) or folders.is_list(file)
-
-
-def _written_forms(texts: Mapping[str, unpack.Piece]) -> set[str]:
-    """The names among `texts` whose own text is the JSON or base64 form of others of them."""
-    forms = set()
-    for where, piece in texts.items():
-        first = piece.text.lstrip()[:1]
-        if first in ("{", "[", '"') and any(
-            other != where and (where == "" or other.startswith((f"{where} ", f"{where},"))) for other in texts
-        ) or (len(piece.text) >= _LEAST_PACKED_SHOWN and " " not in piece.text and unpack.packed_label(where) in texts):
-            forms.add(where)
-    return forms
-
-
-def _where(hits: list[tuple[unpack.Piece, int]], pieces: list[unpack.Piece]) -> list[str]:
-    """The labels of the hits, each once. A field names a place better than the file's own line."""
-    texts: dict[str, unpack.Piece] = {}
-    for piece, _line in hits:
-        texts.setdefault(piece.where, piece)
-    written = _written_forms(texts)
-    labels = []
-    for piece, line in hits:
-        if piece.where in written:
-            continue
-        if piece.binary:
-            labels.append(piece.where or "bytes that are no text")
-        elif piece.line is None and not piece.where:
-            labels.append(f"line {line}")
-        else:
-            label = piece.where if piece.line is None or pieces[0].where else f"{piece.where} in line {piece.line}"
-            labels.append(f"{label}, line {line}" if "\n" in piece.text else label)
-    return list(dict.fromkeys(labels))
+    return kind == "program log" or file.rel.endswith((".jsonl", ".log")) or folders.is_list(file)
 
 
 def _opened(file: File):  # noqa: ANN202

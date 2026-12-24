@@ -12,6 +12,7 @@ from evermatter import commands
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
+from evermatter.forget import find as find_module
 from evermatter.forget.find import find as search
 from evermatter.governance.principal import (
     RequestPrincipal,
@@ -35,12 +36,23 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "helpers"))
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state root"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
     return root
 
 
 def find(root, *wordings, **arguments):
     with request_scope(owner_principal(surface="mcp")):
         return invoke_command(COMMAND, root, wordings=list(wordings), **arguments)
+
+
+def parts(root, *wordings, **arguments):
+    """Every reply of one search, each asked for with the `next` of the one before."""
+    replies = [find(root, *wordings, **arguments)]
+    while mark := replies[-1]["to_read"].get("next"):
+        replies.append(find(root, *wordings, **arguments | {"next": mark}))
+        assert len(replies) < 500
+    return replies
 
 
 def found(reply):
@@ -128,6 +140,8 @@ def test_a_list_that_changed_is_refused_and_the_refusal_says_to_start_again(home
         write(home, f"{NOTES}/letter-{number:02d}.md", page(f"Letter {number}", "She was wet. [[pool]]"))
     mark = find(home, "Mira swims")["to_read"]["next"]
     (home / NOTES / "letter-07.md").unlink()
+    # As after a restart: only then is the whole search made again.
+    find_module._runs.clear()
 
     for outdated in (mark, "50", "first", "9999:0123456789abcdef"):
         with pytest.raises(OpError) as refusal:
@@ -224,9 +238,10 @@ def test_a_refused_list_of_wordings_says_what_to_change_and_repeats_none(home, w
 def test_a_very_short_word_is_searched_and_the_reply_says_that_it_finds_many_places(home):
     write(home, f"{NOTES}/tea.md", page("Neighbour", "Tea came late."))
 
-    reply = find(home, "Tea")
+    replies = parts(home, "Tea")
+    reply = replies[0]
 
-    assert f"{NOTES}/tea.md" in found(reply)
+    assert f"{NOTES}/tea.md" in set().union(*map(found, replies))
     assert any("very short, so it finds many places" in note for note in reply["notes"])
     assert not any("very short" in note for note in find(home, "Tea came late")["notes"])
 
@@ -236,7 +251,7 @@ def test_every_caller_without_full_access_gets_one_refusal_before_anything_is_re
     write(home, f"{NOTES}/pool.md", page("Pool", "Mira swims."))
     from evermatter.forget import folders
 
-    monkeypatch.setattr(folders, "searched", lambda _root: pytest.fail("a refused call read the memory"))
+    monkeypatch.setattr(folders.Places, "__init__", lambda *_: pytest.fail("a refused call read the memory"))
     refusals = set()
     for principal in (
         RequestPrincipal(audience_id="external", surface="mcp"),

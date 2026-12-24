@@ -312,14 +312,17 @@ def test_a_link_out_of_the_memory_is_counted_and_a_pipe_does_not_hold_the_search
 # Databases.
 
 
+def words_in(path):
+    with databases.opened(path, lambda: False) as contents:
+        return [row.cells.get("words") for table in contents.tables for row in contents.rows(table)]
+
+
 @pytest.mark.parametrize("wal", [False, True])
 def test_a_closed_database_is_read_and_leaves_no_file_behind(tmp_path, wal):
     path = database(tmp_path / "a.sqlite", "Mira swims", wal=wal)
     before = every_byte(tmp_path)
 
-    contents = databases.read(path, lambda: False)
-
-    assert "Mira swims" in [row.cells.get("words") for row in contents.rows]
+    assert "Mira swims" in words_in(path)
     assert every_byte(tmp_path) == before
 
 
@@ -328,11 +331,11 @@ def test_an_open_database_shows_its_newest_rows_while_a_writer_holds_the_lock(tm
     with closing(sqlite3.connect(path, isolation_level=None)) as writer:
         writer.execute("INSERT INTO things(words) VALUES ('Mira swims')")
         writer.execute("BEGIN IMMEDIATE")
-        contents = databases.read(path, lambda: False)
+        words = words_in(path)
         writer.execute("INSERT INTO things(words) VALUES ('more')")
         writer.execute("COMMIT")
 
-    assert "Mira swims" in [row.cells.get("words") for row in contents.rows]
+    assert "Mira swims" in words
 
 
 def test_a_database_and_the_files_beside_it_are_one_place(home):  # noqa: F811
@@ -382,7 +385,7 @@ def test_reading_does_not_drop_the_locks_that_this_process_holds(tmp_path):
 
     with closing(sqlite3.connect(path, isolation_level=None)) as writer:
         writer.execute("BEGIN IMMEDIATE")
-        databases.read(path, lambda: False)
+        words_in(path)
         said = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True, encoding="utf-8", check=True)
 
     assert said.stdout.strip() == "locked"

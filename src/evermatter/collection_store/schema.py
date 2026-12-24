@@ -45,6 +45,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..stored_words import StoredWords
+
 if TYPE_CHECKING:
     from alembic.config import Config
     from sqlalchemy.engine import Connection
@@ -185,6 +187,17 @@ APPEND_ONLY_TABLES = (*_V1_APPEND_ONLY_TABLES, "version_identity", "import_membe
 #: index (schema 24). They derive from items, so the replica leaves them empty and warms a rebuilt state instead
 #: of trusting a copied one. ``item_date_state`` copies and resets to warming, as ``item_reference_state`` does.
 DERIVED_INDEX_TABLES = ("item_references", "field_spans", "field_span_state", "item_dates")
+
+STORED_WORDS = StoredWords(family="collection-store", secrets=("query_cursor_key",), page="path")
+
+
+def rebuildable_tables(conn: sqlite3.Connection) -> set[str]:
+    """The search, graph and index tables that this store derives from its own rows and can build again."""
+    names = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    derived = {*DERIVED_INDEX_TABLES, "rollup_buckets", "rollup_members"}
+    if "store_mode_objects" in names:
+        derived.update(name for (name,) in conn.execute("SELECT name FROM store_mode_objects"))
+    return names & derived
 
 _TABLES_V1 = (
     """

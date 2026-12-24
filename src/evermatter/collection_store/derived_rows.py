@@ -271,6 +271,13 @@ def target(conn: sqlite3.Connection, collection_id: str) -> Target | None:
     return Target(collection_id, typed_storage.require_layout(conn, collection_id), plan, found[0], defined)
 
 
+def row_layouts(store: sqlite3.Connection) -> dict[str, typed_storage.Layout]:
+    """How to decode each table of rows in the derived file beside ``store``, by the table's name."""
+    derived = store.execute("SELECT collection_id FROM collections WHERE derived").fetchall()
+    goals = [goal for (collection_id,) in derived if (goal := target(store, collection_id)) is not None]
+    return {goal.table: goal.reads("main") for goal in goals}
+
+
 def _rows_ddl(goal: Target) -> tuple[str, ...]:
     """The projection as its plan declares it, then the typed columns and the ``items`` columns readers use.
 

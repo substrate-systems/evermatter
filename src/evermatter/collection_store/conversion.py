@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .. import held_fs, record_formats, state_paths, vault
 from .. import structured_collections as collections
+from ..stored_words import StoredWords
 from . import summary
 from .connection import CollectionStoreError
 
@@ -37,6 +38,7 @@ CHANGED, MISSING = "changed", "missing"
 MARKDOWN_ITEMS = collections.MARKDOWN_ITEMS_STORAGE
 #: The reserved tree under the vault's state root (reserved_paths "collection-archive").
 ARCHIVE_TREE = ".collection-archive"
+STORED_WORDS = StoredWords(family="collection-archive")
 _MANIFEST = "manifest.json"
 
 
