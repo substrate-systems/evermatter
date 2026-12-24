@@ -51,7 +51,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import date
@@ -1312,9 +1312,7 @@ def ensure_index(
         registry_changed = (
             index.project_registry_hash() != project_keys.load_project_registry(root).content_hash
         )
-        # The slot's own jobs follow a build, and a plan that it could not read whole stays behind. If they asked for the
-        # next build, or waited for it, the slot would build without end and no map would be made. A recall asks.
-        plans = frozenset() if _in_slot(root) else _plans_behind(index)
+        plans = _plans_behind(index)
         moved = (
             registry_changed
             or (freshness_stamp and index.freshness_stamp() != freshness_stamp)
@@ -1322,9 +1320,7 @@ def ensure_index(
             # A build that could not read the store's collections is asked for again only once it can.
             or (plans and not index.store_unread())
         )
-        # Plans that could not be compared are told as behind: nothing says that they stand as the index has them.
-        plans_lag = plans is None or (
-            bool(plans) and (visible is None or not view_lag.plans_only_withheld(root, index, plans, visible)))
+        plans_lag = bool(plans) and (visible is None or any(visible(path) for path in plans))
     if moved:
         built_at = index.freshness_stamp()
         # A managed refresh never lands inside the request, so its reader's lag is decided before it is scheduled:
@@ -1340,28 +1336,19 @@ def ensure_index(
                 lags = plans_lag or _view_lags(
                     root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
             return READY, index, lags
-        return READY, index, not refreshed or plans is None
+        return READY, index, not refreshed
     if _managed():
         _schedule_reembed(root, index, freshness_stamp=freshness_stamp)
     return READY, index, plans_lag
 
 
-def _in_slot(root: Path) -> bool:
-    """Whether this thread is the one that runs the vault's background builds."""
-    with _CACHE_LOCK:
-        return _BUILDS.get(root.absolute()) is threading.current_thread()
-
-
-def _plans_behind(index: working_set_index.WorkingSetIndex) -> frozenset[str] | None:
-    """The Planning collections whose items the catalogue has not followed yet (`WorkingSetIndex.plans_behind`).
-
-    None when they could not be compared. That is no lag that a pass repairs, so it asks for none.
-    """
+def _plans_behind(index: working_set_index.WorkingSetIndex) -> frozenset[str]:
+    """The Planning collections whose items the catalogue has not followed yet (`WorkingSetIndex.plans_behind`)."""
     try:
         return index.plans_behind()
-    except Exception:  # noqa: BLE001 - the reply then says that it may be behind, and names no item it cannot compare
-        log.warning("the Planning collections could not be compared with the activation index", exc_info=True)
-        return None
+    except Exception:  # noqa: BLE001 - a recall reads the same state again and abstains when it cannot
+        log.debug("the Planning collections could not be compared with the activation index", exc_info=True)
+        return frozenset()
 
 
 def _store_readable_again(root: Path, index: working_set_index.WorkingSetIndex) -> bool:
@@ -3061,6 +3048,31 @@ def schedule_after_write(vault_root: Path) -> None:
 
     if not writer_lease.defer_housekeeping_until_terminal_persisted(schedule):
         schedule()
+
+
+def follow_lag(vault_root: Path, state: str) -> None:
+    """Ask for the builds after a write once more, because a recall was answered from the older `state`.
+
+    The read door answers in a process of its own and can schedule nothing. The write asked already, so mostly a
+    build runs or waits, and this leaves it. With none, the sidecars tell: while one still records that state, its
+    build failed or this process started after the write. The new build keeps its gap, so one that keeps failing
+    runs once in a gap at most, and only while recalls come.
+    """
+    if not _managed() or working_set_index.disabled():
+        return
+    from . import context_catalogue
+
+    root = Path(vault_root).absolute()
+    with _CACHE_LOCK:
+        if root in _BUILDS:
+            return
+    with (
+        closing(working_set_index.WorkingSetIndex(root)) as index,
+        closing(context_catalogue.ContextCatalogue(root)) as catalogue,
+    ):
+        stands = state in (index.freshness_stamp(), catalogue.freshness_stamp())
+    if stands:
+        schedule_after_write(root)
 
 
 def _live_stamp(root: Path) -> str:

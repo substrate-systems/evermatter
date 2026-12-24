@@ -13,14 +13,11 @@ from __future__ import annotations
 
 import functools
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import freshness
-
-if TYPE_CHECKING:
-    from .working_set_index import WorkingSetIndex
 
 log = logging.getLogger(__name__)
 
@@ -255,51 +252,6 @@ def pending_only_withheld(
         return True
     except Exception as error:  # noqa: BLE001 - a lag that cannot be decided is reported, as in `withheld_lag`
         _report_fault("pending_only_withheld", error)
-        return False
-
-
-def plans_only_withheld(
-    vault_root: Path, index: WorkingSetIndex, behind: Iterable[str], visible: Callable[[str], bool]
-) -> bool:
-    """Whether the Planning collections `behind`, which `index` trails, changed only in items this caller may not see.
-
-    A changed item with a page of its own counts when `visible` admits that page, as the index has it or as it is now.
-    A page that the vault does not hold does not count: `visible` keeps a path that is no page, and the commit that
-    writes or takes a page moves the freshness key, so the pages' own lag tells of it. An item without a page counts
-    when the store releases it to the caller. A change of the plan itself counts. So does a change that the plan's
-    history does not tell in few entries.
-    """
-    from . import plan_row_release, record_governance, working_set_index
-    from .vault_store import read as store_read
-
-    try:
-        rows = getattr(visible, "plan_rows", None) or plan_row_release.PlanRowRelease(vault_root)
-        read = index.plan_heads() or {}
-        pages = {
-            row.anchor_id: row.ref for row in index.anchors()
-            if row.kind == working_set_index.PLAN_ANCHOR_KIND and row.ref and not row.row_ref
-        }
-        left = MAX_DECIDED_PATHS
-        for path in sorted(behind):
-            if not visible(path):
-                continue
-            changes = record_governance.stored_plan_changes(vault_root, path, read.get(path, ""), left)
-            if changes is None:
-                return False
-            collection_id, items = changes
-            left -= len(items)
-            unpaged = set()
-            for key, page in items.items():
-                own = {one for one in (page, pages.get(working_set_index.plan_anchor_id(path, key))) if one}
-                if any(store_read.holds_file(vault_root, one) and visible(one) for one in own):
-                    return False
-                if not own:
-                    unpaged.add(key)
-            if unpaged and rows.may_read_any(collection_id, frozenset(unpaged)):
-                return False
-        return True
-    except Exception as error:  # noqa: BLE001 - a lag that cannot be decided is reported, as in `withheld_lag`
-        _report_fault("plans_only_withheld", error)
         return False
 
 

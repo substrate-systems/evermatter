@@ -167,6 +167,8 @@ pub struct Current<'a> {
 pub struct Lag {
     /// The last whole fold read the pages by other rules, so any row can have the kind or the class of before.
     pub rules: bool,
+    /// The activation index was built with other projects, or without a collection (`anchors::misbuilt`).
+    pub misbuilt: bool,
     /// The activation index is behind. A fold can stamp the catalogue with a newer state than its index has.
     pub index: bool,
     /// The pages of the store, or the index, have moved since the last fold.
@@ -176,13 +178,18 @@ pub struct Lag {
 }
 
 impl Lag {
+    /// Whether the rows are only older than the store. `trail` can serve such rows, and no others.
+    pub fn trails(self) -> bool {
+        (self.index || self.pages) && !(self.entries || self.rules || self.misbuilt)
+    }
+
     /// Why a recall is not served now. Entries come first: Python leaves their pages out of parts of the reply, while
     /// it serves the rows of an older index or fold as they are.
     pub fn reason(self) -> Option<Reason> {
         match self {
             Lag { entries: true, .. } => Some(Reason::EntriesBehind),
             Lag { rules: true, .. } => Some(Reason::RegistryBehind),
-            Lag { index: true, .. } => Some(Reason::IndexBehind),
+            Lag { misbuilt: true, .. } | Lag { index: true, .. } => Some(Reason::IndexBehind),
             Lag { pages: true, .. } => Some(Reason::CatalogueBehind),
             _ => None,
         }
@@ -286,7 +293,8 @@ pub fn lag(
     let read = |key: &str| meta(conn, key).map_err(lost);
     Ok(Lag {
         rules: !current.rules.hold(read("conventions_hash")?.as_deref(), read("status_dependency")?.as_deref()),
-        index: anchors::behind(activation, current.freshness_key, current.projects)?,
+        misbuilt: anchors::misbuilt(activation, current.projects)?,
+        index: anchors::meta(activation, "freshness_key")?.as_deref() != Some(current.freshness_key),
         pages: !is("freshness_key", current.freshness_key)? || !is("activation_token", current.activation_token)?,
         entries: conn.query_row("SELECT EXISTS (SELECT 1 FROM pending)", [], |row| row.get(0)).map_err(lost)?,
     })
@@ -675,10 +683,13 @@ mod tests {
         assert_eq!(now(), Err(Reason::IndexMissing), "no fold has finished");
         conn.execute("INSERT INTO catalogue_meta VALUES ('built', 'whole')", []).unwrap();
         assert_eq!(now(), Ok((false, false, false)));
-        let behind = |index, pages, entries| Lag { rules: false, index, pages, entries };
+        let behind = |index, pages, entries| Lag { rules: false, misbuilt: false, index, pages, entries };
         assert_eq!(of("pages 2", "index 3", "projects 2").unwrap(), behind(false, true, false));
-        assert_eq!(of("pages 2", "index 2", "projects 3").unwrap(), behind(true, false, false));
-        assert_eq!(of("pages 3", "index 2", "projects 2").unwrap(), behind(true, true, false));
+        let other_projects = of("pages 2", "index 2", "projects 3").unwrap();
+        assert_eq!(other_projects, Lag { misbuilt: true, ..behind(false, false, false) });
+        assert_eq!((other_projects.reason(), other_projects.trails()), (Some(Reason::IndexBehind), false));
+        let older = of("pages 3", "index 2", "projects 2").unwrap();
+        assert_eq!((older, older.trails()), (behind(true, true, false), true));
         let stamped = |key: &str, value: &str| {
             index.execute("INSERT OR REPLACE INTO index_meta VALUES (?, ?)", [key, value]).unwrap();
         };
@@ -686,7 +697,8 @@ mod tests {
         assert_eq!(now(), Ok((true, false, false)), "a fold with the new stamp over an older index");
         stamped("freshness_key", "pages 2");
         stamped("store_unread", "1");
-        assert_eq!(now(), Ok((true, false, false)), "a build that could not read the collections of the store");
+        let unread = of("pages 2", "index 2", "projects 2").unwrap();
+        assert!(unread.misbuilt && !unread.trails(), "a build that could not read the collections of the store");
         index.execute("DELETE FROM index_meta WHERE key = 'store_unread'", []).unwrap();
         let folded_by = |key: &str, value: &str| {
             conn.execute("UPDATE catalogue_meta SET value = ? WHERE key = ?", [value, key]).unwrap();
@@ -712,6 +724,7 @@ mod tests {
         }
         conn.execute("INSERT INTO pending VALUES ('a page')", []).unwrap();
         assert_eq!(now(), Ok((false, false, true)));
-        assert_eq!(of("pages 3", "index 3", "projects 3").unwrap().reason(), Some(Reason::EntriesBehind));
+        let all = of("pages 3", "index 3", "projects 3").unwrap();
+        assert_eq!((all.reason(), all.trails()), (Some(Reason::EntriesBehind), false));
     }
 }

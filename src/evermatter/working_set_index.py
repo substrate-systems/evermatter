@@ -1939,8 +1939,6 @@ def _collection_candidates(
     and the first request after a writer is admitted builds again. A Planning
     collection of the store whose own query failed keeps its anchors too, and
     is noted (`_note_plans_failed`), so it stays one that the index is behind.
-    So does one with an item whose page is not written yet: recall leaves such
-    an item out until its page is there.
     """
     from .cli_ops import OpError
     from .collection_store import capability
@@ -1976,8 +1974,7 @@ def _collection_candidates(
             records.append(_collection_candidate(manifest, rel, stored or _source_signature(Path(vault_root) / rel)))
         elif profile == "planning":
             if stored is None:
-                found = _planning_candidates(vault_root, manifest, rel, lambda work: work())
-                plans.extend(found[0] if found is not None else ())
+                plans.extend(_planning_candidates(vault_root, manifest, rel, lambda work: work()) or ())
                 continue
             try:
                 found = _planning_candidates(
@@ -1985,10 +1982,8 @@ def _collection_candidates(
                 if found is None:
                     carry.append(rel)
                     failed.append(rel)
-                    continue
-                plans.extend(found[0])
-                if not found[1]:
-                    failed.append(rel)
+                else:
+                    plans.extend(found)
             except (CollectionStoreError, OpError):
                 log.debug("activation index: a store Planning collection could not be read now", exc_info=True)
                 carry.append(rel)
@@ -2042,60 +2037,25 @@ def _held_store_manifests(vault_root: Path, paths: Collection[str]) -> tuple[Any
 
 def _planning_candidates(
     vault_root: Path, manifest: Any, rel: str, read: Callable[[Callable[[], Any]], Any],
-) -> tuple[list[_Candidate], bool] | None:
-    """The anchors of one Planning collection's active items, or None when they could not be read; and whether every
-    item that has a page of its own has it in the vault by now.
+) -> list[_Candidate] | None:
+    """The anchors of one Planning collection's active items, or None when they could not be read.
 
     `read` runs one short read of the collection. The store's own work waits for each, so no read holds more than a
     page of the items.
     """
-    pages = read(functools.partial(_planning_item_pages, vault_root, manifest))
-    # Before the items are read, so a page that changes meanwhile leaves its row behind and never ahead.
-    signed = page_signatures(vault_root, (page for page in pages.values() if page != rel))
     rows = _planning_rows(vault_root, manifest, rel, read)
     if rows is None:
         return None
-    found = read(functools.partial(_plan_candidates, vault_root, manifest, rel, rows, pages, signed))
-    return found, all(signed.get(candidate.ref or "", "there") for candidate in found)
+    return read(functools.partial(_plan_candidates, vault_root, manifest, rel, rows))
 
 
 def _planning_rows(
     vault_root: Path, manifest: Any, rel: str, read: Callable[[Callable[[], Any]], Any],
 ) -> list[Any] | None:
-    """`MAX_PLAN_ITEMS` active items of a Planning collection at most, or None when they could not be read.
+    """The first `MAX_PLAN_ITEMS` active items of a Planning collection, or None when they could not be read.
 
-    A finished item stays active until somebody archives it. So where the bound cuts a plan, its open items come first.
-    A plan that changes between two reads ends the read: its commit asks for the next pass.
+    A plan that changes between two pages ends the read: its commit asks for the next pass.
     """
-    from . import planning_values
-
-    found = _planning_pages(vault_root, manifest, rel, read)
-    if found is None:
-        return None
-    rows, total = found
-    if total <= len(rows):
-        return rows
-    classes = planning_values.PlanningValues(Path(vault_root), server_side=True)
-    if any(classes.planning_class(row.get("status")) not in (None, "open") for row in rows):
-        finished = [status for name in planning_values.CLASSES if name != "open"
-                    for status in classes.status_values(planning_class=name)]
-        still_open = _planning_pages(vault_root, manifest, rel, read, [
-            {"column": "status", "op": "nin", "value": finished}])
-        if still_open is None:
-            return None
-        named = {row["plan_id"] for row in still_open[0]}
-        rows = [*still_open[0], *(row for row in rows if row["plan_id"] not in named)][:MAX_PLAN_ITEMS]
-    log.warning("activation index: recall names the first %d of the %d active items of %s, the open ones before the "
-                "finished", len(rows), total, rel)
-    return rows
-
-
-def _planning_pages(
-    vault_root: Path, manifest: Any, rel: str, read: Callable[[Callable[[], Any]], Any],
-    filters: list[dict[str, Any]] | None = None,
-) -> tuple[list[Any], int] | None:
-    """The first `MAX_PLAN_ITEMS` active items of a Planning collection that pass `filters`, and how many do; or None
-    when they could not be read. An item that no reply can hold ends the list and the count."""
     from . import planning
 
     columns = [name for name in PLAN_ANCHOR_FIELDS if name in manifest.schema.fields]
@@ -2104,7 +2064,7 @@ def _planning_pages(
 
     def page() -> Any:
         try:
-            return planning.query(Path(vault_root), manifest, lifecycle="active", columns=columns, filters=filters,
+            return planning.query(Path(vault_root), manifest, lifecycle="active", columns=columns,
                                   limit=min(size, MAX_PLAN_ITEMS - len(rows)), continuation=after)
         except Exception as error:  # noqa: BLE001 - a planning lane that cannot read costs its anchors only
             return error  # not raised: what `read` raises says that the store is busy, and nothing of the plan
@@ -2118,40 +2078,27 @@ def _planning_pages(
             # No later pass reads it either, so it must not count as behind: each recall would ask for a pass.
             log.warning("activation index: an item of %s is more than one reply holds, so recall names neither it "
                         "nor the items after it", rel)
-            return rows, len(rows)
+            return rows
         if isinstance(found, Exception):
             log.warning("activation index: planning query failed for %s", rel, exc_info=found)
             return None
         rows.extend(found["rows"])
         after = found["continuation"]
         if after is None:
-            return rows, len(rows)
-    return rows, found["total_matched"]
+            return rows
+    log.warning("activation index: recall names the first %d of the %d active items of %s",
+                len(rows), found["total_matched"], rel)
+    return rows
 
 
-def plan_anchor_id(path: str, plan_id: str) -> str:
-    """The id of the anchor of one Planning item: its collection's manifest, and the item's own key.
-
-    Not its title: two items can differ only in capitals, and a title changes while the item stays the same.
-    """
-    return f"plan:{path}#{plan_id}"
-
-
-def _plan_candidates(
-    vault_root: Path, manifest: Any, rel: str, rows: Iterable[Any], item_pages: Mapping[str, str],
-    signed: Mapping[str, str],
-) -> list[_Candidate]:
-    """The anchors of these rows of one Planning collection.
-
-    `item_pages` is the page of each item that has one of its own (`_planning_item_pages`), and `signed` the signature
-    of each of them.
-    """
+def _plan_candidates(vault_root: Path, manifest: Any, rel: str, rows: Iterable[Any]) -> list[_Candidate]:
+    """The anchors of these rows of one Planning collection."""
     from . import planning_values
 
+    item_pages = _planning_item_pages(vault_root, manifest)
     writer = selected_writer(vault_root, manifest)
     signature = manifest.manifest_version.hash if writer is not None else _source_signature(Path(vault_root) / rel)
     classes = planning_values.PlanningValues(Path(vault_root), server_side=True)
-    by_page = not find_corpus.store_serves(Path(vault_root))
     out: list[_Candidate] = []
     for row in rows:
         values = row.get("values") if isinstance(row, Mapping) else None
@@ -2166,21 +2113,16 @@ def _plan_candidates(
         # is filed under. The collection stays the anchor's `path`, its home:
         # items filed together are complementary, and naming the collection
         # still selects every item in it.
-        plan_id = str(values.get("plan_id") or "")
-        item_page = item_pages.get(plan_id) or None
-        # What `_plans_now` compares: the store's version of the item, or in a vault of files the item's own page.
-        if by_page and item_page in signed:
-            version = signed[item_page]
-        else:
-            version = row.get("item_version", "") if writer is not None else normalize(title)
+        item_page = item_pages.get(str(values.get("plan_id") or "")) or None
         out.append(
             _plan_candidate(
                 values, title, classes,
-                anchor_id=plan_anchor_id(rel, plan_id),
+                anchor_id=f"plan:{rel}#{normalize(title)}",
                 path=item_path or rel,
                 ref=item_page,
                 row_ref=_store_row_ref(manifest, values) if writer is not None and item_page in (None, rel) else "",
-                source_signature=f"{signature}:{version}",
+                source_signature=(f"{signature}:{row.get('item_version', '')}" if writer is not None
+                                  else f"{signature}:{normalize(title)}"),
             )
         )
     return out
@@ -2734,7 +2676,7 @@ class _Discovery:
     store_unread: bool = False
     #: `record_governance.stored_plan_heads` from before the update read any collection, or None when it is unknown.
     plan_heads: Mapping[str, str] | None = None
-    #: The Planning collections of the store that it could not read whole, by manifest path.
+    #: The Planning collections of the store whose items it could not read, by manifest path.
     plans_failed: tuple[str, ...] = ()
 
 
@@ -2750,7 +2692,7 @@ def _note_store_unread(unread: bool) -> None:
 
 
 def _note_plans_failed(paths: Sequence[str]) -> None:
-    """Hold the Planning collections that this update could not read whole until its write records it."""
+    """Hold the Planning collections whose items this update could not read until its write records it."""
     found = _DISCOVERY.get()
     if found is not None:
         found.plans_failed = tuple(paths)
@@ -2819,7 +2761,7 @@ _AnchorRows = tuple[frozenset[Any], ...]
 def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
     """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`), and the
     state of each Planning collection that it read (`plans_behind`). A build that missed some carried the rows of
-    before, so the states of before stand too. So does the state of one that it could not read whole."""
+    before, so the states of before stand too. So does the state of one whose items could not be read."""
     if found.store_unread:
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('store_unread', '1')")
         return
@@ -3337,31 +3279,23 @@ class WorkingSetIndex:
             return False
         return bool(row and row[0])
 
-    def plan_heads(self) -> dict[str, str] | None:
-        """The history entry at which the last build read each Planning collection of the store, by manifest path; None
-        while no build has read any."""
-        conn = self._connect()
-        row = None if conn is None else conn.execute(
-            "SELECT value FROM index_meta WHERE key = 'plan_heads'").fetchone()
-        return json.loads(row[0]) if row else None
-
     def plans_behind(self) -> frozenset[str]:
         """The manifests of the Planning collections in the store that have a commit since the last build read them.
 
         A commit to a collection moves no freshness key, so an index at the current key can still name an item as it
-        was, name one that is gone, or lack a new one. While no build has read any, each one that holds an item is
-        named: nothing tells which of its items the index has, and as what. A state that cannot be read raises, for
-        that is no answer either.
+        was, name one that is gone, or lack a new one. None is named while no build has read any, as on a host that
+        never gets a writer: every recall there would call the map old without end.
         """
         from . import record_governance
 
         now = record_governance.stored_plan_heads(self.vault_root)
-        if now is None or self._connect() is None:
+        conn = self._connect()
+        if now is None or conn is None:
             return frozenset()
-        read = self.plan_heads()
-        if read is None and self.store_unread():
-            return record_governance.stored_plans_with_items(self.vault_root)
-        read = read or {}
+        row = conn.execute("SELECT value FROM index_meta WHERE key = 'plan_heads'").fetchone()
+        if row is None and self.store_unread():
+            return frozenset()
+        read = json.loads(row[0]) if row else {}
         return frozenset(path for path in now.keys() | read.keys() if now.get(path) != read.get(path))
 
     def project_registry_hash(self) -> str:
@@ -3536,39 +3470,26 @@ class WorkingSetIndex:
                 entity_type=candidate.entity_type, relationship=candidate.relationship,
                 source_signature=candidate.source_signature,
             )
-        try:
-            self._moved |= self._plans_now()
-        except Exception:  # noqa: BLE001 - what cannot be compared is left out, and the pages still answer
-            log.warning("the Planning items could not be compared with the vault, so recall names none", exc_info=True)
-            self._moved |= {row.anchor_id: None for row in self._anchor_rows() if row.kind == PLAN_ANCHOR_KIND}
+        self._moved |= self._plans_now()
 
-    def follow_the_plans(self, asked: Collection[str] | None = None) -> None:
-        """From here on `anchors` of this reader gives each Planning item as it is now, by the store.
+    def follow_the_plans(self) -> None:
+        """From here on `anchors` of this reader gives each Planning item of the store as it is now.
 
         An item that changed has its title and state of now. One that is gone or archived has no row. A new one has
-        none until the build. In a vault of files, one whose own page changed has none until then either; of these
-        only the anchors `asked` are looked at. Raises when the items cannot be compared.
+        none until the build.
         """
-        self._moved = self._plans_now(asked)
+        self._moved = self._plans_now()
 
-    def _plans_now(self, asked: Collection[str] | None = None) -> dict[str, AnchorRow | None]:
+    def _plans_now(self) -> dict[str, AnchorRow | None]:
         """The rows of the Planning items that changed since the last build, by anchor id; None for one to leave out."""
         from . import planning_values, record_governance, structured_collections
 
         moved: dict[str, AnchorRow | None] = {}
-        if not find_corpus.store_serves(self.vault_root):
-            paged = [
-                row for row in self._anchor_rows()
-                if row.kind == PLAN_ANCHOR_KIND and row.ref and (asked is None or row.anchor_id in asked)
-                and not row.anchor_id.startswith(plan_anchor_id(row.ref, ""))  # that one's page is the plan's own
-            ]
-            now = page_signatures(self.vault_root, (row.ref for row in paged))
-            return {row.anchor_id: None for row in paged if not row.source_signature.endswith(f":{now[row.ref]}")}
         classes = planning_values.PlanningValues(self.vault_root, server_side=True)
         for path in sorted(self.plans_behind()):
             named = []
             for row in self._anchor_rows():
-                if row.kind == PLAN_ANCHOR_KIND and row.anchor_id.startswith(plan_anchor_id(path, "")):
+                if row.kind == PLAN_ANCHOR_KIND and row.anchor_id.startswith(f"plan:{path}#"):
                     item = structured_collections.parse_plan_ref(row.row_ref) if row.row_ref else None
                     named.append((row, item[1] if item is not None else row.ref or ""))
             now = record_governance.stored_plan_items(
@@ -4206,7 +4127,7 @@ class WorkingSetIndex:
 
     def _carried_rows(self, conn: sqlite3.Connection, manifest_paths: Collection[str]) -> list[_Candidate]:
         wanted = set(manifest_paths)
-        prefixes = tuple(plan_anchor_id(path, "") for path in wanted)
+        prefixes = tuple(f"plan:{path}#" for path in wanted)
         rows = [
             row for row in conn.execute(
                 "SELECT anchor_id, path, ref, title, kind, lifecycle, signature, source_signature FROM anchors "
@@ -4498,7 +4419,7 @@ class WorkingSetIndex:
         # over anchor identities only — page entries are not `_Candidate`s yet.
         # Deduped with `dict.fromkeys` BEFORE the slice (review round 4,
         # MINOR): every anchor id here is built from a distinct page path,
-        # collection path, `plan:<rel>#<plan id>` key or project key, so a
+        # collection path, `plan:<rel>#<title>` key or project key, so a
         # collision is not expected — but the slice below assumes it, and an
         # undeduped list would let a duplicate id consume two cap "positions"
         # while contributing only one distinct anchor, silently starving a

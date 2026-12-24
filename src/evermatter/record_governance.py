@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import itertools
 import json
 import os
 import re
-import sqlite3
 import stat
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -2925,58 +2923,6 @@ def stored_plan_heads(vault_root: Path) -> Mapping[str, str] | None:
                 "SELECT manifest_path, COALESCE(audit_head, '') FROM collections WHERE type_name = 'planning'"
             ).fetchall())
         return view.memo["plan_heads"]
-
-
-def stored_plans_with_items(vault_root: Path) -> frozenset[str]:
-    """The manifests of the Planning collections of the store that hold any item."""
-    from .vault_store import read
-
-    with read.snapshot(Path(vault_root)) as view:
-        return frozenset(path for (path,) in view.connection.execute(
-            "SELECT c.manifest_path FROM collections c WHERE c.type_name = 'planning' "
-            "AND EXISTS (SELECT 1 FROM items i WHERE i.collection_id = c.collection_id)"
-        ))
-
-
-def stored_plan_changes(
-    vault_root: Path, path: str, since: str, most: int,
-) -> tuple[str, Mapping[str, str | None]] | None:
-    """The items of a stored Planning collection that changed after its history entry `since`: the collection's id, and
-    by each item's key the path of the page that it has for its own, or None.
-
-    None when the history cannot say it in `most` entries and items: `since` is no recent entry, the collection is
-    gone, or an entry changed the plan itself or names no item.
-    """
-    from .vault_store import read
-
-    with read.snapshot(Path(vault_root)) as view:
-        asked = ("plan_changes", path, since, most)
-        if asked not in view.memo:
-            view.memo[asked] = _plan_changes(view.connection, path, since, most)
-        return view.memo[asked]
-
-
-def _plan_changes(
-    conn: sqlite3.Connection, path: str, since: str, most: int,
-) -> tuple[str, Mapping[str, str | None]] | None:
-    entries = conn.execute(
-        "SELECT t.collection_id, t.txn_id, t.event_hash, t.manifest_version_before IS NOT t.manifest_version_after "
-        "FROM collections c JOIN txns t ON t.collection_id = c.collection_id WHERE c.manifest_path = ? "
-        "ORDER BY t.txn_id DESC LIMIT ?", (path, most + 1),
-    ).fetchall()
-    later = list(itertools.takewhile(lambda entry: entry[2] != since, entries))
-    if len(later) == len(entries) or any(plan_changed for *_entry, plan_changed in later):
-        return None
-    named = conn.execute(
-        "SELECT e.txn_id, e.item_key, i.view_path FROM audit_effects e "
-        "LEFT JOIN items i ON i.collection_id = ? AND i.item_key = e.item_key "
-        "WHERE e.txn_id IN (SELECT value FROM json_each(?)) LIMIT ?",
-        (entries[0][0], json.dumps([entry[1] for entry in later]), most + 1),
-    ).fetchall()
-    if len(named) > most or not all(key for _entry, key, _page in named) or {entry for entry, _key, _page in named} != {
-            entry[1] for entry in later}:
-        return None
-    return entries[0][0], {key: page for _entry, key, page in named}
 
 
 def stored_plan_items(

@@ -5900,12 +5900,13 @@ def _matches_project_anchor_shape(text: str) -> bool:
 
 
 def _matches_plan_anchor_shape(text: str) -> bool:
-    """`plan:<manifest-path>#<item key>` — `working_set_index.plan_anchor_id`. In practice `anchor_ref()`
+    """`plan:<manifest-path>#<title>` — `working_set_index.py`'s plan-
+    candidate `anchor_id` (line ~1013). In practice `anchor_ref()`
     (`working_set_resolve.py`) prefers a plan candidate's always-truthy
     `path` over this id, so it should never actually reach a packet's `ref`
     field — kept as an explicit shape anyway, in case that fallback chain
     ever changes. A real plan anchor id always has a `#` separating the
-    manifest path from the key; `plan:` followed by anything else is a
+    manifest path from the title; `plan:` followed by anything else is a
     near miss and falls through to ordinary candidate handling.
     """
     prefix = "plan:"
