@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import io
 from contextlib import contextmanager
 
 import pytest
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, log_manifest_text, manifest_text
+from test_document_containers import container_bytes
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_sensitivity_lineage import (
+    CHART,
     CLINIC,
     DIGEST,
+    EMBEDS,
     HEALTH,
     LABELLED,
     OPEN,
@@ -20,6 +24,7 @@ from test_sensitivity_lineage import (
     cites,
     note,
     reads_as_fresh,
+    record_file,
     settle_lineage,
     withheld_from_external,
 )
@@ -34,15 +39,16 @@ from test_sensitivity_lineage_trailing_paths import finish_upgrade
 from test_sensitivity_lineage_unindexed_bodies import not_indexed
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
-from test_vault_store_readers import restrict_external
+from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, memory_refs, record_formats, sensitivity_classes
+from evermatter import commands, memory_refs, preserve, record_formats, reserved_paths, sensitivity_classes
 from evermatter.collection_store import connection, preview, views
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance import egress, policy
+from evermatter.governance import egress, policy, tool
 from evermatter.governance.principal import request_scope
+from evermatter.governance.tool import op_govern_memory
 from evermatter.vault_store import rederive, sensitivity_lineage, write
 
 pytestmark = pytest.mark.timeout(240)
@@ -361,6 +367,12 @@ def test_an_update_serves_nothing_that_the_release_before_withheld(vault, monkey
             (vault / path).write_bytes(body)
 
     write_files({**copies, **citer, plain: PLAIN, labelled: LABELLED})
+    # The page of a container cites a copy, so the classes of the container and of the file inside it are unproven too.
+    box = preserve.preserve_stream(vault, scope="Examples", category="Documents", filename="bundle.asice",
+                                   stream=io.BytesIO(container_bytes([("appendix.pdf", b"fixture document")])))
+    inside = box.document_container["payloads"][0]
+    with (vault / box.sidecar_path).open("a") as page:
+        page.write(f"\n## Relations\n\n- cites [[{PLACES[2]}/Entry backup]]\n")
     build_indexes(vault)
     kinds = layer_files(vault)
 
@@ -408,4 +420,125 @@ def test_an_update_serves_nothing_that_the_release_before_withheld(vault, monkey
             (f"{RECORDS}/Publications/Entries/Entry backup.md", f"{RECORDS}/Health/X3/Held/{ROW_ID}.md"),
             {"page", "path", "file", "bytes", "read"},
         )
+        assert {box.sidecar_path, f"{inside}.md"} <= after and not downloads(vault, inside)
+        assert refused_to_the_owner(vault, [box.sidecar_path, f"{inside}.md"]) == {}
+        with request_scope(OWNER):
+            assert egress.release_level_for_file(vault, inside) == egress.LEVEL_FULL
         reads_as_fresh(vault)
+
+
+CLASS_SCOPE, SECOND, PLACE, OWN_RULE = (f"01ARZ3NDEKTSV4RRFFQ69G5F{end}" for end in ("AV", "AZ", "AW", "B1"))
+SAYS = "constraint: Leave out every figure.\n"
+CLASS_FILE = {"scopes/secret.yaml": f"governance_version: 1\nid: {CLASS_SCOPE}\nname: Secret\n{HEALTH}\n{SAYS}"}
+
+
+def rule(scope, audience="owner", identity=OWN_RULE, ceiling=0, more=""):
+    return (f'governance_version: 1\nid: {identity}\nscope_ids: ["{scope}"]\naudience: {audience}\n'
+            f"{more}ceiling: {ceiling}\n")
+
+
+def scope_text(identity, selector, more=""):
+    return f"governance_version: 1\nid: {identity}\nname: Fixture\n{selector}\n{more}"
+
+
+def write_policy(root, documents):
+    for path, text in documents.items():
+        target = policy.governance_root(root) / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+    assert not policy.load(root).blocked
+
+
+def unproven_files(root, bound):
+    """A copy of a row's page in each place, one of them with a tag, an image that a copy embeds, and an ordinary page."""
+    collection(bound, "Visits", manifest_text())
+    row = note(f"type: record\ncollection_id: {CID}\nrecord_id: {ROW_ID}\nschema_version: 1\ntitle: One\ntags: [harbour]\n")
+    record_file(root, bound, CHART)
+    files = copied("Visit One", row)
+    files[f"{PLACES[2]}/Visit chart.md"] = row + f"\n{EMBEDS}".encode()
+    put(root, bound, {**files, OPEN: PLAIN})
+    settled(root, bound)
+    for path, body in {**files, OPEN: PLAIN}.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(body)
+    return files
+
+
+def test_a_rule_for_the_owner_holds_a_file_whose_classes_are_unproven(served, writer):  # noqa: F811
+    """Defect: the file was in no scope at all for the owner, so a rule on its path or tag lost its hold. A class scope that
+    no rule for the owner names takes nothing from the owner, also when its constraint differs from another scope's."""
+    paths = 'paths: ["_trash/**", "Notes/**"]'
+    scopes = {**CLASS_FILE, "scopes/place.yaml": scope_text(PLACE, paths, SAYS.replace("figure", "name")),
+              "scopes/second.yaml": scope_text(SECOND, HEALTH.replace("health", "financial"))}
+    write_policy(served, scopes)
+    copies = unproven_files(served, writer)
+    placed = {path for path in copies if path.startswith((PLACES[0], PLACES[2]))}
+    every = {"page", "path", "file", "bytes", "read"}
+
+    def refused():
+        found = refused_to_the_owner(served, [*copies, OPEN])
+        with request_scope(OWNER):
+            levels = {"path": egress.release_level_for_path_only(served, CHART), "file": egress.release_level_for_file(served, CHART)}
+        return found, {name for name, level in levels.items() if level < egress.LEVEL_FULL}
+
+    assert refused() == ({}, set())
+    for scope, files in ((PLACE, {*placed, OPEN}), (CLASS_SCOPE, set(copies)), (SECOND, set(copies))):
+        write_policy(served, {"rules/own.yaml": rule(scope)})
+        assert refused() == (dict.fromkeys(files, every), {"path", "file"}), scope
+    write_policy(served, {"rules/own.yaml": rule(CLASS_SCOPE, more="options: {suspended: true}\n")})
+    assert refused() == ({}, set())
+    # A tag stands in the file, so a decision that knows only the path is closed under a scope on it, as for every file.
+    write_policy(served, {"scopes/place.yaml": scope_text(PLACE, "tags: [harbour]"), "rules/own.yaml": rule(PLACE)})
+    found, _ = refused()
+    assert {path for path, names in found.items() if names == every} == set(copies)
+
+
+def test_a_change_of_the_policy_counts_a_file_whose_classes_are_unproven(served, writer):  # noqa: F811
+    """Defect: one such file stopped every change that adds or changes a class scope. Without the class scope the external
+    reader gets the file, so adding the scope narrows, and removing it widens, also when no rule names the scope."""
+    copies = unproven_files(served, writer)
+    write_policy(served, {"scopes/other.yaml": scope_text(PLACE, 'paths: ["Reference/None.md"]')})
+
+    def levels():
+        with request_scope(EXTERNAL):
+            return {egress.release_level_for_file(served, path) for path in (*copies, CHART)}
+
+    def change(documents=None):
+        with request_scope(OWNER), reserved_paths._owner_authority_scope("govern_memory"):
+            if documents is None:
+                return op_govern_memory(served, operation="undo", principal=OWNER)["direction"]
+            asked = op_govern_memory(served, operation="propose", intent="Withhold", documents=documents, principal=OWNER)
+            op_govern_memory(served, operation="commit", proposal_id=asked["proposal_id"], principal=OWNER)
+            return asked["consequences"]["direction"], asked["consequences"]["widened"]
+
+    external = {"rules/external.yaml": rule(CLASS_SCOPE, "external")}
+    assert levels() == {egress.LEVEL_FULL}
+    assert change(CLASS_FILE) == ("narrowing", 0)
+    assert levels() == {egress.DISCLOSURE_MIN}
+    assert change(external)[0] == "narrowing"
+    # Without its rule the scope still withholds the files, so nobody gains yet.
+    assert (change(), levels()) == ("narrowing", {egress.DISCLOSURE_MIN})
+    assert (change(), levels()) == ("widening", {egress.LEVEL_FULL})
+    assert (change({**CLASS_FILE, **external})[0], levels()) == ("narrowing", {egress.DISCLOSURE_MIN})
+    assert (change(), levels()) == ("widening", {egress.LEVEL_FULL})
+
+
+def test_a_grant_for_a_file_whose_classes_are_unproven_names_the_scopes_that_the_read_uses(served, writer, monkeypatch):  # noqa: F811
+    """A session grant holds only for the exact scopes of a read, so it names the class scope of the owner's rule and not
+    each class scope of the policy. A purpose that lifts nothing for the file is no widening."""
+    write_policy(served, {**CLASS_FILE, "scopes/second.yaml": scope_text(SECOND, HEALTH.replace("health", "financial")),
+                          "rules/own.yaml": rule(SECOND)})
+    [copy, *_] = unproven_files(served, writer)
+    [bound_to] = tool._resolved_membership_manifest(served, policy.load(served), [copy])
+    assert bound_to["scope_ids"] == [SECOND]
+
+    def level():
+        with request_scope(OWNER):
+            return egress.release_level_for(served, copy, record=False, policy=policy.load(served))
+
+    assert level() == egress.DISCLOSURE_MIN
+    grant = policy.StandingGrant("grant", "authorization-session", tuple(bound_to["scope_ids"]), "owner", egress.LEVEL_FULL)
+    monkeypatch.setattr(egress, "_active_grants_for_snapshot", lambda *_given, scope_ids, **_named: (
+        [grant] if sorted(scope_ids) == bound_to["scope_ids"] else [], "session"))
+    assert level() == egress.LEVEL_FULL
+    assert tool._purpose_direction(served, audience="owner", before_purpose=None, after_purpose="billing") == "narrowing"

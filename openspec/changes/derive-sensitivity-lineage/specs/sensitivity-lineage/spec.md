@@ -83,7 +83,13 @@ A Markdown file in a collection layer that no collection of the store keeps SHAL
 
 - **WHEN** a renamed log, the page of a refused row or a note lies in a collection layer, also below the manifest of a collection that keeps its rows as files
 - **THEN** a caller from whom a class policy withholds anything cannot read it
-- **AND** its unproven classes do not close it to a caller from whom nothing is withheld
+- **AND** any other caller gets the decision for the file's own scopes and each class scope that a rule for that caller names
+
+#### Scenario: A change of the policy meets a file with unproven classes
+
+- **WHEN** the owner adds the first class scope, or removes the last one, while a file has unproven classes
+- **THEN** the change is not refused because of the file
+- **AND** adding the scope counts as narrowing and removing it as widening for every reader from whom the file is withheld
 
 #### Scenario: A folder is a copy of a collection's folder
 
