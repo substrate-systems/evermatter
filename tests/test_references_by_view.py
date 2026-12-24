@@ -8,6 +8,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,15 +27,15 @@ from test_derived_identifier_egress import (
     _page,
     _principal,
     _text,
-    _twins,
     _writer,
 )
+from test_derived_identifier_egress import _twins as _governed_twins
 from test_derived_identifier_egress import granted_writer as granted_writer
 
 from evermatter import commands, extraction_parts, find, page_ids, page_names
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
-from evermatter.governance import egress
+from evermatter.governance import egress, lifecycle, policy
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.source_capture import SourceCaptureError
 
@@ -71,6 +72,22 @@ WITHHELD = {
     f"{WITHHELD_DIR}/{NAME}.md": _SECRET, f"{WITHHELD_DIR}/{SPACED}.md": _page("Spaced", "Withheld body text.", type="insight"),
     f"{WITHHELD_DIR}/{NAME}.png": "picture", f"{WITHHELD_DIR}/{SPACED}.png": "picture",
 }
+
+
+#: What hides the folder of the withheld pages: a rule for this caller, or `_access.yaml` for every caller.
+_HIDDEN_BY = "rule"
+
+
+@pytest.fixture(autouse=True, params=["rule", "excluded"])
+def hidden_by(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setitem(globals(), "_HIDDEN_BY", request.param)
+    return request.param
+
+
+def _twins(tmp_path: Path, base: dict[str, str], withheld: dict[str, str], audience: str, scope: str | None = None) -> dict[str, Path]:
+    if _HIDDEN_BY == "excluded" and scope is None:  # The vault keeps a rule, for another folder.
+        base, scope = {**base, "Knowledge Base/_access.yaml": "excluded:\n  - Notes/Withheld\n"}, "Notes/Sealed/**"
+    return _governed_twins(tmp_path, base, withheld, audience, scope or "Notes/Withheld/**")
 
 
 def _forms() -> list[str]:
@@ -173,18 +190,35 @@ def test_every_form_reads_as_the_marker_through_every_read(tmp_path: Path, audie
     assert wrong == {}
 
 
+@pytest.mark.parametrize("hidden_by", ["excluded"], indirect=True)  # Without a rule only `_access.yaml` hides a page.
 @pytest.mark.parametrize("audience", AUDIENCES)
-def test_a_reference_to_an_excluded_page_reads_like_one_to_no_page(tmp_path: Path, audience: str) -> None:
-    """Catches a gate that asks the policy alone: a page that `_access.yaml` excludes and no rule withholds kept its links."""
-    base = {**_filler(), PROBE: _probe(), "Knowledge Base/_access.yaml": "excluded:\n  - Notes/Withheld\n"}
-    vaults = _twins(tmp_path, base, WITHHELD, audience, scope="Notes/Sealed/**")
-
-    wrong = {}
+def test_a_vault_without_rules_that_remembers_a_deleted_page_tells_nothing_of_an_excluded_one(
+    tmp_path: Path, audience: str
+) -> None:
+    """The record of a deletion under a rule outlives the rule, and the reader then has a gate but no policy."""
+    sealed = f"{NOTES}/Sealed/old.md"
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _probe(), sealed: _page("Old", "Gone soon.", type="insight")}, WITHHELD, audience)
+    for vault in vaults.values():
+        _call(vault, owner_principal(), "manage_memory_file", operation="delete", path=sealed, confirm=True, force_orphan=True)
+        for part in ("scopes", "rules"):
+            shutil.rmtree(vault / "Knowledge Base/_Governance" / part)
+        assert lifecycle.tombstoned_paths(vault) and policy.load(vault).empty
     _ask(vaults, audience, "activate_context", turn="What does the probe page cite?")  # Builds the index of names.
-    for label, (command, kwargs) in _READS.items():
-        if error := _wrong_read(vaults, audience, label, command, kwargs):
-            wrong[label] = error
+    wrong = {label: error for label, (command, kwargs) in _READS.items()
+             if (error := _wrong_read(vaults, audience, label, command, kwargs, told=()))}
     assert wrong == {}
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_the_history_of_a_visible_page_shows_no_hidden_predecessor(tmp_path: Path, audience: str) -> None:
+    link = f"[[Knowledge Base/Notes/Withheld/{NAME}]]"
+    base = {**_filler(), PROBE: _page("Probe", "Marmalade notes.", type="insight", supersedes=f'"{link}"')}
+    hidden = {**WITHHELD, f"{WITHHELD_DIR}/{NAME}.md": _page(
+        "Hidden Draft", "Withheld body text.", type="insight", status="superseded", superseded_by='"[[Knowledge Base/Notes/probe]]"')}
+    vaults = _twins(tmp_path, base, hidden, audience)
+    for kwargs in ({"query": "marmalade"}, {"query": "Hidden Draft"}, {"path": PROBE}):
+        answers = _ask(vaults, audience, "review_memory", mode="evolution", **kwargs)
+        _tells_nothing(_same(answers, kwargs), kwargs, ("quiet", "otter", "Withheld body"))
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)
@@ -621,6 +655,9 @@ _BARE_IDS = (_ID, page_ids.id_head(_ID, ""))
 for _guess in _BARE_IDS:
     _GUESSED[f"read_memory {_guess}"] = {"path": _guess}
     _GUESSED[f"connect_memory {_guess}"] = {"operation": "context", "path": _guess}
+#: A bare name and a title name a page without its folder.
+for _guess in ("quiet-otter", "quiet-otter.md", "Withheld/quiet-otter", "Hidden Draft"):
+    _GUESSED[f"read_memory {_guess}"] = {"path": _guess}
 _COMMANDS = {"browse-file": "browse_memory", "transfer-name": "transfer_artifact",
              "connect-links": "connect_memory", "connect-suggest": "connect_memory"}
 

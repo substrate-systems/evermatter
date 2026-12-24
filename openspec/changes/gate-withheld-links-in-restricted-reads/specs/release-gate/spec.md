@@ -83,6 +83,11 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** a text whose first folder name holds a space, a text of several lines, a path of code or data and any other text follow the rules for text
 - **AND** the page keeps its other properties and the collection keeps the row, whether a withheld page answers the path or no page does
 
+#### Scenario: A page that the access file excludes
+
+- **WHEN** `_access.yaml` excludes a page that no rule withholds, and a restricted caller reads a page that links it, or names it by path, bare name, title or id
+- **THEN** the answer equals the answer for a page that does not exist, also in a vault whose rules were removed
+
 #### Scenario: What may differ
 
 - **WHEN** a restricted caller's answer is compared with the one from a vault without the withheld pages

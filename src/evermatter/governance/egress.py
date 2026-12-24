@@ -4090,7 +4090,9 @@ def _refused_successors(
         return frozenset()
     successors = _resolve_reference_targets(vault_root, filter(stays_in_vault, named))
     announce(successors)
-    return frozenset(path for path in successors if not may_name(path))
+    indexable = access.indexable_filter(vault_root)[1]
+    return frozenset(
+        path for path in successors if not may_name(path) or (indexable is not None and not indexable(path)))
 
 
 def _lends(decision: Decision | None) -> bool:
@@ -11046,10 +11048,10 @@ class _ArtifactReferenceGate:
         if lifecycle.is_tombstoned_in(self.tombstones, rel_path):
             self.verdicts[rel_path] = False
             return False
+        if self.judges_view() and self._indexable is not None and not self._indexable(rel_path):
+            return False  # An excluded page is absent for every reader, so a reference to it reads like one to no page.
         if not content_permits(self.vault_root, rel_path, self.who):
             return False
-        if self._by_view and self._indexable is not None and not self._indexable(rel_path):
-            return False  # An excluded page is absent for every reader, so a reference to it reads like one to no page.
         cached = self.verdicts.get(rel_path)
         if cached is not None:
             return cached
@@ -13331,11 +13333,17 @@ def write_target_withheld(
     # withholds nothing from the owner.
     if not caller_restricted(vault_root, principal=principal, purpose=purpose):
         return False
+    from ..vault_store import read as store_read
+
+    rel = str(rel_path or "").replace("\\", "/").strip().lstrip("/")
+    if rel and access.refuse_if_excluded(Path(vault_root), rel):
+        try:
+            return store_read.holds_file(Path(vault_root), rel)
+        except OSError:
+            return True
     keep = restricted_release_filter(vault_root, principal=principal, purpose=purpose)
     if keep is None:
         return False
-    rel = str(rel_path or "").replace("\\", "/").strip().lstrip("/")
-    from ..vault_store import read as store_read
 
     try:
         # A stored page exists while the store holds it, whatever its projection shows.
@@ -13432,6 +13440,8 @@ def page_filter_over(
     from ..vault_store import read as store_read
 
     root = Path(vault_root)
+    # An excluded path is refused whether or not a page is there, so its answer tells nothing.
+    indexable = access.indexable_filter(root)[1]
     offered = admission_of(keep)
     # Read as the filter is built: the pin's own filter is built before the set exists, and decides what it holds.
     held = _proven_withheld() if withheld is None else withheld
@@ -13443,6 +13453,8 @@ def page_filter_over(
         rel = str(rel_path or "").strip()
         if not rel:
             return True, False
+        if indexable is not None and not indexable(rel):
+            return False, False
         # A page that left is no page to the check below, which would keep it.
         if rel in held:
             return False, False
