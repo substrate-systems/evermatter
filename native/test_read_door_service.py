@@ -363,6 +363,18 @@ def test_a_new_worker_gets_a_new_door(service):
     assert service.pid("door") != door
 
 
+def test_a_door_that_is_ready_had_the_vaults_folders_listed(service):
+    """Catches a door whose first read by title waits for the walk of the whole vault, and a start that the engine's
+    status shows as reads. It needs a temporary folder on a file system whose listing the engine keeps."""
+    service.running()
+    service.running(**ON)
+    assert service.door()["door"]["listing"] == "warmed"
+    engine = lambda: service.status()["read_engine"]["engine"] or {}  # noqa: E731
+    service.until(lambda: engine().get("listing") == "kept", 60)
+    counted = engine()["counters"]
+    assert not {"name_unresolved", "deadline"} & {*counted["not_served"], *counted["error"]}, counted
+
+
 def receipt_count(service) -> int:
     """How many receipts say that something was released. A worker's own warm-up leaves some that name nothing."""
     logs = (service.root / "vault/Knowledge Base/_Governance/events").glob("*/*.jsonl")

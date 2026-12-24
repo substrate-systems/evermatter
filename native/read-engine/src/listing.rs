@@ -144,6 +144,18 @@ impl Listing {
         fresh(root, deadline, walk)
     }
 
+    /// What the engine's status says: `kept`, also where the walk has not ended yet, `walks` while nothing is kept, `busy`
+    /// while a request has the tree, and `none` before the first one.
+    pub fn state(&self) -> &'static str {
+        let held = self.lock();
+        match held.refused {
+            Some(until) if Instant::now() < until => "walks",
+            _ if held.busy => "busy",
+            _ if held.tree.is_some() => "kept",
+            _ => "none",
+        }
+    }
+
     /// The tree, once no other request has it. None while nothing is kept.
     fn turn(&self, deadline: Instant) -> Result<Option<Turn<'_>>, Reason> {
         let mut held = self.lock();

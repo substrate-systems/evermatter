@@ -96,6 +96,8 @@ class Door:
         self._running = 0
         self._started = time.monotonic()
         self._ready_after: float | None = None
+        #: What became of the engine's listing of the vault's folders at the start (``read_door_serve.prime``).
+        self.listing: str | None = None
         self._lock = threading.Lock()
         self._windows: list[float] = []
         self._passes: Counter[str] = Counter()
@@ -110,7 +112,7 @@ class Door:
 
         while True:
             try:
-                read_door_serve.prime()
+                listing = read_door_serve.prime()
                 from . import read_door_shadow, vault
 
                 routes = read_door_serve.routes()
@@ -139,7 +141,7 @@ class Door:
             if self._ending:
                 return
             self.routes, self.shadowed, self.shadow, self.waiting = routes, shadowed, shadow, None
-            self.withdrawn = withdrawn
+            self.withdrawn, self.listing = withdrawn, listing
             self._ready_after = time.monotonic() - self._started
         if withdrawn:
             log.warning("event=read_door_still_withdrawn commands=%s", json.dumps(withdrawn))
@@ -296,6 +298,7 @@ class Door:
                 # Those of them that the store has not taken: a door that starts again would serve them.
                 "withdrawn_unkept": sorted(self._unkept),
                 "ready_after_seconds": None if self._ready_after is None else round(self._ready_after, 2),
+                "listing": self.listing,
                 "served": self._served,
                 "passes": dict(sorted(self._passes.items())),
                 "records_dropped": 0 if self.link is None else self.link.dropped,
