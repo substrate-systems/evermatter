@@ -774,7 +774,7 @@ def iter_inbound_rewrites(
         )
     spellings = {path: case_link_keys(inbound, path) for path in targets}
     matcher = pointer_write.page_matcher(
-        vault_root, targets, restoring=undo, spellings=spellings, visible=visible, resolver_factory=resolver_factory,
+        vault_root, targets, spellings=spellings, visible=visible, resolver_factory=resolver_factory,
     )
     # Read on the first append-only page the undo changes, so pages it does not plan never
     # reach the records.
@@ -864,22 +864,22 @@ def iter_inbound_rewrites(
                         "restores it. Move the page explicitly instead.",
                     )
                 if record is not None:
-                    new_text, restored = pointer_write.reverted_text(record, text), True
-                repoint = pointer_write.plan(
-                    vault_root,
-                    rel,
-                    text,
-                    new_text,
-                    # The move changes links to the moved page wherever they sit, and a registry
-                    # pointer field whose value holds one changes as a field.
-                    pointer_write.Declared(fields=pointers, moves=targets),
-                    reason=(
-                        f"undo of the move of {new_rel} to {old_rel}"
-                        if restored
-                        else f"move of {old_rel} to {new_rel}"
-                    ),
-                    same_page=matcher,
-                )
+                    repoint = pointer_write.revert_write(
+                        record, restore[rel], text, path=rel, reason=f"undo of the move of {new_rel} to {old_rel}",
+                    )
+                    new_text, restored = repoint.after, True
+                else:
+                    repoint = pointer_write.plan(
+                        vault_root,
+                        rel,
+                        text,
+                        new_text,
+                        # The move changes links to the moved page wherever they sit, and a registry
+                        # pointer field whose value holds one changes as a field.
+                        pointer_write.Declared(fields=pointers, moves=targets),
+                        reason=f"move of {old_rel} to {new_rel}",
+                        same_page=matcher,
+                    )
             except pointer_write.PointerWriteError as error:
                 reason = error.reason
                 anonymous = next((path for path in relinked if path not in identified), None)

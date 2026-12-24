@@ -10596,9 +10596,11 @@ def _released_inbound_candidates(
 # the name. The look-ups below find the spellings that the index holds and ask the resolver about each.
 #
 # A link that names another page is no inbound link, and no writer of links to this page touches it. That
-# holds inside the caller's view, as for a bare name: a page that the caller may not see holds no name, so a
-# restricted caller's move also rewrites a link that names such a page for the owner. Leaving that one link
-# would tell the caller that the page exists. The decision is made once, by the look-up; the later steps of
+# holds inside the caller's view, where a page that the caller may not see holds no name. A bare name has the
+# same rule, but not the same effect: a name that a withheld page shares is ambiguous for the owner and names
+# one page for the caller, and never names one page for the owner and another for the caller. A path in
+# another letter case can. So a restricted caller's move also rewrites a link that names a withheld page for
+# the owner, because leaving that one link would tell the caller that the page exists. The decision is made once, by the look-up; the later steps of
 # an operation take its keys (`case_link_keys`) and do not ask the resolver again.
 
 
@@ -10921,26 +10923,6 @@ def dead_case_keys(vault_root: Path, old_rel: str, spellings: Collection[str]) -
         return frozenset()
     kept = {key for prior in lineage_link_targets(vault_root, old_rel) for key in _case_paths(prior)}
     return frozenset(spellings) - kept
-
-
-def arrival_takes_name(
-    key: str, vault_root: Path, held: str, resolver: WikilinkResolver, visible: Callable[[str], bool] | None,
-) -> bool:
-    """Whether `key` names the page now at `held` once that page moves to a path that `key` spells in another
-    letter case: no other page that the caller may see holds the name, and no collection row does."""
-    try:
-        _canonical, _warning, page = _normalize_wikilink(
-            key, vault_root, resolver=resolver, strict=True, visible=visible,
-        )
-        return page is not None and page.path == held
-    except AmbiguousWikilinkError:
-        return False
-    except UnresolvedWikilinkError:
-        pass
-    _canonical, warning, _page = _normalize_wikilink(key, vault_root, resolver=resolver, visible=visible)
-    # Obsidian's rule names no page while two end in the key, so the strict form reports them as none.
-    rivals = {path for path in resolver.link_names().rule.resolve(key).paths if visible is None or visible(path)}
-    return warning is not None and not rivals - {held}
 
 
 def store_inbound_sources(conn, rels: Iterable[str]) -> frozenset[str]:

@@ -29,10 +29,12 @@ from test_vault_store_migration import (  # noqa: F401  (the store-mode vault)
 from evermatter import (
     curation,
     freshness,
+    lexstore,
     link_summary,
     list_inbound_links,
     memory_refs,
     move_file,
+    path_mentions,
     prior_claims,
     repoint_links,
     semantic_units,
@@ -43,7 +45,7 @@ from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import aliases, conversion
 from evermatter.governance import connector_boundary
-from evermatter.governance.principal import request_scope
+from evermatter.governance.principal import library_scope, request_scope
 from evermatter.init import init_vault
 from evermatter.vault_store import derivation, write
 from evermatter.vault_store import read as store_read
@@ -479,6 +481,11 @@ def _with_and_without(tmp_path: Path, rival: str, pages: dict[str, str]) -> dict
     }
     for vault_root in vaults.values():
         memory_refs.ReferenceIndex(vault_root).rebuild_all()
+        if _vault_backend._BACKEND.get() != "store":
+            # A first call only starts the build of the search index, and warns until the build ends. Built
+            # here, the index is current in both vaults, so no reply depends on when a build ends.
+            with library_scope():
+                assert lexstore.ensure_fresh(vault_root)
     return vaults
 
 
@@ -507,6 +514,7 @@ def test_a_withheld_page_that_holds_the_name_changes_nothing_in_a_restricted_mov
     assert {row["path"]: row["outcome"] for row in previews["with"]["referrers"]} == {
         rel: move_file.REPOINTED if rel == EVIDENCE else move_file.REWRITTEN for rel in linkers
     }
+    assert path_mentions.NOT_CHECKED not in _said(previews["without"])
     assert _said(previews["with"]) == _said(previews["without"])
     results = {
         name: _restricted(root, "manage_memory_file", preview_digest=previews[name]["preview_digest"], **arguments)
@@ -514,6 +522,7 @@ def test_a_withheld_page_that_holds_the_name_changes_nothing_in_a_restricted_mov
     }
 
     assert "__error__" not in results["with"], results["with"]
+    assert path_mentions.NOT_CHECKED not in _said(results["without"])
     assert _said(results["with"]) == _said(results["without"])
     for root in vaults.values():
         assert {rel: _bytes(root, rel) for rel in linkers} == {
@@ -613,27 +622,39 @@ def test_a_kept_link_in_another_letter_case_is_reported_as_dangling(
     assert {row["path"]: row["outcome"] for row in step} == wanted
 
 
-def test_an_undo_restores_no_link_whose_name_two_pages_now_hold(root: Path) -> None:
+@pytest.mark.parametrize("rivals", [
+    {f"{NOTES}/{name}.md": _text("Notes/food/Butter", "Another.") for name in ("One", "Two")},
+    {f"{NOTES}/{name}/Notes/Food/Butter.md": _text(name, "Another.") for name in ("One", "Two")},
+    {f"{NOTES}/One.md": _text("Notes/food/Butter", "Another.")},
+], ids=["two titles", "two path ends", "one title"])
+def test_an_undo_restores_the_recorded_bytes_whatever_page_took_the_name_since(
+    root: Path, rivals: dict[str, str],
+) -> None:
+    """The record proves the bytes, so the undo judges no name anew, as the undo of a curation plan does not."""
     tasting = _text("Tasting", f"Compared with {SHORT}.")
     _save(root, {OLD: BUTTER, EVIDENCE: tasting})
     _move(root, record_repoints=True)
-    _save(root, {f"{NOTES}/{name}.md": _text("Notes/food/Butter", "Another.") for name in ("One", "Two")})
+    _save(root, rivals)
 
-    with pytest.raises(move_file.MoveFileError) as refused:
+    move_file.move_file(root, old_path=NEW, new_path=OLD, undo_lineage=True)
+
+    assert _bytes(root, EVIDENCE) == tasting
+
+
+@pytest.mark.usefixtures("granted_writer", "backend")
+@pytest.mark.parametrize("rival", sorted(RIVALS))
+def test_the_owner_undoes_a_restricted_move_while_a_withheld_page_holds_the_name(tmp_path: Path, rival: str) -> None:
+    """The mover could not see the page that takes the name for the owner."""
+    root = _with_and_without(tmp_path, rival, {OLD: BUTTER, **VISIBLE_LINKERS})["with"]
+    with _vault_backend.backend_writer(root), request_scope(egress_suite._writer("external")):
+        _move(root, record_repoints=True)
+    assert _bytes(root, EVIDENCE) == VISIBLE_LINKERS[EVIDENCE].replace(SHORT, SHORT_RIGHT)
+
+    egress_suite._reset()
+    with _vault_backend.backend_writer(root), library_scope():
         move_file.move_file(root, old_path=NEW, new_path=OLD, undo_lineage=True)
 
-    assert refused.value.code == "APPEND_ONLY"
-
-
-def test_an_undo_restores_no_link_whose_path_two_pages_now_end_in(root: Path) -> None:
-    _save(root, {OLD: BUTTER, EVIDENCE: _text("Tasting", f"Compared with {SHORT}.")})
-    _move(root, record_repoints=True)
-    _save(root, {f"{NOTES}/{name}/Notes/Food/Butter.md": _text(name, "Another.") for name in ("One", "Two")})
-
-    with pytest.raises(move_file.MoveFileError) as refused:
-        move_file.move_file(root, old_path=NEW, new_path=OLD, undo_lineage=True)
-
-    assert refused.value.code == "APPEND_ONLY"
+    assert _bytes(root, EVIDENCE) == VISIBLE_LINKERS[EVIDENCE]
 
 
 # ---------------- the store's rows ----------------

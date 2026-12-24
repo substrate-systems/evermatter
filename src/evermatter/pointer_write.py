@@ -231,7 +231,7 @@ def identity_at(vault_root: Path, rel: str) -> str | None:
 
 
 def page_matcher(
-    vault_root: Path, moves: Mapping[str, str], *, settled: bool = False, restoring: bool = False,
+    vault_root: Path, moves: Mapping[str, str], *, settled: bool = False,
     spellings: Mapping[str, Collection[str]] = MappingProxyType({}),
     visible: Callable[[str], bool] | None = None,
     resolver_factory: Callable[[], vault.WikilinkResolver] | None = None,
@@ -245,9 +245,7 @@ def page_matcher(
 
     `spellings` gives the link keys that name each old path in another letter case, as the look-up
     decided once in the caller's view (`vault.case_link_keys`); `visible` is that view, for every other
-    name. With `restoring` a page gets back the bytes that an undone move changed: a target there that
-    spells an arriving path in another letter case stands for the arriving page while nothing else in
-    the view holds the name.
+    name.
     """
     root = Path(vault_root)
     arriving: dict[str, str] = {}
@@ -294,10 +292,6 @@ def page_matcher(
                 for form, held in arriving.items():
                     if form.rsplit("/", 1)[-1] == key:
                         return identity_at(root, held)
-            for form, held in arriving.items() if restoring else ():
-                if vault.differs_in_case_only(key, form):
-                    takes = vault.arrival_takes_name(key, root, held, resolver(), visible)
-                    return identity_at(root, held) if takes else None
             return None
         return identity_at(root, candidate.path) if candidate is not None else None
 
@@ -763,12 +757,17 @@ def reverted_text(loaded: Mapping[str, Any], current: str) -> str:
 
 
 def revert_write(
-    loaded: Mapping[str, Any], record_id: str, current: str, *, path: str | None = None
+    loaded: Mapping[str, Any], record_id: str, current: str, *, path: str | None = None,
+    reason: str | None = None,
 ) -> PointerWrite:
-    """The write that returns a recorded page from `current` to its before bytes, to commit and record."""
+    """The write that returns a recorded page from `current` to its before bytes, to commit and record.
+
+    The record's two hashes prove it, so it asks no link what it names now: another page can have taken a
+    name since, or hold one that the caller of the recorded write could not see.
+    """
     return PointerWrite(
         path or str(loaded.get("page")),
-        f"revert of pointer write {record_id}",
+        reason or f"revert of pointer write {record_id}",
         current,
         reverted_text(loaded, current),
         tuple(

@@ -3650,6 +3650,15 @@ the recorded before hash.
 - **WHEN** the page no longer holds the recorded after hash
 - **THEN** the revert refuses and the page is unchanged
 
+#### Scenario: A withheld page holds the name that a link uses
+
+- **WHEN** a restricted caller moves a page, and an append-only page that the
+  caller sees links it by a name that a page withheld from the caller also holds
+- **THEN** the caller's view decides whether the old and the new link name one
+  page, so the withheld page holds no name
+- **AND** the preview, the reply and the written bytes are the same as without
+  the withheld page
+
 ### Requirement: A pointer field on an append-only page is corrected through a curation plan
 
 A pointer field of a page in `Sources/` or `Evidence/` SHALL be corrected in
