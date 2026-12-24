@@ -100,7 +100,7 @@ def _captured_source(root: Path, rel_path: str) -> tuple[str, dict[str, Any]] | 
     try:
         if not _authorizer(root)(rel_path):
             return None
-        text = (root / rel_path).read_text(encoding="utf-8")
+        text, _guard = vault.read_guarded_text(root, root / rel_path)
         metadata, _body, _marker = vault.parse_frontmatter(text)
         if not note_types.Basis(root).selects(metadata.get("type"), note_types.captured_source):
             return None
@@ -116,24 +116,32 @@ def leave_out_route(root: Path, rel_path: str) -> str | None:
     reply. The words stay stored, and the sentence has the assistant say so. None for any other page, for one this
     caller may not read or correct, and for one whose words stand in a kept file, which a new text cannot change.
     """
-    if (captured := _captured_source(root, rel_path)) is None:
+    # A delete can name a recording of any size; only a page is read here.
+    if not rel_path.endswith(".md") or (captured := _captured_source(root, rel_path)) is None:
         return None
     text, metadata = captured
-    reference = memory_refs.ref_from_markdown(text)
     try:
         replaced = has_correction(root, metadata)
     except SourceCorrectionUnavailable:
         return None
     if replaced:
-        return "A later text has replaced it, so recall and search no longer give it. It stays stored: tell the person that."
-    if reference is None or metadata.get("evidence_file") or not can_record(root, reference):
+        return (
+            "A later text has replaced it, and recall and search give that one. If the later text still holds the "
+            "part, correct that one: read_page on this page opens it. This text stays stored: tell the person that."
+        )
+    reference = memory_refs.ref_from_markdown(text)
+    if (
+        reference is None or metadata.get("evidence_file")
+        or access.writable_reason(root, rel_path) is not None or not can_record(root, reference)
+    ):
         return None
     return (
-        "To take a part of it out of what later chats are given, call save_source with no files, the whole text "
-        "again as content without that part, a title without it, the same kind, and "
+        "To take a part of it out of what later chats are given, call save_source with no files, a title and the "
+        "whole text as content without that part, the same source_kind, and "
         f'options.correction = {{"supersedes": "{reference}", "expected_hash": "<its content_hash from read_page>", '
-        '"reason": "<why, without naming the part>"}. The earlier text then leaves recall and search but stays '
-        "stored: tell the person that."
+        '"reason": "<why, without naming the part>"}. A field you leave out is kept as it is, so also pass why, tags '
+        'and url without the part where they hold it ("" or [] clears one). The earlier text then leaves recall and '
+        "search but stays stored: tell the person that."
     )
 
 
