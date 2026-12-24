@@ -66,7 +66,7 @@ A picture SHALL count as one that holds the words only when it is released to th
 
 #### Scenario: A withheld picture holds the word
 
-- **WHEN** release withholds from a reader an image that holds the query word
+- **WHEN** release withholds from a reader the only image that holds the query word
 - **THEN** that image neither counts as one that holds the word nor takes a turn
 - **AND** the released images stand in the order that the search gives without turns
 
