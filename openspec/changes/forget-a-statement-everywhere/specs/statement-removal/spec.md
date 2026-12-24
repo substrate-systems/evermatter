@@ -983,7 +983,7 @@ A stored reply for repeats that holds the words SHALL NOT be deleted, because it
 
 ### Requirement: Logs, receipts and reasons lose only their words
 
-In the activity log, its archives and both index files, date and kind SHALL stay, the path SHALL stay unless it holds a wording, and title and reason SHALL read `removed on request`; in an entry about a row only the reason SHALL change. Correction and import receipts SHALL keep their links, with reason and title replaced the same way.
+In the activity log, its archives and both index files, date and kind SHALL stay, the path SHALL stay unless it holds a wording, and title and reason SHALL read `removed on request`; in an entry about a row only the reason SHALL change. A correction or import receipt SHALL still lead to its page: a path that holds a wording follows the page to its new name, and a correction's reason is replaced the same way.
 
 #### Scenario: A log entry with the words
 
@@ -998,8 +998,8 @@ In the activity log, its archives and both index files, date and kind SHALL stay
 
 #### Scenario: A receipt
 
-- **WHEN** a correction or import receipt holds the words
-- **THEN** its reason and title read `removed on request` and its links are unchanged
+- **WHEN** the reason of a correction receipt, or a path in a correction or import receipt, holds the words
+- **THEN** the reason reads `removed on request`, the path is the one that its page has now, and the receipt still proves its import or correction
 
 ### Requirement: A review decision outlives the removal
 

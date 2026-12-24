@@ -173,7 +173,7 @@ A refusal that differs by whether the words exist would tell a restricted reader
 | Unfinished uploads, downloaded links | With the words: shown, then deleted. Without: they expire | 2 |
 | Check numbers in the readings list | Stay. They hold no words, but somebody with the file can test a guess | - |
 | Activity log and archives, `index.md`, `Sources/index.md` | Date, kind and path stay; title and reason become "removed on request"; in a row entry only the reason. A path with the words follows the renamed page | 3 |
-| Correction and import receipts | Reason and title become "removed on request"; links stay | 3 |
+| Correction and import receipts | A correction's reason becomes "removed on request"; a path with the words follows its page | 3 |
 | Pointer-write records and their operation maps | Path, reason and link text lose the words, check numbers stay. That write can no longer be reverted | 3 |
 | Recap journals | Words cut, numbers computed again; a recap being written reads again | 3 |
 | Records of clean-up runs, and recap journals that carry a run's plan | Not cleaned: a run's name and approval come from its exact text. Named | 3 |
