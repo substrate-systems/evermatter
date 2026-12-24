@@ -1,11 +1,14 @@
-//! The owner's reads of `connect_memory` (`commands.op_connect_memory`): which pages link to one, which
-//! entities have a name, and what the registry has for a relation. Python is the oracle. Every other operation, and each shape that this port cannot decide as Python does, refuses.
+//! The owner's reads of `connect_memory` (`commands.op_connect_memory`): which pages link to one, which entities have a
+//! name, what the registry has for a relation, and what stands around a page. Python is the oracle. Every other operation,
+//! and each shape that this port cannot decide as Python does, refuses.
 //!
 //! The vocabularies come in the frame (`read_engine_connect_state.connect_frame_state`), so no word of a registry is
 //! held here. A request also carries the `read` and the `search` part, whose checks of the vault and of its derived
 //! rows this one shares with a search.
 
+mod context;
 mod entity;
+mod graph;
 mod inbound;
 mod relation;
 
@@ -59,6 +62,8 @@ enum Asked {
     Inbound(inbound::Asked),
     Entity(entity::Asked),
     Relation(relation::Asked),
+    /// Around a page. Its registries have a part of their own in the frame, which no other operation sends.
+    Context(Box<graph::State>, context::Asked),
 }
 
 /// The decisions that read no store.
@@ -73,6 +78,16 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
         Some("inbound-links") => Asked::Inbound(inbound::asked(&given)?),
         Some("resolve-entity") => Asked::Entity(entity::asked(&given)?),
         Some("resolve-relation") => Asked::Relation(relation::asked(&given)?),
+        // Python gives both operations one reply.
+        Some("context" | "graph-context") => {
+            let sent = request.state.get("graph_context").ok_or(Reason::NotPorted)?;
+            let around = graph::State::deserialize(sent).map_err(|_| Reason::BadFrame)?;
+            if around.overlays != state.overlays {
+                return Err(Reason::RegistrySkew);
+            }
+            let asked = context::asked(&given)?;
+            Asked::Context(Box::new(around), asked)
+        }
         _ => return Err(Reason::NotPorted),
     };
     Ok(Admitted { read, search, state, asked, deadline })
@@ -132,6 +147,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             let config = admitted.state.relations.as_ref().ok_or(Reason::RegistrySkew)?;
             relation::serve(&reader, admitted, config, asked)?
         }
+        Asked::Context(around, asked) => context::serve(&reader, admitted, around, asked)?,
     };
     let records = reader.records(shown)?;
     // A policy or a tombstone that landed while the pages were read would decide them anew.
