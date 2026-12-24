@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import logging
 import os
 import re
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 
 _FALSE = frozenset({"", "0", "false", "no", "off"})
 _INSTALL_LOCK = threading.Lock()
@@ -274,6 +275,53 @@ def _redact_for_hosted_cell(record: logging.LogRecord) -> logging.LogRecord:
     record.exc_info = None
     record.exc_text = None
     record.stack_info = None
+    return record
+
+
+_WITHHELD: list[Callable[[object], bool]] = []
+_WITHHOLDING_INSTALLED = False
+
+
+@contextlib.contextmanager
+def withholding(holds: Callable[[object], bool]) -> Iterator[None]:
+    """While this is open, a log record of any thread that carries text which ``holds`` accepts says only its place.
+
+    The text stays in the caller's memory. The check is on for the whole process, because a cleaner hands work to
+    threads that do not inherit a context.
+    """
+    global _WITHHOLDING_INSTALLED
+    with _INSTALL_LOCK:
+        if not _WITHHOLDING_INSTALLED:
+            original_make_record = logging.Logger.makeRecord
+
+            def make_record(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+                return _without_withheld_text(original_make_record(self, *args, **kwargs))
+
+            logging.Logger.makeRecord = make_record
+            _WITHHOLDING_INSTALLED = True
+        _WITHHELD.append(holds)
+    try:
+        yield
+    finally:
+        with _INSTALL_LOCK:
+            _WITHHELD.remove(holds)
+
+
+def _without_withheld_text(record: logging.LogRecord) -> logging.LogRecord:
+    checks = tuple(_WITHHELD)
+    if not checks:
+        return record
+    carried: list[object] = [str(value) for key, value in vars(record).items() if key not in ("args", "exc_info")]
+    if record.args:
+        carried.append(record.getMessage())
+    if record.exc_info and record.exc_info[1] is not None:
+        carried += [str(record.exc_info[1]), repr(record.exc_info[1])]
+    if any(holds(carried) for holds in checks):
+        record.msg, record.args = "a line was withheld at %s:%d: it held text that is being removed", (
+            record.filename, record.lineno)
+        record.exc_info = record.exc_text = record.stack_info = None
+        for name in ("event", "fields", "content"):
+            vars(record).pop(name, None)
     return record
 
 

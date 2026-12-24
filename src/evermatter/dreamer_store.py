@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import review_state
+from . import review_state, sidecar_store, source_custody
 from .state_paths import vault_state_dir
 
 log = logging.getLogger(__name__)
@@ -266,6 +266,8 @@ class DreamerStore:
     def __init__(self, vault_root: Path):
         self.vault_root = Path(vault_root)
         self.path = sidecar_path(self.vault_root)
+        #: The retirement generation of a tick's reads. A cleaner reads nothing first, so it leaves this unset.
+        self.read_generation: int | None = None
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -408,6 +410,8 @@ class DreamerStore:
         """One write transaction; commits with a generation bump or rolls back."""
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if self.read_generation is not None:
+                source_custody.require_not_retired(self.vault_root, self.read_generation)
             yield conn
             conn.execute(
                 "UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
@@ -1014,6 +1018,36 @@ class DreamerStore:
             "SELECT max(raw) FROM term_uses WHERE fold_key=?", (fold_key,)
         ).fetchone()[0]
         return None if low is None or high is None else (str(low), str(high))
+
+
+def forget_pages(
+    vault_root: Path, paths: Iterable[str], existing: Iterable[str], mentions: Callable[[str], bool]
+) -> None:
+    """Drop what these pages put here, and every proposal that ``mentions`` accepts.
+
+    A page of `existing` is queued, so the next tick reads its current text.
+    """
+    if not sidecar_path(vault_root).exists():
+        return
+    store = DreamerStore(vault_root)
+    conn = store.connect()
+    try:
+        with store.write(conn):
+            named: set[str] = set()
+            for path in sorted(set(paths)):
+                named.update(store.candidates_for_path(conn, path))
+                named.update(str(row[0]) for row in conn.execute("SELECT id FROM candidates WHERE subject_path=?", (path,)))
+                for table in CONTRIBUTION_TABLES:
+                    conn.execute(f"DELETE FROM {table} WHERE path=?", (path,))
+                store.seen_delete(conn, path)
+                store.pending_remove(conn, path)
+            store._delete(conn, sorted(named))
+            sidecar_store.delete_rows_that(conn, ("candidates", "integrity", *CONTRIBUTION_TABLES), mentions)
+            conn.execute("DELETE FROM candidate_paths WHERE id NOT IN (SELECT id FROM candidates)")
+            store.pending_add(conn, existing)
+    finally:
+        store.close(conn)
+    clear_reader_memo()
 
 
 def _incompatible(exc: sqlite3.DatabaseError) -> bool:

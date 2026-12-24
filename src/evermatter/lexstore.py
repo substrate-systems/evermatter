@@ -6680,6 +6680,26 @@ def delete_after_remove(vault_root: Path, removed_rel_paths: list[str]) -> bool:
         return False
 
 
+def discard_leftovers(vault_root: Path) -> bool:
+    """Delete the whole catalogues that a dead rebuild or publication left; False while one of them stays.
+
+    Each is a copy of the page text. A live build keeps its file, and a removal makes that build decline and delete it.
+    """
+    live = lexical_path(vault_root)
+    if not live.parent.is_dir():
+        return True
+    get_store(vault_root)._sweep_orphan_rebuild_temps(boot=True)
+    with reserved_paths._subsystem_authority_scope("lexstore"):
+        for path in live.parent.glob(f"{live.name}*.quarantine-*"):
+            try:
+                reserved_paths._remove_owner_file(Path(vault_root), path, "lexical-quarantine", missing_ok=True)
+            except OSError:
+                continue
+    return not any(
+        next(live.parent.glob(pattern), None) for pattern in (f"{live.name}.rebuild-*.tmp", f"{live.name}*.quarantine-*")
+    )
+
+
 def restart_change_journal(vault_root: Path) -> bool:
     """Forget every path that the catalogue's change journal names; False when the catalogue refused it.
 

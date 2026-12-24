@@ -50,6 +50,7 @@ from . import (
     request_budget,
     reserved_paths,
     sidecar_store,
+    source_custody,
     source_taxonomy,
     topic_carriers,
     vault,
@@ -983,6 +984,7 @@ class ContextCatalogue:
             }
         for _attempt in range(WRITE_ATTEMPTS):
             token = sidecar_store.read_meta_token(conn)
+            read_generation = source_custody.retirement_generation(self.vault_root)
             try:
                 plan = _Fold(self.vault_root, conn, prove=prove, only=named)
             except working_set_index.ManifestReadBudgetExhausted:
@@ -1002,8 +1004,11 @@ class ContextCatalogue:
             foreground_priority.check_cancelled()
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                if sidecar_store.read_meta_token(conn) != token:
+                if sidecar_store.read_meta_token(conn) != token or source_custody.retired_since(
+                    self.vault_root, read_generation
+                ):
                     # Another writer committed while this fold read the vault: its rows are newer than the ones read here.
+                    # After a removal the fold may hold text that is gone.
                     conn.rollback()
                     continue
                 moved = plan.commit(conn, freshness_stamp=freshness_stamp)
@@ -2038,6 +2043,28 @@ def keep_current(vault_root: Path) -> bool:
         return True
     finally:
         catalogue.close()
+
+
+def settle_removal(vault_root: Path) -> bool:
+    """Bring the activation index and this catalogue to the vault now; False when either still owes work.
+
+    Both hold rows about one page under the entries of others, so the whole vault is compared, not only the
+    removed pages. An index that is switched off cannot be brought forward, so its file goes; it is derived.
+    """
+    root = Path(vault_root)
+    index = working_set_index.WorkingSetIndex(root)
+    try:
+        if index.path.exists():
+            if working_set_index.disabled():
+                index.reset()
+            elif index.update().get("unavailable"):
+                return False
+    finally:
+        index.close()
+    if not disabled():
+        return keep_current(root)
+    ContextCatalogue(root).reset()
+    return True
 
 
 def ensure(

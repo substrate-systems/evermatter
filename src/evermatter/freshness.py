@@ -2455,13 +2455,19 @@ def custody_digests(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str
     receipt naming N pages cost 4N reads on the writer's thread.
     """
     from . import find_corpus
+    from .vault_store import read as store_read
 
     root = Path(vault_root)
     digests: dict[str, str | None] = {}
     for rel in rel_paths:
         if rel in digests:
             continue
-        content = find_corpus._read_page_bytes(root.joinpath(*rel.split("/")), root)
+        page = root.joinpath(*rel.split("/"))
+        if not os.path.lexists(page) and not store_read.serves(root, rel):
+            # A deleted page is no failed read, and its name may be what the deletion took away.
+            digests[rel] = None
+            continue
+        content = find_corpus._read_page_bytes(page, root)
         digests[rel] = None if content is None else hashlib.sha256(content).hexdigest()
     return digests
 

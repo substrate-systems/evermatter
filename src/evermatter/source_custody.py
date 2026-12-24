@@ -382,6 +382,20 @@ def retired_since(root: Path, generation: int | None) -> bool:
     return current is None or generation is None or current != generation
 
 
+class ReadBeforeCutoff(RuntimeError):
+    """A builder read before a cutoff and may not publish; its next pass reads again."""
+
+
+def require_not_retired(root: Path, generation: int | None) -> None:
+    """Refuse a publication of what was read at ``generation`` once a cutoff may have landed.
+
+    A builder calls it inside its write transaction. The cleaner of the same store advances the generation before it
+    takes that store's write lock, so a publication either lands before the cleaner deletes or is refused here.
+    """
+    if retired_since(root, generation):
+        raise ReadBeforeCutoff("this content was read before a removal")
+
+
 def advance_retirement_generation(root: Path) -> bool:
     """Void every reusable cache entry read before now, in any process; False when vault state refused it."""
     import os

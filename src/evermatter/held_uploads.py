@@ -692,6 +692,25 @@ def cancel(vault_root: Path, reference: str) -> int:
     return _cancel(vault_root, reference)
 
 
+def discard(vault_root: Path, key: str) -> bool:
+    """Delete one hold for the owner of the memory, whose login did not open it; False while a save claims it.
+
+    The payload goes first, so that a stop in between leaves a record that this call and the sweep still find.
+    """
+    store = _store(vault_root)
+    try:
+        with FileLock(store / ".lock", timeout=0):
+            if any(store.glob(f"{key}.claimed-*")):
+                return False
+            marker = store / f"{key}{_CANCELLING_SUFFIX}"
+            _remove(store / f"{key}.bin", store / f"{key}.json", marker, store / f"{key}{_KEPT_SUFFIX}",
+                    *store.glob(f"{key}.*.part"))
+            private_state.sync_directory(store)
+            return not any(store.glob(f"{key}.*"))
+    except FileLockTimeout:
+        return False
+
+
 def _owned(store: Path, key: str, bindings: tuple[str, ...]) -> tuple[Path, Path, int]:
     """Return the owning metadata, its marker path and charge, or raise unavailable.
 

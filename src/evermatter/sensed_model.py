@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import context_refs, sensing, sensing_ledger
+from . import context_refs, sensing, sensing_ledger, sidecar_store, source_custody
 from .kbdir import managed_split
 from .state_paths import vault_state_dir
 
@@ -204,6 +204,8 @@ class ProjectionStore:
     def __init__(self, vault_root: Path) -> None:
         self.vault_root = Path(vault_root)
         self.path = projection_path(self.vault_root)
+        #: The retirement generation of a tick's reads. A cleaner reads nothing first, so it leaves this unset.
+        self.read_generation: int | None = None
 
     def connect(self) -> sqlite3.Connection:
         sensing_ledger.private_dir(self.vault_root)
@@ -270,6 +272,8 @@ class ProjectionStore:
     def write(self, conn: sqlite3.Connection):
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if self.read_generation is not None:
+                source_custody.require_not_retired(self.vault_root, self.read_generation)
             yield conn
             conn.execute(
                 "UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
@@ -1031,6 +1035,10 @@ def run_tick(
     conn: sqlite3.Connection | None = None
     ledger: sqlite3.Connection | None = None
     try:
+        store.read_generation = source_custody.retirement_generation(vault_root)
+        if store.read_generation is None:
+            report.stop = "retired"
+            return report
         conn = store.connect()
         if reseeding:
             # The dreamer's seen map is partial; take its watermark only after it drains.
@@ -1078,6 +1086,8 @@ def run_tick(
         else:
             with store.write(conn):
                 _retire_satisfied(conn, ledger)
+    except source_custody.ReadBeforeCutoff:
+        report.stop = "retired"
     except Exception:  # noqa: BLE001 - sensing never fails a dreamer tick
         log.warning("sensed model: tick failed", exc_info=True)
         report.stop = "error"
@@ -1454,6 +1464,29 @@ def _drop_page(conn: sqlite3.Connection, rel: str, store_key: str) -> None:
     conn.execute("DELETE FROM links WHERE path=?", (rel,))
     conn.execute("DELETE FROM pages WHERE path=?", (rel,))
     _bump_units(conn, store_key, rel, None)
+
+
+def forget_pages(vault_root: Path, paths: Iterable[str], mentions: Callable[[str], bool]) -> None:
+    """Drop these pages, and every request that ``mentions`` accepts, now rather than on a later tick.
+
+    A page that still exists is read again on the next tick, because its signature is no longer known.
+    """
+    if not projection_path(vault_root).exists():
+        return
+    store = ProjectionStore(vault_root)
+    conn = store.connect()
+    try:
+        with store.write(conn):
+            for rel in sorted(set(paths)):
+                _drop_page(conn, rel, str(store.path))
+                conn.execute("DELETE FROM relation_sensed WHERE source_path=? OR target_path=?", (rel, rel))
+                conn.execute("DELETE FROM seeding WHERE path=?", (rel,))
+            sidecar_store.delete_rows_that(conn, ("sense_jobs", "relation_sensed", "links"), mentions)
+            # A producer that captured its inputs before this moment holds a token of the old incarnation.
+            _set_meta(conn, "incarnation", uuid.uuid4().hex)
+            _set_meta(conn, "relation_cursor", "")
+    finally:
+        conn.close()
 
 
 def _bump_units(

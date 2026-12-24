@@ -2210,6 +2210,17 @@ class EmbeddingIndex:
             self._purge_cache_paths(cache_paths, own_epoch, own_gen, own_instance)
         return removed
 
+    def restart_path_logs(self, *, connection_path: Path) -> None:
+        """Empty both change logs, which name a purged page until later writes push it out."""
+        conn = self._connect(connection_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            with conn:
+                for log_table in (CHUNK_PATH_LOG, UNIT_PATH_LOG):
+                    sidecar_store.bump_generation_for_reset(conn, log_table)
+        finally:
+            conn.close()
+
     def purge_exact_persisted_rows(
         self, values: list[str], *, connection_path: Path | None = None
     ) -> int:

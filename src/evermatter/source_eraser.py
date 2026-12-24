@@ -12,9 +12,9 @@ from pydantic import ValidationError
 
 from . import (
     context_refs,
+    derived_cleaners,
     generated_fragment_store,
     graph_drain,
-    index_sync,
     memory_refs,
     native_copy_custody,
     privacy_log,
@@ -25,7 +25,6 @@ from . import (
     source_native_custody,
     source_result_custody,
     vault,
-    working_set_heat,
 )
 from .cli_ops import OpError
 
@@ -83,12 +82,15 @@ class _Ledger:
             raise _refuse("SOURCE_ERASURE_OPERATION_CONFLICT", "this operation already targets another Source incarnation",
                           "Use a fresh operation_id for a different target.")
 
-    def bound(self, operation_id: str, reference: str, source_hash: str, identity: dict) -> bool:
+    def bound(self, operation_id: str, reference: str, source_hash: str, identity: dict | None) -> bool:
+        """Whether this operation was admitted for this Source, and for this identity when the caller knows it."""
         with self.store._connect() as conn:
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
                             "AND name = 'source_erasure_operations'").fetchone() is None:
                 return False  # No operation was ever admitted here.
-            return self._row(conn, operation_id) == (operation_id, reference, source_hash, _identity_sha256(identity))
+            row = self._row(conn, operation_id)
+        return row is not None and row[:3] == (operation_id, reference, source_hash) and (
+            identity is None or row[3] == _identity_sha256(identity))
 
     def progress(self, reference: str) -> dict[str, Any]:
         with self.store._connect() as conn:
@@ -129,7 +131,7 @@ def _status(components: dict[str, Any]) -> str:
 
 
 class _Eraser:
-    def __init__(self, root: Path, reference: str, identity: dict, fence: source_custody.RetirementFence,
+    def __init__(self, root: Path, reference: str, identity: dict | None, fence: source_custody.RetirementFence,
                  ledger: _Ledger, manager):
         self.root, self.reference, self.identity, self.fence, self.ledger = root, reference, identity, fence, ledger
         self.manager = manager
@@ -272,34 +274,14 @@ class _Eraser:
         return {"state": "unknown", "catalogue": final.state, "reason": reason}
 
     def _graph_dropped(self, path: str, reused: bool) -> bool:
-        """The graph keeps no row of the retired version, nor a queued repair or handoff record that names its page.
-
-        The handoff record names the last write's pages. Once the graph acknowledges it, this call replaces it
-        with a record of no page, and the drain's acknowledgement of that one carries the name out of the graph.
-        """
-        from . import deferred_index, epistemic_graph, graph_sync
+        """The graph keeps no row of the retired version, nor a queued repair or handoff record that names its page."""
+        from . import epistemic_graph
 
         if epistemic_graph.holds_page(self.root, path, source_hash=self.fence.source_hash,
                                       reference=self.reference) is not False:
             return False
-        if reused:
-            return True  # Queued work and handoff records for this name now serve the Source that holds it.
-        if deferred_index.snapshot_graph(self.root, paths={path}):
-            return False
-        registered = graph_sync.read_checkpoint(self.root)
-        built = graph_sync.acknowledged_checkpoint(self.root)
-        if registered is None:
-            return built is None
-        if path in registered.created_paths or any(name == path for name, _hash in registered.paths):
-            try:
-                graph_sync.forget_settled_path(self.root, path)
-            except (OSError, graph_sync.GraphRebuildRegistrationError):
-                pass  # The record stays as it was; a later call tries again.
-            return False
-        # The graph stores the registered record only once a build covers it; an absent graph stores none.
-        if built is None:
-            return not epistemic_graph.sidecar_path(self.root).exists()
-        return built.covers(registered)
+        # Queued work and handoff records for a reused name now serve the Source that holds it.
+        return reused or derived_cleaners.graph_names_dropped(self.root, path)
 
     def _owner_done(self, component: str, outcome: str, path: str, reused: bool) -> bool:
         """Whether one derived owner proved it dropped the retired page's rows."""
@@ -320,12 +302,10 @@ class _Eraser:
         """Working-set heat is no index owner: its events and session marks name pages until purged."""
         if reused and progress.get("heat_purged"):
             return "acknowledged"  # Later heat for this name belongs to the Source that now holds it.
-        if working_set_heat.holds(self.root, path) and working_set_heat.purge(self.root, [path]):
+        state = derived_cleaners.heat_state(self.root, path)
+        if state == "acknowledged":
             progress["heat_purged"] = True
-        held = working_set_heat.holds(self.root, path)
-        if held is None:
-            return "heat_disabled" if working_set_heat.disabled() else "heat_unreadable"
-        return "pending" if held else "acknowledged"
+        return state
 
     def _derived(self, progress: dict[str, Any], manifest: source_custody.Manifest) -> dict[str, Any]:
         path, owners = progress.get("path"), progress.get("owners", {})
@@ -346,14 +326,24 @@ class _Eraser:
             return {"state": "pending", "owners": owners}
         reused = text is not None
         if not owners or set(owners.values()) & _REFAN:
-            report = index_sync.delete_after_remove(self.root, [path])
-            if reused:
-                # A fresh incarnation reuses this path: path-keyed owners drop the retired rows, then index it again.
-                index_sync.upsert_after_write(self.root, [self.root / path])
+            # When a fresh incarnation reuses this path, path-keyed owners drop the retired rows, then index it again.
+            report = derived_cleaners.index_rows(derived_cleaners.Removal(self.root, (path,)))
             owners = {item.component: item.outcome for item in report.components}
             progress["owners"] = owners
             self.ledger.save(self.reference, progress)
         pending = sorted(name for name, outcome in owners.items() if not self._owner_done(name, outcome, path, reused))
+        if not progress.get("stores_cleaned"):
+            if not progress.get("stores_fenced"):
+                # Before the first clean, so a tick that read the page earlier cannot publish it into a cleaned store.
+                if not source_custody.advance_retirement_generation(self.root):
+                    return {"state": "unknown", "owners": owners, "reason": "generation_unwritable"}
+                progress["stores_fenced"] = True
+                self.ledger.save(self.reference, progress)
+            stores = derived_cleaners.clean_stores(derived_cleaners.Removal(self.root, (path,)))
+            # A build that still runs keeps its file: the cutoff above already refuses its adoption, and it deletes itself.
+            open_stores = [name for name, clean in stores.items() if not clean and name != derived_cleaners.REBUILDS]
+            progress["stores_cleaned"] = not open_stores
+            pending.extend(open_stores)
         heat = self._heat(path, reused, progress)
         if heat != "acknowledged":
             pending.append("working_set_heat")
@@ -449,7 +439,9 @@ class _Eraser:
         return self.report(status, components)
 
 
-def _admitted(root: Path, ledger: _Ledger, fence: source_custody.RetirementFence, reference: str, identity: dict) -> bool:
+def _admitted(
+    root: Path, ledger: _Ledger, fence: source_custody.RetirementFence, reference: str, identity: dict | None,
+) -> bool:
     """Whether this exact operation was bound and wrote its cutoff before the policy changed."""
     if not ledger.bound(fence.operation_id, reference, fence.source_hash, identity):
         return False
@@ -467,11 +459,7 @@ def erase(root: Path, operation_id: str, source_identity, expected_source_ref: s
     root = Path(root)
     source_capture.require_authority(root)
     identity = dict(source_capture.validate_identity(source_identity))
-    try:
-        reference = memory_refs.canonical_memory_ref(expected_source_ref)
-        fence = source_custody.RetirementFence(operation_id=operation_id, source_hash=expected_source_hash)
-    except (ValueError, TypeError, ValidationError):
-        raise _refuse("SOURCE_ERASURE_INVALID", "erasure requires an operation_id, canonical reference and SHA-256") from None
+    reference, fence = _target(operation_id, expected_source_ref, expected_source_hash)
     policy = source_erasure.SourceErasurePolicy.from_env()
     refusal = source_erasure.admission_refusal(root, policy, identity["system"])
     if refusal == "store_mode":
@@ -482,6 +470,38 @@ def erase(root: Path, operation_id: str, source_identity, expected_source_ref: s
     if refusal is not None and not _admitted(root, ledger, fence, reference, identity):
         raise _refuse("SOURCE_ERASURE_DISABLED", "host policy does not enable erasure for this identity system")
     ledger.bind(fence.operation_id, reference, fence.source_hash, identity)
+    return _advance(root, reference, identity, fence, ledger, manager)
+
+
+def finish(root: Path, operation_id: str, expected_source_ref: str, expected_source_hash: str) -> dict:
+    """Go on with an erasure whose cutoff is written. Its page is gone, and nothing has to keep its identity for this.
+
+    The identity proves the target until the cutoff; from then on the operation and the reference name it.
+    """
+    from .writer_lease import active_manager
+
+    root = Path(root)
+    source_capture.require_authority(root)
+    reference, fence = _target(operation_id, expected_source_ref, expected_source_hash)
+    source_custody._boundary(root)
+    manager = active_manager()
+    ledger = _Ledger(manager.idempotency)
+    if not _admitted(root, ledger, fence, reference, None):
+        raise _refuse("SOURCE_ERASURE_NOT_STARTED", "this operation has written no cutoff for this Source",
+                      "Start the erasure with the identity of the Source.")
+    return _advance(root, reference, None, fence, ledger, manager)
+
+
+def _target(operation_id: str, source_ref: str, source_hash: str) -> tuple[str, source_custody.RetirementFence]:
+    try:
+        return (memory_refs.canonical_memory_ref(source_ref),
+                source_custody.RetirementFence(operation_id=operation_id, source_hash=source_hash))
+    except (ValueError, TypeError, ValidationError):
+        raise _refuse("SOURCE_ERASURE_INVALID", "erasure requires an operation_id, canonical reference and SHA-256") from None
+
+
+def _advance(root: Path, reference: str, identity: dict | None, fence: source_custody.RetirementFence, ledger: _Ledger,
+             manager) -> dict:
     eraser = _Eraser(root, reference, identity, fence, ledger, manager)
     try:
         result = eraser.run()

@@ -104,6 +104,7 @@ from . import (
     published_admission,
     session_emission,
     source_corrections,
+    source_custody,
 )
 from . import promotions as promotions_module
 from . import review_state as review_state_module
@@ -2154,6 +2155,7 @@ def reconcile(
 
     if due_state_queue.serves(vault_root):
         return due_state_queue.rebuild(vault_root, lambda: _rebuilt(vault_root, today=today, now=now))
+    read_generation = source_custody.retirement_generation(vault_root)
     existing = load(vault_root) or _UNPERSISTED.get(str(vault_root))
     # Before the recompute, so the rebuilt projection already holds today's ownership items.
     _rotate_ownership(vault_root, today=today or dt.date.today(), deltas=False)
@@ -2169,9 +2171,91 @@ def reconcile(
     # and let an anti-vacuity gate read a pre-dismissal number as evidence that
     # a later batch had something to say. One writer, one meaning.
     payload["emission"] = _ledger_section(vault_root, existing)
+    if source_custody.retired_since(vault_root, read_generation):
+        return payload  # Its findings may name removed text: this caller read them before, and nothing keeps them.
     save(vault_root, payload)
+    if source_custody.retired_since(vault_root, read_generation):
+        # The removal landed around the save, so its cleaner may have read the older file. A later read rebuilds.
+        _drop_projection(vault_root)
+        return payload
     _remember_unpersisted(vault_root, payload)
     return payload
+
+
+def _drop_projection(vault_root: Path) -> None:
+    """Delete the projection files and this process's copies of them."""
+    key = str(vault_root)
+    for path in (state_path(vault_root), side_path(vault_root)):
+        path.unlink(missing_ok=True)
+    with _SHARED_LOCK:
+        _SHARED.pop(key, None)
+    with _UNPERSISTED_LOCK:
+        _UNPERSISTED.pop(key, None)
+
+
+def _names_any(value: Any, mentions: Callable[[str], bool]) -> bool:
+    """Whether any key or text inside `value` is one that `mentions` accepts."""
+    if isinstance(value, str):
+        return mentions(value)
+    if isinstance(value, dict):
+        return any(mentions(str(key)) or _names_any(item, mentions) for key, item in value.items())
+    return isinstance(value, list) and any(_names_any(item, mentions) for item in value)
+
+
+def _without_mentions(payload: dict[str, Any], mentions: Callable[[str], bool]) -> dict[str, Any]:
+    """The projection without each entry that names removed text. An entry goes whole, never field by field."""
+    cleaned = {
+        name: {key: item for key, item in section.items() if name == "categories" or not (mentions(str(key)) or _names_any(item, mentions))}
+        if isinstance(section, dict)
+        else section
+        for name, section in payload.items()
+    }
+    for category, pages in (cleaned.get("categories") or {}).items():
+        cleaned["categories"][category] = {
+            path: {
+                part: [entry for entry in entries if not _names_any(entry, mentions)] if isinstance(entries, list) else entries
+                for part, entries in bucket.items()
+            }
+            if isinstance(bucket, dict)
+            else bucket
+            for path, bucket in pages.items()
+            if not mentions(path)
+        }
+    return cleaned
+
+
+@_queued
+def _forget_mentions(vault_root: Path, mentions: Callable[[str], bool]) -> None:
+    with _LOCK:
+        payload = load(vault_root)
+        if payload is None:
+            return
+        cleaned = _without_mentions(payload, mentions)
+        if cleaned != payload and not save(vault_root, cleaned):
+            _drop_projection(vault_root)
+
+
+def forget_mentions(vault_root: Path, mentions: Callable[[str], bool]) -> bool:
+    """Drop each entry that names removed text; False while a stored copy still names it.
+
+    On the S1 arm the entry leaves the payload in the queue's turn and the file at its next save, so a caller asks
+    again. An entry that still holds without the text returns with the next rebuild.
+    """
+    with _UNPERSISTED_LOCK:
+        _UNPERSISTED.pop(str(vault_root), None)
+    _forget_mentions(vault_root, mentions)
+    reset_serve_cache()
+    for path in (state_path(vault_root), side_path(vault_root)):
+        try:
+            stored = _read_json(path)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            path.unlink(missing_ok=True)
+            continue
+        if _names_any(stored, mentions):
+            return False
+    return True
 
 
 def _rebuilt(

@@ -335,11 +335,6 @@ class ResultCustody:
 
     def retire(self, copy: generated.Copy, reference: str) -> Literal["retired", "no_effect", "unknown"]:
         """Redact this exact selected result after the canonical incarnation fence is durable."""
-        from .writer_lease import (
-            _deserialize_committed_failure_payload,
-            _serialize_committed_failure_payload,
-        )
-
         self._boundary()
         if copy.owner.owner != OWNER or copy.origin_ledger != self.journal.ledger_id:
             return "unknown"
@@ -364,17 +359,19 @@ class ResultCustody:
                 or binding.recipe is None
                 or context_refs.stored(reference) not in binding.recipe.sources):
             return "unknown"
-        if binding.encoding == "pickle":
-            value, encode = pickle.loads(payload), pickle.dumps  # noqa: S301 - protected private runtime state
-        elif binding.encoding == "capture-json":
-            value, encode = json.loads(payload), capture_attempts._json
-        elif binding.encoding == "failure-json":
-            value, encode = _deserialize_committed_failure_payload(payload), _serialize_committed_failure_payload
-        else:
+        codec = _codec(binding.encoding)
+        if codec is None:
             return "unknown"
+        value = codec[0](payload)
         retired = frozenset(ref for ref in binding.recipe.sources
             if (owned := source_custody.read_manifest(self.root, ref)[0]) is not None and owned.retirement is not None)
         value, recipe = redact(value, binding.recipe, retired, encoding=binding.encoding)
+
+        self._replace(binding, payload, value, recipe, codec[1])
+        return "retired"
+
+    def _replace(self, binding: Binding, payload, value: Any, recipe: attribution.Recipe, encode) -> None:
+        """Publish `value` over exactly this selected payload; another writer's newer payload wins."""
 
         def write(conn, raw):
             if binding.pointer.kind == "capture":
@@ -387,7 +384,41 @@ class ResultCustody:
 
         self.publish(binding.pointer, value, recipe=recipe, encode=encode, write=write,
                      prior_publication_id=binding.publication_id, encoding=binding.encoding)
-        return "retired"
+
+    def rewrite(self, kind: Literal["mutation", "capture"], key: str, change: Callable[[Any], Any]) -> bool:
+        """Replace texts inside a selected result and publish its check value again with it.
+
+        `change` keeps the field names and the order, by which the attribution names its places. False means that
+        the result was not in a state that its own check accepts, and nothing changed.
+        """
+        self._boundary()
+        with self.journal.store._connect() as conn:
+            conn.execute("BEGIN")
+            binding = self.journal.selected(conn, kind, key)
+            payload = None if binding is None else self._payload(conn, binding.pointer)
+        codec = None if binding is None else _codec(binding.encoding)
+        if (binding is None or payload is None or codec is None or binding.recipe is None
+                or hashlib.sha256(_bytes(payload)).hexdigest() != binding.payload_sha256):
+            return False
+        value = codec[0](payload)
+        self._replace(binding, payload, with_texts(value, change), binding.recipe, codec[1])
+        return True
+
+
+def _codec(encoding: str) -> tuple[Callable[[Any], Any], Callable[[Any], bytes | str]] | None:
+    """How a stored payload of this encoding is read and written; None for one that only its producer can read."""
+    from .writer_lease import (
+        _deserialize_committed_failure_payload,
+        _serialize_committed_failure_payload,
+    )
+
+    if encoding == "pickle":
+        return pickle.loads, pickle.dumps  # noqa: S301 - protected private runtime state
+    if encoding == "capture-json":
+        return json.loads, capture_attempts._json
+    if encoding == "failure-json":
+        return _deserialize_committed_failure_payload, _serialize_committed_failure_payload
+    return None
 
 
 def mutation_pointer(key: str, row: tuple) -> Pointer:
@@ -435,6 +466,11 @@ def _from_tree(original, tree):
     from .writer_lease import _CanonicalCommittedFailure
 
     return _CanonicalCommittedFailure(tree["result"], tree["payload"]) if isinstance(original, _CanonicalCommittedFailure) else tree
+
+
+def with_texts(value: Any, change: Callable[[Any], Any]) -> Any:
+    """A stored result with `change` applied to its plain content, also inside a kept handoff."""
+    return _from_tree(value, change(_tree(value)))
 
 
 def _restore(value, recipe):

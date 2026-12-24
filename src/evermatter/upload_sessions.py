@@ -1050,6 +1050,19 @@ def delete(session: Session) -> None:
                         reason="the upload was cancelled before it finished, so nothing was kept")
 
 
+def rewrite_ended(session: Session, change: Callable[[dict], dict]) -> bool:
+    """Change the texts of a session that has ended; its state and receipt still answer a repeat of the upload."""
+    try:
+        with _session_lock(session.store, session.id):
+            current = _read_record_at(session.store, session.id)
+            if current is None or current.get("state") in _LIVE:
+                return False
+            _write_record(session.store, change(current))
+            return True
+    except Timeout:
+        return False
+
+
 @contextmanager
 def _vault_upload_room(vault_root: Path, *, reserve: bool = False):
     from .cli_ops import OpError

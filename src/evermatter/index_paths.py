@@ -107,6 +107,17 @@ def sidecar_path(vault_root: Path, *, nonblocking: bool = False) -> Path:
     return state_paths.vault_state_dir(vault_root) / (name or EMBEDDINGS_SIDECAR)
 
 
+def every_sidecar_path(vault_root: Path) -> list[Path]:
+    """Each text embedding sidecar on disk, the serving one and those of other vector spaces."""
+    directory = state_paths.vault_state_dir(vault_root)
+    if not directory.is_dir():
+        return []
+    return sorted(
+        path for path in directory.glob(".embeddings*.sqlite")
+        if path.name == EMBEDDINGS_SIDECAR or SPACE_SIDECAR_RE.fullmatch(path.name)
+    )
+
+
 def clip_sidecar_path(vault_root: Path) -> Path:
     """Per-machine CLIP image/video vector sidecar path."""
     return state_paths.vault_state_dir(vault_root) / ".clip.sqlite"

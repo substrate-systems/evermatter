@@ -2696,6 +2696,36 @@ class MediaJobStore:
         finally:
             conn.close()
 
+    def close_extraction(self, job_id: int, error: str) -> bool:
+        """End a job that is not running and has no result, so that it reads its file no more; False when it runs."""
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE jobs SET state = ?, last_error = ?, blocked_reason = NULL, blocked_context = NULL, "
+                    "updated_at = ? WHERE id = ? AND state != ? AND NOT (state = ? AND last_error IS ?) "
+                    "AND NOT EXISTS (SELECT 1 FROM media_job_results WHERE job_id = jobs.id)",
+                    (FAILED, error, time.time(), job_id, RUNNING, FAILED, error))
+                return conn.execute("SELECT 1 FROM jobs WHERE id = ? AND state = ?", (job_id, RUNNING)).fetchone() is None
+        finally:
+            conn.close()
+
+    def forget_files(self, relatives: Collection[str]) -> bool:
+        """Delete every job of files that are about to be removed; False, and no change, while one of them runs."""
+        names = json.dumps(list(relatives))
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                chosen = "binary_rel IN (SELECT value FROM json_each(?))"
+                if conn.execute(f"SELECT 1 FROM jobs WHERE {chosen} AND state = ?", (names, RUNNING)).fetchone():
+                    return False
+                conn.execute(f"DELETE FROM media_job_results WHERE job_id IN (SELECT id FROM jobs WHERE {chosen})", (names,))
+                conn.execute(f"DELETE FROM jobs WHERE {chosen}", (names,))
+                return True
+        finally:
+            conn.close()
+
     def return_result_for_retry(
         self, result: MediaJobResult, reason: str, *, attempt_limit: int | None = None
     ) -> bool:

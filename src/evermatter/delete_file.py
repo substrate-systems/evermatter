@@ -160,10 +160,11 @@ def delete_file(
     validate_only: bool = False,
     expected_hash: str | None = None,
     _fold: Placement | None = None,
+    _removal: bool = False,
 ) -> DeleteFileResult | DeleteFileValidation:
     with ExitStack() as originals_context:
         try:
-            return _delete_file_local(vault_root, path=path, confirm=confirm, force_orphan=force_orphan, force_superseded=force_superseded, allow_curated=allow_curated, expected_dead_inbound=expected_dead_inbound, today=today, now=now, validate_only=validate_only, expected_hash=expected_hash, originals_context=originals_context, _fold=_fold)
+            return _delete_file_local(vault_root, path=path, confirm=confirm, force_orphan=force_orphan, force_superseded=force_superseded, allow_curated=allow_curated, expected_dead_inbound=expected_dead_inbound, today=today, now=now, validate_only=validate_only, expected_hash=expected_hash, originals_context=originals_context, _fold=_fold, _removal=_removal)
         except originals.RetirementUnconfirmed as error:
             raise DeleteFileError(code=error.code, reason=error.reason) from error
 
@@ -183,6 +184,7 @@ def _delete_file_local(
     expected_hash: str | None = None,
     originals_context: ExitStack,
     _fold: Placement | None = None,
+    _removal: bool = False,
 ) -> DeleteFileResult | DeleteFileValidation:
     if not confirm:
         raise DeleteFileError(
@@ -293,8 +295,9 @@ def _delete_file_local(
     if (held := source_custody.erase_refusal_at(vault_root, rel_path)) is not None:
         raise DeleteFileError(*held)
     append_only = in_append_only_tree(rel_path)
-    # A fold is the only caller past this refusal: it proves identical bytes remain held elsewhere.
-    if append_only and _fold is None:
+    # Two callers pass this refusal: a fold proves that identical bytes remain held elsewhere, and a
+    # statement removal deletes a page that a person marked to go whole.
+    if append_only and _fold is None and not _removal:
         raise DeleteFileError(
             code="APPEND_ONLY",
             reason=(

@@ -72,6 +72,7 @@ from . import (
     freshness,
     sensed_model,
     sensor_worker,
+    source_custody,
 )
 from . import dreamer_policy as policy
 
@@ -595,6 +596,9 @@ def run_once(
     #: One tick's memo, shared by every page it processes.
     shared: dict[str, Any] = {}
     try:
+        store.read_generation = source_custody.retirement_generation(vault_root)
+        if store.read_generation is None:
+            raise source_custody.ReadBeforeCutoff("the retirement generation is unreadable")
         conn = store.connect()
         # One tick is one unit of placement: resolve the state directory once.
         with state_paths.resolution_scope(), foreground_activity.background_scope(vault_root):
@@ -715,6 +719,9 @@ def run_once(
                         store.set_meta(conn, "deliverable_token", token)
             elif stop_reason == "drained":
                 stop_reason = "idle"
+    except source_custody.ReadBeforeCutoff:
+        # What this tick read may hold text that a removal took. The pages stay pending and the next tick reads them.
+        stop_reason = "retired"
     except Exception as exc:  # noqa: BLE001 - a failed tick is recorded, never raised
         log.warning("dreamer: tick failed", exc_info=True)
         error_code = type(exc).__name__
@@ -739,6 +746,7 @@ def run_once(
             log.debug("dreamer: reclaim skipped", exc_info=True)
     wall = clock.monotonic() - started_wall
     cpu = max(0.0, clock.thread_time() - started_cpu)
+    store.read_generation = None  # The tick's record counts pages and holds nothing it read.
     _record_tick(
         store,
         conn,
@@ -838,9 +846,9 @@ def _record_tick(
     with _LOCK:
         state = _STATE
         state.ledger.add(now_mono, cpu)
-        # A tick cut off at page 0 by a request or a vault change did no upkeep,
+        # A tick cut off at page 0 by a request, a vault change or a removal did no upkeep,
         # so it must not restart the bound that keeps upkeep from going stale.
-        if processed or stop not in {"foreground", "generation"}:
+        if processed or stop not in {"foreground", "generation", "retired"}:
             state.last_tick_mono = now_mono
         state.ticks += 1
         state.pages_processed += len(processed)

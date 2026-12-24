@@ -785,6 +785,37 @@ def _connect_existing_owner_target(
                     raise
 
 
+def page_versions(vault_root: Path, rel_path: str) -> frozenset[str] | None:
+    """The source hashes under which the stored graph keeps rows of one page; None when it cannot be read.
+
+    Reads past the availability gates, as `holds_page` does.
+    """
+    path = sidecar_path(vault_root)
+    if not path.exists():
+        return frozenset()
+    try:
+        conn = _connect_existing_owner_target(vault_root, path, readonly=True)
+        try:
+            return frozenset(
+                str(row[0]) for row in conn.execute(
+                    "SELECT source_hash FROM graph_nodes WHERE path = ? "
+                    "UNION SELECT source_hash FROM graph_dependency_coverage WHERE source_path = ?",
+                    (rel_path, rel_path),
+                )
+            )
+        finally:
+            conn.close()
+    except (OSError, RuntimeError, sqlite3.Error):
+        return None
+
+
+def discard_leftovers(vault_root: Path) -> bool:
+    """Delete the whole graphs that refused or interrupted rebuilds left; False while one of them stays."""
+    live = sidecar_path(vault_root)
+    _reap_preserved_temporaries(live, Path(vault_root), keep=0)
+    return not live.parent.is_dir() or next(live.parent.glob(".graph-rebuild-*"), None) is None
+
+
 def holds_page(vault_root: Path, rel_path: str, *, source_hash: str, reference: str) -> bool | None:
     """Whether the stored graph keeps a row of one page version, or None when it cannot be read.
 

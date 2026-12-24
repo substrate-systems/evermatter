@@ -727,6 +727,18 @@ def _sweep_records(vault_root: Path) -> None:
             private_state.remove(mutex)
 
 
+def discard(vault_root: Path, job_id: str) -> bool:
+    """Delete one fetch record; False while a live process still works on the job."""
+    record = _read(vault_root, job_id)
+    if record is not None and record["state"] == _OPEN and not _lease_stale(vault_root, job_id):
+        return False
+    with _record_mutex(vault_root, job_id):
+        private_state.remove(_record_path(vault_root, job_id))
+    _drop_lease(vault_root, job_id)
+    _drop_mutex(vault_root, job_id)
+    return not _record_path(vault_root, job_id).exists()
+
+
 def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
     """The current state of a job by its ref, without waiting. A ref that is not the caller's answers as one that is gone.
 

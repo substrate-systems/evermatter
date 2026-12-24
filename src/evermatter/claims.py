@@ -45,6 +45,7 @@ import os
 import re
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -575,6 +576,8 @@ class ClaimIndex:
     def upsert_many(
         self,
         rows: list[tuple[str, str, str, np.ndarray, str | None, str | None, float]],
+        *,
+        still_current: Callable[[str], bool] = lambda _path: True,
     ) -> None:
         """Insert/replace claim rows in ONE transaction.
 
@@ -582,13 +585,19 @@ class ClaimIndex:
         mtime)`. `file_path` is the PK, so `INSERT OR REPLACE` cleanly overwrites a
         changed claim. Bumps the in-band write generation INSIDE the txn (so the
         cache invalidates on content, not mtime) and drops the cache (small matrix
-        → a single full reload is cheaper than a splice).
+        → a single full reload is cheaper than a splice). `still_current` is asked under
+        the write lock, and a path it refuses is not written: the page moved on, or a
+        removal took the text that the claim was read from.
         """
         if not rows:
             return
         conn = self._connect()
         try:
             with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                rows = [row for row in rows if still_current(row[0])]
+                if not rows:
+                    return
                 self._admit(conn, int(np.asarray(rows[0][3]).shape[0]))
                 conn.executemany(
                     "INSERT OR REPLACE INTO claims "
@@ -1214,12 +1223,22 @@ def upsert_claims_after_write(
             idx.delete(rel)
     if not approved:
         return
+    signatures = {row[2]: (row[0], row[1]) for _position, row in approved}
+
+    def still_current(rel: str) -> bool:
+        path, signature = signatures[rel]
+        try:
+            return freshness.stat_signature(path) == signature
+        except OSError:
+            return False
+
     idx.upsert_many(
         [
             (fp, ct, cs, vecs[position], pt, st, mt)
             for position, row in approved
             for _md, _signature, fp, ct, cs, pt, st, mt in [row]
-        ]
+        ],
+        still_current=still_current,
     )
 
 

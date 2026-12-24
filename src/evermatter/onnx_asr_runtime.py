@@ -89,7 +89,7 @@ def _progress_path(vault_root: Path, binary_rel: str, track: str | None = None) 
     return state_paths.vault_state_dir(vault_root) / "media-progress" / "speech" / f"{name}.json"
 
 
-def _records_of(vault_root: Path, binary_rel: str) -> list[Path]:
+def records_of(vault_root: Path, binary_rel: str) -> list[Path]:
     """The progress records of one file: its own and those of each of its tracks."""
     own = _progress_path(vault_root, binary_rel)
     return [own, *sorted(own.parent.glob(f"{own.stem}.*.json"))]
@@ -135,12 +135,12 @@ def progress_offset(vault_root: Path, binary_rel: str) -> int:
     The sum is what a job's stop counts against its limit: a stop that moved any track forward
     is progress, so a long recording of several tracks is not stopped for a track that is slow.
     """
-    return sum(int(record["next_offset"]) for path in _records_of(vault_root, binary_rel) if (record := _read_progress(path)))
+    return sum(int(record["next_offset"]) for path in records_of(vault_root, binary_rel) if (record := _read_progress(path)))
 
 
 def discard_progress(vault_root: Path, binary_rel: str) -> None:
     """Forget the partial transcript of a removed, purged or retired vault file, every track's included."""
-    for path in _records_of(vault_root, binary_rel):
+    for path in records_of(vault_root, binary_rel):
         path.unlink(missing_ok=True)
 
 

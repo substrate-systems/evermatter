@@ -30,6 +30,7 @@ Dropping the file changes cost only, never an answer.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -52,6 +53,7 @@ from . import (
     freshness,
     request_budget,
     source_corrections,
+    source_custody,
     state_paths,
     vault,
 )
@@ -108,6 +110,19 @@ def reset(vault_root: Path) -> None:
     for suffix in ("", "-wal", "-shm"):
         with contextlib.suppress(OSError):
             Path(f"{base}{suffix}").unlink()
+
+
+def forget_paths(vault_root: Path, paths: Iterable[str]) -> None:
+    """Drop the stored evidence of these pages; the next sweep reads each page that still exists."""
+    path = store_path(vault_root)
+    if not path.exists():
+        return
+    conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS)
+    try:
+        with conn:
+            conn.executemany("DELETE FROM pages WHERE path=?", ((item,) for item in paths))
+    finally:
+        conn.close()
 
 
 def _is_busy(error: sqlite3.Error) -> bool:
@@ -461,6 +476,7 @@ def _refresh(
     touches: list[tuple[Any, ...]] = []
     scrubs: set[str] = set()
     trust_ctime = vault.STAT_GENERATION_TRUSTED
+    persist = functools.partial(_persist, vault_root, source_custody.retirement_generation(vault_root))
     with call_spans.span(
         "entity_evidence.refresh",
         {"pages_reextracted": 0, "pages_volatile": 0, "pages_verified": 0},
@@ -472,9 +488,9 @@ def _refresh(
         except request_budget.ReadBudgetExhausted:
             # The request's deadline stopped the sweep: keep what it extracted, so the next sweep
             # reads only the rest. An incomplete walk drops no row.
-            _persist(conn, meta, writes, touches, sorted(scrubs), rows, seen, False)
+            persist(conn, meta, writes, touches, sorted(scrubs), rows, seen, False)
             raise
-        _persist(conn, meta, writes, touches, sorted(scrubs), rows, seen, complete)
+        persist(conn, meta, writes, touches, sorted(scrubs), rows, seen, complete)
 
 
 def _extract(
@@ -600,6 +616,8 @@ def _row(
 
 
 def _persist(
+    vault_root: Path,
+    read_generation: int | None,
     conn: sqlite3.Connection,
     meta: Mapping[str, str],
     writes: list[tuple[Any, ...]],
@@ -620,6 +638,9 @@ def _persist(
             # ours to extend; this call's answer came from its own reads.
             conn.execute("ROLLBACK")
             log.debug("entity evidence store write skipped: another build owns the store")
+            return
+        if source_custody.retired_since(vault_root, read_generation):
+            conn.execute("ROLLBACK")
             return
         conn.executemany("INSERT OR REPLACE INTO pages VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", writes)
         conn.executemany(

@@ -43,6 +43,7 @@ from . import (
     query_data,
     request_budget,
     reserved_paths,
+    source_custody,
     source_inspection,
     state_paths,
 )
@@ -271,10 +272,34 @@ def _delete_dataset(conn: sqlite3.Connection, original: str) -> None:
     conn.execute("DELETE FROM datasets WHERE original_path = ?", (original,))
 
 
-def _store(conn: sqlite3.Connection, card: Card, rendering: source_inspection.ValueRendering | None) -> None:
+def forget_paths(vault_root: Path, paths: Iterable[str]) -> None:
+    """Drop the rows of each dataset whose original or card is one of these paths; a later search reads it again."""
+    if not store_path(vault_root).exists():
+        return
+    named = set(paths)
+    conn = _connect(vault_root)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for original, card in conn.execute("SELECT original_path, card_path FROM datasets").fetchall():
+                if original in named or card in named:
+                    _delete_dataset(conn, original)
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+
+
+def _store(
+    conn: sqlite3.Connection, card: Card, rendering: source_inspection.ValueRendering | None,
+    *, vault_root: Path, read_generation: int | None,
+) -> None:
     """Replace one dataset's rows. A dataset with no rendering keeps a row so it is not retried."""
     conn.execute("BEGIN IMMEDIATE")
     try:
+        source_custody.require_not_retired(vault_root, read_generation)
         _delete_dataset(conn, card.original)
         conn.execute(
             "INSERT INTO datasets VALUES (?, ?, ?)", (card.original, card.card_path, card.card_hash)
@@ -548,11 +573,19 @@ def _reconcile(
     for card in pending[:MAX_BUILDS_PER_REQUEST]:
         if request_budget.cut_at_deadline(LANE):
             return frozenset(current), True, missed
+        read_generation = source_custody.retirement_generation(vault_root)
         data = _read_original(vault_root, card)
         if data is None:
             missed = True
             continue  # the original is missing or not the recorded bytes: retried next request
-        _store(conn, card, source_inspection.render_values(data, Path(card.original).suffix))
+        try:
+            _store(
+                conn, card, source_inspection.render_values(data, Path(card.original).suffix),
+                vault_root=vault_root, read_generation=read_generation,
+            )
+        except source_custody.ReadBeforeCutoff:
+            missed = True
+            continue  # the original may have been removed since it was read
         current.add(card.original)
     return frozenset(current), len(pending) > MAX_BUILDS_PER_REQUEST, missed
 

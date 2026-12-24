@@ -53,6 +53,7 @@ from . import (
     request_budget,
     sidecar_store,
     source_corrections,
+    source_custody,
     vault,
 )
 from .collection_store.preview import (
@@ -3621,6 +3622,7 @@ class WorkingSetIndex:
             )
             if carried is not None:
                 return carried
+        read_generation = source_custody.retirement_generation(self.vault_root)
         unread_box = _begin_discovery()
         observed: dict[str, Any] = {}
         # Shared inputs derive from the owner; external serves apply caller authorization.
@@ -3645,6 +3647,7 @@ class WorkingSetIndex:
             # resident, changed, or caught up on a bounded inline pass.
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                source_custody.require_not_retired(self.vault_root, read_generation)
                 current = sidecar_store.read_meta_token(conn) == base.token
                 self._apply_vectors(conn, plan, base=plan.stored if current else None)
                 if freshness_stamp is not None:
@@ -3661,6 +3664,8 @@ class WorkingSetIndex:
                 self._forget_build()
                 log.warning("activation index vector write failed", exc_info=True)
                 return {"anchors": base.anchor_count, "generation": 0, "unavailable": True}
+            except source_custody.ReadBeforeCutoff:
+                return self._refused_before_cutoff(conn)
             if current:
                 # Only the vectors moved, so the catalogue rows are the ones diffed against.
                 self._keep_applied(replace(base, token=vector_token))
@@ -3678,6 +3683,7 @@ class WorkingSetIndex:
             return report
         try:
             conn.execute("BEGIN IMMEDIATE")
+            source_custody.require_not_retired(self.vault_root, read_generation)
             current = sidecar_store.read_meta_token(conn) == base.token
             if not current:
                 # Another writer committed since the rows were read: diff
@@ -3719,12 +3725,22 @@ class WorkingSetIndex:
             self._forget_build()
             log.warning("activation index write failed", exc_info=True)
             return {"anchors": 0, "generation": 0, "unavailable": True}
+        except source_custody.ReadBeforeCutoff:
+            return self._refused_before_cutoff(conn)
         self._keep_applied(build.applied(written_token, len(candidates), fts_rowids))
         self._remember_build(written_token, observed, plan, candidates)
         with _CACHE_LOCK:
             _ROW_CACHE.pop(self.path, None)
         _publish_pending_manifests(self.vault_root, generation, token=written_token)
         return {"anchors": len(candidates), "generation": generation}
+
+    def _refused_before_cutoff(self, conn: sqlite3.Connection) -> dict[str, Any]:
+        """A removal landed while this build read the vault: nothing it read is kept, and the next build reads again."""
+        conn.rollback()
+        self._forget_build()
+        with _PAGE_MEMO_LOCK:
+            _PAGE_MEMO.pop(_vault_key(self.vault_root), None)
+        return {"anchors": 0, "generation": 0, "unavailable": True}
 
     def _applied(self, token: tuple[int, int, int]) -> _AppliedCatalogue | None:
         """The catalogue rows this process last left in this sidecar, while its token is still `token`."""

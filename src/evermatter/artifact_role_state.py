@@ -6,11 +6,12 @@ index; readers validate generations and apply their audience before counting.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import logging
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -783,6 +784,24 @@ def persist(root: Path, index: Mapping[str, Any]) -> dict[str, Any]:
             ),
         )
     return {"version": STORE_VERSION, "has_origins": bool(index["origins"])}
+
+
+def forget_paths(root: Path, paths: Iterable[str], mentions: Callable[[str], bool]) -> None:
+    """Drop the stored support of these pages, and each row that ``mentions`` accepts."""
+    import sqlite3
+
+    from . import sidecar_store
+
+    if not store_path(root).is_file():
+        return
+    with contextlib.closing(sqlite3.connect(store_path(root), timeout=5.0)) as connection, connection:
+        for path in paths:
+            connection.execute("DELETE FROM rows WHERE key=?", (path,))
+            connection.execute("DELETE FROM edges WHERE target=? OR source=?", (path, path))
+            connection.execute("DELETE FROM aliases WHERE path=?", (path,))
+        sidecar_store.delete_rows_that(connection, ("rows", "edges", "aliases"), mentions)
+        # A reader compares the epoch, so support that rested on a dropped row is judged again.
+        connection.execute("UPDATE meta SET value=value+1 WHERE key='support_epoch'")
 
 
 class _Rows(Mapping):

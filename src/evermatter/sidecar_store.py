@@ -72,6 +72,18 @@ def skip_checkpoint_on_close(conn: sqlite3.Connection, path: Path) -> sqlite3.Co
     return conn
 
 
+def delete_rows_that(conn: sqlite3.Connection, tables: Sequence[str], mentions: Callable[[str], bool]) -> int:
+    """Delete, in the caller's transaction, each row of these tables with a text value that ``mentions`` accepts."""
+    conn.create_function("evermatter_mentions", 1, lambda value: isinstance(value, str) and mentions(value))
+    deleted = 0
+    for table in tables:
+        columns = [str(row[1]) for row in conn.execute(f'PRAGMA table_info("{table}")')]
+        if columns:  # An older file may lack the table.
+            test = " OR ".join(f'evermatter_mentions("{column}")' for column in columns)
+            deleted += conn.execute(f'DELETE FROM "{table}" WHERE {test}').rowcount  # noqa: S608 - names from the schema
+    return deleted
+
+
 def ensure_sidecar_parent(target: Path) -> None:
     """Create the sidecar's directory, tolerating a parent that cannot be created.
 
