@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read::{self, Identity, Reader, Sources};
-use crate::yaml::{self, Mode};
+use crate::yaml;
 
 /// A folder that changed this short a time ago can change again without a new time stamp, so its listing is not kept.
 const SETTLED: Duration = Duration::from_secs(2);
@@ -145,7 +145,7 @@ impl Silence {
         if !self.identities.iter().any(|id| front.contains(id.as_str())) {
             return Ok(());
         }
-        let front = yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+        let front = yaml::parse(front).map_err(|_| Reason::PageUnported)?;
         match read::identity(&front, keys)? {
             Identity::Valid(id) if self.identities.contains(&id) => Err(Reason::Replaced),
             _ => Ok(()),
@@ -182,8 +182,8 @@ mod tests {
     fn silent(page: &str) -> Silence {
         let sources = serde_json::from_value(serde_json::json!({
             "corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
-            "extracted": "## Extracted text", "window": 5, "passage": 3, "ends": [], "withheld": "", "ocr_text": "",
-            "readings": {"open": "", "close": "", "note": ""},
+            "extracted": "## Extracted text", "capture": "## Capture", "window": 5, "passage": 3, "ends": [], "withheld": "<!-- low -->",
+            "readings": {"open": "", "close": "", "note": ""}, "ocr_text": "ocr-v1:",
         }));
         Silence::of([page.to_owned()].into(), Arc::new([OLD.to_owned()].into()), &sources.unwrap())
     }

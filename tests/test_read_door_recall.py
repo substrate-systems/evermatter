@@ -303,8 +303,10 @@ def test_a_recall_that_the_engine_never_answers_does_not_wait(ask, recall, monke
 def test_a_rule_that_changes_while_the_engine_recalls_keeps_the_packet_back(recall, vault):
     """Catches a packet that was put together for a reader of the whole vault, and leaves for one who no longer is."""
     assert recall()[0] == "served"
-    way, _, receipts = recall(meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))
-    assert way in ("withheld", "governance_moved") and receipts == []
+    deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
+    # The page that it names may still leave: another page can have decided what it says.
+    assert recall(records=[{"path": OTHER}], meanwhile=deny)[::2] == ("governance_moved", [])
+    assert recall()[::2] == ("withheld", [])
     way, _, receipts = recall(records=[{"path": OTHER}], before_append=lambda: None)
     assert way == "served"
 

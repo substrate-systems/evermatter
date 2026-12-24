@@ -11,8 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# The engine's four read operations (its protocol's closed `op` set) and the public tool that serves each.
-OPS: dict[str, str] = {"read": "read_page", "records": "query_records", "recall": "recall_context", "search": "search_memory"}
+# The engine's read operations (its protocol's closed `op` set) and the public tool that serves each. One public tool
+# carries the lookups, and a case of theirs names the operation in its arguments.
+OPS: dict[str, str] = {
+    "read": "read_page", "records": "query_records", "recall": "recall_context", "search": "search_memory",
+    **dict.fromkeys(("browse", "dataset", "connect", "address", "review", "suggest", "lists", "registry_reads", "map"),
+                    "inspect_memory"),
+}
 PRINCIPALS = ("owner",)
 
 

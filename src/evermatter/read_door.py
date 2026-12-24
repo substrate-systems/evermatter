@@ -2,7 +2,7 @@
 
 ``evermatter-door`` is a process of its own beside the worker (design D10 of
 ``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads,
-records queries, searches and recalls through the Rust read engine. The ingress offers it a matching request first. The door
+records queries, searches, recalls and lookups through the Rust read engine. The ingress offers it a matching request first. The door
 either serves the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
 it as if no door existed. So a door that is off, warming, busy or gone costs the caller time at most, never an answer.
 
@@ -27,8 +27,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+#: The rare reads: a folder, a dataset, how one page is connected, which Sources hold a web address, what a review finds,
+#: a note prepared from its Sources, the files of a folder and the trash, a vocabulary registry, and the map. No public tool is one of them alone, so the public read tool carries them, each as
+#: an operation of its own (``Routes``).
+LOOKUPS = ("browse_memory", "query_dataset", "connect_memory", "inspect_source_url",  # nosemgrep: ep-word-set -- the commands this protocol ports
+           "review_memory", "compile_source", "manage_memory_file", "schema_memory", "viewer_map")
+#: The one of them that says what a folder holds, also of the files beside the store (``read_door_shadow.Held``).
+FOLDER = "browse_memory"
 #: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context")  # nosemgrep: ep-word-set -- the commands this protocol ports
+COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context", *LOOKUPS)  # nosemgrep: ep-word-set -- the commands this protocol ports
 #: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
 RECALL = "activate_context"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
@@ -75,7 +82,7 @@ BUDGET_MS = 1000
 #: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
 #: A late engine costs its limit and the worker's time, so a search and a recall get a limit well past the engine's own
 #: slow tail.
-BUDGETS_MS = {"ask_memory": (2000, 5000), RECALL: (2000, 5000)}
+BUDGETS_MS = {"ask_memory": (2000, 5000), RECALL: (2000, 5000), **dict.fromkeys(LOOKUPS, (1000, 5000))}
 SILENCE_MS = 200
 #: What the door leaves of that wait for a finished reply to reach the ingress.
 SEND_MS = 10
@@ -126,7 +133,10 @@ def budget_ms(command: str | None, *, copy: bool = False) -> int:
 
 @dataclass(frozen=True)
 class Routes:
-    """The requests a ready door asks for, each with its command: MCP tools by their public name, and REST paths."""
+    """The requests a ready door asks for, each with its command: MCP tools by their public name, and REST paths.
+
+    A tool that carries the operations of many commands stands there once for each operation, as its name, a space and the
+    operation. An ingress that does not know this form finds no such tool, and the worker answers."""
 
     tools: Mapping[str, str] = field(default_factory=dict)
     paths: Mapping[str, str] = field(default_factory=dict)
@@ -148,7 +158,11 @@ class Routes:
             return None
         params = call.get("params") if isinstance(call, dict) and call.get("method") == "tools/call" else None
         name = params.get("name") if isinstance(params, dict) else None
-        return self.tools.get(name) if isinstance(name, str) else None
+        if not isinstance(name, str):
+            return None
+        given = params.get("arguments")
+        operation = given.get("operation") if isinstance(given, dict) else None
+        return self.tools.get(name) or self.tools.get(f"{name} {operation}")
 
     def as_json(self) -> dict[str, dict[str, str]]:
         return {"tools": dict(self.tools), "paths": dict(self.paths)}
@@ -176,6 +190,8 @@ class Attempt:
     shadow: bool = False
     #: The reply is compared with the worker's after it left, so the read also notes what a shadow notes.
     sampled: bool = False
+    #: The second look of a comparison. It waits for a slot, so that callers who hold them all cannot prevent it.
+    repeat: bool = False
     #: True once the caller proved to be the owner and the request one of the reads that this door answers.
     owners: bool = False
     #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by
@@ -480,6 +496,13 @@ def enter(dispatch: Callable[..., Any]) -> None:
 
 def in_door() -> bool:
     return _dispatcher is not None
+
+
+def words_reply(command: str) -> bool:
+    """Whether the surface words the reply of this command, by the public names of its calls and its pages. It always
+    does in the worker. The engine words its replies itself, but for a lookup, which it answers as the command's own
+    function does."""
+    return not in_door() or command in LOOKUPS
 
 
 def command_dispatcher() -> Callable[..., Any]:

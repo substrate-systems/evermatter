@@ -964,8 +964,8 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
     for source in (ROOT / "native").rglob("*.rs"):
         for embedded in re.findall(r'\binclude(?:_str|_bytes)?!\(\s*"([^"]+)"', source.read_text(encoding="utf-8")):
             needed.add((source.parent / embedded).resolve())
-    embedded_pack = ROOT / "src/evermatter/vocabulary/packs/core/note-types.yaml"
-    assert embedded_pack in needed, "the engine embeds the note types; the search above no longer finds it"
+    version = ROOT / "native/read-engine/pyproject.toml"
+    assert version in needed, "the engine embeds its release version; the search above no longer finds it"
 
     # The function that sends the frame, and each module of the package that it takes a part of the frame from.
     door = ast.parse((ROOT / "src/evermatter/read_door_serve.py").read_text(encoding="utf-8"))

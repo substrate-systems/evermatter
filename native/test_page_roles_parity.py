@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import string
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,7 @@ from test_read_page_parity import (  # noqa: F401
     call,
     derived,
     engine_read,
+    owner_frame,
     python_read,
     same_reply,
     save,
@@ -46,7 +49,10 @@ from evermatter import (
     source_corrections,
 )
 from evermatter import server as server_module
+from evermatter.collection_store import connection
 from evermatter.governance import egress, scrubber
+from evermatter.vault_store import mode as store_mode
+from evermatter.vault_store import rederive
 
 pytestmark = pytest.mark.timeout(400)
 #: The whole file beside the text.
@@ -105,15 +111,41 @@ PAGES = {
     "Knowledge Base/Notes/Insights/Odd scalars.md": ODD,
 }
 
-#: A type of the vault's own, which leaves the shipped types as they are.
+#: Two types of the vault's own: one for notes, and one whose pages keep a recorded text.
 OVERLAY = """schema_version: 1
 entries:
   tide-table:
     label: Tide table
     description: The high and low water of one harbour.
     attributes: {role: compiled, folder: Notes/Tides, sources: optional}
+  tide-log:
+    label: Tide log
+    description: What a gauge wrote down.
+    attributes: {role: source, folder: Tide logs}
 """
-TIDES = "Knowledge Base/Notes/Tides/north.md"
+#: Pages of those types, of shipped ones that no entry gives a role, and of one that no registry has, each with whether
+#: a read keeps its text as captured. Python reads a type in any case and without the spaces around it.
+TYPED = {
+    f"Knowledge Base/{folder}/tides {at}.md": (f"---\ntype: {written}\n---\n\n# Tides {at}\n{LINKS}", kept)
+    for at, (folder, written, kept) in enumerate([
+        ("Notes/Tides", "tide-table", False), ("Sources/Tides", "tide-log", True), ("Sources/Tides", "' Tide-LOG '", True),
+        ("Sources/Tides", "Source", True), ("Notes/Insights", "plan", False), ("Notes/Insights", "skill", False),
+        ("Notes/Insights", "harbour-map", False), ("Notes/Insights", "''", False),
+    ])
+}
+#: Python compares the text that such a type prints as.
+NUMBERED = f"{INSIGHTS}/numbered.md"
+
+#: Folders and files whose names have a dot, a mark or a first letter that no address changes, each with its page's title.
+SPELLED = {
+    "Knowledge Base/Notes/v1.2/tides.md": "Tides of the second plan",
+    "Knowledge Base/Notes/\u00dcbersicht/\u00c9t\u00e9.md": "Summer tides",
+    f"{INSIGHTS}/(draft) Wait!.md": "Wait for the tide",
+    f"{INSIGHTS}/50 \u20ac = half @ quay ~ {{north}} ^.md": "Half the fee",
+    f"{INSIGHTS}/\u201cLow\u201d water & more.md": "Low water and more",
+}
+#: And names that Python reads by a rule that is left to it: a coded character, one with another form, and a mark.
+MISSPELLED = [f"{INSIGHTS}/50%20tides.md", f"{INSIGHTS}/Low\u2026.md", f"{INSIGHTS}/~tides.md"]
 
 #: More text than one window, which Python shows the start of: up to the last paragraph or line that ends in it, or cut
 #: off where the only break comes too early. What a page holds after its text is no part of it.
@@ -134,9 +166,27 @@ WINDOWED = {
 #: Text that fits a window alone, though not with what follows it.
 FITTING = f"{SOURCES}/fitting.md"
 FITTED = "---\ntype: source\n---\n\n## Extracted text\n\n" + "a" * LONG + ENDED
-#: Python reads a transcript by its times once a read states an offset.
-TIMED = f"{SOURCES}/timed.md"
-SPOKEN = "---\ntype: source\n---\n\n## Extracted text\n\n[0:01] The tide turns.\n[0:09] The gate closes.\n"
+#: Texts that Python reads by the times of their lines once a read states an offset, however short they are: one that was
+#: heard in a recording, one saved as text, one imported in a fence, and a page that is all text. The last is longer than
+#: a window.
+SAID = "[0:01] The tide turns.\n[1:00:09] [Pilot]: The gate closes.\n"
+SPOKEN = {
+    f"{SOURCES}/{name}.md": f"---\ntype: source\n{header}---\n\n{text}"
+    for name, header, text in (
+        ("heard", "media_type: audio\n", f"# Heard\n\n## Extracted text\n\n{SAID}{ENDED}"),
+        ("typed", "", f"# Typed\n\nFrom the quay.\n\n## Capture\n\n{SAID}"),
+        ("fenced", "", f"# Fenced\n\n## Capture\n\n```\n{SAID}\n```\n"),
+        ("spoken", "", SAID),
+        ("long", "", f"# Long\n\n## Capture\n\n{SAID * (LONG // len(SAID) + 2)}"),
+    )
+}
+#: Whether the heading in this one is a heading is for a Markdown parser to say, which is left to Python.
+CODED_TEXT = f"{SOURCES}/coded.md"
+#: And these are no transcripts: a recording without its heading, and one line with a time.
+UNSPOKEN = {
+    f"{SOURCES}/unheard.md": f"---\ntype: source\nmedia_type: audio\n---\n\n{SAID}",
+    f"{SOURCES}/once.md": "---\ntype: source\n---\n\n[0:01] The tide turns.\n[9] The gate closes.\n",
+}
 
 #: The page of a picture, before and after the text in it was read.
 PHOTO = (
@@ -182,14 +232,29 @@ SKILLED = {
            f"[[{TIDE_LOG.removesuffix('.md')}#Reading tides]] and [[{WATCH}]], not [[{SKILLS}/draft/SKILL]]. "
            f"[[{SKILLS}/steps/SKILL]] is this page.\n",
 }
-#: Skills that Python says more about, or shows less of: what it says beside the field that each of them has.
-OTHER_SKILLS = {
-    "retired": ("status: archived\n", "Stay ashore.", "switched_off"),
-    "asked": ("disable-model-invocation: true\n", "Only when asked.", "explicit_only"),
-    "pulls": ("", f"First [[{SKILLS}/asked/SKILL]].", "skills"),
-    "titled": ("", "First [[The night watch]].", "skills"),
-    "short": ("", "First [[Skills/watch/SKILL]].", "skills"),
+#: Skills by the keys that say who may use them, and by their status, each with its mode and what Python says beside the
+#: field that each of them has. It leaves the text out of one that is off. The last two link one of each mode.
+MODES = {
+    "retired": ("status: archived\n", "Stay ashore.", "disabled", "switched_off"),
+    "laid-up": ("status: ' Laid UP '\n", f"Stay with [[{WATCH}]].", "disabled", "switched_off"),
+    "closed": ("disable-model-invocation: true\nuser-invocable: false\n", "No one.", "disabled", "switched_off"),
+    "asked": ("disable-model-invocation: true\nstatus: active\n", "Only when asked.", "explicit-only", "explicit_only"),
+    "own": ("user-invocable: false\nstatus: ashore\n", "Unasked.", "agent-only", "follow"),
+    "worded": ("disable-model-invocation: 'true'\nuser-invocable: 0\nstatus:\n", "As ever.", "default", "follow"),
+    "pulls": ("", f"First [[{SKILLS}/asked/SKILL]], then [[{SKILLS}/retired/SKILL]].", "default", "skills"),
+    "asks": ("disable-model-invocation: true\n", f"[[{SKILLS}/own/SKILL]] and [[{SKILLS}/asked/SKILL]].", "explicit-only",
+             "explicit_only"),
 }
+#: A status of the vault's own.
+LAID_UP = """schema_version: 1
+entries:
+  laid-up:
+    label: Laid up
+    description: Out of the water for the winter.
+    attributes: {class: retired}
+"""
+#: Skills that name another by its title or by a part of its path, which Python looks up by a rule that is left to it.
+OTHER_SKILLS = {"titled": "First [[The night watch]].", "short": "First [[Skills/watch/SKILL]]."}
 
 #: Skills that are sources too, which a read shows a part of: a long text with a step in its first window and one in its
 #: last, and a picture with readings.
@@ -292,14 +357,29 @@ def readers(client: Client, engine_client: read_engine_client.ReadEngineClient, 
     return both, refused
 
 
+async def registered(root: Path, name: str, text: str) -> dict:
+    """The frame's state of a read, once a registry of the vault's own is in force. It is saved as a page is: the store
+    serves the registries, and a file that a test writes beside it counts for neither side. The save starts a pass over
+    every page."""
+    await asyncio.to_thread(save, root, f"Knowledge Base/_Schema/{name}", text)
+    async with asyncio.timeout(120):
+        while (await asyncio.to_thread(store_mode.status, root))["registry"] != rederive.CURRENT:
+            await asyncio.sleep(0.1)
+    return (await asyncio.to_thread(owner_frame, root))["state"]["read"]
+
+
 def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
     engine_client = opened(engine)
-    (vault_root / "Knowledge Base/_Schema/note-types.yaml").write_text(OVERLAY, encoding="utf-8")
 
     async def scenario():
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, vault_root)
-            others = {TIDES: "---\ntype: tide-table\n---\n\n# North tides\n"}
+            state = await registered(vault_root, "note-types.yaml", OVERLAY)
+            assert "tide-log" in state["registry"]["raw_types"], "Python takes the vault's own types"
+            others = {rel: text for rel, (text, _) in TYPED.items()} | {
+                rel: f"---\ntype: insight\ntitle: {title}\n---\n\nSee [[Odd scalars]].\n" for rel, title in SPELLED.items()
+            } | {rel: "---\ntype: insight\n---\n\nPlain.\n" for rel in MISSPELLED} | {
+                NUMBERED: "---\ntype: 3\n---\n\n# Numbered\n"}
             for rel, text in {**PAGES, **others}.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
             for rel in (*PAGES, *others):
@@ -333,7 +413,22 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 head, _, version = replies[rel]["id"].partition(".")
                 for name in (f"{head}.{version}", f"{head}.aaaa"):
                     same_reply(*await both(name), f"{rel} by a short id")
-            assert (await refused(TIDES, "page_unported"))["title"] == "North tides"
+            for rel, (_, kept) in TYPED.items():
+                oracle, served = await both(rel)
+                same_reply(oracle, served, rel)
+                same_reply(*await both(rel, **HEADER), rel)
+                assert ("evidence_version" in oracle) == kept, rel
+            assert (await refused(NUMBERED, "page_unported"))["title"] == "Numbered"
+            for rel, title in SPELLED.items():
+                oracle, served = await both(rel)
+                assert oracle["title"] == title, rel
+                same_reply(oracle, served, rel)
+                for name in (oracle["id"], title, rel.removesuffix(".md"), rel.removeprefix("Knowledge Base/")):
+                    same_reply(*await both(name), f"{rel} by {name}")
+            for rel in MISSPELLED:
+                oracle = await refused(rel, "name_unresolved")
+                assert oracle["path"] == rel
+                await refused(oracle["id"], "page_unported")
 
             # A saved source, by each name, until a correction takes its place. Nothing in the old page says so.
             first = await call(client, "save_source", {
@@ -437,7 +532,9 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, vault_root)
             windowed, photos = {**WINDOWED, **LONG_SKILL}, {**PHOTOS, **PHOTO_SKILL}
-            pages = {**windowed, **LEFT, FITTING: FITTED, TIMED: SPOKEN, **{rel: text for rel, (text, _, _) in photos.items()},
+            coded = {CODED_TEXT: f"---\ntype: source\n---\n\n```\nCode.\n```\n\n## Extracted text\n\n{SAID}"}
+            pages = {**windowed, **LEFT, FITTING: FITTED, **SPOKEN, **UNSPOKEN, **coded,
+                     **{rel: text for rel, (text, _, _) in photos.items()},
                      WATCH: SKILLED[WATCH], STEPS: SKILLED[STEPS]}
             for rel, text in pages.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
@@ -465,8 +562,17 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
             assert steps == [(LOGGED, "watch"), (LOGGED, "steps")], "a window names the steps that it shows"
             same_reply(*await both(FITTING, options={"offset": 0}), "a text that fits, from its start")
             await refused(FITTING, "args_unported", options={"offset": 7})
-            await refused(TIMED, "page_unported", options={"offset": 0})
-            same_reply(*await both(TIMED), "a transcript")
+            for rel in SPOKEN:
+                for offset in (0, 9, 30):
+                    oracle, served = await both(rel, options={"offset": offset})
+                    assert oracle["window"]["offset"] == offset, rel
+                    same_reply(oracle, served, f"{rel} at {offset}")
+                same_reply(*await both(rel), f"{rel} without an offset")
+                await refused(rel, "args_unported", options={"offset": 9 * LONG})
+            for rel in UNSPOKEN:
+                same_reply(*await both(rel, options={"offset": 0}), f"{rel} is no transcript")
+            assert "window" in await refused(CODED_TEXT, "page_unported", options={"offset": 0})
+            same_reply(*await both(CODED_TEXT), "without an offset")
             for rel, (_, found, cut) in photos.items():
                 same_reply(*await both(rel, **WHOLE), f"the file of {rel}")
                 for extra in ({}, HEADER):
@@ -488,6 +594,31 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
     asyncio.run(scenario())
 
 
+def test_a_page_that_the_index_names_another_way_is_left_to_python(vault_root, engine):  # noqa: F811
+    """Python shows such a page without its ref, for the index and the file disagree on which page it is. A ref from
+    either alone would cite the page by a name that finds another one, or none."""
+    engine_client = opened(engine)
+    torn, odd = f"{INSIGHTS}/Torn chart.md", f"{INSIGHTS}/Odd chart.md"
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            both, refused = readers(client, engine_client, vault_root)
+            for rel, held in ((torn, "00000000-0000-4000-8000-0000000000e1"), (odd, "not-an-id")):
+                await asyncio.to_thread(
+                    save, vault_root, rel, f"---\ntype: insight\nexomem_id: {held}\n---\n\n# Chart\n\nKeep it dry.\n")
+                await derived(vault_root, rel)
+            oracle, served = await both(torn)
+            same_reply(oracle, served, torn)
+            assert oracle["ref"].endswith("e1")
+            with closing(sqlite3.connect(connection.store_path(vault_root))) as store, store:
+                store.execute("UPDATE identities SET status = 'missing', exomem_id = NULL WHERE path = ?", (torn,))
+            for rel in (torn, odd):
+                oracle = await refused(rel, "page_unported")
+                assert "ref" not in oracle and "Keep it dry." in oracle["body"], rel
+
+    asyncio.run(scenario())
+
+
 def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
     """A skill without its field is read and not followed, and a skill that is off must never read as one that is on."""
     engine_client = opened(engine)
@@ -495,15 +626,19 @@ def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
     async def scenario():
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, vault_root)
-            others = {
-                f"{SKILLS}/{name}/SKILL.md": f"---\nname: {name}\ndescription: Do it.\n{keys}---\n\n{text}\n"
-                for name, (keys, text, _) in OTHER_SKILLS.items()
-            }
+            state = await registered(vault_root, "statuses.yaml", LAID_UP)
+            assert (state["skills"]["statuses"] or {}).get("laid-up") == "retired", "Python takes the vault's own statuses"
+            moded, others = (
+                {f"{SKILLS}/{name}/SKILL.md": f"---\nname: {name}\ndescription: Do it.\n{keys}---\n\n{text}\n"
+                 for name, (keys, text) in skills.items()}
+                for skills in ({name: said[:2] for name, said in MODES.items()},
+                               {name: ("", text) for name, text in OTHER_SKILLS.items()})
+            )
             linked = {"Knowledge Base/Notes/Insights/Odd scalars.md": ODD}
             captured = {f"{SOURCES}/SKILL.md": "---\ntype: source\nname: copy\ndescription: A copy.\n---\n\n# Spare copy\n"}
-            for rel, text in {**SKILLED, **others, **linked, **captured}.items():
+            for rel, text in {**SKILLED, **moded, **others, **linked, **captured}.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
-            for rel in (*SKILLED, *others, *linked, *captured):
+            for rel in (*SKILLED, *moded, *others, *linked, *captured):
                 await derived(vault_root, rel)
             replies = {}
             for rel in SKILLED:
@@ -521,9 +656,24 @@ def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
             same_reply(*await both("tide log"), "a skill by its name")
             same_reply(*await both(f"evermatter://memory/{WATCH_ID}"), "a skill by its ref")
             same_reply(*await both(WATCH, part="units"), "a skill with its units")
-            for rel, (_, _, field) in zip(others, OTHER_SKILLS.values(), strict=True):
-                oracle = await refused(rel, "page_unported")
-                assert oracle["skill"].get(field), (rel, oracle["skill"])
+            for rel, (_, _, mode, field) in zip(moded, MODES.values(), strict=True):
+                off = mode == "disabled"
+                oracle, served = await both(rel)
+                same_reply(oracle, served, rel)
+                assert (oracle["skill"]["mode"], "body" in oracle) == (mode, not off), rel
+                assert field in oracle["skill"], (rel, oracle["skill"])
+                same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
+                if off:
+                    # Each of these reads leaves out more than the text, or shows it to who edits the skill.
+                    for reason, extra in (("page_unported", WHOLE), ("page_unported", {"part": "units"}),
+                                          ("page_unported", {"part": "history"}),
+                                          ("args_unported", {"options": {"for_edit": True}})):
+                        await refused(rel, reason, **extra)
+            pulled = (await both(f"{SKILLS}/pulls/SKILL.md"))[0]["skill"]
+            assert [skill["mode"] for skill in pulled["skills"]] == ["explicit-only"], "one that is off is no step"
+            assert pulled["follow"].endswith(skill_block.LINKED_EXPLICIT_ONLY)
+            for rel in others:
+                assert (await refused(rel, "page_unported"))["skill"]["skills"], rel
             await refused(f"{SOURCES}/SKILL.md", "page_unported")
 
     asyncio.run(scenario())

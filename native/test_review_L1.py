@@ -269,7 +269,8 @@ class World:
             same_reply(self.portal.call(partial(python_read, self.client, args, current=self.root)), served, after)
             tally["links"] += 1
         else:
-            assert served.reason in ("page_unported", "name_unresolved"), (served, after)
+            # Python's catalogue has the new title of a file outside the managed folder only later, and Python answers then.
+            assert served.reason in ("page_unported", "name_unresolved", "derivation_behind"), (served, after)
 
 
 @pytest.fixture

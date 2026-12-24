@@ -32,6 +32,7 @@ def _journal_rows(field: str, reason: str) -> dict[Path, str]:
 VOLATILE: dict[Path, str] = {
     _at("reply", "served_context_id"): "minted fresh for every recall turn; the recall receipt stores it",
     _at("reply", "disk_warning"): "states the host's free disk space at the moment of the call",
+    _at("reply", "observed_at"): "the moment the map was drawn",
     _at("reply", "records", "entries", COLLAPSED, "read_at"): "the wall-clock second the collection was read",
     # Served-context rows (recall): one row per served turn, keyed and stamped by the writer.
     _at("intents", "state:.served-context.sqlite", COLLAPSED, "insert", "id"): "the served-context id, minted per turn",

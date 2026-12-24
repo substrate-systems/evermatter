@@ -147,16 +147,41 @@ def test_a_page_with_links_reads_as_python_shows_it(vault_root, engine, monkeypa
             assert {"pictures", "pictures_unchecked"} & set(await oracle("points"))
             await refused("points", "page_unported")
 
-            # A file outside the store answers a link too, and the engine has no row of it.
-            loose = vault_root / "Outside" / "loose-note.md"
-            loose.parent.mkdir()
-            loose.write_text(page("Plain.", title="Loose note"), encoding="utf-8")
-            await asyncio.to_thread(save_all, {"to-loose": page("See [[loose-note]]."), "beside": page("See [[tide-table]].")})
-            for name in ("to-loose", "beside"):
+            # A file outside the managed root answers a link too, from its own bytes, once the watcher has indexed it. One
+            # has the file name of a stored page.
+            loose = {
+                "Outside/loose-note.md": page("Plain.", title="Loose note"),
+                "Outside/low lights.md": page("# Lights at low water"),
+                "Outside/spit.md": page("Plain.", title="Another spit"),
+                # Python reads a file in a dot-named folder by a rule that is left to it.
+                ".kept/hidden-note.md": page("Plain.", title="Hidden note"),
+            }
+            for rel, text in loose.items():
+                (vault_root / rel).parent.mkdir(exist_ok=True)
+                (vault_root / rel).write_text(text, encoding="utf-8")
+            linking = {
+                "to-loose": page("See [[loose-note]], [[Outside/loose-note]], [[Loose note|the note]] and [[low lights#Red]]."),
+                "to-both": page("See [[spit]] and [[Outside/spit]], or [[Another spit]]."),
+                "to-hidden": page("See [[hidden-note]]."),
+                "beside": page("See [[tide-table]]."),
+            }
+            await asyncio.to_thread(save_all, linking)
+            for name in linking:
                 await derived(vault_root, f"{INSIGHTS}/{name}.md")
-            assert "[[Loose note]]" in (await oracle("to-loose"))["body"]
-            await refused("to-loose", "page_unported")
+            await refused("to-loose", "derivation_behind")
             same_reply(await oracle("beside"), await served("beside"), "a loose file that no link names")
+            indexed = [rel for rel in loose if rel.startswith("Outside/")]
+            await asyncio.to_thread(index, vault_root, *indexed)
+            async with asyncio.timeout(60):
+                while any([await asyncio.to_thread(underived, vault_root, rel) for rel in indexed]):
+                    await asyncio.sleep(0.05)
+            for name in ("to-loose", "to-both"):
+                same_reply(await oracle(name), await served(name), name)
+            assert "See [[Loose note]]," in (await oracle("to-loose"))["body"]
+            await refused("to-hidden", "page_unported")
+            # Python shows the old title of an edited file until the watcher has seen the edit.
+            (vault_root / "Outside/loose-note.md").write_text(page("Plain.", title="Newer note"), encoding="utf-8")
+            await refused("to-loose", "derivation_behind")
 
             # The title of a page whose derivation has not run is the old one in the catalogue.
             with monkeypatch.context() as parked:

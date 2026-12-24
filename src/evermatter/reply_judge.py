@@ -77,6 +77,61 @@ _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter
     "files_unchecked", "follow", "hash", "incomplete", "message", "pictures", "pictures_unchecked", "ref", "referents",
     "signals", "skill", "skills",
 })
+# The fields of the lookups' replies that no type declares: a folder's overview, the connections of a page, the Sources
+# that hold a web address, what a review finds, a note prepared from its Sources, the trash and the held files, a vocabulary
+# registry, and the map.
+_LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
+    "binary", "bytes", "children_omitted", "counts", "depth", "dirs", "files_direct", "files_recursive", "frontmatter_pct",
+    "junk", "kb", "largest", "markdown", "max_depth_seen", "md_links", "modified", "name_patterns", "oldest_unmodified",
+    "oversized_files", "pattern", "present", "root", "sample_names", "scope_note", "skipped", "sync_conflicts", "totals",
+    "tree", "wikilinks", "zero_byte",
+    "diagnostics", "next_cursor", "outcome", "skipped_entries",
+    "record_kind", "record_path", "row_indices", "sha256", "size",
+    "anchor", "body_line", "candidates", "context", "continuation", "core_vocabulary", "derived_mentions", "exact_matches",
+    "examples", "extensions", "honest_outcomes", "inbound", "line_number", "matched_by", "mentions", "observations", "origin",
+    "proposed_relation", "raw_relation", "raw_target", "recurrence_available", "registry", "registry_status", "scope",
+    "selected_relation", "target", "unregistered_pressure",
+    "captured", "count", "discussion", "holds_content", "keeps_original", "max_upload_bytes", "raw_protected", "same_bytes",
+    "url",
+    "chain_id", "claims", "date", "excerpt", "findings", "from", "lede", "n_versions", "outline", "query", "reason", "row_text",
+    "sections", "span", "summary", "tags", "target_path", "timelines", "to", "topic_anchor", "transition", "versions", "why",
+    "args", "candidate_status", "collection_folder", "domain", "excerpt_scope", "full_source_reads", "import_collection",
+    "include_raw", "outline_markdown", "outline_scope", "preparation_route", "semantic_compilation", "source_excerpts",
+    "source_kind", "suggested_connections", "suggested_note_type", "suggested_sources", "suggested_title", "tool", "warnings",
+    "trash_path", "meta_path", "original_path", "trashed_at", "file_count", "inbound_link_count_at_trash",
+    "force_orphan_used", "force_superseded_used", "allow_curated_used", "orphan_sidecars", "orphan_files",
+    "detected_at", "file", "exists", "store", "resolvable", "not_resolvable_because", "keep_mine_possible", "choices",
+    "item_version", "held_store_revision", "held_sha256", "resolve_with", "returned", "total", "revision",
+    "subject", "content_hash", "effective_digest", "entries", "save", "count_source", "version", "at", "operation",
+    "before_hash", "after_hash", "principal_kind", "principal", "added", "label", "description", "guidance", "parent",
+    "replaced_by", "aliases", "attributes", "verbs", "fields", "fixed_once_saved", "replacement_required",
+    "promotion",
+    "relation_type", "method", "evidence", "relation_label", "bullet", "options", "when_none_is_stated", "field",
+    "cosine", "shared_source", "shared_targets", "unit_ref", "other_unit_ref", "other_anchor", "other_relation",
+    "question", "relation_family", "authoring_units", "units", "matches", "model_suggestions_available", "mutated",
+    "source_path",
+    "available", "seed", "seeds", "documents", "body_truncated", "semantic_blocks", "graph", "provenance",
+    "supersession", "supersedes", "superseded", "superseded_by", "history", "neighborhood", "contradictions",
+    "tension", "truncation", "nodes", "edges", "profile", "included_relation_families", "excluded", "scope_violation",
+    "unregistered", "unit_status", "unit_filter_status", "source_anchor", "source_span", "source_hash", "direction",
+    "referenced_by", "max_nodes", "max_edges", "max_body_chars", "level", "line", "end_line", "start_line",
+    "categories", "kinds", "raw", "relations", "node_key", "src_key", "dst_key", "edge_key", "line_start", "line_end",
+    "metadata", "placeholder", "resolution", "fragment_resolution", "parent_relation", "parent_source_hash",
+    "registry_version", "registry_hash", "registry_findings", "registry_instance", "relation_registry_hash",
+    "relation_findings", "language_registry_hash", "extension_hash", "profile_hash", "entity_type", "entity_family",
+    "entity_type_fingerprint", "core_version", "parser_version", "record_type", "block_kind", "category", "identity",
+    "requested_relations", "resolved_relations", "reasons", "replacement", "terminal_replacement", "schema", "code",
+    "relation", "text",
+    "snapshot", "observed_at", "incoming_edges", "memory_ref", "page_type", "origin_date", "updated_date",
+    "relation_identity", "instance", "definition_key", "family", "presentation_role", "vocabulary", "eligible_nodes",
+    "eligible_edges", "observed_nodes", "observed_edges", "drawn_nodes", "drawn_edges", "ranking_complete", "stage",
+    "limit", "notice", "lag", "degraded",
+    "key", "max_comments", "omitted_candidate_count", "reporting_detail", "vault_id",
+    "arguments", "authored", "canonical", "category_key", "category_raw", "form", "immediate_replacement", "inverse", "match",
+    "object", "occurrence_key", "parent_generation", "predecessors", "requested_relation", "terms",
+    "generation", "schema_version", "no_edge", "prose_link", "op", "resolver_source_kind", "generic", "frontmatter_fields",
+    "evidences", "evidence_paths",
+})
 
 
 @functools.cache
@@ -86,21 +141,29 @@ def _names() -> frozenset[str]:
     from . import (
         commands,
         find_types,
+        list_directory,
+        query_data,
         recall_summary,
         record_formats,
         record_page,
         retrieval_models,
+        traversal_profiles,
     )
+    from .vocabulary import registry_specs
 
     declared = (commands.GetResponse, retrieval_models.FindEnvelope, retrieval_models.PageHit)
     # A packet has no type; its projection keeps these.
     packet = (recall_summary.TOP_LEVEL_KEEP, recall_summary.BLOCK_KEEP, *recall_summary.BLOCK_KEEP.values(),
               recall_summary.ITEM_KEEP)
-    return (TRUTH_FIELDS | _FIELDS).union(
+    made = (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit, list_directory.ListDirectoryResult,
+            list_directory.DirectoryEntry, list_directory.SkippedEntry, query_data.QueryDataResult,
+            query_data.ColumnProfile, traversal_profiles.TraversalProfile)
+    return (TRUTH_FIELDS | _FIELDS | _LOOKUP_FIELDS).union(
         *packet,
+        # What a registry can say of its entries, as each registry declares it.
+        *(spec.attributes for spec in registry_specs().values()),
         *(shape.__annotations__ for shape in declared),
-        (field.name for made in (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit)
-         for field in fields(made)))
+        (field.name for shape in made for field in fields(shape)))
 
 
 def name(key: Any) -> str:

@@ -588,10 +588,21 @@ The engine runs only once the service's owner has switched it on. That takes two
   EVERMATTER_READ_DOOR_RECORD_MEMORY=shadow
   EVERMATTER_READ_DOOR_ASK_MEMORY=shadow
   EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT=shadow
+  EVERMATTER_READ_DOOR_BROWSE_MEMORY=shadow
+  EVERMATTER_READ_DOOR_QUERY_DATASET=shadow
+  EVERMATTER_READ_DOOR_CONNECT_MEMORY=shadow
+  EVERMATTER_READ_DOOR_INSPECT_SOURCE_URL=shadow
+  EVERMATTER_READ_DOOR_REVIEW_MEMORY=shadow
+  EVERMATTER_READ_DOOR_COMPILE_SOURCE=shadow
+  EVERMATTER_READ_DOOR_MANAGE_MEMORY_FILE=shadow
+  EVERMATTER_READ_DOOR_SCHEMA_MEMORY=shadow
+  EVERMATTER_READ_DOOR_VIEWER_MAP=shadow
   ```
 
-  The last four are for page reads, records queries, searches and recalls. A command without its line is off. The launcher
-  and the worker must both be of a release that has the command's setting.
+  The last thirteen are for page reads, records queries, searches, recalls, folders, datasets, the connections of a page, the
+  Sources of a web address, reviews, notes prepared from their Sources, the files of a folder and the trash, vocabulary
+  registries, and the map. A command without its line is off. The launcher and the worker must both be of a release
+  that has the command's setting.
 
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
   `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.
@@ -617,8 +628,8 @@ with the next try or upgrade.
 `blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
 waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
 to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
-searches and recalls, and 1,000 ms (`budget_1000`) for page reads and records queries. `means` names the limit of the
-command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
+searches and recalls, and 1,000 ms (`budget_1000`) for every other command. `means` names the limit of the command,
+and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
 limit is under one second and not above that of `worker`.
 
 1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
@@ -630,10 +641,10 @@ limit is under one second and not above that of `worker`.
    curl -fsS --unix-socket "$socket" -d 'withdraw read_memory' http://localhost/internal/read-door
    ```
 
-   `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
-   are `record_memory`, `ask_memory` and `activate_context`. The answer lists the command under `withdrawn`. This holds
-   after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
-   wrong reply.
+   `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. Each other command is the end
+   of its setting's name in small letters, such as `record_memory`. The answer lists the command under `withdrawn`. This
+   holds after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms
+   a wrong reply.
 
    The next release starts with that command in the shadow, although its setting says `on`. It serves the command once
    `blocks_a_switch` for that release is empty, or once you post the name (step 3). Until then the status names the

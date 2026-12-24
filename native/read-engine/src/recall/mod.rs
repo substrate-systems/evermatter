@@ -33,6 +33,7 @@ mod tokens;
 mod turn;
 mod units;
 mod work;
+pub(crate) use work::methods;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -53,6 +54,7 @@ use crate::store::{Control, Window, STORE_FILE};
 use anchors::Anchors;
 use asked::{Asked, Bounds, Host, Token};
 pub use catalogue::World;
+pub(crate) use day::records::call::spell;
 use catalogue::Row;
 use conversation::Conversation;
 use leads::{Basis, Meaning};

@@ -207,7 +207,7 @@ impl<'a> Links<'a> {
     }
 
     /// Whether a row of a collection left this path, by which a link still names it (`aliases.retired_spellings`).
-    fn retired(&self, key: &str) -> Result<bool, Reason> {
+    pub fn retired(&self, key: &str) -> Result<bool, Reason> {
         let joined = format!("{}{key}", self.reader.state.vault.managed_prefix);
         self.reader
             .conn

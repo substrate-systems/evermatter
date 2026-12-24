@@ -20,7 +20,7 @@ use crate::read::{self, Identity, Reader};
 use crate::records::header_value;
 use crate::sha256;
 use crate::silence::Silence;
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 use super::behind::Behind;
 use super::excerpt::Text;
@@ -331,7 +331,7 @@ impl<'a> Pages<'a> {
         // The same newlines as `vault.markdown_lf`.
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let Some((front, _)) = read::split_frontmatter(&text) else { return Ok((None, hash)) };
-        let front = yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+        let front = yaml::parse(front).map_err(|_| Reason::PageUnported)?;
         Ok(match read::identity(&front, &self.reader.state.names.identity_keys)? {
             Identity::Valid(id) => (Some(id), hash),
             Identity::Missing => (None, hash),
@@ -534,7 +534,7 @@ impl<'a> Pages<'a> {
     pub fn written_title(&self, path: &str) -> Result<Option<String>, Reason> {
         let parsed = |text: &str| {
             let (front, _) = read::split_frontmatter(text).ok_or(Reason::PageUnported)?;
-            let front = yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+            let front = yaml::parse(front).map_err(|_| Reason::PageUnported)?;
             Ok(match front.get("title") {
                 Some(Y::Str(title)) => Some(title.clone()),
                 _ => None,

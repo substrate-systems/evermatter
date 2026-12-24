@@ -25,6 +25,21 @@ Until Python's core paths retire, Python MAY hand the core facts of its own proc
 - **WHEN** the core lists the owner's collections, and Python hands it the count of notes that wait for a row
 - **THEN** the core reads and orders the collections itself, and the release step decides on the finished reply
 
+### Requirement: A page that only decides a reply is released by the governance
+
+The core SHALL name a record of each page and collection that its reply shows or gives a number for, and the door SHALL decide each again before it leaves. A page that only decided the reply needs no record. For it the door SHALL take the digest of the vault's governance when the call begins and compare it at the release. If it changed, Python SHALL serve the request. Until the policy kernel is in the core, no caller from whom anything may be withheld SHALL get a reply that the core computed.
+
+#### Scenario: A page that is only counted is withheld during the read
+
+- **GIVEN** a page that the reply does not list: the core counts it, it took a place in a ranking, or a chain did not reach it
+- **WHEN** a rule that withholds this page lands after the core read it and before the reply leaves
+- **THEN** the door does not release the reply, and Python serves the request under the new rule
+
+#### Scenario: A caller with rules
+
+- **WHEN** a caller from whom a rule, a ceiling or an ended session may withhold a page asks for a read, a search, a recall or a lookup
+- **THEN** Python serves the request, and the caller gets nothing that the core computed
+
 ### Requirement: The worker names what is due until the core can
 
 Until Python's core paths retire, `recall_context` MAY take the rows of `relevant_due_refs` from the read door, which answers from its copy of the worker's list. A recall MUST NOT ask the worker for them. When the rows come late, or do not cover the recall's store snapshot, the core MUST refuse the whole request by name. It MUST NOT leave the block out for that reason.

@@ -4,7 +4,8 @@ The engine reads the collection store through a window that the worker grants. T
 (`read_door_serve._ask`), one case at a time, so the frame here is the frame of a served read. This module reports the
 engine's reply as the door would send it on, with its revision. A recall runs the whole served flow
 (`read_door_serve._serve`), because the door adds more to the engine's packet than it does to any other reply: a
-receipt, the served context, a log row, and the short form that the caller asked for.
+receipt, the served context, a log row, and the short form that the caller asked for. So does a lookup, whose reply the
+surface still words with the public names of the calls and the pages.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from evermatter import (
     find_results,
     memory_refs,
     read_door,
+    read_door_names,
     read_door_serve,
     read_door_state,
     read_engine_client,
@@ -44,6 +46,7 @@ from evermatter import vault as vault_module
 from evermatter.collection_store import connection, schema
 from evermatter.governance import principal
 from evermatter.read_door_process import DOOR
+from evermatter.vocabulary import instances, registry_specs
 
 # The surface that serves the public tools: which spelling a reply uses for its links depends on it.
 _PUBLIC = capabilities.ActiveSurfaceDescriptor(
@@ -51,6 +54,7 @@ _PUBLIC = capabilities.ActiveSurfaceDescriptor(
 # The commands whose reads the door gives to an engine, by the engine's name for the operation. It serves no other.
 _COMMANDS = {op: SimpleNamespace(name=name) for name, (op, _) in read_door_serve._OPERATIONS.items()}  # noqa: SLF001
 SERVED = frozenset(_COMMANDS)
+_LOOKUPS = frozenset(op for op, command in _COMMANDS.items() if command.name in read_door.LOOKUPS)
 # How long a case may take past the door's own bound: a loaded machine is not a difference between two replies.
 SPARE_SECONDS = 5.0
 GRANT_EPOCH = 1
@@ -76,7 +80,9 @@ def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]
     """The values by which Python's ``reply`` can name each page when it leaves the path out.
 
     That is the index's reference, a collection's identity in the store, as a reference or by itself, the reference of a
-    row of the collection, and each text of the reply with a link that Python resolves to the page.
+    row of the collection, and each text of the reply with a link that Python resolves to the page. An overview names a
+    file by its place below the folder, or by its name beside the folder's place. A reply about a registry names the
+    owner's page of it by the registry's subject.
     """
     names = {path: [ref] if ref else [] for path, ref in memory_refs.ReferenceIndex(vault).refs_for_paths(paths).items()}
     with closing(sqlite3.connect(f"file:{connection.store_path(vault)}?mode=ro", uri=True, timeout=5)) as link:
@@ -92,6 +98,17 @@ def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]
             path = f"{page.partition('#')[0]}.md"
             if unresolved is None and path in names:
                 names[path].append(text)
+    if isinstance(reply, dict) and "tree" in reply:
+        for told, name in read_door_names.named(reply, read_door_names.FORMS[read_door.FOLDER]):
+            place = f"{told.under}{name}" if told is not None and told.what == read_door_names.BELOW.what else None
+            path = f"{reply['root']}/{place}".lstrip("/")
+            if place is not None and path in names:
+                names[path] += [place, place.rpartition("/")[2]]
+    subject = reply.get("subject") if isinstance(reply, dict) else None
+    if isinstance(subject, str) and (spec := registry_specs().get(subject)) is not None:
+        path = instances.selected_overlay(vault, spec)
+        if path in names:
+            names[path].append(subject)
     return names
 
 
@@ -127,6 +144,15 @@ def _slot(_command: str, vault: Path) -> Iterator[tuple[read_gate.Window, read_g
     """What the door reads under, as ``read_door_serve._slot`` gives it to the door's process."""
     with _opened(vault) as (window, lease), mock.patch.object(DOOR, "link", SimpleNamespace(lease=lease)):
         yield window, lease
+
+
+def _words(part: Any) -> Iterator[str]:
+    """Each text in the arguments of a call."""
+    if isinstance(part, str):
+        yield part
+    elif isinstance(part, (dict, list)):
+        for value in part.values() if isinstance(part, dict) else part:
+            yield from _words(value)
 
 
 async def _called(
@@ -249,14 +275,21 @@ class Engine:
     async def ask(self, op: str, leaf: dict[str, Any], call: Callable[[], Awaitable[Any]]) -> Answer:
         """The engine's answer to the owner, the only caller whose reads the door gives to an engine.
 
-        A recall, and a search whose hits the door packs, are asked through ``call``, the server's own call of the tool.
+        A recall, a lookup, and a search whose hits the door packs, are asked through ``call``, the server's own call of
+        the tool. A lookup's record without a part stands for a page that decided something and that the reply need not
+        name, so Python's reply cannot be asked for it. So does the page that the call itself names, such as the one that
+        links are suggested for. The parity test of its operation compares those.
         """
-        if op != "recall" and not leaf.get("deep"):
+        if op != "recall" and op not in _LOOKUPS and not leaf.get("deep"):
             return self._asked(op, leaf)
         try:
             answer, reply = await _called(self._client, op, call)
         except read_door_serve.Pass as passed:
             return Answer("fallback", passed.reason, None, [], [], None, {})
+        if op in _LOOKUPS:
+            named = set(_words(leaf))
+            answer = replace(answer, records=[record for record in answer.records if record["path"] not in named
+                                              and (record["fragment"] or record.get("whole"))])
         return _answered(answer, reply)
 
     def _asked(self, op: str, leaf: dict[str, Any]) -> Answer:

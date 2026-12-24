@@ -736,17 +736,31 @@ def _access_frame(root: Path) -> dict[str, Any]:
     return {"file": file, "harmless": list(stamp) if harmless else None}
 
 
+def _history_frame(root: Path) -> dict[str, Any]:
+    """Where a page's log entries and kept versions are, and which of the versions Python shows."""
+    from . import compiled_history, kbdir, record_history
+    from .governance import egress
+
+    return {
+        "log": kbdir.managed_join("log.md"),
+        "kept": compiled_history.history_root(),
+        "page": record_history.PAGE_DEFAULT,
+        "entry_version": compiled_history.ENTRY_VERSION,
+        "fold": compiled_history.FOLD_OPERATION,
+        "names_closed": egress.name_lookup_required(root),
+    }
+
+
 def read_frame_state(
-    vault_root: str | os.PathLike[str], *, surface_kind: str = "mcp", units: bool = False,
+    vault_root: str | os.PathLike[str], *, surface_kind: str = "mcp", units: bool = False, history: bool = False,
 ) -> dict[str, Any]:
     """The frame's ``state.read``: the configuration and constants a page read decides by.
 
     Each value comes from the function or constant the worker's own read uses, so the two cannot drift
     apart; ``native/read-engine/src/read.rs`` names what it does with each. ``units`` adds the vocabulary of a
-    read that asks for the units of a page (``read_engine_unit_state.wanted``).
+    read that asks for the units of a page (``read_engine_unit_state.wanted``), and ``history`` what a read of a page's
+    history goes by (`_history_frame`).
     """
-    import hashlib
-    from importlib import resources
 
     from . import (
         capabilities,
@@ -771,6 +785,7 @@ def read_frame_state(
         skill_block,
         skill_files,
         source_corrections,
+        source_coverage,
         vault,
         vault_skills,
     )
@@ -781,7 +796,6 @@ def read_frame_state(
     root = Path(vault_root)
     managed = kbdir.managed_root(root)
     bound = kbdir.bound()
-    pack = resources.files("evermatter").joinpath("vocabulary", "packs", "core", note_types.PACK).read_bytes()
     descriptors = [
         descriptor
         for descriptor in reserved_paths.internal_state_registry()
@@ -838,6 +852,7 @@ def read_frame_state(
             "frames": scene_frames.FRAMES_DIR_SUFFIX,
             "protected_prefix": raw_protection.PREFIX,
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
+            "capture": source_coverage.CAPTURE_HEADING,
             "window": extraction_parts.WINDOW_CHARS,
             "passage": find_parts.MAX_PASSAGE_CHARS,
             "ends": [preserve.SIDECAR_PRESERVED_NOTES_SENTINEL, preserve.SIDECAR_ARTIFACT_SENTINEL],
@@ -851,10 +866,20 @@ def read_frame_state(
         },
         "skills": {
             "follow": skill_block.FOLLOW,
-            "mode": vault_skills.MODE_DEFAULT,
+            "linked_explicit": skill_block.LINKED_EXPLICIT_ONLY,
+            "explicit_only": skill_block.EXPLICIT_ONLY,
+            "switched_off": skill_block.SWITCHED_OFF,
             "mode_change": skill_block.MODE_CHANGE,
-            # A key that is there may give the skill another mode, whatever its value.
-            "mode_keys": [vault_skills.DISABLE_MODEL_INVOCATION, vault_skills.USER_INVOCABLE, vault_skills.STATUS],
+            "modes": {
+                "default": vault_skills.MODE_DEFAULT,
+                "explicit": vault_skills.MODE_EXPLICIT_ONLY,
+                "agent": vault_skills.MODE_AGENT_ONLY,
+                "disabled": vault_skills.MODE_DISABLED,
+            },
+            "model_key": vault_skills.DISABLE_MODEL_INVOCATION,
+            "user_key": vault_skills.USER_INVOCABLE,
+            "status_key": vault_skills.STATUS,
+            "statuses": read_engine_unit_state.statuses(root),
             "links": skill_block.MAX_LINKS,
             "files": {
                 "listed": skill_files.BLOCK_FILES,
@@ -864,7 +889,7 @@ def read_frame_state(
             },
         },
         "registry": {
-            "note_types": hashlib.sha256(pack).hexdigest(),
+            "raw_types": list(note_types.Basis(root).keys(note_types.raw)),
         },
         "refuse_keys": list(UNPORTED_FRONTMATTER_KEYS),
         "refuse_header_keys": list(UNPORTED_HEADER_KEYS),
@@ -877,6 +902,7 @@ def read_frame_state(
             "prefixes": list(vault.VAULT_SCAN_SKIP_DIR_PREFIXES),
         },
         "units": read_engine_unit_state.state(root) if units else None,
+        "history": _history_frame(root) if history else None,
     }
 
 
