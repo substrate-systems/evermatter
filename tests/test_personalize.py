@@ -197,5 +197,6 @@ def test_a_file_that_cannot_be_used_is_never_replaced(tmp_path):
     """Catches a merge that reads one folder name as letters, or that writes over rules it could not understand."""
     assert yaml.safe_load(p.merge_access_yaml("excluded: Knowledge Base/Diary\n", ["New"], [])) == {
         "readonly": ["New"], "excluded": ["Diary"]}
-    with pytest.raises(access_module.AccessFileError):
-        p.merge_access_yaml("- Diary\n", ["New"], [])
+    for text in ("- Diary\n", "excluded: [\n", "excluded:\n  - Diary\n  - #Inbox\n"):
+        with pytest.raises(p.PersonalizeError, match="nothing was written"):
+            p.merge_access_yaml(text, ["New"], [])

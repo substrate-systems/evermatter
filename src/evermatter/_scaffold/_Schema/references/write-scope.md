@@ -107,9 +107,9 @@ excluded:          # hidden from search and embeddings, and unwritable
   genuinely private material.
 - The server reloads the file on the next call, so no restart is needed.
 - One folder name may stand in place of a list. A folder name is read as text, so `No` or `2024` needs no quotes.
-- A file that cannot be read or understood changes nothing: the rules that were read last stay in force, and with
-  none the file has no effect. Each reply then carries `access_warning`. Tell the user what it says at once, because
-  a folder that they meant to hide may be open.
+- A slip in the file opens nothing that was closed: the rules that were read last stay in force beside each entry
+  that can be read. Each reply then carries `access_warning`. Tell the user what it says at once, because a folder
+  that they meant to hide may be open.
 - `init` does not ship the file. Without it, only `Sources/` and `Evidence/` (append-only) differ from
   ordinary read-write. `evermatter personalize` (CLI only) generates a starter policy from a scan of the vault.
 - Resolution order for any path: `excluded`, then `readonly`, then append-only (`Sources/`, `Evidence/`), then

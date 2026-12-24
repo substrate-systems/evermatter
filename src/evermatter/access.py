@@ -30,6 +30,7 @@ import functools
 import hashlib
 import json
 import logging
+import posixpath
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -38,7 +39,7 @@ from pathlib import Path
 
 import yaml
 
-from .kbdir import Layout, managed_root, managed_split, managed_split_parts
+from .kbdir import Layout, kb_dirname, managed_root, managed_split, managed_split_parts
 
 log = logging.getLogger(__name__)
 
@@ -97,13 +98,23 @@ class PublicationPolicySnapshot:
     fingerprint: str
 
 
-class AccessFileError(ValueError):
-    """The bytes of `_access.yaml` declare no tiers that can be read. The text names the fault for the owner."""
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """What the bytes of `_access.yaml` declare: every entry that can be read, and the first fault, if any.
+
+    The fault is text for the owner. It names a line and quotes nothing. `whole` says that the tiers hold every entry,
+    so that an unknown key is the only fault. `parsed` is False when the bytes are no YAML text at all.
+    """
+
+    tiers: dict[str, list[str]]
+    fault: str | None = None
+    whole: bool = True
+    parsed: bool = True
 
 
 @dataclass(frozen=True, slots=True)
 class _Fault:
-    """Why the file as it is now does not decide, for the owner, and the state that decides instead.
+    """Why the file as it is now does not decide alone, for the owner, and the state that decides.
 
     `signature` is the file's own stat when its bytes were read, so the next call reads them again only after a change.
     """
@@ -217,7 +228,7 @@ def policy_file_stamp(vault_root: Path) -> _PolicySignature | str:
 def _publication_policy_evidence(
     vault_root: Path,
 ) -> tuple[PublicationPolicySnapshot, dict[str, list[str]] | None] | None:
-    """The identity and tiers of the bytes on disk; no tiers when they are not understood and no good read is kept."""
+    """The identity and tiers of the bytes on disk; no tiers when nothing in them reads and no good read is kept."""
     root = Path(vault_root)
     path = access_config_path(root)
     try:
@@ -237,13 +248,9 @@ def _publication_policy_evidence(
     except (OSError, ValueError):
         return None
     # The same identity as `policy_fingerprint`: a recall checkpoint is published only while the two agree.
-    try:
-        tiers = parse_config(raw)
-        fingerprint = _identity(raw, tiers)
-    except AccessFileError:
-        kept = _last_good(root, str(path))
-        fingerprint, tiers = (kept[1], kept[2]) if kept is not None else (hashlib.sha256(raw).hexdigest(), None)
-    return PublicationPolicySnapshot(_bound_to_areas(fingerprint)), tiers
+    fingerprint, tiers, reading, kept = _decided(root, str(path), raw)
+    known = reading.parsed or kept
+    return PublicationPolicySnapshot(_bound_to_areas(fingerprint)), tiers if known else None
 
 
 def _policy_signature(path: Path) -> _PolicySignature:
@@ -278,11 +285,29 @@ def _last_good(vault_root: Path, key: str) -> tuple[_PolicySignature, str, dict[
 
     try:
         raw = (state_paths.vault_state_dir(vault_root) / KEPT_RULES_FILENAME).read_bytes()
-        tiers = parse_config(raw)
     except (OSError, ValueError):
         return None
-    _CACHE[key] = kept = (_KEPT, _identity(raw, tiers), tiers)
+    reading = read_config(raw)
+    if reading.fault is not None:
+        return None
+    _CACHE[key] = kept = (_KEPT, _identity(raw, reading.tiers), reading.tiers)
     return kept
+
+
+def _decided(vault_root: Path, key: str, raw: bytes) -> tuple[str, dict[str, list[str]], Reading, bool]:
+    """The identity and tiers in force beside these bytes, what they say, and whether kept rules had a part.
+
+    Bytes without a fault decide alone. Beside a fault a folder stays closed that either the last good rules or an
+    entry that reads closes, so a slip opens nothing that was closed.
+    """
+    reading = read_config(raw)
+    if reading.fault is None:
+        return _identity(raw, reading.tiers), reading.tiers, reading, False
+    kept = _last_good(vault_root, key)
+    if kept is None:
+        return _identity(raw, reading.tiers), reading.tiers, reading, False
+    tiers = {name: list(dict.fromkeys([*kept[2][name], *reading.tiers[name]])) for name in reading.tiers}
+    return (kept[1] if tiers == kept[2] else _identity(raw, tiers)), tiers, reading, True
 
 
 def _keep(vault_root: Path, raw: bytes) -> None:
@@ -322,19 +347,21 @@ def _unread(vault_root: Path, key: str, error: OSError) -> _PolicyState:
 
 
 def unread_rules(vault_root: Path) -> str | None:
-    """What the owner must know while the rules in `_access.yaml` are not the ones in force, else None."""
+    """What the owner must know while `_access.yaml` does not decide alone, else None."""
     unbounded_policy_state(vault_root)
     fault = _FAULTS.get(str(access_config_path(vault_root)))
     return None if fault is None else fault.text
 
 
-def parse_config(raw: bytes) -> dict[str, list[str]]:
-    """The tiers that the bytes of `_access.yaml` declare, each entry relative to the managed root.
+def read_config(raw: bytes) -> Reading:
+    """Read the bytes of `_access.yaml`. Each entry is relative to the managed root.
 
     A name is the text that its author wrote: a folder called `No` or `1.10` is no boolean and no number. One name in
-    place of a list is a list of one, and a tier that is written twice holds both lists. Bytes that say anything else
-    raise `AccessFileError`, because an entry that is passed over leaves a folder open that its author closed.
+    place of a list is a list of one, the names that a mapping lists count like list entries, and a tier that is
+    written twice holds both. Whatever else the bytes say is a fault, because an entry that is passed over leaves a
+    folder open that its author closed. The entries beside a fault are still read.
     """
+    tiers = _empty_policy()
     try:
         loader = yaml.SafeLoader(raw.decode("utf-8"))
         try:
@@ -343,26 +370,58 @@ def parse_config(raw: bytes) -> dict[str, list[str]]:
                 loader.flatten_mapping(document)
         finally:
             loader.dispose()
-    except UnicodeError as error:
-        raise AccessFileError("it is not UTF-8 text") from error
+    except UnicodeError:
+        return Reading(tiers, "it is not UTF-8 text", whole=False, parsed=False)
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None)
-        raise AccessFileError("it is not valid YAML" + (f" (line {mark.line + 1})" if mark else "")) from error
-    tiers = _empty_policy()
+        return Reading(tiers, "it is not valid YAML" + (f" (line {mark.line + 1})" if mark else ""), whole=False, parsed=False)
     if document is None or _is_null(document):
-        return tiers
+        return Reading(tiers)
     if not isinstance(document, yaml.MappingNode):
-        raise AccessFileError("it must name the folders under `readonly:` or `excluded:`")
+        return Reading(tiers, "it must name the folders under `readonly:` or `excluded:`", whole=False)
+    faults: list[str] = []
+    whole = True
     for name, value in document.value:
-        if not isinstance(name, yaml.ScalarNode) or name.value not in tiers or _is_null(value):
+        if not isinstance(name, yaml.ScalarNode) or name.value not in tiers:
+            faults.append(f"line {name.start_mark.line + 1} is neither `readonly:` nor `excluded:`")
             continue
-        for entry in value.value if isinstance(value, yaml.SequenceNode) else [value]:
-            if not isinstance(entry, yaml.ScalarNode):
-                line = entry.start_mark.line + 1
-                raise AccessFileError(f"`{name.value}` must be a list of folder names (line {line})")
-            if not _is_null(entry):
+        for entry in [] if _is_null(value) else _names(value):
+            fault = _entry_fault(entry, alone=entry is value)
+            if fault is not None:
+                faults.append(f"line {entry.start_mark.line + 1} {fault}")
+                whole = False
+            if isinstance(entry, yaml.ScalarNode) and not _is_null(entry):
                 tiers[name.value].append(_entry(entry.value))
-    return tiers
+    return Reading(tiers, faults[0] if faults else None, whole)
+
+
+def _names(node: yaml.Node) -> list[yaml.Node]:
+    """The entries of a tier: its items, the keys of a mapping, or the one name that stands in place of a list."""
+    if isinstance(node, yaml.MappingNode):
+        # `Personal: [Diary]` means a tree to its author. The whole of `Personal` closes, and the list is the fault.
+        return [part for key, value in node.value
+                for part in ([key] if isinstance(value, yaml.ScalarNode) else [key, value])]
+    if isinstance(node, yaml.SequenceNode):
+        return [part for item in node.value
+                for part in (_names(item) if isinstance(item, yaml.MappingNode) else [item])]
+    return [node]
+
+
+def _entry_fault(entry: yaml.Node, *, alone: bool) -> str | None:
+    """Why this entry may not close the folder that its author meant, else None."""
+    if not isinstance(entry, yaml.ScalarNode):
+        return "is a list inside a list"
+    if _is_null(entry) or not _entry(entry.value):
+        return "names no folder"
+    if not entry.tag.startswith("tag:yaml.org,2002:"):
+        return "starts with `!`; put the name in quotes"
+    if entry.start_mark.line != entry.end_mark.line or (alone and "," in entry.value):
+        return "reads as one folder name; write each folder on its own line after a dash"
+    if "*" in entry.value:
+        return "holds a `*`, which matches nothing; name the folder alone"
+    if _slashes(entry.value).casefold() == kb_dirname().casefold():
+        return "names the whole managed folder; name a folder inside it"
+    return None
 
 
 def _is_null(node: yaml.Node) -> bool:
@@ -371,7 +430,8 @@ def _is_null(node: yaml.Node) -> bool:
 
 def _entry(value: str) -> str:
     """One authored folder without the managed folder in front, which the author may write in any letter case."""
-    path = _slashes(value)
+    path = posixpath.normpath(_slashes(value))
+    path = "" if path == "." else path
     inside = managed_split(path, key=str.casefold, layout=Layout.NESTED)
     return path if inside is None else inside
 
@@ -388,10 +448,14 @@ def _identity(raw: bytes, tiers: dict[str, list[str]]) -> str:
     Every other file keeps the hash of its bytes, and its indexes.
     """
     plain = hashlib.sha256(raw).hexdigest()
-    before = yaml.safe_load(raw)
+    try:
+        before = yaml.safe_load(raw)
+    except (yaml.YAMLError, ValueError):
+        before = None
     before = before if isinstance(before, dict) else {}
     lists = {name: before.get(name) or [] for name in tiers}
-    if all(isinstance(lists[name], list) and [_slashes(str(x)) for x in lists[name]] == tiers[name] for name in tiers):
+    if all(isinstance(lists[name], (list, dict)) and [_slashes(str(x)) for x in lists[name]] == tiers[name]
+           for name in tiers):
         return plain
     return hashlib.sha256(f"{plain}\0{json.dumps(tiers, sort_keys=True)}".encode()).hexdigest()
 
@@ -402,10 +466,11 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     An ABSENT file is a real state carrying the stable ``missing`` identity:
     only the built-in defaults apply. A stat/read ERROR is not a state — it is
     a transient failure, and is resolved by :func:`_degraded_state` rather than
-    by installing (or caching) an empty policy. Bytes that cannot be understood
-    leave the last good rules in force. With none kept they give no rules, so
-    that a first slip neither empties every index nor shuts out an owner who
-    cannot edit the file. Each of these is told to the owner (`unread_rules`).
+    by installing (or caching) an empty policy. Bytes with a fault leave the
+    last good rules in force beside every entry that reads (`_decided`). With no
+    rules kept those entries apply alone, so that a first slip neither empties
+    every index nor shuts out an owner who cannot edit the file. Each of these
+    is told to the owner (`unread_rules`).
     """
     bound = _BOUND_ACCESS_POLICY.get()
     if bound is not None and Path(vault_root) == bound[0]:
@@ -414,7 +479,9 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     key = str(path)
     try:
         signature = _policy_signature(path)
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if path.is_symlink():  # A link whose target is gone is a file that cannot be opened, not a file that nobody made.
+            return _unread(vault_root, key, error)
         _CACHE.pop(key, None)
         _FAULTS.pop(key, None)
         return MISSING_POLICY_FINGERPRINT, _empty_policy(), False
@@ -449,19 +516,14 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
             error,
         )
         return _unread(vault_root, key, error)
-    try:
-        tiers = parse_config(raw)
-    except AccessFileError as error:
-        log.warning("could not understand %s: %s", path.name, error)
-        kept = _last_good(vault_root, key)
-        if kept is not None:
-            after, state = "The rules that were read last stay in force.", (kept[1], kept[2], False)
-        else:
-            after = "It hides and protects no folder until it is corrected."
-            state = (hashlib.sha256(raw).hexdigest(), _empty_policy(), False)
-        _FAULTS[key] = _Fault(f"{ACCESS_FILENAME} cannot be used: {error}. {after}", state, signature)
-        return _bound_to_areas(state[0]), state[1], state[2]
-    fingerprint = _identity(raw, tiers)
+    fingerprint, tiers, reading, kept = _decided(vault_root, key, raw)
+    if reading.fault is not None:
+        log.warning("%s has a fault: %s", path.name, reading.fault)
+        after = ("The rules that were read last stay in force, beside each entry that can be read." if kept else
+                 "Only the entries that can be read apply." if any(tiers.values()) else
+                 "It hides and protects no folder until it is corrected.")
+        _FAULTS[key] = _Fault(f"{ACCESS_FILENAME} has a fault: {reading.fault}. {after}", (fingerprint, tiers, False), signature)
+        return _bound_to_areas(fingerprint), tiers, False
     if cached is None or cached[1] != fingerprint:
         _keep(vault_root, raw)
     _CACHE[key] = (signature, fingerprint, tiers)

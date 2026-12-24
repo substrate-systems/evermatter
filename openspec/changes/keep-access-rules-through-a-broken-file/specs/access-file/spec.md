@@ -1,38 +1,49 @@
 ## ADDED Requirements
 
 ### Requirement: An access file entry means what its author wrote
-The system SHALL read each entry of `readonly` and `excluded` in `_access.yaml` as the text of a folder path below the managed root. An entry SHALL mean the same with and without the managed folder's name in front, in any letter case. One name in place of a list SHALL be a list of one, and a tier that is written twice SHALL hold the entries of both.
+The system SHALL read each entry of `readonly` and `excluded` in `_access.yaml` as the text of a folder path below the managed root. An entry SHALL mean the same with and without the managed folder's name in front, in any letter case. One name in place of a list SHALL be a list of one, the names in a mapping SHALL count like list entries, and a tier that is written twice SHALL hold the entries of both.
 
 #### Scenario: An entry starts with the managed folder's name
 - **WHEN** the file says `excluded: [Knowledge Base/Diary]`
 - **THEN** every page below `Knowledge Base/Diary/` is excluded, as with `excluded: [Diary]`
 
 #### Scenario: A folder name looks like another type
-- **WHEN** an entry is a folder called `No` or `1.10`, without quotes
+- **WHEN** an entry is a folder called `No`, `1.10` or `2024-31-12`, without quotes
 - **THEN** the pages of that folder are excluded
 
 #### Scenario: The same bytes now hide more
 - **WHEN** a file hides pages that an earlier release left open
 - **THEN** its identity differs from the one that the earlier release gave it, so no index of that release counts as current
 
-### Requirement: A broken access file never widens what is open
-The system SHALL keep the last good rules in force while `_access.yaml` cannot be read or understood, also after a restart. With no good rules kept, a file that cannot be opened SHALL hide every page, and a file that is not understood SHALL have no effect.
+### Requirement: A fault in the access file opens nothing that was closed
+Whatever `_access.yaml` says beyond entries of `readonly` and `excluded` SHALL be a fault, an unknown key and an entry that names no folder included. While the file has a fault, the system SHALL keep closed each folder that either the last good rules or a readable entry of the file closes, also after a restart. With no good rules kept, the readable entries SHALL apply alone.
 
 #### Scenario: A slip while editing
-- **WHEN** a file that hides a folder is saved with YAML that does not parse
+- **WHEN** a file that hides a folder is saved with YAML that does not parse, or with `exclude:` in place of `excluded:`
 - **THEN** the folder stays hidden, before and after a restart of the service
 
+#### Scenario: One bad entry beside good ones
+- **WHEN** a vault with no kept rules has a file with one entry that cannot be read
+- **THEN** the other entries of both tiers apply
+
 #### Scenario: The file is corrected
-- **WHEN** the file is understood again
-- **THEN** its rules replace the kept ones on the next call
+- **WHEN** the file has no fault again
+- **THEN** its rules alone apply on the next call
 
-### Requirement: The owner hears that the access file is not in force
-While `_access.yaml` is not the rules in force, each result object that the owner's assistant receives SHALL have an `access_warning` that names the fault and the rules that apply, and `evermatter doctor` SHALL fail with the same text. The text SHALL quote nothing from the file. No other caller SHALL receive the field.
+### Requirement: An access file that cannot be opened hides pages, not rules
+A file that exists and cannot be opened, a link whose target is gone included, SHALL leave the last good rules in force. With no good rules kept it SHALL hide every page.
 
-#### Scenario: The owner searches beside a broken file
+#### Scenario: The file's permissions are lost
+- **WHEN** the file cannot be opened and no good rules are kept
+- **THEN** every page is excluded, and the owner's refusals say why
+
+### Requirement: The owner hears that the access file has a fault
+While `_access.yaml` has a fault or cannot be opened, each result object and each refusal that the owner's assistant receives over MCP, and each successful REST result object, SHALL have an `access_warning` that names the fault and the rules that apply, and `evermatter doctor` SHALL fail with the same text. The text SHALL quote nothing from the file. No other caller SHALL receive the field.
+
+#### Scenario: The owner searches beside a file with a fault
 - **WHEN** the owner's assistant searches while the file does not parse
 - **THEN** the result has an `access_warning` that names the line and says which rules apply
 
-#### Scenario: A guest searches beside a broken file
+#### Scenario: A guest searches beside a file with a fault
 - **WHEN** another caller searches at the same time
 - **THEN** the result has no `access_warning`

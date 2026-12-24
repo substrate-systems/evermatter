@@ -28,7 +28,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-
 from .. import (
     access,
     document_containers,
@@ -336,10 +335,10 @@ def _load_access(root: Path) -> tuple[str, dict[str, list[str]], str, str | None
         return STATE_NONE, nothing, f"no {access.ACCESS_FILENAME}", None
     except OSError as error:
         return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} could not be read: {type(error).__name__}", None
-    try:
-        return STATE_EVALUATED, access.parse_config(raw), access.ACCESS_FILENAME, hashlib.sha256(raw).hexdigest()
-    except access.AccessFileError as error:
-        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} did not parse: {error}", None
+    reading = access.read_config(raw)
+    if reading.fault is not None:
+        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} did not parse: {reading.fault}", None
+    return STATE_EVALUATED, reading.tiers, access.ACCESS_FILENAME, hashlib.sha256(raw).hexdigest()
 
 
 def _basis(

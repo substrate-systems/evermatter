@@ -1080,10 +1080,12 @@ def agent_refusal_result(
     Every refusal that reaches the MCP surface passes here, so this is where it gains the
     request's service notice.
     """
-    from . import agent_refusal, cli_ops
+    from . import agent_refusal, cli_ops, serving_vault
+    from .governance import principal as principal_module
 
     detail = arguments.get("response_detail") or default_detail
-    return with_service_notice(with_store_block(agent_refusal.reply(
+    # While the access file cannot be opened every page is hidden, so a refusal is what the owner sees first.
+    return with_access_warning(with_service_notice(with_store_block(agent_refusal.reply(
         refusal,
         error if error is not None else ValueError(refusal.get("message")),
         command=command_name,
@@ -1092,7 +1094,7 @@ def agent_refusal_result(
         write=write,
         full=detail == "full",
         envelope=cli_ops.envelope(False, error=dict(refusal)),
-    )))
+    ))), principal_module.effective_principal(), serving_vault.bound_root())
 
 
 def _published_defaults(visible: Iterable[inspect.Parameter]) -> dict[str, typing.Any]:
@@ -1997,7 +1999,7 @@ def with_disk_warning(result: typing.Any, command_name: str, principal: typing.A
     return {key: item for key, item in result.items() if key != "disk_warning"} | {"disk_warning": line}
 
 
-def with_access_warning(result: typing.Any, principal: typing.Any, vault_root: Path) -> typing.Any:
+def with_access_warning(result: typing.Any, principal: typing.Any, vault_root: Path | None) -> typing.Any:
     """`result` with `access_warning` as a field while the owner's `_access.yaml` is not the rules in force.
 
     Every reply to the owner carries it, because each one may show a page that the file was meant to hide, or miss one
@@ -2006,9 +2008,13 @@ def with_access_warning(result: typing.Any, principal: typing.Any, vault_root: P
     from . import access
     from .governance import principal as principal_module
 
-    if not isinstance(result, dict) or principal.audience_id != principal_module.OWNER_AUDIENCE:
+    if not isinstance(result, dict) or vault_root is None or principal.audience_id != principal_module.OWNER_AUDIENCE:
         return result
-    line = access.unread_rules(vault_root)
+    try:
+        line = access.unread_rules(vault_root)
+    except Exception:  # noqa: BLE001 - a write may have committed, so its reply must not fail for the line
+        _log.warning("the access warning could not be built", exc_info=True)
+        return result
     if line is None:
         return result
     return {key: item for key, item in result.items() if key != "access_warning"} | {"access_warning": line}
