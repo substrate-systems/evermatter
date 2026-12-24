@@ -437,3 +437,15 @@ def test_a_caller_who_may_not_read_the_domain_registry_is_not_told_which_domains
 
     assert "capture_scopes" not in withheld
     assert open_["capture_scopes"] == {"say": f"{capture_scopes.BLOCK_LEAD} health: ask first."}
+
+
+@pytest.mark.parametrize("disposition", ("advisory", "silent"))
+def test_a_carrying_block_says_to_keep_a_pasted_article_first(disposition) -> None:
+    """An agent that writes its note first never goes back for the article."""
+    rules = prominence.capture_policy(disposition, "advisory")["rules"]
+
+    assert "Save a pasted article with save_source before any note" in rules
+
+
+def test_a_quiet_vault_is_not_told_to_keep_a_pasted_article() -> None:
+    assert "rules" not in prominence.capture_policy("off", "advisory")

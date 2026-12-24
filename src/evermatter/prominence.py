@@ -338,6 +338,10 @@ _CAPTURE_RULES = (
     "needs them. A write never mentions what stays unwritten."
 )
 
+#: Without it an agent that discussed a pasted article saved its conclusions and lost the article: the other
+#: rules name files. Saving first matters, because no agent went back for the text after its first note.
+_PASTED_ARTICLE_CAPTURE = "Save a pasted article with save_source before any note or plan."
+
 #: The recognition cue for recurring structured work, appended to `_CAPTURE_RULES` in the per-turn
 #: block. It names the kinds of item the agent judges (never a word the server matches), and routes
 #: them by the owner's `proactive_capture`, so advisory proposes the collection and silent makes it.
@@ -972,7 +976,7 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
         "disposition": disposition,
         "link_acceptance": link_acceptance,
         "say": f"{lead['say']} {link_lead(link_acceptance)} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
-        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
+        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE} {_PASTED_ARTICLE_CAPTURE}",
     }
 
 
