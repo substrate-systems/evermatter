@@ -4,7 +4,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::plan::{Base, Plan, RegistryPage, Write};
-use super::{names, relations, Refusal};
+use super::{moved, names, relations, Refusal};
 use crate::derive::unicode::{casefold, nfc, require_assigned, Version};
 use crate::edge::text::fields::{changed, claim, fields};
 use crate::edge::text::{shared, superseded, Body};
@@ -13,7 +13,7 @@ use crate::protocol::Reason;
 use crate::sha256::hex_digest;
 
 /// `write.Origin.GOVERNED`.
-const ORIGIN: &str = "governed write";
+pub(super) const ORIGIN: &str = "governed write";
 /// `path_keys.FOLD_VERSION`: the rule of the stored case keys, which the store records with its Unicode version.
 const FOLD: i64 = 2;
 /// Past every character that a path can hold.
@@ -33,7 +33,7 @@ pub struct Stored {
     pub revision: i64,
     pub sha256: String,
     pub body: Vec<u8>,
-    fields: Option<String>,
+    pub(super) fields: Option<String>,
 }
 
 pub fn stored(store: &Connection, page: &PageRef) -> Result<Option<Stored>, Refusal> {
@@ -51,16 +51,19 @@ pub fn exists(store: &Connection, sql: &str, values: impl rusqlite::Params) -> R
 /// One page of the save, before and after.
 pub struct Image {
     pub page: PageRef,
+    /// The page as the store holds it: at `from`, for one that moves.
     pub before: Option<Stored>,
-    body: Body,
+    pub from: Option<PageRef>,
+    pub(super) body: Body,
+}
+
+pub(super) fn matches(before: Option<&Stored>, base: Option<&Base>) -> bool {
+    before.map(|held| (held.revision, held.sha256.as_str())) == base.map(|base| (base.revision, base.sha256.as_str()))
 }
 
 /// Every page of the plan as the turn finds it and leaves it. Refuses a page that is not what the command read, and
 /// one whose old text the same plan does not keep.
 pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
-    let matches = |before: Option<&Stored>, base: Option<&Base>| {
-        before.map(|held| (held.revision, held.sha256.as_str())) == base.map(|base| (base.revision, base.sha256.as_str()))
-    };
     for (page, base) in &plan.reads {
         if !matches(stored(tx, page)?.as_ref(), Some(base)) {
             return Err(Refusal::Conflict);
@@ -76,7 +79,10 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
         if images.iter().flatten().any(|image| image.page == *page) {
             return Err(Refusal::Conflict); // the second change was decided without the first
         }
-        let before = stored(tx, page)?;
+        let before = stored(tx, write.held_at())?;
+        if matches!(write, Write::Moved { .. }) {
+            moved::check(tx, plan, write, before.as_ref())?;
+        }
         let body = match write {
             Write::Create { body, .. } | Write::Replace { body, .. } | Write::State { body, .. } => body.clone(),
             Write::History(entry) => entry.body().clone(),
@@ -96,6 +102,10 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
                     .render(|page| written(page).map(|image| hex_digest(image.body.bytes())))
                     .ok_or(Refusal::EdgeCheck)?
             }
+            Write::Moved { from, to, text, .. } => {
+                let held = &before.as_ref().ok_or(Refusal::Conflict)?.body;
+                text.text(held, from, to).ok_or(Refusal::BytesUnkept)?
+            }
         };
         let is_state = matches!(write, Write::State { .. } | Write::Prepared { .. });
         let is_registry = matches!(write, Write::Registry(_));
@@ -112,12 +122,13 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
         if let Some(before) = &before {
             kept(plan, write, before)?;
         }
-        images[at] = Some(Image { page: page.clone(), before, body });
+        let from = matches!(write, Write::Moved { .. }).then(|| write.held_at().clone());
+        images[at] = Some(Image { page: page.clone(), before, from, body });
     }
     Ok(images.into_iter().flatten().collect())
 }
 
-fn in_schema(page: &PageRef) -> bool {
+pub(super) fn in_schema(page: &PageRef) -> bool {
     page.as_str().split('/').any(|part| part == SCHEMA_FOLDER)
 }
 
@@ -159,6 +170,8 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
         // The review state holds no text of a person, and the other two keep the text themselves.
         Write::State { page, .. } | Write::Prepared { page, .. } => page.as_str().ends_with(".json"),
         Write::Shared { .. } | Write::Anchors { .. } => true,
+        // `Relocated` leaves every byte of the page and adds what it says.
+        Write::Moved { .. } => true,
         // `keeps_version` proved it, for an overlay that the store does not hold too.
         Write::Registry(RegistryPage::Overlay { .. }) => true,
         Write::Create { .. } | Write::History(_) | Write::Registry(RegistryPage::Kept(_)) => false,
@@ -179,17 +192,30 @@ pub fn write(
     tx: &Connection, plan: &Plan, images: &[Image], stamp: &Stamp, unicode: Option<Version>,
 ) -> Result<(), Refusal> {
     let reason = format!("{ORIGIN}: {}", plan.operation);
-    let created: Vec<&PageRef> = images.iter().filter(|image| image.before.is_none()).map(|image| &image.page).collect();
+    let is_new = |image: &&Image| image.before.is_none() || image.from.is_some();
+    let created: Vec<&PageRef> = images.iter().filter(is_new).map(|image| &image.page).collect();
     let folders = new_folders(tx, &created)?;
     for image in images {
         free(tx, &image.page)?;
+        if let Some(from) = &image.from {
+            free(tx, from)?;
+            moved::derived(tx, from)?;
+            moved::derived(tx, &image.page)?;
+        }
     }
     let mut queued = Vec::with_capacity(images.len());
     let mut names_entities = false;
-    for image in images {
+    // Python writes the pages first and moves then, and the audit and the queues keep that order.
+    let (moves, writes): (Vec<_>, Vec<_>) = images.iter().partition(|image| image.from.is_some());
+    for image in writes.into_iter().chain(moves) {
         let (path, bytes) = (image.page.as_str(), image.body.bytes());
         let (sha256, size) = (hex_digest(bytes), bytes.len() as i64);
         let held = fields(&image.page, &image.body)?;
+        if let Some(from) = &image.from {
+            moved::write(tx, image, held.json.as_deref(), &sha256, stamp, &reason)?;
+            queued.extend([(from.as_str().to_owned(), String::new()), (path.to_owned(), held.claim)]);
+            continue;
+        }
         if path.starts_with(&plan.entities) {
             names_entities = true;
             let before = image.before.as_ref().and_then(|before| before.fields.as_deref());
@@ -234,7 +260,9 @@ pub fn write(
         }
     }
     relations::land(tx, &plan.landings, images)?;
-    for (path, _) in &queued {
+    let moved = moved::paths(images);
+    let is_moved = |path: &str| moved.is_some_and(|(from, to)| path == from || path == to);
+    for (path, _) in queued.iter().filter(|(path, _)| !is_moved(path)) {
         // The queue keeps the age of the oldest change.
         tx.execute(
             "INSERT INTO store_projection_queue(path, revision, operation, from_path, queued_at) \
@@ -243,14 +271,18 @@ pub fn write(
             params![path, stamp.revision, stamp.at],
         )?;
     }
+    if let Some(moved) = moved {
+        moved::project(tx, moved, stamp)?;
+    }
     // The save's own derivation takes them out again (`super::derived`).
     for (path, claim) in &queued {
         tx.execute(
             "INSERT INTO store_derivation_queue(path, revision, operation, queued_at, metered, relationship_move, \
-             claim) VALUES (?1, ?2, 'derive', ?3, 0, 0, ?4) ON CONFLICT(path) DO UPDATE SET \
-             revision = excluded.revision, operation = excluded.operation, metered = 0, claim = excluded.claim, \
+             claim) VALUES (?1, ?2, 'derive', ?3, 0, ?5, ?4) ON CONFLICT(path) DO UPDATE SET \
+             revision = excluded.revision, operation = excluded.operation, metered = 0, \
+             relationship_move = MAX(relationship_move, excluded.relationship_move), claim = excluded.claim, \
              attempts = 0, failed_code = NULL, retry_at = NULL",
-            params![path, stamp.revision, stamp.at, claim],
+            params![path, stamp.revision, stamp.at, claim, moved.is_some_and(|(_, to)| path == to)],
         )?;
     }
     let is_overlay = |write: &Write| {

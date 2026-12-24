@@ -4,6 +4,7 @@
 //! `store_audit` row for each changed page, custody, path keys and the queues of projection and derivation. It adds the
 //! rows that a second process owes (`super::rows`), and checks just before COMMIT that the lease still stands.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use rusqlite::Connection;
@@ -13,6 +14,7 @@ use crate::derive::inputs::Inputs;
 use crate::edge::text::history::HistoryEntry;
 use crate::edge::text::prepared::Prepared;
 use crate::edge::text::registry::Kept;
+use crate::edge::text::relocated::Relocated;
 use crate::edge::text::{Body, Gain, SharedEdit};
 use crate::json::J;
 use crate::model::{HistoryId, Landing, PageRef, RelationChange};
@@ -54,6 +56,19 @@ pub enum Write {
     /// The page's prepared transition, which each save overwrites. It holds a digest of the log as this save leaves
     /// it, so the transaction renders it once every other write has its bytes. Its row keeps its place in `writes`.
     Prepared { page: PageRef, base: Option<Base>, record: Prepared },
+    /// The page at `from` stands at `to` from this commit on, and nowhere else. A plan holds one move at most, and its
+    /// rows follow those of every other write, wherever it stands in `writes`.
+    #[allow(dead_code)] // no ported command moves a page
+    Moved {
+        from: PageRef,
+        base: Base,
+        to: PageRef,
+        /// Every page that may link to the old path. The turn asks its own rows again, and a link from any other page
+        /// refuses the save. None asks nothing.
+        linked_from: Option<BTreeSet<PageRef>>,
+        /// What the move adds to the page's own text. The transaction makes the text itself.
+        text: Relocated,
+    },
     /// One of the two pages that change a registry. The plan holds both or the commit refuses.
     Registry(RegistryPage),
 }
@@ -69,6 +84,7 @@ pub enum RegistryPage {
 }
 
 impl Write {
+    /// Where the page stands after the save.
     pub fn page(&self) -> &PageRef {
         match self {
             Write::History(entry) => entry.page(),
@@ -81,6 +97,15 @@ impl Write {
             | Write::Prepared { page, .. }
             | Write::Registry(RegistryPage::Overlay { page, .. }) => page,
             Write::Registry(RegistryPage::Kept(kept)) => kept.page(),
+            Write::Moved { to, .. } => to,
+        }
+    }
+
+    /// Where the store holds the bytes that the write replaces: the old path of a page that moves.
+    pub fn held_at(&self) -> &PageRef {
+        match self {
+            Write::Moved { from, .. } => from,
+            write => write.page(),
         }
     }
 
@@ -88,6 +113,7 @@ impl Write {
     pub fn base(&self) -> Option<&Base> {
         match self {
             Write::Replace { base, .. } | Write::Anchors { base, .. } | Write::Superseded { base, .. } => Some(base),
+            Write::Moved { base, .. } => Some(base),
             Write::State { base, .. }
             | Write::Prepared { base, .. }
             | Write::Registry(RegistryPage::Overlay { base, .. }) => base.as_ref(),

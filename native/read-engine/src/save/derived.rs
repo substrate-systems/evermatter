@@ -11,9 +11,10 @@ use rusqlite::types::ValueRef;
 use rusqlite::{params_from_iter, Connection, OptionalExtension, ToSql};
 
 use super::canonical::exists;
+use super::moved::{self, Paths};
 use super::{lineage, names, Refusal};
 use crate::derive::graph::path_keys;
-use crate::derive::inputs::Inputs;
+use crate::derive::inputs::{Inputs, Layout};
 use crate::derive::land::Catalogue;
 use crate::derive::mentions::Index;
 use crate::derive::resolve::title_key;
@@ -43,21 +44,27 @@ impl Known {
         Known { entities: Index::new(&inputs.entity_names), inputs }
     }
 
+    pub fn layout(&self) -> &Layout {
+        &self.inputs.layout
+    }
+
     pub fn unicode(&self) -> Version {
         self.inputs.versions.unicode
     }
 }
 
 /// Derive every page that the commit at `revision` queued, and the pages whose links the save moves. The queue then
-/// holds nothing of this save.
-pub fn write(tx: &Connection, known: Known, revision: i64) -> Result<(), Refusal> {
+/// holds nothing of this save. `moved` is the page that the commit moved.
+pub fn write(tx: &Connection, known: Known, revision: i64, moved: Option<Paths>) -> Result<(), Refusal> {
     let Known { mut inputs, mut entities } = known;
     settled(tx, &inputs)?;
     if names::settle(tx, &mut inputs)? {
         entities = Index::new(&inputs.entity_names);
     }
     let inputs = &*inputs;
-    let written = queued(tx, revision)?;
+    let mut written = queued(tx, revision, moved)?;
+    // No page stands at the old path any more, so there is nothing to derive.
+    written.retain(|path| moved.is_none_or(|(from, _)| path != from));
     let texts = written.iter().map(|path| text(tx, path)?.ok_or(Reason::StoreError.into()));
     let texts = texts.collect::<Result<Vec<_>, Refusal>>()?;
     let sources = written.iter().zip(&texts).map(|(path, text)| source(tx, path, text, inputs));
@@ -70,6 +77,14 @@ pub fn write(tx: &Connection, known: Known, revision: i64) -> Result<(), Refusal
     let mut tokens = Tokenizer::default();
     let mut moves = Vec::with_capacity(pages.len());
     let mut derived = Vec::with_capacity(pages.len());
+    if let Some((from, _)) = moved {
+        // The rows of a path that is gone go first (`derive_paths`), so that the new one finds its numbers and names free.
+        let before = Named::of(tx, from)?;
+        remove(tx, from)?;
+        tx.execute("DELETE FROM store_unit_referrer_reviews WHERE source_path = ?1", [from])?;
+        ungraphed(tx, from)?;
+        moves.push(Move { path: from, before, after: Named::of(tx, from)? });
+    }
     for page in &pages {
         let path = page.path();
         let before = Named::of(tx, path)?;
@@ -86,6 +101,11 @@ pub fn write(tx: &Connection, known: Known, revision: i64) -> Result<(), Refusal
     let mut others = dependents(tx, &moves, inputs)?;
     let covered = written.iter().chain(&others).cloned();
     others.extend(names::step(tx, &written, covered, &catalogue.entities, inputs)?);
+    if moved.is_some() {
+        for path in others.iter().chain(&written) {
+            moved::relations_kept(tx, path)?;
+        }
+    }
     for path in others {
         let text = text(tx, &path)?.ok_or(Reason::StoreError)?;
         let source = source(tx, &path, &text, inputs)?;
@@ -99,12 +119,20 @@ pub fn write(tx: &Connection, known: Known, revision: i64) -> Result<(), Refusal
         )?;
     }
     let naming = lineage::naming(tx)?;
+    if let Some(moved) = moved {
+        moved::rekey(tx, moved)?;
+    }
     for (page, derived) in pages.iter().zip(&derived) {
         lineage::write(tx, page.path(), &page.lineage(derived, &catalogue)?)?;
     }
     lineage::keep_naming(tx, naming)?;
     for page in &pages {
         tx.execute("DELETE FROM sensitivity_owed WHERE key = ?1", [page.path()])?;
+    }
+    if let Some((from, _)) = moved {
+        children(tx, from, None, inputs)?;
+        moved::unscoped(tx, from)?;
+        tx.execute("DELETE FROM store_derivation_queue WHERE path = ?1", [from])?;
     }
     for page in &pages {
         scopes(tx, page, &catalogue, inputs)?;
@@ -130,13 +158,14 @@ fn settled(tx: &Connection, inputs: &Inputs) -> Result<(), Refusal> {
     if is_settled { Ok(()) } else { Err(Refusal::StoreSchema) }
 }
 
-/// The pages that the commit queued, in the order in which Python derives them.
-fn queued(tx: &Connection, revision: i64) -> Result<Vec<String>, Refusal> {
+/// The pages that the commit queued, in the order in which Python derives them. The mark of a move is this commit's own,
+/// because it takes no page that waited (`moved::derived`).
+fn queued(tx: &Connection, revision: i64, moved: Option<Paths>) -> Result<Vec<String>, Refusal> {
     let mut rows = tx.prepare(
-        "SELECT path, relationship_move OR path IN (SELECT path FROM graph_dependency_pass) \
+        "SELECT path, (relationship_move AND path IS NOT ?2) OR path IN (SELECT path FROM graph_dependency_pass) \
          FROM store_derivation_queue WHERE revision = ?1 ORDER BY rowid",
     )?;
-    let rows = rows.query_map([revision], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let rows = rows.query_map(rusqlite::params![revision, moved.map(|(_, to)| to)], |row| Ok((row.get(0)?, row.get(1)?)))?;
     rows.map(|row| match row? {
         (path, false) => Ok(path),
         // Python is still at the pages that an earlier change of this one moves.
@@ -229,6 +258,15 @@ fn graph(tx: &Connection, page: &Derivation, catalogue: &Catalogue) -> Result<Ve
     let path = page.path();
     let rows = page.graph(catalogue)?;
     review(tx, path, &rows)?;
+    ungraphed(tx, path)?;
+    for row in rows.iter().chain(&page.stored_edges(catalogue)?) {
+        insert(tx, row, None)?;
+    }
+    Ok(rows)
+}
+
+/// Take the page's graph rows away, which moves the graph's generation. The new ones belong to the same step.
+fn ungraphed(tx: &Connection, path: &str) -> Result<(), Refusal> {
     for (table, column) in [
         ("graph_edges", "source_path"),
         ("graph_nodes", "path"),
@@ -240,15 +278,12 @@ fn graph(tx: &Connection, page: &Derivation, catalogue: &Catalogue) -> Result<Ve
     ] {
         tx.prepare(&format!("DELETE FROM {table} WHERE {column} = ?1"))?.execute([path])?;
     }
-    for row in rows.iter().chain(&page.stored_edges(catalogue)?) {
-        insert(tx, row, None)?;
-    }
     tx.prepare(
         "INSERT INTO graph_meta(key, value) VALUES ('generation', '1') \
          ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
     )?
     .execute([])?;
-    Ok(rows)
+    Ok(())
 }
 
 /// `referrer_review.replace_source`: a link that no longer reaches its unit keeps the page and the name where it did,
@@ -378,10 +413,20 @@ fn sources(tx: &Connection, sql: &str, value: &str, moves: &[Move], found: &mut 
 /// `scope_sets.replace_row`: the page's scopes, and in the queue the pages that take theirs from it.
 fn scopes(tx: &Connection, page: &Derivation, catalogue: &Catalogue, inputs: &Inputs) -> Result<(), Refusal> {
     let path = page.path();
+    children(tx, path, Some(page.source_hash()), inputs)?;
+    tx.execute("DELETE FROM page_scope_set WHERE path = ?1", [path])?;
+    for row in page.scopes(catalogue)? {
+        insert(tx, &row, None)?;
+    }
+    Ok(())
+}
+
+/// `scope_sets._queue_children`: `sha256` is that of the page's text, and None once no page stands there.
+fn children(tx: &Connection, path: &str, sha256: Option<&str>, inputs: &Inputs) -> Result<(), Refusal> {
     tx.execute(
         "INSERT OR IGNORE INTO scope_set_queue(path) SELECT path FROM page_scope_set \
          WHERE inherit_path = ?1 AND inherit_sha256 IS NOT ?2",
-        [path, page.source_hash()],
+        rusqlite::params![path, sha256],
     )?;
     let was_plain = "SELECT 1 FROM page_scope_set WHERE path = ?1 AND state = 'resolved' AND inherit_path IS NULL";
     let is_mixed = format!(
@@ -400,10 +445,6 @@ fn scopes(tx: &Connection, page: &Derivation, catalogue: &Catalogue, inputs: &In
                 [format!("{video}.frames/"), format!("{video}.frames0")],
             )?;
         }
-    }
-    tx.execute("DELETE FROM page_scope_set WHERE path = ?1", [path])?;
-    for row in page.scopes(catalogue)? {
-        insert(tx, &row, None)?;
     }
     Ok(())
 }

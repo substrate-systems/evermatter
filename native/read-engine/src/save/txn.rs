@@ -122,8 +122,8 @@ fn since(began: Instant) -> f64 {
 /// Write the present bytes of every page that the plan changes to the journal.
 fn keep(store: &Connection, plan: &Plan, journal: &mut Journal) -> Result<(), Refusal> {
     for write in &plan.writes {
-        if let Some(held) = canonical::stored(store, write.page())? {
-            journal.keep(write.page(), &held)?;
+        if let Some(held) = canonical::stored(store, write.held_at())? {
+            journal.keep(write.held_at(), &held)?;
         }
     }
     journal.sync()
@@ -164,24 +164,31 @@ fn turn(
     let images = canonical::images(&tx, &plan)?;
     for image in &images {
         if let Some(before) = &image.before {
-            moved |= journal.keep(&image.page, before)?;
+            moved |= journal.keep(image.from.as_ref().unwrap_or(&image.page), before)?;
         }
     }
     if moved {
         journal.sync()?;
     }
 
+    super::moved::linked(&tx, &plan, known.as_ref().map(Known::layout))?;
+
     let now = order.turn_ns.unwrap_or_else(now_ns);
     let moves = !images.is_empty() || plan.relations.is_some();
     let turn = Turn { revision: revision + i64::from(moves), at_ns: now };
     let records = plan.records.take().map_or(Ok(J::Null), |stage| stage(&tx, &turn))?;
     if moves {
-        canonical::write(&tx, &plan, &images, &stamp(&tx, &turn)?, known.as_ref().map(Known::unicode))?;
+        let stamp = stamp(&tx, &turn)?;
+        canonical::write(&tx, &plan, &images, &stamp, known.as_ref().map(Known::unicode))?;
         reached("pages");
         tx.execute("UPDATE store_mode SET revision = ?1 WHERE id = 1", [turn.revision])?;
         if let Some(known) = known {
             let derives = Instant::now();
-            derived::write(&tx, known, turn.revision)?;
+            let moved = super::moved::paths(&images);
+            derived::write(&tx, known, turn.revision, moved)?;
+            if let Some(moved) = moved {
+                super::moved::reproject(&tx, moved, &stamp)?;
+            }
             timings.derive_ms = since(derives);
         }
     }
@@ -194,8 +201,11 @@ fn turn(
     let named = |of: fn(&Write) -> bool| {
         J::Arr(plan.writes.iter().filter(|write| of(write)).map(|write| J::str(write.page().as_str())).collect())
     };
-    let pages = J::obj([("wrote", named(|_| true)), ("created", named(|write| matches!(write, Write::Create { .. })))]);
-    plan.intents.push(pages);
+    let mut pages = vec![("wrote", named(|_| true)), ("created", named(|write| matches!(write, Write::Create { .. })))];
+    if let Some((from, to)) = super::moved::paths(&images) {
+        pages.push(("moved", J::Arr(vec![J::Arr(vec![J::str(from), J::str(to)])])));
+    }
+    plan.intents.push(J::obj(pages));
     let kept = J::obj([
         ("terminal", terminal.clone()),
         ("intents", J::Arr(plan.intents.clone())),

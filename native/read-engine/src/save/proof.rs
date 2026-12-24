@@ -18,6 +18,7 @@ use super::{Command, Refusal, Timings};
 use crate::derive::inputs::Inputs;
 use crate::edge::text::history::{Affected, Change, HistoryEntry};
 use crate::edge::text::prepared::Prepared;
+use crate::edge::text::relocated::{Entry, Relocated, SelfLink};
 use crate::edge::text::{Body, Gain, SharedEdit};
 use crate::json::J;
 use crate::model::{
@@ -47,6 +48,9 @@ struct Proof {
     meta: Vec<(String, String)>,
     inputs: Inputs,
     terminal: Value,
+    /// Whether the plan can be made again when another writer came first. It then holds as it stands.
+    #[serde(default)]
+    again: bool,
 }
 
 /// A change of one page as Python planned it, its text as Python wrote it.
@@ -61,6 +65,22 @@ enum Written {
     Anchors { page: String, base: (i64, String), gains: Vec<(usize, String)> },
     Superseded { page: String, base: (i64, String), by: String, link: String, second: String },
     History(Kept),
+    /// `lineage` is what the entry of the old path says besides it, and `links` names the page's links to itself, each at
+    /// its byte.
+    Moved {
+        page: String,
+        base: (i64, String),
+        to: String,
+        linked_from: Option<Vec<String>>,
+        links: Vec<(usize, String)>,
+        lineage: Option<Lineage>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lineage {
+    operation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -201,6 +221,12 @@ fn write(written: Written) -> Write {
         Written::Superseded { page: path, base: read, by, link, second } => {
             Write::Superseded { page: page(path), base: base(read), by: page(by), link, second }
         }
+        Written::Moved { page: path, base: read, to, linked_from, links, lineage } => {
+            let links = links.into_iter().map(|(at, name)| SelfLink { at, name }).collect();
+            let entry = lineage.map(|lineage| Entry { operation: lineage.operation });
+            let linked_from = linked_from.map(|pages| pages.into_iter().map(page).collect());
+            Write::Moved { from: page(path), base: base(read), to: page(to), linked_from, text: Relocated { links, entry } }
+        }
         Written::History(kept) => {
             let units = kept.units.into_iter().map(|(unit_ref, before, after)| Affected { unit_ref, before, after });
             let change = Change {
@@ -223,24 +249,11 @@ fn write(written: Written) -> Write {
     }
 }
 
-/// Commit the plan in the file that `EVERMATTER_SAVE_PLAN` names, and say how it ended.
-#[test]
-#[ignore = "write_conformance.planned runs it with a plan"]
-fn commit_a_plan() {
-    let file = std::env::var("EVERMATTER_SAVE_PLAN").expect("the plan's file");
-    let descriptor = std::env::var("EVERMATTER_SAVE_ANSWERS").expect("a descriptor").parse().expect("a number");
-    // SAFETY: the parent opened this descriptor for this process, and nothing else here uses it.
-    let _ = ANSWERS.set(unsafe { File::from_raw_fd(descriptor) });
-    let mut frame: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-    let grant: Grant = serde_json::from_value(frame["grant"].take()).unwrap();
-    let store: StoreRef = serde_json::from_value(frame["store"].take()).unwrap();
-    let proof: Proof = serde_json::from_value(frame["save"].take()).unwrap();
-    let _ = POINT.set(proof.point);
-    let leases = Leases::default();
-    leases.take(0, grant).expect("the stand-in grant");
-
+/// The plan that `save` states.
+fn planned(save: Value) -> Plan {
+    let proof: Proof = serde_json::from_value(save).unwrap();
     let terminal = j(&proof.terminal);
-    let plan = Plan {
+    Plan {
         operation: proof.operation,
         writes: proof.writes.into_iter().map(write).collect(),
         reads: proof.reads.into_iter().map(|(path, revision, sha256)| (page(path), base((revision, sha256)))).collect(),
@@ -253,7 +266,27 @@ fn commit_a_plan() {
         collection_free: proof.collection_free,
         intents: Vec::new(),
         finish: Box::new(move |_| terminal),
-    };
+    }
+}
+
+/// Commit the plan in the file that `EVERMATTER_SAVE_PLAN` names, and say how it ended.
+#[test]
+#[ignore = "write_conformance.planned runs it with a plan"]
+fn commit_a_plan() {
+    let file = std::env::var("EVERMATTER_SAVE_PLAN").expect("the plan's file");
+    let descriptor = std::env::var("EVERMATTER_SAVE_ANSWERS").expect("a descriptor").parse().expect("a number");
+    // SAFETY: the parent opened this descriptor for this process, and nothing else here uses it.
+    let _ = ANSWERS.set(unsafe { File::from_raw_fd(descriptor) });
+    let mut frame: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let grant: Grant = serde_json::from_value(frame["grant"].take()).unwrap();
+    let store: StoreRef = serde_json::from_value(frame["store"].take()).unwrap();
+    let save = frame["save"].take();
+    let proof: Proof = serde_json::from_value(save.clone()).unwrap();
+    let _ = POINT.set(proof.point);
+    let leases = Leases::default();
+    leases.take(0, grant).expect("the stand-in grant");
+
+    let plan = planned(save.clone());
     let order = Order {
         id: "proof",
         token: &proof.token,
@@ -264,7 +297,7 @@ fn commit_a_plan() {
         turn_ns: proof.turn_ns,
         // The plan is Python's, and it holds as long as no page that it read has changed.
         planned_at: Point::of(&Connection::open(store.root.join(STORE_FILE)).expect("the store")).expect("its point"),
-        again: &|_| Err(Refusal::Conflict),
+        again: &|_| if proof.again { Ok(planned(save.clone())) } else { Err(Refusal::Conflict) },
         governance: None,
         ask: &|_, _| None,
     };

@@ -11,6 +11,7 @@ pub mod patched;
 pub mod prepared;
 pub mod recap;
 pub mod registry;
+pub mod relocated;
 pub mod sensitivity;
 pub mod shared;
 pub mod superseded;

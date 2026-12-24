@@ -13,6 +13,7 @@ pub mod derived;
 mod journal;
 pub mod lease;
 mod lineage;
+mod moved;
 mod names;
 pub mod plan;
 #[cfg(test)]

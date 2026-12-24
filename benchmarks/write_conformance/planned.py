@@ -26,7 +26,7 @@ BINARY = "EVERMATTER_SAVE_TEST_BINARY"
 _PLAN, _ANSWERS = "EVERMATTER_SAVE_PLAN", "EVERMATTER_SAVE_ANSWERS"
 _FENCING_TOKEN = 1
 #: Every field of a change that a plan has a form for. Any other one must be empty.
-_PLANNED = frozenset({"origin", "reason", "puts", "expect", "meta_entries", "relationship_change", "anchor_landings"})
+_PLANNED = frozenset({"origin", "reason", "puts", "expect", "meta_entries", "relationship_change", "anchor_landings", "moves"})
 #: What a plan says of a relation change. The guards become `seen` (`_relations`), and the others must be empty.
 _RELATED = frozenset({"actor", "reason", "identities", "added", "retired",
                       "expected_outgoing", "expected_retirement", "supersession_check"})
@@ -123,6 +123,46 @@ def _prepared(text: str, after: list[Any]) -> dict[str, Any] | None:
     raise Unplanned("a prepared transition over other files")
 
 
+def _moved(move: Any, held: tuple[int, str, str], expected: Any) -> dict[str, Any]:
+    """The move of one page: where it goes, and what its own text gains by it."""
+    from evermatter import page_lineage, semantic_writes, vault
+
+    if move.on_disk or move.on_disk_sha256 is not None:
+        raise Unplanned("a page whose file has moved already")
+    old = held[2]
+    new = old if move.body is None else move.body.decode()
+    links, lineage = [], None
+    # A writer leaves the links alone, or gives each one that names the page its new name.
+    renamed = semantic_writes.rewrite_wikilinks_for_move(old, move.src, move.dst)[0]
+    for text in dict.fromkeys((old, renamed)):
+        entry = (vault.parse_frontmatter(new)[0].get(page_lineage.LINEAGE_FIELD) or [None])[-1]
+        extra = {key: value for key, value in entry.items() if key != page_lineage.PATH_KEY} if isinstance(entry, dict) else {}
+        if new != text and (set(extra) - {page_lineage.OPERATION_KEY} or page_lineage.append_entry(text, move.src, extra) != new):
+            continue
+        lineage = None if new == text else {"operation": extra.get(page_lineage.OPERATION_KEY)}
+        if text != old:
+            links = _renamed_links(old, move.src, move.dst)
+        break
+    else:
+        raise Unplanned("a page that moves changes in more than its earlier places and its links to itself")
+    linked = expected and expected.linked_from
+    return {"kind": "moved", "page": move.src, "base": held[:2], "to": move.dst, "links": links, "lineage": lineage,
+            "linked_from": None if linked is None else sorted(linked)}
+
+
+def _renamed_links(text: str, old: str, new: str) -> list[tuple[int, str]]:
+    """Each link of ``text`` to its own page, at its byte, with the name that it takes."""
+    from evermatter import semantic_writes, vault
+
+    links = []
+    renamed = semantic_writes.rewrite_wikilinks_for_move(text, old, new)[0]
+    for was, now in zip(vault.rewritable_link_ranges(text), vault.rewritable_link_ranges(renamed), strict=True):
+        if text[slice(*was)] != renamed[slice(*now)]:
+            name = renamed[now[0] + 2 : now[1] - 2].partition("|")[0].partition("#")[0]
+            links.append((len(text[: was[0]].encode()), name))
+    return links
+
+
 def _relations(conn: sqlite3.Connection, change: Any) -> dict[str, Any] | None:
     if change is None:
         return None
@@ -143,12 +183,13 @@ def _unit(unit: Any) -> tuple[str, ...]:
     return (unit.id, *unit.locator)
 
 
-def _inputs(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
+def _inputs(vault: Path, conn: sqlite3.Connection, change: Any, bodies: Mapping[str, bytes]) -> dict[str, Any]:
     """What the core derives the written pages with: Python's own statement, with a place for each page."""
     from evermatter import save_state_rows
 
     stated = save_state_rows.state(vault, conn)
-    stated["places"] = save_state_rows.with_places(vault, stated["places"], {put.rel: put.body for put in change.puts})
+    stated["places"] = save_state_rows.with_places(vault, stated["places"], {
+        **{put.rel: put.body for put in change.puts}, **{move.dst: bodies[move.dst] for move in change.moves}})
     return stated
 
 
@@ -161,13 +202,18 @@ def plan(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
         raise Unplanned("no governed write")
     if other := [name for name in change.__dataclass_fields__ if name not in _PLANNED and getattr(change, name)]:
         raise Unplanned(f"the change has {', '.join(other)}")
-    stored = {rel: row for rel in {*change.expect, *(put.rel for put in change.puts)} if (row := conn.execute(
+    named = {*change.expect, *(put.rel for put in change.puts),
+             *(rel for move in change.moves for rel in (move.src, move.dst))}
+    stored = {rel: row for rel in named if (row := conn.execute(
         "SELECT revision, sha256, CAST(body AS TEXT) FROM store_pages WHERE path = ?", (rel,)).fetchone())}
+    sources = {move.src for move in change.moves}
     for rel, expected in change.expect.items():
         # The plan binds every page that it writes or read to the revision of this moment, which nothing can move:
         # the caller holds the vault's boundary.
         held = stored.get(rel)
-        if expected.projected or expected.linked_from is not None or expected.pages_below is not None:
+        if (expected.projected or expected.pages_below is not None
+                or (expected.linked_from is not None and rel not in sources)
+                or (sources and expected.binaries_below is not None)):
             raise Unplanned("an expectation of more than a page's bytes")
         if (held is None) != expected.absent or (held and expected.sha256 not in (None, held[1])):
             raise Unplanned("the change is refused")
@@ -206,7 +252,13 @@ def plan(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
             writes.append({"kind": "superseded", "page": rel, "base": held[:2], **marked})
         else:
             raise Unplanned(f"no history entry keeps the text that goes from {rel}")
-    written = {put.rel for put in puts}
+    bodies = {}
+    for move in change.moves:
+        if move.src not in stored:
+            raise Unplanned("the change is refused")
+        writes.append(_moved(move, stored[move.src], change.expect.get(move.src)))
+        bodies[move.dst] = stored[move.src][2].encode() if move.body is None else move.body
+    written = {*(put.rel for put in puts), *sources}
     return {
         "operation": change.reason.removeprefix("governed write: "), "entities": entity_recurrence.entities_prefix(),
         "collection_free": True, "writes": writes, "meta": list(change.meta_entries),
@@ -215,7 +267,7 @@ def plan(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
         "relations": _relations(conn, change.relationship_change),
         "landings": [(_unit(landing.identity), [ref for ref in (landing.old_ref, landing.legacy_ref) if ref is not None])
                      for landing in change.anchor_landings],
-        "inputs": _inputs(vault, conn, change),
+        "inputs": _inputs(vault, conn, change, bodies),
     }
 
 
@@ -331,5 +383,8 @@ class Transaction:
             raise RuntimeError(f"the core did not commit: {answer} {done.stdout[-2000:]} {done.stderr[-2000:]}")
         revision = answer["revision"]
         move_on(writer)
-        written = conn.execute("SELECT path FROM store_audit WHERE revision = ? ORDER BY seq", (revision,)).fetchall()
-        return write.CommitResult(revision, tuple(path for (path,) in written), ())
+        audit = conn.execute(
+            "SELECT path, operation = 'move' AND from_path IS NULL FROM store_audit WHERE revision = ? ORDER BY seq",
+            (revision,)).fetchall()
+        written, left = (tuple(path for path, is_left in audit if is_left == side) for side in (0, 1))
+        return write.CommitResult(revision, written, left)

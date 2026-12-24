@@ -12,7 +12,7 @@ use super::{Derived, Refusal};
 use crate::json::J;
 use crate::sha256::hex_digest;
 
-const IDENTITY_KEYS: [&str; 2] = ["exomem_id", "evermatter_id"];
+pub(crate) const IDENTITY_KEYS: [&str; 2] = ["exomem_id", "evermatter_id"];
 pub const STORED_MEMORY: &str = "exomem://memory/";
 pub const MEMORY: &str = "evermatter://memory/";
 /// `lexstore.UNDATED`.

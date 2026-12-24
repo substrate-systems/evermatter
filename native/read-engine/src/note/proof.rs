@@ -89,6 +89,7 @@ fn write(write: &Write, store: &Connection, trim: &mut Option<String>) -> Result
             ("prepared", vec![("text", text(body.bytes()))])
         }
         Write::Registry(_) => unreachable!("a note changes no registry"),
+        Write::Moved { .. } => unreachable!("no command moves a page"),
     };
     let page = J::str(write.page().as_str());
     let base = write.base().map_or(J::Null, base);
