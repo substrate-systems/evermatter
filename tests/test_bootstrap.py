@@ -627,7 +627,7 @@ def test_session_bootstrap_carries_due_state_once(
 
     block = {"total": 1, "categories": {"prediction": 1}, "items": []}
     emitted: list[dict] = []
-    monkeypatch.setattr(due_state, "served", lambda _vault: block)
+    monkeypatch.setattr(due_state, "served", lambda _vault, **_kwargs: block)
     monkeypatch.setattr(
         due_state, "mark_emitted", lambda due_block, *, vault_root: emitted.append(due_block)
     )
@@ -661,7 +661,7 @@ def test_session_bootstrap_unattested_contract_returns_compact_once(
     }
     served: list[Path] = []
     emitted: list[dict] = []
-    monkeypatch.setattr(due_state, "served", lambda root: served.append(root) or block)
+    monkeypatch.setattr(due_state, "served", lambda root, **_kwargs: served.append(root) or block)
     monkeypatch.setattr(
         due_state, "mark_emitted", lambda due_block, *, vault_root: emitted.append(due_block)
     )

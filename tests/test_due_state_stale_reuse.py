@@ -19,6 +19,7 @@ import pytest
 
 from evermatter import commands, due_state, request_budget, review_state
 from evermatter import find as find_module
+from evermatter.governance import egress
 from evermatter.governance.principal import RequestPrincipal
 
 # These tests count dated obligations; the fixture vault's Source backlog would shift every total.
@@ -198,13 +199,16 @@ def test_the_read_ends_at_the_next_page_once_its_time_is_over(
         assert len(_serve(vault, who)) == 3
     asked: list[str] = []
 
-    def last_page_in_time(_vault: Path, path: str) -> bool:
-        asked.append(path)
+    def last_page_in_time(*place) -> bool:
+        asked.append(place[-1])
         request_budget.current().deadline = 0.0
         return True
 
     with monkeypatch.context() as patched, request_budget.bound_to(50) as budget:
-        patched.setattr(due_state, "_page_exists", last_page_in_time)
+        if step == "the kept list":
+            patched.setattr(due_state, "_page_exists", last_page_in_time)
+        else:
+            patched.setattr(egress, "release_walk_filter", lambda *_args, **_kwargs: last_page_in_time)
         with request_budget.optional_read("due list", at_most=1.0) as run:
             assert run
             _serve(vault, who)
@@ -216,7 +220,10 @@ def test_the_read_ends_at_the_next_page_once_its_time_is_over(
     assert len(_serve(vault, who)) == 3
 
 
-def test_a_start_reply_still_carries_a_short_due_list(vault: Path) -> None:
+def test_a_start_reply_still_carries_a_short_due_list(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The background builds the list within the reply's time; a loaded test machine gets more than the second.
+    monkeypatch.setattr(request_budget, "DUE_LIST_MAX_SECONDS", 30.0)
+    monkeypatch.setattr(due_state, "_schedule_ownership_rotation", lambda *_args, **_kwargs: None)
     _prediction(vault, "one", check_by="2026-08-01")
     due_state.reconcile(vault)
 

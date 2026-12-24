@@ -680,10 +680,16 @@ def test_a_rebuild_that_fails_again_waits_longer_and_reports_a_fault(served, mon
         _refuse_reads(monkeypatch, lambda: fails("the store refuses"))
         monkeypatch.setattr(due_state_queue, "_stored_collections", damaged)
         monkeypatch.setattr(due_state_queue._Projection, "_rebuild", timed)
-        with caplog.at_level(logging.WARNING, logger=due_state_queue.log.name):
+        with caplog.at_level(logging.INFO, logger=due_state_queue.log.name):
             _rebuild_in_the_background(monkeypatch, served)
             _rebuilt(served)
 
+    # Each try and the end are in the log: a rebuild that starts again and again looked like one that is slow.
+    said = [record.getMessage() for record in caplog.records]
+    assert [f"(try {number})" in line for number, line in enumerate(
+        (line for line in said if line.startswith("due-state rebuild starts")), start=1
+    )] == [True] * 3
+    assert sum(line.startswith("due-state rebuild ended") for line in said) == 1
     warned = [record for record in caplog.records if record.getMessage().startswith("due-state rebuild failed")]
     assert len(starts) == 3 and starts[2] - starts[1] >= 2.0
     assert len(warned) == (2 if cause == "a fault" else 0)

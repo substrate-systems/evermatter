@@ -2093,7 +2093,7 @@ def test_mcp_facing_collection_claims_journey(
     monkeypatch.setattr(
         due_state,
         "served",
-        lambda root, **kwargs: due_state.block(
+        lambda root, last_build=False, **kwargs: due_state.block(
             due_state.served_entries(root, now=future, **kwargs)
         ),
     )

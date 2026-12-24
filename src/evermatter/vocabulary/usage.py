@@ -14,6 +14,7 @@ owner only (`egress.owner_only_aggregate`), decided before anything is read.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +31,11 @@ if TYPE_CHECKING:
 _AUTHORED_EDGE_ORIGINS = ("semantic_relation", "markdown_relation", "frontmatter")
 #: The trusted sources a usage statement names as `{field}`: the names are the stored tables' (a closed, schema-fixed set).
 _GRAPH_FIELDS = ("graph_nodes", "graph_node_rows", "graph_edges")
+
+#: The rows of each count statement, with the state of the graph that they were read from: one state per vault.
+_COUNTED: dict[str, tuple[tuple[str | None, ...], dict[str, list[tuple[Any, ...]]]]] = {}
+_COUNTED_LOCK = threading.Lock()
+_COUNTED_VAULTS = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,14 +65,24 @@ def restricted(vault_root: Path, *, checkpoint: ReadCheckpoint | None = None) ->
     return None if refusal is None else str(refusal.get("reason") or "audience_restricted")
 
 
-def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[tuple[Any, ...]] | str:
+def _graph_rows(
+    vault_root: Path, sql: str, *, semantic: bool = False, count: bool = False,
+) -> list[tuple[Any, ...]] | str:
     """Rows from one current graph snapshot, or the reason there is none.
 
     `sql` names a stored table as a `{graph_nodes}`, `{graph_node_rows}`, `{graph_edges}` or
     `{graph_unit_categories}` field, which each snapshot fills with its trusted source: the usage report reads
     every stored row, for an owner only.
+
+    `count` keeps the rows until a write changes the graph: a count statement scans the stored rows, and
+    each start-up reply asks for the same counts. Who may see them is decided before this is called.
     """
-    from ..epistemic_graph import UNIT_CATEGORIES, EpistemicGraphIndex, trusted_source
+    from ..epistemic_graph import (
+        UNIT_CATEGORIES,
+        EpistemicGraphIndex,
+        snapshot_cache_token,
+        trusted_source,
+    )
 
     refusal: list[str] = []
     try:
@@ -89,11 +105,42 @@ def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[t
             # A snapshot from before the table holds no unit with a second category.
             else "(SELECT NULL AS path, NULL AS node_key, NULL AS position, NULL AS category_key WHERE 0)"
         )
-        return [tuple(row) for row in connection.execute(sql.format(**sources)).fetchall()]
+        statement = sql.format(**sources)
+        token = snapshot_cache_token(connection) if count else None
+        kept = _counted(vault_root, token, statement)
+        if kept is not None:
+            return kept
+        rows = [tuple(row) for row in connection.execute(statement).fetchall()]
+        if token is not None:
+            _keep_counted(vault_root, token, statement, rows)
+        return rows
     except Exception:  # noqa: BLE001
         return "graph_unavailable"
     finally:
         connection.close()
+
+
+def _counted(
+    vault_root: Path, token: tuple[str | None, ...] | None, statement: str,
+) -> list[tuple[Any, ...]] | None:
+    """The kept rows of `statement`, when they were read from the state of the graph that `token` names."""
+    with _COUNTED_LOCK:
+        held = _COUNTED.get(str(vault_root))
+        return held[1].get(statement) if held is not None and held[0] == token else None
+
+
+def _keep_counted(
+    vault_root: Path, token: tuple[str | None, ...], statement: str, rows: list[tuple[Any, ...]],
+) -> None:
+    root = str(vault_root)
+    with _COUNTED_LOCK:
+        held = _COUNTED.get(root)
+        if held is None or held[0] != token:
+            _COUNTED.pop(root, None)
+            if len(_COUNTED) >= _COUNTED_VAULTS:
+                _COUNTED.pop(next(iter(_COUNTED)))
+            held = _COUNTED[root] = (token, {})
+        held[1][statement] = rows
 
 
 def _holders(
@@ -146,7 +193,7 @@ def entity_types(vault_root: Path, snapshot: Snapshot) -> Usage:
         # Registry keys are tokens, so each one is a safe SQL literal.
         hubs = ", ".join(f"'{key}'" for key in note_types.entity_hub_keys())
         source = f"FROM {{graph_node_rows}} WHERE kind = 'file' AND page_type IN ({hubs})"
-        rows = _graph_rows(vault_root, f"SELECT {value}, COUNT(*) {source} GROUP BY 1")
+        rows = _graph_rows(vault_root, f"SELECT {value}, COUNT(*) {source} GROUP BY 1", count=True)
         if isinstance(rows, str):
             return _unavailable(rows, "graph entity pages")
         resolve = snapshot.typed.resolve
@@ -169,7 +216,7 @@ def note_types(vault_root: Path, snapshot: Snapshot) -> Usage:
 
     def read() -> Usage:
         source = "FROM {graph_nodes} WHERE kind = 'file' AND page_type IS NOT NULL"
-        rows = _graph_rows(vault_root, f"SELECT page_type, COUNT(*) {source} GROUP BY 1")
+        rows = _graph_rows(vault_root, f"SELECT page_type, COUNT(*) {source} GROUP BY 1", count=True)
         if isinstance(rows, str):
             return _unavailable(rows, "graph file pages")
 
@@ -201,7 +248,7 @@ def relations(vault_root: Path, snapshot: Snapshot) -> Usage:
             f"WHERE (relation_type IS NOT NULL OR registry_status = '{CANDIDATE_STATUS}') "
             f"AND origin IN ({origins})"
         )
-        rows = _graph_rows(vault_root, f"SELECT {value}, COUNT(*) {source} GROUP BY 1", semantic=True)
+        rows = _graph_rows(vault_root, f"SELECT {value}, COUNT(*) {source} GROUP BY 1", semantic=True, count=True)
         if isinstance(rows, str):
             return _unavailable(rows, "graph authored edges")
         resolve = snapshot.typed.resolve
@@ -228,7 +275,7 @@ def homes(vault_root: Path, snapshot: Snapshot) -> Usage:
     from ..note_types import nested_folder
 
     def read() -> Usage:
-        rows = _graph_rows(vault_root, "SELECT path FROM {graph_nodes} WHERE kind = 'file'")
+        rows = _graph_rows(vault_root, "SELECT path FROM {graph_nodes} WHERE kind = 'file'", count=True)
         if isinstance(rows, str):
             return _unavailable(rows, source)
         pages = sorted(str(path) for (path,) in rows)
@@ -264,7 +311,7 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
                SELECT unit_category, other_labels, COUNT(*)
                FROM {graph_node_rows} LEFT JOIN extras USING (path, node_key)
                WHERE unit_category IS NOT NULL GROUP BY 1, 2""",
-            semantic=True,
+            semantic=True, count=True,
         )
         if isinstance(rows, str):
             return _unavailable(rows, "graph semantic units")

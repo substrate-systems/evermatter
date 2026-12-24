@@ -2120,6 +2120,7 @@ def op_bootstrap(
                 "due_state_handling": (
                     "Consult review; judge relevance. Raise at most one item per conversation in the user's language. "
                     "Keep mentions through compaction and renewal; receipts are not mentions. "
+                    "as_of: built then, later changes may be missing. "
                     "Never poll or interrupt. Dismissed/snoozed fingerprints await change. "
                     "Absent advice proves nothing; prefer silence. "
                     "Backlog: review a batch of the largest category, group by topic, "
@@ -2128,6 +2129,7 @@ def op_bootstrap(
                     if profile == "compact"
                     else
                     "Read counts; do not poll or interrupt. Consult review when useful and judge semantic relevance. "
+                    "With as_of, the list was built at that time and later changes may be missing. "
                     "Raise at most one due item per maintained client conversation in the user's language. "
                     "Remember any due mention through hooks, MCP, REST, continuation, compaction and OAuth renewal; "
                     "receipt is not a mention. Dismissed or snoozed fingerprints stay quiet until state changes. "
@@ -2592,7 +2594,7 @@ def op_bootstrap(
     # so the release plane has to decide every path before anything is counted.
     due_stage = "bootstrap.due_state"
     due_block: dict | None = None
-    due_unavailable = False
+    due_unavailable: str | None = None
     budget = allowance = request_budget_module.current()
     try:
         from . import due_state as due_state_module
@@ -2603,10 +2605,13 @@ def op_bootstrap(
         ) as run:
             allowance = request_budget_module.current()
             if run:
-                with egress_module.disclosure_boundary(vault_root, "bootstrap"):
-                    pending_due = due_state_module.served(vault_root)
-                request_budget_module.checkpoint()
-                due_block = pending_due
+                try:
+                    with egress_module.disclosure_boundary(vault_root, "bootstrap"):
+                        pending_due = due_state_module.served(vault_root, last_build=True)
+                    request_budget_module.checkpoint()
+                    due_block = pending_due
+                except due_state_module.ListBeingBuilt:
+                    due_unavailable = "being_built"
         if due_block is not None:
             # Attached unconditionally, and RECORDED only where the full block is
             # actually handed over (see the end of this function): the compact core
@@ -2619,7 +2624,7 @@ def op_bootstrap(
         if any(time_left is not None and time_left.remaining() <= 0 for time_left in (budget, allowance)):
             request_budget_module.note_truncated(due_stage)
         # Said, so a lost list never reads as a vault with nothing due.
-        due_unavailable = True
+        due_unavailable = "read_failed"
     try:
         from . import owner_identity as owner_identity_module
 
@@ -2703,7 +2708,7 @@ def op_bootstrap(
         result = {**result, "budget": budget_block}
     if due_unavailable:
         # Beside the budget block, on every profile and section, as a budget stop of the same read is.
-        result = {**result, "due_state_unavailable": "read_failed"}
+        result = {**result, "due_state_unavailable": due_unavailable}
     if section is None:
         from . import client_tool_lists
 

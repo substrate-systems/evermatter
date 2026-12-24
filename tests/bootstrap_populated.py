@@ -111,7 +111,8 @@ def maximal_due_state() -> dict:
     ]
     block = due_state.block(rows)
     assert block is not None and len(block["top"]) == due_state.TOP_LIMIT
-    return block
+    # A list from before the last change, while the projection behind it is rebuilt.
+    return {**block, "incomplete": due_state.REBUILDING, "as_of": "2026-09-01T08:30Z"}
 
 
 def _maximal_items() -> list[dict]:
