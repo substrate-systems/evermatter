@@ -262,8 +262,9 @@ _WORKING_SET_MAX_CHARS = 6000
 HOOK_CONTEXT_MAX_CHARS = 10_000
 # Room kept for the lines `main` appends after the prompt's context (the deferred capture reminder, the stale-hooks line).
 _HOOK_CONTEXT_EXTRAS_CHARS = 800
-# The order in which session-context parts give way to the client's cap, after the skills (`_format_session_context`).
-_SHED_ORDER = ("agenda", "stance", "map", "upkeep", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
+# The order in which session-context parts give way to the client's cap, after the skills' descriptions
+# (`_format_session_context`). "skills" is what stays of them then: their names.
+_SHED_ORDER = ("agenda", "stance", "map", "upkeep", "skills", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
 _CONTEXT_CUT_LINE = "- more session context was left out to fit this context; recall_context serves it all."
 # The server sends at most 700 characters of new vocabulary; the rendered block never exceeds this.
 _VOCABULARY_DELTA_MAX_CHARS = 900
@@ -4058,6 +4059,33 @@ def _skill_names_line(block: dict) -> str:
     return f"- {advice} {text}"
 
 
+#: The most that the skills' names take from a session context that is over the client's limit.
+_SKILLS_NAMES_FLOOR = 600
+
+
+def _skill_names_only(block: object) -> str:
+    """The skills of a listing by name alone, for a context with no room for their lines; `""` when it lists none.
+
+    Collections stay out: there are many, and recall finds one by its subject.
+    """
+    if not isinstance(block, dict) or block.get("state") not in ("ready", "behind"):
+        return ""
+    named = block.get("names")
+    listed = [item.get("name") for item in block.get("items") or () if isinstance(item, dict) and item.get("kind") != "collection"]
+    names = [" ".join(str(name).split()) for name in (*listed, *((named.get("skill") or ()) if isinstance(named, dict) else ())) if name]
+    kept, used = [], 0
+    for name in names:
+        used += _client_size(name) + 2
+        if used > _SKILLS_NAMES_FLOOR:
+            break
+        kept.append(name)
+    if not kept:
+        return ""
+    rest = f"; and {len(names) - len(kept)} more" if len(kept) < len(names) else ""
+    advice = " ".join(str(block.get("advice") or "").split()) or _SKILLS_FALLBACK_ADVICE
+    return f"{_SKILLS_FRAME}{advice}\n- skills, by name: {'; '.join(kept)}{rest}. A name works in place of a ref."
+
+
 def _format_skills_block(block: object) -> str:
     """The skills and collections the service lists, whole lines under one framing line, then the turn's unlisted items.
 
@@ -4505,8 +4533,9 @@ def _format_session_context(
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     # The goals lead and the skills close: the client shows only a short preview of a context over its limit, so
     # what the agent must see comes first. Over the limit the parts give way in a fixed order (`_SHED_ORDER`): the
-    # skills, the longest and the one recall also lists; the agenda, which renders again each turn; the stance; the
-    # map, down to its floor, which still counts as seen; the upkeep; and last the registers and the goals. Each step
+    # skills' descriptions, the longest part; the agenda, which renders again each turn; the stance; the map, down
+    # to its floor, which still counts as seen; the upkeep; the skills' names, without which an agent cannot know
+    # that a skill exists; and last the registers and the goals. Each step
     # re-measures every part still shown, and a context that lost any part closes with one line.
     parts = {
         "profiles": profiles_text, "registers": registers_text, "stance": stance_text, "agenda": agenda_text,
@@ -4520,7 +4549,7 @@ def _format_session_context(
             return sum(_client_size(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
 
         if shown() > client_max_chars:
-            parts["skills"] = ""
+            parts["skills"] = _skill_names_only(packet.get("skills"))
             for name in _SHED_ORDER:
                 if shown() <= budget:
                     break
@@ -4533,7 +4562,12 @@ def _format_session_context(
                     parts[name] = _without_lone_move(parts[name])
                 if name == "stance" and parts["stance"] != whole["stance"]:
                     stance_complete = False
-            parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
+            if parts["skills"]:
+                # The descriptions come back as far as they fit, below the names.
+                items = "\n".join(_skill_lines(packet["skills"].get("items")))
+                parts["skills"] = "\n".join(filter(None, (parts["skills"], _fit_lines(items, budget - shown() - 1))))
+            else:
+                parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
     body = [text for text in parts.values() if text]  # `parts` is built in render order
     if parts != whole:
         body.append(_CONTEXT_CUT_LINE)

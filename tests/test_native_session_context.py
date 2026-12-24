@@ -831,6 +831,35 @@ def test_a_long_skills_list_keeps_the_goals_in_view_within_the_client_cap(
     assert "- agenda: " in started
 
 
+def test_every_skill_is_named_when_the_context_has_no_room_for_their_descriptions(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The first description took the room, so an agent learned of one skill and never of the others."""
+    names = [f"tide-method-{at}" for at in range(9)]
+    skills = {"state": "ready", "items": [
+        *({"name": name, "summary": "Read the gauges in a fixed order. " * 6, "ref": f"skills/{name}.md"} for name in names),
+        {"name": "Gauge readings", "kind": "collection", "summary": "One row for each reading.", "ref": "gauges.md"},
+    ]}
+    _serve(monkeypatch, _packet(skills=skills))
+    whole = _session_start(monkeypatch, capsys)
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", len(whole) - 1500)
+
+    context = _session_start(monkeypatch, capsys, source="clear")
+
+    line = next(line for line in context.splitlines() if line.startswith("- skills, by name: "))
+    assert all(name in line for name in names) and "Gauge readings" not in line
+    assert f"- skill {names[0]}: " in context, "a description that fits still comes"
+    assert len(context) <= hook.HOOK_CONTEXT_MAX_CHARS and hook._CONTEXT_CUT_LINE in context
+
+
+def test_the_skill_names_are_bounded_and_say_how_many_are_left_out() -> None:
+    block = {"state": "ready", "items": [{"name": f"tide-method-{at:03d}"} for at in range(100)], "names": {"skill": ["the-last"]}}
+    line = hook._skill_names_only(block).splitlines()[-1]
+    assert len(line) < hook._SKILLS_NAMES_FLOOR + 100
+    assert f"and {101 - line.count('tide-method-')} more" in line
+    assert hook._skill_names_only({"state": "unchanged", "items": []}) == ""
+
+
 def test_codex_context_fits_its_cap_in_bytes(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
