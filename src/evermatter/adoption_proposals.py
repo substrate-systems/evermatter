@@ -103,11 +103,15 @@ def _finding(code: str, path: str, detail: str) -> dict:
 
 
 def _hash_file(root: Path, path: str) -> str | None:
-    """Content hash of a governed page, or ``None`` when it is missing/unreadable.
+    """Content hash of a governed page, or ``None`` when it is missing, unreadable or withheld from the caller.
 
     Uses the same whole-file ``vault.content_hash`` the edit drift-guard uses so a
     binding re-hash agrees byte-for-byte with ``get_page``'s ``content_hash``.
     """
+    from .governance import egress
+
+    if egress.caller_restricted(Path(root)) and _read_page(root, path) is None:
+        return None
     fpath = Path(root) / _clean(path)
     try:
         return vault_module.content_hash(fpath.read_bytes().decode("utf-8"))
@@ -148,9 +152,22 @@ def parse_adoption_review_ref(value: str) -> str:
 # --------------------------------------------------------------------------- #
 # identity + fingerprint (reuse review_state verbatim)
 # --------------------------------------------------------------------------- #
-def _proposal_id(kind: str, payload: dict) -> str:
-    raw = _canonical_json({"kind": kind, "payload": payload})
+def _proposal_id(kind: str, payload: dict, reader: list | None = None) -> str:
+    raw = _canonical_json({"kind": kind, "payload": payload, **({"reader": reader} if reader else {})})
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _reader(root: Path) -> list | None:
+    """What a restricted caller's view follows from, None for the owner.
+
+    A stored verdict tells which pages its submitter could read, so only a caller with the same view gets it again.
+    """
+    from .governance import connector_boundary, egress
+
+    who = egress.file_mode_restricted_caller(root, None)
+    if who is None:
+        return None
+    return [who.audience_id, who.purpose, who.authorization_session_id, connector_boundary.ceiling_identity(root, who)]
 
 
 def _review_id(run_id: str, proposal_id: str) -> str:
@@ -277,21 +294,28 @@ def _is_governed_source(path: str) -> bool:
     )
 
 
-def _page_exists(root: Path, path: str) -> bool:
+def _read_page(root: Path, path: str) -> get_page_module.GetResult | None:
+    """The page that a proposal names. A page withheld from the caller reads as one that is gone."""
+    from .governance import egress
+
+    root, clean = Path(root), _clean(path)
     try:
-        get_page_module.get_page(Path(root), path=_clean(path))
-    except get_page_module.GetError:
-        return False
+        prepared = get_page_module.prepare_page_read(root, path=clean)
+        # An alias is judged as the page it opens too.
+        if any(egress.write_target_withheld(root, rel) for rel in {prepared.path, prepared.resolved_relative}):
+            return None
+        return get_page_module.get_page(root, path=clean, _prepared=prepared)
     except Exception:  # noqa: BLE001 - a malformed path is "does not exist" here
-        return False
-    return True
+        return None
+
+
+def _page_exists(root: Path, path: str) -> bool:
+    return _read_page(root, path) is not None
 
 
 def _page_frontmatter(root: Path, path: str) -> dict | None:
-    try:
-        return get_page_module.get_page(Path(root), path=_clean(path)).frontmatter or {}
-    except Exception:  # noqa: BLE001
-        return None
+    page = _read_page(root, path)
+    return None if page is None else page.frontmatter or {}
 
 
 def _validate_content(content: Any, findings: list[dict]) -> None:
@@ -730,6 +754,7 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
     payload = store.load_proposals(run_id)
     existing = payload.get("proposals") or []
     by_id = {p.get("proposal_id"): p for p in existing}
+    reader = _reader(root)
 
     results: list[dict] = []
     for raw in proposals or []:
@@ -740,7 +765,7 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
         why = str(raw.get("why") or "").strip()
         submitted_bindings = raw.get("bindings") or {}
 
-        proposal_id = _proposal_id(kind, prop_payload)
+        proposal_id = _proposal_id(kind, prop_payload, reader)
         # Idempotent dedup: an identical resubmission returns the existing record.
         if proposal_id in by_id:
             prior = by_id[proposal_id]
@@ -1050,7 +1075,9 @@ def assemble_context(
     )
     if target_path:
         try:
-            page = get_page_module.get_page(root, path=_clean(target_path))
+            page = _read_page(root, target_path)
+            if page is None:
+                raise LookupError(target_path)
             from .governance import egress
 
             prose = egress.text_by_view(root, egress.prose_for_caller(root, page.body, owner_path=page.path))

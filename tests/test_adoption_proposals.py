@@ -7,13 +7,19 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from canonical_snapshot import canonical_bytes
+from test_artifact_census_publication import _withhold_from_external
+from test_vault_store_readers import EXTERNAL
 
 from evermatter import adoption_proposals, adoption_run, commands, find, get_page, relation_review
+from evermatter.governance.principal import library_scope, request_scope
 
+RESTRICTED = replace(EXTERNAL, administrative_ingress=True)
 TODAY = dt.date(2026, 7, 14)
 
 
@@ -708,6 +714,82 @@ def test_propose_refuses_stale_submitted_source_bindings(tmp_path: Path) -> None
     )
     assert rec["status"] == "invalid"
     assert any(f.get("code") == "SOURCE_CHANGED" for f in rec.get("findings") or [])
+
+
+def test_a_proposal_that_names_a_withheld_page_answers_like_one_that_names_none(tmp_path: Path) -> None:
+    """A proposal names its pages, so a guess would otherwise tell a restricted caller which withheld pages exist."""
+    vault = _legacy_vault(tmp_path)
+    applied = _applied_run(vault)
+    run_id, visible = applied["run_id"], _imported_paths(applied)[0]
+    stored = adoption_run.AdoptionRunStore(vault).run_dir(run_id) / "proposals.json"
+    source, old = "Knowledge Base/Sources/Private/guess.md", "Knowledge Base/Notes/Insights/Private/guess.md"
+    for page in (source, old):
+        _write_page(vault, page, title="Guess")
+    _withhold_from_external(vault, "Sources/Private/**", "Notes/Insights/Private/**")
+    compiled = {"title": "Combined", "note_type": "insight", "content": _semantic_content("Combined", "They agree.")}
+
+    def answers() -> str:
+        find.clear_cache()
+        drafts = [
+            ("relation", {"from": visible, "to": old, "relation_type": "relates_to"}, {}),
+            ("relation", {"from": visible, "to": f"[[{old}]]", "relation_type": "relates_to"}, {}),
+            ("compilation", {**compiled, "sources": [visible, source]}, {"sources": {source: "0" * 64}}),
+            ("supersession", {**compiled, "old_path": old}, {}),
+            ("reconciliation", {"subject_path": visible, "duplicate_of": old, "resolution": "relate"}, {}),
+        ]
+        rows = adoption_proposals.propose(
+            vault,
+            run_id=run_id,
+            proposals=[{"kind": kind, "why": "w", "payload": load, "bindings": bound} for kind, load, bound in drafts],
+        )["proposals"]
+        return json.dumps([(row, _applied_answer(vault, row)) for row in rows], sort_keys=True)
+
+    with library_scope():
+        owners = answers()
+    with request_scope(RESTRICTED):
+        # The owner's verdicts are on record for the same payloads, and none of them is replayed.
+        withheld = answers()
+        stored.unlink()
+        for page in (source, old):
+            (vault / page).unlink()
+        absent = answers()
+    assert withheld == absent
+    assert "SOURCE_CHANGED" in owners and "SOURCE_CHANGED" not in withheld and "ENDPOINT_NOT_FOUND" in withheld
+
+
+def _applied_answer(vault: Path, row: dict) -> str:
+    """What applying a proposal says to the caller, by its error."""
+    try:
+        return str(
+            adoption_proposals.apply_proposal(vault, ref=row["ref"], expected_fingerprint=row["fingerprint"], why="w")
+        )
+    except adoption_proposals.AdoptionProposalError as error:
+        return f"{error.code}: {error}"
+
+
+def test_a_page_withheld_after_its_proposal_is_applied_like_a_page_that_is_gone(tmp_path: Path) -> None:
+    vault = _legacy_vault(tmp_path)
+    applied = _applied_run(vault)
+    hidden = "Knowledge Base/Notes/Insights/Private/guess.md"
+    _write_page(vault, hidden, title="Guess")
+    find.clear_cache()
+    (row,) = adoption_proposals.propose(
+        vault,
+        run_id=applied["run_id"],
+        proposals=[{
+            "kind": "relation",
+            "why": "w",
+            "payload": {"from": _imported_paths(applied)[0], "to": hidden, "relation_type": "relates_to"},
+        }],
+    )["proposals"]
+    assert row["status"] == "proposed", row
+    _withhold_from_external(vault, "Notes/Insights/Private/**")
+
+    with request_scope(RESTRICTED):
+        withheld = _applied_answer(vault, row)
+        (vault / hidden).unlink()
+        find.clear_cache()
+        assert withheld == _applied_answer(vault, row)
 
 
 def test_apply_proposal_interrupted_apply_refuses_silent_retry(tmp_path: Path) -> None:
