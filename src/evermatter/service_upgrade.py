@@ -40,8 +40,10 @@ _UV_STDERR_TAIL_MAX_BYTES = 4 * 1024
 _UV_STDERR_READ_WINDOW_BYTES = 64 * 1024
 #: The whole userinfo segment of a URL (`user:pass` or a bare token before
 #: `@`). Not a shape the shared egress scrubber recognizes on its own, but
-#: exactly what a leaked package-index or git-source URL carries.
-_URL_USERINFO_RE = re.compile(r"(?<=://)[^/\s@]+(?=@)")
+#: exactly what a leaked package-index or git-source URL carries. It reaches to
+#: the last `@` of the word, because a login can hold an unescaped `/` or `@`.
+#: So the host is lost too where a path holds an `@`, as in a git revision.
+_URL_USERINFO_RE = re.compile(r"(?<=://)\S+(?=@)")
 #: The value of a labelled secret assignment such as `UV_INDEX_PASSWORD=...`,
 #: whose value may be too low-entropy for the shared scrubber to recognize.
 _LABELLED_SECRET_RE = re.compile(

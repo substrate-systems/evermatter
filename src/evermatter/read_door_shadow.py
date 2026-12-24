@@ -94,8 +94,16 @@ STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, MARKS_UNKNOWN = (
     "store_moved", "notice_differed", "notice_unknown", "marks_unknown")
 #: Why a search was not compared: the worker's own was cut (``read_door.CUT_SEARCH``).
 WORKER_CUT = "worker_cut"
-#: What such a search finds more or less of. What both replies say of a hit that both hold is compared all the same.
+#: What such a search finds more or less of. What both replies say of a hit that both hold is compared all the same
+#: (``_said_of_hits``).
 _FOUND = ("hits", "referents", "pack")  # nosemgrep: ep-word-set -- the search reply's own closed field names
+#: What a hit says of how it was found and shown. The hits of one page share the room for pictures.
+_HOW_FOUND = (  # nosemgrep: ep-word-set -- the search reply's own closed field names
+    "clip_match_at", "dimension", "display", "excerpt", "graph", "match", "matched_part", "matched_units",
+    "matched_units_truncated", "mixed_units_truncated", "order_indeterminate", "passage", "pictures", "pictures_truncated",
+    "ranking_explanation", "relation_match", "scene_frame", "scene_match_at", "signals", "transcript_match_at")
+#: What a hit says of the rows that cite its page.
+_CITATIONS = ("cited_by", "cited_by_count", "cited_by_count_complete", "cited_by_state")  # nosemgrep: ep-word-set -- as above
 #: What a recall says of its leads, and of how it chose them.
 _LEADS = ("task_context", "diagnostics")  # nosemgrep: ep-word-set -- the recall's own closed field names
 #: The fields by which two replies hold the same entry: the first that it has.
@@ -325,6 +333,33 @@ def _in_both(mine: Any, its: Any, *, entry: bool = False) -> tuple[Any, Any]:
     return None, None
 
 
+def _said_of_hits(mine: Any, its: Any) -> tuple[list[Any], list[Any]]:
+    """What two searches say of each hit that both hold, when the worker cut its own short. It found other hits, and in
+    another way, but of a page it says what a whole search says. So a field that only one of the two has counts too."""
+    from .page_citations import RECALL_HITS
+
+    def names(hit: Any) -> list[tuple[str, str]]:
+        # A compact hit names its page by `id`, and by `ref` when it has one.
+        return [(key, hit[key]) for key in (*_ENTRY, "id") if isinstance(hit.get(key), str)] if isinstance(hit, dict) else []
+
+    ours, theirs = (list(enumerate(hits)) if isinstance(hits, list) else [] for hits in (mine, its))
+    held = {name: (at, hit) for at, hit in theirs for name in names(hit)}
+    found = []
+    for at, hit in ours:
+        if (name := next((name for name in names(hit) if name in held), None)) is None:
+            continue
+        place, other = held[name]
+        # Only the first hits say what cites them. A starting worker cannot count yet, and a count that reached its bound
+        # shares that bound with the other hits.
+        uncited = (max(at, place) >= RECALL_HITS or "cited_by_state" in hit
+                   or any("cited_by_count_complete" in one for one in (hit, other)))
+        aside = (*_HOW_FOUND, *(_CITATIONS if uncited else ()))
+        parts = _in_both(*({key: value for key, value in one.items() if key in aside} for one in (hit, other)))
+        found.append([{**part, **{key: value for key, value in one.items() if key not in aside}}
+                      for part, one in zip(parts, (hit, other), strict=True)])
+    return [one for one, _ in found], [one for _, one in found]
+
+
 def _entry(value: Any) -> str | None:
     return next((value[key] for key in _ENTRY if isinstance(value.get(key), str)), None) if isinstance(value, dict) else None
 
@@ -421,7 +456,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     excused: dict[str, list[str]] = {WORKER_WARMING: ["$.reply.cited_by"]} if uncounted else {}
     quotes: list[str] = []
     if short:
-        mine, its = _in_both(*({"hits": reply.get("hits")} for reply in (mine, its)))
+        mine, its = ({"hits": hits} for hits in _said_of_hits(mine.get("hits"), its.get("hits")))
         beyond = beyond or _beyond(its, ours.result, known)
         # The row of its log and its receipts name its hits.
         left, kept, excused[WORKER_CUT] = [], [], []

@@ -2,8 +2,8 @@
 
 ``evermatter-door`` is a process of its own beside the worker (design D10 of
 ``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads,
-records queries and searches through the Rust read engine. The ingress offers it a matching request first. The door either serves
-the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
+records queries, searches and recalls through the Rust read engine. The ingress offers it a matching request first. The door
+either serves the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
 it as if no door existed. So a door that is off, warming, busy or gone costs the caller time at most, never an answer.
 
 A command in ``shadow`` is answered by the worker alone, at once. The ingress sends the door a copy, which the door
@@ -56,6 +56,13 @@ SHADOW_HEADER = b"x-evermatter-internal-shadow"
 #: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
 #: same id when the door keeps it, or ``memory`` when this machine is too short of that.
 SAMPLE_HEADER = b"x-evermatter-internal-sample"
+#: On every request that the ingress offers: it compares some of the replies that the door serves. The ingress runs in the
+#: launcher, and an upgrade replaces only the worker and the door. So an ingress without this may be an older one, under
+#: which a wrong reply would go on unseen, and the door serves nothing for it.
+COMPARES_HEADER = b"x-evermatter-internal-compares"
+
+#: The one class of a command that its owner withdrew. One that the door withdrew has the classes of the wrong reply.
+OWNER = "owner"
 
 #: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting. A caller whose engine
 #: is late waits for both and then for the worker's whole answer, so a longer budget makes the slowest reads slower.

@@ -597,7 +597,7 @@ impl<'a> Units<'a> {
 
     /// `SemanticUnitReadResponse.as_dict`: the unit at an address, its page and the text around it. The second value
     /// says whether the unit was found and its page is current.
-    pub fn one(&self, asked: &str, frontmatter: &Y) -> Result<(Vec<(String, J)>, bool), Reason> {
+    pub fn one(&self, reader: &Reader, asked: &str, frontmatter: &Y) -> Result<(Vec<(String, J)>, bool), Reason> {
         let mut fields = vec![("unit_ref", J::str(asked)), ("parent", self.parent(frontmatter)?)];
         let status = match self.found(asked) {
             Found::Unit(at) => {
@@ -605,7 +605,12 @@ impl<'a> Units<'a> {
                 fields.push(("unit", unit.whole(self)?));
                 fields.push(("parent_context", self.around(unit)));
                 fields.push(("actual_fingerprint", J::str(&unit.unit.fingerprint)));
-                if self.vocabulary.superseded(frontmatter.get("status"))? { "superseded" } else { "found" }
+                if self.vocabulary.superseded(frontmatter.get("status"))? {
+                    "superseded"
+                } else {
+                    unlinked(reader, &self.source, unit.unit.anchor.as_deref())?;
+                    "found"
+                }
             }
             Found::Several => "ambiguous",
             Found::Gone(fingerprint) => {
@@ -1095,6 +1100,32 @@ fn shadowed(reader: &Reader, path: &str, addresses: &[String]) -> Result<HashSet
 /// Refuses an address whose unit has moved away from it.
 pub fn direct(reader: &Reader, address: &str) -> Result<(), Reason> {
     if moved(reader, &[address.to_owned()])?.is_empty() { Ok(()) } else { Err(Reason::NameUnresolved) }
+}
+
+/// Refuses a unit of which the store holds a link. Python shows those links in each read of one unit, or says that it
+/// could not look (`commands._unasked_stored_relationships`), and this port does neither. A unit whose links are all
+/// retired passes where Python's look ends too: when the graph has its page as it is now (`unit_edges._current_parent`).
+/// `parser_current` has already refused a store with rows of another parser.
+pub(crate) fn unlinked(reader: &Reader, source: &Source, anchor: Option<&str>) -> Result<(), Reason> {
+    if !reader.has_table("store_relationships")? {
+        return Err(Reason::UnitLinks);
+    }
+    // A link hangs on the name of its unit.
+    let Some(anchor) = anchor else { return Ok(()) };
+    let linked: bool = reader
+        .conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM store_unit_ids AS unit WHERE unit.parent_path = ?1 AND unit.anchor = ?2 AND ( \
+             EXISTS(SELECT 1 FROM store_relationships WHERE source_unit_id = unit.id AND retired_revision IS NULL) \
+             OR NOT EXISTS(SELECT 1 FROM graph_nodes WHERE node_key = 'file:' || ?1 \
+             AND json_extract(metadata, '$.structural.structural_complete') = 1 \
+             AND json_extract(metadata, '$.structural.parser_version') = ?3 \
+             AND json_extract(metadata, '$.structural.parent_source_hash') = ?4)))",
+            rusqlite::params![source.path, anchor, reader.state.parser_version(), source.sha256],
+            |row| row.get(0),
+        )
+        .map_err(reader.fail(Reason::StoreError))?;
+    if linked { Err(Reason::UnitLinks) } else { Ok(()) }
 }
 
 /// The addresses of each unit that the store says replaces another one of the page (`relationships.same_page_pairs`).

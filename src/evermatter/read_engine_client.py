@@ -472,7 +472,11 @@ class ReadEngineClient:
         status, reason = told.get("status"), told.get("reason")
         if status not in {"served", "not_served", "error"}:  # nosemgrep: ep-word-membership -- the wire's closed status set
             return self._fail(connection, "engine_protocol")
-        self._checkin(connection)
+        if reason == "bad_frame":
+            # The engine ends the connection after this refusal, also when it could read the id of the request.
+            connection.close()
+        else:
+            self._checkin(connection)
         with self._lock:
             self._counts["served" if status == "served" else str(reason)] += 1
         return EngineReply(

@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import io
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -785,6 +786,14 @@ def test_searches_over_files_links_and_collections_match_python(vault_root, engi
             else:
                 same_search(oracle, served, row, "a link to a note outside")
                 assert "Outside/hull-log.md" in {record["path"] for record in served.records}, "the door decides its release too"
+
+            # Python reads no file that has a second hard link, as it reads none behind a mount: no hit shows its values.
+            args, card = {"query": "winch oiled spring"}, cards[list(DATASETS).index("voyages.json")]
+            os.link(vault_root / card.removesuffix(".md"), vault_root.parent / "voyages.json")
+            reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+            oracle = await python_search(client, args)
+            assert oracle["hits"] and all("id" in hit for hit in oracle["hits"]), oracle
+            assert (reply.status, reply.reason) == ("not_served", "dataset_values")
 
             # The index still holds the old words of a part whose file changed, so a hit would quote neither text.
             part = vault_root / KEPT / "papers/.long-log.pdf.parts/part-02.md"

@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -26,6 +26,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::citations::{self, Citations};
 use crate::evidence;
 use crate::fold;
+use crate::held::Root;
 use crate::json::J;
 use crate::loose::{self, Files, Title, Wanted};
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
@@ -598,13 +599,13 @@ pub(crate) fn governance_inert(vault: &Vault) -> Result<(), Reason> {
 }
 
 /// No approval is kept for the page with `id`, so its reply shows none (`procedure_approval.ledger`). The entries are in a
-/// folder of that name, which is looked at on each read. Python decides a page that has one, or a ledger that is no
-/// plain folder.
+/// folder of that name, which is looked at on each read. Python decides a page that has one, or a ledger that it cannot
+/// open, such as one behind a mount.
 fn unapproved(vault: &Vault, id: &str) -> Result<(), Reason> {
-    let ledgers = Path::new(&vault.approvals);
-    match fs::symlink_metadata(ledgers) {
+    let root = Path::new(&vault.root);
+    let ledgers = Path::new(&vault.approvals).strip_prefix(root).ok().and_then(Path::to_str).ok_or(Reason::Approval)?;
+    match Root::open(root).map_err(|_| Reason::Approval)?.look(&format!("{ledgers}/{id}")) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Ok(found) if found.is_dir() && present(&ledgers.join(id)) == Ok(false) => Ok(()),
         _ => Err(Reason::Approval),
     }
 }
@@ -1226,7 +1227,7 @@ impl Reader<'_> {
         if self.stored(path)? {
             return Err(Reason::PageUnported);
         }
-        let file = steady_file(&Path::new(&self.state.vault.root).join(path)).ok_or(Reason::NameUnresolved)?;
+        let file = steady_file(Path::new(&self.state.vault.root), path).ok_or(Reason::NameUnresolved)?;
         Ok(Some((file.0, file.1, generation)))
     }
 
@@ -1369,7 +1370,7 @@ impl Reader<'_> {
                 filed.insert(path);
             }
         }
-        let shadowed = loose.titled(&wanted.title);
+        let shadowed = loose.titled(&wanted.title, &|| !self.control.late())?;
         let by_title = shadowed || !titled.is_empty();
         let (mut found, shadowed) = if by_title { (titled, shadowed) } else { (filed, loose.filed(&wanted.stem)) };
         if found.len() > 1 {
@@ -1716,7 +1717,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         _ => None,
     };
     if let (Part::Unit(asked), Some(units)) = (&admitted.part, &units) {
-        let (mut fields, found) = units.one(asked, &page.frontmatter)?;
+        let (mut fields, found) = units.one(&reader, asked, &page.frontmatter)?;
         fields.extend(evidence_version(&page).filter(|_| raw && found));
         return Ok(served(request, &page, memory_ref, fields, Vec::new(), false, revision));
     }
@@ -1786,9 +1787,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
 }
 
 /// A file's bytes and `st_mtime`, when nothing changed it while it was read. Python's walk leaves out a file that has
-/// another hard link.
-fn steady_file(path: &Path) -> Option<(Vec<u8>, f64)> {
-    let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+/// another hard link, and opens none across a mount.
+pub(crate) fn steady_file(root: &Path, path: &str) -> Option<(Vec<u8>, f64)> {
+    let mut file = Root::open(root).ok()?.file(path, libc::O_NONBLOCK).ok()?;
     let before = file.metadata().ok().filter(|meta| meta.is_file() && meta.nlink() == 1)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
@@ -2070,6 +2071,8 @@ fn missing_ref(request: &Request, id: &str, revision: Option<i64>) -> Reply {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// Catches an engine that refuses every read once the vault holds a receipt, a curation run or an access file, and
@@ -2118,6 +2121,41 @@ mod tests {
         assert_eq!(governance_inert(&vault), Err(Reason::Governance), "another file than the worker loaded");
         fs::remove_file(&tiers).unwrap();
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Catches an engine that answers for a unit whose links Python shows, or of which Python says that it cannot tell.
+    #[test]
+    fn a_unit_with_a_stored_link_is_left_to_python() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
+        let reader = Reader { conn: &conn, control: &control, state: &state };
+        let source = units::Source { path: "Quay.md", sha256: "now", revision: 1, body: "", parent: String::new() };
+        let look = |name| units::unlinked(&reader, &source, name);
+        assert_eq!(look(None), Err(Reason::UnitLinks), "a store that keeps no links");
+        conn.execute_batch(
+            "CREATE TABLE store_unit_ids(id, parent_path, parent_ref, anchor);\
+             CREATE TABLE store_relationships(id, source_unit_id, retired_revision);\
+             CREATE TABLE graph_nodes(node_key, metadata);\
+             INSERT INTO store_unit_ids VALUES('1', 'Quay.md', NULL, 'linked'), ('2', 'Quay.md', NULL, 'retired');\
+             INSERT INTO store_unit_ids VALUES('3', 'Pier.md', NULL, 'free');\
+             INSERT INTO store_relationships VALUES('a', '1', NULL), ('b', '1', 4), ('c', '2', 4), ('d', '3', NULL);",
+        )
+        .unwrap();
+        assert_eq!(look(Some("retired")), Err(Reason::UnitLinks), "a page that the graph does not have");
+        for (hash, parser, complete, retired) in [
+            ("now", 17, true, Ok(())),
+            ("before", 17, true, Err(Reason::UnitLinks)),
+            ("now", 16, true, Err(Reason::UnitLinks)),
+            ("now", 17, false, Err(Reason::UnitLinks)),
+        ] {
+            let row = serde_json::json!({"structural": {
+                "parent_source_hash": hash, "parser_version": parser, "structural_complete": complete}});
+            conn.execute("DELETE FROM graph_nodes", []).unwrap();
+            conn.execute("INSERT INTO graph_nodes VALUES('file:Quay.md', ?)", [row.to_string()]).unwrap();
+            assert_eq!(look(Some("retired")), retired, "{row}");
+            assert_eq!(look(Some("linked")), Err(Reason::UnitLinks), "{row}");
+            assert_eq!((look(Some("free")), look(None)), (Ok(()), Ok(())), "{row}");
+        }
     }
 
     fn state() -> State {
@@ -2205,6 +2243,19 @@ mod tests {
             let asked = read(serde_json::json!({"page": "a", "part": "units", "options": options}));
             assert_eq!(asked, part.map(|part| ("a".to_owned(), part)));
         }
+    }
+
+    /// `/proc` is a mount on each Linux system, so this needs no right to make one.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_manifest_and_a_ledger_behind_a_mount_are_left_to_python() {
+        assert!(steady_file(Path::new("/proc"), "version").is_some());
+        assert!(steady_file(Path::new("/"), "proc/version").is_none());
+        let mut vault = state().vault;
+        (vault.root, vault.approvals) = ("/proc".into(), "/proc/no-ledger".into());
+        assert_eq!(unapproved(&vault, "none"), Ok(()));
+        vault.root = "/".into();
+        assert_eq!(unapproved(&vault, "none"), Err(Reason::Approval));
     }
 
     /// Catches a frontmatter reply with the new version's id while Python still takes the id from the old file.

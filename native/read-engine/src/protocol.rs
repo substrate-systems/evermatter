@@ -119,8 +119,10 @@ pub enum Reason {
     EpisodeDue,
     /// The due state covers an older commit than the last one that touched a page.
     DueStateBehind,
-    /// The worker did not say in time, or could not say, what is due on the pages that the recall reaches.
+    /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
     DueRowsLate,
+    /// The store holds a link of the unit that is read, or cannot say whether it does. Python shows those links.
+    UnitLinks,
 }
 
 impl Serialize for Reason {
@@ -188,6 +190,7 @@ impl Reason {
             Reason::EpisodeDue => "episode_due",
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
+            Reason::UnitLinks => "unit_links",
         }
     }
 

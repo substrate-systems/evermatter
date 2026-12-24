@@ -140,6 +140,7 @@ def on(vault, monkeypatch):
     monkeypatch.setattr(DOOR, "withdrawn", {})
     monkeypatch.setattr(DOOR, "_unkept", set())
     monkeypatch.setattr(DOOR, "doubted", None)
+    monkeypatch.setattr(DOOR, "_compares", True)
     service = Service(vault)
     monkeypatch.setattr(DOOR, "link", SimpleNamespace(marks=read_door.marks_of, record=service.recorded.extend, dropped=0))
     with closing(read_door_shadow.Shadow(vault)) as store:
@@ -339,6 +340,33 @@ def test_a_wrong_reply_that_the_door_served_is_found_after_the_caller_has_it(on,
     assert "Monday" not in str(said) and "Hidden" not in str(said)
 
 
+def test_a_launcher_that_compares_nothing_is_served_nothing_and_told_so(on, monkeypatch):
+    """Catches a new door behind the ingress of an older launcher, which serves every read while nobody compares one and
+    the status reads as on a healthy first day. An upgrade replaces the door, and not the launcher."""
+    asks = read_door_ingress.DoorUpstream._ask
+
+    async def of_0_259_0(door, request):
+        """The offer had no word of a comparison, and the reply had no sample."""
+        for name in (read_door.COMPARES_HEADER, read_door.SAMPLE_HEADER):
+            request.headers.pop(name.decode("ascii"), None)
+        return await asks(door, request)
+
+    async def scenario():
+        async with on:
+            with monkeypatch.context() as older:
+                older.setattr(read_door_ingress.DoorUpstream, "_ask", of_0_259_0)
+                assert await on.read() == "launcher_compares_nothing"
+                found = DOOR.status()
+                assert found["served"] == before and on.in_door == [] and on.in_worker == ["read_page"]
+                assert found["on_unproven"]["read_memory"][0].endswith("refresh the launcher")
+            assert await on.read() == "served"
+            assert "launcher" not in str(DOOR.status()["on_unproven"])
+            await on.compared()
+
+    before = DOOR.status()["served"]
+    asyncio.run(scenario())
+
+
 def test_equal_replies_count_as_same_and_only_the_doors_own_read_is_recorded(on):
     """Catches a sample that the worker counts as one more use of the page, and a receipt that the door hands on."""
     again = []
@@ -428,6 +456,29 @@ def test_a_confirmed_wrong_reply_gives_its_command_back_to_the_worker_until_the_
         asyncio.run(scenario())
     events = [record.getMessage().split()[0] for record in caplog.records]
     assert events.count("event=read_door_withdrew") == events.count("event=read_door_serves_again") == 1
+
+
+def test_the_owner_gives_a_command_back_to_the_worker_without_a_restart(on, next_door, clear):
+    """Catches an owner who sees a wrong reply and has to restart the service to end it, a decision that the next door
+    forgets, and a slip of the pen that changes anything."""
+    async def scenario():
+        async with on:
+            assert await on.read() == "served"
+            await on.compared()
+            asked = len(on.in_door)
+            for slip in (b"withdraw", b"withdraw record_memory", b"withdraw read_memory now", b"off read_memory", b""):
+                assert (await clear(slip)).status_code == 404 and DOOR.status()["withdrawn"] == {}
+            done = await clear(b"withdraw read_memory")
+            assert done.status_code == 200 and list(done.json()["withdrawn"]) == ["read_memory"]
+            assert await on.read() == "withdrawn" and len(on.in_door) == asked
+            said = read_door_supervisor.status(SimpleNamespace(
+                read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": done.json()}), ingress=on.ingress))
+            assert "because its owner asked for that" in said["summary"] and "was wrong" not in said["summary"]
+            assert list(next_door().status()["withdrawn"]) == ["read_memory"] and await on.read() == "withdrawn"
+            assert (await clear(b"read_memory")).json()["withdrawn"] == {} and await on.read() == "served"
+            await on.compared()
+
+    asyncio.run(scenario())
 
 
 #: A reply that differs only where ``EXPLAINED`` says that no caller is misled.
@@ -543,7 +594,7 @@ def next_door(on, monkeypatch):
 
 @pytest.fixture
 def clear(on):
-    """The owner's request that a command is served again."""
+    """What the owner posts: a command to have served again, or one to withdraw."""
     return lambda name: on.door._client.post(read_door.STATUS_PATH, content=name)
 
 
@@ -625,6 +676,32 @@ def test_a_withdrawal_that_the_store_does_not_take_holds_and_is_tried_again(on, 
                 disk.setattr(DOOR.shadow, "_decide", full)
                 assert (await clear(b"read_memory")).status_code == 503 and await on.read() == "withdrawn"
             assert next_door().status()["withdrawn"] == kept
+
+    asyncio.run(scenario())
+
+
+def test_the_owner_hears_that_the_store_did_not_take_a_withdrawal(on, next_door, clear, monkeypatch):
+    """Catches a 200 for a decision that the next door does not know, and a repeated call that does not keep it."""
+    def full(*_):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    async def scenario():
+        async with on:
+            with monkeypatch.context() as disk:
+                disk.setattr(DOOR.shadow, "_decide", full)
+                for _ in range(2):
+                    told = await clear(b"withdraw read_memory")
+                    assert told.status_code == 503 and told.json()["withdrawn_unkept"] == ["read_memory"]
+                    assert await on.read() == "withdrawn" and on.in_door == [], "this door stops at once all the same"
+                said = read_door_supervisor.status(SimpleNamespace(
+                    read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": told.json()}),
+                    ingress=on.ingress))
+                assert "a door that starts again serves it" in said["summary"]
+            assert next_door().status()["withdrawn"] == {}, "what the 503 means"
+
+            done = await clear(b"withdraw read_memory")
+            assert done.status_code == 200 and done.json()["withdrawn_unkept"] == []
+            assert list(next_door().status()["withdrawn"]) == ["read_memory"] and await on.read() == "withdrawn"
 
     asyncio.run(scenario())
 

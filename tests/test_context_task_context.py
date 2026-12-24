@@ -1733,9 +1733,10 @@ def _compile_one_cached_lead(
     from evermatter import context_fit, context_task
 
     path = "alignment-visit-0.md"
+    # `methods=()` is a page that was read and has none. None would say that they could not be read, which is a gap.
     source = context_task.SourceProjection(
         {"path": path, "frontmatter": {}, "body": "Inspect the optical alignment.\n"},
-        "raw", "version", None, "Alignment", None,
+        "raw", "version", methods=(), title="Alignment", carrier=None,
     )
 
     def projected_by_revalidate(root, held, caller, sources):

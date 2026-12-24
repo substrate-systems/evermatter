@@ -339,6 +339,20 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             listed = {unit["text"]: unit for unit in (await same("stored", page=HARBOUR, part="units"))["units"]}
             assert {text: len(unit["superseded_by"]) for text, unit in listed.items() if unit["superseded_by"]} == {
                 "The quay closes at six": 2}
+            # Python shows the links that the store holds of one unit, also when nobody asks for them.
+            linked = {"page": HARBOUR, "options": {"unit_ref": f"{ref}#closes"}}
+            assert (await refused("unit_links", **linked))["stored_relationships"]["total"] == 1
+            unlinked = await same("no stored link", page=HARBOUR, options={"unit_ref": f"{ref}#unit-{fingerprint}"})
+            execute(vault_root, ("UPDATE store_relationships SET retired_revision = 1 WHERE id = ?", ("edge-3",)))
+            retired = await same("a retired link", **linked)
+            for one in (unlinked, retired):
+                assert one["status"] == "found" and not [key for key in one if key.startswith("stored_relationships")], one
+            # A page that the graph does not hold whole: Python says that it could not look.
+            whole = "UPDATE graph_nodes SET metadata = json_set(metadata, '$.structural.structural_complete', json(?)) WHERE node_key = ?"
+            execute(vault_root, (whole, ("false", f"file:{HARBOUR}")))
+            assert "stored_relationships_unchecked" in await refused("unit_links", **linked)
+            execute(vault_root, (whole, ("true", f"file:{HARBOUR}")))
+            await same("a page that the graph holds whole again", **linked)
             # One that the text names and the store holds too is one replacement. The store has the older scheme of the ref.
             twice, parent = next(iter(FOLDED)), f"exomem://memory/{identity(30)}"
             execute(
