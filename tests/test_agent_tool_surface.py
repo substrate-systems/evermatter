@@ -455,7 +455,8 @@ def test_a_review_item_id_read_before_the_page_changed_is_refused(build, vault) 
     item, decided = _session(build(), scenario)
 
     assert item is not None
-    assert decided.get("error", {}).get("code") == "REVIEW_ITEM_CHANGED", decided
+    # The check on the page names the id that the suggestion has now, so no new list is needed.
+    assert decided.get("error", {}).get("code") == "STALE_ITEM", decided
     assert "## Relations" not in acorn.read_text(encoding="utf-8")
 
 
