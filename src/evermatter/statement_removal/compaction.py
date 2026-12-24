@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from pathlib import Path
 
@@ -18,11 +18,19 @@ BUSY_SECONDS = 5.0
 _COMPACTED = "compacted"
 
 
-def compact(path: Path) -> bool:
-    """Rewrite one file and empty its journal; False while another connection keeps the old pages in use."""
+def _plain(_conn: sqlite3.Connection) -> None:
+    """A file whose schema needs no function of the program."""
+
+
+def compact(path: Path, prepare: Callable[[sqlite3.Connection], None] = _plain) -> bool:
+    """Rewrite one file and empty its journal; False while another connection keeps the old pages in use.
+
+    ``prepare`` gives the connection the functions that the file's own indexes are built with.
+    """
     try:
         with closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=rw", uri=True, timeout=BUSY_SECONDS,
                                      isolation_level=None)) as conn:
+            prepare(conn)
             for (table,) in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%USING fts5%'"
             ).fetchall():
@@ -41,7 +49,8 @@ def compact_all(paths: Iterable[Path]) -> list[str]:
     return [path.name for path in sorted(set(paths)) if path.exists() and not compact(path)]
 
 
-def after_cut(path: Path, place: str, changed: bool, progress: Progress) -> list[Outcome]:
+def after_cut(path: Path, place: str, changed: bool, progress: Progress,
+              prepare: Callable[[sqlite3.Connection], None] = _plain) -> list[Outcome]:
     """Compact a store once per removal and again after each later change; nothing to report when it is compact.
 
     A run that stopped between the change and this step finds no change of its own, so a store without a mark in
@@ -51,7 +60,7 @@ def after_cut(path: Path, place: str, changed: bool, progress: Progress) -> list
         not_yet(place, progress)
     if place in progress.get(_COMPACTED, ()) or not path.exists():
         return []
-    if not compact(path):
+    if not compact(path, prepare):
         return [Outcome(f"file {place}", "open", "a reader still uses the old file; call again")]
     progress.put(_COMPACTED, [*progress.get(_COMPACTED, ()), place])
     return []

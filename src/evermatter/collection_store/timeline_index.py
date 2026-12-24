@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -244,11 +244,16 @@ def maintain(conn, manifest, txn_id: int) -> None:
     rewritten: a write replaces them, a retraction removes them and a re-admission rebuilds them. A warming
     index takes only the rows its build has passed. Reads take the raw connection of the accounted `conn`.
     """
+    refresh(conn, manifest, lambda: [row_id for (row_id,) in conn.execute(
+        "SELECT DISTINCT row_id FROM audit_effects WHERE txn_id=? AND row_id IS NOT NULL", (txn_id,))])
+
+
+def refresh(conn, manifest, rows_touched: Callable[[], Iterable[int]]) -> None:
+    """`maintain` for the rows that `rows_touched` names; it is asked only where the collection keeps an index."""
     indexes = _reconciled(conn, manifest)
     if not indexes:
         return
-    touched = [row_id for (row_id,) in conn.execute(
-        "SELECT DISTINCT row_id FROM audit_effects WHERE txn_id=? AND row_id IS NOT NULL", (txn_id,))]
+    touched = list(rows_touched())
     kept = {(field_key, row_id) for field_key, _, _, built_through, is_ready in indexes
             for row_id in touched if is_ready or row_id <= built_through}
     if not kept:

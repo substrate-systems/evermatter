@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -31,7 +31,7 @@ from ..collection_store.preview import bound_writer, production_bound
 from ..forget import folders
 from ..governance.policy import governance_root
 from ..trash_metadata import is_trash_path
-from . import deletion, memory, replies
+from . import deletion, memory, replies, store_kept
 from .progress import Progress
 from .report import KEPT_UNSHOWN, Outcome, named, stays
 from .wordings import Wordings
@@ -123,38 +123,13 @@ def _collections(root: Path, wordings: Wordings, in_files: set[str]) -> Iterator
                          "then remove the words from it")
     for manifest in {item.collection_id: item for item in (*as_files, *everything)}.values():
         name = f"collection {manifest.collection_id}"
-        for field, texts in _names_of(manifest.schema.fields, wordings):
-            yield stays(f"{name} field {field}", wordings.stand_in(texts),
-                         "stored rows are read by this name or choice, so it stays")
-        folder = PurePosixPath(manifest.path).parent.as_posix()
-        if wordings.in_name(folder):
-            yield stays(f"{name} folder", wordings.stand_in_name(folder),
-                         "its rows are found by the folder's name, so it stays", {"folder": folder})
-        for path in _files_of(root, manifest):
-            leaf = PurePosixPath(path).name
-            if wordings.in_name(leaf):
-                yield stays(f"{name} file {named(path, wordings)}", wordings.stand_in_name(leaf),
-                             "the file of a row keeps its name", {"file": path})
+        yield from store_kept.names(name, manifest, _files_of(root, manifest), wordings)
 
 
 def _files_of(root: Path, manifest: structured_collections.CollectionManifest) -> list[str]:
     folder = PurePosixPath(manifest.path).parent
     return list(dict.fromkeys((manifest.path, *deletion.tree(root, manifest.storage.source),
                                *deletion.tree(root, folder.as_posix()))))
-
-
-def _names_of(
-    fields: Mapping[str, structured_collections.FieldSpec], wordings: Wordings, under: str = ""
-) -> Iterator[tuple[str, list[str]]]:
-    """Each field whose name or one of whose choices holds a wording, with those texts."""
-    for name, spec in fields.items():
-        place = f"{under}{named(name, wordings)}"
-        choices = [choice for part in (spec, spec.items) if part is not None for choice in (*part.enum, *part.units)]
-        if wordings.holds((name, choices)):
-            yield place, [name, *choices]
-        yield from _names_of(spec.properties, wordings, f"{place}.")
-        if spec.items is not None:
-            yield from _names_of(spec.items.properties, wordings, f"{place}.")
 
 
 def _files(root: Path, wordings: Wordings, in_files: Collection[str]) -> Iterator[Outcome]:

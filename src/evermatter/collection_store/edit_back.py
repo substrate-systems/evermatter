@@ -35,7 +35,7 @@ from typing import Literal
 from .. import held_fs, memory_refs, planning, record_formats, records, vault
 from .. import structured_collections as collections
 from ..cli_ops import OpError
-from . import connection, log_view, views
+from . import connection, log_view, tokens, views
 
 logger = logging.getLogger(__name__)
 
@@ -543,14 +543,16 @@ def resumed_update(writer, held, manifest, before) -> dict:
                 or not owned_stamp(writer.connection)(stamp)
                 or stamp["v"] != held["base_row_version"] or version is None or version[0][:12] != stamp["h"]):
             raise records._held_not_found()
-        base = typed_storage.version_values(writer.connection, before["row_id"], stamp["v"])[0]
+        base = _uncut_base(writer.connection, before, stamp["v"])[0]
         changes, deleted = _edit(writer.root, manifest, before["item_key"], base,
                                  collections.normalize_item_values(manifest.schema, record.values))
         return {"action": "update", "item_key": before["item_key"], "changes": changes,
                 "delete_fields": deleted, "body": None}
     try:
         frontmatter, body, _ = vault.parse_frontmatter(held["held_bytes"].decode(), strict=True)
-        base, base_body = typed_storage.version_values(writer.connection, before["row_id"], held["base_row_version"])
+        base, base_body = _uncut_base(writer.connection, before, held["base_row_version"])
+    except collections.CollectionError:
+        raise
     except (UnicodeError, ValueError, TypeError, typed_storage.TypedStorageError):
         frontmatter = None
     if held["code"] != CONFLICT or not isinstance(frontmatter, Mapping):
@@ -559,6 +561,23 @@ def resumed_update(writer, held, manifest, before) -> dict:
     changes, deleted = _changes(base, values)
     return {"action": "update", "item_key": key, "changes": changes, "delete_fields": deleted,
             "body": None if body == base_body else body}
+
+
+def _uncut_base(conn, before, version):
+    """The values and body that a held edit started from, refused once a removal has cut them.
+
+    Against a cut base, the words that the edit left alone would read as its own change and come back.
+    """
+    from . import typed_storage
+
+    values, body = typed_storage.version_values(conn, before["row_id"], version)
+    schema_version, digest = conn.execute(
+        "SELECT schema_version,payload_hash FROM version_identity WHERE row_id=? AND row_version=?",
+        (before["row_id"], version)).fetchone()
+    if tokens.payload_hash(schema_version, before["item_key"], values, body) != digest:
+        raise collections.CollectionError(
+            "STALE_RECORD", "the version that this held edit started from changed since; make the edit again")
+    return values, body
 
 
 def resumed_append(writer, held, manifest) -> dict:

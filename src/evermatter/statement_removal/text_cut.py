@@ -18,12 +18,13 @@ def cut(text: str, marks: Sequence[Cut]) -> str:
     """``text`` without the marked stretches, and without a list item or heading that they emptied."""
     result = text
     for start, end in reversed(spans(text, marks)):
-        result = _without(result, start, end)
+        result = without(result, start, end)
     require_same_page(text, result)
     return result
 
 
-def _without(text: str, start: int, end: int) -> str:
+def without(text: str, start: int, end: int) -> str:
+    """``text`` without one stretch, the space that only it needed, and a list item or heading that it emptied."""
     line_start = text.rfind("\n", 0, start) + 1
     line_end = text.find("\n", end)
     line_end = len(text) if line_end < 0 else line_end

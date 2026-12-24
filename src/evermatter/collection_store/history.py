@@ -327,6 +327,15 @@ def removed_event_number(conn, txn):
                                          **material})
 
 
+def removal_proves(conn, txn):
+    """Whether a complete removal names this event with the number of what the store holds of it now."""
+    ids = [txn_id for txn_id, in conn.execute(
+        "SELECT txn_id FROM txns WHERE collection_id=? AND operation=? ORDER BY txn_id",
+        (txn["collection_id"], removals.OPERATION))]
+    named = _load_removals(conn, ids)[0].events.get(txn["event_hash"])
+    return named is not None and removed_event_number(conn, txn) == named.new
+
+
 def _descriptions(conn, cid, versions):
     """The stored collection descriptions of ``versions``, by version."""
     return {version: {"collection_id": cid, "manifest_version": version, "text": text, "stored": digest,
@@ -1201,8 +1210,17 @@ class PageContext:
                           active_grants=self.policy.grants).level >= 6 for audience, purpose in readers)
 
     def _project(self, txn, effects, readers):
+        if not readers:
+            return None
+        if txn["operation"] == removals.OPERATION:
+            # A removal names its own collection alone, so the readers of the collection may see that it happened.
+            if not self._allows(self.manifest_subject, readers):
+                return None
+            part = _removal_part(txn)
+            return {"at": txn["committed_at"], "operation": txn["operation"], "actor": "agent", "why": txn["why"],
+                    "paths": [], "effective": [], "removed": (len(part.events), len(part.descriptions))}
         # These opaque-scope protocol controls cannot be released from a current-data completeness check.
-        if not readers or txn["operation"] in mutation_terminal.CONTROL_OPERATIONS:
+        if txn["operation"] in mutation_terminal.CONTROL_OPERATIONS:
             return None
         historical_paths = event_paths(txn)
         paths, omitted = [], False
@@ -1421,6 +1439,8 @@ def _render(content, navigation):
             lines.extend(("Reason: " + event["why"].replace("\n", " "), ""))
         if event["effective"]:
             lines.extend(("Effective: " + ", ".join(event["effective"]), ""))
+        if "removed" in event:
+            lines.extend(("Events cut: {}. Descriptions cut: {}.".format(*event["removed"]), ""))
         for target in event["paths"]:
             lines.append("- [[" + target + "]]")
         if event["paths"]:

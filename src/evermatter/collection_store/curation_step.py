@@ -204,7 +204,7 @@ def verify_imported(writer, prepared, postimage, *, kind):
     checkpoints without the original byte binding cannot supply this proof.
     """
     from .. import records
-    from . import legacy_import, tokens
+    from . import history, legacy_import, tokens
 
     try:
         cid, key = prepared["collection_id"], prepared["item_key"]
@@ -243,19 +243,21 @@ def verify_imported(writer, prepared, postimage, *, kind):
                     or envelope.get("collection_id") != cid
                     or legacy_import._event_hash(envelope) != checkpoint[1]):
                 return False
-            historical = writer.connection.execute(
-                "SELECT legacy_event_json,receipt_json,event_hash FROM txns "
-                "WHERE transition_id=? AND collection_id=? AND operation='legacy_import' "
+            historical = next(history._rows(writer.connection.execute(
+                "SELECT * FROM txns WHERE transition_id=? AND collection_id=? AND operation='legacy_import' "
                 "AND legacy_event_json IS NOT NULL",
                 (binding["transition_id"], cid),
-            ).fetchone()
+            )), None)
             if historical is None:
                 return False
-            event, imported = json.loads(historical[0]), json.loads(historical[1])
+            original = historical["legacy_event_json"]
+            event, imported = json.loads(original), json.loads(historical["receipt_json"])
             if not isinstance(event, Mapping) or not isinstance(imported, Mapping):
                 return False
-            if (imported.get("legacy_event_sha256") != hashlib.sha256(historical[0].encode()).hexdigest()
-                    or legacy_import._event_hash(imported) != historical[2]
+            exact = (imported.get("legacy_event_sha256") == hashlib.sha256(original.encode()).hexdigest()
+                     and legacy_import._event_hash(imported) == historical["event_hash"])
+            # Words cut from the kept text leave the rest of the event proven by the removal that names it.
+            if (not exact and not history.removal_proves(writer.connection, historical)
                     or not records._event_matches_transition(event, manifest)
                     or event["transition_id"] != binding["transition_id"]
                     or event["item_key"] != key or event["canonical_path"] != path

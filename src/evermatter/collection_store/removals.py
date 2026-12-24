@@ -5,7 +5,7 @@ A removal is a content-free control transition in its collection's chain. Its re
 ``new`` is the number of what is stored after the cut, over the fixed list that ``FORMAT`` stands for.
 A list that one receipt cannot hold continues in the collection's next events, as ``part`` of ``parts``.
 
-This module reads removals. It cuts nothing, and no code of this release makes one.
+This module reads removals. `statement_removal.store_history` makes them, with the cut that each one names.
 """
 
 from __future__ import annotations

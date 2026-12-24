@@ -2248,17 +2248,32 @@ class CollectionWriter:
                     or not edit_back.authentic_frame_base(self, observation.projection, found.stamp)
                     or log_view.frame_hash(frame) != found.stamp["h"]):
                 raise collections.CollectionError("VIEW_FRAME_CHANGED", "the log frame base changed")
-            self._preflight_views([observation.path])
-            txn = self._txn(row, manifest, "view_frame_edit", edit_back.why(observation.path), identity, identity)
-            self._execute("UPDATE collections SET log_frame_json=? WHERE collection_id=?",
-                          (found.change["frame_json"], manifest.collection_id))
-            after = self._advance(txn)
-            self._pending_log(manifest, txn["generation_after"])
-            receipt = {key: txn[key] for key in ("operation", "collection_id", "transition_id", "commit_seq")}
-            receipt.update(before_container_hash=self._container(row), after_container_hash=after)
-            self._insert_txn(txn, receipt)
-            self.handle.release_cache.touch(manifest.collection_id)
-            self._precommit(manifest)
+            receipt = self._write_log_frame(row, manifest, found.change["frame_json"],
+                                            edit_back.why(observation.path), identity)
+        return receipt
+
+    def replace_log_frame(self, collection, frame_json, *, why, request_id):
+        """Replace a log's text outside its rows in one ordinary event; the same request writes it once."""
+        with self._mutation():
+            row, manifest, _ = self._collection(collection)
+            previous = self.request_receipt(request_id)
+            if previous is not None:
+                return previous["receipt"]
+            log_view.load(frame_json, manifest)
+            return self._write_log_frame(row, manifest, frame_json, why, request_id)
+
+    def _write_log_frame(self, row, manifest, frame_json, why, identity):
+        self._preflight_views([manifest.storage.source])
+        txn = self._txn(row, manifest, "view_frame_edit", why, identity, identity)
+        self._execute("UPDATE collections SET log_frame_json=? WHERE collection_id=?",
+                      (frame_json, manifest.collection_id))
+        after = self._advance(txn)
+        self._pending_log(manifest, txn["generation_after"])
+        receipt = {key: txn[key] for key in ("operation", "collection_id", "transition_id", "commit_seq")}
+        receipt.update(before_container_hash=self._container(row), after_container_hash=after)
+        self._insert_txn(txn, receipt)
+        self.handle.release_cache.touch(manifest.collection_id)
+        self._precommit(manifest)
         return receipt
 
     def record_view_observations(self, observations):

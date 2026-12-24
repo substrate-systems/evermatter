@@ -41,6 +41,13 @@ def put(conn, cid, kind, identity, path, raw, basis):
                  json.dumps(value, separators=(",", ":"))))
 
 
+def replace(conn, cid, kind, identity, raw):
+    """Keep ``raw`` in place of one original, under its own number. The import still names the number of the exact file."""
+    path, _raw = get(conn, cid, kind, identity)
+    conn.execute("DELETE FROM store_meta WHERE key=?", (_key(cid, kind, identity),))
+    put(conn, cid, kind, identity, path, raw, checkpoint(conn, cid))
+
+
 def get(conn, cid, kind, identity, *, basis=None):
     row = conn.execute("SELECT value FROM store_meta WHERE key=?", (_key(cid, kind, identity),)).fetchone()
     if row is None:
