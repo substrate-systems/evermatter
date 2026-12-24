@@ -459,7 +459,7 @@ impl Task {
         let Recall { asked, reader, pages, language, .. } = recall;
         let rules = recall.frame.leads.reach();
         let reach = Reach::new(reader, pages, language, rules, &asked.turn, &[]);
-        let links = Links::new(reader, pages.silence()?, pages.behind()?, pages.passages);
+        let links = Links::new(reader, pages.silence()?, pages.behind()?, pages.passages).with_files();
         let mut leads: Vec<Named> = Vec::new();
         for path in &found.leads {
             let origins = found.origins.get(path).map(Vec::as_slice).unwrap_or_default();

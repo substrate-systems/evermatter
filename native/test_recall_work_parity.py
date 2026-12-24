@@ -535,6 +535,54 @@ def test_a_lead_is_the_newest_state_or_names_it(
     assert {marked[f"{name} rule"] for name in ("Tar", "Peat", "Coal", "Wax")} == {None}
 
 
+#: The names of files that the owner keeps beside the managed folder. Each is the name of a page too, and a recall for
+#: the turn tells something by that name.
+OWN_FILES = {
+    "Quarry gate": "Where is tarred rope laid, in the long shed of the rope walk?",
+    "whale-oil-rule": "tallow rule for the lantern",
+    "willow-basket": "green willow splits",
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+@pytest.mark.parametrize("beside", [False, True], ids=["pages", "pages_and_files"])
+def test_a_name_that_a_file_outside_of_the_store_has_is_left_to_python(
+    vault_root, engine, tmp_path, packets, beside,  # noqa: F811
+):
+    """A page is named in the reason of a link, as the successor of a replaced page, and as the note that was made of a
+    recap. When a file of the owner's own has that name too, Python takes the link for ambiguous. An engine that asks the
+    store alone gives another reason, names a successor, and puts the note before its recap."""
+    if beside:
+        for name in OWN_FILES:
+            file = vault_root / f"Workshop/{name}.md"
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(page("A plan of my own", "Of my own.", type="insight"), encoding="utf-8")
+    rule, trial = f"{NOTES}/whale-oil-rule.md", f"{EPISODES}/2026-03-02-willow-trial-ep0123456789ab-20260302t100000000000-01234567.md"
+    pages = LAMP | YARD | {
+        rule: LAMP[rule].replace("[[Lantern oil mix]]", f"[[{NOTES}/lantern-oil-mix]]"),
+        f"{NOTES}/tallow-rule.md": page(
+            "Tallow rule", "Only tallow for the lantern.\n", status="superseded", superseded_by='"[[whale-oil-rule]]"',
+        ),
+        trial: page(
+            "Willow trial", "Green willow splits, green willow splits.\n", type="source", source_type="episode",
+            captured="2026-03-02T10:00:00Z", episode="ep-0123456789ab0123456789ab01234567", client="codex",
+            ingested_into='["[[willow-basket]]"]',
+        ),
+        # Words that many pages hold tell of none of them, so the notes stay in the list of leads.
+        **{f"{NOTES}/{name.lower().replace(' ', '-')}.md": page(
+            name, "Green willow splits when it is bent at once.\n", sources=f'["[[{trial[:-3]}]]"]',
+        ) for name in ("Willow basket", "Willow crate", "Willow fence", "Willow gate", "Willow hurdle")},
+    }
+    turns = tuple(OWN_FILES.values())
+    carried = dict.fromkeys(turns, "page_unported") if beside else ()
+    walk, tallow, willow = same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=carried, files=True)
+    assert bool(places(walk, "after the Quarry gate")) is not beside, walk["task_context"]
+    [replaced] = [lead for lead in tallow["task_context"]["candidates"] if lead.get("title") == "Tallow rule"]
+    assert ("successor_ref" in replaced) is not beside, replaced
+    leads = [lead["title"] for lead in willow["task_context"]["candidates"]]
+    assert (leads.index("Willow basket") < leads.index("Willow trial")) is not beside, (leads, willow.get("turn_slice"))
+
+
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_a_turn_leads_to_the_collection_whose_claims_it_covers(
     vault_root, engine, tmp_path, packets, register,  # noqa: F811
