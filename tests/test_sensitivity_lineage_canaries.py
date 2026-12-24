@@ -441,6 +441,38 @@ def test_a_store_held_relationship_gives_its_page_the_class_of_the_page_it_cites
     assert withheld_from_external(served, [claim_path, OPEN]) == {claim_path}
 
 
+def test_a_one_line_observation_that_cites_a_labelled_source_gives_its_page_the_class_at_that_save(
+    served, writer,  # noqa: F811
+):
+    """A one-line observation in a store vault lifts the Source it cites to the page's `sources`, so the page holds
+    that Source's class from the same save on, as a page that names the Source in its bytes does."""
+    claim_path = "Knowledge Base/Notes/Insights/Visit Summary.md"
+    restrict_external(served, HEALTH)
+    commit(writer, {
+        SCAN: scan("sensitivity: [Health]\ningested_into: []\n"),
+        claim_path: note("title: Visit Summary\ntype: insight\nstatus: active\n"
+                         "exomem_id: 0f6f2b4e-8d0a-4f43-b1d2-5c2e7a9d3e22\n", "# Summary\n\nThe visit went smoothly.\n"),
+        OPEN: WALK,
+    })
+    assert withheld_from_external(served, [claim_path, OPEN]) == set()
+
+    observation = dict(
+        path=claim_path, category="finding", content="The scan shows a healed knee.",
+        relations=[{"kind": "derived_from", "target": f"[[{SCAN.removesuffix('.md')}]]"}],
+    )
+    with request_scope(OWNER):
+        # A cited Source is no link to another note, so the page states why it stands alone.
+        semantic = commands.op_observe_memory(served, **observation, operation="validate")["semantic"]
+        saved = commands.op_observe_memory(
+            served, **observation, operation="add", transition_token=semantic["transition_token"],
+            relation_disposition="reviewed_none", relation_review_hash=semantic["transition_hash"],
+            relation_review_reason="A standalone reading of the scan.",
+        )
+
+    assert saved["mutated"] and saved["relations_cited"], saved
+    assert withheld_from_external(served, [claim_path, OPEN]) == {claim_path}
+
+
 @pytest.mark.parametrize("citation", ["row ref", "view page"])
 def test_a_note_that_cites_a_row_holds_the_class_of_the_source_the_row_binds(served, writer, citation):  # noqa: F811
     """Defect: a note that cites a Records row, by its ref or by its view page, escapes the class that the row

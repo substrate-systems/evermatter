@@ -20,9 +20,11 @@ cellctl SHALL start the canary's attempt as soon as its target changes. The cana
 3. take a restore point while the cell is stopped and its volume is flushed: a volume snapshot on a storage class with snapshot support, otherwise a backup without a prune, within a bounded deadline;
 4. start the pinned target;
 5. on a snapshot class, back up one clone of the snapshot off site, after the target has started, and keep the clone and the upgrade hold until that backup ends;
-6. wait for readiness up to the configured upgrade readiness deadline (30 minutes by default). Past that deadline, cellctl SHALL keep waiting only while the target's readiness answer has shown a catalogue repair under way within the last 5 minutes, no answer since the deadline has shown a failed rebuild, and the target pod has not restarted since the target was applied. The configured rebuild deadline, counted from the target's start, SHALL bound every wait. cellctl SHALL keep this evidence on the cell's StatefulSet, so a cellctl restart does not lose it.
+6. wait for readiness up to the configured upgrade readiness deadline (30 minutes by default). Past that deadline, cellctl SHALL keep waiting only while the target's readiness answer has shown a catalogue repair under way within the last 10 minutes, no answer since the deadline has shown a failed rebuild, and the target pod has restarted at most once since the target was applied. The configured rebuild deadline, counted from the target's start, SHALL bound every wait. cellctl SHALL keep this evidence on the cell's StatefulSet, so a cellctl restart does not lose it.
 
 cellctl MUST NOT take the restore point while the cell serves.
+
+The kubelet SHALL restart a cell's server only after every liveness probe of a window of 2 to 4 minutes failed. A probe SHALL wait up to 10 seconds for its answer. A probe without an answer in that time and one answered with an error status, such as `503`, SHALL both count as failed. One successful answer SHALL reset the count. A changed liveness timing SHALL reach a cell only when its pod is started or replaced for another reason, and SHALL NOT restart a running cell by itself.
 
 When the rollout pauses, cellctl SHALL end every attempt that has not applied its pinned target, and SHALL restart that cell on its current image. While paused, cellctl SHALL apply no target to any cell. An attempt that applied its target before the pause SHALL finish its readiness wait and, on a miss, its restore or its forward-only hold. The first failure SHALL set the held cell, and a later concurrent failure SHALL NOT replace it.
 
@@ -61,11 +63,28 @@ No candidate, lock, fixture or promotion artifact SHALL be required to release.
 - **THEN** cellctl keeps the attempt waiting and does not pause the rollout
 - **AND** the attempt ends normally when the cell becomes ready before the rebuild deadline, including when an answer shows the rebuild published before the pod is marked ready
 
-#### Scenario: A rebuild fails, restarts or goes quiet past the readiness deadline
+#### Scenario: A target restarts once during its rebuild
 
-- **WHEN** past the readiness deadline, a target's answer shows a failed rebuild, or its pod restarts, or no answer has shown progress for 5 minutes, or the rebuild deadline passes
+- **WHEN** a rebuilding target's pod restarts once, and past the readiness deadline its answer shows the rebuild under way again within 10 minutes of the last progress
+- **THEN** cellctl keeps the attempt waiting and does not pause the rollout
+- **AND** the rebuild deadline still counts from the target's start, not from the restart
+
+#### Scenario: A rebuild fails, keeps restarting or goes quiet past the readiness deadline
+
+- **WHEN** past the readiness deadline, a target's answer shows a failed rebuild, or its pod has restarted more than once, or no answer has shown progress for 10 minutes, or the rebuild deadline passes
 - **THEN** cellctl ends the wait as at the readiness deadline: it restores the restore point and pauses the rollout, or, at a one-way barrier, holds the cell forward-only
 - **AND** a cellctl restart during the wait neither ends it early nor extends it, because the evidence is kept on the cell's StatefulSet
+
+#### Scenario: A release crashes at start
+
+- **WHEN** the target's server exits at every start
+- **THEN** its pod has restarted more than once by the readiness deadline, and cellctl ends the attempt there
+
+#### Scenario: A new cellctl changes the liveness timing
+
+- **WHEN** a new cellctl renders another liveness timing, and it then applies a running cell's StatefulSet for an hourly backup
+- **THEN** the pod template does not change and the cell keeps serving
+- **AND** the cell gets the new timing with its next upgrade
 
 #### Scenario: Object storage unavailable during an upgrade
 

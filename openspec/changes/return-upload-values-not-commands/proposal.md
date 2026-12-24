@@ -29,13 +29,13 @@ The release that carries this change must ship by 2026-12-24.
 - The skill text writes each full command. Each server value enters a command as one single-quoted word that the block checks first. The agent's text or the person names the file.
 - The block prints the server's final JSON as it is. The agent reads `outcome` from it. A distinct exit code says that the host could not be reached.
 - A cell with sessions off takes a file within one request's limit. The gateway refuses a larger file with a 413 and an `outcome`, and the block exits with a distinct code once it has tried every route its ticket has.
-- A download reply drops `next_step` and keeps `link`. No reply or plugin text carries a download command. Cloud imports name a pinned `uvx evermatter@<exomem-release>` command in skill text, and no server reply returns it.
+- A download reply drops `next_step` and keeps `link`, and no reply carries a download command. Cloud imports and downloads name pinned `uvx evermatter@<exomem-release>` commands in skill text, and no server reply returns them. The download command takes each reply's `link` as a `--link` option, under one sign-in for the whole request. The listed Claude edition names neither command.
 - The gateway answers its own upload refusals with a JSON body that leads with `outcome`, and its import and status views return values only.
 - The Claude editions of the plugin run the same mutable-install lint that the OpenAI edition runs.
 
 The served sender script and its routes stay in this release, so a line issued before a cell moves keeps working. A follow-up change removes them after the fleet runs this release.
 
-Deferred to the next batch: a browser page that sends in parts, for clients with no shell. It spans another repository and would miss the date. A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until that page ships. Such a client keeps `files` and `page` as today. A follow-up change extends the gateway's download ticket to the owner's MCP login, with its own credentials review. Until then no agent on Cloud can download an original, on the person's machine or in a sandbox; the person downloads through the reply's link. Agents on a personal server keep downloads.
+Deferred to the next batch: a browser page that sends in parts, for clients with no shell. It spans another repository and would miss the date. A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until that page ships. Such a client keeps `files` and `page` as today. A direction for a follow-up is a short-lived download ticket that the packaged block fetches with `curl`; D7 lists what is open. Until then an agent fetches a Cloud original only where its shell has `uvx` and a browser on the same computer; every other agent gives the person the reply's link. Agents on a personal server keep downloads.
 
 ## Capabilities
 
@@ -58,6 +58,7 @@ This change archives after `productize-cloud-plugin-distribution`, so its task 8
 
 - `src/evermatter/upload_handoff.py`, `server_transfer.py`, `commands.py`, `operation_entries.py`, `public_tools.py` and `public_surface.py`: replies, refusal texts, tool text and goals.
 - `src/evermatter/package_skills.py` and `cloud_plugins.py`: fill the block and run the lint on every edition.
+- `src/evermatter/cloud_download_client.py`: take the replies' links. `directory_edition.py`: the listed edition keeps the link alone.
 - `src/evermatter/_scaffold/_Schema/references/`: the block, `tools.md` and `importing.md`.
 - The gateway: refusal bodies, and the import and status views.
 - Tests: `test_upload_send_line`, `test_one_step_upload`, `test_one_step_upload_cloud`, `test_large_upload_in_parts`, `test_cloud_upload_sessions`, `test_agent_upload_handoff`, `test_import_upload`, `test_cloud_original_download` and the tool schema fixtures.

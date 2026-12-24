@@ -430,7 +430,7 @@ def test_an_unconfirmed_call_can_check_its_claim_while_an_unrelated_receipt_writ
 def test_a_locked_replay_namespace_leaves_the_unknown_save_unresolved(
     vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
 ) -> None:
-    from evermatter import write_intake_unknown
+    from evermatter import write_intake_unknown, writer_lease
 
     monkeypatch.setattr(writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", _intake_bounds_off_the_runner_clock["claim_read"])
     writer, holder = managers
@@ -441,6 +441,8 @@ def test_a_locked_replay_namespace_leaves_the_unknown_save_unresolved(
     with sqlite3.connect(writer.idempotency.path, isolation_level=None) as conn:
         assert conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
         conn.execute("BEGIN EXCLUSIVE")
+        monkeypatch.setattr(
+            writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", _intake_bounds_off_the_runner_clock["claim_read"])
         started = time.monotonic()
         held = write_intake_unknown.hold_of(vault, intake_id, window=600, now=time.time())
         assert time.monotonic() - started < 1

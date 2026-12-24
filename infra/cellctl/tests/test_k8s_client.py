@@ -741,6 +741,17 @@ def _cell_pod(
     )
 
 
+def test_observe_reads_the_live_liveness_timing_under_its_manifest_keys() -> None:
+    from kubernetes.client import V1Probe
+
+    client = _client(hold_started_at=None, jobs={}, pods=[])
+    assert client.observe(CELL_ID, NAMESPACE).statefulset_liveness_timing is None
+    client._apps._statefulset.spec.template.spec.containers[0].liveness_probe = V1Probe(
+        period_seconds=10, timeout_seconds=2, failure_threshold=3)
+    assert client.observe(CELL_ID, NAMESPACE).statefulset_liveness_timing == {
+        "periodSeconds": 10, "timeoutSeconds": 2, "failureThreshold": 3}
+
+
 def test_observe_reports_whether_the_current_pods_cell_init_completed() -> None:
     done = NS(terminated=NS(exit_code=0, message=None), running=None, waiting=None)
     crashed = NS(terminated=NS(exit_code=1, message=None), running=None, waiting=None)

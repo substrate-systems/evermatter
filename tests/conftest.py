@@ -537,11 +537,11 @@ def _intake_bounds_off_the_runner_clock():
     """A functional intake test must not depend on how loaded the runner is.
 
     The kept write, the save notice's count read, its wait for another reply's count read and its
-    refresh bound, a receipt's snapshot, a reply's read of earlier saves, a read of a call's claim
-    and a declared refusal's check each stop at a wall-clock bound of a few tens to a few hundred
-    milliseconds, and each miss is a designed answer (`kept: unavailable`, an unknown notice, an
-    unavailable receipt, earlier saves unknown, a redeem that sends nothing and says it is busy, a
-    save queued instead of refused at once). A loaded test runner
+    refresh bound, a receipt's snapshot, a reply's read of earlier saves, a declared refusal's
+    check and the read of a call's own claim each stop at a wall-clock bound of a few tens to a few
+    hundred milliseconds, and each miss is a designed answer (`kept: unavailable`, an unknown notice,
+    an unavailable receipt, earlier saves unknown, a save queued instead of refused at once, a
+    retryable answer that ran nothing, a redeem that sends nothing and says it is busy). A loaded test runner
     misses them while the test asserts the success path. The session widens them; a test of a miss
     forces it (a store fault, a held lock, a bound of 0) or sets the shipped bound from the yielded
     values, so a miss is never left to the clock.
