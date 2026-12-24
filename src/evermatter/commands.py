@@ -4271,6 +4271,7 @@ def op_graph_context(
             seed_keep=egress_module.unit_seed_parent_filter(vault_root, purpose=purpose),
             refuse_deadline=restricted_store,
             governed=restricted_store,
+            reader=egress_module.visible_page_filter(vault_root, purpose=purpose),
         )
     # A neighborhood is provenance: a sub-notice page must not appear as a
     # seed, a node, or an edge endpoint (design D4 / graph-find-ranking).
