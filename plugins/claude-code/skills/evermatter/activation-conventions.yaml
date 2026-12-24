@@ -50,6 +50,7 @@
 #     skills_turn_max_chars: 800                   # an overflowing catalogue's turn items, 0..8000
 #     domain_profile_max_chars: 1200               # one domain's profile lines, 0..8000
 #     profiles_max_chars: 2400                     # all profiles served in one response, 0..8000
+#     connector_profiles_max_chars: 12000          # both, for an assistant with only the connector, 0..16000
 #     domain_registers_max_chars: 1200             # the registers of the served domains, 0..8000
 #     profile_semantic_floor: 0.5                  # a profile page's best chunk score that selects it, 0..1
 #     profile_lexical_floor: 8.5                   # the keyword score that selects a page with no chunk score, 0..100
@@ -147,6 +148,9 @@ resolution:
 # turn from their authored descriptions (0..6; 0 turns selection off), and each selected method
 # carries at most `method_contract_max_chars` of its body (0..8000). `domain_profile_max_chars` caps one domain's profile lines
 # (0..8000) and `profiles_max_chars` all the profiles that one response serves (0..8000).
+# `connector_profiles_max_chars` takes the place of each of those two that is smaller when an assistant recalls
+# through the connector at the default size or more, so that it sees whole profiles (0..16000; 0 keeps the two
+# above, and a 0 in either of those turns the profiles off here too).
 # `domain_registers_max_chars` caps the registers of those domains: the vocabulary keys tied to them (0..8000).
 # A turn selects a domain's profile page when its best chunk scores at least `profile_semantic_floor`
 # against the turn (0..1). A page with no chunk score (edited since the last embedding pass, or no encoder is
@@ -176,6 +180,7 @@ budgets:
   method_contract_max_chars: 2400
   domain_profile_max_chars: 1200
   profiles_max_chars: 2400
+  connector_profiles_max_chars: 12000
   domain_registers_max_chars: 1200
   profile_semantic_floor: 0.5
   profile_lexical_floor: 8.5
