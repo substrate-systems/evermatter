@@ -1738,11 +1738,18 @@ def _move_file_local(
         for rel in (mention_lookup.pages if mention_lookup is not None else ())
         if referrer_visible is None or referrer_visible(rel)
     ]
+    # A page in an `excluded` folder keeps its link: the move writes nothing there, and no answer names the page.
+    indexable = access.indexable_filter(vault_root)[1]
+    if indexable is not None:
+        inbound = [hit for hit in inbound if indexable(hit.path)]
+        named_in = [rel for rel in named_in if indexable(rel)]
 
     warnings: list[str] = folder_split_warnings(vault_root, new_abs.parent)
     if mention_lookup is not None and not mention_lookup.complete:
         warnings.append(path_mentions.NOT_CHECKED)
-    unimported = {link.path for item in stored_checks.values() for link in item.unimported}
+    unimported = {
+        link.path for item in stored_checks.values() for link in item.unimported if indexable is None or indexable(link.path)
+    }
     if unimported and store_targets.caller_is_owner(vault_root):
         # A file that nothing imported has no store page to rewrite; it keeps its link. Only the
         # owner hears of it: no policy covers such a file yet.

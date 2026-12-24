@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 from test_access_doors import (
@@ -133,3 +134,29 @@ def test_a_protected_original_of_a_closed_folder_is_not_released(vault: Path) ->
     assert refused == grant(0, absent)
     rules.unlink()
     assert "__error__" not in (granted := grant(1, saved["path"])), granted
+
+
+@pytest.mark.parametrize("change", ["move", "delete", "delete the folder"])
+def test_a_closed_page_that_links_to_an_open_one_is_in_no_answer_about_it(tmp_path: Path, change: str) -> None:
+    """The link was derived while the folder was open. A move or a delete changes nothing in the closed folder."""
+    page, reason = f"{NOTES}/Lamps/lantern.md", {"reason": "Tidied away."}
+    linked = _page("Harbour", f"{SECRET} [[lantern]] and [[Notes/Lamps/lantern]], also Notes/Lamps/lantern.md.", type="insight")
+    vaults = _twins(tmp_path, "readonly: []\n", {CLOSED: linked}, {page: _page("Lantern", "Open words.", type="insight")})
+    asked = [("connect_memory", {"operation": "inbound-links", "path": page}), ("read_memory", {"path": page, "links": True})]
+    before = [json.dumps(_owner(vaults[0], *call)) for call in asked]
+    assert SECRET in before[0], before  # A vault of files gives a page's own link list no inbound part before an index run.
+    for vault in vaults:
+        (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+    _check(vaults, asked)
+    move = {"operation": "move", "old_path": page, "new_path": f"{NOTES}/Lamps/pier.md", **reason}
+    calls = {
+        "move": [{**move, "validate_only": True}, move],
+        "delete": [{"operation": "delete", "path": page, "confirm": True, **reason}],
+        "delete the folder": [
+            {"operation": "delete", "path": f"{NOTES}/Lamps", "recursive": True, "confirm": True, **reason}],
+    }[change]
+    faults = _told(vaults, [("manage_memory_file", call) for call in calls])
+    assert not faults, "\n\n".join(faults)
+    left = _owner(vaults[0], "read_memory", {"path": page})
+    assert left.get("path") != page, f"the control: the change ran: {_owner(vaults[0], 'manage_memory_file', calls[-1])}"
+    assert (vaults[0] / CLOSED).read_text(encoding="utf-8") == linked

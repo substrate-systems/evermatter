@@ -219,6 +219,8 @@ def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
     """Every call that takes `path`: the reads and the previews, then the calls that would change it."""
     yield "read_memory", {"path": path}
     yield "browse_memory", {"path": path}
+    if path != ALIAS:
+        yield "approve_procedure", {"action": "revoke", "ref": path}
     yield "maintain_memory", {"mode": "curation", "curation_action": "work-item", "paths": [path]}
     yield "maintain_memory", {"mode": "curation", "curation_action": "relocate", "pages": [path], "folder": "Notes/Other"}
     preview = {"kind": "replace_string", "old_string": SECRET, "new_string": "x", "validate_only": True}

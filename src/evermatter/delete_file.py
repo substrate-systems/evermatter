@@ -410,7 +410,7 @@ def _delete_file_local(
     # writer other than the owner, only links from pages it may see are
     # counted, listed and logged: a link from a page withheld from it, by a
     # policy or by RAW, is orphaned as `force_orphan` would, and the owner's
-    # audit reports it.
+    # audit reports it. A page in an `excluded` folder counts for no caller.
     from .governance import egress
 
     # A stored page's links are in the store as of the last commit and the disk shows only its
@@ -425,7 +425,7 @@ def _delete_file_local(
     stored_check = None if stored_checks is None else stored_checks[source_rel]
     inbound_all = []
     if stored_checks is None:
-        visible = egress.restricted_release_filter(vault_root)
+        visible = access.outside_excluded(vault_root, egress.restricted_release_filter(vault_root))
         for filing_path in filing_paths:
             inbound_all.extend(
                 match

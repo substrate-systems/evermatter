@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import os
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -721,6 +722,13 @@ def near_titles(
     return near[:MAX_NEAR_TITLES], complete
 
 
+def _place(root: Path, path: str) -> str:
+    """The vault-relative place that `path` leads to, or `path` itself when it leads out of the vault."""
+    real = os.path.realpath(root)
+    place = os.path.relpath(os.path.realpath(os.path.join(real, path)), real)
+    return path if place.startswith("..") else Path(place).as_posix()
+
+
 def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     """The stable memory ref of the page `value` names, for a parameter that takes only a ref.
 
@@ -733,7 +741,8 @@ def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     path = resolve_page(Path(root), raw, field=field)
     visible = _nameable(Path(root))
     with egress.decide_without_receipt(Path(root)):
-        if visible is not None and not visible(path):
+        # A link inside the vault can lead to a page that the caller may not see, so its place is asked too.
+        if visible is not None and not all(map(visible, {path, _place(Path(root), path)})):
             return value
     owner = memory_refs.read_reference_owner(Path(root), Path(root) / path)
     return memory_refs.memory_ref(owner) if owner else value
