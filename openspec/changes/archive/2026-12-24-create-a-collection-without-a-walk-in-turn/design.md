@@ -2,7 +2,7 @@
 
 ## Context
 
-A create checks its paths against every file declaration (`_collection.md`) at four or more points: before the commit, before the publication and before the marker. Each check found the declarations by a walk.
+A create checks its paths against every file declaration (`_collection.md`) at several points: before the commit, before the publication and before the marker. Each check found the declarations by a walk.
 
 ## Decisions
 
@@ -17,7 +17,7 @@ A create checks its paths against every file declaration (`_collection.md`) at f
 
 ## What remains open
 
-- A declaration that a program other than Evermatter writes into another folder after the walk, and whose source is a folder on the new collection's paths that the walk already saw or that does not exist yet, is not seen until a later walk.
+- Another program can write a declaration into another folder after the walk. If its source is a folder on the new paths that the walk saw, or that does not exist yet, the create does not see it and takes that folder.
 - A declaration that another program writes at the new manifest path after the commit does not stop the marker, as before this change: the committed create already owns that path.
 - The walk has no time limit, and until it ends the sender has no receipt.
 - Many creates at once each walk.
@@ -25,7 +25,7 @@ A create checks its paths against every file declaration (`_collection.md`) at f
 - Not every hold of the boundary advances the commit generation. `projection_guard` does not: it writes derived rows, projection files and job rows. The steps of the offline owner that hold only `consistency_guard` do not: the export to files, the change to and from store mode, a relayout, and the settings that `store_mode_write` saves. They refuse to run while a service holds the writer lease. A create of a store collection does not either, but it changes the marker, which each check reads. The media, receipt and episode steps that hold only `consistency_guard` place no declaration.
 - A process that ends between its write and its advance, or that cannot write the counter, leaves it behind. The next create walks, but a create that walked just before does not see that file.
 - A save hears "busy" for a title that another caller's create is about to give, where another title is unknown. With a queue this is not new. Without one it is, and it needs the exact title or path.
-- A row can queue behind a create that the queue applies. A create that is not queued answers its rows with "busy", because a queued row would run before it.
+- A row save that carries `new_collection` and a title walks first, also when that collection exists.
 
 ## Rejected ways
 

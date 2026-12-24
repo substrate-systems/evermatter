@@ -8083,7 +8083,12 @@ def test_rows_that_arrive_during_the_walk_of_their_create_answer_busy(walking_cr
     row = {"action": "append", "collection": selector, "item": {"title": "First row"}, "why": "row",
            **({"idempotency_key": "first-row"} if answers == "with an intake" else {})}
 
-    refused(lambda: call(root, "record_memory", **row), "COLLECTION_STORE_BUSY")
+    with pytest.raises(OpError) as busy:
+        call(root, "record_memory", **row)
+    assert busy.value.code == "COLLECTION_STORE_BUSY"
+    if answers == "with an intake":
+        kept = write_intake.read(root, ref=busy.value.kept["ref"])["queued_write"]
+        assert kept["state"] not in {"applied", "queued"}, "the input is kept, and nothing runs it"
     assert operational(walking_create.go_on())["status"] == "committed"
 
     assert call(root, "record_memory", **row)["outcome"] == "committed"

@@ -2,7 +2,7 @@
 
 ### Requirement: The create of a collection walks no files in its turn
 
-When a served vault with an enrolled store creates a collection, also one that a row save starts, the thread that sends the save SHALL list the file declarations before the save's turn. The store thread, and a request that holds the vault boundary, SHALL NOT walk the managed folder for it. A listing SHALL serve only its own request. A caller without a listing, such as a pack install, SHALL walk in its turn. A row save into an existing collection by its path SHALL NOT walk.
+When a served vault with an enrolled store creates a collection, also one that a row save starts, the thread that sends the save SHALL list the file declarations before the save's turn. With that listing, the save SHALL NOT walk the managed folder in its turn, unless the next requirement asks for a walk. A listing SHALL serve only its own request. A caller without a listing, such as a pack install, SHALL walk in its turn. A row save into an existing collection by its path SHALL NOT walk.
 
 #### Scenario: Another save arrives during the walk
 

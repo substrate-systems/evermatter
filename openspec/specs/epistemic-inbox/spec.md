@@ -151,6 +151,11 @@ A look-up for a triage decision, or for the acceptance of a relation suggestion,
 - **WHEN** the list of relation suggestions is cut and a decision names an id that no queue shows
 - **THEN** the decision is refused `REVIEW_QUEUES_WARMING`, and the refusal says that a retry alone does not help
 
+#### Scenario: A queued acceptance meets a list that is being rebuilt
+
+- **WHEN** the service applies a queued acceptance while the list of relation suggestions is being rebuilt
+- **THEN** the acceptance stays queued and is tried again
+
 ### Requirement: A decision holds only for the item that was found
 
 The write SHALL check the item again before it commits, and SHALL refuse when the item changed after the look-up. It SHALL answer as for a missing item when the caller may no longer see a page of the item. What the look-up found SHALL hold for each attempt of the same call. A repeated call with the same idempotency key SHALL replay its stored outcome and look nothing up.

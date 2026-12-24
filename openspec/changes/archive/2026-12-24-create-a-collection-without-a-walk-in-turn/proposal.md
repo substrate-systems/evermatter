@@ -10,7 +10,7 @@ The create of a collection must not take the place of a file collection. To chec
 - A save of the same process that puts a file collection in place after that walk names it to the listing. After a save of another process, and where an unknown folder appears on the new paths, the check walks as before.
 - A save into a collection whose create still walks answers busy, by title and by path. Behind a create that the queue applies it queues.
 - Under one hold of the boundary the chain is proved whole once, and after that only from the head that the hold proved.
-- The checks refuse what they refused before.
+- The checks refuse what they refused before, except a late declaration of another program or of a process that stopped (see the design's open points).
 - A pack install creates its collections inside one save of its own, so it still walks in its turn.
 
 ## Capabilities
@@ -18,6 +18,7 @@ The create of a collection must not take the place of a file collection. To chec
 ### Modified Capabilities
 
 - `structured-collections`: where the create of a collection may walk the files, what its listing covers, and how often it proves the chain.
+- `busy-write-intake`: what a save to a manifest path answers while a create of that path runs.
 
 ## Impact
 

@@ -6,14 +6,15 @@ A write reply can name a new review item before the background due-state index h
 
 ## What Changes
 
-- A stored entry that its page still yields decides at once, also while the index is behind. The pages committed after the covered point are checked on the request thread, a limited number of them and each version once.
+- A stored entry that its page still yields decides at once, also while the index is behind. The pages committed after the last save that the index holds are checked on the request thread, a limited number of them and each version once.
 - A read of the review queues for a decision runs on the request thread, under the request's budget. It refuses there, with its own reason, and says what helps.
 - A slow whole-vault pass does not keep an item of a small queue from binding. One look-up per vault runs such a pass at a time.
-- An older held pass, a list that is cut, and rows that are still derived count as not read.
+- The result of an older review pass, a list that is cut, and rows that the store has not finished deriving count as not read.
 - The look-up reads the families that can be decided. A list gives no id to an item that no decision takes, and a plain review reference is accepted where an id is.
 - A decision on the item of one family leaves the other families of the page open, unless a bare reference names the item.
 - The write checks before the commit that the caller may see the pages of the item.
 - The acceptance of a relation suggestion, alone or as a step of a plan or an episode, reads its list on the thread that sends the write, before the write.
+- In a store-mode vault, a page that already states a relation takes a suggestion. Before, each such acceptance was refused.
 
 ## Decisions
 
@@ -21,6 +22,7 @@ A write reply can name a new review item before the background due-state index h
 - A partial list decides an item that it holds, because the write checks the suggestion on its page. Refusing every cut list was rejected: a retry would stop at the same pages.
 - In a store-mode vault the list is never read on the store thread, because every other save would wait.
 - A plan step finds its page when the plan is proposed: the thread that sends the proposal reads the list once for all steps, and the sealed step holds the page. The apply reads that page only. Plans that an earlier release sealed hold the page too. A suggestion that the read did not find is refused at its own step, because a proposal that is sent again can hold a step that is already done.
+- A queued acceptance waits while the list is being rebuilt, and the saves behind it wait too, for at most the queue's head wait (30 minutes by default). A refusal at once would fail it after each restart.
 
 ## Capabilities
 
