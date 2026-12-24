@@ -23,11 +23,13 @@ whose attempt failed is owed: its stamp says so, readers withhold it, and a turn
 retries it.
 
 A stamp says which bytes a page's rows were cut from, not which parser cut them, and statement
-search serves only rows of the current parser version. So once the trail is level, the drain also
-walks the pages whose coverage record names another version and writes their rows again, with the
-stored vectors of unchanged text. The stamp does not hold the version, and a failed renewal does not
-make the page owed: either would withhold the page's text hits, which are still right. One sidecar
-row (`StoreRenewal`) holds the walk's position, so an idle poll reads that row and scans nothing.
+search serves only rows of the current parser version. So once per process, when the trail is level,
+the drain walks the coverage records and writes the rows of each page again whose record names
+another version, with the stored vectors of unchanged text. The stamp does not hold the version, and
+a failed renewal does not make the page owed: either would withhold the page's text hits, which are
+still right. The walk's position is in memory and not in the sidecar: an earlier release, back after
+a rollback, can cut rows in ways that a stored position does not show, but it always means a new
+process, and a page that is already renewed is no work for the new walk.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ import logging
 import os
 import threading
 import time
+import weakref
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,7 +58,6 @@ from .. import (
 from ..embedding_index import (
     EmbeddingIndex,
     StoreRecord,
-    StoreRenewal,
     StoreStamp,
     stamp_basis,
 )
@@ -76,7 +78,9 @@ PAGES_PER_TURN = 32
 PAGES_PER_PUBLICATION = 8
 OWED_RETRIES_PER_TURN = 4
 PURGES_PER_CALL = 512
-#: How long after a renewal walk that left failed pages behind the second and last walk starts.
+#: Coverage records that one turn of the renewal walk reads.
+RECORDS_PER_TURN = 256
+#: How long after a renewal walk that left failed pages behind the next one starts.
 RENEWAL_REST_SECONDS = 60 * 60.0
 
 
@@ -316,11 +320,30 @@ class Drained:
 
 
 @dataclass(slots=True)
-class _Renewal:
-    """One turn's part of the walk over pages whose rows another parser version cut."""
+class _Walk:
+    """This process's walk over the pages whose rows another parser version cut."""
 
-    #: The walk as the sidecar holds it, before this turn.
-    walk: StoreRenewal
+    #: The last path walked; None when the walk is over.
+    after: str | None = ""
+    #: Whether a page's renewal failed since the walk began.
+    left_pages: bool = False
+    #: The monotonic time before which the next walk does not start.
+    rests_until: float = 0.0
+    #: The monotonic time before which this walk's turns retry no owed page.
+    owed_rest_until: float = 0.0
+
+
+#: One walk per open sidecar, so a process that starts, or that opens another sidecar, walks once.
+_WALKS: weakref.WeakKeyDictionary[EmbeddingIndex, _Walk] = weakref.WeakKeyDictionary()
+
+
+@dataclass(slots=True)
+class _Renewal:
+    """One turn's part of the walk."""
+
+    walk: _Walk
+    #: The audit seq that the sidecar is level with: a row past it is a save, which goes first.
+    level_seq: int
     #: Where the walk stands once this turn's pages are handled; None at its end.
     reaches: str | None
     #: The pages of the plan's work that are only renewed.
@@ -430,16 +453,21 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
     """What waits when the sidecar is level with the store: failed pages, then rows of another parser.
 
     A few of the owed pages that were tried least come first. The renewal shares their turn, since a
-    page that fails for good would otherwise keep every other page from its renewal.
+    page that fails for good would otherwise keep every other page from its renewal. The walk's turns
+    follow each other without a poll between them, so owed pages that all failed sit out a poll.
     """
     plan = _Plan()
-    version = semantic_index.PARSER_VERSION
+    walk = _walk_due(index)
+    owed: list[str] = []
+    outdated: list[tuple[str, str]] = []
+    reaches = None
     with index.store_record() as record:
-        owed = record.owed_paths(OWED_RETRIES_PER_TURN)
-        walk = _walk_due(record.renewal(), version, seq)
-        outdated = (
-            record.outdated_pages(version, walk.after, PAGES_PER_TURN) if walk is not None else []
-        )
+        if walk is None or time.monotonic() >= walk.owed_rest_until:
+            owed = record.owed_paths(OWED_RETRIES_PER_TURN)
+        if walk is not None:
+            outdated, reaches = record.outdated_pages(
+                semantic_index.PARSER_VERSION, walk.after, RECORDS_PER_TURN
+            )
     plan.retry_full = len(owed) == OWED_RETRIES_PER_TURN
     for path in owed:
         meta = view.page_meta(path)
@@ -448,8 +476,7 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
         else:
             plan.work.append(path)
     if walk is not None:
-        reaches = outdated[-1][0] if len(outdated) == PAGES_PER_TURN else None
-        plan.renewal = _Renewal(walk, reaches)
+        plan.renewal = _Renewal(walk, seq, reaches)
         for path, basis in outdated:
             meta = view.page_meta(path)
             if meta is not None and basis == _basis(meta) and embeddable(path):
@@ -458,29 +485,22 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
     return plan
 
 
-def _walk_due(walk: StoreRenewal | None, version: int, seq: int) -> StoreRenewal | None:
-    """The renewal walk to go on with now, or None when it is over or rests before its second pass.
+def _walk_due(index: EmbeddingIndex) -> _Walk | None:
+    """This process's renewal walk, or None while it is over or rests."""
+    walk = _WALKS.setdefault(index, _Walk())
+    return walk if walk.after is not None and time.monotonic() >= walk.rests_until else None
 
-    `seq` is the sidecar's cursor. A walk that names another one starts again (`StoreRenewal.seq`).
+
+def _advance_walk(walk: _Walk, reached: str | None, failed: bool) -> None:
+    """Record that the walk got as far as `reached` (None: its end).
+
+    A walk that left failed pages behind starts again after a rest, and never at the next poll.
     """
-    if walk is None or (walk.parser_version, walk.seq) != (version, seq):
-        return StoreRenewal(version, seq)
-    if walk.after is None:
-        return None
-    # A wait longer than the rest means that the clock was set back: go on.
-    resting = walk.resume_at is not None and 0 < walk.resume_at - time.time() <= RENEWAL_REST_SECONDS
-    return None if resting else walk
-
-
-def _walked(renewal: _Renewal, reached: str | None, failed: bool) -> StoreRenewal:
-    """The walk after a turn that got as far as `reached` (None: its end).
-
-    Failed pages get one more walk after a rest, and then wait for a save or another parser version.
-    """
-    walk = renewal.walk._replace(after=reached, left_pages=renewal.walk.left_pages or failed)
-    if reached is None and walk.left_pages and walk.resume_at is None:
-        return StoreRenewal(walk.parser_version, walk.seq, resume_at=time.time() + RENEWAL_REST_SECONDS)
-    return walk
+    walk.after = reached
+    walk.left_pages = walk.left_pages or failed
+    if reached is None and walk.left_pages:
+        walk.after, walk.left_pages = "", False
+        walk.rests_until = time.monotonic() + RENEWAL_REST_SECONDS
 
 
 def _save_waits(vault_root: Path, level_seq: int) -> bool:
@@ -514,7 +534,7 @@ def _carry_out(
     pages: int,
     publication: int,
 ) -> Drained:
-    from .. import foreground_priority
+    from .. import foreground_priority, semantic_drain
 
     embedded = owed = 0
     batch: list[tuple[str, StoreStamp, ParentRows]] = []
@@ -552,7 +572,7 @@ def _carry_out(
         if handled >= pages or (stop is not None and stop.is_set()):
             break
         if rel in renewing:
-            if _save_waits(vault_root, renewal.walk.seq):
+            if _save_waits(vault_root, renewal.level_seq):
                 break
             reached = rel
         handled += 1
@@ -582,10 +602,10 @@ def _carry_out(
     purged = 0
     walk_waits = renewal is not None and renewal.reaches is not None
     if renewal is not None:
-        # After the flush, so that a kill before it repeats these pages and never skips them.
-        index.set_store_renewal(
-            _walked(renewal, renewal.reaches if finished else reached, renewal_failed)
-        )
+        retries = len(plan.work) - len(renewing)
+        if retries and owed == retries:  # `owed` counts no failed renewal
+            renewal.walk.owed_rest_until = time.monotonic() + semantic_drain.IDLE_POLL_SECONDS
+        _advance_walk(renewal.walk, renewal.reaches if finished else reached, renewal_failed)
     if finished:
         # After the work, so that a moved page's new rows could take what the old path's rows held.
         drop = plan.drop + gone
@@ -594,9 +614,7 @@ def _carry_out(
         if plan.cursor is not None:
             index.set_store_cursor(*plan.cursor, picture_terms=picture_terms.PICTURE_TERMS_VERSION)
             # Else each save would send the walk to the idle poll, and steady saves would stop it.
-            with index.store_record() as record:
-                walk = _walk_due(record.renewal(), semantic_index.PARSER_VERSION, plan.cursor[1])
-            walk_waits = walk is not None
+            walk_waits = _walk_due(index) is not None
     return Drained(
         embedded=embedded,
         purged=purged,

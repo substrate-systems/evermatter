@@ -31,6 +31,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA
 
 from evermatter import (
+    embedding_index,
     embeddings,
     find,
     find_candidates,
@@ -53,7 +54,6 @@ from evermatter.embedding_index import (
     COVERAGE_PREFIX,
     STORE_CURSOR_REVISION,
     STORE_CURSOR_SEQ,
-    STORE_RENEWAL,
     EmbeddingIndex,
     StoreRecord,
     StoreStamp,
@@ -1107,8 +1107,14 @@ def coverage_versions(root) -> dict[str, int]:
     return found
 
 
+def restart_process() -> None:
+    """A new process knows only what the files hold: its first use opens the sidecar again."""
+    embeddings.clear_embedding_indexes()
+
+
 def raise_parser_version(root, writer_, monkeypatch) -> int:
     """What a release with a newer parser does: the store derives its pages again, the sidecar waits."""
+    restart_process()
     version = semantic_index.PARSER_VERSION + 1
     monkeypatch.setattr(semantic_index, "PARSER_VERSION", version)
     for _ in range(300):
@@ -1131,16 +1137,13 @@ def watch_pages(monkeypatch, on_page=lambda _rel: None) -> list[str]:
     return tried
 
 
-@pytest.mark.parametrize("earlier_release", [False, True], ids=["walked-before", "sidecar-without-the-row"])
 def test_a_newer_parser_renews_every_pages_statements_without_a_save_or_an_encode(
-    stored, writer, encoder, monkeypatch, earlier_release
+    stored, writer, encoder, monkeypatch
 ):
     """After a release with a newer parser, statement search skips every page until its next save."""
     commit(writer, STATEMENTS)
     catch_up(stored)
     assert statement_hits(stored) == 2
-    if earlier_release:
-        sidecar_execute(stored, "DELETE FROM meta WHERE key = ?", STORE_RENEWAL)
     version = raise_parser_version(stored, writer, monkeypatch)
     assert statement_hits(stored) == 0, "the case needs the fault"
     encoded, text_hits = len(encoder.texts), hit_paths(stored, "harbour gate")
@@ -1158,24 +1161,28 @@ def test_a_newer_parser_renews_every_pages_statements_without_a_save_or_an_encod
     assert statement_hits(stored) == 2
 
 
-def test_a_renewal_that_a_restart_cut_short_goes_on_after_the_last_page(stored, writer, encoder, monkeypatch):
-    """A restarted service that walks from the first page again: it tries a page that just failed at each start."""
+def test_a_restart_during_the_renewal_tries_failed_pages_again_and_repeats_no_renewed_page(
+    stored, writer, encoder, monkeypatch
+):
+    """A restart that renews pages again, or that forgets a page whose renewal failed before it."""
     catch_up(stored)
     raise_parser_version(stored, writer, monkeypatch)
     pages = sorted(coverage_versions(stored))
+    broken = {pages[0]}
 
-    def refuse_first(rel):
-        if rel == pages[0]:
+    def refuse_broken(rel):
+        if rel in broken:
             raise RuntimeError("this page fails")
 
-    tried = watch_pages(monkeypatch, refuse_first)
+    tried = watch_pages(monkeypatch, refuse_broken)
     assert vectors.drain(stored, pages=2).more
     assert tried == pages[:2]
 
-    embeddings.clear_embedding_indexes()  # a new process knows only what the sidecar holds
+    broken.clear()
+    restart_process()
     catch_up(stored)
 
-    assert tried == pages
+    assert tried == [*pages[:2], pages[0], *pages[2:]]
 
 
 def test_a_save_during_the_renewal_is_embedded_before_the_next_page_of_the_walk(
@@ -1201,25 +1208,26 @@ def test_a_save_during_the_renewal_is_embedded_before_the_next_page_of_the_walk(
 
 
 @pytest.mark.parametrize("fails", ["prepare", "publish"])
-def test_a_page_whose_renewal_fails_keeps_its_text_hits_and_is_tried_once_more_after_a_rest(
+def test_a_page_whose_renewal_fails_keeps_its_text_hits_and_is_tried_again_after_each_rest(
     stored, writer, encoder, monkeypatch, fails
 ):
     """A failed renewal that withholds a page whose rows still match its bytes, that stops the pages
     behind it, or that every idle poll repeats."""
     now = [1_000_000.0]
-    monkeypatch.setattr(vectors, "time", SimpleNamespace(time=lambda: now[0]))
+    monkeypatch.setattr(vectors, "time", SimpleNamespace(monotonic=lambda: now[0]))
     commit(writer, STATEMENTS)
     catch_up(stored)
     version = raise_parser_version(stored, writer, monkeypatch)
     text_hits = hit_paths(stored, "harbour gate")
     publish = EmbeddingIndex.upsert_batch
+    broken = {ALPHA}
 
     def refuse(rel):
-        if rel == ALPHA and fails == "prepare":
+        if rel in broken and fails == "prepare":
             raise RuntimeError("this page fails")
 
     def refuse_publication(self, replacements, *args, **kwargs):
-        if fails == "publish" and any(path == ALPHA for path, *_rest in replacements):
+        if fails == "publish" and any(path in broken for path, *_rest in replacements):
             raise RuntimeError("this page fails")
         return publish(self, replacements, *args, **kwargs)
 
@@ -1235,54 +1243,86 @@ def test_a_page_whose_renewal_fails_keeps_its_text_hits_and_is_tried_once_more_a
         catch_up(stored, publication=1)
     assert tried.count(ALPHA) == 1, "an idle poll repeats the failure"
 
-    now[0] += vectors.RENEWAL_REST_SECONDS + 1
-    for _ in range(3):
-        catch_up(stored, publication=1)
+    for tries in (2, 3):
         now[0] += vectors.RENEWAL_REST_SECONDS + 1
-    assert tried.count(ALPHA) == 2, "one more walk, and no third"
-    assert len(tried) == len(set(tried)) + 1, "the second walk takes only the page that was left"
+        for _ in range(3):
+            catch_up(stored, publication=1)
+        assert tried.count(ALPHA) == tries
+    broken.clear()
+    now[0] += vectors.RENEWAL_REST_SECONDS + 1
+    catch_up(stored, publication=1)
+
+    assert set(coverage_versions(stored).values()) == {version} and statement_hits(stored) == 2
+    assert len(tried) == len(set(tried)) + 3, "a later walk takes only the page that was left"
 
 
-def test_a_page_that_keeps_failing_does_not_hold_back_the_renewal_of_the_others(
+def test_a_page_that_keeps_failing_neither_holds_back_the_renewal_nor_costs_each_of_its_turns(
     stored, writer, encoder, monkeypatch
 ):
-    """One page that the encoder refuses for good, and no other page gets its statements back."""
+    """One page that the encoder refuses for good: no other page gets its statements back, or each turn
+    of a walk of hours pays a full attempt on it."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(vectors, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    for number in range(8):
+        path = f"Knowledge Base/Notes/Many{number}.md"
+        commit(writer, note(path, f"buoy {number}"), path)
     catch_up(stored)
     encoder.refuse = "kettle"
     commit(writer, note("Beta", "stubborn kettle"), BETA)
     catch_up(stored)
     assert index_of(stored).store_stamps([BETA])[BETA].owed
     version = raise_parser_version(stored, writer, monkeypatch)
+    tried = watch_pages(monkeypatch)
 
+    for _ in range(3):
+        assert vectors.drain(stored, pages=2).more
+    assert tried.count(BETA) == 1
+    now[0] += semantic_drain.IDLE_POLL_SECONDS
+    assert vectors.drain(stored, pages=2).more
+    assert tried.count(BETA) == 2, "it is still tried at the pace of the idle poll"
     catch_up(stored)
 
     assert {path for path, held in coverage_versions(stored).items() if held != version} == {BETA}
 
 
-def test_pages_that_an_earlier_release_saved_after_a_rollback_are_renewed_after_the_next_update(
-    stored, writer, encoder, monkeypatch
+@pytest.mark.parametrize("wrote", ["a save", "an owed page's retry", "a full rebuild"])
+def test_pages_that_an_earlier_release_cut_after_a_rollback_are_renewed_by_the_next_update(
+    stored, writer, encoder, monkeypatch, wrote
 ):
-    """A finished walk that a rollback leaves behind: the pages saved meanwhile stay out of statement search."""
+    """A finished walk that a rollback leaves behind: the pages cut meanwhile stay out of statement
+    search. The retry and the rebuild do not move the cursor, so the sidecar has no trace of them."""
     earlier = semantic_index.PARSER_VERSION
+    commit(writer, STATEMENTS)
     catch_up(stored)
     version = raise_parser_version(stored, writer, monkeypatch)
     catch_up(stored)
-    commit(writer, STATEMENTS)
+    if wrote == "an owed page's retry":
+        encoder.refuse = "One more line"
+        commit(writer, STATEMENTS + b"\nOne more line.\n")
+        assert catch_up(stored).owed == 1
+        encoder.refuse = None
+    elif wrote == "a save":
+        commit(writer, STATEMENTS + b"\nOne more line.\n")
+    cursor = index_of(stored).store_cursor()
 
-    def move_cursor_only(self, revision, seq, *, picture_terms):
-        for key, value in ((STORE_CURSOR_REVISION, revision), (STORE_CURSOR_SEQ, seq)):
-            sidecar_execute(stored, "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", key, value)
-
+    restart_process()
     with monkeypatch.context() as rolled_back:
         rolled_back.setattr(semantic_index, "PARSER_VERSION", earlier)
-        rolled_back.setattr(EmbeddingIndex, "set_store_cursor", move_cursor_only)
-        assert vectors.drain(stored).embedded == 1
-    assert coverage_versions(stored)[ALPHA] == earlier and statement_hits(stored) == 0
+        rolled_back.setattr(vectors, "_walk_due", lambda _index: None)  # it has no walk
+        if wrote == "a full rebuild":
+            index_of(stored).rebuild_all()
+        assert catch_up(stored).embedded
+    assert coverage_versions(stored)[ALPHA] == earlier
+    assert (index_of(stored).store_cursor() == cursor) == (wrote != "a save")
     encoded = len(encoder.texts)
 
+    restart_process()
+    assert statement_hits(stored) == 0
     catch_up(stored)
 
-    assert set(coverage_versions(stored).values()) == {version}
+    # A full rebuild also writes rows for files that are not the store's pages. The drain leaves those.
+    held = {path: held for path, held in coverage_versions(stored).items() if vectors.owned(path)}
+    assert held and set(held.values()) == {version}
     assert encoder.texts[encoded:] == []
     assert statement_hits(stored) == 2
 
@@ -1311,3 +1351,35 @@ def test_after_the_renewal_neither_an_idle_poll_nor_a_save_reads_the_coverage_re
         assert catch_up(stored).embedded == 1
 
     assert scans == []
+
+
+def test_a_statement_search_after_a_long_renewal_does_not_load_the_matrix_again(
+    stored, writer, encoder, monkeypatch
+):
+    """A search during or after a walk over more pages than a search may catch up: each one loads every
+    statement vector again, for as long as the walk lasts."""
+    for number in range(embedding_index.UNIT_CATCHUP_MAX_PATHS):
+        body = f"---\ntitle: Many {number}\ntype: note\n---\n# Many\n\n- [fact] Buoy {number} is green ^b\n"
+        commit(writer, body.encode(), f"Knowledge Base/Notes/Many{number:02}.md")
+    commit(writer, STATEMENTS)
+    catch_up(stored)
+    version = raise_parser_version(stored, writer, monkeypatch)
+    statement_hits(stored)  # the matrix is resident now
+    loads = []
+    load = EmbeddingIndex._load_unit_rows
+
+    def counted(*arguments):
+        loads.append(threading.current_thread().name)
+        return load(*arguments)
+
+    monkeypatch.setattr(EmbeddingIndex, "_load_unit_rows", counted)
+    renewed = catch_up(stored)
+    assert renewed.embedded > embedding_index.UNIT_CATCHUP_MAX_PATHS
+    query = Encoder()(["harbour gate closes at dusk"], is_query=True)[0]
+
+    found = index_of(stored).search_semantic_units(query, 10)
+
+    assert loads == []
+    assert set(coverage_versions(stored).values()) == {version}
+    restart_process()
+    assert found and found == index_of(stored).search_semantic_units(query, 10), "a cold load finds the same"

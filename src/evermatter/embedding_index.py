@@ -199,8 +199,6 @@ STORE_CURSOR_REVISION = "store_revision_seen"
 STORE_CURSOR_SEQ = "store_audit_seq_seen"
 #: Beside the cursor: the picture-terms version that the cursor's picture stamps were cut with.
 STORE_PICTURE_TERMS = "store_picture_terms_seen"
-#: How far the renewal of rows cut by an older parser has come (`StoreRenewal`, as JSON).
-STORE_RENEWAL = "store_parser_renewal"
 #: The attempts count of a parked stamp. The stamp table is never migrated (an older binary shares
 #: it), so a parked page is an owed page with this count rather than a new column; owed pages that
 #: merely keep failing stop one below it.
@@ -229,22 +227,6 @@ class StoreStamp(NamedTuple):
     def bytes_hash(self) -> str:
         """The hash of the store bytes alone, without a picture page's picture-terms version."""
         return self.sha256.partition(_BASIS_SEPARATOR)[0]
-
-
-class StoreRenewal(NamedTuple):
-    """Where the walk that renews rows of other parser versions stands (`vault_store.vectors`)."""
-
-    #: The version that the walk brings the rows to.
-    parser_version: int
-    #: The audit seq of the cursor that this release wrote last. An earlier release moves the cursor
-    #: and not this one, and cuts rows with its own parser: where they differ, the walk starts again.
-    seq: int
-    #: The last path walked; None when the walk is over.
-    after: str | None = ""
-    #: Whether this walk left a page behind whose renewal failed.
-    left_pages: bool = False
-    #: Set for the second walk, which takes the pages that the first left: the epoch time it starts at.
-    resume_at: float | None = None
 
 
 def stamp_basis(sha256: str, picture_terms: int | None) -> str:
@@ -315,30 +297,28 @@ class StoreRecord:
             )
         ]
 
-    def renewal(self) -> StoreRenewal | None:
-        if self._conn is None:
-            return None
-        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (STORE_RENEWAL,)).fetchone()
-        try:
-            return None if row is None else StoreRenewal(**json.loads(row[0]))
-        except (TypeError, ValueError):
-            return None  # not a row this release can read: the walk starts again
+    def outdated_pages(
+        self, parser_version: int, after: str, records: int
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        """The proven pages whose rows another parser version cut, among the next coverage records.
 
-    def outdated_pages(self, parser_version: int, after: str, limit: int) -> list[tuple[str, str]]:
-        """`(path, stamped basis)` of proven pages past `after` whose coverage names another parser version.
-
-        In path order. CROSS JOIN keeps the coverage records outermost, so the read follows their
-        key order and stops at `limit`; an unreadable record counts as another version.
+        Reads `records` records past `after`, in path order. Returns `(path, stamped basis)` for each
+        such page, and the last path read, or None at the end of the records. An unreadable record
+        counts as another version; a page that is owed or not stamped is the drain's other work.
         """
         if self._conn is None or not self._stamped:
-            return []
-        return self._conn.execute(
-            "SELECT s.file_path, s.sha256 FROM meta m CROSS JOIN store_page_vectors s "
-            "ON s.file_path = substr(m.key, ?) WHERE m.key > ? AND m.key < ? AND s.owed = 0 "
-            "AND CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.parser_version') END IS NOT ? "
-            "ORDER BY m.key LIMIT ?",
-            (len(COVERAGE_PREFIX) + 1, COVERAGE_PREFIX + after, _COVERAGE_END, parser_version, limit),
+            return [], None
+        skip = len(COVERAGE_PREFIX) + 1
+        rows = self._conn.execute(
+            "SELECT substr(span.key, ?), s.sha256, span.version IS NOT ? FROM ("
+            "SELECT key, CASE WHEN json_valid(value) THEN json_extract(value, '$.parser_version') END "
+            "AS version FROM meta WHERE key > ? AND key < ? ORDER BY key LIMIT ?) span "
+            "LEFT JOIN store_page_vectors s ON s.file_path = substr(span.key, ?) AND s.owed = 0 "
+            "ORDER BY span.key",
+            (skip, parser_version, COVERAGE_PREFIX + after, _COVERAGE_END, records, skip),
         ).fetchall()
+        found = [(path, basis) for path, basis, outdated in rows if outdated and basis is not None]
+        return found, rows[-1][0] if len(rows) == records else None
 
     def row_paths(self) -> set[str]:
         if self._conn is None:
@@ -1142,13 +1122,6 @@ def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp])
     )
 
 
-def _write_renewal(conn: sqlite3.Connection, renewal: StoreRenewal) -> None:
-    conn.execute(
-        "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-        (STORE_RENEWAL, json.dumps(renewal._asdict(), ensure_ascii=False)),
-    )
-
-
 def _clear_store_stamps(conn: sqlite3.Connection) -> None:
     """Forget every stamp and the cursor: the drain then compares every stored page again."""
     if _has_store_stamps(conn):
@@ -1897,6 +1870,8 @@ class EmbeddingIndex:
         # so the splice never runs on this thread: it is handed to the
         # background loader, and the next read finds the matrix current.
         self._hand_off_matrix_advance()
+        if unit_replacements and store_stamps is not None:  # the store drain only
+            self._hand_off_unit_advance()
         return own_token
 
     def parent_publication_current(
@@ -2385,18 +2360,10 @@ class EmbeddingIndex:
             return record.row_paths()
 
     def set_store_cursor(self, revision: int, seq: int, *, picture_terms: int | None = None) -> None:
-        """Move the cursor; `picture_terms`, when given, records the version its picture stamps were cut with.
-
-        The renewal walk's `seq` moves along only from the cursor that it names (`StoreRenewal.seq`).
-        """
+        """Move the cursor; `picture_terms`, when given, records the version its picture stamps were cut with."""
         conn = self._connect()
         try:
             with conn:
-                conn.execute("BEGIN IMMEDIATE")
-                record = StoreRecord(conn)
-                replaced, walk = record.cursor(), record.renewal()
-                if walk is not None and replaced is not None and walk.seq == replaced[1]:
-                    _write_renewal(conn, walk._replace(seq=seq))
                 conn.executemany(
                     "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                     (
@@ -2404,14 +2371,6 @@ class EmbeddingIndex:
                         *(((STORE_PICTURE_TERMS, picture_terms),) if picture_terms is not None else ()),
                     ),
                 )
-        finally:
-            conn.close()
-
-    def set_store_renewal(self, renewal: StoreRenewal) -> None:
-        conn = self._connect()
-        try:
-            with conn:
-                _write_renewal(conn, renewal)
         finally:
             conn.close()
 
@@ -4269,30 +4228,48 @@ class EmbeddingIndex:
         False when none may run or be waited for: the caller then loads on its own thread.
         Raises what the load raised.
         """
-        from . import managed_stop
-
         if self._lock._is_owned():
             return False  # see the lock order
-        with self._matrix_load_lock:
-            load = self._unit_load
-            if load is None or load.done():
-                load = Future()
-                if managed_stop.start_work_thread(
-                    functools.partial(self._load_unit_matrix, load, call_spans.MCP_CALL_TOKEN.get()),
-                    name="exomem-unit-matrix-load",
-                ) is None:
-                    return False
-                self._unit_load = load
+        load = self._start_unit_load()
+        if load is None:
+            return False
         while not wait_for_futures([load], timeout=_seconds_left()).done:
             request_budget.stop_at_deadline(UNIT_LANE)
         load.result()
         return True
 
-    def _load_unit_matrix(self, load: Future[None], call: str | None) -> None:
+    def _start_unit_load(self, *, full: bool = True) -> Future[None] | None:
+        """The background work on the unit matrix, started when none runs; None when none may start."""
+        from . import managed_stop
+
+        with self._matrix_load_lock:
+            load = self._unit_load
+            if load is None or load.done():
+                load = Future()
+                if managed_stop.start_work_thread(
+                    functools.partial(self._load_unit_matrix, load, call_spans.MCP_CALL_TOKEN.get(), full),
+                    name="exomem-unit-matrix-load",
+                ) is None:
+                    return None
+                self._unit_load = load
+            return load
+
+    def _hand_off_unit_advance(self) -> None:
+        """After a batch commits, catch a resident unit matrix up in the background.
+
+        The counterpart of `_hand_off_matrix_advance`: without it, a drain that publishes more
+        parents than a search may catch up costs each search a full load. It never starts a full
+        load, so a cold matrix stays cold. A search that comes meanwhile waits for this work only.
+        """
+        if self._unit_cache is not None:
+            self._start_unit_load(full=False)
+
+    def _load_unit_matrix(self, load: Future[None], call: str | None, full: bool) -> None:
         """Bring the unit matrix to the sidecar's state for every search that waits on `load`.
 
         A save that commits meanwhile is caught up before the load ends, but never by a second
-        full read. `call` is the call that asked first: its phase timings hold the load.
+        full read; without `full`, by no full read at all. `call` is the call that asked first: its
+        phase timings hold the load.
         """
         call_spans.MCP_CALL_TOKEN.set(call)
         try:
@@ -4302,7 +4279,7 @@ class EmbeddingIndex:
                     for attempt in range(CATCHUP_MAX_ROUNDS):
                         token, _identity, width = self._unit_snapshot(conn)
                         try:
-                            if not self._refresh_unit_matrix(conn, token, width, full=attempt == 0):
+                            if not self._refresh_unit_matrix(conn, token, width, full=full and attempt == 0):
                                 break
                         finally:
                             conn.rollback()
@@ -4311,8 +4288,11 @@ class EmbeddingIndex:
         except BaseException as error:  # noqa: BLE001 - deliver the failure to the waiting searches
             # Every search that waited may have ended at its deadline, so the failure is said here too.
             log.warning("semantic-unit matrix load failed", exc_info=True)
-            # Its frames can hold the whole matrix for as long as the index keeps this load.
-            load.set_exception(error.with_traceback(None))
+            if full:
+                # Its frames can hold the whole matrix for as long as the index keeps this load.
+                load.set_exception(error.with_traceback(None))
+            else:
+                load.set_result(None)  # no search asked for this one: a search that waits starts its own load
         else:
             load.set_result(None)
 
@@ -4337,6 +4317,8 @@ class EmbeddingIndex:
                 except ValueError as error:
                     # Not provably the full load's matrix: take the full load.
                     log.warning("semantic-unit matrix catch-up refused: %s", error)
+            if not full and self._unit_cache is not cached:
+                return False  # unloaded meanwhile: a catch-up must not bring it back
             if patched is not None:
                 log.info(
                     "semantic-unit matrix catch-up: paths=%d rows=%d gen=%d epoch=%d "
