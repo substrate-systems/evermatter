@@ -243,6 +243,9 @@ def test_a_change_of_policy_or_session_holds_from_the_next_call(service):
     assert way == "served"
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     folder = page.removeprefix("Knowledge Base/").rpartition("/")[0]
+    # The worker answers a sample of the served reads once more. One that it answers after the change is a governance
+    # difference by design, and it would stay in the counts that the later tests of this service look at.
+    compared(service, "read_memory", ask_page, "same")
     rules.write_text(f"excluded: [{folder!r}]\n", encoding="utf-8")
     try:
         withheld, way = in_time(service, ask_page)
@@ -255,6 +258,7 @@ def test_a_change_of_policy_or_session_holds_from_the_next_call(service):
     bearer = service.token()
     ask = lambda: service.post_mcp("read_page", {"page": page}, bearer).status_code  # noqa: E731
     assert in_time(service, ask) == (200, "served")
+    compared(service, "read_memory", ask, "same")  # for the same reason
     assert asyncio.run(service.authority().revoke_bearer(bearer, reason="test"))
     assert service.through(ask) == (401, "not_dispatched")
 
