@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::args::{clean_tags, has_plain_lines, is_plain, reason, retires, Detail};
 use super::edited::{live, replaced, sectioned, Position, View};
 use super::existing::{Edit, Held, Sides};
-use super::names::{settled, Resolver};
+use super::names::{id_at, settled, Resolver};
 use super::page::{note_type, Side};
 use super::relations::Others;
 use super::review::{self, Previewed};
@@ -18,7 +18,7 @@ use super::rules::Rules;
 use super::stated::{gained, rows};
 use super::terminal::{object, texts, Note};
 use super::{back, clock, links, logged, require, tags, units, Vault};
-use crate::derive::inputs::Layout;
+use crate::derive::inputs::Inputs;
 use crate::derive::resolve::{Found, Names};
 use crate::derive::text::is_line_end;
 use crate::derive::unicode::strip;
@@ -37,6 +37,12 @@ const BATCH: &str = "multi_edit";
 /// What the title of a page may not hold where a link shows it: a reader would take it for the link's own marks
 /// (`vault._LINK_TITLE_REFUSED`).
 const MARKS: [char; 8] = ['#', '|', '[', ']', '`', '\r', '\n', '/'];
+/// `access.TIER_EXCLUDED`.
+const EXCLUDED: &str = "excluded";
+/// How the folder of a source's parts ends, and the one of a video's frames (`extraction_parts.FOLDER_SUFFIX`,
+/// `scene_frames.FRAMES_DIR_SUFFIX`).
+const PARTS: &str = ".parts";
+const FRAMES: &str = ".frames";
 
 /// The public tool's arguments (`public_tools.EditNote`). A field that this engine does not know gives the call back.
 #[derive(Deserialize)]
@@ -151,7 +157,7 @@ fn read(args: &Value, rules: &Rules) -> Result<Call, Refusal> {
 pub(super) struct Writer<'a, 's> {
     pub(super) store: &'a Connection,
     pub(super) rules: &'a Rules,
-    pub(super) layout: &'a Layout,
+    pub(super) inputs: &'a Inputs,
     pub(super) names: &'a Names<'s>,
 }
 
@@ -176,12 +182,12 @@ impl Writer<'_, '_> {
     }
 
     fn written(&self, text: &str) -> Result<links::Written, Refusal> {
-        links::written(text, self.names, self.layout, &self.rules.editor)
+        links::written(text, self.names, &self.inputs.layout, &self.rules.editor)
     }
 
     /// The one page that a target leads to.
     fn page(&self, target: &str) -> Result<Option<String>, Refusal> {
-        Ok(match self.names.find(target, self.layout)? {
+        Ok(match self.names.find(target, &self.inputs.layout)? {
             Found::Pages(_, mut paths) if paths.len() == 1 => paths.pop(),
             _ => None,
         })
@@ -198,10 +204,29 @@ impl Writer<'_, '_> {
         let title = strip(title.as_deref().unwrap_or_default());
         let link = format!("[[{title}]]");
         let is_link = !title.is_empty() && !title.contains(MARKS) && live(&link).first() == Some(&(0..link.len()));
-        if !is_link || self.page(title)? != Some(path) {
+        if !is_link || self.page(title)?.as_ref() != Some(&path) || self.is_withheld(&path)? {
             return Ok(None);
         }
         Ok(Some(format!("{title}{}", target.find('#').map_or("", |at| &target[at..]))))
+    }
+
+    /// Whether no caller reads the title of the page: the access rules exclude it, or a correction replaced it.
+    fn is_withheld(&self, path: &str) -> Result<bool, Refusal> {
+        let place = self.inputs.place(self.store, path)?;
+        if place.tier == EXCLUDED {
+            return Ok(true);
+        }
+        let Some(new) = &self.rules.new else {
+            require(place.lane.is_none(), VaultLayout)?; // the rules of such a vault do not name the replaced sources
+            return Ok(false);
+        };
+        if new.corrected.is_empty() {
+            return Ok(false);
+        }
+        // A part or a frame of a source is replaced with it, and only its folder tells whose it is.
+        let folder = path.rsplit('/').nth(1).unwrap_or_default();
+        require(!folder.ends_with(PARTS) && !folder.ends_with(FRAMES), PageUnported)?;
+        Ok(id_at(self.store, path)?.is_some_and(|id| new.corrected.contains(&id)))
     }
 }
 
@@ -220,7 +245,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     }
     let [_, second] = &times;
 
-    let writer = Writer { store, rules, layout: &inputs.layout, names: names.names() };
+    let writer = Writer { store, rules, inputs, names: names.names() };
     let mut body = edited::body(&held.text.stored).to_owned();
     let (mut warnings, mut tagged) = (Vec::new(), None);
     let (op, changed) = match &call.change {

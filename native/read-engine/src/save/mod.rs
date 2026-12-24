@@ -38,11 +38,12 @@ use crate::derive::unicode::require_assigned;
 use crate::engine::thread_cpu_ms;
 use crate::json::J;
 use crate::protocol::{Digests, Principal, Reason, StoreRef, MAX_ID_CHARS};
-use crate::store::{Store, STORE_FILE};
+use crate::store::{Control, Store, STORE_FILE};
 use lease::{Grant, Leases};
 use plan::Plan;
 use token::Token;
 use txn::Ask;
+pub use txn::CONFIRM;
 
 /// The `store_meta` rows of each core commit, written in the save's own transaction. Python reads them in
 /// `save_settle` and `core_witness`, and writes only an outcome.
@@ -106,6 +107,7 @@ fn decider(command: Command) -> Option<Decide> {
         Command::AddPlanItem => Some(crate::record::add_plan_item),
         Command::EditPlanItem => Some(crate::record::edit_plan_item),
         Command::ChangeRecords => Some(crate::record::change_records),
+        Command::ManageMemoryFile => Some(crate::note::manage_memory_file),
         Command::SaveSource
         | Command::SaveEvidence
         | Command::DecideReviewItem
@@ -114,7 +116,6 @@ fn decider(command: Command) -> Option<Decide> {
         | Command::ConfigureMemory
         | Command::ConnectMemory
         | Command::SchemaMemory
-        | Command::ManageMemoryFile
         | Command::ReserveSourceCapture
         | Command::SettleSourceCapture
         | Command::CreateGuardedNote
@@ -331,6 +332,11 @@ impl Request {
         Ok(request)
     }
 
+    /// The time that one reading of the store may take, which is all that the save was given.
+    pub fn control(&self) -> Control {
+        Control::until(Instant::now() + Duration::from_millis(self.budget_ms))
+    }
+
     /// What the door states of the vault under `name`.
     pub fn stated<'a, T: Deserialize<'a>>(&'a self, name: &str) -> Result<T, Refusal> {
         let stated = self.state.get(name).ok_or_else(|| self.skewed(format!("the state has no {name}")))?;
@@ -501,7 +507,7 @@ impl Saves {
         self.leases.covering(&request.store)?;
         let deadline = received + Duration::from_millis(request.budget_ms);
         let (planned_at, decision) = {
-            let mut window = store.begin(&request.store, deadline, None)?;
+            let mut window = store.begin_save(&request.store, deadline)?;
             let store = window.read(Path::new(STORE_FILE))?;
             (txn::Point::of(store)?, decide(request, store)?)
         };

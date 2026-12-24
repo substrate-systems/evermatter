@@ -114,6 +114,21 @@ struct Parser<'a> {
     live: &'a dyn Fn() -> bool,
 }
 
+/// What ends a line for libyaml beside a line feed.
+const LINE_ENDS: [char; 4] = ['\r', '\u{85}', '\u{2028}', '\u{2029}'];
+
+/// The lines of a header for a reader of single keys, which knows a key by its place at the first column. None where it
+/// could miss one: another character ends a line, a tab stands beside a key, or the first line that is neither blank
+/// nor a comment is indented, a document mark or a directive, below which each key can be indented, or opens a flow
+/// mapping.
+pub fn lines(header: &str) -> Option<std::str::Lines<'_>> {
+    let mut texts = header.lines().map(|line| (line, line.trim_start_matches(' ')));
+    let first = texts.find(|(_, text)| !text.is_empty() && !text.starts_with('#'));
+    // A header without any key, as of a page that has none, hides none.
+    let sure = first.is_none_or(|(first, _)| !first.starts_with([' ', '-', '.', '%', '{']));
+    (sure && !header.contains('\t') && !header.contains(LINE_ENDS)).then(|| header.lines())
+}
+
 /// Load `text` as one block mapping.
 pub fn parse(text: &str, mode: Mode) -> Parsed<Y> {
     parse_while(text, mode, &|| true)
@@ -123,8 +138,7 @@ pub fn parse(text: &str, mode: Mode) -> Parsed<Y> {
 pub fn parse_while(text: &str, mode: Mode, live: &dyn Fn() -> bool) -> Parsed<Y> {
     let mut lines = Vec::new();
     for raw in text.split('\n') {
-        // libyaml ends a line at each of the last four.
-        if raw.contains(['\t', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+        if raw.contains('\t') || raw.contains(LINE_ENDS) {
             return Err(Outside("tab or unusual line end"));
         }
         if raw.starts_with("---") || raw.starts_with("...") || raw.starts_with('%') {
@@ -1023,11 +1037,10 @@ fn timestamp(text: &str) -> Option<Parsed<String>> {
 }
 
 fn date(year: u32, month: u32, day: u32) -> Parsed<()> {
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
+        2 if crate::calendar::leap(year.into()) => 29,
         2 => 28,
         _ => return Err(Outside("date")),
     };
@@ -1239,5 +1252,24 @@ mod tests {
             entries.get("failure").and_then(|e| e.get("attributes")).and_then(|a| a.get("required_frontmatter")),
             entries.get("insight").and_then(|e| e.get("attributes")).and_then(|a| a.get("required_frontmatter")),
         );
+    }
+
+    #[test]
+    fn the_lines_of_a_header_are_given_only_where_each_key_shows() {
+        for header in ["", "# none", "title: Quay\nbody: |\n  - text\n", "\n# first\ntitle: Quay"] {
+            assert!(lines(header).is_some(), "{header:?}");
+        }
+        for header in [
+            "  title: Quay",
+            "# first\n  title: Quay",
+            "--- # a mark\n  title: Quay",
+            "...\n  title: Quay",
+            "%YAML 1.1\n--- # a mark\n  title: Quay",
+            "{title: Quay}",
+            "title: Quay\t# the name",
+            "title: Quay # the name\u{85}status: past",
+        ] {
+            assert!(lines(header).is_none(), "{header:?}");
+        }
     }
 }

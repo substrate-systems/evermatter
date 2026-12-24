@@ -22,6 +22,7 @@ from test_collection_store_migration import (  # noqa: F401
 from test_collection_store_s1_gate import _handoff_on_b, ab, abc, run_host  # noqa: F401
 from test_read_engine import (  # noqa: F401
     PATIENT,
+    UNREAD,
     ask,
     built_engine,
     engine,
@@ -53,7 +54,7 @@ def idle_engine(engine, tmp_path, monkeypatch):  # noqa: F811
             "gate": read_gate.frame_paths(root, runtime_state.worker_directory()),
             "files": {path.name: read_engine_client.file_identity(path)},
         })
-        assert reply.reason == "not_ported", "the window opened on the live store"
+        assert reply.reason == UNREAD, "the window opened on the live store"
         assert store_files_open(process.pid, path)
         return lambda: process.poll() is None and not store_files_open(process.pid, path)
 

@@ -46,6 +46,45 @@ time.sleep(600)
 """
 
 
+#: A door that starts three children where it would connect to its worker, and prints what each of them inherited.
+_PARENT = """
+import asyncio, json, os, subprocess, sys
+from evermatter import read_door_process as process
+from evermatter.writer_lease import LeaseConfig
+
+child = [sys.executable, "-I", "-c", "import json, os; print(json.dumps(dict(os.environ)))"]
+
+async def through_asyncio():
+    started = await asyncio.create_subprocess_exec(*child, stdout=subprocess.PIPE)
+    return (await started.communicate())[0]
+
+def start_children(control):
+    found = [subprocess.run(child, stdout=subprocess.PIPE).stdout, asyncio.run(through_asyncio()),
+             subprocess.run(child, stdout=subprocess.PIPE, env=dict(os.environ)).stdout]
+    print(json.dumps([bool(LeaseConfig.from_env().token), *map(json.loads, found)]), flush=True)
+
+process._connect = start_children
+sys.exit(process.main(["--socket", "s", "--runtime-dir", "r", "--host", "127.0.0.1", "--port", "1"]))
+"""
+
+
+def test_a_child_of_the_door_starts_without_the_lease_settings(tmp_path):
+    """Catches a program that the door starts and that could take the writer's lease."""
+    lease = {"EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host", "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:1",
+             "EVERMATTER_WRITER_LEASE_VAULT_ID": "main", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+             "EVERMATTER_WRITER_LEASE_TOKEN": "invented", "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN": "invented"}
+    kept = {"EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path), "EVERMATTER_BASE_URL": "http://127.0.0.1:2"}
+    door = subprocess.Popen([sys.executable, "-c", _PARENT], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=tmp_path,
+                            env={**os.environ, **lease, **kept, read_door.CONTROL_ENV: str(tmp_path / "control")})
+    with door:
+        holds, *children = json.loads(door.stdout.readline())
+        door.wait(timeout=60)  # While its stdin is open: a door whose manager is gone ends with another status.
+    assert (door.returncode, holds, len(children)) == (3, True, 3)
+    for inherited in children:
+        assert not lease.keys() & inherited.keys()
+        assert inherited.items() >= kept.items()
+
+
 def _append(vault: Path) -> int:
     return receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})["seq"]
 
@@ -143,7 +182,7 @@ def test_the_worker_checks_the_receipts_unless_the_door_said_goodbye(vault: Path
         read_door_control._send(door, {"link": "lease", "release": __version__})
         assert json.loads(lines.readline()) == {"release": __version__}
         read_door_control._send(door, {"oldest_window": None})
-        assert json.loads(lines.readline()) == {"lease": None}
+        assert json.loads(lines.readline())["lease"] is None
         assert checked == [vault], "the next door is let in only after the check"
         read_door_control._send(door, last)
     serving.join(timeout=60)
@@ -153,9 +192,9 @@ def test_the_worker_checks_the_receipts_unless_the_door_said_goodbye(vault: Path
 def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs() -> None:
     door = Door()
     door.routes = SimpleNamespace(command=lambda _scope, _body: "read_memory")
-    assert door.takes({}, b"") and not door.idle()
+    assert door.takes(read_door.Attempt(), {}, b"") and not door.idle()
     door.close()
-    assert not door.takes({}, b"") and not door.idle()
+    assert not door.takes(read_door.Attempt(), {}, b"") and not door.idle()
     door.finished(SimpleNamespace(served=False, reason="late"), taken=True)
     assert door.idle()
     assert FINISH_SECONDS < LEAVE_SECONDS

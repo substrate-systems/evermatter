@@ -71,9 +71,14 @@ impl<'a> Resolver<'a> {
     }
 
     fn settled_id(&self, path: &str) -> Result<Option<String>, Refusal> {
-        let id = self.store.query_row("SELECT exomem_id FROM identities WHERE path = ?", [path], |row| row.get(0));
-        Ok(id.optional()?.flatten())
+        id_at(self.store, path)
     }
+}
+
+/// The id of the page at `path`.
+pub fn id_at(store: &Connection, path: &str) -> Result<Option<String>, Refusal> {
+    let id = store.query_row("SELECT exomem_id FROM identities WHERE path = ?", [path], |row| row.get(0));
+    Ok(id.optional()?.flatten())
 }
 
 /// The path and the id of the page that a memory reference names. None for a text that is none.
@@ -111,7 +116,7 @@ fn owner(store: &Connection, leading: &str, is_it: impl Fn(&str) -> bool) -> Res
 }
 
 /// Whether Python takes the word for a path, an id or a title, with no other meaning in it.
-fn is_plain(name: &str) -> bool {
+pub(super) fn is_plain(name: &str) -> bool {
     let has_mark = name.contains(['\\', '#', '|']) || name.contains("://") || name.contains("[[");
     let is_odd = name.split('/').any(|part| matches!(part, "" | "." | "..")) || name.chars().any(char::is_control);
     // A file of another kind outside the store goes before a title.

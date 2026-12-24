@@ -9,9 +9,12 @@ Only the worker writes the vault's state, so the door asks and tells over this s
   worker counts the receipt that a killed door may have left half recorded (``receipts.close_exit_gap``).
 - **intents.** What a served request leaves to record (its log rows, its ledger row), sent after the reply left. The
   door keeps at most ``QUEUE`` of them and counts what it drops; a lost one loses a log row, never a reply.
+- **state.** What a recall reads of the worker's memory, sent before the door needs it (``read_door_state``). Only a door
+  that answers recalls opens it. Each lease answer names the number that the door has to hold.
 - **marks.** For a shadowed read, the door asks what the worker's own read left to record (``read_door.marks_of``).
 
-One JSON object per line. The door names its release first, and the worker refuses another release's door.
+One JSON object per line, but for the entries of a state message. The door names its release first, and the worker
+refuses another release's door.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import __version__, read_door, read_gate
+from . import __version__, read_door, read_door_state, read_gate
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +102,8 @@ def _serve(sock: socket.socket, manager: Any, vault_root: Callable[[], Path]) ->
             _send(sock, {"release": __version__})
             if hello.get("link") == "lease":
                 _serve_lease(sock, lines, manager, vault_root)
+            elif hello.get("link") == "state":
+                read_door_state.serve(sock, vault_root())
             elif hello.get("link") == "marks":
                 for line in lines:
                     _send(sock, {"marks": read_door.marks_of(json.loads(line)["copy"])})
@@ -141,7 +146,8 @@ def _serve_lease(sock: socket.socket, lines: Any, manager: Any, vault_root: Call
                 # The engine starts closed, and one that restarted is closed again.
                 read_engine_client.open_store()
             lease = None if granted is None else granted.lease
-            _send(sock, {"lease": None if lease is None else [lease.slots, lease.expires, lease.fencing_token]})
+            _send(sock, {"lease": None if lease is None else [lease.slots, lease.expires, lease.fencing_token],
+                         "state": read_door_state.newest()})
     finally:
         if held is not None:
             held.end()
@@ -157,6 +163,7 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
         latency_watch,
         query_log,
         runtime_readiness,
+        served_context,
         working_set_heat,
     )
     from .governance import principal
@@ -167,8 +174,20 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
         with (command_surface.mcp_request_correlation(intent.pop("request_id", None) or "unknown"),
               principal.library_scope()):
             if kind == "query_log":
-                intent.pop("tool", None)
-                query_log.log_get_call(**intent)
+                # A page read and a recall name their tool; a search is the other row that this log keeps.
+                tool = intent.pop("tool", None)
+                if tool is None:
+                    query_log.log_search(**intent)
+                elif tool == read_door.RECALL:
+                    query_log.keep_activation(**intent)
+                else:
+                    query_log.log_get_call(**intent)
+            elif kind == "served_context":
+                served_context.record(root, **intent)
+            elif kind == "restated":
+                served_context.amend(root, **intent)
+            elif kind == "recalled":
+                read_door_state.recalled(intent)
             elif kind == "heat":
                 label = working_set_heat.client_label(str(client or "").strip().casefold())
                 working_set_heat.note_selection(
@@ -194,11 +213,15 @@ class Link:
         self._lease_sock = self._connect("lease")
         self._intents_sock = self._connect("intents")
         self._marks_sock = self._connect("marks")
+        #: Only a door that serves recalls costs the worker this.
+        self._state_sock = self._connect("state") if read_door.switch(read_door.RECALL) != "off" else None
         #: None once a question went unanswered.
         self._marks_lines: Any = self._marks_sock.makefile("rb")
         self._marks_lock = threading.Lock()
         self._queue: queue.Queue[bytes] = queue.Queue(QUEUE)
         self.lease: read_gate.Lease | None = None
+        #: The number of the recall state that the worker sent last. None while it sends none.
+        self.state: int | None = None
         self.dropped = 0
 
     def _connect(self, link: str) -> socket.socket:
@@ -209,7 +232,8 @@ class Link:
             sock.settimeout(REPLY_SECONDS)
             sock.connect(os.fspath(self._path))
             _send(sock, {"link": link, "release": __version__})
-            with sock.makefile("rb") as lines:
+            # Unbuffered: a buffer would keep what the worker sends right after its answer, as it does on ``state``.
+            with sock.makefile("rb", buffering=0) as lines:
                 answer = json.loads(lines.readline() or b"{}")
         except ValueError as error:
             sock.close()
@@ -224,7 +248,10 @@ class Link:
 
     def start(self, ended: Callable[[int], None]) -> None:
         """Renew and send until the worker goes; then call ``ended`` once per link, with the status to exit with."""
-        for name, run in (("read-door-lease", self._renew), ("read-door-intents", self._send_intents)):
+        links = [("read-door-lease", self._renew), ("read-door-intents", self._send_intents)]
+        if self._state_sock is not None:
+            links.append(("read-door-state", self._follow_state))
+        for name, run in links:
             def body(run: Callable[[], None] = run) -> None:
                 status = 0
                 try:
@@ -247,6 +274,7 @@ class Link:
                 granted = json.loads(lines.readline() or b"null")
                 if granted is None:
                     raise OSError("the worker closed the lease")
+                self.state = granted["state"]
                 self.lease = None if granted["lease"] is None else read_gate.Lease(*granted["lease"])
                 time.sleep(RENEW_SECONDS)
 
@@ -260,6 +288,11 @@ class Link:
         self._intents_sock.settimeout(None)
         while True:
             self._intents_sock.sendall(self._queue.get())
+
+    def _follow_state(self) -> None:
+        assert self._state_sock is not None
+        self._state_sock.settimeout(None)
+        read_door_state.follow(self._state_sock)
 
     def marks(self, copy: str) -> list[str] | None:
         """What the worker's own read of a shadowed request left to record, or None when the worker cannot say."""

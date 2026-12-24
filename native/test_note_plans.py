@@ -197,6 +197,8 @@ def shown(step: int, field: str = "id") -> dict[str, Any]:
 
 
 def letter(title: str) -> Step:
+    """A source. The cases of a tool share one vault, and a second letter with the title of a replaced one is a page of
+    its own: a case that replaces its letter gives it a title that no other case has."""
     return "save_source", {"title": title, "source_kind": "letter", "content": f"{title}, and the lamp is lit.\n"}, None
 
 
@@ -605,6 +607,26 @@ CALLS[EDIT] = {
         reworded("Linked pier", f"See [[{TIDE}]], [[Dockside memo]] and [[No such page]] and [[Lost bell]].", "See nothing."),
         reworded("Linked pier", f"Stands beside [[{TIDE}]].", "Stands alone.", "page_unported", unlinked_reason=None),
         reworded("Linked pier", "Stands beside", "Stood beside", unlinked_reason=None),
+    ],
+    # No caller reads the title of a source that a correction replaced, so a link to it reads as it is stored.
+    "replaced_source": [
+        letter("Stormy letter"),
+        note("Informed pier", "Seen from the pier, says [[Stormy letter]]."),
+        reworded("Informed pier", "says [[Stormy letter]]", "writes [[Stormy letter]]"),
+        looked_at("Stormy letter"),
+        ("save_source", {"title": "Better letter", "source_kind": "letter", "content": "The lamp is out.\n", "options": {
+            "correction": {"supersedes": shown(3, "ref"), "expected_hash": shown(3, "content_hash"), "reason": "It is out."},
+        }}, None),
+        reworded("Informed pier", "writes [[Stormy letter]]", "writes nobody", "args_unported"),
+        reworded("Informed pier", "Seen from the pier, writes", "Heard on the pier, writes"),
+        # Python takes the letter again, because the replaced one is no copy of it. Two pages then have the title, and it
+        # refuses a claim that cites the title, as the core does. The path still names one of them.
+        letter("Stormy letter"),
+        note("Twice told pier", "Seen from the pier.", UNIT + " ^one\n- [finding] Two bells"),
+        claimed("Twice told pier", "one", "No bell rings", "name_unresolved", unlinked_reason=None, as_of="2026-02-01",
+                links=[{"relation": "cites", "page": "Stormy letter"}]),
+        claimed("Twice told pier", "one", "No bell rings", unlinked_reason=None, as_of="2026-02-01",
+                links=[{"relation": "cites", "page": shown(7, "path")}]),
     ],
     # The reason of a note that stood alone lapses once a connection comes and goes, and holds as long as none comes.
     "lapsed": [

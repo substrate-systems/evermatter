@@ -56,6 +56,9 @@ RESET_ADVICE = "Discard the skills, collections and approaches you hold."
 READ_ADVICE = "Retrieval lead; read the source and its current state before using it."
 #: A lead whose page the vault no longer stands behind says so in its reason, which every rendering of a lead shows.
 REPLACED_ADVICE = "Retrieval lead that is no longer current; read it only for its history."
+REPLACED_BY_ADVICE = (
+    "Retrieval lead that is no longer current; {successor} replaced it, so read that page for the current state."
+)
 #: The `kind` of a method item that is a whole vault skill rather than one unit of a page.
 SKILL_KIND = vault_skills.KIND_SKILL
 #: The `kind` of a method item that is a whole collection manifest: the collection's authored contract.
@@ -224,10 +227,7 @@ def replacement_marks(root: Path, source: SourceProjection, caller: Any) -> dict
     if successor is not None:
         marks["successor_ref"] = successor
         # The ref is quoted, as a lead's title is: no path can read as part of the fixed instruction.
-        marks["reason"] = (
-            f"Retrieval lead that is no longer current; {json.dumps(successor, ensure_ascii=False)} replaced it, "
-            "so read that page for the current state."
-        )
+        marks["reason"] = REPLACED_BY_ADVICE.format(successor=json.dumps(successor, ensure_ascii=False))
     return marks
 
 
@@ -245,16 +245,12 @@ def _current_successor(root: Path, path: str, caller: Any, *, basis: lifecycle_s
     while page is not None and (links := getattr(page, "superseded_by", None)):
         if len(seen) > SUCCESSOR_HOPS:
             return None  # a chain longer than the bound names no successor
-        target = next(
-            (written for written in find.successor_link_paths(root, str(links[0]), resolver=resolver,
-                                                              visible=caller.visible)
-             if (root / written).is_file()),
-            None,
-        )
-        if target is None or target in seen:
+        written = find.successor_link_paths(root, str(links[0]), resolver=resolver, visible=caller.visible)
+        # Read, not looked for on the disk: a served store holds a page before its file is written.
+        page = next((found for target in written if (found := _source(root, target, caller)) is not None), None)
+        if page is None or page.rel_path in seen:
             return None
-        page = _source(root, target, caller)
-        seen.add(target)
+        seen.add(page.rel_path)
     if page is None or page.rel_path == path:
         return None
     frontmatter = page.frontmatter if isinstance(page.frontmatter, Mapping) else {}

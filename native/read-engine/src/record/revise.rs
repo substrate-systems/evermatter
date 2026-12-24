@@ -151,7 +151,7 @@ pub fn wanted(
         let spec: Spec = serde_json::from_value(json!({"type": kind})).map_err(|_| back(CollectionShape))?;
         target.found.fields.push((name.clone(), spec));
     }
-    target.dates = Dates::declared(&revision.manifest, &target.found.fields, target.profile)?;
+    target.dates = Dates::declared(&revision.manifest, &request.control(), &target.found.fields, target.profile)?;
     Ok(Some(revision))
 }
 

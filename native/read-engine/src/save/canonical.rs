@@ -139,10 +139,8 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
 pub struct Stamp {
     pub revision: i64,
     pub at_ns: i64,
-    /// `write.timestamp()` of `at_ns`.
+    /// `write.timestamp()` of `at_ns`. The audit's rows have it too, also after a clock that once ran ahead.
     pub at: String,
-    /// The time of the audit's rows alone: `at`, or the time of the last row where a clock was set back since.
-    pub audited: String,
 }
 
 /// Write the rows of `images`. A plan that creates a page states the worker's Unicode version.
@@ -180,7 +178,7 @@ pub fn write(
         tx.execute(
             "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at, from_path) \
              VALUES (?1, ?2, 'write', ?3, ?4, ?5, ?6, NULL)",
-            params![stamp.revision, path, ORIGIN, sha256, reason, stamp.audited],
+            params![stamp.revision, path, ORIGIN, sha256, reason, stamp.at],
         )?;
         // A page that is recorded as derived from another stays so: only its own columns move.
         tx.execute(

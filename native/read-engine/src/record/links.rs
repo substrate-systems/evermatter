@@ -19,7 +19,7 @@ use crate::derive::resolve::{Found, Names};
 use crate::derive::unicode::{require_assigned, strip, Version};
 use crate::edge::text::fields::claim;
 use crate::json::J;
-use crate::links::{emitted, unschemed, SCHEMES};
+use crate::links::{emitted, stored, unschemed, SCHEMES};
 use crate::loose::{title_of_bytes, Title};
 use crate::model::PageRef;
 use crate::note::links::repr;
@@ -37,11 +37,6 @@ const ROWS: [(&str, &str); 2] = [("record/", "record"), ("plan/", "plan")];
 const UNINDEXED: &str = "unindexed:";
 /// `link_values.UNRESOLVED`.
 const UNRESOLVED: &str = "LINK_UNRESOLVED";
-
-/// `context_refs.stored`.
-pub fn stored(text: &str) -> String {
-    unschemed(text).map_or_else(|| text.to_owned(), |rest| format!("{}{rest}", SCHEMES[0]))
-}
 
 /// `context_refs.stored_values`, by which Python tells whether a write changes anything.
 pub fn stored_values(value: &J) -> J {
@@ -273,7 +268,7 @@ impl Links {
             if !is_markdown(&path) || path == self.rules.log {
                 continue;
             }
-            let now = title_of_bytes(&path, &body.unwrap_or_default());
+            let now = title_of_bytes(&path, &body.unwrap_or_default(), &|| true)?;
             require(page.get(3)? && title.is_some_and(|title| now == Title::Key(title)), DerivationBehind)?;
         }
         Ok(())

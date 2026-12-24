@@ -255,15 +255,20 @@ def shared(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 def compared(spec: str, out: Path) -> tuple[Any, dict[str, Any]]:
     """The verdict on each step, and what each twin kept."""
-    def run(arguments: list[str], log: Path, hash_seed: str) -> None:
+    def run(arguments: list[str], log: Path, hash_seed: str, seconds: int = cli.CHILD_SECONDS) -> None:
         here = Path(__file__).resolve()
         built = out / f"built-{layout}"
-        if "--build" in arguments and built.exists():
-            shutil.copytree(built, out / "run", symlinks=True)
-            return
+        if "--build" in arguments:
+            # A comparison that broke off leaves these here, and the next one would stop at them and hide its own result.
+            for left in ("run", "base"):
+                shutil.rmtree(out / left, ignore_errors=True)
+            if built.exists():
+                shutil.copytree(built, out / "run", symlinks=True)
+                return
         path = os.pathsep.join([str(here.parent.parent / name) for name in ("src", "benchmarks")])
         with log.open("w", encoding="utf-8") as stream:
             done = subprocess.run([sys.executable, str(here), *arguments], check=False, stdout=stream, stderr=stream,
+                                  timeout=seconds,
                                   env={**os.environ, SPEC: spec, "PYTHONHASHSEED": hash_seed, "PYTHONPATH": path})
         assert done.returncode == 0, log.read_text(encoding="utf-8")[-4000:]
         if "--build" in arguments:

@@ -71,7 +71,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let (old_text, new_text) = found.ok_or_else(|| back(ArgsUnported))?;
     require(is_plain(&new_text, rules) && has_plain_lines(&new_text), ArgsUnported)?;
     let row = new_text.clone();
-    let writer = Writer { store, rules, layout: &inputs.layout, names: names.names() };
+    let writer = Writer { store, rules, inputs, names: names.names() };
     let (body, warnings) = writer.replaced(body, &Pair { old_text, new_text, replace_all: None })?;
     let times = clock(&request.given)?;
     let [_, second] = &times;

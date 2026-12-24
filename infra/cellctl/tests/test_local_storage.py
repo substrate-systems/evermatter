@@ -556,7 +556,7 @@ async def test_an_hourly_backup_through_the_controller_records_the_backup_and_le
     from cellctl import db
     from cellctl.manifests import BACKUP_OUTCOME_ANNOTATION, HOLD_ANNOTATION
 
-    from .test_reconcile import _observed_from_applied
+    from .test_reconcile import _observed_from_applied, _render_earlier_liveness
 
     class Gateway(FakeClusterGateway):
         def __init__(self) -> None:
@@ -587,11 +587,15 @@ async def test_an_hourly_backup_through_the_controller_records_the_backup_and_le
         await run(0)
         observe()
         await run(1)  # converged and running; never backed up, so due at once
+        # The hold applies the whole StatefulSet to a serving cell, outside its upgrade window. A cell that an earlier
+        # cellctl rendered must not restart for the current liveness timing (automate-cloud-releases D10).
+        serving = _render_earlier_liveness(cluster, cell_id)
         observe()
         await run(2)
         statefulset = cluster.applied[(namespace, "StatefulSet", "cell")]
         assert (statefulset["metadata"]["annotations"][HOLD_ANNOTATION], statefulset["spec"]["replicas"]) == (
             "snapshot-backup", 1)
+        assert statefulset["spec"]["template"] == serving
         snapshot = cluster.jobs[-1]
         assert snapshot["kind"] == "VolumeSnapshot"
 
@@ -612,6 +616,7 @@ async def test_an_hourly_backup_through_the_controller_records_the_backup_and_le
         await run(5)
         statefulset = cluster.applied[(namespace, "StatefulSet", "cell")]
         assert HOLD_ANNOTATION not in statefulset["metadata"]["annotations"]
+        assert statefulset["spec"]["template"] == serving
         row = (await db.select_all_rows(connection))[0]
         assert (row.last_backup_snapshot, row.hold_kind) == (SNAPSHOT_ID, None)
     finally:

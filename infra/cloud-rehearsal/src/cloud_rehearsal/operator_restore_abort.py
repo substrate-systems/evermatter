@@ -104,6 +104,8 @@ async def main():
                     result = await session.call_tool("create_note", {"title": phrase,
                         "content": phrase + chr(10) * 2 + "## Observations" + chr(10) * 2 + "- [rehearsal] " + phrase + " #rehearsal" + chr(10),
                         "unlinked_reason": "A rehearsal note that links nothing."})
+                elif write == "receipt":
+                    result = await session.call_tool("review_memory", {"mode": "queued-write", "ref": phrase})
                 else:
                     result = await session.call_tool("search_memory", {"query": phrase})
                 wire = result.model_dump(by_alias=True)

@@ -38,7 +38,7 @@ from test_vault_store_migration import (  # noqa: F401
     store_mode,
     vault,
 )
-from test_vault_store_read_write import rows
+from test_vault_store_read_write import NEW, put, rows
 from test_vault_store_served import store_thread
 
 from evermatter import __main__ as cli
@@ -63,12 +63,15 @@ from evermatter.collection_store import (
     chain,
     connection,
     edit_back,
+    legacy,
     legacy_import,
     migration,
     runtime,
     served_import,
 )
+from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope
+from evermatter.vault_store import write
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -391,6 +394,27 @@ def test_the_preview_blocks_a_collection_whose_staged_import_the_served_import_c
     assert job["state"] == maintenance_jobs.COMPLETED, job
     assert job["receipt"]["result"]["outcome"].endswith("1 blocked."), job
     assert WORK not in store_collections(arrived)
+
+
+def test_a_collection_whose_last_change_the_log_does_not_hold_yet_is_refused_only_for_now(arrived):
+    """Defect: the store writes its files a moment after a save, and the import reads the log from its file. Right
+    after a save it refused a collection in words that say its history can never be imported."""
+    def blocker():
+        preview = owner(arrived, "maintain_memory", mode=MODE, dry_run=True)
+        return next(row for row in preview["collections"] if row["path"] == WORK).get("blocker")
+
+    log = arrived / "Knowledge Base/log.md"
+    whole, last = log.read_bytes(), f"{3:024x}".encode()
+    log.write_bytes(b"".join(line for line in whole.splitlines(keepends=True) if last not in line))
+    assert blocker()["code"] == "COLLECTION_LEGACY_AUDIT_UNREPRESENTABLE", "control: nothing waits to be written"
+
+    with connection.open_writer(connection.store_path(arrived), lease_check=lambda: True) as handle:
+        write.commit(CollectionWriter(arrived, handle), put(NEW, b"# Gamma\n"))  # No projector runs here.
+    refused = blocker()
+    assert (refused["code"], refused["retryable"]) == (legacy.LOG_UNWRITTEN, True)
+    assert "try again" in refused["reason"]
+    log.write_bytes(whole)
+    assert blocker() is None
 
 
 # ----------------------------------------------------------------------------- T3, the gap

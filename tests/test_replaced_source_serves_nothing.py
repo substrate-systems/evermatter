@@ -27,6 +27,7 @@ from evermatter import (
     commands,
     context_catalogue,
     context_views,
+    delete_file,
     embeddings,
     episode_capture,
     epistemic_graph,
@@ -35,6 +36,7 @@ from evermatter import (
     find_corpus,
     find_types,
     freshness,
+    get_page,
     lexstore,
     memory_refs,
     page_names,
@@ -681,6 +683,20 @@ def test_a_receipt_changes_no_other_answer_of_the_owner(vault, source_schema, va
     assert cached == [False, True]
 
 
+def test_a_refused_delete_names_the_replaced_source_that_still_links(vault, source_schema):
+    """Catches a refusal that names no reason. The way out, `expected_dead_inbound`, needs the path too."""
+    target = "Knowledge Base/Notes/Insights/odile-sings.md"  # A note: a Source is refused before anything reads its links.
+    (vault / target).parent.mkdir(parents=True, exist_ok=True)
+    (vault / target).write_text("---\ntitle: Odile sings\ntype: insight\n---\n\n# Odile sings\n\nShe sings.\n", encoding="utf-8")
+    link = f"[[{target.removesuffix('.md')}]]"
+    old = _save(vault, source_schema, title="Odile and dinner", content=f"Dinner with {link}.\n")
+    _replace(vault, source_schema, old)
+    with pytest.raises(delete_file.DeleteFileError) as refused:
+        delete_file.delete_file(vault, path=target, confirm=True)
+    assert refused.value.code == "INBOUND_LINKS"
+    assert old.path in refused.value.reason
+
+
 def test_a_reader_who_may_not_read_the_successor_gets_neither_page(vault, source_schema, vault_backend, monkeypatch):
     """Catches a reply that falls back to the old page for a caller from whom the successor is withheld."""
     old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
@@ -691,6 +707,12 @@ def test_a_reader_who_may_not_read_the_successor_gets_neither_page(vault, source
         monkeypatch.setattr(source_corrections, "_authorizer", lambda _root: lambda path: path != new)
         with pytest.raises(ValueError, match="NOT_FOUND"):
             commands.op_get(vault, old.path)
+        with pytest.raises(get_page.GetError) as withheld:
+            commands.op_provenance_report(vault, path=old.path)
+        with pytest.raises(get_page.GetError) as missing:
+            commands.op_provenance_report(vault, path=f"{old.path}-missing")
+    assert withheld.value.code == missing.value.code
+    assert withheld.value.reason == missing.value.reason.replace("-missing", "")
     assert not {hit.path for hit in hits} & {old.path, new}
 
 
@@ -725,11 +747,27 @@ def test_a_source_that_no_index_can_place_is_still_silent(vault, source_schema, 
 
 
 @FILE_MODE
-@pytest.mark.parametrize("fault, problem", [
-    ("damaged", "the receipt cannot be read"), ("gone", "the replacement is gone"),
+def test_a_page_is_checked_once_for_each_request_while_its_source_has_no_place(vault, source_schema, monkeypatch):
+    """Catches a graph query that reads the id of one page again for every row that names it."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    _replace(vault, source_schema, old)
+    monkeypatch.setattr(source_corrections, "_owners", lambda _root, identities: ({}, identities))
+    looked, look = [], source_corrections._identity_at
+    monkeypatch.setattr(source_corrections, "_identity_at", lambda root, path: looked.append(path) or look(root, path))
+    for request in (1, 2):
+        with source_corrections.one_request():
+            assert [source_corrections.silence(vault).covers(old.path) for _row in range(3)] == [True] * 3
+        assert looked == [old.path] * request
+
+
+@FILE_MODE
+@pytest.mark.parametrize("fault, says, never_says", [
+    ("damaged", "the receipt cannot be read", "neither"),
+    ("gone", "neither the corrected Source nor its replacement", "receipt"),
 ])
-def test_the_audit_reports_a_correction_that_nothing_answers(vault, source_schema, fault, problem):
-    """Catches a correction that leaves both pages out of every reply while nobody is told."""
+def test_the_audit_reports_a_correction_that_leads_nowhere(vault, source_schema, fault, says, never_says):
+    """Catches a corrected Source that leads to no page while nobody is told, a finding that calls a replacement
+    silent which still answers, and one that asks the owner to restore what they removed together with the Source."""
     old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
     new = _replace(vault, source_schema, old)
 
@@ -745,7 +783,11 @@ def test_the_audit_reports_a_correction_that_nothing_answers(vault, source_schem
     else:
         (vault / new).unlink()
     [finding] = reported()
-    assert finding["path"] == receipt.relative_to(vault).as_posix() and problem in finding["detail"]
+    assert finding["path"] == receipt.relative_to(vault).as_posix()
+    assert says in finding["detail"] and never_says not in finding["detail"]
+    assert (new in json.dumps(commands.op_find(vault, query="Odile dinner", limit=10), default=str)) == (fault == "damaged")
+    (vault / old.path).unlink()
+    assert reported() == []
 
 
 @FILE_MODE

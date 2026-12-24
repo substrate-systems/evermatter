@@ -189,10 +189,11 @@ fn is_taken(store: &Connection, title: &str, files: &[String], request: &Request
          ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version",
     )?;
     let mut held = held.query([])?;
+    let control = request.control();
     let mut found = false;
     while let Some(row) = held.next()? {
         let (name, manifest): (String, String) = (row.get(0)?, row.get(1)?);
-        let title = header_text(&manifest, "title").and_then(|title| title_key(&title));
+        let title = header_text(&manifest, "title", &control).and_then(|title| title_key(&title));
         if title.ok_or_else(|| back(NameUnresolved))? == key {
             // Python says of a collection of another type that it is one.
             require(facts.as_ref().is_none_or(|facts| facts.of.name == name), NameUnresolved)?;
@@ -434,8 +435,9 @@ impl Draft {
                      ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version LIMIT ?";
         let mut held = tx.prepare(taken)?;
         let held = held.query_map([MAX_ROWS as i64], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-        let key = title_key(&self.title);
-        if held.iter().any(|manifest| header_text(manifest, "title").and_then(|title| title_key(&title)) == key) {
+        let (key, control) = (title_key(&self.title), self.append.control());
+        let title = |manifest: &String| header_text(manifest, "title", &control).and_then(|title| title_key(&title));
+        if held.iter().any(|manifest| title(manifest) == key) {
             return Err(Refusal::Conflict);
         }
         let (txn, request_hash) = self.store(tx, &timeline::written(turn.at_ns))?;

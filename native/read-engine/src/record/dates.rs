@@ -2,13 +2,14 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::{plan, Profile};
+use super::{header_value, plan, Profile};
 use crate::calendar::{self, iso_date, Day};
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape};
-use crate::records::{header_value, Kind, Spec};
+use crate::records::{Kind, Spec};
 use crate::save::Refusal;
+use crate::store::Control;
 use crate::yaml::Y;
 
 /// A date or an instant as the index compares it, and which of the two it is.
@@ -50,8 +51,10 @@ struct Roles<'a> {
 
 impl<'a> Roles<'a> {
     /// Python ignores a part that is not what it should be, so such a part is refused here.
-    fn read(manifest: &str, part: &str, known: &[&str], fields: &'a [(String, Spec)]) -> Result<Option<Roles<'a>>, Refusal> {
-        match header_value(manifest, part).ok_or_else(|| back(CollectionShape))? {
+    fn read(
+        manifest: &str, control: &Control, part: &str, known: &[&str], fields: &'a [(String, Spec)],
+    ) -> Result<Option<Roles<'a>>, Refusal> {
+        match header_value(manifest, part, control)? {
             None | Some(Y::Null) => Ok(None),
             Some(Y::Map(roles)) if roles.iter().all(|(name, _)| known.contains(&name.as_str())) => Ok(Some(Roles { roles, fields })),
             Some(_) => Err(back(CollectionShape)),
@@ -124,9 +127,11 @@ impl<'a> Roles<'a> {
 impl Dates {
     /// What the manifest says of the dates of its rows, or none where it says nothing. A plan always has a state, and a
     /// window where it names no other dates (`date_index.effective`).
-    pub fn declared(manifest: &str, fields: &[(String, Spec)], profile: Profile) -> Result<Option<Dates>, Refusal> {
-        let dated = Roles::read(manifest, "dated", &DATED, fields)?.map(|dated| dated.dates()).transpose()?;
-        let followed = Roles::read(manifest, "follow_up", &FOLLOW_UP, fields)?.map(|said| said.followed(profile));
+    pub fn declared(
+        manifest: &str, control: &Control, fields: &[(String, Spec)], profile: Profile,
+    ) -> Result<Option<Dates>, Refusal> {
+        let dated = Roles::read(manifest, control, "dated", &DATED, fields)?.map(|dated| dated.dates()).transpose()?;
+        let followed = Roles::read(manifest, control, "follow_up", &FOLLOW_UP, fields)?.map(|said| said.followed(profile));
         let followed = followed.transpose()?;
         if profile == Profile::Records {
             return Ok(dated);
@@ -240,7 +245,7 @@ mod tests {
         let fields: std::collections::BTreeMap<String, Spec> = serde_json::from_str(FIELDS).unwrap();
         let fields: Vec<(String, Spec)> = fields.into_iter().collect();
         let manifest = format!("---\ntype: collection\n{part}\n---\n");
-        match Dates::declared(&manifest, &fields, profile) {
+        match Dates::declared(&manifest, &Control::after(i64::MAX), &fields, profile) {
             Ok(_) => true,
             Err(refusal) => {
                 assert!(matches!(refusal, Refusal::Engine(CollectionShape)), "{part}: {refusal:?}");

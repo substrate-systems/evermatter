@@ -6889,6 +6889,7 @@ def _attach_raw_content(
     _cleaned, blocked = scrubber.scrub_text(raw_text)
     if blocked:
         _record_credential_block()
+        read_door.left_to_record(read_door.WITHHELD, path=page.get("path"))
         raise ValueError("SECRET_BLOCKED: raw content contains protected material")
     out = dict(page)
     out["content"] = raw_text
@@ -9235,6 +9236,13 @@ def full_release_among(
     vault_root: Path, paths: Iterable[str], *, require_unstripped: bool = False,
 ) -> frozenset[str]:
     """Admit unit endpoints through the existing release decision without emitting receipts."""
+    return release_among(vault_root, paths, level=LEVEL_FULL, require_unstripped=require_unstripped)
+
+
+def release_among(
+    vault_root: Path, paths: Iterable[str], *, level: int, require_unstripped: bool = False,
+) -> frozenset[str]:
+    """The pages among ``paths`` that the caller may read at ``level`` or above, decided together, without a receipt."""
     wanted = list(dict.fromkeys(paths))
     if not wanted:
         return frozenset()
@@ -9253,14 +9261,14 @@ def full_release_among(
         )
 
     def scalar(path: str, _publish: bool) -> tuple[bool, bool]:
-        level = release_level_for(
+        released = release_level_for(
             vault_root, path, principal=who, policy=policy, tombstones=tombstones, record=False,
         )
-        return (level is not None and level >= LEVEL_FULL and not (strip_for and strip_for(path)), False)
+        return (released is not None and released >= level and not (strip_for and strip_for(path)), False)
 
     return frozenset(path for path, (allowed, _) in _stored_admission_many(
         vault_root, wanted, False, policy=policy, who=who, purpose=purpose,
-        tombstones=tombstones, identity=identity, scalar=scalar, minimum_level=LEVEL_FULL,
+        tombstones=tombstones, identity=identity, scalar=scalar, minimum_level=level,
     ).items() if allowed)
 
 

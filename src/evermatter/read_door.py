@@ -1,13 +1,14 @@
 """The read door's contract: what the service manager, the ingress, the worker and the door itself share.
 
 ``evermatter-door`` is a process of its own beside the worker (design D10 of
-``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads and
-records queries through the Rust read engine. The ingress offers it a matching request first. The door either serves
+``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads,
+records queries and searches through the Rust read engine. The ingress offers it a matching request first. The door either serves
 the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
 it as if no door existed. So a door that is off, warming, busy or gone costs the caller time at most, never an answer.
 
 A command in ``shadow`` is answered by the worker alone, at once. The ingress sends the door a copy, which the door
-answers as if it served it, and compares its reply with the worker's (``read_door_shadow``).
+answers as if it served it, and compares its reply with the worker's (``read_door_shadow``). Of the replies that a door
+serves, the ingress has a sample compared in the same way, each one after it left.
 
 This module imports nothing heavy: the manager and the ingress load it too. The process is ``read_door_process``, the
 served flow ``read_door_serve`` and the link to the worker ``read_door_control``.
@@ -21,13 +22,15 @@ import os
 import re
 import time
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
 #: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = ("read_memory", "record_memory")  # nosemgrep: ep-word-set -- the commands this protocol ports
+COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context")  # nosemgrep: ep-word-set -- the commands this protocol ports
+#: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
+RECALL = "activate_context"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 #: Where the worker listens for its door. Only the service manager sets it, and only while it supervises a door.
@@ -47,11 +50,19 @@ OUTCOME_HEADER = b"x-evermatter-internal-door"
 SERVED = b"served"
 #: Marks both ends of one shadowed read. To the worker it is the copy's id; to the door, the id and how many bytes of
 #: the body are the request's own. What follows them is the worker's reply (``read_door_shadow.received``). When both
-#: read once more, the worker also gets the word ``again``, and the door the id of the first copy.
+#: read once more, the worker also gets the word ``again``, and the door the id of the first copy. For a reply that the
+#: door has served (``SAMPLE_HEADER``) the worker gets ``again`` at once, and the door the word ``served``.
 SHADOW_HEADER = b"x-evermatter-internal-shadow"
+#: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
+#: same id when the door keeps it, or ``memory`` when this machine is too short of that.
+SAMPLE_HEADER = b"x-evermatter-internal-sample"
 
-#: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting.
+#: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting. A caller whose engine
+#: is late waits for both and then for the worker's whole answer, so a longer budget makes the slowest reads slower.
 BUDGET_MS = 1000
+#: The commands with a budget of their own: what a caller may wait for, and what a copy may take. A copy keeps nobody
+#: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
+BUDGETS_MS = {"ask_memory": (1000, 5000), RECALL: (1000, 5000)}
 SILENCE_MS = 200
 #: How long past its own part of the budget the engine may answer before the door gives it up.
 ENGINE_LATE_MS = 100
@@ -62,7 +73,8 @@ SLOTS = 2
 #: The largest reply of the worker's that the ingress copies for a comparison, and so the largest one that a door serves:
 #: it never sends what no shadow could judge.
 REPLY_BYTES = 2 * 1024 * 1024
-#: The pass of a shadowed read whose two replies differ beside a change that may explain it: both read once more.
+#: The pass of a shadowed read whose two replies differ beside a change that may explain it, and of a served reply that
+#: was wrong: both read once more.
 AGAIN = "again"
 #: How long the door may take to compare a shadowed read and to keep the result, once the worker's reply ended.
 SETTLE_SECONDS = 10.0
@@ -90,6 +102,11 @@ def switch(command: str) -> str:
 def commands_in(*modes: str) -> tuple[str, ...]:
     """The commands whose switch is in one of ``modes``."""
     return tuple(command for command in COMMANDS if switch(command) in modes)
+
+
+def budget_ms(command: str | None, *, copy: bool = False) -> int:
+    """What a request for ``command`` may take in the door, or a copy of one."""
+    return BUDGETS_MS.get(command or "", (BUDGET_MS, BUDGET_MS))[copy]
 
 
 @dataclass(frozen=True)
@@ -131,6 +148,8 @@ class Attempt:
     """One request in the door, from its first byte to its outcome."""
 
     started: float = field(default_factory=time.monotonic)
+    #: What it asks for, once that is known.
+    command: str | None = None
     #: True once the reply may leave: every check passed and the receipt, if one was due, is committed.
     served: bool = False
     reason: str = "not_dispatched"
@@ -138,23 +157,40 @@ class Attempt:
     rehearsal: bool = False
     #: A copy of a request that the worker answers: the whole flow runs, and nothing it makes leaves this process.
     shadow: bool = False
+    #: The reply is compared with the worker's after it left, so the read also notes what a shadow notes.
+    sampled: bool = False
     #: True once the caller proved to be the owner and the request one of the reads that this door answers.
     owners: bool = False
-    #: In a shadow, what the release check and the filter kept back of the engine's reply: the place of each part by
+    #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by
     #: its mark, which the worker makes of the same part when it keeps it back too.
     kept_back: dict[str, str] = field(default_factory=dict)
     #: What the worker records for this request, handed over only after its reply left.
     intents: list[dict[str, Any]] = field(default_factory=list)
+    #: For the comparison of a served recall: what it leaves to record in the worker's form. Its ``intents`` hold a log
+    #: row of the door's own instead, which the worker's own read has no mark of.
+    noted: list[dict[str, Any]] | None = None
+    #: How to give back what this reply claimed, when it does not leave after all (``read_door_recall.told_once``).
+    taken: list[Callable[[], Any]] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
 
     def elapsed_ms(self) -> float:
         return (time.monotonic() - self.started) * 1000
 
     def remaining_ms(self) -> float:
-        return BUDGET_MS - self.elapsed_ms()
+        return budget_ms(self.command, copy=self.shadow or self.rehearsal) - self.elapsed_ms()
+
+    def take_back(self) -> None:
+        """Undo what a reply claimed that does not leave."""
+        while self.taken:
+            self.taken.pop()()
+
+    def leave(self, kind: str, **intent: Any) -> None:
+        """Leave the worker something to record once this reply left. The worker of a shadow recorded its own."""
+        if not self.shadow:
+            self.intents.append({"kind": kind, **intent})
 
     def note_receipt(self, _root: Any, *, event_type: str, payload: Mapping[str, Any], **_how: Any) -> None:
-        """Note what a receipt of a shadowed read would say, as ``left_to_record`` marks the worker's own."""
+        """Note what the receipt of a compared read says, as ``left_to_record`` marks the worker's own."""
         self.intents.append({"kind": "receipt", "event": event_type, "payload": payload})
 
 
@@ -163,6 +199,18 @@ ATTEMPT: ContextVar[Attempt | None] = ContextVar("evermatter_read_door_attempt",
 
 #: The pass of a call that no core answers, such as a save. Python then serves its own work and stands in for nobody.
 NOT_A_READ = "not_a_read"
+
+#: Ends that say nothing about the engine: the request was not an owner's read. No share and no list of the reads that
+#: were handed back counts them.
+OUTSIDE = ("not_dispatched", "not_owner", NOT_A_READ)  # nosemgrep: ep-word-set -- the door's own reasons
+
+
+def most_costly_first(lines: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The reads that were handed back, by what they cost: the count times the worker's mean time for the ``timed``
+    ones. A line without a time stands last, because nobody knows its cost."""
+    return sorted(lines, key=lambda line: (
+        line["timed"] == 0, -line["count"] * (line["mean_worker_ms"] or 1), line["command"], line["reason"]))
+
 
 #: Why the door passed the request this context serves in the worker, as the span its ledger row carries.
 PASSED: ContextVar[dict[str, Any] | None] = ContextVar("evermatter_read_door_passed", default=None)
@@ -195,8 +243,18 @@ _left: OrderedDict[str, tuple[list[str], list[float]]] = OrderedDict()
 _COPY = re.compile(rb"([0-9a-f]{16})( again)?")  # nosemgrep: ep-word-regex -- the header's own form
 
 
+#: The scores of a hit that each process computes from the vectors for itself and rounds to this last place, in which two
+#: of them can differ. A search's log row is compared without them. The order of the hits is compared, and so is every
+#: score that a reply shows (``reply_judge``).
+COMPUTED_SCORES, SCORE_PLACE = ("vector_score", "clip_score"), 0.0001
+
+
 def mark(intent: Mapping[str, Any]) -> str:
     """What two processes compare of one thing that a read left to record: its kind and a digest, never its text."""
+    if "top_k" in intent:
+        intent = {**intent, "top_k": [
+            {**row, "signals": {name: value for name, value in row["signals"].items() if name not in COMPUTED_SCORES}}
+            for row in intent["top_k"]]}
     text = json.dumps(intent, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     return f"{intent['kind']}:{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}"
 
@@ -204,6 +262,9 @@ def mark(intent: Mapping[str, Any]) -> str:
 #: What a worker marks when it holds no current resolver of links: it then shows the stored text of a page's links, and
 #: says that it did not check them for pictures. The engine reads its rows, so it always does both.
 COLD_TITLES = "python_cold_titles"
+#: What a worker marks when its own search was cut: it was still starting up, ran out of time, or one of its methods
+#: failed. It says so to its caller, and its hits are then no measure of the engine's.
+CUT_SEARCH = "python_cut_search"
 
 
 def left_to_record(kind: str, **intent: Any) -> bool:
@@ -222,6 +283,8 @@ def asked_again() -> bool:
 #: The marks of what a release kept back: a page of its reply, or a line that the filter took out of one. The shadow
 #: compares these with the door's own, apart from what the read leaves to record.
 WITHHELD, FILTERED = "withheld", "filtered"
+#: What a reply says of its own size. A filter counts it again, and two processes may differ in it for another reason.
+SIZES = ("used_chars", "serialized_chars")  # nosemgrep: ep-word-set -- the reply's own field names
 
 
 def filtered(before: Any, after: Any) -> dict[str, str]:
@@ -242,7 +305,8 @@ def filtered(before: Any, after: Any) -> dict[str, str]:
 def _lines(value: Any, name: Callable[[Any], str], place: str = "$") -> Iterator[tuple[str, str]]:
     if isinstance(value, Mapping):
         for key, item in value.items():
-            yield from _lines(item, name, f"{place}.{name(key)}")
+            if key not in SIZES:
+                yield from _lines(item, name, f"{place}.{name(key)}")
     elif isinstance(value, (list, tuple)):
         for item in value:
             yield from _lines(item, name, f"{place}[]")
