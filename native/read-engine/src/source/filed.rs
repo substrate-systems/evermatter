@@ -39,7 +39,7 @@ use crate::save::{Refusal, Request};
 const COMMAND: &str = "capture_source";
 const PAGE: &str = ".md";
 /// The largest file that is copied inside the time of a save.
-const MAX_SIZE: u64 = 8 << 20;
+pub(super) const MAX_SIZE: u64 = 8 << 20;
 /// The most letters of an ending. With them the longest name of a title still needs no cut (`vault.fit_filename`).
 const ENDING: usize = 16;
 /// How many names Python tries for the file and its page (`add.artifact_pair`).
@@ -81,6 +81,12 @@ struct Handle {
 pub fn is_asked(request: &Request) -> bool {
     let files = request.args.get("files").and_then(Value::as_array);
     files.is_some_and(|files| !files.is_empty()) && request.state.contains_key("file")
+}
+
+/// Refuses `files` that are not the one upload that the door holds as `file_id`, or that say how to listen to it.
+pub(super) fn is_held(files: Value, file_id: &str) -> Result<(), Refusal> {
+    let [handle] = <[Handle; 1]>::deserialize(files).map_err(|_| back(ArgsUnported))?;
+    require(handle.diarize.is_none() && handle.tracks.is_none() && handle.file_id == file_id, ArgsUnported)
 }
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
@@ -225,10 +231,8 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
 /// would keep it as it stands.
 fn fields(args: &Value, upload: &Upload) -> Result<Value, Refusal> {
     let mut fields = args.as_object().cloned().ok_or_else(|| back(ArgsUnported))?;
-    let files = fields.remove("files").unwrap_or_default();
-    let [handle] = <[Handle; 1]>::deserialize(files).map_err(|_| back(ArgsUnported))?;
-    let is_plain = handle.diarize.is_none() && handle.tracks.is_none() && handle.file_id == upload.file_id;
-    require(is_plain && fields.get("content").is_none_or(Value::is_null), ArgsUnported)?;
+    is_held(fields.remove("files").unwrap_or_default(), &upload.file_id)?;
+    require(fields.get("content").is_none_or(Value::is_null), ArgsUnported)?;
     let mut options = match fields.remove("options") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(options)) => options,
