@@ -2,8 +2,8 @@ Tests come before the code they cover. All fixtures use invented products and li
 
 ## 1. Prototype
 
-- [ ] 1.1 Build the path and the `--session-profile` entry in their simplest form. Against a service on a copy of a real store and under ordinary load, time 40 starts of a bound project. Each start runs both entries at the same moment. Take `ready_ms` and the time from outside, from the start of the process to its print.
-- [ ] 1.2 Go on only when at least 38 of 40 print the whole profile in under one second on the outside clock. Otherwise name the slowest part and report.
+- [x] 1.1 Build the path and the `--session-profile` entry in their simplest form. Against a service on a copy of a real store and under ordinary load, time 40 starts of a bound project. Each start runs both entries at the same moment. Take `ready_ms` and the time from outside, from the start of the process to its print.
+- [x] 1.2 Go on only when at least 38 of 40 print the whole profile in under one second on the outside clock. Otherwise name the slowest part and report.
 - [ ] 1.3 Confirm on Claude Code and on Codex that the agent receives the text of both entries, each under its own cap.
 
 ## 2. Service
