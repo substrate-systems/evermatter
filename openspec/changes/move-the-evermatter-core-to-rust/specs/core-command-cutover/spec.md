@@ -54,6 +54,39 @@ The key by which an index says how current it is covers the pages of the vault a
 - **THEN** the core refuses it with `index_behind`, or with `catalogue_behind` when only the catalogue names the older manifest
 - **AND** the core serves the same recall with the new title once the index has read the manifest
 
+### Requirement: A recall says which state it answers from
+
+While the activation index or the catalogue has not followed the last saves, the core MAY serve a recall from the older rows. It MUST then find by the store's change log every page that changed since the older of the two was built, and MUST refuse the recall when one of them can touch it: when the page is or was the stance, the owner's page, a profile, a skill or a collection, when the caller's words say a word of its old or new names, when the recall reached it as a candidate or has it as a lead, or when the reply shows or quotes it. It MUST refuse as well when the log cannot name those pages, and when the index or the catalogue records a state that is newer than the store's.
+
+A row of a page, a collection or a plan item that the reply shows MUST be compared with the store. The core MUST NOT show one that has moved, also where Python would show it in its new form. Rows of topics and projects come from registries and are not compared.
+
+A reply from older rows MUST say so in both processes, in the same fields and words: `map.stale`, `generation.index_stale`, the state that the older rows were built from, and one sentence in `limits`. That sentence MUST say that entries may be old or missing. No other sentence and no cut to the caller's size may displace it.
+
+#### Scenario: A note that has nothing to do with the turn was saved
+
+- **GIVEN** a note that was saved after the index and the catalogue were built
+- **WHEN** a recall about another subject comes before they follow
+- **THEN** the core serves the reply that Python builds from the same index and catalogue
+- **AND** the reply says that it is stale, and names the state that they were built from
+
+#### Scenario: The turn names a page that was just saved
+
+- **GIVEN** a new page about a person, which neither the index nor the catalogue has
+- **WHEN** a recall names that person
+- **THEN** the core refuses it with `index_behind`, or with `catalogue_behind` once the index has the page
+
+#### Scenario: A shown page is gone
+
+- **GIVEN** a page on the map that was deleted, moved or excluded after the catalogue was built
+- **WHEN** a recall comes before the catalogue follows
+- **THEN** no reply of the core names that page
+
+#### Scenario: Four other sentences apply
+
+- **GIVEN** a recall from older rows whose reply has four other limits to tell, or is cut to its short form
+- **WHEN** either process serves it
+- **THEN** `limits` still says that recent changes may be missing or shown as they were before
+
 ### Requirement: A caller is told once, whichever process answers
 
 An upkeep item, the advice to save an episode and a new vocabulary entry SHALL reach a caller as often as they would from the worker alone. A worker that starts again beside a door SHALL still know what a caller was told; a worker without a door forgets it. The worker SHALL stay the only owner of the state that decides the first two. A process that holds a copy of that state MUST NOT answer a recall that may carry one of them, or any recall while its copy may be out of date.
