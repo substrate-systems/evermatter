@@ -108,6 +108,8 @@ pub enum Reason {
     Reranker,
     /// A page's file does not hold the store's bytes yet, and Python names a hit by its file.
     ProjectionBehind,
+    /// SQLite would rank by this question for longer than one look at the clock may take (`search::lexical`).
+    QuestionTooLong,
     /// The collection's storage or schema is one the port does not read.
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
@@ -179,6 +181,7 @@ impl Reason {
             Reason::CollectionPending => "collection_pending",
             Reason::NameUnresolved => "name_unresolved",
             Reason::Citations => "citations",
+            Reason::QuestionTooLong => "question_too_long",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
             Reason::UpkeepDue => "upkeep_due",
