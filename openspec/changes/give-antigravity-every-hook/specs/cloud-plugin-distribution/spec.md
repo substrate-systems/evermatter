@@ -14,7 +14,7 @@ The Antigravity hooks SHALL add text only in the root conversation, and only a p
 
 ### Requirement: Antigravity reminds after work that landed
 
-At each end of a turn in the root conversation, the Antigravity capture hook SHALL apply the rules of the Claude Code capture hook to the client's log. It SHALL claim neither a landing nor a save for a call without a proven outcome. A background command that still runs SHALL NOT silence it. One message SHALL count as one typed turn, and one landing SHALL lead to at most one ask, however often the client ends a turn for it.
+At each end of a turn in the root conversation, the Antigravity capture hook SHALL apply the rules of the Claude Code capture hook to the client's log. It SHALL claim neither a landing nor a save for a call without a proven outcome. A background command that still runs SHALL NOT silence it. One message SHALL count as one typed turn, and one landing SHALL lead to at most one reminder to save, however often the client ends a turn for it.
 
 #### Scenario: A commit lands at `balanced`
 - **WHEN** a turn at `balanced` ends after a commit that succeeded, and nothing was saved
