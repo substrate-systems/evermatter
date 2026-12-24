@@ -288,8 +288,8 @@ retains the full corpus and both arms of every assigned case. Discovery pins
 the release baseline once; aggregation refuses incomplete or mixed fragments.
 The instrument check runs once before fan-out, and sampler elapsed records
 remain distinct from complete-series verdicts. New CI timing remains unverified.
-The advisory MCP read latency comparison runs nightly in its own workflow
-(`mcp-read-latency.yml`), so a Full run ends when its required gate passes.
+No workflow runs the MCP read latency comparison. Run it by hand with
+`scripts/mcp_read_latency_gate.py`; a Full run ends when its required gate passes.
 Release metadata keeps its targeted checks backed by source evidence.
 
 One scope job selects the CI policy: Full runs only on schedule or dispatch.
