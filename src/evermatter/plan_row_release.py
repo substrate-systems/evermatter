@@ -47,8 +47,21 @@ class PlanRowRelease:
             return None
         collection_id, item_key = row
         if collection_id not in self._released:
-            self._released[collection_id] = self._decide(collection_id)
+            # Fail closed: an undecided row must not name its title to a restricted reader. The cost is that the
+            # reader loses that anchor; `query_plan_items` still serves the rows they may read.
+            self._released[collection_id] = self._decide(collection_id, self._anchored(collection_id)) or frozenset()
         return item_key in self._released[collection_id]
+
+    def may_read_any(self, collection_id: str, keys: frozenset[str]) -> bool:
+        """Whether the caller may read one of these rows of a collection, or the store cannot say so now.
+
+        They are asked together with the collection's anchored rows. So a row that has an anchor costs no read beside
+        the one that decides the anchors.
+        """
+        if self._rows is None:
+            self._rows = self._anchored_rows()
+        released = self._decide(collection_id, keys | self._anchored(collection_id))
+        return released is None or not released.isdisjoint(keys)
 
     def _anchored_rows(self) -> dict[str, tuple[str, str]]:
         """`anchor_id` -> (collection id, item key), from the activation index's cached rows."""
@@ -61,17 +74,20 @@ class PlanRowRelease:
                 rows[anchor.anchor_id] = parsed
         return rows
 
-    def _decide(self, collection_id: str) -> frozenset[str]:
-        keys = frozenset(key for cid, key in (self._rows or {}).values() if cid == collection_id)
+    def _anchored(self, collection_id: str) -> frozenset[str]:
+        return frozenset(key for cid, key in (self._rows or {}).values() if cid == collection_id)
+
+    def _decide(self, collection_id: str, keys: frozenset[str]) -> frozenset[str] | None:
         decisions = published_admission.request_decisions()
         if decisions is None:
             return self._read(collection_id, keys)
-        return cast(frozenset[str], decisions.once(
+        return cast(frozenset[str] | None, decisions.once(
             ("plan-row-release", self._root, self._who, collection_id, keys),
             lambda: self._read(collection_id, keys),
         ))
 
-    def _read(self, collection_id: str, keys: frozenset[str]) -> frozenset[str]:
+    def _read(self, collection_id: str, keys: frozenset[str]) -> frozenset[str] | None:
+        """The keys of the rows that the store releases to the caller, or None when it could not decide them."""
         writer = bound_writer(self._root)
         # The store decides for the request's own caller only; another principal's rows are not ours to decide.
         if writer is not None and self._who == effective_principal():
@@ -80,9 +96,7 @@ class PlanRowRelease:
             except (structured_collections.CollectionError, store_connection.CollectionStoreError,
                     store_connection.CollectionStoreUnavailable):
                 pass
-        # Fail closed: an undecided row must not name its title to a restricted reader. The cost is that the
-        # reader loses that anchor; `query_plan_items` still serves the rows they may read.
-        return frozenset()
+        return None
 
 
 class PagesWithPlanRows:
