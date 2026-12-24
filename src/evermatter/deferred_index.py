@@ -17,7 +17,7 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
-from . import index_paths, reserved_paths, sidecar_store
+from . import access, index_paths, reserved_paths, sidecar_store
 from .kbdir import managed_split_parts
 
 _SEMANTIC_ISOLATION_CURSOR_KEY = "semantic_isolation_cursors:v1"
@@ -2845,7 +2845,10 @@ def semantic_debt_status(vault_root: Path | None) -> dict[str, Any]:
 
 
 def exact_full_status(vault_root: Path, relative: str) -> dict[str, Any]:
-    """Read one full-index demand without repair; absence does not prove freshness."""
+    """Read one full-index demand without repair; absence does not prove freshness.
+
+    A page in an `excluded` folder of `_access.yaml` has no demand to name.
+    """
     result = {
         "source": "full_upserts", "coverage": "exact-path", "state": "unavailable",
         "count": None, "paths": [], "freshness": "unknown",
@@ -2858,8 +2861,8 @@ def exact_full_status(vault_root: Path, relative: str) -> dict[str, Any]:
             ).fetchone()
         finally:
             conn.close()
-        return {**result, "state": "available", "count": int(row is not None),
-                "paths": [relative] if row is not None else []}
+        demanded = row is not None and not access.refuse_if_excluded(vault_root, relative)
+        return {**result, "state": "available", "count": int(demanded), "paths": [relative] if demanded else []}
     except (OSError, sqlite3.Error, ValueError):
         return result
 

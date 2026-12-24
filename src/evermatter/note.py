@@ -48,6 +48,7 @@ from . import (
     audit as audit_module,
 )
 from . import (
+    access,
     capabilities,
     corpus_aware,
     indexes,
@@ -1568,9 +1569,13 @@ def _resolve_path(
         if inbox is not None:
             # The inbox is another tree, so its folders take their existing spellings too.
             folder = vault_root / respell_new_path(vault_root, inbox, leaf_is_folder=True)
-        connector_boundary.require_create(vault_root, (folder / f"{stem}.md").relative_to(vault_root).as_posix())
+        planned = (folder / f"{stem}.md").relative_to(vault_root).as_posix()
+        connector_boundary.require_create(vault_root, planned)
     except ValueError as error:
         raise NoteError("WRITE_REFUSED", [], "target is unavailable") from error
+    # Before the name is numbered: a number would tell that the folder holds the name.
+    if (protected := access.writable_reason(vault_root, planned)) is not None:
+        raise NoteError("READONLY_PROTECTED", [], protected)
     if create_parents:
         # The held creator refuses a folder that would sit beside a variant spelling of itself.
         _create_parent_dirs_held(vault_root, folder, [])
