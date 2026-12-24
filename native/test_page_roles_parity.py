@@ -264,7 +264,8 @@ NAMED = {f"{INSIGHTS}/{BARE}.md": "---\ntype: insight\n---\n\n# Quay letters\n",
 ADDRESS = f"{SKILLS}/address/SKILL.md"
 #: Folders with more files than the field lists, and with more than Python looks at.
 MANY, VAST = f"{SKILLS}/many", f"{SKILLS}/vast"
-TIDE, LEDGERS = f"{SKILLS}/tide", "Knowledge Base/_Approvals"
+#: The page has an id, so a read of it asks for its approval.
+TIDE, TIDE_ID, LEDGERS = f"{SKILLS}/tide", "00000000-0000-4000-8000-0000000000b4", "Knowledge Base/_Approvals"
 
 
 def opened(engine) -> read_engine_client.ReadEngineClient:  # noqa: F811
@@ -611,7 +612,8 @@ def test_a_page_with_a_mount_in_its_way_is_left_to_python(request):
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, root)
             await asyncio.to_thread(
-                save, root, page, "---\nname: tide\ndescription: Read the tide.\n---\n\nStand by.\n")
+                save, root, page,
+                f"---\nname: tide\ndescription: Read the tide.\nexomem_id: {TIDE_ID}\n---\n\nStand by.\n")
             await derived(root, page)
             for folder in ((root / letter).parent, root / LEDGERS):
                 await asyncio.to_thread(folder.mkdir, exist_ok=True)
@@ -628,7 +630,10 @@ def test_a_page_with_a_mount_in_its_way_is_left_to_python(request):
                     oracle = await refused(page, "approval" if place == LEDGERS else "vault_layout")
                 finally:
                     await asyncio.to_thread(subprocess.run, ["umount", "-l", at], check=True)
-                assert place == LEDGERS or "files" not in oracle.get("skill", {}), place
+                if place == LEDGERS:
+                    assert oracle["approval"] == "unapproved", "Python says so of a ledger that it cannot open"
+                else:
+                    assert "files" not in oracle.get("skill", {}), place
             reserved_paths.invalidate_identity_catalogue(root)
             same_reply(*await both(page), "after the last mount")
 
