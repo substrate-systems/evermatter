@@ -3487,6 +3487,13 @@ def _records_store_blockers(
     return blockers, owned
 
 
+def _caller_view(root: Path) -> Callable[[str], bool] | None:
+    """The pages that count for this caller, or None when all do. A page in an `excluded` folder counts for nobody."""
+    from .governance import egress
+
+    return access.outside_excluded(root, egress.restricted_release_filter(root))
+
+
 def _bound_hash(vault_root: Path, path: str, keep: Callable[[str], bool] | None) -> str | None:
     """The live hash a binding compares, or None when the page is unreadable --
     gone, or withheld from the caller `keep` filters for. A withheld page is
@@ -3545,15 +3552,15 @@ def _reads_binding(root: Path, item: Mapping[str, Any], readable: Callable[[str]
 def preview(
     vault_root: Path, *, run_id: str, keep: Callable[[str], bool] | None = None
 ) -> dict[str, Any]:
-    """A sealed plan's current health. `keep` (the episode `resume` passes the
-    caller's release filter) reads a withheld bound page as a missing one."""
+    """A sealed plan's current health. A bound page that the caller may not see reads as a missing one: `keep`, which
+    the episode `resume` passes, or the caller's own view."""
     from .governance import egress
 
     root = Path(vault_root)
     store = CurationStore(root)
     plan = store.load_plan(run_id)
     identity, fingerprint = store.identities(run_id)
-    blockers = _binding_blockers(root, plan, plan_registry_identities(root, plan), keep=keep)
+    blockers = _binding_blockers(root, plan, plan_registry_identities(root, plan), keep=keep or _caller_view(root))
     if (
         isinstance(plan.get("entity_candidate"), Mapping)
         and not _committed_step_ids(store.reconstruct(run_id))
@@ -4945,7 +4952,8 @@ def _blockers_for_uncommitted(
         except CurationError as error:
             return [{"code": error.code, "reason": error.reason}]
     return _binding_blockers(
-        vault_root, _uncommitted_plan(plan, committed), plan_registry_identities(vault_root, plan)
+        vault_root, _uncommitted_plan(plan, committed), plan_registry_identities(vault_root, plan),
+        keep=_caller_view(vault_root),
     )
 
 

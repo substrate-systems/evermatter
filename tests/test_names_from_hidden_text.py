@@ -444,6 +444,30 @@ def _planned_edit(root: Path) -> tuple[str, dict]:
             "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}}]})
 
 
+def test_a_plan_on_a_withheld_page_answers_as_one_on_a_page_that_is_gone(root_vault: Path, hidden_by: str) -> None:
+    """The preview told them apart by the health of the plan, and the run by its code. Neither refusal ends the run."""
+    with library_scope():
+        page, plan = _planned_edit(root_vault)
+    find.clear_cache()
+    _withhold_from_external(root_vault, "Insights/**")
+
+    def asked() -> tuple[object, str]:
+        with request_scope(RESTRICTED_WRITER):
+            shown = _curate(root_vault, "preview", run_id=plan["run_id"])
+            with pytest.raises((OpError, ValueError)) as refused:
+                _apply(root_vault, plan)
+        return shown, str(refused.value)
+
+    withheld, text = asked(), (root_vault / page).read_bytes()
+    (root_vault / page).unlink()
+    assert withheld == asked()
+    assert withheld[0]["binding_health"] == "stale"
+    (root_vault / page).write_bytes(text)
+    if hidden_by == "rule":
+        with library_scope():
+            assert _apply(root_vault, plan)["phase"] == "completed"
+
+
 NAME = ("zebra", "quorum", "lantern")
 TEXT = ("runbook", "restart", "stop order", "order changed")
 
