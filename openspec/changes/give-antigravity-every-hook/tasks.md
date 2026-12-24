@@ -1,25 +1,26 @@
-## 1. Messages and starts
+## 1. Facts and messages
 
-- [ ] 1.1 Record payloads and transcript rows of the real client with invented content, as test data.
-- [ ] 1.2 `evermatter_antigravity.py`: the reply format, a person's message (decision 2), the start text and a shortened conversation (decision 3). Tests first.
-- [ ] 1.3 Register both events in `_write_antigravity_hooks`, started from compiled code. Correct the comments that say the client has no such event.
-- [ ] 1.4 `install-hook --client antigravity`, with check and removal (decision 7).
+- [ ] 1.1 Record payloads and log rows of the real client with invented content, as test data for every case in decision 9.
+- [ ] 1.2 `evermatter_antigravity.py`: the reply format, the root conversation, what is new for it (decisions 1 and 2), and a shortened conversation (decision 3). Tests first.
+- [ ] 1.3 Register the message hook in `_write_antigravity_hooks`, and start the hooks from compiled code. Correct the comments that say the client has no such event.
 
 ## 2. End of a turn
 
-- [ ] 2.1 The transcript reader (decision 5), with a test for calls and results that do not match.
-- [ ] 2.2 The reminder after a landing and the length rule use it.
-- [ ] 2.3 The file check uses it (decision 6).
+- [ ] 2.1 The reader of the log, and lazy tools in the tool-result hook and its matcher (decision 4).
+- [ ] 2.2 The reminder after a landing and the length rule use it, on every root `Stop` that ends a turn.
+- [ ] 2.3 The file check uses it (decision 5).
 
-## 3. Update and documents
+## 3. Self-hosted, update and pages
 
-- [ ] 3.1 The notice about an old plugin (decision 8).
-- [ ] 3.2 The guide and the edition's readme: the one-line install, what the hooks do, what they cannot do. One user note.
+- [ ] 3.1 The template, and `install-hook --client antigravity` with `--check` (decision 6). First show on the client that the local connection works from inside a plugin.
+- [ ] 3.2 The start text for the self-hosted plugin, at a start and after a shortening.
+- [ ] 3.3 The notice about an old plugin (decision 7).
+- [ ] 3.4 `README.md`, `docs/ai-assistant-guide.md`, `docs/cloud-plugin-distribution.md`, `plugins/cloud/definition.json` and the edition's readme: the one-line install and update, what the hooks do at each level, the gap of decision 3, scripted runs, and that the App is not proven. One user note.
 
 ## 4. Proof and delivery
 
-- [ ] 4.1 The client test of decision 9 passes on the installed client.
+- [ ] 4.1 The client test passes on the built plugin, for Cloud and for self-hosted. Its result, with the client's version, stands in the pull request.
 - [ ] 4.2 Strict gate, public-artifact gate, the changed test modules, and a blind review with a second pass for credentials.
-- [ ] 4.3 After the release, install the published plugin and run the client test on it.
-- [ ] 4.4 The live run on the real model, once the account has quota. Decide decision 4 by its result.
-- [ ] 4.5 The Antigravity App: the same message, start and end of a turn.
+- [ ] 4.3 After the release, install the published plugin with the documented line and run the client test on it.
+- [ ] 4.4 The live run on the real model. Settle decision 1 by its result.
+- [ ] 4.5 The App: a message, a start, the end of a turn. Then change what the pages say about it.

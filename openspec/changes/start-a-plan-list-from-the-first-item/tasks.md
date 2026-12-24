@@ -15,7 +15,7 @@ Tests come before the code they cover. Fixtures use invented people and work. Re
 - [x] 1.3 Test release A as the rollback floor, on a file vault and on a store vault. The plan holds the rows that release B will save: committed inbox items without a parent. Every query answers, an add succeeds, and one status change completes or cancels an item.
 - [x] 1.4 Test the agenda on a store vault. The plan is the planning example with `vault_owner_default` and the fields `window_start` and `window_end`. A committed inbox item is a row of `agreed_undated`. An uncommitted inbox item is in no part. The status `completed` removes the row. The summary sentence counts one agreed follow-up and does not say "Not fully checked". `src/evermatter/agenda.py` stays unchanged.
 - [x] 1.5 `docs/release.md`: a section "Committed inbox items: downgrading below this release". It says that every such row counts, from the first day of release A. It says what fails below release A, that the remedy is to upgrade again, and that nobody has to change a stored item.
-- [ ] 1.6 Tell the owner of the Rust read path the rule of design decision 1, as a rule and not as a list of rows. Get the answer before the merge.
+- [x] 1.6 Tell the owner of the Rust read path the rule of design decision 1, as a rule and not as a list of rows. Get the answer before the merge.
 - [ ] 1.7 Run the strict gate, the public-artifact gate and the changed test modules, get the blind review, and release. The date is free, because no served text changes. The pull request carries `User note: none`.
 
 ## 2. Release B: served texts

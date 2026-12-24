@@ -1,85 +1,113 @@
 ## Context
 
-What the client does was observed on Antigravity CLI 1.6.3 on Linux, with a stand-in model, or read in its documentation on 24 December 2026 (https://antigravity.google/docs/hooks). The Antigravity App is documented alike and was not run.
+What the client does was observed on Antigravity CLI 1.6.3 on Linux with a stand-in model, unless a line says that it was only read (https://antigravity.google/docs/hooks, 24 December 2026).
 
-- **Events.** `SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse` and `Stop`. There is no event at the end of a session and none before the conversation is shortened.
+- **Events.** `SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse` and `Stop`. There is none at the end of a session, and none before the conversation is shortened.
 - **`SessionStart`** fires at the first message and after `/clear`, not when a conversation is resumed.
 - **`PreInvocation`** fires before every call of the model, in helpers too. Its counter returns to 0 when a helper finishes, so 0 does not mean a new message.
-- **Added text.** Both events accept `injectSteps`. One step holds up to 48 KiB. The text stays in the conversation until the client shortens it, and is lost then.
-- **`Stop`** can continue the turn with a reason, ten times. It carries no last reply and no list of helpers, only `fullyIdle`.
-- **The transcript.** `transcriptPath` names the full log. A row holds its type, its source, a time and its text or tool calls. A tool result carries no call id. The parent's log holds each helper's last message in full. The address that it gives for the helper's log is a shortened copy, and the full log lies beside it.
+- **Added text.** Both events accept `injectSteps`, up to 48 KiB for each step. The text stays until the client shortens the conversation. The client's page advises to add a text only when it changed.
+- **A shortened conversation.** The client runs `PreInvocation`, then writes a `CHECKPOINT` row, then calls the model. The hook sees the row only before the next call.
+- **`Stop`** can continue the turn with a reason, ten times. It carries no reply and no list of helpers.
+- **`fullyIdle`** is false while a helper or a background command runs. The last `Stop` of the root conversation can also stay false, when a helper reported with a message as its last act.
+- **The log.** `transcriptPath` names the full log. A row that calls tools is followed by one result row per call, in the order of the calls, whatever finished first. A shell failure has an `exit_code`, a tool failure the status `ERROR`, wrong arguments `INVALID`. A command that went to the background keeps the status `RUNNING`, and a later system row brings its exit code.
+- **Helpers.** The root's log holds a row for each started helper and each helper's message in full. The helper's own full log lies in its own folder. A helper of a helper is known only to its parent.
+- **A helper's artifacts.** The client tells helpers to write them into `brain/<helper id>/` below its data folder, and to name files as links with `file:///` addresses.
+- **Tools.** A server's tool is called `mcp_<plugin>_<server>_<tool>` when it is loaded eagerly, and `call_mcp_tool` with the server and tool as arguments when not.
 - **A bad reply is ignored without a message.** So is a hook that fails.
+- **Nothing shows that nobody is at the keyboard.** A scripted run (`agy -p`) sends the same payloads as a terminal.
 
 ## Goals / Non-Goals
 
-**Goals:** what Evermatter's hooks do in Claude Code, they do in Antigravity, on the same words. Each part is proven on the real client before the release.
+**Goals:** a person who uses Antigravity gets what Evermatter's hooks do in Claude Code, on the same words. Each part is proven on the real CLI before the release.
 
 **Non-goals:**
 - A checkpoint before the conversation is shortened. There is no event, and Antigravity's own summary names its log.
 - A hook at the end of a session. The recap ask at the end of a turn covers it.
 - The profile at a start on Cloud (see the proposal).
-- The portable hook format of the Agent Plugins standard. It has an event for each message, but it gives no transcript and no `fullyIdle`, and a plugin can use only one format.
+- The portable hook format of the Agent Plugins standard. It has an event for each message, but it gives no log and no `fullyIdle`, and a plugin can use only one format.
 
 ## Decisions
 
-### 1. One module translates, the shared hooks decide
+### 1. The rule carries the activation text, the hook carries what changes
 
-`evermatter_antigravity.py` handles `SessionStart` and `PreInvocation`. It turns the payload into the one that the retrieve hook knows, calls that hook's functions in the same process, and turns their text into `injectSteps`. It holds no wording and no rule on levels. So a later change of a text reaches Antigravity by itself.
+The always-on rule stands before every model call, survives a shortened conversation and carries the activation text at no level. An earlier proof showed recall with it alone. A hook that repeats the text at every message would fill the conversation with copies.
 
-It answers `{}` when there is nothing to add, also after any error, because an empty reply is not valid there.
+So `PreInvocation` adds one short text, and only when a part of it is new for this conversation:
+- the saved level, once it is known and when it changes;
+- a reminder that the capture hook left for the next message;
+- the notice of decision 7.
 
-**Alternative:** teach the retrieve hook the second payload and reply format. That hook has several entries already, and each would need the branch.
+At level `off` it adds only the level.
 
-### 2. A person's message is the last row that a person wrote
+**Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) counts whether the assistant recalls when it should. If the rule misses, the full text comes at each message, found as decision 2 says.
 
-The module acts only in the root conversation. It reads the transcript from its end to the last row of type `USER_INPUT` with source `USER_EXPLICIT`, and keeps that row's index for the conversation in its state folder. A new index is a new message. So the text comes once per message, whatever helpers and tool calls follow. It uses the retrieve hook's own test for typed text, so a command or a machine message gets nothing.
+### 2. One module translates, the shared hooks decide
 
-The search reads at most the last 4 MiB. When no such row is there, the module adds nothing and changes no state: a text that comes at every model call would be worse than one that is missing, and the always-on rule still holds.
+`evermatter_antigravity.py` handles `SessionStart` and `PreInvocation`. It turns the payload into the one that the retrieve hook knows, calls that hook's functions in the same process, and turns their text into `injectSteps`. It holds no wording and no rule on levels. It answers `{}` when there is nothing to add, also after any error.
 
-**Alternative:** the counter 0. It would repeat the text whenever a helper finishes.
+It acts only in the root conversation. A person's message is the last row of type `USER_INPUT` with source `USER_EXPLICIT`. The prompt itself is the payload's `lastUserInput`, because the row wraps it in tags. A bare command such as `/compact` is no message.
 
-### 3. After a shortened conversation the context comes again
+A `CHECKPOINT` row is looked for by itself, so a long turn that hides the person's row does not hide it. The hook reads what the log gained since the last call, so its cost does not grow with the conversation.
 
-A row of type `CHECKPOINT` that is newer than the last one seen means that earlier added text is gone. The module then clears the marks that say which context the conversation holds, as the checkpoint hook does for Claude Code, and sends the start text again before the next model call. This applies to self-hosted use, because Cloud has no start text. The activation text for the current message is sent again too.
+### 3. After a shortened conversation the context comes again, one call late
 
-### 4. The always-on rule stays
+A new `CHECKPOINT` row means that earlier added text is gone. The module clears the marks that say which context the conversation holds, and adds the level, and for self-hosted use the start text, before the next model call.
 
-The plugin keeps its rule with the activation text. An older client has no such hooks, and a failing hook is silent. The cost is that a person's message carries the text twice, the rule and the hook. The live run compares a conversation with both and one with the rule alone. If the rule alone recalls as often, the hook sends only what the rule cannot know: the saved level and a waiting reminder.
+The model call right after the shortening runs without them, because the client offers no hook in between. When that call is the answer to the person, the answer had only the rule. The guide says so. Reading the client's token counts to guess the moment was rejected: the limit is not in the payload.
 
-### 5. The capture hook reads the transcript through one reader
+### 4. The capture hook reads the log through one reader
 
-A reader yields each row of Antigravity's log in the shape that the capture hook already reads: who spoke, the text, the tool calls, the results. A result without an id belongs to the oldest open call of the same step group. When calls and results of a group do not match in number, the reader gives none of them an outcome, so no landing and no proof is claimed.
+A reader yields each row in the shape that the capture hook already reads: who spoke, the text, the tool calls, the results. The result of call *k* is the row *k* places after the row that called. When that row is missing or is no result, the call has no outcome. An `exit_code` other than 0 and the statuses `ERROR`, `INVALID` and `CANCELED` are failures. A command in the background has no outcome until the system row with its exit code comes.
 
-`Stop` then has the reply and the tools, so the reminder after a landing and the length rule at `maximal` work as in Claude Code. The wording and the timing are the shared ones.
+A lazily loaded tool counts under the server and tool that its arguments name, in this reader and in the tool-result hook, whose matcher gains `call_mcp_tool`.
 
-### 6. The file check runs when everything is idle
+The reminder after a landing and the length rule at `maximal` then work as in Claude Code. They act on every `Stop` of the root conversation that ends a turn. `fullyIdle` no longer decides, so a server that runs in the background does not silence them.
 
-`Stop` with `fullyIdle` false names nothing. With it true, no helper runs. The check reads the parent's log, takes each helper's address from it, and reads the full log beside the shortened one. If the full log is not there, it reads the helper's last message from the parent's row and claims no proof from that helper.
+### 5. The file check waits for helpers, not for commands
 
-A report's relative path counts from the conversation's workspace folder. All rules on which file counts stay: no file in a git tree, none that the person already had, at most two namings.
+A helper is running when its start row has neither a later message from it nor the row that it went idle. While one runs, the check names nothing. A message that arrived is a report, also when the helper ended without the idle row. The check follows the logs of helpers of helpers through their parents.
 
-The list of files lies beside the transcript, as in Claude Code. If the client asks for permission to read there, the test shows it, and the list moves into the hook's state folder.
+It takes paths from messages as in Claude Code, and from links with `file:///` addresses. The rules on which file counts stay, with one addition: a file directly in the folder of a helper, `brain/<helper id>/`, counts, although the folder lies below a hidden one. The client's own companion files (`.metadata.json`) and its subfolders do not count, and neither do artifacts of the root conversation, such as its task list.
 
-### 7. Self-hosted: `install-hook --client antigravity`
+The list of files lies in the hook's state folder, whose path the reminder names. The client test shows whether the client asks before it reads there. If it does, the reminder carries the paths in its text.
 
-The installer writes the scripts below `~/.gemini/evermatter-hooks/` and its entries into `~/.gemini/config/hooks.json`. It leaves other entries as they are, and `check` and removal work as for the other clients. The hooks find the local service and its key as they do in Claude Code. When the Cloud plugin is installed too, the installer says so and stops, because each message would then get two texts.
+### 6. Self-hosted: one plugin, installed by one command
 
-The installer is not part of `evermatter setup` in this release.
+The Python package carries a template, as it does for the self-hosted Claude plugin: the edition's skills, rule and hooks, with a placeholder for the connection. `evermatter install-hook --client antigravity` fills in the connection that `evermatter setup` gives the other local clients, writes the folder and runs `agy plugin install` on it. The plugin has the name `evermatter`, so it replaces the Cloud plugin, and a later Cloud install replaces it. There are never two.
 
-### 8. The plugin says when it is old
+- Every tool is loaded eagerly, as in the Cloud edition.
+- The template holds no key. A connection that needs one is refused with the reason, and the guide gives the steps by hand.
+- `--check` compares the installed folder with the package. `agy plugin uninstall evermatter` removes it.
+- The hooks find the local service and its key as they do in Claude Code. The start requests get their own limit, longer than that of the other hooks, and run side by side.
 
-Antigravity updates a plugin by itself only when it came from its Marketplace. The tool-result hook sees the server's version in the reply of `read_instructions`. When the plugin's own version is lower, the next message gets one line for the assistant to pass on: the version, and the command that updates the plugin. It comes once per server version. The hooks still send nothing over the network.
+**Alternative:** entries in `~/.gemini/config/hooks.json`. It would need a merge with the person's own entries, it brings no rule, no skills and no connection, and together with the Cloud plugin each message would get two texts.
 
-**Alternative:** ask GitHub for the newest release. The hooks would then make a network call that the readme rules out today.
+### 7. The plugin says when it is old
+
+The update is the install line with the newer release: `agy plugin install https://github.com/substrate-systems/evermatter/tree/v<release>/plugins/cloud/generated/antigravity`. The client keeps the sign-in, the settings and the hook state. A plugin from the client's Marketplace updates itself.
+
+The tool-result hook sees the server's version in the reply of `read_instructions`. When the plugin's own version is lower, the next message carries one line for the assistant to pass on, with that command. It comes at most once in seven days, because releases are frequent and most do not change the plugin, and never at level `off`. For a self-hosted plugin the line names `evermatter install-hook --client antigravity`. The hooks still send nothing over the network.
+
+### 8. Scripted runs
+
+Claude Code lets no reminder continue a scripted run, because only the last message comes out. `agy -p` prints both answers, so nothing is lost there, but the script gets a second one. Nothing in the payload tells the two apart. The environment variable that turns the capture hook off works here too, and the guide names it.
 
 ### 9. Proof
 
-- **Unit tests** hold recorded rows and payloads of the real client, with invented content.
-- **A client test** starts the real `agy` in a throw-away home against a local stand-in for the model and for the Evermatter server, with no outside network. It is skipped where `agy` is not installed. It shows: the text once per message with a tool call and a helper in between; the start text at the start and after a shortened conversation; the reminder after a landing; a helper's file named, and not named again once it is kept; nothing at level `off`; a hook that crashes leaves the conversation alone.
-- **The live run** uses the real model and one made-up note. It shows a recall without being asked and a save, and it answers decision 4.
+- **Unit tests** hold recorded rows and payloads of the real client, with invented content: several calls in one row with the slower first and one failing, a background command, a helper that ends with a message, a helper of a helper, a lazy tool.
+- **A client test** starts the real `agy` in a throw-away home against a stand-in for the model and for the Evermatter server, with no outside network. CI has no `agy`, so the test is skipped there, and its result on the released bytes is a condition in the tasks. It shows:
+  - the level once in a turn with a tool call and a helper, and again after an automatic shortening inside a turn;
+  - the start text, self-hosted, at the start and after the shortening;
+  - the reminder after a landing, also while a background command runs, and none after a failed push beside a passing test;
+  - no ask when the agent saved, with an eager and with a lazy tool;
+  - a report in the helper's own folder named, and not named again once it is kept;
+  - only the level at `off`; a hook that crashes leaves the conversation alone.
+- **The live run** uses the real model and one made-up note. It shows a save and an unasked recall, and it settles decision 1.
 
 ## Risks / Trade-offs
 
-- **The log format is not a documented interface.** A changed row type makes the reader find nothing. The hook then falls back to today's behaviour: the recap ask, and the always-on rule. The client test names the version that it ran on, and it runs again before each release that touches these hooks.
-- **`PreInvocation` runs before every model call.** Between messages the module only compares two numbers. Its time is measured on the client, and it must stay below a tenth of a second at the median.
-- **A person who updates must review the hooks** when the plugin came from the Marketplace. The hooks therefore ship before the plugin is listed.
+- **The log format is not a documented interface.** A changed row type makes the reader find nothing. The hook then asks only for the recap, as today, and the rule still applies. The test names the client version that it ran on.
+- **The message hook runs before every model call.** Its time is measured on the client, and it must stay below a tenth of a second at the median.
+- **What real helpers write is not known yet.** The stand-in's messages are ours. The live run looks at one real helper.
+- **A person who updates from the Marketplace must review changed hooks.** The hooks therefore ship before the plugin is listed.
+- **`/rewind`** can give a new message the place of an old one. The next change of level or context then still comes, because the hook compares content and not only the place.

@@ -1,41 +1,37 @@
 ## ADDED Requirements
 
-### Requirement: Antigravity hooks add text at a message
+### Requirement: Antigravity hooks carry what changes
 
-The Antigravity hooks SHALL add the activation text, at the saved level, once for each message that a person sends in the root conversation. They SHALL add nothing in a helper's conversation, for a machine message or at level `off`. A hook that fails SHALL leave the conversation unchanged.
+The Antigravity hooks SHALL add text only in the root conversation, and only a part that is new for it: the saved level, a waiting reminder, or a notice about an old plugin. After the client shortened the conversation they SHALL add the current level again before the second model call that follows. A hook that fails SHALL leave the conversation unchanged.
 
 #### Scenario: A message that leads to several model calls
 - **WHEN** a person's message leads to a tool call and a helper, and the client calls the model several times
-- **THEN** the activation text is added once
+- **THEN** the level is added at most once
 
-#### Scenario: A transcript without a person's row
-- **WHEN** the hook finds no row that a person wrote
-- **THEN** it adds nothing, and the always-on rule still applies
-
-### Requirement: Self-hosted Antigravity gets the start context
-
-`evermatter install-hook --client antigravity` SHALL install hooks that add the session context and the whole profile when a conversation starts, and again after the client shortened the conversation. The installer SHALL keep every other hook entry of the person.
-
-#### Scenario: The client shortens a conversation
-- **WHEN** a conversation of a self-hosted user was shortened and the client calls the model again
-- **THEN** the session context and the whole profile are added again
-
-#### Scenario: The Cloud plugin is installed too
-- **WHEN** a person runs the installer while the Evermatter Cloud plugin is installed in Antigravity
-- **THEN** the installer changes nothing and names the plugin
+#### Scenario: The client shortens the conversation inside a turn
+- **WHEN** the client shortens the conversation and calls the model twice after it in the same turn
+- **THEN** the level is present at the second call
 
 ### Requirement: Antigravity reminds after work that landed
 
-At the end of a turn in the root conversation, the Antigravity capture hook SHALL apply the rules of the Claude Code capture hook to the client's transcript. When it cannot match a tool call with its result, it SHALL claim neither a landing nor a save.
+At each end of a turn in the root conversation, the Antigravity capture hook SHALL apply the rules of the Claude Code capture hook to the client's log. It SHALL claim neither a landing nor a save for a call without a proven outcome. A background command that still runs SHALL NOT silence it.
 
 #### Scenario: A commit lands at `balanced`
 - **WHEN** a turn at `balanced` ends after a commit that succeeded, and nothing was saved
 - **THEN** the hook asks once for a save
 
+#### Scenario: A failed push beside a passing test
+- **WHEN** one model reply runs a push that fails and a test that passes, and the test ends first
+- **THEN** the hook claims no landing
+
+#### Scenario: The agent saved through a lazily loaded tool
+- **WHEN** a commit landed and the agent saved through `call_mcp_tool`
+- **THEN** the hook asks for nothing
+
 ### Requirement: An old Antigravity plugin says so
 
-When a server reply shows a newer version than the plugin's own, the next message SHALL carry one line that names the version and the update command, once per server version. The hooks SHALL make no network call for it.
+When a server reply shows a newer version than the plugin's own, a message SHALL carry one line with the exact update command, at most once in seven days and never at level `off`. The hooks SHALL make no network call for it.
 
-#### Scenario: The server is newer
-- **WHEN** `read_instructions` reports a newer version than the installed plugin
-- **THEN** the next message carries the notice, and later messages do not until the server's version changes again
+#### Scenario: Several releases in one week
+- **WHEN** the server's version rises three times within seven days
+- **THEN** the person is told once
