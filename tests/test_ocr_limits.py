@@ -1212,15 +1212,15 @@ def _ledger_row(store: media_jobs.MediaJobStore) -> tuple:
 
 
 @pytest.mark.parametrize(
-    ("ending", "short", "noted", "error"),
+    ("ending", "short", "noted", "verdict"),
     [
-        ("unread", ocr_facts.LIMIT, 1, media_jobs.READING_HUNG_ERROR),
-        ("job ends", ocr_facts.JOB_TIME, -1, media_jobs.READING_LIMIT_ERROR),
+        ("unread", ocr_facts.LIMIT, 1, (media_jobs.READING_LIMIT, media_jobs.READING_HUNG_ERROR)),
+        ("job ends", ocr_facts.JOB_TIME, -1, (media_jobs.OVER_BUDGET, media_jobs.OVER_BUDGET_ERROR)),
     ],
     ids=["hang", "end of the job's time"],
 )
 def test_each_end_of_a_stopped_reading_waits_for_a_busy_ledger(
-    vault, readings, monkeypatch: pytest.MonkeyPatch, ending: str, short: str, noted: int, error: str
+    vault, readings, monkeypatch: pytest.MonkeyPatch, ending: str, short: str, noted: int, verdict: tuple[str, str]
 ) -> None:
     store, _job, _sidecar = _stored_picture(vault)
     read, refusals = _busy_from_the_end(store, monkeypatch, ending)
@@ -1230,7 +1230,7 @@ def test_each_end_of_a_stopped_reading_waits_for_a_busy_ledger(
     assert (state, reason, counts) == (media_jobs.PENDING, None, [0, 0, noted])
 
     assert _start(vault, store, readings, read) == (short, 1)
-    blocked = (media_jobs.BLOCKED, media_jobs.READING_LIMIT, error, 0, 0, 0)
+    blocked = (media_jobs.BLOCKED, *verdict, 0, 0, 0)
     assert _ledger_row(store) == blocked
 
     store.recover_interrupted()
@@ -1238,20 +1238,25 @@ def test_each_end_of_a_stopped_reading_waits_for_a_busy_ledger(
     assert (_ledger_row(store), len(readings.starts), len(refusals)) == (blocked, 2, 2)
 
 
-@pytest.mark.parametrize("ending", ["used up", "job ends", "part/limit"])
+@pytest.mark.parametrize(
+    ("ending", "verdict"),
+    [
+        ("used up", (media_jobs.READING_LIMIT, media_jobs.READING_KEPT_ERROR)),
+        ("job ends", (media_jobs.OVER_BUDGET, media_jobs.OVER_BUDGET_ERROR)),
+        ("part/limit", (media_jobs.READING_LIMIT, media_jobs.READING_KEPT_ERROR)),
+    ],
+)
 def test_the_verdict_of_a_stopped_reprocess_waits_for_a_busy_ledger(
-    vault, readings, monkeypatch: pytest.MonkeyPatch, ending: str
+    vault, readings, monkeypatch: pytest.MonkeyPatch, ending: str, verdict: tuple[str, str]
 ) -> None:
     store, job, sidecar = _stored_picture(vault)
     _start(vault, store, readings, "harbour")
     media_processing.reprocess_media(vault, job.binary_path)
-    if ending == "job ends":
-        _start(vault, store, readings, ending)  # the first of its two tries
     read, refusals = _busy_from_the_end(store, monkeypatch, ending)
 
     _start(vault, store, readings, read)
 
-    kept = (media_jobs.BLOCKED, media_jobs.READING_LIMIT, media_jobs.READING_KEPT_ERROR, 0, 0, 0)
+    kept = (media_jobs.BLOCKED, *verdict, 0, 0, 0)
     assert (_ledger_row(store), len(refusals), _text(sidecar)) == (kept, 1, "harbour")
 
 
