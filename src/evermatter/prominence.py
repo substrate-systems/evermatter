@@ -362,11 +362,12 @@ _PLANNING_CAPTURE = (
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
-#: trigger: waiting for the agent to notice a selection lost files the user went on to use. The
-#: activation block carries it with the baseline doctrine; the rest stays in bootstrap.
+#: trigger: waiting for the agent to notice a selection lost files the user went on to use. A helper's
+#: report that the work rests on counts too, because nobody else keeps it. The activation block carries
+#: it with the baseline doctrine; the rest stays in bootstrap.
 _ADOPTION_TRIGGER = (
-    "Keep the exact bytes of every generated file you hand the user under proactive_capture: "
-    "Source/Evidence by role, never MIME. Drafts not handed over stay ephemeral."
+    "Keep the exact bytes of every generated file you hand the user or helper report you use under proactive_capture: "
+    "Source/Evidence by role, not MIME; drafts ephemeral."
 )
 
 #: Where a captured document's identity comes from. An agent that took it from a search hit stored a

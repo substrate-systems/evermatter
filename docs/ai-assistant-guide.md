@@ -207,8 +207,9 @@ Agent behavior:
 
 Keep every generated file you hand the user. At hand-over, preserve that
 file's exact bytes once. Under balanced or maximal prominence this uses
-`proactive_capture`; do not wait for the user to say they chose it. Drafts,
-previews and variants you never hand over stay ephemeral. The rule covers files
+`proactive_capture`; do not wait for the user to say they chose it. Keep a
+helper agent's report file in the same way when your work rests on it. Other drafts,
+previews and variants stay ephemeral. The rule covers files
 you generate and give the user: downloads, attachments and sandbox outputs. It
 does not cover files you write or edit in the user's own workspace or
 repository, which already persist there. An explicit save request remains an

@@ -20,9 +20,9 @@ Three locations hold binary files. Pick by origin and purpose, and let MIME play
 
 1. Is it something you reason from, an input to your thinking? It goes to `Sources/<type>/_attachments/`, with
    a markdown source note in `Sources/<type>/` as the analytical surface.
-2. Is it a file you generated and handed the user, or a proof-bearing output? It goes to
-   `Evidence/<scope>/<category>/`, as the exact bytes you handed over. A draft you never hand over stays
-   ephemeral.
+2. Is it a file you generated and handed the user, a helper's report that your work rests on, or a
+   proof-bearing output? It goes to `Evidence/<scope>/<category>/`, as its exact bytes. Any other draft
+   stays ephemeral.
 3. Did your own compiled note produce it, as supporting output that you never handed over? It goes to
    `<Area>/<scope>/_attachments/`, beside that note.
 4. Otherwise it is a third-party artifact kept as received. It goes to `Evidence/<scope>/<category>/`:

@@ -129,7 +129,8 @@ to learn them first.
 
 Handing you a generated file is what makes an assistant keep it. A balanced or
 maximal assistant uses `proactive_capture` to preserve the exact bytes of every
-generated file it hands you, as it hands it over. Drafts it never hands over
+generated file it hands you, as it hands it over. It also keeps a
+report that a helper agent wrote for it and that its work rests on. Other drafts
 stay unwritten, and so do files it edits in your own workspace or repository. The assistant chooses Source or Evidence by the
 artifact's role, never its MIME type. If the client has no usable handle, it
 reports a non-committing upload handoff instead of claiming the artifact was

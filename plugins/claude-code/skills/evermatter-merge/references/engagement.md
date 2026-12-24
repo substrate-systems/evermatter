@@ -227,8 +227,9 @@ call `manage_memory(operation="schema.restore", arguments={"subject": "activatio
 
 Keep every generated file you hand the user: a ZIP, PDF, preset, image, spreadsheet or any other
 output for download or use. Keep its exact bytes once, as you hand it over, under
-`proactive_capture`. Do not wait for the user to say they chose it. Drafts, previews and variants
-you never hand over stay ephemeral. Files you write in the user's own workspace or repository
+`proactive_capture`. Do not wait for the user to say they chose it. Keep a report file that a helper
+agent or a workflow hands to you in the same way when your work rests on it, even if the user never
+sees it. Other drafts, previews and variants stay ephemeral. Files you write in the user's own workspace or repository
 already persist there and need no adoption.
 
 1. Choose the lane by purpose, never by MIME type: reasoning material is a Source, and a deliverable
