@@ -1,14 +1,14 @@
 ## MODIFIED Requirements
 
 ### Requirement: Handing a generated file to the user adopts it
-The active agent SHALL keep the exact bytes of each generated file that it hands to the user, as it hands it over, without waiting for the user to choose it. It SHALL also keep a report file that a helper agent or a workflow run hands to it when the work rests on that report, even if the user never sees it. Other drafts, previews and variants SHALL stay ephemeral. File name, MIME type and apparent quality SHALL NOT decide. The `proactive_capture` disposition SHALL govern both.
+The active agent SHALL keep the exact bytes of each generated file that it hands to the user, as it hands it over, without waiting for the user to choose it. On a client with the file check, it SHALL also keep a report file that a helper agent or a workflow run hands to it when the work rests on that report, even if the user never sees it. Other drafts, previews and variants SHALL stay ephemeral. File name, MIME type and apparent quality SHALL NOT decide. The `proactive_capture` disposition SHALL govern both.
 
 #### Scenario: A file handed over is kept without being asked
 - **WHEN** the agent gives the user a generated ZIP to download and the user says nothing about choosing it
 - **THEN** the agent preserves that ZIP's exact bytes as it hands it over, under `proactive_capture`
 
 #### Scenario: A helper's report is kept
-- **WHEN** a helper agent writes a report file into a plain folder, names it to the active agent, and a conclusion rests on it
+- **WHEN** a helper agent on Claude Code writes a report file into a plain folder, names it to the active agent, and a conclusion rests on it
 - **THEN** the active agent keeps the report's exact bytes as a Source or Evidence, under `proactive_capture`
 
 #### Scenario: Drafts never handed over cause no writes

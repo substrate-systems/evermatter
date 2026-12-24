@@ -27,6 +27,7 @@
 - [x] 3.10 A network or device path meets no file system call. A link does not lead past the folder rules. A later reply can name an earlier report. Evidence sent with `upload_files` counts as a save in both checks.
 - [x] 3.11 In the main reply, a path inside a command in a fence does not count. One alone on its line, one in inline backticks and one after a fence of a list item or a quotation do. A helper's list in a fence counts. A neighbour counts for a helper and not for the main reply.
 - [x] 3.12 A file from before the session does not count, for the main reply and for a helper. An unknown creation time and a failing call leave the file counted. A report that an older hook stored is read as a helper's report.
+- [x] 3.13 Files that only the main reply names continue one turn per cooldown, wait for the next one or join another reminder, and bring no file beside them. A helper's file does not wait.
 
 ## 4. Real client
 

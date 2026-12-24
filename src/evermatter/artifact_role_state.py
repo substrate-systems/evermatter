@@ -29,6 +29,7 @@ from . import (
 from . import artifact_role_review as sensor
 from .find_types import ParsedPage
 from .kbdir import managed_relative
+from .vault import iter_wikilinks
 
 log = logging.getLogger(__name__)
 MAX_EDGES = sensor.MAX_UNITS * sensor.MAX_EVIDENCE
@@ -130,7 +131,8 @@ def _aliases(path: str, title: str, identity: str) -> tuple[str, ...]:
 def _raw_links(unit: Any) -> list[str]:
     return list(
         dict.fromkeys(
-            [relation.target for relation in unit.relations] + _WIKILINK.findall(unit.content)
+            [relation.target for relation in unit.relations]
+            + [link.group(1) for link in iter_wikilinks(_WIKILINK, unit.content)]
         )
     )
 

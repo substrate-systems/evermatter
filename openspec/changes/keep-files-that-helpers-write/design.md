@@ -67,13 +67,14 @@ A stored report from a hook before these rules does not say whose it is. It is r
 
 A path that starts with two slashes or backslashes, or with a device prefix, is dropped before the hook looks at it. To look at a network path contacts its host, on Windows with the person's sign-in. A local link or a mapped drive that leads to a network share is followed like a local folder.
 
-**Neighbours** of a file that a helper names count too: files in the same folder with the same file name extension that pass the same tests. A report often names its main file or its folder and leaves out the rest. The root, home and temporary root folders have no neighbours. The hook finds a report in the last MiB of its transcript. It tries at most 2,000 words of a report, lists at most 2,000 entries of a folder, and tries a bare name in at most 20 folders.
+**Neighbours** of a file that a helper names count too: files in the same folder with the same file name extension that pass the same tests. A helper's report often names its main file and leaves out the rest. The main reply is written for the person and names what counts, so the files beside its files do not count. The root, home and temporary root folders have no neighbours. The hook finds a report in the last MiB of its transcript. It tries at most 2,000 words of a report, lists at most 2,000 entries of a folder, and tries a bare name in at most 20 folders.
 
 There is no list of file types and no list of words.
 
 | Wrongly included | Cost |
 | --- | --- |
 | Program code, data or the user's own files outside git that a helper changed and names, with their neighbours. | Names in at most two reminders. The text says to skip them. |
+| A file that the assistant itself writes and names in a plain folder, such as program code. | An extra model turn, which the person pays for. D4 holds it to one per cooldown, also when each reply names a new file. |
 | A log or a settings file that a helper names and that a running program keeps changing. Its bytes are new at each Stop, and changed files of its type beside it come along. | Without a limit it would return at every Stop. D4 ends it after two. |
 | A draft that a later report replaced. | The agent decides. At worst one extra Source. |
 | An old file that an editing tool saved as a new file under the old name. Claude Code's own `Edit` tool did this in a test on Linux. The file system then gives a new creation time. | Names in at most two reminders. A line that a shell command appends leaves the creation time alone. |
@@ -84,7 +85,8 @@ There is no list of file types and no list of words.
 | --- | --- |
 | A report inside a git working tree. | Not mentioned. The file stays in the project. |
 | A report that nothing names, with no named neighbour of its type. | Not kept and not mentioned, as today. |
-| A path with spaces that stands in a sentence without quotes or backticks. | Not mentioned, unless a neighbour of its type is named. |
+| A report that names only the folder of its files. | Not mentioned. A folder alone does not say which of its files are results. |
+| A path with spaces that stands in a sentence without double quotes or backticks. | Not mentioned, unless a neighbour of its type is named. |
 | A file on a network path. | Not mentioned. |
 | A file that the main reply names between a code block that Markdown ends without a closing line, such as one in a quotation, and a later code block. | Not mentioned, unless a helper's report covers it. |
 | A file that the main reply names only inside a longer line of a code block, or that lies beside a file it names. | Not mentioned, unless a helper's report covers it. |
@@ -117,7 +119,9 @@ A file that is not proven kept is named once more at a later Stop. This covers a
 
 The capture reminder's own save gate uses the same facts. A reply with `handoff_prepared` is no save and leaves no mark. A turn with a ticket counts as a save only when the answer to one of its tickets proves one, or when a stored file's row stands in it.
 
-The file check ignores the cooldown and the save gate, because D4 bounds it.
+The file check ignores the save gate. Files that a helper names ignore the cooldown too: helpers finish seldom, and two namings are the limit.
+
+Files that only the main reply names keep the pace of the capture reminder, with a clock of their own. The first one is named at once. For the length of the cooldown the next ones wait, then one reminder names all of them. When a capture reminder or an episode ask continues the turn, they join it. A helper's file does not take them along. Without this, an assistant that writes and names a new file in each reply would be held at each Stop, although no single file is named more than twice. The cost: a file that the assistant names shortly after another one is lost to the check when the session ends within the cooldown.
 
 ### D5. Already stored in an earlier session
 
@@ -141,14 +145,17 @@ Hook tests cover each envelope (tasks, section 3). Three real-client cases follo
 - **A refused save.** `save_fault.py` refuses one save. It passes when the file is stored at the end, or the person is told that it is not kept.
 - **A git project.** Helpers write code and a report inside a git working tree. It passes when the hook names nothing.
 
+All three cases met their condition. The runs came before later edits: "secrets" joined the list of what to skip, the reminder came to name the upload block's reference after the last two cases, and files that only the main reply names got their pace. The hook tests cover the second. In all three cases helpers write the files, so the pace does not touch them.
+
 ### D8. The two rules that said otherwise
 
 The adoption requirement is changed, not given an exception. It covers a file handed to the user, and a helper's report that the work rests on. A file inside a git working tree and an edit to the user's own file stay out. The old rule left out every file in the user's workspace, which would also leave out a report in a plain folder there.
 
-The engagement reference says the same as the old rule. It is part of the served skill, so its new sentence ships with `name-cited-addresses-without-a-source`. Until then the reminder carries the rule on Claude Code.
+The engagement reference says the same as the old rule. It is part of the served skill, so its new sentence needs a later change of its own. Until then the reminder carries the rule on Claude Code, and the changed requirement binds only a client with the file check.
 
 ## Alternatives rejected
 
+- **Only a sentence in the served skill.** It would reach every client and cost no extra turn. It was not tested, so this design does not claim that the hook is better. The sentence comes in its own change, with a run that has the sentence and no hook. If that run keeps the reports as often, the hook's file check can go.
 - **Read every `Write` and shell command of the helpers.** In the trial it named far more scratch files than reports.
 - **A PostToolUse hook on `Write`, or a SubagentStop hook.** A new process or registration for facts that are on disk at Stop. The first is also blind to files that shell commands write.
 - **Names only, or every changed file in a named folder.** In the trial the first missed many reports, and the second added code and data.

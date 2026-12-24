@@ -11,11 +11,12 @@ The decision is how the check reaches the agent without looking like an error, a
 ## What Changes
 
 - **No error on screen.** On Claude Code, the Stop hook sends its text through `hookSpecificOutput.additionalContext`. The turn still continues. Codex has no such channel and keeps `decision: "block"`.
+- **A headless run keeps its answer.** `claude -p` and the Agent SDK return only the last message, so a turn that went on after its report returned one more line instead of the report. The hook asks nothing there. A program that wants the checks sets `EVERMATTER_CAPTURE_NUDGE_HEADLESS=1`.
 - **Named sources.** The check says that the person's capture setting decides what to save, and that its other rules are its own, kept from past save mistakes. It names `memory_settings`, where the setting lives, and `read_instructions`, which returns the full operating contract. It asks the agent to end without comment when nothing is worth saving.
 
 Out of scope: the second copy. The hook cannot tell which settings sources a session loaded, so a copy that yields at run time can leave a session with no Evermatter hook at all. Until a later change makes the installer remove the duplicate, a person with both registrations switches one off in the client configuration.
 
-When the check fires does not change: the landing detector, the cooldown, the levels, the episode cadence and the `next-turn` setting stay as they are.
+Outside headless runs, when the check fires does not change: the landing detector, the cooldown, the levels, the episode cadence and the `next-turn` setting stay as they are.
 
 ## Impact
 

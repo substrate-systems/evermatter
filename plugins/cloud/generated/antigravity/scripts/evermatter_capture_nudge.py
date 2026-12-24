@@ -45,6 +45,9 @@ blocked, and the UserPromptSubmit hook (`evermatter_retrieve_nudge.py`) adds the
 that session's next prompt, once, if it is under 6 hours old. The episode ask below
 blocks in both modes.
 
+Headless runs. In `claude -p` and the Agent SDK the hook asks nothing, because the caller gets only the last message
+and a turn that goes on would replace its answer. EVERMATTER_CAPTURE_NUDGE_HEADLESS=1 asks there too.
+
 Episode ask. Every K substantive turns (K and a cooldown by prominence,
 `_EPISODE_ASK_PRESETS`; EVERMATTER_EPISODE_ASK_TURNS / EVERMATTER_EPISODE_ASK_COOLDOWN_SEC
 override), and only once work has LANDED since the last ask or record
@@ -105,8 +108,10 @@ door leaves the turn as it was.
 File check (Claude Code, `balanced` and `maximal`; `_FileCheck`). At every Stop the hook also reads what the
 main and the helper transcripts gained. Files that a finished helper or the reply names, and nothing proves
 kept, are named in one reminder, at most twice each, whatever else the turn saved. A file older than the session
-does not count, nor does a path in a code block of the reply or a file beside one that only the reply names. The
-check runs after the two others are decided and only until a fixed time, and the next Stop goes on where it ended.
+does not count, nor does a path in a code block of the reply or a file beside one that only the reply names. Files
+that only the reply names continue a turn at most once per capture-reminder cooldown, and those that wait come
+together. The check runs after the two others are decided and only until a fixed time, and the next Stop goes on
+where it ended.
 
 Native-MCP activation mode (`EVERMATTER_RETRIEVE_INJECT=mcp`, or the explicit
 `--activation-mode mcp`) disables both external inspection paths, including
@@ -502,6 +507,16 @@ def _delivery() -> str:
     if isinstance(value, str) and value.strip().lower() == _DELIVERY_NEXT_TURN:
         return _DELIVERY_NEXT_TURN
     return "stop"
+
+
+def _headless() -> bool:
+    """Whether Claude Code runs for a program (`claude -p`, the Agent SDK). It returns only the last message there, so
+    a turn that goes on after its answer replaces that answer. The client reserves the prefix `sdk-` for such runs."""
+    return (
+        _hook_client() == "claude"
+        and os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-")
+        and os.environ.get("EVERMATTER_CAPTURE_NUDGE_HEADLESS") != "1"
+    )
 
 
 #: The clients whose hook scripts run these hooks. Each mirror of `resolve_home` in
@@ -1861,8 +1876,8 @@ class _FileCheck:
                     folder, name = os.path.split(path)
                     report["folders"].append(folder)
                     if self._changed(path, since):
-                        self._add(path, since)
-                        if folder not in roots and not report.get("main"):  # absent in an older hook's memory
+                        self._add(path, since, main=bool(report.get("main")))  # absent in an older hook's memory
+                        if folder not in roots and not report.get("main"):
                             types, extension = folders.setdefault(folder, {}), os.path.splitext(name)[1]
                             types[extension] = min(since, types.get(extension, since))
                 elif path and os.path.basename(word) == word:
@@ -1882,10 +1897,10 @@ class _FileCheck:
                         self._add(os.path.join(folder, name), since)
             del folders[folder]
 
-    def _add(self, path: str, since: float) -> None:
-        row = {"path": path, "since": since, "changed": 0.0, "sha256": "", "named": 0, "kept": False}
+    def _add(self, path: str, since: float, *, main: bool = False) -> None:
+        row = {"path": path, "since": since, "changed": 0.0, "sha256": "", "named": 0, "kept": False, "main": main}
         row = self.files.setdefault(path, row)
-        row["since"] = min(since, row["since"])
+        row.update(since=min(since, row["since"]), main=main and row.get("main", False))
 
     def _changed(self, path: str, since: float) -> float:
         """When a file changed, or 0 when its size, time or place says that it is no result of this work."""
@@ -1919,15 +1934,22 @@ class _FileCheck:
             elif not row["sha256"]:
                 del self.files[path]
 
-    def due(self) -> list[str]:
-        """The files to name now, each counted as named: at most twice per path and per bytes."""
-        due, times = [], {}
+    def due(self, pace: float, *, joins: bool) -> list[str]:
+        """The files to name now, each counted as named: at most twice per path and per bytes.
+
+        Files that only the main reply names wait for `pace` seconds after the last such naming, unless this Stop
+        continues the turn anyway (`joins`). An agent that names a new file in each reply is not held at each Stop.
+        """
+        due, times, now = [], {}, time.time()
+        paced = not joins and 0 <= now - self.memory.get("main_named", 0.0) < pace
         for row in self.files.values():
             times[row["sha256"]] = max(times.get(row["sha256"], 0), row["named"])
         for path, row in self.files.items():
-            if row["changed"] and not row["kept"] and times[row["sha256"]] < 2:
+            if row["changed"] and not row["kept"] and times[row["sha256"]] < 2 and not (paced and row.get("main")):
                 row["named"] = times[row["sha256"]] + 1
                 due.append(path)
+        if any(self.files[path].get("main") for path in due):
+            self.memory["main_named"] = now
         return due
 
     def save(self) -> None:
@@ -1954,7 +1976,7 @@ def _row_time(row: dict) -> float:
     return datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
 
 
-def _file_check(data: dict, level: str, *, continuing: bool) -> str:
+def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, joins: bool = False) -> str:
     """The reminder about files that this session's work produced and nothing proves kept, or `""`.
 
     Every Stop notes proofs. A finished helper wakes the conversation, so a Stop while one runs names nothing.
@@ -1965,7 +1987,7 @@ def _file_check(data: dict, level: str, *, continuing: bool) -> str:
 
     def check() -> str:
         files = _FileCheck(Path(transcript).resolve())
-        due = files.due() if files.look(data) and not continuing else []
+        due = files.due(pace, joins=joins) if files.look(data) and not continuing else []
         files.save()  # before the text: a file whose naming cannot be counted is never named
         return files.text(due) if due else ""
 
@@ -2099,7 +2121,7 @@ def _stop(argv: list[str] | None) -> int:
     marked_write = marked_record or "write" in marks
 
     preset = _PROMINENCE_PRESETS.get(level)
-    if preset is None:  # no level is known: this turn's marks are spent and nothing is asked
+    if preset is None or _headless():  # no level, or no person: this turn's marks are spent and nothing is asked
         return 0
     if event.continuing:  # already blocked once
         tpath = data.get("transcript_path") or data.get("transcriptPath")
@@ -2162,7 +2184,7 @@ def _stop(argv: list[str] | None) -> int:
     if due:  # fired recently this session — keep cost bounded
         due, stamp = _cooldown_ok(session_id, cooldown)
     # Last, in the time that is left, because the answers above must not wait for it. None of them speaks of these files.
-    files = _file_check(data, level, continuing=False)
+    files = _file_check(data, level, continuing=False, pace=cooldown, joins=due or ask is not None)
     if due:  # now that it reaches the agent
         _touch(stamp)
     reason = "\n".join(filter(None, (ask, REMINDER_SHORT if due else "", files)))

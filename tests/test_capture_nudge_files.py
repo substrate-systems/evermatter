@@ -158,7 +158,8 @@ def test_a_file_counts_from_each_kind_of_report(session: Session, envelope: str)
     assert reminder.startswith(FILES) and '"tides.md"' in reminder and str(session.list) in reminder
     row = session.listed()["tides.md"]
     assert row == {
-        "path": path, "since": row["since"], "changed": os.stat(path).st_mtime, "sha256": hashlib.sha256(b"About tides.md.").hexdigest(), "named": 1, "kept": False}
+        "path": path, "since": row["since"], "changed": os.stat(path).st_mtime, "sha256": hashlib.sha256(b"About tides.md.").hexdigest(), "named": 1, "kept": False,
+        "main": envelope == "main reply"}
 
 
 def test_a_report_in_two_rows_counts_whole_and_an_earlier_message_does_not(session: Session) -> None:
@@ -698,3 +699,44 @@ def test_other_platforms_give_the_creation_time_with_the_file(
     monkeypatch.setattr(capture.sys, "platform", platform)
 
     assert capture._created("tides.md", SimpleNamespace(**info)) == created
+
+
+def test_files_that_only_the_reply_names_hold_a_turn_once_per_cooldown(session: Session) -> None:
+    """An agent that writes and names a file in each reply is not held at each Stop, and none of the files is lost."""
+    session.monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", "300")
+    replies = [session.stop(f"Wrote {session.file(f'step{number}.py')}.") for number in range(4)]
+    assert ["step0.py" in replies[0], *replies[1:]] == [True, "", "", ""]
+
+    session.helper("a", _text(f"See {session.file('tides.md')}."))  # a helper's report does not wait
+    reply = session.stop("Done.")
+    assert "tides.md" in reply and "step1.py" not in reply
+
+    later = time.time() + 301
+    session.monkeypatch.setattr(capture.time, "time", lambda: later)
+    reply = session.stop("Done.")
+    assert all(f"step{number}.py" in reply for number in range(4))
+
+
+def test_waiting_files_of_the_reply_join_a_turn_that_goes_on_anyway(session: Session) -> None:
+    session.monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")  # each long reply asks for a capture check
+    session.monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", "300")
+    assert "one.py" in session.stop(f"See {session.file('one.py').name}.")  # too short for a capture check
+    reply = session.stop(f"Wrote {session.file('two.py')}. " + "The tides follow the moon. " * 20)
+    assert CAPTURE in reply and "two.py" in reply
+
+
+def test_a_file_beside_one_that_only_the_reply_names_is_not_listed(session: Session) -> None:
+    session.file("scratch.md")
+    reply = session.stop(f"See {session.file('report.md')}.")
+    assert "report.md" in reply and "scratch.md" not in reply
+
+
+@pytest.mark.parametrize("entry, override, asked", [("sdk-cli", "", False), ("sdk-py", "", False), ("sdk-cli", "1", True),
+                                                    ("cli", "", True), ("claude-vscode", "", True)])
+def test_a_headless_run_keeps_its_answer(session: Session, entry: str, override: str, asked: bool) -> None:
+    """The caller of `claude -p` gets the last message only, so no check may add one."""
+    session.monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entry)
+    session.monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_HEADLESS", override)
+    session.call("Bash", {"command": "git push"}, "ok")
+    reply = session.stop(f"Wrote {session.file('tides.md')}.")
+    assert (CAPTURE in reply and FILES in reply) if asked else reply == ""

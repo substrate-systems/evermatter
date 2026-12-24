@@ -21,6 +21,14 @@ Claude Code documents `hookSpecificOutput.additionalContext` on Stop as non-erro
 - Rejected: a longer cooldown. It removes a material share of the checks, and a material share of the saves that follow them.
 - Rejected: `next-turn` as the default. That was tried, and the count did not support it.
 
+### A headless run asks nothing
+
+A caller of `claude -p` or the Agent SDK receives the last message. A Stop that continues the turn makes the agent write one more, so the caller loses the answer it asked for. The client says in `CLAUDE_CODE_ENTRYPOINT` how it was started and sets the value itself, also when a session starts another one. It reserves the prefix `sdk-` for programs.
+
+Cost: nothing reminds the agent of a program to save. The start instructions still tell it to. A program with a person in front of it, built on the Agent SDK, loses the reminder too, and can turn it on with the variable.
+
+Rejected: a text that asks the agent to repeat its answer. It costs the whole answer again, and the caller depends on the agent's obedience. Not covered: `codex exec`. Whether it has the same fault was not tested.
+
 ### The text names its sources
 
 The check says that the capture setting decides what to save, and that its listed rules are its own, kept from past save mistakes. The installed skill does not hold all of them, so the check does not name the skill as their source. It points at `memory_settings` for the setting and at `read_instructions` for the full contract. The check stays one short paragraph. The short text's ceiling rises from 320 to 340 bytes, and the MCP-mode check's from 470 to 520. No rule is dropped.
