@@ -201,9 +201,10 @@ def loose(vault_root: Path, store: sqlite3.Connection) -> dict[str, tuple[str | 
 
 
 def has_torn_file(vault_root: Path, store: sqlite3.Connection) -> bool:
-    """Whether the file of a row that Records refused has a header for which the census of ids refuses every note.
+    """Whether the file of a row that Records refused has a header that the census of ids refuses.
 
-    The store has no text of that file, so the engine cannot look for itself.
+    A build of the corpus then refuses every note, and a corpus that was built before goes on taking them. Only Python
+    knows which one it has, and the store has no text of that file, so the engine leaves the notes to Python.
     """
     for (path,) in store.execute("SELECT path FROM projection_state WHERE kind = 'held'"):
         try:

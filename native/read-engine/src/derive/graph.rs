@@ -355,7 +355,8 @@ fn note_edges(
     Ok(())
 }
 
-/// An entry of a header field that relates a page: the page part of a wikilink, or a plain value.
+/// An entry of a header field that relates a page: the page part of a wikilink, or a plain value. The page part is
+/// empty for a link to a line of the page itself, which Python stores too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldLink {
     pub target: String,
@@ -364,13 +365,11 @@ pub struct FieldLink {
 
 /// `_frontmatter_field_links`: the entries that name something.
 pub fn field_links(value: &V) -> Vec<FieldLink> {
-    let mut found = entries(value);
-    found.retain(|link| !link.target.is_empty());
-    found
+    entries(value).into_iter().flatten().collect()
 }
 
-/// `activation._frontmatter_links`: every entry, also a wikilink that names no page.
-fn entries(value: &V) -> Vec<FieldLink> {
+/// `activation._frontmatter_links`: every entry, and None for a wikilink with nothing written in it.
+fn entries(value: &V) -> Vec<Option<FieldLink>> {
     match value {
         V::Str(text) => {
             let letters: Vec<char> = text.chars().collect();
@@ -382,11 +381,12 @@ fn entries(value: &V) -> Vec<FieldLink> {
             let links: Vec<Link> = wikilinks(&letters).into_iter().filter(is_link).collect();
             if links.is_empty() {
                 let plain = Some(strip(text)).filter(|text| !text.is_empty());
-                return plain.map(|text| FieldLink { target: text.to_owned(), is_wikilink: false }).into_iter().collect();
+                let entry = plain.map(|text| FieldLink { target: text.to_owned(), is_wikilink: false });
+                return entry.map(Some).into_iter().collect();
             }
-            let page = |link: Link| FieldLink {
-                target: strip(link.target.split('#').next().unwrap_or_default()).to_owned(),
-                is_wikilink: true,
+            let page = |link: Link| {
+                let target = strip(link.target.split('#').next().unwrap_or_default()).to_owned();
+                (!link.target.is_empty()).then_some(FieldLink { target, is_wikilink: true })
             };
             links.into_iter().map(page).collect()
         }

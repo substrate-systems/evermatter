@@ -695,18 +695,20 @@ print(json.dumps([path for (path,) in store.execute(
 
 def test_the_file_of_a_refused_row_leaves_the_notes_to_the_core(service: Service) -> None:
     """Catches a vault in which one refused row gives every later note to Python, and a note that the core saves though
-    Python refuses all notes, because the file of that row has a header with two ids."""
+    Python may refuse all notes, because the file of that row has a header with two ids."""
     def moor(buoy: str, tons: object, **more: object) -> dict:
         return service.mcp("add_record", {"collection": "Invented lockers", "why": "An invented round.",
                                           "item": {"buoy": buoy, "tons": tons}, **more}, service.owner)
 
-    def remark(number: int) -> tuple[str | None, Counter[str]]:
+    def remark() -> tuple[str | None, Counter[str]]:
         """The code of the refusal, and who made the save or gave it back."""
         before = _made(service)
         while True:
-            reply = service.mcp("add_observation", {
-                "note": service.pages[0], "category": "finding", "text": f"The invented locker was opened, round {number}.",
-                "unlinked_reason": "An invented remark stands alone."}, service.owner)
+            result = result_of(service.post_mcp("add_observation", {
+                "note": service.pages[0], "category": "finding", "text": "The invented locker was opened.",
+                "unlinked_reason": "An invented remark stands alone."}, service.owner))
+            # An error of the tool has a text and no fields.
+            reply = result.get("structuredContent") or {"error": {"code": result["content"][0]["text"]}}
             if not (reply.get("error") or {}).get("retryable"):
                 return (reply.get("error") or {}).get("code"), _made(service) - before
 
@@ -725,14 +727,11 @@ def test_the_file_of_a_refused_row_leaves_the_notes_to_the_core(service: Service
     try:
         file.write_text(whole.replace("---\n", f"---\n{ids}", 1), encoding="utf-8")
         assert file.read_text(encoding="utf-8") != whole
-        code, made = remark(1)
-        _switch(service, "off")
-        assert remark(2)[0] == code
-        assert (code is None) == bool(made["core"]), (code, made)
+        code, made = remark()
         print("Python answers a note beside a torn file with", code, made)
+        assert made["page_unported"] and not made["core"], (code, made)
     finally:
         file.write_text(whole, encoding="utf-8")
-        _switch(service, "on")
     _on_core(service, service.pages[0])
 
 

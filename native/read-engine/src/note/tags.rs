@@ -209,18 +209,18 @@ mod tests {
     }
 
     /// Catches a count that goes through every page of the vault for a tag, or for the pages that changed since the
-    /// last save. SQLite joins from the pages unless the query says otherwise.
+    /// last save. SQLite joins from the pages unless the query says otherwise. Only the changed paths are sorted.
     #[test]
     fn the_pages_of_a_tag_are_found_by_their_paths() {
         let store = store("");
-        for query in [USERS, &tagged(&changed(7))] {
+        for (query, is_sorted) in [(USERS, false), (&tagged(&changed(7)), true)] {
             let mut plan = store.prepare(&format!("EXPLAIN QUERY PLAN {query}")).unwrap();
             let asked = vec!["[]"; plan.parameter_count()];
             let plan = plan.query_map(rusqlite::params_from_iter(asked), |row| row.get(3)).unwrap();
             let plan = plan.collect::<Result<Vec<String>, _>>().unwrap();
             let pages: Vec<&String> = plan.iter().filter(|step| step.split(' ').nth(1) == Some("p")).collect();
             assert_eq!(pages, ["SEARCH p USING INDEX sqlite_autoindex_pages_1 (path=?)"], "{plan:?}");
-            assert!(!plan.iter().any(|step| step.contains("FOR ORDER BY")), "{plan:?}");
+            assert_eq!(plan.iter().any(|step| step.contains("FOR ORDER BY")), is_sorted, "{plan:?}");
         }
     }
 

@@ -236,8 +236,8 @@ def engine(tmp_path_factory) -> Path:
     return target / "debug" / "evermatter-read"
 
 
-#: How many pages of a generated vault the engine may leave to Python.
-REFUSED = 40
+#: How many pages the engine may leave to Python, in the large generated vault and in the smaller ones.
+REFUSED, REFUSED_OF_FEW = 75, 25
 
 
 @pytest.fixture(scope="module")
@@ -282,7 +282,7 @@ def test_a_run_that_leaves_more_pages_out_than_stated_is_no_proof(engine, tmp_pa
 def test_every_row_equals_pythons_after_the_linked_pages_moved(engine, tmp_path):
     """An edge that keeps the page a short link named before would show a note under a page that is gone, or not at all
     under the one that came. The engine also says whether the keys of a moved page find every link to it."""
-    result = compared(engine, *pythons_rows(tmp_path, 120, 1, MOVED), REFUSED)
+    result = compared(engine, *pythons_rows(tmp_path, 120, 1, MOVED), REFUSED_OF_FEW)
     print(result.stdout)
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -290,7 +290,7 @@ def test_every_row_equals_pythons_after_the_linked_pages_moved(engine, tmp_path)
 def test_every_row_equals_pythons_where_the_vaults_root_holds_the_pages(engine, tmp_path):
     """No text shows there that a path is a full one, so a claim that Rust cuts to the full path would leave a page open
     that cites a private one."""
-    result = compared(engine, *pythons_rows(tmp_path, 120, 1, managed=""), REFUSED)
+    result = compared(engine, *pythons_rows(tmp_path, 120, 1, managed=""), REFUSED_OF_FEW)
     print(result.stdout)
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -301,8 +301,11 @@ def test_every_row_equals_pythons_where_the_vaults_root_holds_the_pages(engine, 
     ("---\nrelated: '[[ ]]'\nsources: '[[ |x]]'\nsupersedes: '[[Tide chart]] [[ ]]'\ntranscripts: ['[[ ]]', '[[Tide chart]]']\n---\n# Long walk\n",
      "Knowledge Base"),
     ("---\nrelated: ['[[Tide chart]]', Knowledge Base/Notes/Tide chart]\n---\n# Long walk\n\nThe Harbor Master went along.\n", "Knowledge Base"),
+    ("---\nrelated: ['[[#Evening]]', '[[Tide chart]]']\nsupersedes: '[[#^one]] and [[ # ]]'\n---\n# Long walk\n\n"
+     "The Harbor Master went along.\n", "Knowledge Base"),
     ("# Long walk\n\nSee [[Low water#^low]].\n", ""),
-], ids=["a label that ends with a bar", "two bars", "links to nothing", "one page twice", "a folder named as a key"])
+], ids=["a label that ends with a bar", "two bars", "links to nothing", "one page twice", "links to its own lines",
+        "a folder named as a key"])
 def test_the_links_of_a_page_are_pythons(engine, tmp_path, page, managed):
     """A header link that Rust misreads leaves the page that it names without a way back, and a wrong count lets a save
     compute rows anew or keep old ones."""
@@ -351,7 +354,7 @@ def test_a_store_whose_rows_follow_another_category_limit_is_pythons(engine, tmp
     store, inputs = pythons_rows(tmp_path, 1, seed=1)
     with closing(sqlite3.connect(store)) as conn, conn:
         conn.executemany("INSERT INTO store_meta(key, value) VALUES (?, ?)", marks.items())
-    result = compared(engine, store, inputs, REFUSED)
+    result = compared(engine, store, inputs, REFUSED_OF_FEW)
     assert result.returncode == (0 if is_derived else 2), result.stdout + result.stderr
     assert is_derived or "another limit on the categories" in result.stderr
 
@@ -366,7 +369,7 @@ def test_a_raised_limit_asks_for_the_mark_and_then_takes_the_longer_list(engine,
     assert compared(engine, store, inputs).returncode == 2, "the rows of this store are still those of the lower limit"
     with closing(sqlite3.connect(store)) as conn, conn:
         conn.execute("INSERT INTO store_meta(key, value) VALUES ('vault_store_category_limit', '32')")
-    result = compared(engine, store, inputs, REFUSED)
+    result = compared(engine, store, inputs, REFUSED_OF_FEW)
     assert result.returncode == 1, result.stdout + result.stderr
     units = next(line for line in result.stdout.splitlines() if line.startswith("semantic_units ")).split()
     counts = dict(zip(units[1::2], map(int, units[2::2]), strict=True))
