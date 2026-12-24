@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    audit_pages,
     episode_capture,
     lifecycle_statuses,
     memory_refs,
@@ -184,11 +185,11 @@ def survey(
     cannot see reads as absent. The vault resolver is built on first use: a vault whose
     recaps are all uncited never pays for it.
     """
-    pages = list(pages)
+    pages = pages if isinstance(pages, audit_pages.HeldPages) else list(pages)
     status_basis = status_basis or lifecycle_statuses.Basis(root)
     type_basis = note_types.Basis(root)
     if lookup is None:
-        lookup = {page.rel_path: page for page in pages}.get
+        lookup = audit_pages.by_path(pages).get
     if resolver is None:
 
         @lru_cache(maxsize=1)

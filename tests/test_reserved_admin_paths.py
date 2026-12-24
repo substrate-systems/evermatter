@@ -258,6 +258,7 @@ _PATTERN_SAMPLES = (
     "..due-state-candidates.json.abc123_4.tmp",
     "..ownership-rotation.json.abc123_4.tmp",
     "..app-update-notices.json.abc123_4.tmp",
+    "..access-rules.json.abc123_4.tmp",
     f".lexical.sqlite.rebuild-{_HEX32}.tmp-shm",
     ".lexical-staged-0123456789abcdef.sqlite-wal",
     f".lexical.sqlite-shm.quarantine-{_HEX32}",
@@ -348,8 +349,8 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         media_previews,
         memory_refs,
         ownership_rotation,
-        read_door_shadow,
         procedure_approval,
+        read_door_shadow,
         release_notes,
         review_state,
         served_context,
@@ -363,6 +364,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
     from evermatter.governance import policy as governance_policy
 
     expected = {
+        "access-rules",
         "app-update-notices",
         "authorization-projections",
         "batch-workspace",
@@ -480,6 +482,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         ),
         (review_state.state_path(root), "review-state"),
         (release_notes.state_path(root), "app-update-notices"),
+        (state_paths.vault_state_dir(root) / ".access-rules.json", "access-rules"),
         (release_notes.lock_path(root), "app-update-notices"),
         (served_context.sidecar_path(root), "served-context"),
         (state_paths.vault_state_dir(root) / read_door_shadow.SIDECAR_NAME, "read-door-shadow"),

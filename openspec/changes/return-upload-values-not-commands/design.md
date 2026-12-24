@@ -16,7 +16,7 @@ Closest existing tools. `evermatter attach` speaks the same protocol, but a sand
 
 ## Governing rule
 
-The rule that a directory applies, as it stood on 14 Dec, is a mechanism: a command that the plugin's own text writes out is allowed where the server fills in only an address, a token or a saved name, each single-quoted. The plugin's text or the user names each file that is sent, and the plugin's text names the folder for downloads and skips a name with a slash.
+This is the project's own reading of what a directory allows, as of 14 Dec. No directory has confirmed it, so a submission can still prove it wrong. The rule is a mechanism: a command that the plugin's own text writes out is allowed where the server fills in only an address, a token or a saved name, each single-quoted. The plugin's text or the user names each file that is sent, and the plugin's text names the folder for downloads and skips a name with a slash.
 
 Every decision below follows from it. The invariant is that no server value reaches a shell except as one single-quoted, shape-checked word.
 
@@ -89,7 +89,7 @@ The block prints the JSON, which carries the `file` handle or the `receipt` that
 
 How each server value reaches the shell. The skill text writes each full command. A server value enters it as one single-quoted word. The block checks the shape of each value before use: `url` is `https`, or `http` to a loopback host, and `ticket` matches the ticket's closed format. Every request goes to that one address: the block expands no range in it, follows no redirect, reads no `curl` settings file, and uses no proxy for an `http` loopback host. Leaving the settings file out costs a person who keeps a proxy or a certificate only there: they set the environment variables instead. A value that fails the check ends the run with a plain sentence and sends nothing.
 
-The block lives in a Markdown file, because the editions admit only `.md`, `.txt`, `.json`, `.yaml` and image files (`cloud_plugins.py`). The listed Claude edition admits one script beside them and ships the block as that file, `scripts/upload-block.sh`, which the agent runs in place without a copy or a digest. Packaging fills the block's SHA-256 into the skill's run command. The hashed form is the block with LF line endings and exactly one final newline. The run command strips carriage returns and all trailing newlines, adds exactly one, hashes the private file and runs it only on a match. After a plugin update the digest changes, so a copy from the old release fails the check and the agent copies the block once more. After a second mismatch the agent stops and tells the person, in plain words, that it could not set up the uploader. The run command, not the block, prints the missing-hash-tool sentence, so no failure looks like a mismatch and no copy loops. Packaging fills the block's protocol constants from `upload_sessions.py`: the tus version, the header names, the metadata keys, the state header, the one-request limit and the part size. Each constant lives once. The packaged limit only picks the order of the two branches. The server's own limit still decides.
+The block lives in a Markdown file, because the editions admit only `.md`, `.txt`, `.json`, `.yaml` and image files (`cloud_plugins.py`). The listed Claude edition ships no block: Claude's directory accepts a script only from a Verified organization, so its skills keep text in the call and an attached file through its handle, and send the person to their Home page for every other file. Packaging fills the block's SHA-256 into the skill's run command, and its first characters into the name of the private file that the agent writes. So the copy of an older version is never overwritten or run by mistake. The hashed form is the block with LF line endings and exactly one final newline. The run command strips carriage returns and all trailing newlines, adds exactly one, hashes the private file and runs it only on a match. After a plugin update that changes the block, the file has a new name, so the agent copies the block once more. After a second mismatch the agent stops and tells the person, in plain words, that it could not set up the uploader. The run command, not the block, prints the missing-hash-tool sentence, so no failure looks like a mismatch and no copy loops. Packaging fills the block's protocol constants from `upload_sessions.py`: the tus version, the header names, the metadata keys, the state header, the one-request limit and the part size. Each constant lives once. The packaged limit only picks the order of the two branches. The server's own limit still decides.
 
 ### D3. The sender stays for one release
 
@@ -123,7 +123,7 @@ This step has these limits:
 - The first run installs the client, so the shell call needs well over the sign-in wait.
 - The output scrubber blanks the `link` of a path that looks like a credential, so nobody gets a link for that file and the `outcome` names the export. The scrubber also reads the `outcome` as prose and can cut an address that the `link` field keeps, as for a file named by its lowercase SHA-256. The `outcome` then leaves the address out and points to the field beside it. The scrubber is unchanged.
 
-Reason: the directory allows a command in the plugin's own text where the server fills only a value. Claude's published checklist holds even a pinned launcher for a reviewer, so the listed Claude edition carries none.
+Reason: as this project reads it, a directory allows a command in the plugin's own text where the server fills only a value. Claude's published checklist holds even a pinned launcher for a reviewer, so the listed Claude edition carries none.
 
 ### D6. Rollout order
 
@@ -155,7 +155,8 @@ The listed Claude edition is the shared skill with passages replaced at build ti
 2. **Rules that a reply also carries: copied from the code that serves them.** Goal timing, recorded positions, standing rules, open names and tables to keep. A rule that depends on the capture setting is copied for each setting, with the instruction to apply the one in force. A test compares the built files with the source.
 3. **Prose that points into a reply.** The build refuses known phrasings only. The whole edition was read once for sentences that tell the agent to follow what a reply says; the five rules of point 2 came out of that read. A new phrasing in a later scaffold edit can pass the build. The review of such an edit has to catch it. If it does not, a directory version can be refused, which costs one submission round.
 4. **Installs, and commands of a program that the edition lacks:** the build refuses the named launchers and every command that starts with the program's name.
-5. **The readme** is tested against the files: one script, no hook, and saving without being asked.
+5. **What the directory refuses in a file.** The build admits only a closed list of places, UTF-8 text and the PNG icon. It refuses text that shows a shell command, an environment variable or a credential to pass on. The patterns know the usual spellings only, so a new one can pass the build and cost a submission round.
+6. **The readme** is tested against the files: no script, no hook, and saving without being asked.
 
 Alternatives:
 
@@ -223,8 +224,8 @@ The uploads owner keeps an installed end-to-end proof. These moves change what t
 
 ## Risks
 
-- **A directory may still refuse the block.** The block is code inside the plugin that uses server data. Claude's published checklist refuses code that a plugin fetches at run time, holds even a pinned package for a reviewer, and admits text files. So the listed Claude edition ships the block as a script file, and the reply stays the same. Rejected: keeping the text form there. The directory allows a command written out in the plugin whose address and token the server fills in, and the script's run command is exactly that. The text form goes further, because the agent writes a long program to the person's home folder and runs it. The checklist's script checks cover hooks and MCP servers, and it says that a script which a skill only tells Claude to run is outside them. That the directory accepts the script is an inference until a version passes. If it does not, the listed edition loses the send route and keeps the rest.
-- **A model may miscopy the block.** The agent copies it once into a private file. The run command checks that file's SHA-256 against the digest that packaging filled in, and runs nothing on a mismatch. After a plugin update the digest changes, the old copy fails the check, and the agent copies the block again. Task 7.3 measures how often a copy fails.
+- **A directory may still refuse the block.** The block is code inside the plugin that uses server data. Claude's published checklist refuses code that a plugin fetches at run time, holds even a pinned package for a reviewer, and admits text files. The listed Claude edition first shipped the block as a script file. The directory's automatic check refused that version, because it accepts scripts only from Verified organizations and it found a credential read. So the listed edition gave up the send route and keeps the rest, and the server's reply stays the same. Cost: an assistant with that edition cannot send a file for which it holds no handle, and the person adds such a file on their Home page. Rejected: the text form there. The agent would still run a command with the ticket in an environment variable, which is what the check names. Rejected too: a page of its own for one file, which needs work in another repository.
+- **A model may miscopy the block.** The agent copies it once into a private file. The run command checks that file's SHA-256 against the digest that packaging filled in, and runs nothing on a mismatch. After a plugin update that changes the block, the file has a new name, so the agent copies the block again. Task 7.3 measures how often a copy fails.
 - **Scale.** Absent in this change. A file within one request's limit makes no session and costs one request, as today. A larger file costs a create, parts and state reads, as today. The gateway's own pool and per-tenant limits already bound session traffic (`add-cloud-upload-sessions`, D7). Old debt, not changed here: every session create and every sweep scans the whole session store (`upload_sessions.py` near lines 877 to 890 and 516).
 - **A shape check may refuse a valid value.** A ticket format that grows would fail the block's check. Packaging fills the format from the server's token module, so one change updates both.
 - **The sender stays reachable.** The route is a served script. No reply points to it, and the follow-up removes it. Until then a review that reads the server code can still find it.
@@ -234,7 +235,6 @@ The uploads owner keeps an installed end-to-end proof. These moves change what t
 
 Nothing below is decided.
 
-1. Will the Claude directory's safety scan accept the script that the listed edition ships? Only a submitted version can show it.
-2. Does the OpenAI submission admit scripts in skills?
-3. Does claude.ai's default egress reach Cloud?
-4. A bare MCP client with no skill gets only `files` and `page`. Is that enough?
+1. Does the OpenAI submission admit scripts in skills?
+2. Does claude.ai's default egress reach Cloud?
+3. A bare MCP client with no skill gets only `files` and `page`. Is that enough?

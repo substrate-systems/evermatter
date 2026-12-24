@@ -253,15 +253,10 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 raise Pass("reply_too_large")
             attempt.timings["filter"] = (time.monotonic() - filtering) * 1000
 
-            @contextmanager
-            def admit() -> Iterator[None]:
-                _recheck(attempt, held, root)
-                yield
-
             receipt = time.monotonic()
             allowance = request_budget.ReadCheckpoint(
                 request_budget.RequestBudget(seconds=RECEIPT_SECONDS), bound_disclosure=True)
-            # First, so that a pass writes no receipt at all; then again inside the append, under the receipt lock.
+            # First, so that a pass writes no receipt at all; then again inside each append (`_checked_write`).
             _recheck(attempt, held, root)
             if attempt.rehearsal:
                 raise Pass("rehearsed")
@@ -273,8 +268,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                         with receipts._receipt_lock(root):  # noqa: SLF001 - the append's own lock
                             _recheck(attempt, held, root)
                     else:
-                        egress.emit_boundary_receipt(
-                            collector, admit=admit, write=_written_and_noted(attempt) if attempt.sampled else None)
+                        egress.emit_boundary_receipt(collector, write=_checked_write(attempt, held, root))
             except (egress.ReceiptUnavailableError, receipts.ReceiptError, request_budget.ReadBudgetExhausted):
                 raise Pass("receipt") from None
             attempt.timings["receipt"] = (time.monotonic() - receipt) * 1000
@@ -293,13 +287,19 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     return result
 
 
-def _written_and_noted(attempt: read_door.Attempt) -> Callable[..., None]:
-    """Write a receipt, and note what it says for the comparison of this read with the worker's."""
+def _checked_write(attempt: read_door.Attempt, held: _Held, root: Path) -> Callable[..., None]:
+    """Write a receipt of the reply once the release check holds under the receipt lock, however long the wait for that
+    lock was. A sample's receipt is also noted, for the comparison with the worker's read.
+
+    The check goes with every receipt. ``egress`` would put it on the receipt of a page alone, and without a policy the
+    only one due says that a credential was masked. The check's time counts against the receipt's own deadline.
+    """
     from .governance import receipts
 
-    def write(root: Path, **event: Any) -> None:
-        receipts.append_event(root, **event)
-        attempt.note_receipt(root, **event)
+    def write(vault_root: Path, **event: Any) -> None:
+        receipts.append_event(vault_root, **event, admit=lambda: _recheck(attempt, held, root))
+        if attempt.sampled:
+            attempt.note_receipt(vault_root, **event)
 
     return write
 
@@ -642,25 +642,21 @@ def prime() -> str | None:
 
 
 def _list_folders(read: Callable[[], str]) -> str | None:
-    """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all,
-    ``unfinished`` where the reads ran out first, else what the engine says of its listing. One that keeps none walks
-    for each read, so it gets one at most. None when it could not be asked."""
-    reason = None
+    """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all, else
+    what the engine says of its listing: ``unfinished`` where the reads ran out first, or where a folder ends each walk.
+    An engine that keeps none walks for each read, so it gets one at most. None when it could not be asked."""
     try:
         engine = read_engine_client.client()
         for _ in range(LISTING_READS):
             if engine.listing() == "walks":
                 break
-            reason = read()
-            if reason != "deadline":
+            if read() != "deadline":
                 break
         listing = engine.listing()
     except Exception:  # noqa: BLE001 - only a warm-up; the first read that needs the listing makes it
         log.warning("the read door could not have the vault's folders listed", exc_info=True)
         return None
-    if listing != "kept":
-        return listing
-    return "warmed" if reason == "name_unresolved" else "unfinished"
+    return "warmed" if listing == "kept" else listing
 
 
 def routes() -> read_door.Routes:
