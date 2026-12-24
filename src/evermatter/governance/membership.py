@@ -25,6 +25,7 @@ from threading import Lock
 from typing import Any, Literal
 
 from .. import (
+    access,
     context_refs,
     document_containers,
     find_corpus,
@@ -862,9 +863,17 @@ def _read_parent_path(root: Path, path: str) -> ParsedPage:
     return page
 
 
+def _require_open_parent(root: Path, parent: str) -> None:
+    """Refuse a parent that `_access.yaml` excludes, as a missing one: it lends no scope that would release its child."""
+    indexable = access.request_indexable_filter(root)[1]
+    if indexable is not None and not indexable(parent):
+        raise MembershipUnresolved("parent page is unavailable")
+
+
 def _current_parent_scopes(
     root: Path, path: str, policy: Policy, unproven: frozenset[str] | None = None,
 ) -> frozenset[str]:
+    _require_open_parent(root, path)
     page = _read_parent_path(root, path)
     return _page_membership(page, policy, _registry_assignment(root, path, policy), unproven=unproven)
 
@@ -975,6 +984,7 @@ class ParentSubjects:
     ) -> frozenset[str]:
         from ..vault import generation_can_bind_bytes
 
+        _require_open_parent(root, parent)
         path = root / parent
         stored = find_corpus.stored_relative(path, root) is not None
         if held_only and (os.name == "nt" or stored):

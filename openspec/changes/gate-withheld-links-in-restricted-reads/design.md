@@ -45,9 +45,18 @@ One check in the dispatcher, over the finished answer, was rejected. A title, a 
 
 ### D2. The answer is the one that a withheld page already gives
 
-Every reader and door already answers for a withheld page like for an absent one, and this change tests that. An excluded page takes the same path, so it needs no answer of its own.
+Apart from the cases under "What stays open" in the proposal, a reader or door already answers for a withheld page like for an absent one, and this change tests that. An excluded page takes the same path, so it needs no answer of its own.
 
-A search reports a scene or a part as its parent, and filters it by the parent's fields. **A parent that the caller may not see counts as absent**, whatever hides it (`egress.hidden_parents`). The page of a scene or a picture then stands on its own and only its own fields count, and a part is not reported, as without its source. Otherwise a search would leave the page out, or find it by a tag of the parent, only when the parent exists. A page that inherits the scopes of its parent, such as a frame in the folder of its video, is hidden with the parent by its own level.
+A search reports a scene or a part as its parent, and filters it by the parent's fields. **A parent that the caller may not see counts as absent**, whatever hides it (`egress.hidden_parents`). The page of a scene or a picture then stands on its own and only its own fields count, and a part is not reported, as without its source. Otherwise a search would leave the page out, or find it by a tag of the parent, only when the parent exists.
+
+A frame in the folder of its video, a part of a long Source and a member of a container take their scopes from their parent. **An excluded parent lends no scopes**, like a missing one, so in a vault with rules its child is withheld. The child has a path of its own, so `_access.yaml` need not name it. Both places ask:
+
+- The kernel refuses the parent before it reads it (`membership._require_open_parent`).
+- The store keeps the child's scope set, which holds the parent's scopes, with the parent's path (`inherit_path`). The inner view asks for that path at read time (`AdmittedView.parent_excluded`), so an exclusion after the build counts at once.
+
+In a vault without rules nobody reads the parent's scopes. The child stands on its own there, whether the parent is missing or excluded.
+
+The sensitivity classes of an excluded page still reach the pages that cite it. A class can only withhold, and an exclusion must not release a page that repeats sensitive text. So where rules use classes, a citing page can be withheld that would be open if the cited page had never existed. That holds for every withheld page and is older than this change.
 
 A parent with a protected name still takes its page along. That name is judged without its page, so the answer is the same whether the parent exists.
 
@@ -67,7 +76,7 @@ For the unrestricted owner, and in a vault that excludes nothing, the keys are t
 
 ### D5. The cost falls on a restricted caller of a vault that excludes something
 
-- **A search.** It is made anew for each request of a restricted caller, and it asks once for each parent of a page that it finds.
+- **A search.** It is made anew for each request of a restricted caller, and each step of it decides each parent of the pages that it found once.
 - **A path.** The floors compare the path with the entries of the file. No page is read for it.
 - **The store.** SQLite calls Python for each page that a statement decides. A page cut decides every page, so it makes one call for each page of the vault. The cut is then kept across requests, and the next one is made after a commit, an edit of `_access.yaml` or a change of the caller's levels. The cut leaves out the excluded pages itself, so nothing filters it a second time.
 
@@ -79,7 +88,7 @@ The tests build the same vault with and without the hidden pages and compare the
 
 An access entry names a place, a folder or one file. Where a test hides pages by a pattern of their names, that part stays with the rule, and an excluded folder stands beside it.
 
-More tests cover what the doubling cannot: a hidden parent in each search mode and filter; the exclusion is written after the vault was read, and removed again; each function that decides about one page is asked directly; and each governed view is read for an excluded page.
+More tests cover what the doubling cannot: a hidden parent in each search mode and filter; the scenes and parts of an excluded parent, which the whole-folder cases hide with it; the exclusion is written after the vault was read, and removed again; each function that decides about one page is asked directly; and each governed view is read for an excluded page.
 
 ## Risks
 
