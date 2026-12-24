@@ -467,13 +467,14 @@ def test_a_protected_folder_does_not_tell_whether_it_holds_a_name(tmp_path: Path
     proof = {"scope": "Rental", "category": "Check"}
     taken = {
         f"{NOTES}/Failures/Broken pump.md": _page("Broken pump", SECRET, type="failure"),
+        f"{NOTES}/Failures/broken-pump.md": _page("Broken valve", SECRET, type="failure"),
         f"{KB}/Entities/Concepts/Tidal.md": _page("Tidal", SECRET, type="entity", entity_type="concept"),
         f"{KB}/Sources/Articles/broken-pump.md": _page("Broken pump", SECRET, type="source", source_type="article"),
         f"{KB}/Evidence/Rental/Check/one.md": _page("One", SECRET, type="evidence"),
         f"{KB}/Evidence/Rental/Check/map.json": "{}",
     }
     calls = (
-        *(("remember", {"title": "Broken pump", **failure, **more}) for more in ({"validate_only": True}, {}, {"slug": "Broken pump"})),
+        *(("remember", {"title": "Broken pump", **failure, **more}) for more in ({"validate_only": True}, {}, {"slug": "broken-pump"})),
         ("connect_memory", {"operation": "create-entity", "entity_type": "concept", "name": "Tidal", "summary": "Words."}),
         ("capture_source", {
             "title": "Broken pump", "slug": "broken-pump", "content": "Words.", "source_kind": "article", "source_schema": None}),
