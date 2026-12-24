@@ -5256,14 +5256,14 @@ def _brief_block(block: dict[str, Any]) -> dict[str, Any]:
     from .write_intake_kept import REDEEM_OPERATION, redeem_call
 
     alike = [save for save in block.get("saves", ()) if save.get("redeem") == redeem_call(save["ref"])]
-    if len(alike) < 2 or len(alike) < sum(save["state"] == KEPT_STATE for save in block["saves"]):
+    if len(alike) < 2:
         return block
     shared = {save["ref"] for save in alike}
-    return {
-        **block, "summary": block["summary"].replace(_REDEEM_IN_ENTRY, _REDEEM_ONCE),
-        "redeem_call": redeem_call("<ref>"),
-        "saves": [{**save, "redeem": REDEEM_OPERATION} if save["ref"] in shared else save for save in block["saves"]],
-    }
+    saves = [{**save, "redeem": REDEEM_OPERATION} if save["ref"] in shared else save for save in block["saves"]]
+    brief = {**block, "redeem_call": redeem_call("<ref>"), "saves": saves}
+    if "summary" in block and not any(isinstance(save.get("redeem"), dict) for save in saves):
+        brief["summary"] = block["summary"].replace(_REDEEM_IN_ENTRY, _REDEEM_ONCE)
+    return brief
 
 
 def brief_unsettled(result: dict[str, Any]) -> dict[str, Any]:

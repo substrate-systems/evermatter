@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
+from typing import Any
 
 import pytest
+import test_recall_reply_fits as fits
 import test_write_intake
 from test_context_catalogue import _built, _page
 from test_write_intake_notice import (
@@ -29,7 +32,9 @@ from evermatter import (
     write_intake,
     write_intake_notice,
     write_intake_settle,
+    writer_lease,
 )
+from evermatter import write_intake_kept as kept
 from evermatter.governance import authorization_transport
 from evermatter.governance.principal import local_owner_principal, request_scope
 
@@ -58,6 +63,19 @@ def _sent(vault: Path, who, answer) -> dict:
             delivery, who, reply, check_boundary=lambda: None, rewrite=lambda apply: apply(reply))
 
 
+def _recall(vault: Path):
+    command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
+    return command_surface.bind_vault(command.leaf, vault, command=command)
+
+
+def _recall_of(vault: Path, monkeypatch, who, packet: dict[str, Any], **arguments: Any) -> dict:
+    """The connector's recall reply for a released `packet`, beside the caller's unsettled saves."""
+    monkeypatch.setattr(disk_report, "warning", lambda root: None)
+    monkeypatch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
+        vault, copy.deepcopy(packet)))
+    return _sent(vault, who, lambda: _recall(vault)(turn=fits.TURN, **arguments))
+
+
 def test_a_recall_beside_kept_and_older_failed_saves_returns_what_the_turn_reached(
     vault: Path, managers, drainer, signed_logins, monkeypatch,  # noqa: F811
 ) -> None:
@@ -71,16 +89,88 @@ def test_a_recall_beside_kept_and_older_failed_saves_returns_what_the_turn_reach
     monkeypatch.setattr(disk_report, "warning", lambda root: None)
     sender = _login("login-a")
     _four_kept_beside_older_failures(vault, sender)
-    command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
-    recall = command_surface.bind_vault(command.leaf, vault, command=command)
 
-    reply = _sent(vault, sender, lambda: recall(turn="when was the kiln glaze fired"))
+    reply = _sent(vault, sender, lambda: _recall(vault)(turn="when was the kiln glaze fired"))
 
     assert "error" not in reply, reply["error"]
     assert reply["task_context"]["candidates"]
     assert recall_fit.text_chars(reply) <= working_set.DEFAULT_BUDGET_CHARS
     # The fit made room for what the transport then added, so the test covers both notices.
     assert reply["unsettled_writes"]["kept"] == 4 and reply["save_notice"].startswith("7 saves failed; ")
+
+
+#: Released packets with little and with much beside the leads.
+_PACKETS = {
+    "every-block": lambda: fits._packet(),  # noqa: SLF001
+    "small-memory": lambda: fits._small(),  # noqa: SLF001
+    "leads": lambda: fits._packet(  # noqa: SLF001
+        agenda=None, turn_slice=None, standing_rules=None, records=None, positions=None),
+}
+
+
+@pytest.mark.parametrize("signed", (True, False), ids=("signed", "unsigned"))
+@pytest.mark.parametrize("name", _PACKETS)
+def test_no_notice_about_four_kept_saves_turns_a_default_recall_into_a_refusal(
+    vault: Path, managers, drainer, signed_logins, monkeypatch, name: str, signed: bool,  # noqa: F811
+) -> None:
+    who = _login("login-a") if signed else local_owner_principal(surface="mcp")
+    _four_kept_beside_older_failures(vault, who)
+
+    reply = _recall_of(vault, monkeypatch, who, _PACKETS[name]())
+
+    assert "error" not in reply, reply["error"]
+    assert reply["task_context"]["candidates"]
+    assert recall_fit.text_chars(reply) <= working_set.DEFAULT_BUDGET_CHARS
+
+
+@pytest.mark.parametrize("size", ({}, {"max_chars": 8000}), ids=("default", "8000"))
+def test_the_rows_that_the_turn_reached_stay_beside_the_notices(
+    vault: Path, managers, drainer, signed_logins, monkeypatch, size: dict[str, int],  # noqa: F811
+) -> None:
+    """Defect: the notices took the room of the rows that the turn reached."""
+    who = _login("login-a")
+    packet = fits._packet(  # noqa: SLF001
+        agenda=None, turn_slice=None, standing_rules=None, positions=None, stance=None, task_context=None)
+    rows = packet["records"]["entries"][0]["rows"]
+    alone = _recall_of(vault, monkeypatch, who, packet, **size)
+    _four_kept_beside_older_failures(vault, who)
+
+    beside = _recall_of(vault, monkeypatch, who, packet, **size)
+
+    assert "save_notice" not in alone and beside["save_notice"]
+    for reply in (alone, beside):
+        assert reply["records"]["entries"][0]["rows"] == rows
+
+
+def test_a_recall_states_the_redeem_call_once_and_a_save_reply_states_it_for_each_save(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,  # noqa: F811
+) -> None:
+    """Defect: the same redeem call stood in every listed save, which took the room of what the turn reached."""
+    who = _login("login-a")
+    _four_kept_beside_older_failures(vault, who)
+
+    recalled = _recall_of(vault, monkeypatch, who, fits._packet())["unsettled_writes"]  # noqa: SLF001
+    saved = _sent(vault, who, lambda: write_intake.with_unsettled_writes(
+        vault, {"success": True, "user_summary": "Saved the note."}))["unsettled_writes"]
+
+    assert [save["redeem"] for save in saved["saves"]] == [kept.redeem_call(save["ref"]) for save in saved["saves"]]
+    assert recalled["redeem_call"] == kept.redeem_call("<ref>")
+    assert recalled["saves"] == [{**save, "redeem": kept.REDEEM_OPERATION} for save in saved["saves"]]
+    assert "redeem_call and its ref" in recalled["summary"]
+    assert {**recalled, "saves": [], "summary": ""} == {
+        **saved, "saves": [], "summary": "", "redeem_call": kept.redeem_call("<ref>")}
+
+
+def test_a_save_whose_redeem_has_a_row_to_fill_keeps_its_whole_call_in_a_recall() -> None:
+    whole = kept.redeem_call("three", "record")
+    saves = [{"ref": ref, "state": kept.KEPT, "redeem": kept.redeem_call(ref)} for ref in ("one", "two")]
+    block = {"summary": f"Redeem each {write_intake._REDEEM_IN_ENTRY}.",  # noqa: SLF001
+             "saves": [*saves, {"ref": "three", "state": kept.KEPT, "redeem": whole}]}
+
+    brief = write_intake.brief_unsettled({"unsettled_writes": block})["unsettled_writes"]
+
+    assert [save["redeem"] for save in brief["saves"]] == [kept.REDEEM_OPERATION, kept.REDEEM_OPERATION, whole]
+    assert brief["summary"] == block["summary"]
 
 
 @pytest.mark.parametrize("signed", (True, False), ids=("signed", "unsigned"))
@@ -100,7 +190,7 @@ def test_the_summary_for_the_person_names_the_unsaved_and_leaves_the_guidance_to
     said = reply["user_summary"]
     assert said.startswith(summary) and "Not saved earlier: Kiln glaze notes, batch 3" in said
     assert "The input is kept" in said
-    assert write_intake_settle.SETTLE_CALL not in said and "dismiss" not in said
+    assert write_intake_settle.SETTLE_CALL not in said and "dismiss" not in said and "redeem" not in said
 
 
 def test_a_reply_without_a_readable_block_keeps_the_guidance_in_its_notice(
