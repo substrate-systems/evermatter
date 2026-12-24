@@ -94,7 +94,7 @@ def _filler() -> dict[str, str]:
 
 
 def _govern(vault: Path, audience: str, scope: str = "Notes/Withheld/**") -> None:
-    """Withhold `scope` (one glob, or several separated by commas) at L0, or exclude it: see `_hidden_by`."""
+    """Withhold `scope` (globs separated by commas) at L0, or exclude it: see `_hidden_by`."""
     governance = vault / KB / "_Governance"
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
     (governance / "rules").mkdir(parents=True, exist_ok=True)
@@ -2280,10 +2280,13 @@ def test_relation_queue_totals_are_the_owners_under_a_governed_policy(
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_inbound_link_counts_follow_the_listed_links(tmp_path: Path, audience: str) -> None:
     base, withheld = _inbound_linker()
-    # A hidden page with the file name of a visible one must not take that page's links by bare name.
+    # A hidden page with the file name of a visible one must not take that page's links by bare
+    # name.
     base |= {f"{NOTES}/orchard.md": _page("Orchard", "Apple rows.", type="insight"),
              f"{NOTES}/gardener.md": _page("Gardener", "Prunes the [[orchard]].", type="insight")}
-    withheld[f"{WITHHELD_DIR}/orchard.md"] = _page("Orchard sale", "Sells the rows.", type="insight")
+    withheld[f"{WITHHELD_DIR}/orchard.md"] = _page(
+        "Orchard sale", "Sells the rows.", type="insight"
+    )
     vaults = _twins(tmp_path, base, withheld, audience)
     principal = _principal(audience)
 

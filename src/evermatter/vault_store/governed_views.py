@@ -7,10 +7,11 @@ read: each page, and its level for the caller. The public names wrap it and cut 
 The level is SQL: a page's row is one index probe, its scope set's level and an override's level are joins to
 two small tables that the admitted view hands over as JSON, once for each statement. Python runs for a page
 only on the stale route (a simple page whose row fails only the epoch check), where it evaluates the page's
-stored subject, and for a restricted caller while the access file excludes something, where it checks each
-page that a statement decides (`exomem_recall_excluded`). The functions read the connection's slot, which holds
-the admitted view that the request bound. They never answer from an unbound connection: they raise, so a missing
-binding shows as a failure and never as an empty result.
+stored subject, and for a restricted caller while the access file excludes something, where it
+checks each page that a statement decides (`exomem_recall_excluded`). The functions read the
+connection's slot, which holds the admitted view that the request bound. They never answer from an
+unbound connection: they raise, so a missing binding shows as a failure and never as an empty
+result.
 
 The functions live for the connection and the binding for one request, so a pooled connection serves many
 requests with its views and its cached statements untouched, and the request decides who sees what. No
@@ -275,8 +276,9 @@ def install(conn: sqlite3.Connection) -> None:
     # An unfiltered or withheld caller (`fill` set) probes no row at all. A row that fails only the epoch check
     # (D3 without check 2) is the stale route's: its page's stored subject, from `page_admission`, reaches
     # `exomem_gv_stale`; a page whose row fails any other check, or that has none, is at level 0.
-    # `shut` says that the access file excludes something from this caller, and then a page that it excludes is at
-    # level 0 before anything else decides it. Else no page asks (a CASE, since SQLite may reorder the sides of an AND).
+    # `shut` says that the access file excludes something from this caller, and then a page that it
+    # excludes is at level 0 before anything else decides it. Else no page asks (a CASE, since
+    # SQLite may reorder the sides of an AND).
     # Each statement parses `exomem_gv_sets()` and `exomem_gv_over()` again; their size is bounded by the distinct
     # scope sets and the named exceptions, never by the number of pages.
     proof = scope_sets.proof_conditions("s", "p", None)
@@ -288,12 +290,14 @@ def install(conn: sqlite3.Connection) -> None:
         # The uncorrelated flag runs once on the stale route. CASE skips lineage probes under a plain policy.
         classes = f"CASE WHEN (SELECT exomem_gv_classes()) THEN {sensitivity_lineage.classes_sql('p.path', 'p.sha256')} END"
     views = [f"""CREATE TEMP VIEW "{inner}" AS
-        WITH ctl(epoch, fill, shut) AS MATERIALIZED (SELECT exomem_gv_epoch(), exomem_gv_fill(), exomem_gv_shut()),
+        WITH ctl(epoch, fill, shut) AS MATERIALIZED (
+                 SELECT exomem_gv_epoch(), exomem_gv_fill(), exomem_gv_shut()),
              lv(id, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_sets()))),
              ov(path, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_over())))
         SELECT p.path, p.revision, p.sha256, p.size, p.mtime_ns, p.frontmatter_json,
                CASE
-                 WHEN CASE WHEN (SELECT shut FROM ctl) THEN exomem_recall_excluded(p.path) END THEN 0
+                 WHEN CASE WHEN (SELECT shut FROM ctl)
+                           THEN exomem_recall_excluded(p.path) END THEN 0
                  WHEN ov.path IS NOT NULL THEN ov.level
                  WHEN (SELECT fill FROM ctl) IS NOT NULL THEN (SELECT fill FROM ctl)
                  WHEN s.epoch = (SELECT epoch FROM ctl) THEN COALESCE(lv.level, 0)

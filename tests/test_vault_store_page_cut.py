@@ -205,15 +205,29 @@ CIDER = "Knowledge Base/Notes/Loft/Cider.md"
 
 
 def loft_vault(root):
-    """A store under a rule for another page, where the Loft folder holds a page that links and has a unit."""
+    """A store under a rule for another page. The Loft folder has a page with a link and a unit."""
     released = {
         ORCHARD: note("Orchard", "Orchard notes."),
-        CIDER: note("Cider", "Cider from the [[Orchard]].\n\n- [decision] press the [[Orchard]] apples\n\n"
-                    "## Relations\n\n- relates_to [[Orchard]]", "exomem_id: 5b0c2f0e-6d3a-4d57-9a51-3f1e8f0a7c21\n"),
+        CIDER: note(
+            "Cider",
+            "Cider from the [[Orchard]].\n\n- [decision] press the [[Orchard]] apples\n\n"
+            "## Relations\n\n- relates_to [[Orchard]]",
+            "exomem_id: 5b0c2f0e-6d3a-4d57-9a51-3f1e8f0a7c21\n",
+        ),
     }
-    store_vault(root, released, {"Knowledge Base/Notes/Shed/Ledger.md": note("Ledger", "Ledger page.", SECRET_TAG)})
-    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle, handle.transaction() as tx:
-        tx.execute("INSERT INTO store_unit_ids(id, parent_path, anchor) VALUES ('cider-unit', ?, 'press')", (CIDER,))
+    store_vault(
+        root,
+        released,
+        {"Knowledge Base/Notes/Shed/Ledger.md": note("Ledger", "Ledger page.", SECRET_TAG)},
+    )
+    with (
+        connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle,
+        handle.transaction() as tx,
+    ):
+        tx.execute(
+            "INSERT INTO store_unit_ids(id, parent_path, anchor) VALUES ('cider-unit', ?, 'press')",
+            (CIDER,),
+        )
 
 
 def exclude_loft(root):
@@ -231,7 +245,7 @@ def view_rows(root, principal):
 
 
 def test_no_governed_view_gives_a_restricted_caller_a_row_of_an_excluded_page(vault):
-    """The inner view decides the exclusion, so each view over it leaves the page out, whoever reads it."""
+    """The inner view decides the exclusion, so each view over it leaves the page out."""
     loft_vault(vault)
     owner, restricted = view_rows(vault, owner_principal()), view_rows(vault, EXTERNAL)
     exclude_loft(vault)
@@ -239,14 +253,19 @@ def test_no_governed_view_gives_a_restricted_caller_a_row_of_an_excluded_page(va
     def without_cider(rows):
         return [row for row in rows if "Loft/Cider" not in row]
 
-    # The control: each view holds rows of the page while nothing excludes it. A page at full release has no notice.
-    assert {view for view, rows in restricted.items() if rows == without_cider(rows)} == {"notice_pages"}
-    assert view_rows(vault, EXTERNAL) == {view: without_cider(rows) for view, rows in restricted.items()}
+    # The control: each view holds rows of the page while nothing excludes it. A page at full
+    # release has no notice.
+    assert {view for view, rows in restricted.items() if rows == without_cider(rows)} == {
+        "notice_pages"
+    }
+    assert view_rows(vault, EXTERNAL) == {
+        view: without_cider(rows) for view, rows in restricted.items()
+    }
     assert view_rows(vault, owner_principal()) == owner
 
 
 def test_a_kept_page_cut_answers_only_under_the_access_file_that_it_was_read_under(vault):
-    """A cut kept before a folder is excluded must not serve it after, nor hide it once the exclusion is gone."""
+    """A cut kept before an exclusion must not serve the folder, nor hide it once that is gone."""
     loft_vault(vault)
     before = external_named_cut(vault)
     assert CIDER in before.paths
@@ -255,4 +274,5 @@ def test_a_kept_page_cut_answers_only_under_the_access_file_that_it_was_read_und
     assert shut.paths == before.paths - {CIDER}
     assert external_named_cut(vault) is shut  # The filtered cut is kept across requests too.
     access_file.unlink()
-    assert external_named_cut(vault) is before  # With nothing excluded, the key is the one that it always was.
+    # With nothing excluded, the key is the one that it always was.
+    assert external_named_cut(vault) is before

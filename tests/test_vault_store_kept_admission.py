@@ -153,7 +153,8 @@ def test_a_kept_verdict_is_the_fresh_verdict_after_each_change(vault, monkeypatc
             ("tombstone kept pages", lambda: tombstones.update({OPEN, FRAME, RAW_PART}), True, (), ()),
             ("lift the tombstones", tombstones.clear, True, (), ()),
             ("hold a stored page", hold_open, False, (), KEPT),
-            # An excluded page is withheld from a restricted caller, whose verdicts the access file then keys.
+            # An excluded page is withheld from a restricted caller, whose verdicts the access file
+            # then keys.
             ("exclude a folder from the index", lambda: (vault / "Knowledge Base/_access.yaml").write_text(
                 "excluded:\n  - Notes\n"), True, (OPEN, RAW), ()),
             ("exclude another folder", lambda: (vault / "Knowledge Base/_access.yaml").write_text(

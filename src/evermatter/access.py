@@ -441,14 +441,17 @@ def indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], bool] | Non
 
 
 def request_indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], bool] | None]:
-    """`indexable_filter` under the policy as this request first read it, so that all its decisions agree.
+    """`indexable_filter` as this request first read the policy, so that its decisions agree.
 
-    Outside a request scope (`state_paths.request_memo_scope`), and under a bound bounded policy, each call reads.
+    Outside a request scope (`state_paths.request_memo_scope`), and under a bound bounded policy,
+    each call reads.
     """
     bound = _BOUND_ACCESS_POLICY.get()
     if bound is not None and Path(vault_root) == bound[0]:
         return indexable_filter(vault_root)
-    return state_paths.request_memo("access-exclusion", (str(vault_root),), lambda: indexable_filter(vault_root))
+    return state_paths.request_memo(
+        "access-exclusion", (str(vault_root),), lambda: indexable_filter(vault_root),
+    )
 
 
 def refuse_if_excluded(vault_root: Path, rel_path: str) -> bool:

@@ -1395,7 +1395,8 @@ def direct_text_references_verdict(
             page, fragment = vault.split_wikilink_target(reference)
             if not page and len(fragment) > 1:
                 target = local_page
-        if not _named_as_absent(root, target, who, policy) and not content_permits(root, target, who):
+        if (not _named_as_absent(root, target, who, policy)
+                and not content_permits(root, target, who)):
             return TEXT_REFUSED
         targets.append(target)
     if _file_policy_empty(root, policy, principal=who):
@@ -2436,10 +2437,11 @@ def _candidate_file_proof(
 
 
 def _access_withholds(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
-    """Whether `_access.yaml` withholds `path` from `who`: a restricted caller reads what it excludes as absent.
+    """Whether `_access.yaml` withholds `path` from `who`, a restricted caller.
 
-    `content_permits` asks this, so every decision about one path has it. The store's governed views ask the same of
-    the pages that they cut (`admitted_view.AdmittedView.excludes`). An unrestricted owner's answers ask neither.
+    `content_permits` asks this, so every decision about one path has it. The store's governed views
+    ask the same of the pages that they cut (`admitted_view.AdmittedView.excludes`). An unrestricted
+    owner's answers ask neither.
     """
     indexable = access.request_indexable_filter(vault_root)[1]
     if indexable is None or indexable(path):
@@ -2451,8 +2453,9 @@ def _access_withholds(vault_root: Path, path: str, who: RequestPrincipal) -> boo
 def _access_withholds_filter(vault_root: Path, who: RequestPrincipal) -> Callable[[str], bool]:
     """`_access_withholds` for each path of one walk.
 
-    Inside a request scope the file's answer is pinned, so the walk reads it once; outside that scope each path reads
-    the live file, as `connector_boundary.permits_filter` reads the live configuration.
+    Inside a request scope the file's answer is pinned, so the walk reads it once; outside that
+    scope each path reads the live file, as `connector_boundary.permits_filter` reads the live
+    configuration.
     """
     scope = state_paths.request_memo_scope()
     indexable = None if scope is None else access.request_indexable_filter(vault_root)[1]
@@ -2460,13 +2463,14 @@ def _access_withholds_filter(vault_root: Path, who: RequestPrincipal) -> Callabl
     def withholds(path: str) -> bool:
         if scope is None or state_paths.request_memo_scope() is not scope:
             return _access_withholds(vault_root, path, who)
-        return indexable is not None and not indexable(path) and _access_withholds(vault_root, path, who)
+        return (indexable is not None and not indexable(path)
+                and _access_withholds(vault_root, path, who))
 
     return withholds
 
 
 def _access_identity(vault_root: Path, who: RequestPrincipal) -> tuple:
-    """What the key of a kept verdict names of `_access.yaml`: nothing while the file withholds no page from `who`."""
+    """What the key of a kept verdict names of `_access.yaml`: nothing while it hides no page."""
     fingerprint, indexable = access.request_indexable_filter(vault_root)
     if indexable is None or not caller_restricted(vault_root, principal=who):
         return ()
@@ -2474,12 +2478,13 @@ def _access_identity(vault_root: Path, who: RequestPrincipal) -> tuple:
 
 
 def _named_as_absent(vault_root: Path, path: str, who: RequestPrincipal, policy: Policy) -> bool:
-    """Whether a text keeps its reference to `path`, because the page is excluded and the policy decides nothing.
+    """Whether a text keeps its reference to `path`, an excluded page of a vault without rules.
 
-    No answer of such a vault marks or drops a reference to an absent page. Doing so for an excluded page would tell
-    that the page exists.
+    No answer of such a vault marks or drops a reference to an absent page. Doing so for an excluded
+    page would tell that the page exists.
     """
-    return _access_withholds(vault_root, path, who) and _file_policy_empty(vault_root, policy, principal=who)
+    return (_access_withholds(vault_root, path, who)
+            and _file_policy_empty(vault_root, policy, principal=who))
 
 
 def _independent_content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
@@ -2601,7 +2606,7 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
                     on_unavailable: Callable[[], None] | None = None,
                     _registry_projection: bool = False) -> bool:
-    """Apply `_access.yaml`, current container dependencies and independent content floors to a real path."""
+    """Apply `_access.yaml`, current container dependencies and content floors to a real path."""
     current = None if snapshot is not None or derived or artifact_copy is not None or _registry_projection else _guard_pass_for(vault_root)
     if current is None:
         return _content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy,
@@ -2800,7 +2805,8 @@ def content_admission(vault_root: Path, who: RequestPrincipal) -> AdmittedPredic
             return None
         if (lineage := _lineage_identity(root, compiled)) is None:
             return None
-        return ("content-floor", str(root), compiled.fingerprint, boundary, *lineage, *_access_identity(root, who))
+        return ("content-floor", str(root), compiled.fingerprint, boundary, *lineage,
+                *_access_identity(root, who))
 
     def decide(rel_path: str, publish: bool) -> tuple[bool, bool]:
         allowed = content_permits(root, rel_path, who)
@@ -3084,7 +3090,8 @@ def _stored_admission_many(
             classes[scopes] = (permitted, decision)
         permitted, decision = classes[scopes]
         # A deletion and `_access.yaml` decide by the path, before the scopes of the page.
-        floored = (check_tombstones and lifecycle.is_tombstoned_in(tombstones, path)) or access_withholds(path)
+        floored = access_withholds(path) or (
+            check_tombstones and lifecycle.is_tombstoned_in(tombstones, path))
         allowed = permitted and not floored
         # A governed vault records here. Under an empty policy no request reaches this recorder (the receipt tests
         # show it), so it keeps its evidence read, and `_outcome_for_decision` still drops an ordinary full release.
@@ -4249,9 +4256,11 @@ def annotate_hits(
         lost = _withhold_borrowed(released, lambda path, _pin: not floored(path))
 
         def nameable(path: str) -> bool:
-            # `withheld_paths` takes a name out of the other hits, and here a name of an absent page stays.
+            # `withheld_paths` takes a name out of the other hits, and here a name of an absent page
+            # stays.
             return not lifecycle.is_tombstoned_in(tombstones, path) and (
-                _named_as_absent(vault_root, path, who, policy) or content_permits(vault_root, path, who))
+                _named_as_absent(vault_root, path, who, policy)
+                or content_permits(vault_root, path, who))
 
         refused = frozenset(path for path in tombstoned | lost if not nameable(path))
         refused |= _refused_successors(vault_root, released, who, nameable)
@@ -5283,7 +5292,8 @@ def _packet_release(
     def refused(path: str) -> bool:
         # A packet's units come from indexed pages, so an excluded page is only named here.
         return _floor_withholds(vault_root, path, who, tombstones) and (
-            lifecycle.is_tombstoned_in(tombstones, path) or not _named_as_absent(vault_root, path, who, policy))
+            lifecycle.is_tombstoned_in(tombstones, path)
+            or not _named_as_absent(vault_root, path, who, policy))
 
     tombstoned = {path for path in named_paths if path and refused(path)}
     withheld = set(release.withheld_paths) | tombstoned
@@ -11102,7 +11112,8 @@ class _ArtifactReferenceGate:
             self.verdicts[rel_path] = False
             return False
         if _access_withholds(self.vault_root, rel_path, self.who):
-            # Like a reference to an absent page, which stays as written in a vault without rules (`_named_as_absent`).
+            # Like a reference to an absent page, which stays as written in a vault without rules
+            # (`_named_as_absent`).
             return self._policy_empty()
         if not content_permits(self.vault_root, rel_path, self.who):
             return False
@@ -14748,7 +14759,8 @@ def filter_withheld_entries(
         cached = resolved_items.get(rel_path)
         if cached is not None:
             return cached
-        # What is only named as an absent page is no item of this vault here either (`_named_as_absent`).
+        # What is only named as an absent page is no item of this vault here either
+        # (`_named_as_absent`).
         result = tuple(path for path in _resolve_uncached(rel_path)
                        if _tombstoned(path) or not _named_as_absent(vault_root, path, who, policy))
         resolved_items[rel_path] = result

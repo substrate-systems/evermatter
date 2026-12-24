@@ -69,13 +69,23 @@ FORMS = (
 )
 NAME, SPACED = "quiet-otter", "quiet plan for spring"
 _TOLD = ("quiet", "otter", "spring", "Hidden Draft", _ID)
-#: The hidden pages link the visible page `lonely`, by its name and by its path, so a reader of its links can tell them.
-_SECRET = _page("Hidden Draft", "Withheld body text on [[lonely]].\n\n- [decision] hold [[lonely]]\n\n"
-                "## Relations\n\n- supports [[Notes/lonely]]", type="insight", title="Hidden Draft", exomem_id=_ID)
+#: The hidden pages link the visible page `lonely`, by its name and by its path, so a reader of its
+#: links can tell them.
+_SECRET = _page(
+    "Hidden Draft",
+    "Withheld body text on [[lonely]].\n\n- [decision] hold [[lonely]]\n\n"
+    "## Relations\n\n- supports [[Notes/lonely]]",
+    type="insight",
+    title="Hidden Draft",
+    exomem_id=_ID,
+)
 WITHHELD = {
     f"{WITHHELD_DIR}/{NAME}.md": _SECRET,
-    f"{WITHHELD_DIR}/{SPACED}.md": _page("Spaced", "Withheld body text on [[Notes/lonely]].", type="insight"),
-    f"{WITHHELD_DIR}/{NAME}.png": "picture", f"{WITHHELD_DIR}/{SPACED}.png": "picture",
+    f"{WITHHELD_DIR}/{SPACED}.md": _page(
+        "Spaced", "Withheld body text on [[Notes/lonely]].", type="insight"
+    ),
+    f"{WITHHELD_DIR}/{NAME}.png": "picture",
+    f"{WITHHELD_DIR}/{SPACED}.png": "picture",
 }
 
 
@@ -156,15 +166,18 @@ def _wrong_read(vaults: dict[str, Path], audience: str, label: str, command: str
     for answer in answers.values():
         if isinstance(answer, dict):
             answer.pop("served_context_id", None)  # A new one for each call.
-            (answer.get("lag") or {}).pop("oldest_queued_age_seconds", None)  # The time since the vault was built.
+            # The time since the vault was built.
+            (answer.get("lag") or {}).pop("oldest_queued_age_seconds", None)
             (answer.get("seed") or {}).pop("query", None)  # The caller's own words.
             for item in answer.get("items") or ():
                 item.pop("first_surfaced_at", None)  # The time of this call.
     texts = {variant: _text(answer) for variant, answer in answers.items()}
-    for variant in ("A", "C"):  # No assert here: pytest's own difference of two long texts takes minutes.
+    # No assert here: pytest's own difference of two long texts takes minutes.
+    for variant in ("A", "C"):
         shared = len(os.path.commonprefix([texts[variant], texts["B"]]))
         if texts[variant] != texts["B"]:
-            return f"{variant}: {texts[variant][max(0, shared - 100): shared + 200]!r}, B: {texts['B'][shared: shared + 200]!r}"
+            start = max(0, shared - 100)
+            return str({one: texts[one][start : shared + 200] for one in (variant, "B")})
     try:
         _tells_nothing(answers["A"], label, told)
     except AssertionError as error:
@@ -185,38 +198,67 @@ def test_every_form_reads_as_the_marker_through_every_read(tmp_path: Path, audie
     assert wrong == {}
 
 
-@pytest.mark.parametrize("hidden_by", ["rule"], indirect=True)  # The vault is built with no `_access.yaml`.
+# The vault is built with no `_access.yaml`.
+@pytest.mark.parametrize("hidden_by", ["rule"], indirect=True)
 def test_an_exclusion_counts_from_its_first_request_to_its_last(tmp_path: Path) -> None:
-    """The vault was built, indexed and read before the exclusion, so each kept answer and each index holds the page."""
-    vaults = _twins(tmp_path, {**_filler(), PROBE: _probe()}, WITHHELD, "external", "Notes/Sealed/**")
-    asked = ("read_memory", "find", "find-units", "graph-context", "inbound-links", "context-hidden-title", "browse_memory")
+    """The vault was read before the exclusion, so each kept answer and each index has the page."""
+    vaults = _twins(
+        tmp_path, {**_filler(), PROBE: _probe()}, WITHHELD, "external", "Notes/Sealed/**"
+    )
+    asked = (
+        "read_memory",
+        "find",
+        "find-units",
+        "graph-context",
+        "inbound-links",
+        "context-hidden-title",
+        "browse_memory",
+    )
 
     def telling() -> set[str]:
         return {label for label in asked if _wrong_read(vaults, "external", label, *_READS[label])}
 
     for _ in range(2):  # The first round builds the caches that the second one reads.
         before = telling()
-    # The control: without an exclusion each of these reads tells the page, by its name or by its text.
+    # The control: without an exclusion each of these reads tells the page.
     assert before == set(asked)
 
     for vault in vaults.values():
-        (vault / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Notes/Withheld\n", encoding="utf-8")
+        (vault / "Knowledge Base/_access.yaml").write_text(
+            "excluded:\n  - Notes/Withheld\n", encoding="utf-8"
+        )
     assert telling() == set()
     for vault in vaults.values():
         (vault / "Knowledge Base/_access.yaml").unlink()
     assert telling() == before
 
 
-@pytest.mark.parametrize("hidden_by", ["excluded"], indirect=True)  # Without a rule only `_access.yaml` hides a page.
+# Without a rule only `_access.yaml` hides a page.
+@pytest.mark.parametrize("hidden_by", ["excluded"], indirect=True)
 @pytest.mark.parametrize("remembers", [True, False], ids=["with-a-deletion", "with-no-deletion"])
 @pytest.mark.parametrize("audience", AUDIENCES)
-def test_a_vault_without_rules_tells_nothing_of_an_excluded_page(tmp_path: Path, audience: str, remembers: bool) -> None:
-    """The record of a deletion under a rule outlives the rule, and the reader then has a gate but no policy."""
+def test_a_vault_without_rules_tells_nothing_of_an_excluded_page(
+    tmp_path: Path, audience: str, remembers: bool
+) -> None:
+    """The record of a deletion outlives the rule, and the reader then has a gate but no policy."""
     sealed = f"{NOTES}/Sealed/old.md"
-    vaults = _twins(tmp_path, {**_filler(), PROBE: _probe(), sealed: _page("Old", "Gone soon.", type="insight")}, WITHHELD, audience)
+    vaults = _twins(
+        tmp_path,
+        {**_filler(), PROBE: _probe(), sealed: _page("Old", "Gone soon.", type="insight")},
+        WITHHELD,
+        audience,
+    )
     for vault in vaults.values():
         if remembers:
-            _call(vault, owner_principal(), "manage_memory_file", operation="delete", path=sealed, confirm=True, force_orphan=True)
+            _call(
+                vault,
+                owner_principal(),
+                "manage_memory_file",
+                operation="delete",
+                path=sealed,
+                confirm=True,
+                force_orphan=True,
+            )
         for part in ("scopes", "rules"):
             shutil.rmtree(vault / "Knowledge Base/_Governance" / part)
         assert bool(lifecycle.tombstoned_paths(vault)) is remembers and policy.load(vault).empty
@@ -227,11 +269,24 @@ def test_a_vault_without_rules_tells_nothing_of_an_excluded_page(tmp_path: Path,
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)
-def test_the_history_of_a_visible_page_shows_no_hidden_predecessor(tmp_path: Path, audience: str) -> None:
+def test_the_history_of_a_visible_page_shows_no_hidden_predecessor(
+    tmp_path: Path, audience: str
+) -> None:
     link = f"[[Knowledge Base/Notes/Withheld/{NAME}]]"
-    base = {**_filler(), PROBE: _page("Probe", "Marmalade notes.", type="insight", supersedes=f'"{link}"')}
-    hidden = {**WITHHELD, f"{WITHHELD_DIR}/{NAME}.md": _page(
-        "Hidden Draft", "Withheld body text.", type="insight", status="superseded", superseded_by='"[[Knowledge Base/Notes/probe]]"')}
+    base = {
+        **_filler(),
+        PROBE: _page("Probe", "Marmalade notes.", type="insight", supersedes=f'"{link}"'),
+    }
+    hidden = {
+        **WITHHELD,
+        f"{WITHHELD_DIR}/{NAME}.md": _page(
+            "Hidden Draft",
+            "Withheld body text.",
+            type="insight",
+            status="superseded",
+            superseded_by='"[[Knowledge Base/Notes/probe]]"',
+        ),
+    }
     vaults = _twins(tmp_path, base, hidden, audience)
     for kwargs in ({"query": "marmalade"}, {"query": "Hidden Draft"}, {"path": PROBE}):
         answers = _ask(vaults, audience, "review_memory", mode="evolution", **kwargs)

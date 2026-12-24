@@ -165,9 +165,11 @@ def test_a_conflicted_policy_with_a_last_good_compile_still_serves_rows(stored, 
     assert SECRET not in seen
 
 
-def test_a_fail_closed_access_file_excludes_every_path_from_recall_and_changes_no_row_of_the_owner(stored, writer, monkeypatch):  # noqa: F811
-    """Defect: a recall exclusion read from a half-loaded access file, which would publish an excluded tree. A
-    restricted caller gets no row of a page that the file excludes; the owner's rows stay."""
+def test_a_fail_closed_access_file_excludes_every_path_from_recall_and_changes_no_row_of_the_owner(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """Defect: a recall exclusion read from a half-loaded access file, which would publish a tree.
+    A restricted caller gets no row of a page that the file excludes; the owner's rows stay."""
     commit(writer, {OPEN: page("title: Open\ntype: note\n")})
     access_file = stored / "Knowledge Base" / "_access.yaml"
     everything = read_as(stored, EXTERNAL, released)

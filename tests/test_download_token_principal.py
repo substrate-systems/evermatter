@@ -931,13 +931,24 @@ def test_a_file_that_names_an_unavailable_page_is_refused_for_its_link(vault: Pa
     assert owner.status_code == 200 and named in owner.text
 
 
-@pytest.mark.parametrize("governed", [False, True], ids=["no-policy", "a-policy-for-another-folder"])
-def test_an_excluded_page_or_original_downloads_like_a_missing_one(vault: Path, governed: bool) -> None:
-    """`_access.yaml` counts at each request, so a token and a link that were made before it say no more."""
+@pytest.mark.parametrize(
+    "governed", [False, True], ids=["no-policy", "a-policy-for-another-folder"]
+)
+def test_an_excluded_page_or_original_downloads_like_a_missing_one(
+    vault: Path, governed: bool
+) -> None:
+    """`_access.yaml` counts at each request, also for a token and a link made before it."""
     client = _client()
-    paths = {"page": _notes(vault, held_md="Text.")["held_md"], "file": _notes(vault, held_csv="pen,3\n")["held_csv"]}
-    reply = client.post("/upload", files={"file": ("scan.txt", b"Scanned text.", "text/plain")},
-                        data={"scope": "Archive", "category": "Records"}, headers={"Authorization": f"Bearer {SECRET}"})
+    paths = {
+        "page": _notes(vault, held_md="Text.")["held_md"],
+        "file": _notes(vault, held_csv="pen,3\n")["held_csv"],
+    }
+    reply = client.post(
+        "/upload",
+        files={"file": ("scan.txt", b"Scanned text.", "text/plain")},
+        data={"scope": "Archive", "category": "Records"},
+        headers={"Authorization": f"Bearer {SECRET}"},
+    )
     assert reply.status_code == 201, reply.text
     paths["original"] = reply.json()["path"]
     if governed:
@@ -948,7 +959,10 @@ def test_an_excluded_page_or_original_downloads_like_a_missing_one(vault: Path, 
         found = {}
         for name, path in {**paths, "missing": "Knowledge Base/Notes/Insights/missing.md"}.items():
             served = _download(client, path, token)
-            found[name] = served.status_code, "bytes" if served.status_code == 200 else served.text.replace(path, "<path>")
+            found[name] = (
+                served.status_code,
+                "bytes" if served.status_code == 200 else served.text.replace(path, "<path>"),
+            )
         return found
 
     def linked() -> int:
@@ -963,16 +977,25 @@ def test_an_excluded_page_or_original_downloads_like_a_missing_one(vault: Path, 
     access_file = vault / "Knowledge Base/_access.yaml"
     before = access_file.read_bytes() if access_file.exists() else None
     folders = {str(Path(path).parent.relative_to("Knowledge Base")) for path in paths.values()}
-    access_file.write_text("excluded:\n" + "".join(f"  - {folder}\n" for folder in sorted(folders)), encoding="utf-8")
+    access_file.write_text(
+        "excluded:\n" + "".join(f"  - {folder}\n" for folder in sorted(folders)), encoding="utf-8"
+    )
     assert set(answers().values()) == {missing} and linked() == 404
     with principal_module.request_scope(_oauth_principal()), pytest.raises(Exception) as refused:  # noqa: PT011, B017
         commands.op_transfer_artifact(vault, operation="download", artifact=paths["original"])
-    with principal_module.request_scope(_oauth_principal()), pytest.raises(type(refused.value)) as absent:
-        commands.op_transfer_artifact(vault, operation="download", artifact="Knowledge Base/Evidence/Archive/missing.txt")
+    with (
+        principal_module.request_scope(_oauth_principal()),
+        pytest.raises(type(refused.value)) as absent,
+    ):
+        commands.op_transfer_artifact(
+            vault, operation="download", artifact="Knowledge Base/Evidence/Archive/missing.txt"
+        )
     assert str(refused.value).replace(paths["original"], "<path>") == str(absent.value).replace(
         "Knowledge Base/Evidence/Archive/missing.txt", "<path>")
     access_file.unlink() if before is None else access_file.write_bytes(before)
-    assert {name: answer for name, answer in answers().items() if name != "missing"} == open_answers and linked() == 200
+    assert {
+        name: answer for name, answer in answers().items() if name != "missing"
+    } == open_answers and linked() == 200
 
 
 def test_a_link_to_an_original_is_minted_and_served_by_the_references_of_its_text(vault: Path) -> None:
