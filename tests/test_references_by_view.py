@@ -1255,3 +1255,25 @@ def test_a_whole_page_is_judged_by_its_text_before_its_file_is_written(tmp_path:
     for path in written:
         (vault / path).unlink()
     assert readable() == written
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_waiting_source_names_no_page_that_the_caller_cannot_see(tmp_path: Path, audience: str) -> None:
+    """Catches the review of a Source that repeats, in the entry of a note made from it, the name of a withheld page."""
+    source = "Knowledge Base/Sources/Articles/report.md"
+    entries = [form.replace("{n}", NAME).replace("{s}", SPACED) for form in FORMS if form.startswith(("[[", "Knowledge Base/", "Notes/"))]
+    page = _page("Report", "The full text of the report.", type="source", source_type="article", title="Report",
+                 captured="2026-01-01", ingested_into=json.dumps([*entries, "[[Notes/lonely]]"]))
+    vaults = _twins(tmp_path, {**_filler(), source: page}, WITHHELD, audience)
+    asked: list[tuple[str, dict[str, Any]]] = [
+        ("audit", {"categories": ["unprocessed_source"]}), ("review_memory", {"mode": "attention", "limit": 100}),
+        ("review_memory", {"mode": "upkeep"}), ("review_memory", {"mode": "attention", "sources": [source]}),
+        ("propose_compilation", {"sources": [source]}),
+    ]
+    answers = {
+        name: [_text(_call(vault, _principal(audience), command, **arguments)) for command, arguments in asked]
+        for name, vault in vaults.items()}
+    assert source in answers["A"][0] and "lonely" in answers["A"][0], answers["A"][0]
+    for (command, _arguments), withheld, absent in zip(asked, answers["A"], answers["B"], strict=True):
+        assert not [told for told in _TOLD if told in withheld], (command, withheld)
+        assert withheld == absent, command
