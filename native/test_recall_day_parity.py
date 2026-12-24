@@ -825,7 +825,8 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
         f"{notes}/mast-rope.md": _promised("Mast rope", "2024-05-01", links=("Tessa Wren", "Ulla Marsh")),
     }
     module, seen, refused = sys.modules["test_recall_parity"], {}, {}
-    ask, answers = module.engine_recall, read_engine_recall_day.answers
+    engine_recall, answers = module.engine_recall, read_engine_recall_day.answers
+    reasons: list[str | None] = []
     spoilt = {
         "late": lambda told: time.sleep(0.4) or told,
         "no answer": lambda told: told["nothing"],
@@ -834,6 +835,11 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
         "a row behind": lambda told: told | {"covers": told["covers"] | {"txn": told["covers"]["txn"] - 1}},
         "another store": lambda told: told | {"covers": told["covers"] | {"store": "invented:1"}},
     }
+
+    def ask(*args: Any) -> read_engine_client.EngineReply:
+        reply = engine_recall(*args)
+        reasons.append(reply.reason)
+        return reply
 
     def asked(*args: Any) -> read_engine_client.EngineReply:
         reply = ask(*args)
@@ -866,7 +872,9 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
     assert refused == {"late": "due_rows_late", "no answer": "due_rows_late"} | dict.fromkeys(
         ("no whole due state", "a page behind", "a row behind", "another store"), "due_state_behind")
     asks = read_engine_client.probe(engine[1])["asks"]
-    assert (asks["late"], asks["failed"]) == (1, 1) and asks["answered"] <= asks["asked"] - 2
+    # On a busy machine an answer can be late that nobody spoilt, and then the recall is asked again.
+    assert (asks["late"], asks["failed"]) == (reasons.count("due_rows_late") - 1, 1)
+    assert asks["answered"] <= asks["asked"] - 2
     assert asks["waited_ms"]["longest"] >= 140
 
 

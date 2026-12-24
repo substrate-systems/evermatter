@@ -86,6 +86,10 @@ impl<'a> Parents<'a> {
         if !self.pages.recalled(&parent)? {
             return Ok((!part).then(|| path.to_owned()));
         }
+        // A Source that itself counts as another page, or as itself, would stay in the lane without its row.
+        if self.parent(&parent)?.is_some() {
+            return Err(Reason::PageUnported);
+        }
         // Without its ranking facts Python ranks a frame as itself, and a page that waits for them refuses.
         self.pages.facts(&parent)?;
         moved(path, &parent);

@@ -353,6 +353,10 @@ pub fn serve(
     search::current(&reader, search)?;
     frame.schema.unmoved(&reader)?;
     let pages = search.pages(&reader);
+    // Python recalls beside a page whose rows failed. This port does not yet tell what such a page changes in a recall.
+    if !pages.behind()?.is_empty() {
+        return Err(Reason::DerivationBehind);
+    }
     let mut cold = false;
     // Without a turn there is nothing to encode.
     let meaning = match vectors.filter(|_| !asked.turn.is_empty()) {

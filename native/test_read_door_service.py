@@ -247,9 +247,11 @@ def test_a_change_of_policy_or_session_holds_from_the_next_call(service):
     ask_page = lambda: page_of(service, page)  # noqa: E731
     before, way = in_time(service, ask_page)
     assert way == "served"
-    time.sleep(2)  # The worker reads a sample of the served pages once more, and must not meet the new rule on that one.
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     folder = page.removeprefix("Knowledge Base/").rpartition("/")[0]
+    # The worker answers a sample of the served reads once more. One that it answers after the change is a governance
+    # difference by design, and it would stay in the counts that the later tests of this service look at.
+    compared(service, "read_memory", ask_page, "same")
     rules.write_text(f"excluded: [{folder!r}]\n", encoding="utf-8")
     try:
         withheld, way = in_time(service, ask_page)
@@ -262,6 +264,7 @@ def test_a_change_of_policy_or_session_holds_from_the_next_call(service):
     bearer = service.token()
     ask = lambda: service.post_mcp("read_page", {"page": page}, bearer).status_code  # noqa: E731
     assert in_time(service, ask) == (200, "served")
+    compared(service, "read_memory", ask, "same")  # for the same reason
     assert asyncio.run(service.authority().revoke_bearer(bearer, reason="test"))
     assert service.through(ask) == (401, "not_dispatched")
 
@@ -575,7 +578,8 @@ def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
 
 def test_a_sample_of_what_the_door_served_is_compared_with_the_workers_reply(service, query):
     """Catches an engine that turns wrong once a command is on and serves on, a comparison that counts as one more read
-    of the owner's or that leaves a receipt, and a command that its owner cannot bring back."""
+    of the owner's or that leaves a receipt, a command that a restart of the door brings back by itself, and one that
+    its owner cannot bring back."""
     service.running(**ON)
     page = service.page["path"]
     expected, way = in_time(service, lambda: page_of(service, page))
@@ -611,6 +615,12 @@ def test_a_sample_of_what_the_door_served_is_compared_with_the_workers_reply(ser
     assert "the worker answers read_memory since" in status["summary"]
     assert in_time(service, lambda: page_of(service, page)) == (expected, "withdrawn")
     assert in_time(service, query(columns=["slug"]))[1] == "served", "the other command goes on"
+
+    restarts = status["restarts"]
+    os.kill(service.pid("door"), signal.SIGKILL)
+    service.until(lambda: service.door()["restarts"] > restarts and service.pid("door"), READY_SECONDS)
+    service.until(lambda: service.through(query(columns=["slug"]))[1] == "served", 60)
+    assert in_time(service, lambda: page_of(service, page)) == (expected, "withdrawn"), "a new door knows it too"
     with httpx.Client(transport=httpx.HTTPTransport(uds=str(service.runtime_dir / SOCKET_NAME))) as owner:
         assert owner.post(f"http://door{STATUS_PATH}", content="read_memory").json()["withdrawn"] == {}
     service.until(lambda: read(service, page) == (expected, "served"), 60)
@@ -624,17 +634,25 @@ def test_a_shadow_that_the_machine_cannot_keep_up_with_rests(service):
     compared(service, "read_memory", lambda: page_of(service, page), "same")
     resting = lambda: service.door()["ingress"]["shadow"]["resting"]  # noqa: E731
 
-    def rests() -> bool:
+    rest, deadline = None, time.monotonic() + 90
+
+    def looked() -> bool:
         """An engine that hangs for long is replaced, so the new one is suspended too."""
-        if resting() is None:
+        nonlocal rest
+        rest = resting()
+        if rest is None:
             os.kill(service.pid("engine"), signal.SIGSTOP)
-            assert page_of(service, page) == expected
-            time.sleep(1)
-        return resting() is not None
+        return True
 
     try:
-        service.until(rests, 90)
-        assert resting()["reason"] == "deadlines", service.door()
+        service.until(looked, 90)
+        while rest is None:
+            assert time.monotonic() < deadline, service.tail()
+            # Not inside `until`, which goes on after a connection error: a dropped caller has to fail here.
+            assert page_of(service, page) == expected
+            time.sleep(1)
+            service.until(looked, 90)
+        assert rest["reason"] == "deadlines", service.door()
         before = service.door()["ingress"]["shadow"]["not_yet_counted"]
         assert page_of(service, page) == expected
     finally:

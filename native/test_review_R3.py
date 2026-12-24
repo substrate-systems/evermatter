@@ -77,7 +77,7 @@ class Review(hunting.Hunt):
         """The first save through the service, which makes the list of waiting writes that the engine asks for."""
         reply = await day.call(self.client, "create_note", {
             "title": "Breakwater survey", "type": "insight", "unlinked_reason": "standalone",
-            "content": "Stones were measured twice.\n\n## Observations\n- [finding] The wall holds #stone"})
+            "content": "The blocks were measured twice.\n\n## Observations\n- [finding] The wall holds #stone"})
         await settled(self.root, [reply["path"]])
 
     def rows(self, command: str, ident: str) -> list[dict]:

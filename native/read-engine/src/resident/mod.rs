@@ -31,8 +31,9 @@ const LOAD: Duration = Duration::from_secs(180);
 /// waiting would only delay Python's answer.
 const QUICK: u64 = 32 << 20;
 const PATIENCE: Duration = Duration::from_millis(250);
-/// After a load that what the store holds made fail, requests are refused with that reason for so long, and then it is
-/// tried again. Without this pause every request would start the same load, and be told that it is under way.
+/// After a load that what the files hold made fail, requests are refused with that reason for so long, and then it is
+/// tried again, since a repair may have come. Without this pause every request would start the same load, and be told
+/// that it is under way.
 const PAUSE: Duration = Duration::from_secs(30);
 /// How often a load looks whether the store is open again.
 const CLOSED: Duration = Duration::from_millis(250);
@@ -49,9 +50,7 @@ enum State<V> {
     Absent,
     Loading,
     Ready(Arc<V>),
-    /// It cannot be loaded for this key: asking again would only fail again.
-    Failed(Reason),
-    /// It could not be loaded from the store as that was then.
+    /// It could not be loaded from the files as they were then.
     Paused(Reason, Instant),
 }
 
@@ -73,7 +72,6 @@ impl<K: PartialEq, V> Slot<K, V> {
                 self.bytes = bytes;
                 State::Ready(Arc::new(value))
             }
-            Err(reason @ (Reason::MemoryGrant | Reason::VectorLane)) => State::Failed(reason),
             // The store closed or changed under the load, or outgrew its room: the next request tries again.
             Err(Reason::StoreClosed | Reason::IdentityMismatch | Reason::Warming) => State::Absent,
             Err(reason) => State::Paused(reason, Instant::now()),
@@ -90,7 +88,7 @@ impl<K: PartialEq, V> Slot<K, V> {
             State::Absent => "absent",
             State::Loading => "loading",
             State::Ready(_) => "ready",
-            State::Failed(reason) | State::Paused(reason, _) => reason.as_str(),
+            State::Paused(reason, _) => reason.as_str(),
         };
         json!({"state": state, "bytes": self.bytes, "loaded_ms": self.loaded_ms})
     }
@@ -366,7 +364,6 @@ impl Resident {
             _ if slot.key.as_ref() != Some(key) => Ok(None),
             State::Ready(value) => Ok(Some(value.clone())),
             State::Loading => Err(Reason::Warming),
-            State::Failed(reason) => Err(*reason),
             State::Paused(reason, since) if since.elapsed() < PAUSE => Err(*reason),
             State::Paused(..) | State::Absent => Ok(None),
         }
@@ -466,15 +463,22 @@ mod tests {
         }
     }
 
-    /// A request that is told `warming` asks again, so a load that always fails would run without end behind it.
+    /// A request that is told `warming` asks again, so a load that always fails would run without end behind it. And one
+    /// that is never tried again leaves every search to Python until a restart, also after the bad row is repaired.
     #[test]
-    fn a_load_that_the_stored_rows_make_fail_is_refused_with_its_own_reason() {
-        for reason in [Reason::ProjectionBehind, Reason::StoreClosed, Reason::Warming] {
-            let known = if reason == Reason::ProjectionBehind { Err(reason) } else { Ok(()) };
+    fn a_load_that_the_files_make_fail_is_refused_with_its_own_reason_and_tried_again_later() {
+        let stored = [Reason::ProjectionBehind, Reason::VectorLane, Reason::ImageLane, Reason::MemoryGrant];
+        for reason in stored.into_iter().chain([Reason::StoreClosed, Reason::Warming]) {
+            let known = if stored.contains(&reason) { Err(reason) } else { Ok(()) };
             let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
             assert_eq!(resident.start(PAGES, place(1), 1, move |_| Err(reason)), Reason::Warming);
             assert!((0..200).any(|_| resident.settled(Instant::now() + Duration::from_secs(60))));
-            assert_eq!(resident.known(PAGES, &place(1)).map(|found| assert!(found.is_none())), known);
+            let asked = || resident.known(PAGES, &place(1)).map(|found| assert!(found.is_none()));
+            assert_eq!(asked(), known);
+            if let State::Paused(_, since) = &mut resident.lock().pages.state {
+                *since -= PAUSE;
+            }
+            assert_eq!(asked(), Ok(()));
         }
     }
 
@@ -485,7 +489,7 @@ mod tests {
         let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
         let which: Which<Place, Mutex<Corpora>> = WORDS;
         which(&mut resident.lock()).key = Some(place(1));
-        which(&mut resident.lock()).state = State::Failed(Reason::VectorLane);
+        which(&mut resident.lock()).state = State::Paused(Reason::VectorLane, Instant::now());
         assert_eq!(resident.known(which, &place(1)).err(), Some(Reason::VectorLane), "control: the same file");
         assert!(resident.known(which, &place(2)).is_ok_and(|found| found.is_none()));
     }

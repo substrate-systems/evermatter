@@ -452,6 +452,8 @@ async def compared(client, engine_client, root: Path, packets: list, args: dict)
             await asyncio.to_thread(indexed, root)
         elif served.reason == "due_state_behind":
             await asyncio.to_thread(due_state.reconcile, root)
+        elif served.reason == "due_rows_late":
+            await asyncio.sleep(0.2)
         elif served.status == "served" and unread(packet) - unread(served.reply):
             await asyncio.sleep(0.3)
         else:

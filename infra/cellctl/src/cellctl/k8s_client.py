@@ -697,14 +697,20 @@ class ClusterClient:
             # Bound image pulls count as activity; Pending without a node is capacity waiting.
             running = any(p.spec.node_name and p.status.phase in ("Pending", "Running")
                           and p.metadata.deletion_timestamp is None for p in family)
+            # One ended pod ends its Job, since backoffLimit is 0 and the Job runs one pod. The Job's own status
+            # follows later. A deleted pod also ends, mostly as Failed, but that is a cancellation.
+            ended = {p.status.phase for p in family if p.metadata.deletion_timestamp is None} if job is not None else set()
             status = job.status if job is not None else None
+            conditions = [c for c in (status.conditions if status else None) or [] if c.status == "True"]
             observed.setdefault(namespace, []).append(BuildJob(
                 name, spec.containers[0].image, node,
                 _parse_timestamp(job.metadata.creation_timestamp) if job is not None else None,
                 running=running, bound=any(p.spec.node_name for p in family),
-                succeeded=bool(status and status.succeeded),
-                failed=bool(status and (status.failed or any(c.type == "Failed" and c.status == "True"
-                                                           for c in (status.conditions or [])))),
+                succeeded="Succeeded" in ended or bool(status and status.succeeded),
+                failed="Failed" in ended or bool(status and status.failed) or any(c.type == "Failed" for c in conditions),
+                # The Job names its reason before its pods have ended, first on FailureTarget and then on Failed.
+                timed_out=any(c.type in ("FailureTarget", "Failed") and c.reason == "DeadlineExceeded"
+                              for c in conditions),
             ))
         return {namespace: tuple(family) for namespace, family in observed.items()}
 
@@ -1087,7 +1093,7 @@ class ClusterClient:
         target_applied_at = rebuild_seen_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
         backup_family_request = restic_verification = None
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
-        media_engines_rendered = None
+        media_engines_rendered = liveness_timing = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
         store_migration = store_restore_point = None
         started_raw = None
@@ -1100,6 +1106,10 @@ class ClusterClient:
             media_engines_rendered = next(
                 (entry.value for entry in env_entries if canonical_name(entry.name) == MEDIA_ENGINES_ENV), None
             )
+            liveness = getattr(containers[0], "liveness_probe", None) if containers else None
+            if liveness is not None:
+                liveness_timing = {"periodSeconds": liveness.period_seconds, "timeoutSeconds": liveness.timeout_seconds,
+                                   "failureThreshold": liveness.failure_threshold}
             # D4: status.updateRevision is trusted only once the controller
             # has observed the current spec; until then it names the revision
             # the pods are leaving, and a pod on it would count as Ready.
@@ -1270,6 +1280,7 @@ class ClusterClient:
             statefulset_backup_retry_after=backup_retry_after,
             statefulset_backup_retry_minutes=backup_retry_minutes,
             statefulset_render_digest=render_digest,
+            statefulset_liveness_timing=liveness_timing,
             statefulset_media_engines=media_engines_rendered,
             statefulset_render_digest_applied_at=render_digest_applied_at,
             statefulset_row_generation=row_generation,

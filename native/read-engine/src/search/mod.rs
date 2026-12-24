@@ -8,6 +8,7 @@
 //! The door computes the frame's `state.search` with the worker's own registries and settings
 //! (`read_engine_search_state.search_frame_state`): vocabulary and constants, never a stage's result.
 
+mod behind;
 mod dataset;
 mod excerpt;
 mod filters;
@@ -79,6 +80,8 @@ pub struct State {
     /// The files that the vocabulary below was read from.
     overlays: Vec<Overlay>,
     derived: Derived,
+    /// What a reply says while the rows of a page are behind its bytes (`vault_store.read.registry_notice`).
+    behind: String,
     pages: pages::Config,
     pictures: pointers::Pictures,
     passages: passage::Passages,
@@ -467,7 +470,7 @@ pub fn serve(
             let withheld = vectors.sidecar.withheld(conn, sidecar, &control)?;
             let most = depth * semantic::ROWS_PER_PAGE;
             let near = matrix.nearest(vector, most, |path| Ok(!withheld.contains(path) && held(path)?))?;
-            // Python reports a lane without rows as partial when some of them wait for their page.
+            // Python says that a lane without rows is behind when a page that the search admits waits for its vectors.
             if near.is_empty() {
                 for path in &withheld {
                     if held(path)? {
@@ -571,7 +574,9 @@ fn pictures(
     }
 }
 
-/// The derived rows are whole and were written by the worker's own vocabulary, parser and schema.
+/// The derived rows were written by the worker's own vocabulary, parser and schema, and no page still waits for its own.
+/// As in Python (`derivation.holds_back`), a page whose rows the store could not make holds nobody back: `Pages::behind`
+/// says which these are.
 pub fn current(reader: &Reader, search: &State) -> Result<(), Reason> {
     let derived = &search.derived;
     let meta = |key: &str| -> Result<Option<String>, Reason> {
@@ -593,7 +598,7 @@ pub fn current(reader: &Reader, search: &State) -> Result<(), Reason> {
     let (waiting, schema): (bool, Option<String>) = reader
         .conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM store_derivation_queue), \
+            "SELECT EXISTS(SELECT 1 FROM store_derivation_queue WHERE failed_code IS NULL), \
              (SELECT value FROM meta WHERE key = 'schema_version')",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -744,8 +749,15 @@ impl Run<'_> {
         if !search.graph.enabled {
             return Err(Reason::RegistrySkew);
         }
+        let behind = pages.behind()?;
+        if seeds.iter().any(|seed| behind.touches(seed)) {
+            return Err(Reason::DerivationBehind);
+        }
         let today = calendar_day(&search.today).ok_or(Reason::BadFrame)?;
         let reach = graph::Reach::read(reader, &search.graph, &search.units, today, seeds, |path| pages.recalled(path))?;
+        if behind.paths().any(|path| reach.reaches(path)) {
+            return Err(Reason::DerivationBehind);
+        }
         // The graph brings in only what the text lanes lack, so whether they hold the page must be known.
         if lane.edge().any(|path| reach.reaches(path) && !bm25.contains(path)) {
             return Err(Reason::VectorLane);
@@ -854,13 +866,15 @@ impl Run<'_> {
         if query.full && !selected.iter().all(|held| lane.states(&held.path) && clip.states(&held.path)) {
             return Err(Reason::VectorLane);
         }
-        let scored =
-            |lane: &Lane| lane.ranking.iter().zip(1..).map(|(path, at)| (path.clone(), (at, lane.best[path].1))).collect();
+        let scored = |lane: &Lane| -> Result<HashMap<String, (i64, f32)>, Reason> {
+            let row = |path: &String| lane.best.get(path).ok_or(Reason::VectorLane);
+            lane.ranking.iter().zip(1..).map(|(path, at)| Ok((path.clone(), (at, row(path)?.1)))).collect()
+        };
         let ranks = Ranks {
             bm25: places(bm25),
             keyword: places(keyword),
-            vector: scored(lane),
-            clip: scored(clip),
+            vector: scored(lane)?,
+            clip: scored(clip)?,
             expansion,
         };
         Ok((selected, ranks))
@@ -971,7 +985,7 @@ impl Run<'_> {
         }
         let Some((source, held)) = lifted else { return Ok(()) };
         // `transcript_passages.preferred_position`
-        let links = links::Links::new(self.reader, self.pages.silence()?, &self.search.passages);
+        let links = links::Links::new(self.reader, self.pages.silence()?, self.pages.behind()?, &self.search.passages);
         let at = selected.iter().position(|held| held.path == *source);
         let mut to = at.unwrap_or(selected.len()).min(NEUTRAL - 1);
         for (above, note) in selected[..to].iter().enumerate() {
@@ -999,7 +1013,7 @@ impl Run<'_> {
     ) -> Result<(), Reason> {
         let Run { reader, search, pages, meaning, .. } = *self;
         let Some(meaning) = meaning else { return Ok(()) };
-        let links = links::Links::new(reader, pages.silence()?, &search.passages);
+        let links = links::Links::new(reader, pages.silence()?, pages.behind()?, &search.passages);
         let returned = selected.len().min(self.query.shown);
         let mut notes = Vec::new();
         let mut shown = Vec::new();
@@ -1219,7 +1233,7 @@ impl Run<'_> {
         // A vault without collections says nothing of citations.
         let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
         let citations = if kept { Some(Citations::open(reader.conn, reader.control)?) } else { None };
-        let mut links = links::Links::new(reader, pages.silence()?, &search.passages);
+        let mut links = links::Links::new(reader, pages.silence()?, pages.behind()?, &search.passages);
         let linking: Vec<_> =
             selected.iter().map(|held| (held.path.as_str(), &*held.page, held.stored.attributed)).collect();
         let pointed = search.pictures.attach(reader, pages, &links, &linking)?;
@@ -1417,6 +1431,9 @@ impl Run<'_> {
                     whole: false,
                 });
             }
+        }
+        if !pages.behind()?.is_empty() {
+            reply.push(("notice".to_owned(), J::str(&search.behind)));
         }
         let step = if count == 0 { Some(Moves::step(&search.moves.miss)?) } else { own.or(linked) };
         if let Some(step) = step {

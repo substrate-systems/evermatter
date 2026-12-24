@@ -249,7 +249,10 @@ pub(crate) struct Sources {
     /// `source_corrections.receipt_root`: a replaced Source has a receipt here, named by its id.
     pub(crate) corrections: String,
     /// The ends of the names of the folders that hold further pages of one original: its parts and its frames.
-    pub(crate) beside: Vec<String>,
+    pub(crate) parts: String,
+    pub(crate) frames: String,
+    /// `raw_protection.PREFIX`: the start of the name of a file or a folder that raw protection marks.
+    pub(crate) protected_prefix: String,
     /// `preserve._EXTRACTED_HEADING`, the start of the text that a read cuts into windows.
     extracted: String,
     /// `extraction_parts.WINDOW_CHARS`.
@@ -1087,7 +1090,7 @@ impl Reader<'_> {
     /// The derivation backlog is one the port reads: every waiting page records the id it claims
     /// (`derivation.claimants`, vault_store/derivation.py:197), and no more wait than
     /// `UNDERIVED_CAP`, past which Python refuses a read by id.
-    fn backlog_readable(&self) -> Result<(), Reason> {
+    pub(crate) fn backlog_readable(&self) -> Result<(), Reason> {
         if !self.has_column("store_derivation_queue", "claim")? {
             return Err(Reason::DerivationBehind);
         }
@@ -1353,7 +1356,7 @@ impl Reader<'_> {
                 .map_err(self.fail(Reason::StoreError))?;
             // A page that was deleted waits too, with no bytes.
             let Some(body) = body else { continue };
-            match loose::title_of_bytes(&path, &body) {
+            match loose::title_of_bytes(&path, &body, &|| !self.control.late())? {
                 Title::Key(key) if key == wanted.title => {
                     titled.insert(path.clone());
                 }
@@ -2141,7 +2144,8 @@ mod tests {
                 "ref_prefix": "evermatter://memory/",
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
-            "sources": {"corrections": "/none", "beside": [".parts"], "extracted": "## Extracted text", "window": 5, "passage": 3,
+            "sources": {"corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
+                        "extracted": "## Extracted text", "window": 5, "passage": 3,
                         "ends": ["<!-- notes -->", "<!-- artifact -->"], "withheld": "<!-- low -->",
                         "readings": {"open": "## Readings\n\n```json\n", "close": "\n```\n", "note": "Left out."},
                         "ocr_text": "ocr-v1:"},
