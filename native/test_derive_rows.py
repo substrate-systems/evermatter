@@ -236,6 +236,10 @@ def engine(tmp_path_factory) -> Path:
     return target / "debug" / "evermatter-read"
 
 
+#: How many pages of a generated vault the engine may leave to Python.
+REFUSED = 40
+
+
 @pytest.fixture(scope="module")
 def derived(tmp_path_factory) -> tuple[Path, Path]:
     """A generated vault's rows as Python derives them, and the inputs that the engine takes."""
@@ -253,27 +257,41 @@ def pythons_rows(work: Path, pages: int, seed: int, named: dict[str, str | None]
     return store, inputs
 
 
-def compared(engine: Path, store: Path, inputs: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([engine, "derive", "--store", store, "--inputs", inputs], capture_output=True, text=True)
+def compared(engine: Path, store: Path, inputs: Path, refused: int = 0) -> subprocess.CompletedProcess[str]:
+    asked = [engine, "derive", "--store", store, "--inputs", inputs, "--refused-at-most", str(refused)]
+    return subprocess.run(asked, capture_output=True, text=True)
 
 
 def test_every_row_equals_pythons(engine, derived):
     """A page that Rust reads differently would change search, units and links once Rust writes them."""
-    result = compared(engine, *derived)
+    result = compared(engine, *derived, REFUSED)
+    print(result.stdout)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "\npage rows with another time than the stored page 0\n" in result.stdout
+
+
+def test_a_run_that_leaves_more_pages_out_than_stated_is_no_proof(engine, tmp_path):
+    """Catches a comparison that ends well because the engine refused the pages, and so compared nothing."""
+    named = {f"_Schema/Kept rules {number}.md": "# Kept rules\n\nSee [[Pier-nine]].\n" for number in range(3)}
+    made = pythons_rows(tmp_path, 0, 1, named)
+    said = {allowed: compared(engine, *made, allowed) for allowed in (3, 2, 0)}
+    assert {allowed: result.returncode for allowed, result in said.items()} == {3: 0, 2: 1, 0: 1}, said[3].stdout + said[3].stderr
+    assert "\nrefused 3, and at most 2 may be\n" in said[2].stdout
 
 
 def test_every_row_equals_pythons_after_the_linked_pages_moved(engine, tmp_path):
     """An edge that keeps the page a short link named before would show a note under a page that is gone, or not at all
     under the one that came. The engine also says whether the keys of a moved page find every link to it."""
-    result = compared(engine, *pythons_rows(tmp_path, 120, 1, MOVED))
+    result = compared(engine, *pythons_rows(tmp_path, 120, 1, MOVED), REFUSED)
+    print(result.stdout)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_every_row_equals_pythons_where_the_vaults_root_holds_the_pages(engine, tmp_path):
     """No text shows there that a path is a full one, so a claim that Rust cuts to the full path would leave a page open
     that cites a private one."""
-    result = compared(engine, *pythons_rows(tmp_path, 120, 1, managed=""))
+    result = compared(engine, *pythons_rows(tmp_path, 120, 1, managed=""), REFUSED)
+    print(result.stdout)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -315,7 +333,7 @@ def test_a_page_whose_names_python_reads_by_another_rule_is_refused_by_name(engi
         "Notes/Plain page.md": ("---\ntype: insight\n---\n# Plain page\n\nIt has a collection_id and an exomem_view.\n", None),
     }
     store, inputs = pythons_rows(tmp_path, 0, 1, {path: text for path, (text, _) in named.items()})
-    asked = [engine, "derive", "--store", store, "--inputs", inputs, "--show"]
+    asked = [engine, "derive", "--store", store, "--inputs", inputs, "--refused-at-most", "4", "--show"]
     result = subprocess.run(asked, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     said = dict(re.findall(r"^refused .*?((?:_Schema|Notes)/.+?\.md): (.+)$", result.stdout, re.MULTILINE))
@@ -333,7 +351,7 @@ def test_a_store_whose_rows_follow_another_category_limit_is_pythons(engine, tmp
     store, inputs = pythons_rows(tmp_path, 1, seed=1)
     with closing(sqlite3.connect(store)) as conn, conn:
         conn.executemany("INSERT INTO store_meta(key, value) VALUES (?, ?)", marks.items())
-    result = compared(engine, store, inputs)
+    result = compared(engine, store, inputs, REFUSED)
     assert result.returncode == (0 if is_derived else 2), result.stdout + result.stderr
     assert is_derived or "another limit on the categories" in result.stderr
 
@@ -348,7 +366,7 @@ def test_a_raised_limit_asks_for_the_mark_and_then_takes_the_longer_list(engine,
     assert compared(engine, store, inputs).returncode == 2, "the rows of this store are still those of the lower limit"
     with closing(sqlite3.connect(store)) as conn, conn:
         conn.execute("INSERT INTO store_meta(key, value) VALUES ('vault_store_category_limit', '32')")
-    result = compared(engine, store, inputs)
+    result = compared(engine, store, inputs, REFUSED)
     assert result.returncode == 1, result.stdout + result.stderr
     units = next(line for line in result.stdout.splitlines() if line.startswith("semantic_units ")).split()
     counts = dict(zip(units[1::2], map(int, units[2::2]), strict=True))
@@ -371,5 +389,5 @@ def test_a_changed_row_is_found(engine, derived, tmp_path, change):
     copy.write_bytes(store.read_bytes())
     with closing(sqlite3.connect(copy)) as conn, conn:
         assert conn.execute(change).rowcount == 1
-    result = compared(engine, copy, inputs)
+    result = compared(engine, copy, inputs, REFUSED)
     assert result.returncode == 1, result.stdout + result.stderr

@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "benchmarks"))
 
 from hard_kill import KILLED  # noqa: E402
+from test_derive_rows import compared  # noqa: E402
+from test_derive_rows import engine as read_engine  # noqa: E402, F401
 from test_managed_collections_migration import coordinator_url  # noqa: E402, F401
 from test_store_save_settling import (  # noqa: E402, F401
     NOTE,
@@ -301,6 +303,38 @@ def test_a_store_whose_rows_follow_another_category_limit_is_pythons_to_save(tem
             with Process("core", root, url) as process:
                 said = process.ask("core", "none", save_protocol.new_token(), None, *call)
             assert "revision" in said if is_saved else said == {"refused": "store_schema"}, (marks, said)
+
+
+def test_the_edges_of_stored_relationships_are_those_that_python_writes(template, read_engine, tmp_path):  # noqa: F811
+    """Catches a save that leaves a page without the edge of a relationship that the store holds beside its text, or with
+    another one, and a comparison of rows that does not look at these edges."""
+    of_stored = "FROM graph_edges WHERE edge_key LIKE 'stored:%'"
+    with arranged(template) as (root, url):
+        with serve(root, url) as service:
+            for number, relation in enumerate(("supports", "contradicts")):
+                call = {**OBSERVE[1], "text": f"Kelp was counted on day {number}.",
+                        "links": [{"relation": relation, "page": "Lighthouse keeper roster"}]}
+                assert refusal(service.ask("call", OBSERVE[0], call, f"kelp-{number}")) is None
+            assert service.ask("settle")
+        store = root / "state" / state_paths.vault_state_key(root / "vault") / connection.STORE_FILENAME
+        copy, inputs = tmp_path / "store.sqlite", tmp_path / "inputs.json"
+        with closing(sqlite3.connect(store)) as held, closing(sqlite3.connect(copy)) as copied:
+            held.backup(copied)
+        subprocess.run([sys.executable, ROOT / "native/read-engine/tools/derive_inputs.py", "--vault", root / "vault",
+                        "--store", copy, "--out", inputs], check=True,
+                       env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "EVERMATTER_STATE_ROOT": str(root / "state")})
+        with closing(sqlite3.connect(copy)) as copied:
+            (edges,), = copied.execute(f"SELECT count(*) {of_stored}").fetchall()
+        assert edges == 2
+
+        equal = compared(read_engine, copy, inputs)
+        print(equal.stdout)
+        assert equal.returncode == 0, equal.stdout + equal.stderr
+        with closing(sqlite3.connect(copy)) as copied, copied:
+            copied.execute(f"DELETE FROM graph_edges WHERE edge_key = (SELECT min(edge_key) {of_stored})")
+        lost = compared(read_engine, copy, inputs)
+        assert lost.returncode == 1, lost.stdout + lost.stderr
+        assert re.search(r"^graph_edges .* unequal +1 +extra 1$", lost.stdout, re.MULTILINE), lost.stdout
 
 
 def test_the_engine_writes_the_schema_that_python_writes():

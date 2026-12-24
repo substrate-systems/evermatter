@@ -188,5 +188,6 @@ pub fn derive(
     rows.extend(page.graph(catalogue)?);
     rows.extend(page.lineage(&rows, catalogue)?);
     rows.extend(page.scopes(catalogue)?);
+    rows.extend(page.stored_edges(catalogue)?);
     Ok(rows)
 }
