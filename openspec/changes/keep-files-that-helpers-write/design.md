@@ -59,11 +59,9 @@ A path in a report is resolved against the helper's `cwd`. A bare file name is a
 
 Three rules keep the check exact:
 
-1. **In the main reply, a path inside a fenced code block does not count.** The assistant shows commands, code and examples there, and the files in them are often not its results. A line in the block that is only a path stays, also with spaces in it or behind a bullet or a quotation mark, because an assistant also lists its results in a block: a path alone on its line counts, `cat <path>` does not. A fence is a line that starts with three or more backticks or tildes, at any indentation and also behind the marker of a list item or a quotation. It ends at a matching fence at any indentation. A fence that never closes hides nothing, because a needless name costs less than a lost report. A path in inline backticks still counts, because an assistant often names its result that way. A helper's report is read whole, because helpers often list their files in a fence.
+1. **In the main reply, a path inside a fenced code block does not count.** The assistant shows commands, code and examples there, and the files in them are often not its results. A line in the block that is only a path stays, also behind a bullet or a quotation mark, because an assistant also lists its results in a block: a path alone on its line counts, `cat <path>` does not. With spaces in it, only a full path counts, because `cat notes.md` looks like a relative path with a space. A fence is a line that starts with three or more backticks or tildes, at any indentation and also behind the marker of a list item or a quotation. It ends at a matching fence at any indentation. A fence that never closes hides nothing, because a needless name costs less than a lost report. A path in inline backticks still counts, because an assistant often names its result that way. A helper's report is read whole, because helpers often list their files in a fence.
 2. **In the main reply, only the named files count, not the files beside them.** The assistant that wrote a file for the person names it. What lies beside it is often the person's own. A bare name still resolves in a folder that the same reply names.
 3. **In every report, a file that was created before the session started does not count.** An assistant that adds a line to an old log, ledger or settings file changed it but did not produce it. The start is the first time in the main transcript, also for a helper's report, because a helper can finish a file that the main conversation began. Python gives the creation time on macOS and Windows. On Linux the hook asks the system call `statx` through `ctypes`, so it needs no new package. When the creation time is unknown or the call fails, the file counts, because a needless name costs less than a lost report.
-
-A stored report from a hook before these rules does not say whose it is. It is read as a helper's report.
 
 A path that starts with two slashes or backslashes, or with a device prefix, is dropped before the hook looks at it. To look at a network path contacts its host, on Windows with the person's sign-in. A local link or a mapped drive that leads to a network share is followed like a local folder.
 
@@ -87,6 +85,7 @@ There is no list of file types and no list of words.
 | A report that nothing names, with no named neighbour of its type. | Not kept and not mentioned, as today. |
 | A report that names only the folder of its files. | Not mentioned. A folder alone does not say which of its files are results. |
 | A path with spaces that stands in a sentence without double quotes or backticks. | Not mentioned, unless a neighbour of its type is named. |
+| A line of a code block in the main reply that is only a path, but relative with a space, in quotes with a space, behind a number, or with a space before a hyphen, a slash or a tilde. | Not mentioned, unless a helper's report covers it. |
 | A file on a network path. | Not mentioned. |
 | A file that the main reply names between a code block that Markdown ends without a closing line, such as one in a quotation, and a later code block. | Not mentioned, unless a helper's report covers it. |
 | A file that the main reply names only inside a longer line of a code block, or that lies beside a file it names. | Not mentioned, unless a helper's report covers it. |
@@ -151,7 +150,7 @@ All three cases met their condition. The runs came before later edits: "secrets"
 
 The adoption requirement is changed, not given an exception. It covers a file handed to the user, and a helper's report that the work rests on. A file inside a git working tree and an edit to the user's own file stay out. The old rule left out every file in the user's workspace, which would also leave out a report in a plain folder there.
 
-Three served texts still say the old rule: `references/engagement.md` and `references/write-scope.md` of the skill, and `_ADOPTION_TRIGGER` in `prominence.py`, which goes into `capture_policy` and the instructions of `balanced` and `maximal`. A client with only the connector reads the third. This release leaves all three as they are. The rule itself binds every client now. Until the sentence is served, only the reminder on Claude Code tells the agent the new one. Task 4.6 ends that, and this change stays open until then.
+Three served texts still say the old rule: `references/engagement.md` and `references/write-scope.md` of the skill, and `_ADOPTION_TRIGGER` in `prominence.py`, which goes into `capture_policy` and the instructions of `balanced` and `maximal`. A client with only the connector reads the third. This release leaves all three as they are. The rule is meant for every client. So far only the reminder on Claude Code tells an agent the new one. Task 4.6 ends that, and this change stays open until then.
 
 ## Alternatives rejected
 

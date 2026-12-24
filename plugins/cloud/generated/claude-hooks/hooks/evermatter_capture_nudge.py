@@ -45,8 +45,8 @@ blocked, and the UserPromptSubmit hook (`evermatter_retrieve_nudge.py`) adds the
 that session's next prompt, once, if it is under 6 hours old. The episode ask below
 blocks in both modes.
 
-Headless runs. In `claude -p` and the Agent SDK the hook asks nothing, because the caller gets only the last message
-and a turn that goes on would replace its answer. EVERMATTER_CAPTURE_NUDGE_HEADLESS=1 asks there too.
+Headless runs. In `claude -p` the hook asks nothing, because its result holds only the last message and a turn that
+goes on would replace the answer. EVERMATTER_CAPTURE_NUDGE_HEADLESS=1 asks there too.
 
 Episode ask. Every K substantive turns (K and a cooldown by prominence,
 `_EPISODE_ASK_PRESETS`; EVERMATTER_EPISODE_ASK_TURNS / EVERMATTER_EPISODE_ASK_COOLDOWN_SEC
@@ -510,11 +510,11 @@ def _delivery() -> str:
 
 
 def _headless() -> bool:
-    """Whether Claude Code runs for a program (`claude -p`, the Agent SDK). It returns only the last message there, so
-    a turn that goes on after its answer replaces that answer. The client reserves the prefix `sdk-` for such runs."""
+    """Whether this is `claude -p`. Its result holds only the last message, so a turn that goes on after its answer
+    replaces that answer. A program on the Agent SDK receives every message, so it keeps the checks."""
     return (
         _hook_client() == "claude"
-        and os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-")
+        and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli"
         and os.environ.get("EVERMATTER_CAPTURE_NUDGE_HEADLESS") != "1"
     )
 

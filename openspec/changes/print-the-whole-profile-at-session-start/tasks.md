@@ -4,7 +4,7 @@ Tests come before the code they cover. All fixtures use invented products and li
 
 - [x] 1.1 Build the path and the `--session-profile` entry in their simplest form. Against a service on a copy of a real store and under ordinary load, time 40 starts of a bound project. Each start runs both entries at the same moment. Take `ready_ms` and the time from outside, from the start of the process to its print.
 - [x] 1.2 Go on only when at least 38 of 40 print the whole profile in under one second on the outside clock. Otherwise name the slowest part and report.
-- [ ] 1.3 Confirm on Claude Code and on Codex that the agent receives the text of both entries, each under its own cap.
+- [ ] 1.3 Confirm on Claude Code and on Codex that the agent receives the text of both entries, each under its own cap. Claude Code: done with a real model. Codex: the client sends both texts whole; a real model has not read them yet.
 
 ## 2. Service
 
@@ -34,3 +34,4 @@ Tests come before the code they cover. All fixtures use invented products and li
 - [x] 6.1 Add one file under `user-notes/`.
 - [ ] 6.2 Run the OpenSpec strict gate, the public-artifact gate and the changed test modules, and get the blind review.
 - [ ] 6.3 After the release, read the last 20 `session profile` rows per client whose outcome is not `none`. Report the complete starts under one second, the misses by outcome, and the number of `none` rows beside them. In the client's transcripts, compare the printed product with the folder of each of these starts. Then archive this change.
+- [ ] 6.4 Open the change that brings the whole profile through `recall_context`, for clients without hooks, and name it here. It waits for the engine port of that reply.

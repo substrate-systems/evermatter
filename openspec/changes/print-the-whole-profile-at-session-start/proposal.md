@@ -18,9 +18,13 @@ No existing reply changes. `recall_context`, its REST path and the connector ret
 
 ## Not in this change
 
-What an agent gets from its own `recall_context` call stays as it is: which profile leads there, its size, and how repeats are handled. Chat apps have no session-start hook, so they depend on that part. It changes a reply that is being ported to another engine, and it gets its own change together with that port.
+What an agent gets from its own `recall_context` call stays as it is: which profile leads there, its size, and how repeats are handled. Chat apps have no session-start hook, so they depend on that part. It changes a reply that is being ported to another engine, and it gets its own change together with that port. Task 6.4 keeps this change open until that change exists, because the connector alone must bring the whole profile and the hook only reinforces it.
 
 The self-hosted plugin has no session-start entry today and makes no recall request until the person switches that on. It stays as it is.
+
+## Overlap with an active change
+
+`deliver-session-context-at-session-start` requires that the session context holds every profile line. The start entry now leaves out the lines that the profile entry printed, so both texts together hold them. That change archives first, and this one then refreshes the requirement.
 
 ## Capabilities
 
@@ -35,4 +39,4 @@ None.
 
 ## Impact
 
-`domain_profiles.py`, `server_rest.py`, a guard for the new path in `governance/egress.py`, the retrieve hook with its generated copies, and `install_hook.py`. No tool, tool argument or stored value changes. An old hook works with the new service, and a new hook works with an old service.
+`domain_profiles.py`, `commands.py`, `session_units.py`, `vocabulary_topics.py`, `project_keys.py`, `context_catalogue.py`, a guard for the new path in `governance/egress.py`, the retrieve hook with its generated copies, and `install_hook.py`. No tool, tool argument or stored value changes. An old hook works with the new service, and a new hook works with an old service.

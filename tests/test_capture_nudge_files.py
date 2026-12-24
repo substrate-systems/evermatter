@@ -731,7 +731,7 @@ def test_a_file_beside_one_that_only_the_reply_names_is_not_listed(session: Sess
     assert "report.md" in reply and "scratch.md" not in reply
 
 
-@pytest.mark.parametrize("entry, override, asked", [("sdk-cli", "", False), ("sdk-py", "", False), ("sdk-cli", "1", True),
+@pytest.mark.parametrize("entry, override, asked", [("sdk-cli", "", False), ("sdk-cli", "1", True), ("sdk-py", "", True),
                                                     ("cli", "", True), ("claude-vscode", "", True)])
 def test_a_headless_run_keeps_its_answer(session: Session, entry: str, override: str, asked: bool) -> None:
     """The caller of `claude -p` gets the last message only, so no check may add one."""

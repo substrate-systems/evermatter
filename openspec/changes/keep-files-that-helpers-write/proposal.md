@@ -23,8 +23,9 @@ Four rules cause this together:
 - **A file inside a git working tree is never named**, tracked or not, because every coding helper creates files there. Research reports that helpers write into a repository are still lost to memory.
 - A folder whose git directory lives elsewhere, such as a home folder with a dotfiles repository, does not look like a working tree. To detect it, the hook would have to run git. Hidden files and folders are left out, which covers most of such a tree.
 - Only Claude Code has the check. This change alters no served skill or reply text. The changed adoption rule binds the agent on every client, and the hook only reinforces it. Until the served skill and the served instructions say the rule, an agent on another client is told the old one, so task 4.6 keeps this change open.
+- A run of `claude -p` has no file check, because `one-quiet-capture-check` lets no Stop continue its turn. Reports of its helpers are not mentioned there.
 - A report that names only the folder of its files ("all three are in this folder") gives no reminder.
-- A path with spaces that stands in a report without double quotes or backticks is not recognised. A file on a network path is never looked at.
+- A path with spaces that stands in a sentence without double quotes or backticks is not recognised, and neither are some paths with spaces in a code block (see the design). A file on a network path is never looked at.
 
 Not in this change: a new hook registration, a new server operation and a new upload route.
 
@@ -39,4 +40,3 @@ Not in this change: a new hook registration, a new server operation and a new up
 
 - Specs: `agent-bootstrap-contract` (eight added requirements) and `generated-artifact-adoption` (one modified, one added).
 - Code: `src/evermatter/_hooks/evermatter_capture_nudge.py`, a few lines in `evermatter_tool_result.py` and `evermatter_retrieve_nudge.py` beside it, and the generated plugin copies.
-- Size: about 360 added lines of hook code, comments and blank lines included, and about 730 lines of tests and cases.

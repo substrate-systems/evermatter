@@ -8,7 +8,7 @@ The client applies its text cap of 10,000 to each hook entry. The saving policy,
 
 ## Goals / Non-Goals
 
-Goals: in Claude Code and Codex, every live line of the session's product reaches the agent at each session start, and the profile is ready in under one second for 19 of 20 starts. No gap is silent. Each start is countable from real use.
+Goals: in Claude Code and Codex, with the hooks installed in native activation mode, every live line of the session's product reaches the agent at each session start, and the profile is ready in under one second for 19 of 20 starts. No gap at a session start is silent. Each start is countable from real use.
 
 Non-goals: the agent's own recalls and the chat apps (see the proposal); how long the client waits for the rest of the session context; the hook that runs when a session switches repository; any change to who may see a line.
 
@@ -32,7 +32,7 @@ A failure is never `none`. A pending page of a further bound product or of a par
 Each profile holds `domain`, `label`, `role` (`product` or `parent`), `pages`, `lines`, `live`, `omitted` and `unreadable`. A line keeps `ref`, `categories`, `text` and `review_due` as today.
 
 - `live` is the number of lines that this caller may see, and `omitted` those the ceiling cut. A profile that is only named has null for both.
-- `unreadable` counts the page's units with a parser error. A caller without unrestricted source access gets null, because the count could reveal a hidden line. Ordinary bullets are not counted: they are no lines.
+- `unreadable` counts the page's units with a parser error. A sentence that goes on in a second row counts here too. A caller without unrestricted source access gets null, because the count could reveal a hidden line. Ordinary bullets are not counted: they are no lines.
 - Archived, superseded and expired lines stay out, as today.
 
 The route has its own compile function. It shares the reading and the admission with `compile_block` but not its size rule or its cache key, so every existing reply keeps its bytes. A test compares the replies before and after.
@@ -59,7 +59,7 @@ The text has the framing sentence, one line per profile line without a reference
 
 The `--session-start` entry reads that file just before it prints, and leaves out the profiles of the domains that were printed after its own start. If both print at the same moment, the profile appears twice, which is harmless. If the profile entry fails, meets an old service (404) or ends early, the packet's profile is printed as today. That fallback also says how many lines it leaves out and names the page: `omitted` is in the packet already.
 
-The entry stores no continuity token. When the packet times out as well, the first prompt's fetch brings the shorter profile block once more, as today. The other entry stores a level that was saved as `off` in the service, so this entry obeys it from the next start.
+The entry stores no continuity token. When the packet times out as well, the first prompt's fetch brings the shorter profile block once more, as today. That block does not say what it leaves out. The other entry stores a level that was saved as `off` in the service, so this entry obeys it from the next start.
 
 Rejected: *both requests in one entry*. It needs no file and no second registration, but one text cap would have to hold the policy, the profile and everything else. *A cached profile on the client*, which copies vault text outside the service's access rules.
 
@@ -86,9 +86,9 @@ Each run of the entry that had a lane writes one `session profile` row, also whe
 | `ready_ms` | from the entry's first statement until the answer was held; null without an answer |
 
 - `complete` means that shown equals live and `unreadable` is 0 or null. A page with a broken line is `cut`, because a goal may be in it. `complete` in under one second meets the mark. `cut`, `unavailable`, `timeout`, `no_path` and `failed` are misses.
-- `none` is reported beside the mark: no product was known.
+- `none` is reported beside the mark. No product was known, or the product has no profile, or the header of its page is broken. So such a miss is not in the mark.
 - `off` and a run without a lane write no row.
-- A run that the client stops leaves no row. The number of `session start` rows of the same client shows whether that happens often.
+- A run that the client stops leaves no row. The number of `session start` rows of the same client, without those that say `session=none`, shows whether that happens often.
 - `ready_ms` does not hold the start of the interpreter. Task 1 measures that part from outside.
 - No row can say that the product was the wrong one. Task 6.3 compares the printed product with the session's folder in the client's own transcripts.
 
@@ -98,6 +98,8 @@ No row holds a domain, label, reference or text, or a hash of one. An unread cou
 
 - **A second request and a second process per start.** The client already waits for the slower entry.
 - **A profile longer than the ceiling.** The first lines arrive, with the count and the page.
+- **Codex counts its text cap in bytes.** A letter outside the Latin alphabet takes two to four bytes, so on Codex such a profile is cut well before the ceiling of 8,000 characters. The count and the page say so.
+- **An own budget is not kept here.** A person who set `domain_profile_max_chars` to a small number still gets up to 8,000 characters at a start. Only 0 switches the profile off. The setting sizes the block of a recall, and a start that shows a part is the fault that this change ends.
 - **A page whose header is broken.** Once such a page is read, nothing says any more that it is a profile, so the reply is `none` or lacks it. The same holds for an ordinary page that is being turned into a profile, until it is read again. Counting every unread page would make `unavailable` the answer in each folder without a profile.
 - **The order of the products.** The repository touched last comes first, then the folder. A new session has touched none, so its folder decides. After a compaction the last work decides.
 - **What a whole profile does to an agent's work is not shown by the code.** Task 5 checks it on a real model before the merge.

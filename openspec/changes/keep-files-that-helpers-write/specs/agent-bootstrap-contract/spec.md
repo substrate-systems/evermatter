@@ -26,7 +26,7 @@ A client hook SHALL count a file as kept only when a reply proves it: a stored f
 
 ### Requirement: The Stop hook learns of files from reports
 
-On Claude Code, at the levels `balanced` and `maximal`, the Stop hook SHALL look for files that this session's work produced and that are not proven kept. It SHALL learn of them from the last message of each helper or workflow helper that finished since the last look, and from the reply of the main conversation. It SHALL NOT depend on which tool wrote a file or carried a report. While the client reports a running helper or workflow, the hook SHALL send no file check.
+On Claude Code outside headless runs, at the levels `balanced` and `maximal`, the Stop hook SHALL look for files that this session's work produced and that are not proven kept. It SHALL learn of them from the last message of each helper or workflow helper that finished since the last look, and from the reply of the main conversation. It SHALL NOT depend on which tool wrote a file or carried a report. While the client reports a running helper or workflow, the hook SHALL send no file check.
 
 #### Scenario: Helpers wrote reports and the conclusions were saved
 
@@ -84,7 +84,7 @@ A file that a report names SHALL count when it is regular, not empty and within 
 
 ### Requirement: The file check leaves out shown and older files
 
-In the main reply, a path inside a fenced code block SHALL NOT count unless it stands alone on its line. A code block of a list item or a quotation SHALL end at its closing line, at any indentation, so a path after it counts. A code block that never closes SHALL hide no path. A helper's report SHALL be read whole. In every report, a file that was created before the session started SHALL NOT count. A file whose creation time is unknown or cannot be read SHALL count.
+In the main reply, a path inside a fenced code block SHALL NOT count unless it stands alone on its line, without a space or as a full path. A code block of a list item or a quotation SHALL end at its closing line, at any indentation, so a path after it counts. A code block that never closes SHALL hide no path. A helper's report SHALL be read whole. In every report, a file that was created before the session started SHALL NOT count. A file whose creation time is unknown or cannot be read SHALL count.
 
 #### Scenario: The main reply names one file of several
 
@@ -130,11 +130,6 @@ In the main reply, a path inside a fenced code block SHALL NOT count unless it s
 
 - **WHEN** a report names a file that changed during the work, and its creation time is missing or the call for it fails
 - **THEN** the hook names it
-
-#### Scenario: A report was stored by an older hook
-
-- **WHEN** the session's list holds a waiting report that does not say whether it is the main reply
-- **THEN** the hook reads it as a helper's report
 
 ### Requirement: The file check is one short reminder with a full list
 
@@ -185,7 +180,7 @@ Files that only the main reply names SHALL continue a turn at most once per cool
 
 ### Requirement: The file check stays local and bounded
 
-The hook SHALL call no service for the file check. It SHALL look for proofs at every Stop, in all rows that the transcripts gained since its last look. It SHALL bound its time, and no older reminder SHALL wait beyond that bound. An unfinished look, also one that was killed, SHALL continue at the next Stop. A missing or unreadable transcript, or a list that cannot be written, SHALL give no file check and no error.
+The hook SHALL call no service for the file check. Outside headless runs it SHALL look for proofs at every Stop, in all rows that the transcripts gained since its last look. It SHALL bound its time, and no older reminder SHALL wait beyond that bound. An unfinished look, also one that was killed, SHALL continue at the next Stop. A missing or unreadable transcript, or a list that cannot be written, SHALL give no file check and no error.
 
 #### Scenario: The time limit ends a look
 
