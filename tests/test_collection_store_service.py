@@ -2294,8 +2294,11 @@ def test_an_adopter_finishes_a_routine_create(service, monkeypatch, tmp_path, lo
     adopter = adopt()
     try:
         _until(lambda: adopter.manager.status().get("collection_store", {}).get("status") == "admitted", seconds=60)
-        # The cutover names the collection in the marker before it clears the intent.
-        _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root))
+        # The cutover names the collection in the marker before it clears the intent, both under the vault boundary.
+        # This thread does not hold it, so it reads the marker only once the intent is gone: a read during the
+        # replacement is refused with IDENTITY_CHANGED.
+        _until(lambda: authority.PENDING_CREATE not in store_meta(root), seconds=60)
+        assert DAILY in routed(root)
         assert append(root, DAILY, "Daily row")["outcome"] == "committed"
     finally:
         adopter.stop(deadline=time.monotonic() + 60)

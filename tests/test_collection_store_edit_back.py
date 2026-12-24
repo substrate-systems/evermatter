@@ -1372,29 +1372,25 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
 
     root = served.root
     server = runtime._server(root)
-    release, ticked = threading.Event(), threading.Event()
+    release, queued, windowed = threading.Event(), threading.Event(), threading.Event()
     tick = runtime.StoreServer._views_tick
 
-    def one_tick_per_release(current):
-        if not release.is_set():
+    def ticks_until_the_window(current):
+        """No tick before the release, then ticks up to the one that reached its publication window."""
+        if not release.is_set() or windowed.is_set():
             return 0.05
-        release.clear()
         try:
             return tick(current)
         finally:
-            ticked.set()
+            if queued.is_set():
+                windowed.set()
 
-    def run_one_tick():
-        ticked.clear()
-        release.set()
-        assert ticked.wait(10), "the views tick did not run"
-
-    monkeypatch.setattr(runtime.StoreServer, "_views_tick", one_tick_per_release)
+    monkeypatch.setattr(runtime.StoreServer, "_views_tick", ticks_until_the_window)
     receipt = owner(root, "record_memory", action="append", collection=CID,
                     item={"title": "Stopped", "count": 1}, why="capture", response_detail="full")
     relative = receipt["diagnostics"]["operational"]["affected_paths"][0]
     until(lambda: store_rows(root, "SELECT state FROM projection_state WHERE path=?", (relative,)) != [])
-    queued, results = threading.Event(), []
+    results = []
     reconcile = CollectionWriter.reconcile_views
 
     def queue_a_request_mid_window(writer, **kwargs):
@@ -1411,9 +1407,13 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
         return result
 
     monkeypatch.setattr(CollectionWriter, "reconcile_views", queue_a_request_mid_window)
-    run_one_tick()
+    # A starved tick publishes its row without a stop. A store thread that gets no processor time for the
+    # starvation bound would turn the tick under test into one, so nothing starves here.
+    monkeypatch.setattr(runtime, "MAINTENANCE_DEFER_SECONDS", 3600.0)
+    monkeypatch.setattr(runtime, "VIEWS_POLL_DEFER_SECONDS", 3600.0)
+    release.set()
 
-    assert queued.is_set(), "the tick never reached its publication window"
+    assert windowed.wait(60), "no tick reached its publication window"
     if minimum is None:
         assert "projection_pending" not in results[0]["warnings"], "the window stopped before its first row"
         assert results[0]["examined"] >= 1
