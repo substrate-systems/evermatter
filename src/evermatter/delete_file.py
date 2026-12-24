@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     held_fs,
     media_bindings,
     media_types,
@@ -224,13 +225,10 @@ def _delete_file_local(
             evicted_original = originals.original_state(vault_root, abs_path)
         except (VaultPathError, reserved_paths.ReservedPathLeafError):
             raise DeleteFileError(code=e.code, reason=e.reason) from None
-        from .governance import egress
-
-        visible = egress.restricted_release_filter(vault_root)
         # A store records every evicted original it holds; only a digest-addressed one has no record.
         addressed = originals.digest_addressed(vault_root, abs_path, snapshot=evicted_original) is not None
         if (not addressed and (store_writer is not None or evicted_original.state != "evicted")) or (
-            visible is not None and not visible(rel_path)
+            not originals.caller_may_see(vault_root, rel_path)
         ):
             raise DeleteFileError(code=e.code, reason=e.reason) from e
     if store_writer is not None and evicted_original is None:
@@ -278,6 +276,9 @@ def _delete_file_local(
             lifecycle.assert_not_protected(vault_root, filing_path)
     except lifecycle.LifecycleError as error:
         raise DeleteFileError(code=error.code, reason=error.reason, details=error.details) from error
+
+    if (protected := access.writable_reason_among(vault_root, filing_paths)) is not None:
+        raise DeleteFileError("READONLY_PROTECTED", protected)
 
     # Trash items can't be re-trashed.
     below = managed_split(rel_path)

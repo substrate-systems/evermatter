@@ -11115,8 +11115,19 @@ def write_target_withheld(
     writer learning a withheld page exists, or changing it, by naming it. When
     it fires wrongly the writer cannot edit a page it could not read either;
     that writer pays, and the owner never does (`False` for the owner and on
-    an ungoverned vault).
+    an ungoverned vault), with one exception: a page in an `excluded` folder
+    of `_access.yaml` is absent for every caller, as it is for every read.
     """
+    from .. import access
+
+    rel = str(rel_path or "").replace("\\", "/").strip().lstrip("/")
+    if rel and access.refuse_if_excluded(Path(vault_root), rel):
+        from ..vault_store import read as store_read
+
+        try:
+            return store_read.holds_file(Path(vault_root), rel)
+        except OSError:
+            return True
     # A bound store filters the owner's walk too (it leaves out the trash, for one); that view
     # withholds nothing from the owner.
     if not caller_restricted(vault_root, principal=principal, purpose=purpose):
@@ -11124,7 +11135,6 @@ def write_target_withheld(
     keep = restricted_release_filter(vault_root, principal=principal, purpose=purpose)
     if keep is None:
         return False
-    rel = str(rel_path or "").replace("\\", "/").strip().lstrip("/")
     from ..vault_store import read as store_read
 
     try:

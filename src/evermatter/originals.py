@@ -882,10 +882,13 @@ def caller_may_see(vault: Path, relative: str) -> bool:
     """Whether a door that moves an original with no file at its path may show it to this caller.
 
     A bound store filters the owner's walk too (it leaves out the trash); a door withholds nothing
-    from the owner, as `egress.write_target_withheld` decides.
+    from the owner but an `excluded` folder, as `egress.write_target_withheld` decides.
     """
+    from . import access
     from .governance import egress
 
+    if access.refuse_if_excluded(vault, relative):
+        return False
     if not egress.caller_restricted(vault):
         return True
     visible = egress.restricted_release_filter(vault)

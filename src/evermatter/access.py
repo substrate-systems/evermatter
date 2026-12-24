@@ -31,7 +31,7 @@ import hashlib
 import json
 import logging
 import posixpath
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -680,6 +680,15 @@ def refuse_if_excluded(vault_root: Path, rel_path: str) -> bool:
     return access_tier(vault_root, rel_path) == TIER_EXCLUDED
 
 
+def writable_reason_among(vault_root: Path, rel_paths: Iterable[str]) -> str | None:
+    """The first refusal that `writable_reason` gives for one of the paths, from one read of the policy."""
+    _fingerprint, cfg, fail_closed = _policy_state(vault_root)
+    if not fail_closed and not cfg["excluded"] and not cfg["readonly"]:
+        return None
+    tiers = (TIER_EXCLUDED if fail_closed else tier_in(cfg, rel_path) for rel_path in rel_paths)
+    return next((reason for tier in tiers if (reason := _tier_refusal(tier)) is not None), None)
+
+
 def writable_reason(vault_root: Path, rel_path: str) -> str | None:
     """None if the path accepts ordinary writes; else a refusal reason.
 
@@ -687,7 +696,10 @@ def writable_reason(vault_root: Path, rel_path: str) -> str | None:
     is refused here too — those trees are written via `add`/`preserve`, not the
     general write tools — mirroring the existing append-only guard.
     """
-    tier = access_tier(vault_root, rel_path)
+    return _tier_refusal(access_tier(vault_root, rel_path))
+
+
+def _tier_refusal(tier: str) -> str | None:
     if tier == TIER_EXCLUDED:
         return "path is in an `excluded` tree (_access.yaml): not writable and not indexed"
     if tier == TIER_READONLY:

@@ -27,6 +27,7 @@ from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
 from . import (
+    access,
     capabilities,
     context_refs,
     held_fs,
@@ -1475,8 +1476,10 @@ def step_schemas() -> dict[str, dict[str, list[str]]]:
 
 
 def _guarded_text(vault_root: Path, path: str, *, stale: bool) -> tuple[str, str]:
-    """Read a lexical vault path through the shared no-follow descriptor guard."""
+    """Read a lexical vault path through the shared no-follow descriptor guard. An `excluded` page reads as absent."""
     try:
+        if access.refuse_if_excluded(vault_root, path):
+            raise FileNotFoundError(path)
         PathGuard.capture(vault_root, path, leaf_policy="stable")
         source, _guard = read_guarded_text(vault_root, vault_root / path)
     except PathGuardError as error:
@@ -1535,6 +1538,9 @@ def _read_page(
     except memory_refs.ReferenceError as error:
         raise _error(error.code, error.reason) from error
     path = normalize_target_path(path, field="work_item.path")
+    if (memory_id := memory_refs.parse_memory_ref(raw)) is not None and access.refuse_if_excluded(vault_root, path):
+        # The refusal below names the path, which the caller did not.
+        raise _error("REFERENCE_NOT_FOUND", f"memory id not found: {memory_id}")
     source, _digest_value = _guarded_text(Path(vault_root), path, stale=False)
     return path, source
 

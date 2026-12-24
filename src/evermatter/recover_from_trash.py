@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import (
+    access,
     graph_sync,
     held_fs,
     layout,
@@ -1111,6 +1112,9 @@ def _restore_destination(
                 f"OUT of trash; use `move_file` for trash-to-trash moves."
             ),
         )
+
+    if (protected := access.writable_reason(vault_root, restore_rel)) is not None:
+        raise RecoverError("READONLY_PROTECTED", protected)
 
     # Append-only / curated guards on the restore destination.
     append_only = in_append_only_tree(restore_rel)

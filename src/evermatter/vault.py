@@ -8815,6 +8815,8 @@ def resolve_under_vault(
         raise VaultPathError(code="INVALID_PATH", reason=reason)
 
     if refuse_withheld:
+        from . import access
+
         admit_write_target(vault_root, rel, resolved)
     if stored and (must_exist or must_be_file or must_be_dir):
         key = resolved.relative_to(vault_resolved).as_posix()
@@ -8825,7 +8827,8 @@ def resolve_under_vault(
         exists = is_file or is_dir
     if must_exist and (
         not (exists if stored else _path_exists(candidate))
-        or (refuse_withheld and _write_target_withheld(vault_root, resolved, vault_resolved))
+        or (refuse_withheld and (
+            _write_target_withheld(vault_root, resolved, vault_resolved) or access.refuse_if_excluded(vault_root, rel)))
     ):
         raise VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
     if must_be_file and (exists if stored else _path_exists(candidate)) and not (

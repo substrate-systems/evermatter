@@ -96,7 +96,8 @@ def path_withheld(vault_root: Path, relative: str) -> bool:
     """
     from .governance import egress
 
-    return egress.release_level_for_path_only(vault_root, relative) <= egress.LEVEL_NONE
+    return (access.refuse_if_excluded(vault_root, relative)
+            or egress.release_level_for_path_only(vault_root, relative) <= egress.LEVEL_NONE)
 
 
 def unreadable_or_absent(
