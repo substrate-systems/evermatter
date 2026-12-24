@@ -579,6 +579,133 @@ def test_a_process_that_missed_a_slip_takes_its_rules_from_the_one_that_saw_it(v
     assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
 
 
+def _as_process(cache: dict[str, access._Rules]) -> None:
+    """Go on as another process of the vault, which holds the rules that it read last."""
+    access._CACHE.clear()
+    access._CACHE.update(cache)
+    access._UNOPENED.clear()
+
+
+def _saved(config: Path, text: str) -> None:
+    config.write_text(text, encoding="utf-8")
+    _bump_signature(config)
+
+
+def test_the_same_broken_bytes_saved_again_open_no_folder(vault: Path) -> None:
+    """Catches a process that knows the broken bytes, writes its own rules over the wider kept ones, and opens a folder."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    broken, health = "excluded: [\n", "Knowledge Base/Health/secret.md"
+    config = _write_cfg(vault, "excluded: [Private]\n")
+    access.policy_fingerprint(vault)
+    _saved(config, broken)
+    access.policy_fingerprint(vault)
+    first = dict(access._CACHE)
+
+    _as_process({})
+    _saved(config, "excluded: [Private, Health]\n")
+    assert access.access_tier(vault, health) == access.TIER_EXCLUDED
+    _saved(config, broken)
+    assert access.access_tier(vault, health) == access.TIER_EXCLUDED
+
+    _as_process(first)
+    assert "Health" in access.bounded_policy_state(vault)[1]["excluded"]
+    assert access.access_tier(vault, health) == access.TIER_EXCLUDED
+    _restart()
+    assert access.access_tier(vault, health) == access.TIER_EXCLUDED
+
+
+def test_one_request_keeps_its_rules_when_another_process_keeps_wider_ones(vault: Path) -> None:
+    """Catches a bounded check that disagrees with the live identity, so that no index is published beside a fault."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    _write_cfg(vault, "version: 1\nexcluded: [Private]\n")
+    live = access.policy_fingerprint(vault)
+    kept = state_paths.vault_state_dir(vault) / access.KEPT_RULES_FILENAME
+    kept.write_text('{"fingerprint": "wider", "excluded": ["Health", "Private"], "readonly": []}\n', encoding="utf-8")
+
+    assert access.publication_policy_snapshot(vault).fingerprint == access.policy_fingerprint(vault) == live
+
+
+@pytest.mark.parametrize("state_folder", [False, True])
+def test_two_processes_with_the_same_rules_beside_a_fault_hold_one_identity(vault: Path, state_folder: bool) -> None:
+    """Catches indexes that two processes of one vault rebuild in turn, because each names the same rules its own way."""
+    from evermatter import state_paths
+
+    if state_folder:
+        state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "")
+    identities = {}
+    for order in ("Private, Health", "Health, Private", "Health"):
+        _as_process({})
+        _saved(config, f"excluded: [{order}]\n")
+        access.policy_fingerprint(vault)
+        identities[order] = dict(access._CACHE)
+    _saved(config, "version: 1\nexcluded: [Other, Private]\n")
+    for order, cache in identities.items():
+        _as_process(cache)
+        assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+        identities[order] = access.policy_fingerprint(vault)
+
+    assert len(set(identities.values())) == 1, identities
+
+
+def test_the_order_of_the_entries_beside_a_fault_moves_no_identity_of_the_file(vault: Path) -> None:
+    """Catches an upgrade that rebuilds the indexes of a file with an unknown key, which the last release read as whole."""
+    import hashlib
+
+    config = _write_cfg(vault, "version: 1\nexcluded: [Private, Health]\n")
+    assert access.policy_fingerprint(vault) == hashlib.sha256(config.read_bytes()).hexdigest()
+
+
+def test_a_file_that_cannot_be_opened_closes_what_another_process_read(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a process that missed the last good file and shows a folder that the file hides."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "excluded: [Private]\n")
+    access.policy_fingerprint(vault)
+    first = dict(access._CACHE)
+    _as_process({})
+    _saved(config, "excluded: [Private, Health]\n")
+    good = access.policy_fingerprint(vault)
+
+    _as_process(first)
+    _install_blip(monkeypatch, "read_bytes", config, _sharing_violation()).active = True
+    assert access.access_tier(vault, "Knowledge Base/Health/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
+    assert access.policy_fingerprint(vault) == good
+
+
+def test_rules_that_another_process_kept_count_as_known(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a process whose first file was broken and that goes on as if the vault had no rules."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "excluded: [\n")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_READ_WRITE
+    assert access.bounded_policy_state(vault) is None
+    first = dict(access._CACHE)
+
+    _as_process({})
+    _saved(config, "excluded: [Private]\n")
+    access.policy_fingerprint(vault)
+
+    _as_process(first)
+    _saved(config, "excluded: [ \n")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    state = access.bounded_policy_state(vault)
+    assert state is not None and state[1]["excluded"] == ["Private"]
+
+    _as_process(first)
+    _install_blip(monkeypatch, "read_bytes", config, _sharing_violation()).active = True
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
+
+
 @pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege there")
 def test_a_link_to_a_missing_file_is_a_file_that_cannot_be_opened(vault: Path) -> None:
     from evermatter import read_engine_client
