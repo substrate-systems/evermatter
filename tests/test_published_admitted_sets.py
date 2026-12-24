@@ -58,6 +58,8 @@ from evermatter.published_admission import Admission, AdmittedPredicate, decidin
 
 SHARED = "Knowledge Base/Notes/Shared/quorvel-tansid-survey.md"
 TURN = "What did the quorvel tansid survey conclude?"
+VIDEO = "Knowledge Base/Evidence/Video/quorvel.mp4"
+FRAME = f"{VIDEO}.frames/scene-001-t1000ms.jpg.md"
 ISSUER = "https://memory.example.test"
 DENIED_SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 PRIVATE_PROJECT = "private-project"
@@ -120,6 +122,16 @@ def _republish(vault: Path) -> None:
     lexstore.ensure_fresh(vault)
     working_set_index.WorkingSetIndex(vault).rebuild()
     working_set_runtime.reset_caches_for_tests()
+
+
+def _video_page(project: str = "open-project") -> str:
+    return f"---\ntype: source\nstatus: active\nproject: {project}\n---\n\n# Quorvel recording\n\nA recording.\n"
+
+
+def _frame_page() -> str:
+    """A scene frame, which takes its video's scopes beside its own."""
+    return (f"---\ntype: insight\nstatus: active\nupdated: 2026-09-10\nparent_media: {VIDEO}\n---\n\n"
+            "# Quorvel tansid survey frame\n\n## Summary\n\n- [decision] The quorvel tansid survey closed early.\n")
 
 
 def test_a_removed_grant_leaves_the_next_requests_carry_and_rarity(vault: Path) -> None:
@@ -223,6 +235,25 @@ def test_a_verified_authorization_session_decides_every_page_each_request(
 ELIGIBLE = "Knowledge Base/Notes/Eligible"
 RETAGGABLE = f"{ELIGIBLE}/harrow-mill-ledger-27.md"
 PRIVATE_PAGE = f"{ELIGIBLE}/harrow-mill-ledger-private.md"
+
+
+def test_a_frame_leaves_the_next_requests_carry_when_its_video_is_withheld(vault: Path) -> None:
+    """Catches a verdict kept by the frame's own bytes: withholding the video changes no byte of the frame."""
+    _write(vault / f"{VIDEO}.md", _video_page())
+    _write(vault / FRAME, _frame_page())
+    _seed_carry(vault, grant=False)
+    (_gov_dir(vault) / "scopes" / "patterns.yaml").write_text(
+        f"governance_version: 1\nid: {SCOPE_ID}\nname: Private\nprojects: [{PRIVATE_PROJECT}]\n"
+        "default_deny: true\n",
+        encoding="utf-8",
+    )
+    _reset_caches()
+    assert FRAME in _carry(vault, _external())[0]
+
+    _write(vault / f"{VIDEO}.md", _video_page(PRIVATE_PROJECT))
+    _republish(vault)
+
+    assert FRAME not in _carry(vault, _external())[0]
 
 
 def _eligible_page(index: int, project: str = "open-project") -> str:
@@ -352,6 +383,18 @@ def test_a_page_retagged_into_a_denied_scope_leaves_the_set_the_next_request_ran
 
     assert RETAGGABLE not in admitted
     assert len(admitted) >= 40, "the other pages stay admitted"
+
+
+def test_a_frame_leaves_the_set_the_next_request_ranks_when_its_video_is_denied(
+    vault: Path, boundary: Path, warm_managed_cell
+) -> None:
+    _write(vault / f"{VIDEO}.md", _video_page())
+    _edit_and_republish(vault, warm_managed_cell, FRAME, _frame_page())
+    assert FRAME in _published(vault)
+
+    _edit_and_republish(vault, warm_managed_cell, f"{VIDEO}.md", _video_page(PRIVATE_PROJECT))
+
+    assert FRAME not in _published(vault)
 
 
 def test_a_page_retagged_out_of_a_denied_scope_joins_the_next_filtered_request(
