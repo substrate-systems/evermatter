@@ -15,7 +15,8 @@ owner from whom nothing is withheld, or, for records, leaves out what the frame 
 began under is compared before the reply leaves (``_recheck``), and a caller with rules gets no reply of the engine's.
 
 Every other end is a ``Pass``: the worker answers, and nothing is recorded here. Nothing that decides a release is
-kept from one request to the next (``_forget``).
+kept from one request to the next (``_forget``), but for the access rules while the access file has a fault: then every
+read is the worker's.
 """
 
 from __future__ import annotations
@@ -254,8 +255,9 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 attempt.kept_back = {
                     read_door.mark({"kind": read_door.WITHHELD, "path": reply["path"]}): "withheld $.content"}
                 raise Pass("scrubbed")
-            if result != reply and (reply.get("truncated") is True or arguments.get("action") == "find_title"
-                                    or "content" in reply):
+            if result != reply and (reply.get("truncated") is True
+                                    # nosemgrep: ep-lexical-intent -- a closed list of actions of the tool
+                                    or arguments.get("action") == "find_title" or "content" in reply):
                 # What follows a cut is counted from the rows as they were read, so the worker cuts its own. It also
                 # releases the rows of a title by another rule than this filter's, and a masked file is no whole file.
                 raise Pass("scrubbed")
