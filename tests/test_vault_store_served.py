@@ -5970,6 +5970,10 @@ def test_a_protected_upload_answers_its_own_receipt(stored, upload_env, monkeypa
     plain = FastMCP("plain-upload-protected")
     server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
 
+    # Two spellings of the folder make the save warn, and that warning names the other folder.
+    for spelling in ("northwind-hp7", "northwind_hp7"):
+        (root / "Knowledge Base" / "Evidence" / spelling).mkdir(parents=True, exist_ok=True)
+
     async def post():
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=plain.http_app(), raise_app_exceptions=False),

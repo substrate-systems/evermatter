@@ -630,6 +630,7 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
 
     delegated = upload_sessions.delegated_source(record["id"])
     capture = source_imports.resumable_capture(vault_root, record) if delegated else None
+    published: list[dict] = []
 
     def recovered_receipt() -> dict | None:
         if capture is None:
@@ -670,7 +671,8 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
                 # Canonical bytes may remain, so the replay store must never execute this leaf again.
                 raise _PostCommitOutcomeUncertain() from error
             raise
-        return _source_upload_receipt(root, result)
+        published[:] = [_source_upload_receipt(root, result)]
+        return dict(published[0])
 
     if (recovered := recovered_receipt()) is not None:
         return recovered
@@ -709,7 +711,11 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
         # Signed receipt recovery can prove a commit without recovering its complete leaf result.
         if (recovered := recovered_receipt()) is not None:
             return recovered
-        raise _source_outcome_unknown()
+        # The attempt that stored the file answers what its own save returned, as `/upload` does. A replay stored
+        # nothing itself, so its receipt stays withheld, and a delegated session proves its receipt above.
+        if delegated or not published:
+            raise _source_outcome_unknown()
+        result = published[0]
     # Also project older cached results before they leave the transfer principal's scope.
     return {**_source_upload_receipt(vault_root, result, inspection), "derived_sync": fanout.derived_sync}
 
