@@ -404,10 +404,12 @@ def preparation_lock(store: Path, key: str, *, timeout: float = 0.25) -> FileLoc
 @contextmanager
 def borrow_source(
     root: Path, files: list[Mapping[str, object]], *, slots: threading.BoundedSemaphore = _BORROWED_SOURCE_SLOTS,
+    lane: str = "source",
 ) -> Iterator[BorrowedSource]:
     """Borrow inputs for a producer-off lookup or an ordinary inline save.
 
-    ``slots`` bounds how many are borrowed at once. A caller that borrows for longer brings its own.
+    ``slots`` bounds how many are borrowed at once. A caller that borrows for longer brings its own. ``lane`` is the
+    lane that a held upload has to be held for.
     """
     from .client_artifacts import _release_staged
 
@@ -415,7 +417,7 @@ def borrow_source(
         raise OpError("QUEUED_WRITE_STATUS_UNAVAILABLE", "the service is verifying earlier originals",
                       "Retry shortly using the same request.", details={"status": "retryable", "committed": None})
     try:
-        staged, refusals = stage_source_inputs(root, files)
+        staged, refusals = stage_source_inputs(root, files, lane=lane)
         try:
             yield BorrowedSource(staged, refusals)
         finally:
