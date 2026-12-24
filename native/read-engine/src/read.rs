@@ -302,7 +302,10 @@ impl Sources {
     /// `commands._window_extracted_text`: the window at an offset of a text that is longer than one, or its start.
     fn window_at(&self, body: &str, offset: Option<usize>) -> Result<Option<Cut>, Reason> {
         // Given an offset, Python cuts a transcript by another rule, however short it is. Each of its lines starts so.
-        let timed = |line: &&str| line.trim_start().strip_prefix('[').is_some_and(|line| line.starts_with(char::is_numeric));
+        let timed = |line: &&str| {
+            let line = line.trim_start_matches(fold::is_space);
+            line.strip_prefix('[').is_some_and(|line| line.starts_with(char::is_numeric))
+        };
         if offset.is_some() && body.lines().filter(timed).count() > 1 {
             return Err(Reason::PageUnported);
         }

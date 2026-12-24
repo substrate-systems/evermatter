@@ -234,7 +234,8 @@ pub fn forms(word: &str) -> Vec<String> {
         return vec![stem_word(word)];
     }
     let normal = folded(&separated(word));
-    normal.split_whitespace().flat_map(|part| word_unit(part, false).stems).collect()
+    let parts = normal.split(fold::is_space).filter(|part| !part.is_empty());
+    parts.flat_map(|part| word_unit(part, false).stems).collect()
 }
 
 /// Whether the worker's normal form writes this character as another.
