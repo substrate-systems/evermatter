@@ -210,7 +210,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The pack's `fact` and `constraint` entries gain a `contrast` line that a stated fact with a limit drawn from it
 # lists both keys, fact first (name-near-categories-and-list-signals task 1.2): a capture run filed such a line
 # under one key. The merged wire is 43,884 bytes, and the total and the add_observation ceiling are set to it.
-TOTAL_BUDGET = 43_884
+# Merged with main of 2026-12-24, whose tool wording grew by 6 bytes since the last merge: the merged wire is
+# 43,890 bytes, and the total is set to it.
+TOTAL_BUDGET = 43_890
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
