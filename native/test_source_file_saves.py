@@ -25,6 +25,7 @@ from evermatter import (
     client_artifacts,
     commands,
     corpus_aware,
+    embeddings,
     held_uploads,
     save_route,
     save_state_files,
@@ -295,6 +296,7 @@ def test_a_file_whose_title_is_near_to_a_source_says_so(root: Path, monkeypatch:
 
     if is_on:
         monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+        monkeypatch.setattr(embeddings, "backend_disabled", lambda: None)  # also where no encoder is installed
     else:
         monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", cosines)

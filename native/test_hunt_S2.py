@@ -254,7 +254,8 @@ CHOSEN = {
     ),
     "loose_twin": (
         keep("Rope price list", "Two coins.", kind="correspondence"),
-        on_disk(lambda pages: {f"Records/Harbor charts/_archive/{of_letter(pages)}": "A copy.\n"}),
+        on_disk(lambda pages: {
+            f"{folder}/{of_letter(pages)}": "A copy.\n" for folder in ("Records/Harbor charts/_archive", ".old")}),
         by_hand(lambda pages: {next(path for path in pages if path.endswith(of_letter(pages))): None}),
         keep("Rope price list", "Three coins."),
     ),
@@ -360,7 +361,7 @@ def test_a_page_in_an_excluded_folder_keeps_the_link_long(vault: Vault) -> None:
 
 @in_a("root")
 def test_a_file_that_python_does_not_list_leaves_the_link_short(vault: Vault) -> None:
-    """A person has a copy of a page in an archive folder of a collection, which neither Python nor an editor's link counts.
+    """A person has copies of a page in an archive folder of a collection and in a hidden one, which Python does not count.
     A longer link in the list of sources would be another text than Python's for the same save."""
     run = vault.compared("loose_twin")
     assert by_core(run) == 2

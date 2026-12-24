@@ -404,11 +404,17 @@ def capture_warnings(vault_root: Path, *, self_path: str, title: str, body: str)
 
     ``add`` looks before its commit. After one the new page itself is left out, and the answer is the same. Where ``add``
     says nothing of a look that it could not make, this says so: the Source is stored by then, whatever happens here.
-    An installation without the embeddings extra compares nothing at all, and hears nothing of it.
+    A process that can never encode a vector, such as one without the embeddings extra, compares nothing and says nothing.
     """
     from . import request_budget
 
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+        return []
+    try:
+        from . import embeddings
+    except ImportError:
+        return []
+    if embeddings.backend_disabled():
         return []
     try:
         if request_budget.skipped_at_deadline("capture.advisories"):
@@ -422,8 +428,6 @@ def capture_warnings(vault_root: Path, *, self_path: str, title: str, body: str)
             groups=[("near-duplicate", duplicates), *detected_overlap_advisory_groups(overlaps)],
             apply_declared_pair_filter=True)
     except Exception as error:  # noqa: BLE001 - advisories never break a capture
-        if isinstance(error, OverlapAdvisorySkipped) and str(error) == "embedding_unavailable":
-            return []
         log.debug("the advisories of a committed capture were not made (non-fatal): %s", error)
         return [CAPTURE_UNCOMPARED]
 

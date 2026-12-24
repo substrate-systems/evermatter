@@ -9,7 +9,6 @@ torch and lift the suite-wide embeddings gate.
 from __future__ import annotations
 
 import hashlib
-import sys
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +16,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import evermatter
 from evermatter import add as add_module
 from evermatter import corpus_aware, embeddings
 from evermatter import edit as edit_module
@@ -153,6 +151,7 @@ def _no_embed_writes(monkeypatch):
     """Run a write's corpus block torch-free: stub the embedding machinery so
     note/add/edit exercise the contradiction WIRING without loading a model."""
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(embeddings, "backend_disabled", lambda: None)  # also where no encoder is installed
     monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *a, **k: {})
     monkeypatch.setattr(corpus_aware, "suggest_related", lambda *a, **k: [])
     monkeypatch.setattr(embeddings, "upsert_after_write", lambda *a, **k: None)
@@ -311,11 +310,16 @@ def test_a_capture_that_could_not_be_compared_says_so(vault, _no_embed_writes, m
     assert said == [corpus_aware.CAPTURE_UNCOMPARED]
 
 
-def test_an_installation_that_compares_nothing_says_nothing(vault, _no_embed_writes, monkeypatch) -> None:
+def test_a_process_that_can_never_compare_says_nothing(vault, monkeypatch) -> None:
     """Without the embeddings extra each save would carry a warning that no one can act on."""
-    monkeypatch.setitem(sys.modules, "evermatter.embeddings", None)
-    monkeypatch.delattr(evermatter, "embeddings", raising=False)
-    assert corpus_aware.capture_warnings(vault, self_path="Sources/Other/boats.md", title="Boats", body="Boats.") == []
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(embeddings, "_MODEL", None)
+    look = lambda: corpus_aware.capture_warnings(  # noqa: E731
+        vault, self_path="Sources/Other/boats.md", title="Boats", body="Boats.")
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
+    assert look() == [corpus_aware.CAPTURE_UNCOMPARED], "the encoder may still come"
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", True)
+    assert look() == []
 
 
 def test_add_path_composes_declared_rival_filter(

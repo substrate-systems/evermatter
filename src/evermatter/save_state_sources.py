@@ -19,6 +19,7 @@ from . import (
     homes,
     indexes,
     memory_refs,
+    obsidian_links,
     recap_folder,
     save_state_notes,
     sensitivity_classes,
@@ -107,7 +108,8 @@ def others(vault_root: Path, store: sqlite3.Connection) -> list[str]:
     names it (`WikilinkResolver.short_link`): those that a writer's link may name, and those that only an editor lists."""
     if bound().layout is not Layout.ROOT:
         return []
-    return sorted({*save_state_notes.loose(vault_root, store), *save_state_notes.editor(vault_root)["others"]})
+    found = {*save_state_notes.loose(vault_root, store), *save_state_notes.editor(vault_root)["others"]}
+    return sorted(filter(obsidian_links.visible, found))
 
 
 def state(vault_root: Path) -> dict[str, object]:
