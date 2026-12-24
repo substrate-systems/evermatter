@@ -464,6 +464,20 @@ def test_the_engine_places_a_cited_recording_after_its_note_as_python_does(vault
             await settled(vault_root, [own])
             await embedded(vault_root)
             assert await follows(2) is placed, (kind, spoken)
+        # A file outside of the store has the short name as well. Python then finds no recording by it, and only Python knows
+        # that file.
+        await asyncio.to_thread(save, vault_root, own, recording("near", timed))
+        namesake = vault_root / "Workshop/near.wav.md"
+        namesake.parent.mkdir()
+        namesake.write_text("# Of my own\n", encoding="utf-8")
+        await asyncio.to_thread(save, vault_root, note, noted("near", "near.wav"))
+        await settled(vault_root, [own, note])
+        await embedded(vault_root)
+        search = {"query": "kelp harbor", "limit": 2}
+        served = await asyncio.to_thread(engine_search, engine_client, vault_root, search)
+        shown = [hit["title"] for hit in (await python_search(client, search))["hits"]]
+        assert "Note near" in shown and "Talk near" not in shown, ("control", shown)
+        assert (served.status, served.reason) == ("not_served", "page_unported")
 
     owners_searches(scenario)
 

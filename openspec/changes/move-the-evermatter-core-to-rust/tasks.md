@@ -48,6 +48,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 3.11 Every install and upgrade on Linux fetches the engine of its own release from PyPI, with a check of who published it, and goes on without it when that fails (design D11).
   - Proof: `tests/test_read_engine_install.py` with invented wheels and the real uv, also for an engine that comes after the upgrade; `test_an_engine_that_comes_later_starts_without_a_restart_of_the_service`, `test_a_staged_release_fetches_its_read_engine_and_goes_on_without_it`, and `test_every_release_path_fetches_the_read_engine_and_ends_well_without_it`.
 - [ ] 3.12 Take the lease credential from the door again: the worker states the owner of the collection store over the control link. Do this before `on` becomes anybody's default (design D10).
+- [ ] 3.16 Serve the hook's recall over REST under a name and a switch of its own, within half of the hook's time limit (design D10). The code is there; this stays open until its shadow on the installed service allows the switch.
 
 ## 4. Reads 2, search (design D10)
 
@@ -59,7 +60,7 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: the same two files, and the scoreboard in both layouts.
 - [ ] 4.4 Run the shadow on the installed service, and check that the release's time limit fits (design D10, *The limit is a constant of the release*). If it does not, ship another one, and compare again from zero. Turn searches on when the command has the three results.
 - [ ] 4.5 Before 4.4 or 5.6 turns a command on: decide from one day of the shadow whether the copies of searches and recalls get a place of their own in the door. They get one when more than one in a hundred of the callers' searches and recalls found the shared place taken: `timed` in the `slots` lines of `handed_back` for the two commands, against their `reads` under `this_release`, less those handed back as `surface` (design D10, *One search or recall at a time*).
-- [ ] 4.6 Before 4.4 or 5.6 turns a command on: let searches and recalls read the names of files that the store does not own.
+- [x] 4.6 Before 4.4 or 5.6 turns a command on: let searches and recalls read the names of files that the store does not own.
   The engine looks for the target of a link among the store's pages. When a file outside the managed folder alone has the
   linked name, Python shows the title of that file in an excerpt and the engine shows the name as written. A recall can
   also give another reason for a related page, or name a successor that Python leaves out. The page lookups of reads 4
@@ -91,6 +92,10 @@ Each task closes when its piece's own change archives. That change holds the pie
   - What the worker still tells or finds for a recall: the upkeep item (`upkeep_due`), the episode advice (`episode_due`), and the list of what is due.
   - What the door hands back after the engine has answered: a refusal, which the worker words itself (`refused`), a reply that the release step changes in a place that the worker counts or cuts (`scrubbed`), one that names a page that may not leave (`withheld`) or that was replaced (`links_to_replaced`), and one that is too large (`reply_too_large`).
   - This list is not complete. Before the task closes, every reason in `Reason` (`protocol.rs`) and every `Pass` of the door has a line here, or is named as one that passes by itself. `args_unported`, `not_ported` and `surface` each stand for many forms, so each place in the code that gives one of them needs its own line.
+- [x] 5.10 Before 4.4 or 5.6 turns a command on: compare the summary of a recall for the person also when only one of the two
+  replies could name its caller's unsettled saves. Only the words about the saves stay out of the comparison.
+  - Proof: `test_a_wrong_word_beside_what_a_summary_says_of_saves_is_a_difference` and the tests after it in
+    `tests/test_read_door_shadow.py`.
 
 ## 6. Closure
 
