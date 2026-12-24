@@ -63,7 +63,7 @@ In every other case a statement reads one flag, and a path takes one look at an 
 
 ### D6. The tests run for both ways to hide a page
 
-The tests build the same vault with and without the hidden pages and compare the answers. The fixture in `tests/_hidden_by.py` runs each of them twice: with a rule that withholds the folder, and with an access file that excludes it. A read, a door or an argument that is added to those tests is tested for both, on a vault of files and on a vault with a store.
+The tests build the same vault with and without the hidden pages and compare the answers. The fixture in `tests/_hidden_by.py` runs each of them twice: with a rule that withholds the folder, and with an access file that excludes it. A read, a door or an argument that is added to those tests is tested for both, on a vault of files and on a vault with a store. The slowest module, `tests/test_derived_identifier_egress.py`, runs the access file on the vault with a store only: the entry is decided by path, alike in both kinds of vault, and the smaller modules run every combination.
 
 An access entry names a place, a folder or one file. Where a test hides pages by a pattern of their names, that part stays with the rule, and an excluded folder stands beside it.
 
