@@ -87,7 +87,7 @@ A Markdown file in a collection layer that no collection of the store keeps SHAL
 
 #### Scenario: A change of the policy meets a file with unproven classes
 
-- **WHEN** the owner adds the first class scope, or removes the last one, while a file has unproven classes
+- **WHEN** the owner adds the first class scope, or removes the last one, while a file has unproven classes and its other scopes can be decided
 - **THEN** the change is not refused because of the file
 - **AND** adding the scope counts as narrowing and removing it as widening for every reader from whom the file is withheld
 

@@ -526,6 +526,9 @@ def _page_membership(
 def _evaluate_markdown_scopes(
     subject: MarkdownSubject, policy: Policy, translated_for: layout.Layout | None = None,
 ) -> frozenset[str]:
+    # Before any other reason, so that the order of the scopes never decides whether the caller learns that the
+    # classes are unproven.
+    of_class = class_scopes(policy, subject.sensitivity)
     if subject.frontmatter_valid:
         if not subject.identity_valid and any(
             memory_refs.parse_memory_ref(ref) is not None
@@ -536,18 +539,15 @@ def _evaluate_markdown_scopes(
             raise MembershipUnresolved("malformed governed identity leaves membership unresolved")
         return evaluate_metadata_selectors(subject, policy, translated_for)
 
-    matched: set[str] = set()
+    matched = set(of_class)
     for scope_id, scope in policy.scopes.items():
-        if _path_ref_excludes(scope, subject.path, translated_for):
+        if scope.sensitivity or _path_ref_excludes(scope, subject.path, translated_for):
             continue
         if any(memory_refs.parse_memory_ref(ref) is not None
                for ref in (*scope.refs, *scope.exclude_refs)):
             raise MembershipUnresolved("malformed frontmatter leaves canonical identity unresolved")
         if _path_ref_matches(scope, subject.path, translated_for):
             matched.add(scope_id)
-            continue
-        if scope.sensitivity:
-            matched.update(class_scopes_of(scope, subject.sensitivity))
             continue
         if _needs_frontmatter(scope):
             raise MembershipUnresolved(

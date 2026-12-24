@@ -494,11 +494,13 @@ def test_a_rule_for_the_owner_holds_a_file_whose_classes_are_unproven(served, wr
     assert {path for path, names in found.items() if names == every} == set(copies)
 
 
-def test_a_file_whose_classes_are_unproven_stays_with_an_owner_whom_no_rule_names(served, writer):  # noqa: F811
+@pytest.mark.parametrize("tag_file", ["scopes/a-tag.yaml", "scopes/z-tag.yaml"])
+def test_a_file_whose_classes_are_unproven_stays_with_an_owner_whom_no_rule_names(served, writer, tag_file):  # noqa: F811
     """Defect: a page with a broken header under a tag scope, and a page under two scopes of which one has a constraint,
-    left the owner although no rule names the owner. A rule for the owner, on any scope, closes what cannot be placed."""
+    left the owner although no rule names the owner, the first one only when the file of the tag scope sorted before the
+    file of the class scope. A rule for the owner, on any scope, closes what cannot be placed."""
     elsewhere = f"{PLACES[1]}/Elsewhere.md"
-    write_policy(served, {**CLASS_FILE, "scopes/tag.yaml": scope_text(SECOND, "tags: [harbour]"),
+    write_policy(served, {**CLASS_FILE, tag_file: scope_text(SECOND, "tags: [harbour]"),
                           "scopes/place.yaml": scope_text(PLACE, 'paths: ["Notes/**"]', SAYS)})
     copies = unproven_files(served, writer)
     broken = f"{PLACES[2]}/Header.md"
@@ -517,7 +519,7 @@ def test_a_file_whose_classes_are_unproven_stays_with_an_owner_whom_no_rule_name
     assert binds() == set(copies)
     write_policy(served, {"scopes/other.yaml": scope_text(OTHER, f'paths: ["{elsewhere}"]'), "rules/own.yaml": rule(OTHER)})
     assert "page" in refused_to_the_owner(served, [broken])[broken]
-    policy.governance_root(served).joinpath("scopes/tag.yaml").unlink()
+    policy.governance_root(served).joinpath(tag_file).unlink()
     assert (refused_to_the_owner(served, copies), binds()) == ({}, set(copies))
     write_policy(served, {"rules/own.yaml": rule(PLACE)})
     assert binds() == {path for path in copies if not path.startswith(PLACES[2])}
