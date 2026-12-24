@@ -162,16 +162,16 @@ A login that holds a receipt under an older access identifier outside the scope 
 #### Scenario: One older receipt keeps a new failure named
 
 - **WHEN** the same login has a failure inside its window
-- **THEN** its `unsettled_writes` names that failure
+- **THEN** its `unsettled_writes` lists that failure, with the title outside a compact recall
 
 #### Scenario: A backlog that fills the read has no window
 
 - **WHEN** one sign-in holds as many failed saves as the age read reaches, all past their window
-- **THEN** the notice and `unsettled_writes` name the newest ones up to their usual limit
+- **THEN** the notice names the newest ones up to the usual limit, and `unsettled_writes` lists them, with their titles outside a compact recall
 
 ### Requirement: Save notices give way to a recall's answer
 
-A compact connector recall SHALL say, in place of the gather offer, that the review clears saves. `save_notice` SHALL give a save's title with its reference and refusal. The block SHALL give the title of each save that the notice does not so name. A settle step SHALL stand once, with the title. For each find without room, refusals, then redeem calls and settle steps, then titles SHALL yield. Counts, review route, unknown state and one sentence each on unconfirmed and old saves SHALL stay.
+A compact recall SHALL say, in place of the gather offer, that the review tells how to clear saves. `save_notice` SHALL give a save's title with its reference and refusal. The block SHALL give the title of each listed save the notice does not so name. A settle step SHALL stand once, with the title. For each find without room, refusals, then redeem calls and settle steps, then titles SHALL yield. Counts, review route, unknown state and one sentence each on unconfirmed and old saves SHALL stay.
 
 #### Scenario: Many new failures beside a question
 
