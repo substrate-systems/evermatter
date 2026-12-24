@@ -482,7 +482,7 @@ def test_a_skill_sent_with_a_subject_and_tags_is_saved_and_says_they_were_not_ke
 
 def test_a_skill_with_two_faults_is_told_both_in_one_refusal(vault, mcp):
     refused = _tool(mcp, "create_note", {
-        "title": "Tasting notes", "type": "skill", "content": "1. Taste.\n", "fields": {"projects": ["cellar"]},
+        "title": "Tasting notes", "type": "skill", "content": "1. Taste.\n", "projects": ["cellar"],
     })["error"]["message"]
 
     assert "needs its description" in refused and "remove what does not apply to it: " in refused and "projects" in refused
