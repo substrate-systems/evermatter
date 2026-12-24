@@ -11,12 +11,13 @@ The first repair asked for the key's claim before it queued a call, and let a ca
 
 ## What Changes
 
-- The intake reads the claim of a call's own key and repeats a failed read within the intake wait and the call's answer budget. "Not read" is an answer of its own.
+- The intake reads the claim of a call's own key and repeats a failed read within the intake wait and the call's answer budget, or for a short moment if they are spent. "Not read" is an answer of its own.
 - A call whose claim stays unread is queued to run through that claim. In its turn it runs once, or is answered from the claim if the save landed. It passes no save that waits, and no save is lost or stored twice because of the missed read.
 - A call whose claim has an unknown outcome, and that nothing runs any more, runs in its turn in the same way.
 - A call whose claim still runs waits behind the queue on a receipt that settles through that claim.
 - A call whose key has a finished save, or was used for other arguments, is answered from the claim, at once behind a queue and after the intake wait on a busy store.
-- Every busy refusal of an eligible save says `committed: false` only when the key's claim was read and is free. A claim that proves a commit answers `committed: true`.
+- Every busy refusal of an eligible save says `committed: false` only when the key's claim was read and is free, also when the queue is full. A claim that proves a commit answers `committed: true`.
+- A save that waits on an unread or unknown claim says `committed: null` in each answer until that claim has been asked, also when the queue gives it up.
 
 ## Capabilities
 
@@ -26,8 +27,8 @@ The first repair asked for the key's claim before it queued a call, and let a ca
 
 ## Impact
 
-- `src/evermatter/writer_lease.py`: `IdempotencyStore.claim_state` replaces `has_retained_claim`, and the replay of a queued save can end an unknown claim.
-- `src/evermatter/write_intake.py`: `Admission.run`, the ways that it answers, and one more column on a row that runs through a claim. A store without such a row never gets the column, and an earlier release that ignores it runs the row through the same claim, or ends it as not confirmed.
+- `src/evermatter/writer_lease.py`: `IdempotencyStore.claim_state` replaces `has_retained_claim`, the replay of a queued save can end an unknown claim, and an unknown claim stands again when the run that replaced it wrote nothing.
+- `src/evermatter/write_intake.py`: `Admission.run`, the ways that it answers, and one more column on a row that runs through a claim. A store gets the column with its first receipt that names a claim, and an earlier release that ignores it runs the row through the same claim, or ends it as not confirmed.
 - `src/evermatter/write_intake_kept.py`: `claim_hold` leaves out the row that asks.
-- Agent-facing output: `QUEUED_WRITE_STATUS_UNAVAILABLE`, `IDEMPOTENCY_KEY_REUSED` and `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` can now answer an eligible save on a busy store. No tool, argument or configuration changes.
-- Standing rules of `busy-write-intake` that queue a busy save at once, treat another payload under a key as a different save, or keep a refused input now yield to the claim. The change says so in a requirement of its own and rewrites none of those requirements, because open changes rewrite the same ones. It can therefore archive in any order with them.
+- Agent-facing output: `WRITE_INTAKE_BUSY` can say `committed: null`. `QUEUED_WRITE_STATUS_UNAVAILABLE`, `IDEMPOTENCY_KEY_REUSED` and `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` can now answer an eligible save on a busy store. No tool, argument or configuration changes.
+- Standing rules of `busy-write-intake` that queue a busy save at once, treat another payload under a key as a different save, keep a refused input, or refuse a condemned save before it is queued now yield to the claim. So do the rule of `keep-every-write-attempt` that a receipt runs the write again after an uncommitted claim, the rule of `settle-unknown-save-outcomes` that an unknown claim ends when its call runs, and the rule of `mutation-terminal-contract` on when a commit is uncertain. The change says so in requirements of its own and rewrites none of those requirements, because open changes rewrite some of them. It can therefore archive in any order with them.

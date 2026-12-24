@@ -158,6 +158,14 @@ _RETRY_BINDING_COLUMNS = (
     f"{write_intake_access.unresolved_effect_sql()} AS unresolved_effect, "
     f"{write_intake_access.queues_again_sql()} AS queues_again"
 )
+
+
+def _retry_binding(conn: sqlite3.Connection) -> str:
+    """The columns that answer a resend. Only a store that had a save with an earlier claim has the claim's key."""
+    keyed = "replay_key" in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+    return f"{_RETRY_BINDING_COLUMNS}, {'intake.replay_key' if keyed else 'NULL AS replay_key'}"
+
+
 # Cold attachment preparation can install the private store before the acceptance timer starts.
 _ATTACHMENT_PREPARATION_SQL_SECONDS = 0.25
 _ATTACHMENT_RECEIPT_SQL_SECONDS = 0.15
@@ -1881,15 +1889,20 @@ class Drainer:
         return None
 
 
-def _login_revoked(*, unverified: bool) -> dict[str, Any]:
-    """The refusal of a queued save whose login ended before it ran: nothing committed."""
+def _login_revoked(*, unverified: bool, claimed: bool = False) -> dict[str, Any]:
+    """The refusal of a queued save whose login ended before it ran: the queue committed nothing.
+
+    `claimed`: the save has a claim that nobody could read or that is open, so an earlier send may have landed.
+    """
     return {
         "code": LOGIN_REVOKED,
         "message": ("the service could not verify the login that sent this save when it arrived, and found "
                     "the login not valid before the save ran, so it did not apply it" if unverified
-                    else "the login that sent this save has ended, so the service did not apply it"),
-        "remediation": "Sign in again and send the save again with its arguments below.",
-        "committed": False,
+                    else "the login that sent this save has ended, so the service did not apply it")
+                   + (f", and {_EARLIER_SEND_UNKNOWN}" if claimed else ""),
+        "remediation": ("Sign in again and read the target. If the save is not there, send it again with its arguments "
+                        "below." if claimed else "Sign in again and send the save again with its arguments below."),
+        "committed": None if claimed else False,
     }
 
 
@@ -2397,7 +2410,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         if login is auth_sessions.OriginLogin.NOT_VALID:
             if claim.commit_reached:
                 raise _unproved_replay_effect()
-            return (FAILED, LOGIN_REVOKED, _login_revoked(unverified=claim.unverified))
+            return (FAILED, LOGIN_REVOKED, _login_revoked(unverified=claim.unverified, claimed=claim.replay_key is not None))
         descriptor = restore_surface(claim.surface, command.name)
         if command.needs_schema:
             from . import schema as schema_module
@@ -2640,17 +2653,22 @@ def _finish_gave_up(vault_root: Path, claim: _Claim, code: str, *, proved_no_eff
         _give_up_source_rest(vault_root, claim, claim.progress, _busy_source_files(claim, claim.progress), code)
         return
     # With no effect, the retry binding stays open until the owner dismisses the save, so the text holds after any wait.
-    _finish_failed(vault_root, claim, code, _gave_up(code), keep_binding=True, effect_proved=proved_no_effect)
+    _finish_failed(vault_root, claim, code, _gave_up(code, claimed=claim.replay_key is not None), keep_binding=True,
+                   effect_proved=proved_no_effect)
 
 
-def _gave_up(code: str) -> dict[str, Any]:
-    """The failure of a save with no effect that retryable refusals held at the head of the queue past the head wait."""
+def _gave_up(code: str, *, claimed: bool) -> dict[str, Any]:
+    """The failure of a save with no effect that retryable refusals held at the head of the queue past the head wait.
+
+    `claimed`: the save has a claim that its replay did not get to ask, so an earlier send may have landed.
+    """
     held = "could not verify the login that sent this save" if code == LOGIN_UNREADABLE else "retried this save"
     return {
         "code": code,
-        "message": f"the service {held} for {_head_wait_text()} and gave up so the saves waiting for it can run",
+        "message": f"the service {held} for {_head_wait_text()} and gave up so the saves waiting for it can run"
+                   + (f"; {_EARLIER_SEND_UNKNOWN}" if claimed else ""),
         "remediation": "Send the same save again once the service is available. It queues again under this reference.",
-        "committed": False,
+        "committed": None if claimed else False,
     }
 
 
@@ -3154,7 +3172,10 @@ class Admission:
                         if error.code != "MUTATION_ACKNOWLEDGEMENT_PENDING" or not self.drainer.running:
                             raise
                         # The identical claim may still commit: the receipt settles through it, never a second write.
-                        return self._accept(reason=error.code, started=started, settles_through=self.early_origin)
+                        try:
+                            return self._accept(reason=error.code, started=started, settles_through=self.early_origin)
+                        except _IntakeCapacityRefusal:
+                            raise error from None
                 if not self.drainer.running:
                     raise _scoped_retry_unavailable()
                 # A refusal now would deny a save that its claim may hold; the replay refuses it if it does not.
@@ -3175,6 +3196,10 @@ class Admission:
 
             _release_admission(effective_principal())
             raise held.refusal from None
+        except _IntakeCapacityRefusal as full:
+            if self.through_claim is None:
+                raise
+            raise _undenied(full) from None
         finally:
             if in_flight:
                 self.drainer.end_accept(self.origin)
@@ -3307,14 +3332,14 @@ class Admission:
         """What the claim of this call's own key says, or None while it stays unread.
 
         One read has a bound that a loaded process can miss, so a miss is read again until `until`, and for a moment
-        even after that. An answer budget ends the repeats with its own wait.
+        even after that. An answer budget ends the repeats with its own wait, which is spent by a refusal, and that moment.
         """
         from .writer_lease import ClaimState, get_manager
 
         if self.identity is None:
             return ClaimState.FREE
         answer_by = save_answer.wait_deadline()
-        until = max(until, time.monotonic() + _CLAIM_ANSWER_SECONDS) if answer_by is None else min(until, answer_by)
+        until = max(until if answer_by is None else min(until, answer_by), time.monotonic() + _CLAIM_ANSWER_SECONDS)
         while True:
             try:
                 return get_manager().idempotency.claim_state(self.identity)
@@ -3354,12 +3379,6 @@ class Admission:
         note_resend()
         self.through_claim = self.identity
 
-    def _undenied(self, receipt: dict[str, Any]) -> dict[str, Any]:
-        """The queued answer of a save that runs through its claim: the claim may hold it already."""
-        if self.through_claim is None or receipt.get("committed") is not False:
-            return receipt
-        return {**receipt, "committed": None}
-
     def _answer_from_claim(self, claim: ClaimState, call: Callable[[], Any], until: float) -> Any:
         """Answer a call whose key has a claim; never queue it as a new save.
 
@@ -3383,8 +3402,8 @@ class Admission:
 
         A full line or a busy store refuses a call before anything reads that claim, so the refusal speaks of this
         send alone. Told "not saved", the client's next send, or a redeem of the kept input, would save it twice.
-        `claimed` says that the key had a claim before: gone by now, it proves nothing, because the call may have
-        replaced one of unknown outcome.
+        `claimed` says that the key had a claim before: gone by now, it proves nothing, because the claim of a landed
+        save also goes when its window ends.
         """
         from .write_intake_kept import already_landed_answer
         from .writer_lease import ClaimState, committed_claim_refusal, key_reused_refusal
@@ -3539,7 +3558,7 @@ class Admission:
             sequence = anchor["seq"] if anchor is not None else self._latest_retained_sequence(conn, now)
             if sequence is None:
                 return None
-            row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
+            row = conn.execute(f"SELECT {_retry_binding(conn)} FROM intake WHERE seq = ?", (sequence,)).fetchone()
             scopes = self.receipt_scopes
             exact = write_intake_access.row_matches(row, scopes)
             owned = exact or write_intake_access.row_matches(
@@ -3568,7 +3587,7 @@ class Admission:
         with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
             sequence = write_intake_access.latest_scoped_retry_sequence(conn, self.principal, self.origin, now)
             row = None if sequence is None else conn.execute(
-                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
+                f"SELECT {_retry_binding(conn)} FROM intake WHERE seq = ?", (sequence,)).fetchone()
             scopes = self.receipt_scopes
             if not write_intake_access.exact_lookup_matches(conn, row, self.principal, scopes):
                 return None
@@ -3606,7 +3625,7 @@ class Admission:
         try:
             with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
                 row = conn.execute(
-                    f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome FROM intake WHERE origin = ? AND state = ? "
+                    f"SELECT {_retry_binding(conn)}, intake.outcome FROM intake WHERE origin = ? AND state = ? "
                     "ORDER BY seq DESC LIMIT 1", (self.origin, APPLIED),
                 ).fetchone()
         except FileNotFoundError:
@@ -3632,7 +3651,7 @@ class Admission:
                 sequence = self._latest_retained_sequence(conn, now)
                 if sequence is None:
                     return None
-                row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
+                row = conn.execute(f"SELECT {_retry_binding(conn)} FROM intake WHERE seq = ?", (sequence,)).fetchone()
                 payload = conn.execute("SELECT outcome, error FROM intake WHERE seq = ?", (sequence,)).fetchone()
         except FileNotFoundError:
             return None  # the private owner-path check proved that this vault has no intake database yet
@@ -3692,7 +3711,7 @@ class Admission:
             log.debug("write intake could not read the login of an earlier queued save", exc_info=True)
             return False
         now = time.time()
-        refusal = _login_revoked(unverified=False)
+        refusal = _login_revoked(unverified=False, claimed=row["replay_key"] is not None)
 
         def end() -> sqlite3.Row | None:
             with _write(self.drainer.vault_root) as conn:
@@ -3759,11 +3778,14 @@ class Admission:
 
             with _write(self.drainer.vault_root) as conn:
                 reopened = _requeue_at_tail(conn, intake_id, self.origin, self.origin_ttl, now)
-                if reopened:
-                    self._enforce_capacity(conn)
-                    write_intake_capacity.forget_unverified(conn, self._login_key, _OPEN_STATES)
-                row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake "
+                row = conn.execute(f"SELECT {_retry_binding(conn)}, intake.outcome, intake.error FROM intake "
                                    "WHERE id = ?", (intake_id,)).fetchone()
+                if reopened:
+                    try:
+                        self._enforce_capacity(conn)
+                    except _IntakeCapacityRefusal as full:
+                        raise (full if row["replay_key"] is None else _undenied(full)) from None
+                    write_intake_capacity.forget_unverified(conn, self._login_key, _OPEN_STATES)
                 open_row = row is not None and row["state"] in _OPEN_STATES
                 return row, _position(conn, row["seq"], self.receipt_scopes) if open_row else None, reopened
 
@@ -3810,7 +3832,6 @@ class Admission:
         receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started,
                                                                      settles_through=settles_through,
                                                                      hold_head=hold_head, verified=verified))
-        receipt = self._undenied(receipt)
         # The receipt is this caller's own: it was inserted here, or an earlier row of the same login answered.
         ref = (receipt.get("queued_write") or {}).get("ref")
         # Only a save that settles through an earlier claim may have run; any other accepted save is queued.
@@ -3911,14 +3932,14 @@ class Admission:
             self._check_receipt_access(before_read=True)
         with _bounded_receipt_snapshot(self.drainer.vault_root, seconds=_ATTACHMENT_RECEIPT_SQL_SECONDS) as conn:
             self._require_source_binding(conn, intake_id)
-            row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake WHERE id = ?",
+            row = conn.execute(f"SELECT {_retry_binding(conn)}, intake.outcome, intake.error FROM intake WHERE id = ?",
                                (intake_id,)).fetchone()
         if accepted:
             _release_admission(effective_principal())
         else:
             self._check_receipt_access()
         if row["state"] in _OPEN_STATES:
-            return self._undenied(_receipt(row, position=None))
+            return _receipt(row, position=None)
         if row["state"] == APPLIED:
             return self._applied_answer(row["id"], _applied_result(row) or {})
         if row["state"] == FAILED:
@@ -4041,7 +4062,7 @@ class Admission:
                 # The issuer answered for this login, so its earlier saves no longer count against the unverified bound.
                 write_intake_capacity.forget_unverified(conn, self._login_key, _OPEN_STATES)
             row = conn.execute(
-                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? AND state IN (?, ?)",
+                f"SELECT {_retry_binding(conn)} FROM intake WHERE origin = ? AND state IN (?, ?)",
                 (self.origin, *_OPEN_STATES),
             ).fetchone()
             if row is not None:
@@ -4381,6 +4402,8 @@ def _receipt(
     receipts can tell which is which; a call with no title of its own leaves the answer as it was."""
     ref = ref_for(row["id"])
     waiting = row["state"] == QUEUED and not row["commit_reached"]
+    # A row with the key of an earlier claim: that claim was open, unknown or unread, so it may hold the save already.
+    claimed = "replay_key" in row.keys() and row["replay_key"] is not None
     held = f"\u201c{title}\u201d" if title else "this save"
     summary = (f"Evermatter accepted {held} and is holding it durably." if waiting
                else "Accepted. The commit is unconfirmed.")
@@ -4391,7 +4414,7 @@ def _receipt(
     return {
         "success": True,
         "state": QUEUED,
-        "committed": False if waiting else None,
+        "committed": False if waiting and not claimed else None,
         "user_summary": summary,
         "queued_write": {
             "ref": ref, "status": ACCEPTED, "position": position, "accepted_at": _iso(row["accepted_at"]),
@@ -5858,6 +5881,23 @@ def _intake_capacity_refusal(*, ready: bool) -> _IntakeCapacityRefusal:
         "Retry the same request after the service finishes earlier saves or finishes checking the queue.",
         details={"status": "retryable", "committed": False,
                  "cause": "write_intake_full" if ready else "write_intake_capacity_unavailable"},
+    )
+
+
+#: What an answer says of a save whose claim could not rule out that an earlier send of it landed.
+_EARLIER_SEND_UNKNOWN = "it is not known whether an earlier send of this save landed"
+
+
+def _undenied(full: _IntakeCapacityRefusal) -> _IntakeCapacityRefusal:
+    """The refusal of a full queue for a call whose claim may hold the save: it denies nothing, so it keeps no input.
+
+    A kept input is redeemed under a key of its own, long after the claim of a landed save expires, so a redeem
+    would write that save twice. The same call sent again is judged by its claim.
+    """
+    return type(full)(
+        full.code, f"{full.message}, and {_EARLIER_SEND_UNKNOWN}",
+        f"This send saved nothing. {str(full.remediation).rstrip('.')}, with the same idempotency key if it carried one.",
+        details={**full.details, "committed": None},
     )
 
 

@@ -2,7 +2,7 @@
 
 ### Requirement: A save whose claim cannot be read is queued through that claim
 
-Before the service queues a keyed save, it SHALL read the claim of the save's key and repeat a failed read within the intake wait and the call's answer budget. An unread claim SHALL count neither as a save nor as a free key. The save SHALL then be queued to run through that claim, with `committed: null` in its receipt. In its turn it SHALL run once, or be answered by the claim if the claim holds the save by then. The claim's age SHALL be judged at the acceptance.
+Before the service queues a keyed save, it SHALL read the claim of the save's key and repeat a failed read within the intake wait and the call's answer budget, or for a short moment if they are spent. An unread claim SHALL count neither as a save nor as a free key. The save SHALL then be queued to run through that claim. In its turn it SHALL run once, or be answered by the claim if the claim holds the save by then. The claim's age SHALL be judged at the acceptance.
 
 #### Scenario: A newer edit does not pass an older edit
 
@@ -55,6 +55,27 @@ Before the service queues a keyed save, it SHALL read the claim of the save's ke
 - **THEN** the save runs again after the start if the stop came before its commit could begin
 - **AND** it otherwise ends as applied or as not confirmed, and is not run again by itself
 
+### Requirement: An answer does not deny a save whose claim was not asked
+
+Until the claim has been asked, each answer about a save that waits on its unread or unknown claim SHALL say `committed: null`: its receipt, the answer to the same call sent again, and the failure of a save that the queue gave up or whose login ended before it ran.
+
+#### Scenario: The same call is sent again while the save waits
+
+- **WHEN** a save waits in the queue on its unread claim
+- **AND** the client sends the same call again
+- **THEN** the answer names the same receipt and says `committed: null`
+
+#### Scenario: The queue gives the save up before the claim is asked
+
+- **WHEN** a save landed, and the same call is queued because its claim cannot be read
+- **AND** a busy store holds the call at the head of the queue until the queue gives it up
+- **THEN** the failure says `committed: null` and that it is not known whether an earlier send landed
+- **AND** the same call sent again, once its claim can be read, answers that an identical save already landed
+
+### Requirement: A save with an unread claim is refused only in its turn
+
+A save that its arguments or the declared values condemn is refused at once and is not queued, unless its claim is unread or unknown. Such a save SHALL be queued, and SHALL be refused in its turn if the claim does not hold it.
+
 #### Scenario: The queued save is refused
 
 - **WHEN** a remark is queued through its unread claim and its page does not exist when its turn comes
@@ -87,14 +108,35 @@ When the claim of an eligible save's key can be read and holds a finished save, 
 
 ### Requirement: A call whose claim is open waits its turn
 
-When other saves wait in the queue, a call SHALL NOT run before them because the claim of its key is open. It SHALL get a queued receipt with `committed: null`. While the claim's own save still runs, the receipt SHALL only settle through that claim, and SHALL end as not confirmed if that save ends without a commit. When the claim's outcome is unknown and nothing runs it, the call SHALL run in its turn, unless a row of the call holds the claim.
+When other saves wait in the queue, a call SHALL NOT run before them because the claim of its key is open. It SHALL get a queued receipt with `committed: null`. When the claim's outcome is unknown and nothing runs it, the call SHALL run in its turn, unless a row of the call holds the claim.
 
 #### Scenario: A resend of an unknown save behind a queue
 
 - **WHEN** the outcome of a save is not known and nothing runs it
 - **AND** another save waits in the queue when the client sends the same call again
 - **THEN** the call gets a queued receipt and the waiting save is applied first
-- **AND** the call is then applied, and its reply says that the save may stand twice
+- **AND** the call is then applied, and its reply says that the save may stand twice if the save adds content
+
+### Requirement: An unknown claim stands until a run writes
+
+A call that runs at once and that no row holds ends the unknown claim of its own identity first. If its run ends without a write, the unknown claim SHALL stand again, and the next answer SHALL NOT deny the earlier save. If the caller has left with a receipt that runs the call again, the claim SHALL stay ended.
+
+#### Scenario: A resend of an unknown save meets a busy store
+
+- **WHEN** the outcome of a save is not known, nothing runs it, and no save waits in the queue
+- **AND** the client sends the same call again on a way that can queue it, while the store stays busy
+- **THEN** the call gets a queued receipt with `committed: null`
+- **AND** the call is applied once when the store is free
+
+#### Scenario: A caller leaves with a receipt before the run is refused
+
+- **WHEN** a call replaced its unknown claim, and its caller left with a receipt while the call still ran
+- **AND** the run is then refused without a write
+- **THEN** the receipt runs the call again and ends with that run's outcome
+
+### Requirement: A receipt behind a running save settles only through its claim
+
+While the claim's own save still runs, the receipt of the same call SHALL only settle through that claim. It SHALL NOT run the write, and SHALL end as not confirmed if that save ends without a commit. When the queue has no room for the receipt, the call SHALL answer `MUTATION_ACKNOWLEDGEMENT_PENDING` with `committed: null`.
 
 #### Scenario: A resend of a save that still runs
 
@@ -105,7 +147,7 @@ When other saves wait in the queue, a call SHALL NOT run before them because the
 
 ### Requirement: A busy refusal does not deny a save that its claim holds
 
-A busy refusal of an eligible save SHALL say `committed: false` only when the key's claim was read and is free. A complete saved result SHALL answer that an identical save already landed. A claim that proves a commit without a complete saved result SHALL answer the committed-uncertain error with `committed: true`. Any other claim of the same arguments, and an unread one, SHALL answer a retryable refusal with `committed: null` that says that this send saved nothing.
+A busy refusal of an eligible save SHALL say `committed: false` only when the key's claim was read and is free. A complete saved result SHALL answer that an identical save already landed. A claim that proves a commit without a complete result SHALL answer the committed-uncertain error with `committed: true`, even with a stored terminal record. Another claim of the same arguments, and an unread one, SHALL answer a retryable refusal with `committed: null` that says that this send saved nothing.
 
 #### Scenario: A resend within an answer budget meets a busy store
 
@@ -128,15 +170,41 @@ A busy refusal of an eligible save SHALL say `committed: false` only when the ke
 - **THEN** the busy refusal says `committed: false`
 - **AND** the input is kept
 
+#### Scenario: A first send whose claim is read late
+
+- **WHEN** the key of a save has no claim and the store stays busy past the call's answer budget
+- **AND** the first read of the claim fails and a read within the short moment after it succeeds
+- **THEN** the busy refusal says `committed: false`
+- **AND** the input is kept
+
 #### Scenario: A claim that stays unread within an answer budget
 
 - **WHEN** a save has an answer budget, the store stays busy, and the claim of its key cannot be read
-- **THEN** the call answers within its budget with `committed: null`
+- **THEN** the call answers a short moment after its budget at the latest, with `committed: null`
 - **AND** the answer says that this send saved nothing and names no receipt
+
+### Requirement: A queue without room does not deny a save
+
+When the queue cannot take a call whose claim is unread or unknown, the call SHALL answer a retryable refusal with `committed: null`. This SHALL hold when the queue is full, has not counted yet what it holds, or already holds the most saves of a login that is not verified. The refusal SHALL say that it is not known whether an earlier send landed, and SHALL ask for the same call again.
+
+#### Scenario: A full queue and a claim that cannot be read
+
+- **WHEN** a save landed and the queue is full
+- **AND** the client sends the same call again and its claim cannot be read
+- **THEN** the call answers `WRITE_INTAKE_BUSY` with `committed: null`
+- **AND** no kept input is listed for it
+- **AND** the same call sent again after the queue has drained leaves the text once
 
 ### Requirement: The rules of a call's claim come before the rules of the queue
 
-The rules on a call's claim SHALL apply before these: a busy save's receipt says `committed: false`; a save behind queued saves is queued at once; the same key with another payload is a different save; a refused save keeps its input. A key whose first save the queue accepted as a new save SHALL have no claim, so another payload under it stays a different save. A refusal with `committed: null` or `true` SHALL keep no input, because its redeem could write the save twice.
+The rules on a call's claim SHALL apply before these rules:
+
+- A busy save's receipt says `committed: false`.
+- A save behind queued saves is queued at once.
+- The same key with another payload is a different save.
+- A refused save keeps its input.
+
+A key whose first save the queue accepted as a new save SHALL have no claim, so another payload under it stays a different save. A refusal with `committed: null` or `true` SHALL keep no input, because its redeem could write the save twice.
 
 #### Scenario: Another payload under the key of a queued save
 
