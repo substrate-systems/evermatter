@@ -21,7 +21,7 @@ use super::moment::Moment;
 
 pub const ANCHOR: &str = "anchor";
 pub const COLLECTION: &str = "collection";
-/// `collection_profiles.RECORDS_PROFILE`.
+/// `collection_profiles.RECORDS_PROFILE.name`.
 const RECORDS: &str = "records";
 const THREAD: &str = "thread";
 pub const TOPIC: &str = "topic";
@@ -240,12 +240,7 @@ impl Entry {
 }
 
 /// The world that the catalogue's rows describe, whatever `lag` says of them. A replaced Source is left out.
-pub fn world(
-    conn: &Connection,
-    place: &Place,
-    placement: &Placement,
-    silence: &Silence,
-) -> Result<Arc<World>, Reason> {
+pub fn world(conn: &Connection, place: &Place, placement: &Placement, silence: &Silence) -> Result<Arc<World>, Reason> {
     type Known = Option<(Place, Token, Placement, Silence, Arc<World>)>;
     static KNOWN: Mutex<Known> = Mutex::new(None);
     let lost = |_: rusqlite::Error| Reason::StoreError;

@@ -487,6 +487,16 @@ class ReadBudgetExhausted(BaseException):
     """Stop owned read work without converting interruption into a fallback scan."""
 
 
+class StageCut(ReadBudgetExhausted):
+    """An optional stage stopped itself at the deadline (`stop_at_deadline`); the stage's owner catches it."""
+
+
+def stop_at_deadline(stage: str) -> None:
+    """`cut_at_deadline` for a stage too deep to return early: end it with `StageCut`, not with a value."""
+    if cut_at_deadline(stage):
+        raise StageCut()
+
+
 _READ_CHECKPOINT: ContextVar[ReadCheckpoint | None] = ContextVar(
     "exomem_read_checkpoint", default=None
 )

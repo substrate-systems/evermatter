@@ -282,6 +282,62 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
     assert {tuple(lead["origins"]) for lead in leads} == {("turn",), ("focus",), ("turn", "focus")}
 
 
+#: A lead with five typed relations, all that a lead lists. The first of their lines names one page more, and so does the
+#: first paragraph that stands in for the bare second line.
+YARD = {
+    f"{NOTES}/rope-walk.md": page(
+        "Rope walk",
+        "## Summary\n\nTarred rope is laid in the long shed.\n\n## Relations\n\n"
+        "- supports [[Hemp store]] after the [[Tar boil]]\n- derived_from [[Yarn count]]\n- contradicts [[Wet lay]]\n"
+        "- part_of [[Yard year]]\n- supports [[Bollard wear]]\n",
+    ),
+    f"{NOTES}/hemp-store.md": page("Hemp store", "Bales stand on battens.\n"),
+    f"{NOTES}/tar-boil.md": page("Tar boil", "The kettle stands outside.\n"),
+    f"{NOTES}/yarn-count.md": page("Yarn count", "Counted by hand below the [[Loft hatch]].\n"),
+    f"{NOTES}/loft-hatch.md": page("Loft hatch", "It opens to the north.\n"),
+    f"{NOTES}/wet-lay.md": page("Wet lay", "Strands swell and part.\n"),
+    f"{NOTES}/yard-year.md": page("Yard year", "Each season in one table.\n"),
+    f"{NOTES}/bollard-wear.md": page("Bollard wear", "Grooves show where lines ran.\n"),
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_each_page_that_the_reason_of_a_link_names_has_a_record(
+    vault_root, engine, tmp_path, monkeypatch, packets,  # noqa: F811
+):
+    """The door decides the release of the pages that the engine records, and of no others. A title inside the reason of
+    another page's link is no reference that the door could look for, so that page could leave although it is closed."""
+    replies = []
+
+    def recall(client, root, args):
+        replies.append(engine_recall(client, root, args))
+        return replies[-1]
+
+    monkeypatch.setattr(test_recall_parity, "engine_recall", recall)
+    served = same_parts(vault_root, engine, tmp_path, packets, LAMP | YARD, (
+        "rope walk", "Where is tarred rope laid, in the long shed of the rope walk?",
+    ))
+    beside = {"Tar boil": f"{NOTES}/tar-boil.md", "Loft hatch": f"{NOTES}/loft-hatch.md"}
+
+    def split(packet):
+        """The reasons of a packet's links, and the packet without them."""
+        rest = json.loads(json.dumps(packet))
+        links = [link for lead in rest["task_context"]["candidates"] for link in lead.get("links") or ()]
+        return [link.pop("why", "") for link in links], json.dumps(rest)
+
+    for packet in served:
+        reasons, rest = split(packet)
+        assert any("Hemp store after the Tar boil" in why for why in reasons), reasons
+        assert any("below the Loft hatch" in why for why in reasons), reasons
+        assert not [title for title in beside if title in rest], "control: nothing else in the packet names these pages"
+    told = [reply for reply in replies if reply.status == "served"]
+    assert told
+    for reply in told:
+        reasons, _ = split(reply.reply)
+        shown = {path for title, path in beside.items() if any(title in why for why in reasons)}
+        assert shown <= {record["path"] for record in reply.records}, reply.records
+
+
 TALKS = "Evidence/Talks/audio"
 
 
@@ -549,13 +605,19 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
     pages = LAMP | ALONE
     pages |= {path: pages[path].replace("---\n", f"---\nexomem_id: {identity}\n", 1) for path, identity in CITED.items()}
     asked = ("Who trims the wick of the lantern, and on which night is the beacon lit?", "How is a lantern wick cut?")
+    [collection] = re.findall("^exomem_id: (.+)$", manifest, flags=re.M)
     # Without a published corpus Python says for each lead that it could not look, so that recall is Python's.
     alone = "How is lantern oil mixed without a corpus?"
 
     def recall(client, root, args):
         if args["turn"] == alone:
             semantic_contract.evict_corpus_context(root)
-        return engine_recall(client, root, args)
+        reply = engine_recall(client, root, args)
+        if reply.served:
+            counts = [lead for lead in reply.reply["turn_slice"]["items"] if lead.get("cited_by_count")]
+            decided = [record for record in reply.records if record["unit"] == collection]
+            assert len(decided) >= len(counts), (args, "each count leaves with a record of the collection that it counts")
+        return reply
 
     monkeypatch.setattr(test_recall_parity, "engine_recall", recall)
     served = same_parts(vault_root, engine, tmp_path, packets, pages, (

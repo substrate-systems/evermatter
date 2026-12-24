@@ -673,6 +673,10 @@ struct Rows {
     as_of: Option<String>,
 }
 
+/// `working_set_currency._DEADLINE_CUE`: the words before a day on which something is due.
+const DUE: &str =
+    r"(?:\bdue|\bby|\bbefore|\buntil|\btill|\bdeadline|\bexpir\w*|\bno later than)(?:\s+on)?[\s:,-]*$";
+
 /// `working_set_currency.own_time`: the first day that a unit's context names, unless something is due on it.
 fn own_time(context: &str) -> Result<String, Reason> {
     thread_local! {
@@ -680,9 +684,7 @@ fn own_time(context: &str) -> Result<String, Reason> {
     }
     let compiled = || {
         let day = Regex::new(r"[0-9]{4}-[0-9]{2}-[0-9]{2}");
-        let due = Regex::new(
-            r"(?i)(?:\bdue|\bby|\bbefore|\buntil|\btill|\bdeadline|\bexpir\w*|\bno later than)(?:\s+on)?[\s:,-]*$",
-        );
+        let due = Regex::new(&format!("(?i){}", fold::python_pattern(DUE)));
         (day.expect("a fixed pattern"), due.expect("a fixed pattern"))
     };
     let text: String = context.chars().take(512).collect();
@@ -797,6 +799,10 @@ mod tests {
             ("deadl\u{131}ne 2026-01-02", ""),
             ("nearby 2026-01-02", "2026-01-02"),
             ("no later than 2026-01-02", ""),
+            // Python's white space holds the information separators, and its words hold no combining mark.
+            ("due\u{1c}2026-01-02", ""),
+            ("e\u{301}by 2026-01-02", ""),
+            ("expire\u{301} 2026-01-02", "2026-01-02"),
             ("12026-01-02", ""),
             ("2026-13-01 2026-02-28", "2026-02-28"),
         ] {

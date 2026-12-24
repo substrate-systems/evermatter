@@ -54,6 +54,7 @@ from test_recall_parity import (
 from test_search_parity import serving, settled
 
 from evermatter import (
+    commands,
     context_catalogue,
     context_views,
     due_state,
@@ -69,10 +70,12 @@ from evermatter import (
     reserved_paths,
     working_set_index,
     working_set_runtime,
+    writer_lease,
 )
 from evermatter.collection_store import capability, connection
 from evermatter.governance import policy
 from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.vault_store import importer
 
 pytestmark = pytest.mark.timeout(550)
 
@@ -269,7 +272,7 @@ def test_the_recall_after_each_kind_of_save_is_pythons(held, monkeypatch):
         # A second save before the jobs have followed the first.
         await held.save("edit_note", {
             "note": gulls, "action": "replace_text", "old_text": "Forty gulls", "new_text": "Fifty gulls",
-            "why": "They were counted again"})
+            "why": "They were counted again", "unlinked_reason": "standalone"})
         await apart("Heron ladder", "gulls")
         await held.left({"turn": "What does the gull count say?"}, "an edited note")
 
@@ -302,7 +305,7 @@ def test_the_recall_after_each_kind_of_save_is_pythons(held, monkeypatch):
         # A fold can stamp the catalogue with the store's newest state over an index that has not followed it.
         await held.save("edit_note", {
             "note": gulls, "action": "replace_text", "old_text": "Fifty gulls", "new_text": "Sixty gulls",
-            "why": "They were counted again"})
+            "why": "They were counted again", "unlinked_reason": "standalone"})
         await asyncio.to_thread(catalogued, root, await asyncio.to_thread(store_key, root))
         await held.older({"turn": "What are the Cargo Sled constraints?"}, stamp)
 
@@ -368,6 +371,61 @@ def test_a_new_record_row_leaves_nothing_behind(held, register):  # noqa: F811
             "content": HERON})
         await noted("2026-09-03")
         await held.older(turn, key)
+
+    held.run(scenario)
+
+
+@ONE
+def test_a_plan_item_opened_again_before_the_catalogue_follows_is_left_to_python(held, monkeypatch):
+    """An item was finished and is open again, and only the index has followed. Catches a map without the open item: Python
+    compares each item with the store, and puts this one back on the map."""
+    from test_agenda import dated_plan
+    from test_collection_store_writer import manifest_path
+
+    # Most of the packet is the map's, so that it has room for the item. The engine is told this share too.
+    monkeypatch.setattr(context_views, "TURN_SLICE_SHARE", 0.15)
+    root, path, turn, title = held.root, manifest_path("planning"), {**APART, "max_chars": 8_000}, "Sweep the bench"
+    [command] = (one for one in commands.PRODUCT_COMMANDS if one.name == "plan_memory")
+
+    def ask(action: str, **args) -> dict:
+        with request_scope(owner_principal(surface="mcp")), library_scope():
+            reply = writer_lease.invoke_command(command, root, action=action, collection=path, **args)
+        assert not reply.get("error"), reply
+        published(root)
+        return reply
+
+    def becomes(status: str) -> None:
+        [row] = ask("query")["rows"]
+        ask("update", item_id=row["id"], why="It changed.", changes={"status": status})
+
+    def planned() -> None:
+        with request_scope(owner_principal(surface="mcp")), library_scope():
+            made = writer_lease.invoke_command(
+                command, root, action="create", manifest_path=path, why="An invented plan",
+                manifest_text=dated_plan().replace("strategy: markdown-items", "strategy: sqlite"))
+        assert not made.get("error"), made
+        ask("add", why="An invented plan", item={
+            "title": title, "kind": "outcome", "status": "planned", "commitment": "committed", "horizon": "week"})
+        # The watcher of a running service gives a manifest its rows after the store wrote its file.
+        importer.Importer(root).import_paths([path])
+        becomes("completed")
+
+    async def scenario() -> None:
+        await held.write(PAGES)
+        await asyncio.to_thread(planned)
+        await held.read()
+        await asyncio.to_thread(indexed, root)
+        assert title not in compact((await held.same(turn))["map"]), "control: a finished item is off the map"
+
+        await asyncio.to_thread(becomes, "planned")
+        stamp = await asyncio.to_thread(store_key, root)
+        await asyncio.to_thread(working_set_index.WorkingSetIndex(root).rebuild, freshness_stamp=stamp)
+        packet, _served = await held.both(turn)
+        assert title in compact(packet["map"]) and packet["map"]["stale"], "control: Python puts it back"
+        await held.left(turn, "an item that is open again")
+
+        await asyncio.to_thread(catalogued, root, stamp)
+        assert title in compact((await held.same(turn))["map"])
 
     held.run(scenario)
 

@@ -1,13 +1,16 @@
 """The Claude directory edition's own shape of the core skill.
 
-Claude's plugin directory refuses a plugin that installs a package, or that has the agent assemble and run code. Its
-published remedy is to ship the code in the plugin. So this edition holds the upload block as a script file that the
-agent runs in place, names no package install, and leaves out what only a personal server or the local command line
-can do, because the edition connects to Evermatter Cloud alone. The directory's policy also bars a plugin that pulls
-its behavioural instructions from elsewhere. The rules ship in this edition's skills, so it drops the scaffold's
-fallback that reads them from the server, and says what the server's reply holds: the person's saved settings. A
-method that the person saved is their own note, used within their request. Every other edition keeps the scaffold's
-text.
+Claude's plugin directory accepts scripts only from Verified organizations. It also refuses a plugin that installs a
+package, or that reads a credential which it could send away. So this edition ships text alone: no script, no shell
+command, no environment variable and no upload ticket or key to use. An assistant with this edition keeps text in the
+call itself and an attached file through its handle. The person adds every other file on their Home page. The edition
+also leaves out what only a personal server, a hook or the local command line can do, because it connects to
+Evermatter Cloud alone.
+
+The directory's policy also bars a plugin that pulls its behavioural instructions from elsewhere. The rules ship in this
+edition's skills, so it drops the scaffold's fallback that reads them from the server, and says what the server's
+reply holds: the person's saved settings. A method that the person saved is their own note, used within their request.
+Every other edition keeps the scaffold's text.
 
 Each rewrite names the text that it replaces. A scaffold edit that moves this text stops the build, so the edition
 never ships half rewritten.
@@ -18,7 +21,24 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import capture_sweep, domain_profiles, positions, standing_rules, table_calls, upload_block
+from . import capture_sweep, domain_profiles, positions, standing_rules, table_calls
+
+#: Every place where this edition may hold a file. The directory refuses a long list of files: scripts, programs,
+#: package-manager and build files, hooks, commands, agents, settings and more. A closed list of places refuses them
+#: all, with a kind that the directory adds later. Add a place only after a look at the directory's rules.
+_PLACES = re.compile(
+    r"README\.md|LICENSE|\.mcp\.json|\.claude-plugin/(?:plugin\.json|icon\.png)"
+    r"|skills/[a-z0-9-]+/(?:SKILL\.md|project-keys\.yaml|references/[a-z0-9-]+\.md)"
+)
+#: A name that Windows keeps for a device, so the file cannot exist there.
+# nosemgrep: ep-word-search -- closed set of device names that Windows fixes, not a vocabulary.
+_DEVICE_NAME = re.compile(r"(?:^|/)(?:con|prn|aux|nul|com\d|lpt\d)(?:\.[^/]*)?(?:/|$)")
+_PNG = b"\x89PNG\r\n\x1a\n"
+#: How a script, a compiled program or an archive starts: `#!`, Windows, Linux, macOS (three forms), WebAssembly, ZIP, `ar`.
+_PROGRAM_STARTS = (
+    b"#!", b"MZ", b"\x7fELF", b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\x00asm", b"PK\x03\x04",
+    b"!<arch>",
+)
 
 #: A package launcher or installer. The directory holds a version for a reviewer even when the package is pinned.
 # nosemgrep: ep-word-search, ep-lexical-intent -- closed set of package launchers for a submission lint, not a vocabulary.
@@ -26,7 +46,35 @@ _INSTALL = re.compile(
     r"\b(?:uvx|npx|bunx|pipx)\s+\S|\b(?:pip3?|uv|npm|pnpm|yarn|brew|cargo|gem)\s+(?:tool\s+)?(?:install|add|run)\b"
     r"|\bnpm\s+i\b|\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|da|z)?sh\b"
     r"|\b(?:pnpm|yarn)\s+dlx\b|\bgit\s+clone\b|/plugin\s+(?:marketplace|install)\b"
+    # A line that changes where a package manager gets its packages.
+    r"|\bregistry\s*=\s*[\"']?https?:|--(?:extra-)?index-url\b|--registry\b|\b(?:npm|pip3?|yarn)\s+config\s+set\b"
 )
+#: A shell command. A fence may hold only the three kinds of example that the skills show. A program name counts where
+#: a command starts: at the start of a line or of inline code, with an argument behind it.
+# nosemgrep: ep-word-search, ep-lexical-intent -- closed set of shell programs for a submission lint, not a vocabulary.
+_SHELL = re.compile(
+    r"(?m)^[ \t>]*(?:`{3,}|~{3,})[ \t]*(?!(?:markdown|json|yaml)[ \t]*$)[^\s`~].*$"
+    r"|(?:`|^[ \t]*(?:\$[ \t]+)?)(?:sudo|(?:ba|da|z)?sh|curl|wget|chmod|mktemp|pwsh|powershell|osascript)[ \t]+[^\s`]"
+    r"|`(?:export|source|eval|cat|cp|mv|rm|cd|echo|printf|mkdir|python3?|node|perl|ruby|git|gh|docker|ssh|tar|unzip)[ \t]+[^\s`]"
+    r"|^[ \t]*\$[ \t]+\S|\bsh[ \t]+-c\b|\|[ \t]*(?:ba|da|z)?sh\b|\b[\w-]+\.(?:sh|bash|zsh|ps1|bat|cmd)\b"
+)
+#: A value that comes from the environment, or the name of a setting that is read there.
+# nosemgrep: ep-word-search, ep-lexical-intent -- the spellings of an environment read, for the same lint.
+_ENVIRONMENT = re.compile(
+    r"\$\{?[A-Z_][A-Z0-9_]*\b|(?m:^|(?<=[\s`(]))[A-Z][A-Z0-9_]*=['\"$<]|\bEVERMATTER_[A-Z][A-Z_]*"
+    r"|\benvironment\s+variables?\b|\bos\.environ\b|\bprocess\.env\b|\bgetenv\b"
+)
+#: A credential to hold, pass on or fill in. A `continuity` token or a review token names a state, so it passes.
+# nosemgrep: ep-word-search, ep-lexical-intent -- closed set of credential carriers for the same lint.
+_CREDENTIAL = re.compile(
+    r"(?i:(?:\bbearer|\bupload\s+ticket|\bapi[ _-]?key|\b(?:access|refresh|auth)[ _-]token)\b)|\bsend\.(?:ticket|url)\b"
+    r"|\bTICKET\b|(?i:<(?:upload[ _-])?(?:token|ticket|secret|password)>)|\b(?:issued|authorization_session)_credential\b"
+    r"|--authorization-session-fd\b|\bX-[\w-]*Authorization\b|\bAuthorization:|\"(?:headers|headersHelper|env)\"\s*:"
+)
+#: Claude Code reads the file behind such a reference into the prompt, for example `@.env`.
+_HIDDEN_FILE = re.compile(r"@(?:[\w~./-]*/)?\.")
+#: A step that rests on the uploader of the other editions. The text may only tell the assistant never to take it.
+_UPLOADER = re.compile(r"`upload_files\(|(?<!ever pass )(?<!ever pass\n)`upload=\{path\}`")
 #: A rule that the text has the agent take from the server. The first pattern is a closed list: the name stands only in a
 #: call for a tool's fields, for the session's settings or for diagnostics. The rest are known phrases.
 # nosemgrep: ep-regex-over-markup -- `<metadata.skill_contract>` is the skill text's literal placeholder, not markup.
@@ -41,30 +89,93 @@ _BARRED = (
     ("must install nothing", _INSTALL),
     ("must carry its own rules", _SERVER_RULES),
     ("must name no command of a program that it does not ship", _OWN_PROGRAM),
+    ("must show no shell command", _SHELL),
+    ("must read nothing from the environment", _ENVIRONMENT),
+    ("must handle no credential", _CREDENTIAL),
+    ("must read no hidden file", _HIDDEN_FILE),
+    ("must send no file with an uploader that it does not ship", _UPLOADER),
 )
 
-_SET_UP = """## The script
+#: How a file is kept in this edition. It takes the place of the whole upload-block reference and keeps its name,
+#: because the server's replies and tool descriptions send a reader to "the skill's upload-block reference".
+FILE_ROUTES = """# Upload block
 
-The uploader is a file of this plugin: `scripts/upload-block.sh` in the same skill folder as this `references` folder.
-Run it where it is. Never copy it, change it or write your own. When you cannot find it, tell the person that you
-could not set up the uploader, and send nothing.
+This plugin has no upload block and no other uploader, and it runs no command. Read this when a file has no file
+handle, or when a server reply or a tool description names the upload block.
+
+## Keep a file
+
+Never keep a payment card number, a card security code, a PIN, a password or a live key, by any route. Ask for a copy
+with it covered, and say why.
+
+Take the first route that fits the file.
+
+1. **Text**, such as a text file or a report that you wrote. Put the whole text in the call, word for word:
+   - For material to reason from, call `save_source` with `title`, `source_kind` and `content`. A Source page keeps the
+     words, not the file.
+   - For proof or a finished report, call `save_evidence` with `scope`, `category`, `text` and `name`. Evermatter keeps a
+     text file with that name.
+
+   Evermatter takes payment card numbers and some long keys out of the text, and the reply says so. It does not find every
+   secret, and it keeps a short password as written. When you cannot send the text whole, take route 3.
+2. **A file that the client gave you a handle for.** Call `save_source` or `save_evidence` with the handle in `files`,
+   up to eight in one call. On Evermatter Cloud, `upload_files` takes no handle.
+3. **Every other file**: a binary file with no handle, a file on a disk, or text that is too long for a call. You
+   cannot send it. The person adds it on their Evermatter Home page, as the next section says.
+
+Never pass `upload={path}`, and never call `upload_files`. Both only open an upload for an uploader that this plugin
+does not have. Never encode a file as text to get round this.
+
+## Give the person the Home link
+
+1. Say plainly that the file is not kept yet, and that this plugin cannot send it.
+2. Call `observe_transfer(action="import_handoff")`. In `routes`, take the `home_url` of the entry whose `kind` is
+   `browser`. Skip the `cli` entry: it needs a program that this plugin does not ship.
+3. Give the person that link. It opens their signed-in Home page, where they choose "Add files" and pick the file. The
+   button can also read "Add".
+4. When they say that they added it, follow [importing](importing.md) from step 2 of its flow. Say that the file is
+   kept only when the filing reads `done`. The page keeps each file as a Source, also when it is proof.
+
+If the call fails, say that the file is not kept, and that the person can add it on their Evermatter Home page.
+
+## A reply that carries `send` values
+
+A reply with `send` values means that an upload was opened and nothing was kept.
+
+1. Do not say that the file is saved.
+2. Do not use the values, show them or write an uploader for them.
+3. Keep the file by a route of "Keep a file" above.
+4. Leave the open upload alone. It ends by itself. `cancel_uploads` releases only a file that already arrived.
+"""
+_NO_HANDLE = """## Keep a file that has no file handle
+
+When the client hands you a file handle, pass it in `files` of `save_source` or `save_evidence` and skip this section.
+
+This plugin cannot send a file from a disk. It has no upload block and runs no command. So never pass
+`upload={path}`, and never call `upload_files`. [The upload-block reference](upload-block.md) says what to do instead:
+
+- Send a text file or your own report as text, whole and unchanged.
+- For any other file, say that it is not kept yet and give the person their Home link. They add it there.
+- When a reply carries `send` values, nothing was kept.
+
+A chat app often sends a re-encoded copy of a photo without its camera metadata. When the capture time or place
+matters, ask the person to add the original file on their Home page.
 
 """
-_RUN = """```sh
-T='TICKET' sh '/absolute/path/of/this/skill/scripts/upload-block.sh' 'URL' '/absolute/path/of/the/file'
-```
-"""
-_IMPORTS = """## Imports and downloads
+_NO_SESSIONS = """## Authorization sessions
 
-A download needs no command. The reply carries a `link`. Give that link to the person, who opens it signed in.
+An authorization session gives one verified principal more access for a limited time. The client must keep the
+session's key outside the conversation, and this plugin has no place for one. So call no `session.<action>`
+operation, and never ask the user for such a key. `access.grant`, `access.revoke` and `access.declare` need a
+session: tell the owner that this plugin cannot use them, and change nothing.
 
-An import into Evermatter Cloud needs no command either: the person adds the files on their Home page
-([importing](importing.md)).
 """
 _CLOUD_IMPORT = """## Cloud prerequisites
 
-Call `observe_transfer(action="import_handoff")` first. Give the person the link in `open_import`. It opens their
-signed-in Home page, where they choose "Add files" and pick the files, a ZIP or an export. A folder goes as a ZIP.
+Call `observe_transfer(action="import_handoff")` first. In `routes`, take the `home_url` of the entry whose `kind` is
+`browser`. It opens the person's signed-in Home page, where they choose "Add files", or "Add", and pick files, a folder,
+a ZIP or an export. Skip the `cli` entry: it needs a program that this plugin does not ship. `open_import` shows an
+import that is not finished yet: read its progress first and agree with the person whether to continue it.
 Run no command for an import, install nothing, and never upload a folder's files yourself.
 
 """
@@ -79,7 +190,8 @@ _RECOVER = """## Recover a stored original
    folder.
 3. Otherwise give the person the reply's link. It opens while they are signed in: if it asks for sign-in, they sign
    in, and only if the download does not start do they open the link again. This plugin has no download step, also
-   when a reply names one.
+   when a reply names one. When a link fails, read `if_transfer_fails` in the reply before you report it. Evermatter
+   answered the call, so never report it as down.
 
 To look at an image, use `media.image` instead; it needs no download.
 """
@@ -96,7 +208,7 @@ _CANDIDATES = (
     "Read the `store` block of `read_instructions(profile=\"session\", skill_contract=<metadata.skill_contract>)` on "
     "candidate connectors.",
 )
-_CLOUD_FLOW = """1. Give the person the Home link from `open_import`. They add the files there. When the page says that
+_CLOUD_FLOW = """1. Give the person the `home_url` of the `browser` route. They add the files there. When the page says that
    the files do not fit, tell the person, and keep the source folder.
 """
 
@@ -104,16 +216,17 @@ _CLOUD_FLOW = """1. Give the person the Home link from `open_import`. They add t
 #: The readme's account of what the edition does on the person's machine, which the directory checks against the files.
 WHAT_RUNS = """## What runs, reads and sends
 
-- **Runs:** one script, `skills/evermatter/scripts/upload-block.sh`, when the assistant keeps a file and the client
-  allows the command. It keeps a file because you ask, or, while silent saving is on in your Evermatter settings,
-  without being asked: a file that you share, such as a receipt, or one that it makes for you. The script needs `sh`
-  and `curl`. The plugin has no hooks, installs nothing and downloads no code.
-- **Reads:** the file that it keeps. The script reads no password, key or token from your machine.
-- **Sends:** that file, to the upload address that your signed-in connection gave for it, with a ticket that works for
-  that upload only. The address must use HTTPS or be on your own computer, and the script follows no redirect.
-  Everything else goes through the MCP connection.
-- **Writes:** a private folder in your system's temporary folder, so that a cut upload can resume. The script removes
-  its record there when the upload settles.
+- **Runs:** nothing. The plugin holds text, settings and an icon. It has no script and no hook, shows no
+  command to run and installs nothing.
+- **Reads:** nothing by itself. The skills tell the assistant what to keep from your chat. The assistant reads only what
+  you share with it or let it open in your client. The plugin asks for no password and no key.
+- **Sends:** everything goes through the MCP connection that you signed in to. That is text from the chat and each file
+  that your client attaches to a save. It goes because you ask, or, while silent saving is on in your Evermatter
+  settings, without being asked: a receipt that you share, for example, or a report that it writes for you.
+- **Does not send:** a file that your client cannot attach. The assistant tells you that the file is not kept yet, and
+  gives you the link to your Evermatter Home page, where you add it yourself. The tools below that open an upload serve
+  other Evermatter editions. One of those, on the project's GitHub page, can send such a file itself.
+- **Writes:** nothing on your machine by itself. The assistant can keep working notes in your client's own files.
 
 """
 
@@ -153,31 +266,36 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
          "this skill still govern\nhow to write."),
         (r"A skill is followed without an approval step, so write, change, move or delete one only when",
          "Write, change, move or delete an owner skill only when"),
+        (r"With no file handle, call\n`upload_files\(lane=\"evidence\", scope=\.\.\., category=\.\.\.\)` and give the user its "
+         r"`page` link\.",
+         "With no file handle, this\nplugin cannot send the file: [upload block](references/upload-block.md) says how it is "
+         "kept."),
+        (r"`save_evidence`, `upload_files`, `cancel_uploads`, `download_files`,",
+         "`save_evidence`, `observe_transfer`, `download_files`,"),
+        (r"\[upload block\]\(references/upload-block\.md\) to send a file;",
+         "[upload block](references/upload-block.md) for a file with no file handle;"),
+        # Only a hook reports a checkpoint controller, and this edition ships none.
+        (r"(?s)When a configured native hook reports a checkpoint controller, .*?unavailable states\.\n\n", ""),
     ),
-    "references/upload-block.md": (
-        (r"(?m)^Evermatter returns values, never commands\. This text is the only place that holds the command\.$",
-         "Evermatter returns values, never commands. The command stands under \"Run it\"."),
-        (_section("Set up once"), _SET_UP),
-        (r"(?ms)^```sh\n\( f=.*?^```\n", _RUN),
-        (r"(?m)^\| 5 \| The run command found .*\n", ""),
-        (_section("Imports and downloads"), _IMPORTS + "\n"),
-        (_section("The block"), ""),
-    ),
+    "references/upload-block.md": ((r"(?s)\A.*\Z", FILE_ROUTES),),
     "references/tools.md": (
-        (r"which \[upload-block\]\(upload-block\.md\) holds with its run command\.",
-         "whose run command [upload-block](upload-block.md) holds."),
-        (r" Copy the block once to a private file,\n   then run the run command with", "\n   Run it with"),
-        (r"(?m)^   With the CLI, `evermatter attach <file> --handoff-file .*\n   the reply saved as JSON;.*\n", ""),
-        (r" A local client with a local token can run\n`evermatter attach <file> --lane source` \(CLI only\) and pass "
-         r"the printed handle in `files`\.", ""),
+        (r"Use the upload flow below when the owner has the file elsewhere\.",
+         "When the owner attached the file and\n   you hold its handle, keep it with `save_source(files=[...])` and use "
+         "the path in the receipt. The Home\n   page unpacks a ZIP, so a pack that is added there cannot be installed."),
+        (_section("Keep a file that has no file handle"), _NO_HANDLE),
         (r"Save it with the person's own browser\n   \(the next section\), or save the text",
          "Ask the person for the text or the file,\n   or save the text"),
         (_section("Save the media behind a link"), ""),
+        (r"(?m)^\| Open, check, rotate or close a governed session \|.*\n", ""),
         (_section("Recover a stored original"), _RECOVER + "\n"),
     ),
     "references/importing.md": (
         (_section("Cloud prerequisites"), _CLOUD_IMPORT),
         (r"(?ms)^1\. Send the files to the server\..*?(?=^2\. Wait until the import)", _CLOUD_FLOW),
+        # Evermatter Cloud takes no archive in a call, so no upload is ever there to name.
+        (r", or\n   with an uploaded archive `arguments=\{\"upload\": \"<token>\"\}`\. Never pass both\. Add", ". Add"),
+        (r"A repeat with the same `upload` or `path` carries on", "A repeat with the same `path` carries on"),
+        (r"must be fixed, packed and uploaded again", "must be fixed, packed and added again on the Home page"),
     ),
     # Rules that other editions read from the server. The write itself is checked there in every edition.
     "references/semantic-authoring.md": (
@@ -203,6 +321,8 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "references/recall.md": (
         (r"on a `read_instructions` reply means", "on the session reply means"),
+        # Only a hook reports a checkpoint controller, and this edition ships none.
+        (r"(?ms)^### Native checkpoint controller\n.*?(?=^##+ |\Z)", ""),
         (r"follow the block's `about` passage\. An empty", f"judge as follows. {positions.ABOUT} An empty"),
         (r"Follow the block's `about` passage\. Apply a rule that settles the turn and\n  name its title and date; do not ask "
          r"the question again\. When `supersession` is `unchecked`, a later\n  change may not be shown\. A `partial` or "
@@ -217,6 +337,10 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
          "the capture setting in force\nsays which tables to keep. Apply only its own line:\n\n"
          f"{_KEEP_TABLES}\n\n{table_calls.CAPTURE_SCOPES_YIELD}"),
         (r"`read_instructions` on each names\n", "`read_instructions(topic=<operation>)` names\n"),
+        (r", and `upload=\{path\}` on either save for a file on disk when the client has no file handles \|",
+         ". A file with no handle: [the upload-block reference](upload-block.md) |"),
+        (r" \(with `upload=\{path\}` for a file on disk when\n  the client has no file handle\), not a general note\.",
+         " (for a file with no\n  handle, see [the upload-block reference](upload-block.md)), not a general note."),
     ),
     # Commands of the local program, for an owner who runs a server.
     "references/vault-care.md": (
@@ -232,13 +356,29 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "references/write-scope.md": (
         (r" `evermatter personalize` \(CLI only\) .*", ""),
+        (r"or a file on your disk as `upload=\{path\}` \(\[tools\]\(tools\.md\)\)\.",
+         "or follow\n[the upload-block reference](upload-block.md) for a file with no handle."),
+    ),
+    "references/governance.md": (
+        (_section("Authorization sessions"), _NO_SESSIONS),
+        # These three need a session. `governance.grant_standing` and `governance.revoke_standing` do not.
+        (r"(?m)^\| Grant bounded access with a token that Evermatter issued \|.*\n", ""),
+        (r"(?m)^\| Withdraw a session grant \|.*\n\| Declare a purpose \|.*\n", ""),
+    ),
+    "references/page-types.md": (
+        (r"\nor `EVERMATTER_FILENAME_STYLE`\. The server", ".\nThe server"),
     ),
     "references/audit-checks.md": (
         (r"; `evermatter store-mode status` names them on the host\.", "."),
+        (r"`EVERMATTER_OWNERSHIP_ROTATION_DAILY` sets it, and `0` turns it off", "a server setting"),
+        (r"beyond `EVERMATTER_STALE_AGE_DAYS`, default 365\)", "beyond a server limit, 365 days by default)"),
+        (r"at most `EVERMATTER_STALE_MAX_ACCESS`, default 1\)", "at most once by default)"),
+        (r"at most `EVERMATTER_STALE_MAX_INBOUND`, default 1\)", "at most one by default)"),
+        (r"`EVERMATTER_DISABLE_RELEVANCE_CHECK` gates the access signal\.", "A server setting can turn the access signal off."),
     ),
     "project-keys.yaml": (
-        (r"the environment wins, and\n# `evermatter doctor` shows the style in force and where it came from\.",
-         "the environment\n# wins."),
+        (r"Set the key, or the environment\n# variable EVERMATTER_FILENAME_STYLE, to choose one; the environment wins, and\n"
+         r"# `evermatter doctor` shows the style in force and where it came from\.", "Set the key to choose one."),
     ),
 }
 #: The same for each workflow skill's opening lines.
@@ -255,12 +395,20 @@ _WORKFLOW_REWRITES = (
 _SINGLE_REWRITES = {
     "evermatter-media": (
         (r"If `read_instructions` says this client's tool list", "If a server reply says this client's tool list"),
+        (r"for proof; `upload_files` when you hold no file handle\.",
+         "for proof. With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md)."),
     ),
     "evermatter-capture": (
         (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",
          _GOAL_TIMING),
+        (r"in the turn it arrives, or `upload_files\(lane=\"evidence\", \.\.\.\)` when you hold no file handle, and put",
+         "in the turn it arrives, or [the route for a file with no handle](../evermatter/references/upload-block.md), and put"),
     ),
     "evermatter-ingest": (
+        (r"With no file handle, `upload_files\(lane=\"source\", \.\.\.\)` sends the bytes and saves them on arrival\. Never "
+         r"retype a file\.",
+         "With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md). Never shorten "
+         "or reword a file's text."),
         (r"For the media behind a link, such as a video post, follow \[Save the media behind a link\][^:]*: the person runs "
          r"`evermatter save` on their own machine, .*? its comments\.",
          "For the media behind a link, such as a video post, save the link and the person's note, and file the media only "
@@ -282,12 +430,8 @@ def _rewrite(path: Path, name: str, rewrites: tuple[tuple[str, str], ...]) -> No
 
 
 def shape_skills(skills: Path, core: str) -> None:
-    """Rewrite the built skills for the directory: the upload block becomes a script file of the core skill."""
+    """Rewrite the built skills for the directory, which admits text and no script."""
     skill = skills / core
-    reference = skill / "references" / upload_block.REFERENCE_NAME
-    script = skill / upload_block.SCRIPT_NAME
-    script.parent.mkdir()
-    script.write_text(upload_block.script(reference.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
     for name, rewrites in _REWRITES.items():
         _rewrite(skill / name, name, rewrites)
     for path in sorted(skills.glob("*/SKILL.md")):
@@ -296,19 +440,44 @@ def shape_skills(skills: Path, core: str) -> None:
             _rewrite(path, f"{path.parent.name}/SKILL.md", _WORKFLOW_REWRITES + extra)
 
 
-def refuse_barred(package: Path) -> None:
-    """Refuse a directory package that installs something, takes a rule from the server or names a command it lacks.
+def _text_of(name: str, data: bytes) -> str:
+    """The text of one file, or a refusal of content that is not text."""
+    if data.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(_PROGRAM_STARTS):
+        raise ValueError(f"Claude directory edition must hold no script or program: {name}")
+    if b"\0" in data:
+        raise ValueError(f"Claude directory edition must hold plain text: {name} has a NUL byte")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"Claude directory edition must hold UTF-8 text: {name}") from error
 
-    The rewrites above only know the passages that they name. This reads the whole package, so a new passage of the
-    scaffold cannot bring one of the three back.
+
+def refuse_barred(package: Path, max_text_bytes: int | None = None) -> None:
+    """Refuse a package that Claude's plugin directory would refuse, or whose text needs what the edition lacks.
+
+    The rewrites above only know the passages that they name. This reads the whole package, so neither a new file nor
+    a new passage of the scaffold can bring a refused thing back.
     """
+    text_bytes = 0
     for path in sorted(package.rglob("*")):
-        if path.suffix.lower() not in (".md", ".txt", ".json", ".yaml", ".yml", ".sh") or not path.is_file():
+        if not path.is_file():
             continue
-        text = path.read_text(encoding="utf-8")
+        name = path.relative_to(package).as_posix()
+        if not _PLACES.fullmatch(name) or _DEVICE_NAME.search(name):
+            raise ValueError(f"Claude directory edition admits no {name}")
+        data = path.read_bytes()
+        if path.suffix == ".png":
+            if not data.startswith(_PNG):
+                raise ValueError(f"Claude directory edition admits only a PNG image as {name}")
+            continue
+        text_bytes += len(data)
+        text = _text_of(name, data)
         for rule, pattern in _BARRED:
             found = pattern.search(text)
             if found:
-                raise ValueError(
-                    f"Claude directory edition {rule}: {path.relative_to(package).as_posix()} holds {found.group(0)!r}"
-                )
+                raise ValueError(f"Claude directory edition {rule}: {name} holds {found.group(0)!r}")
+    if max_text_bytes is not None and text_bytes > max_text_bytes:
+        raise ValueError(
+            f"Claude directory edition holds {text_bytes} bytes of non-image files; "
+            f"the directory admits at most {max_text_bytes}"
+        )

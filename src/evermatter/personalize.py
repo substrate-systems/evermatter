@@ -163,13 +163,20 @@ def merge_access_yaml(existing_text: str | None, add_readonly: list[str], add_ex
     byte-stable idempotent output. Non-destructive — preserves existing entries and any
     unknown top-level keys."""
     data: dict = {}
+    reading = access_module.read_config((existing_text or "").encode("utf-8"))
     if existing_text:
-        loaded = yaml.safe_load(existing_text)
-        if isinstance(loaded, dict):
-            data = loaded
+        if not reading.whole:
+            raise PersonalizeError(
+                "ACCESS_FILE_UNUSABLE", f"the access file has a fault: {reading.fault}. Correct it first; nothing was written.")
+        try:
+            data = yaml.safe_load(existing_text) or {}
+        except ValueError as error:  # YAML reads a name such as 2024-31-12 as a date, and there is no such day.
+            raise PersonalizeError(
+                "ACCESS_FILE_UNUSABLE", "the access file has a name that looks like a date. Put it in quotes; nothing was written."
+            ) from error
 
     def _merge(key: str, additions: list[str]) -> None:
-        current = [str(x) for x in (data.get(key) or [])]
+        current = list(reading.tiers[key])
         for item in additions:
             if item not in current:
                 current.append(item)

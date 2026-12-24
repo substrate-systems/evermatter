@@ -47,6 +47,7 @@ from evermatter.governance.principal import (
     owner_principal,
     request_scope,
 )
+from evermatter.vault_store import projector
 from evermatter.vault_store import read as store_read
 
 KB = "Knowledge Base"
@@ -70,6 +71,15 @@ _LEGACY_FOR_BOTH = [
     ("external", "legacy"), (PRINCIPAL_AUDIENCE, "legacy"), (PRINCIPAL_AUDIENCE, "full"), (PRINCIPAL_AUDIENCE, "compact"),
 ]
 _COMMANDS = {command.name: command for command in commands.PRODUCT_COMMANDS}
+
+
+@pytest.fixture(autouse=True)
+def _projection_clocks_stay_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each twin's full reply says whether its page file caught up. On a loaded machine one twin's bounded read ended
+    as `unknown`, or its file waited past the grace that the note is worded by, so equal answers differed. Wide
+    bounds keep the comparison about the withheld page; tests/test_save_reply_projection.py holds the field itself."""
+    monkeypatch.setattr(projector, "PROJECTION_READ_SECONDS", 60.0)
+    monkeypatch.setattr(projector, "PROJECTION_GRACE_SECONDS", 3600.0)
 
 
 def _page(h1: str, body: str, **frontmatter: Any) -> str:
