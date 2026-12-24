@@ -521,6 +521,15 @@ CASES: tuple[Case, ...] = (
         _episode("Bell repair", "Mended the invented bell", worked_on=["Filed the clapper"]),
         _episode("Bell repair", "Mended the invented bell", worked_on=["Filed the clapper"], episode=_reply(0, "episode")),
     )),
+    # Python leaves out the name of a client that is no label, and saves the recap as one without a name.
+    Case("save_episode/client_without_a_label", (
+        _episode("Bell frame", "Oiled the frame", worked_on=["Took the bell down"], client="Harbor desk"), _shown(0),
+        _episode("Bell frame", "Oiled the frame", worked_on=["Took the bell down"], episode=_reply(0, "episode")),
+        _episode("Bell frame", "Oiled it again", worked_on=["Hung the bell"], episode=_reply(0, "episode"), client="harbor-desk"),
+        _shown(3),
+        _episode("Bell frame", "Oiled it at last", worked_on=["Rang the bell"], episode=_reply(0, "episode"), client="Harbor-desk"),
+        _shown(5),
+    )),
     Case("save_episode/new_key", (  # Python takes a key that nobody has used for a new episode of that key
         _episode("Bell repair", "Mended a bell", worked_on=["Filed the rim"], episode="ep-00000000000000000000000000000000"),
     )),

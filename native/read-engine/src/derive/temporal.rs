@@ -250,6 +250,7 @@ mod tests {
     fn a_day_with_something_unread_behind_it_goes_back_to_python() {
         for unread in [
             "2026-10-24 09:30:05 +0200",
+            "2026-10-24 09:30:05+0200",
             "2026-10-24 09:30 +02:00",
             "2026-10-24T09:30x+02:00",
             "2026-10-24T09:30é+02:00",
@@ -265,7 +266,7 @@ mod tests {
             assert!(matches!(read_iso(text), Ok(None)), "{text}");
         }
         assert!(matches!(read_iso("2026-10-24"), Ok(Some(Iso::Day(_)))));
-        for moment in ["2026-10-24 09:30:05+0200", "2026-10-24T09:30Z", "2026-10-24x09:30-02:00"] {
+        for moment in ["2026-10-24 09:30:05+02:00", "2026-10-24T09:30Z", "2026-10-24x09:30-02:00"] {
             assert!(matches!(read_iso(moment), Ok(Some(Iso::Instant(_)))), "{moment}");
         }
     }

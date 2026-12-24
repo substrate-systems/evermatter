@@ -337,7 +337,7 @@ class _Writer:
         self.steps.append(Step(tool, lambda replies: _filled(arguments, replies), expect, meanwhile=meanwhile))
         return len(self.steps) - 1
 
-    def _turn(self, name: str, kinds: Sequence[str]) -> str:
+    def _turn(self, name: str, kinds: Sequence[Any]) -> Any:
         """The next one of these kinds, one after the other."""
         turn = self._turns.get(name, 0)
         self._turns[name] = turn + 1
@@ -519,7 +519,9 @@ class _Writer:
         summary = vault.sentence()
         lists = {name: [vault.sentence() for _ in range(self.draw.randrange(1, 4))]
                  for name in ("worked_on", *self.draw.sample(("decided", "open", "said"), self.draw.randrange(3)))}
-        return self._call("save_episode", SAVED, meanwhile, subject=subject, summary=summary, **lists, **more), summary
+        # The second name is no label, so Python leaves it out.
+        client = self._turn("client", ({"client": "harbor-desk"}, {"client": "Harbor desk"}, {}))
+        return self._call("save_episode", SAVED, meanwhile, subject=subject, summary=summary, **lists, **client, **more), summary
 
     def _recap(self) -> bool:
         subject = self.vault.title()

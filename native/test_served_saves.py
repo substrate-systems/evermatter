@@ -43,7 +43,9 @@ CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
                          "Python: schema_memory args_unported"}),
     # So does a page that states a relation to the note which no registry holds, whoever wrote it.
     ("create_note", {"args_unported", "derivation_behind", "page_unported", "vault_layout",
-                     "Python: add_observation page_unported", "Python: add_observation registry_skew"}),
+                     "Python: add_observation page_unported", "Python: add_observation registry_skew",
+                     # A title or a tag with a tab in it.
+                     "Python: edit_note args_unported", "Python: supersede_note args_unported"}),
     # A page that becomes one whose relations are reviewed stays with Python.
     ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported",
                    "vault_layout", "Python: create_note vault_layout"}),
@@ -51,7 +53,9 @@ CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
     # index pages do not count such a page, so the next new note is Python's too, also one that replaces a sound page.
     ("supersede_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported", "vault_layout",
                         "Python: create_note vault_layout"}),
-    ("save_episode", {"args_unported", "derivation_behind", "registry_skew", "Python: add_observation args_unported"}),
+    ("save_episode", {"args_unported", "derivation_behind", "registry_skew", "Python: add_observation args_unported",
+                      # Another writer's page comes or goes in the meantime.
+                      "Python: add_observation registry_skew"}),
     ("add_record", {"args_unported", "path_held"}),  # one case asks for a new collection in a folder that has one
     ("edit_record", {"args_unported"}),
     ("add_plan_item", {"args_unported", "registry_skew"}),
