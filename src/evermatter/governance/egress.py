@@ -10944,13 +10944,33 @@ class _ArtifactReferenceGate:
     def _paths_of_identities(self, memory_ids: Iterable[str]) -> dict[str, tuple[str, ...] | None]:
         # Redaction keeps raw hidden-owner evidence after pending withdrawal.
         # Potentially visible uncertainty omits the token, not admitted material.
-        return memory_refs.paths_for_optional_references_read_only(
+        memory_ids = tuple(memory_ids)
+        owners = memory_refs.paths_for_optional_references_read_only(
             self.vault_root, memory_ids,
             admit_pending_paths=lambda paths: pending_identity_candidates(
                 self.vault_root, paths, principal=self.who, purpose=self.purpose,
             ),
             serve_stale=self._by_view,
         )
+        for memory_id, path in self._stored_collections(memory_ids):
+            if (paths := owners.get(memory_id, ())) is not None and path not in paths:
+                owners[memory_id] = tuple(sorted((*paths, path)))
+        return owners
+
+    def _stored_collections(self, memory_ids: tuple[str, ...]) -> list[tuple[str, str]]:
+        """The identity and the manifest's path of each collection of the store among `memory_ids`.
+
+        A collection that was created in the store has no page row, so only its own row says whose identity it is.
+        """
+        from ..vault_store import read
+
+        if not memory_ids or not self._store_mode():
+            return []
+        with read.snapshot(self.vault_root) as view:
+            return view.connection.execute(
+                "SELECT collection_id, manifest_path FROM collections WHERE collection_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(memory_ids),),
+            ).fetchall()
 
     def resolve(
         self, value: str, *, directory: str | None = None, legacy_wikilink: bool = False,
