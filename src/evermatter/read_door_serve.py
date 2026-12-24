@@ -10,7 +10,8 @@ told the engine: the engine serves rows only where the policy releases every row
 frame withholds. So what the frame decided by is compared again before the reply leaves (``_recheck``).
 
 Every other end is a ``Pass``: the worker answers, and nothing is recorded here. Nothing that decides a release is
-kept from one request to the next (``_forget``).
+kept from one request to the next (``_forget``), but for the access rules while the access file has a fault: then every
+read is the worker's.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import logging
 import threading
 import time
 import urllib.error
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -147,6 +148,15 @@ def _slot(root: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
         _slots.release()
 
 
+def _refuses_file(answer: read_engine_client.EngineReply) -> bool:
+    """Whether the worker refuses to hand out the whole file of this reply (`egress._attach_raw_content`). It scans the
+    file as it is stored, which the engine states apart where the reply shows the file's links by title."""
+    from .governance import scrubber
+
+    content = answer.reply.get("content")
+    return isinstance(content, str) and scrubber.scrub_text(answer.records[0].get("fragment") or content)[1]
+
+
 def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gate.Lease, command: Any, root: Path,
            arguments: dict[str, Any]) -> dict[str, Any]:
     from . import call_ledger, published_admission
@@ -180,7 +190,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 with egress.decided_slots(_decided(answer.reply, paths)) if records else nullcontext():
                     result = egress.postfilter(command.name, answer.reply, root, request_kwargs=arguments)
             owners.finish()
-            if attempt.shadow:
+            if attempt.shadow or attempt.sampled:
                 attempt.kept_back = read_door.filtered(answer.reply, result)
             if not isinstance(result, dict) or "error" in result:
                 # A refusal is worded, logged and timed by the worker.
@@ -188,10 +198,16 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             if not answer.records and not records:
                 # Nothing names what the reply holds, so nothing here could decide its release.
                 raise Pass("unrecorded")
-            if result != answer.reply and (
-                    answer.reply.get("truncated") is True or arguments.get("action") == "find_title"):
+            if not records and _refuses_file(answer):
+                # The worker marks the page as one that it withholds.
+                attempt.kept_back = {
+                    read_door.mark({"kind": read_door.WITHHELD, "path": answer.reply["path"]}): "withheld $.content"}
+                raise Pass("scrubbed")
+            if result != answer.reply and (answer.reply.get("truncated") is True
+                                           # nosemgrep: ep-lexical-intent -- a closed list of actions of the tool
+                                           or arguments.get("action") == "find_title" or "content" in answer.reply):
                 # What follows a cut is counted from the rows as they were read, so the worker cuts its own. It also
-                # releases the rows of a title by another rule than this filter's.
+                # releases the rows of a title by another rule than this filter's, and a masked file is no whole file.
                 raise Pass("scrubbed")
             result = {**coverage, **result}
             if _reply_bytes(result) > read_door.REPLY_BYTES:
@@ -218,7 +234,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                         with receipts._receipt_lock(root):  # noqa: SLF001 - the append's own lock
                             _recheck(attempt, held, root)
                     else:
-                        egress.emit_boundary_receipt(collector, admit=admit)
+                        egress.emit_boundary_receipt(
+                            collector, admit=admit, write=_written_and_noted(attempt) if attempt.sampled else None)
             except (egress.ReceiptUnavailableError, receipts.ReceiptError, request_budget.ReadBudgetExhausted):
                 raise Pass("receipt") from None
             attempt.timings["receipt"] = (time.monotonic() - receipt) * 1000
@@ -226,6 +243,17 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     request_id, client = mcp_request_id(), _observed_client()
     attempt.intents.extend({**intent, "request_id": request_id, "client": client} for intent in answer.intents)
     return result
+
+
+def _written_and_noted(attempt: read_door.Attempt) -> Callable[..., None]:
+    """Write a receipt, and note what it says for the comparison of this read with the worker's."""
+    from .governance import receipts
+
+    def write(root: Path, **event: Any) -> None:
+        receipts.append_event(root, **event)
+        attempt.note_receipt(root, **event)
+
+    return write
 
 
 def _reply_bytes(result: dict[str, Any]) -> int:
@@ -362,7 +390,7 @@ def _defaults(name: str) -> dict[str, Any]:
 
 def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The arguments and the state that the engine reads a page by."""
-    from . import capabilities, public_surface
+    from . import capabilities, public_surface, read_engine_unit_state
 
     try:
         tool, public = public_surface.public_surface().spell(command.name, given)
@@ -372,7 +400,8 @@ def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[s
         raise Pass("args_unported")
     surface = capabilities.current_active_surface()
     return public, {"read": read_engine_client.read_frame_state(
-        root, surface_kind="mcp" if surface is None else surface.surface)}
+        root, surface_kind="mcp" if surface is None else surface.surface,
+        units=read_engine_unit_state.wanted(public))}
 
 
 def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:

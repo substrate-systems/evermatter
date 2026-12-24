@@ -23,9 +23,12 @@ from evermatter import (
     lifecycle_statuses,
     operation_entries,
     read_next_action,
+    reserved_paths,
     skill_block,
+    skill_files,
     vault_skills,
 )
+from evermatter.cli_ops import OpError
 from evermatter.governance import principal
 from evermatter.writer_lease import invoke_command
 
@@ -173,6 +176,23 @@ def test_reading_a_switched_off_skill_by_its_path_says_it_is_off_and_lists_nothi
         "switched_off": skill_block.SWITCHED_OFF, "skills": [], "mode": "disabled", "mode_change": skill_block.MODE_CHANGE,
     }
     assert "follow" not in block
+
+
+def test_a_skill_whose_files_cannot_be_listed_keeps_the_rest_of_its_block(skills_vault, monkeypatch):
+    """Catches a read soon after a start that loses the follow text and the linked skills with the list of files."""
+    def warming(*_args, **_options):
+        raise OpError("MUTATION_WARMING", reserved_paths.IDENTITY_WARMING_MESSAGE)
+
+    _skill_page(skills_vault, CHECK, "check-earlier-notes")
+    _skill_page(skills_vault, MEETING, "meeting", "1. Run [[Skills/check-earlier-notes/SKILL]].\n")
+    off = _skill_page(skills_vault, f"{KB}/Skills/old/SKILL.md", "old", status="archived")
+    _refresh(skills_vault)
+    whole, switched_off = _block(skills_vault, MEETING), _block(skills_vault, off)
+    monkeypatch.setattr(skill_files, "list_files", warming)
+
+    assert whole["skills"] and "files_unchecked" not in whole
+    assert _block(skills_vault, MEETING) == {**whole, "files_unchecked": skill_block.FILES_UNCHECKED}
+    assert _block(skills_vault, off) == switched_off
 
 
 def test_a_skill_with_no_status_or_an_unregistered_status_stays_live(skills_vault):
