@@ -39,6 +39,7 @@ mod protocol;
 mod prove;
 mod read;
 mod recall;
+mod reclass;
 mod record;
 mod records;
 mod resident;

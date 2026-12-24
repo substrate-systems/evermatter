@@ -125,7 +125,7 @@ pub(crate) struct Vault {
     /// ledger reads as unavailable and Python reports an `approval` field the engine does not render.
     pub(crate) held_fs: bool,
     /// `vault.APPEND_ONLY_KB_SUBPATHS`, the folders of captured text.
-    append_only: Vec<String>,
+    pub(crate) append_only: Vec<String>,
     /// `collection_store.ownership.layer_folders()`: vault-relative roots of the collection layers.
     pub(crate) layer_roots: Vec<String>,
 }
@@ -918,7 +918,7 @@ pub(crate) fn identity(frontmatter: &Y, keys: &[String]) -> Result<Identity, Rea
 }
 
 /// One stored page, parsed as `find_corpus.parse_page` parses it.
-struct Page {
+pub(crate) struct Page {
     path: String,
     sha256: String,
     mtime: f64,
@@ -926,9 +926,9 @@ struct Page {
     /// Whether the page has a header. One without it reads as an empty mapping.
     headed: bool,
     /// What the file holds before its body.
-    head: String,
-    frontmatter: Y,
-    body: String,
+    pub(crate) head: String,
+    pub(crate) frontmatter: Y,
+    pub(crate) body: String,
 }
 
 /// Characters that Python reads differently from a byte-exact reader: newline translation
@@ -1222,7 +1222,7 @@ impl Reader<'_> {
             .map_err(self.fail(Reason::StoreError))
     }
 
-    fn page(&self, path: &str) -> Result<Option<Page>, Reason> {
+    pub(crate) fn page(&self, path: &str) -> Result<Option<Page>, Reason> {
         let row = self
             .conn
             .query_row(

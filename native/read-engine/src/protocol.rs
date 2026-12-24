@@ -226,6 +226,7 @@ pub enum Op {
     Dataset,
     Records,
     Recall,
+    Reclass,
     Search,
     Suggest,
     Address,

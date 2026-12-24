@@ -23,6 +23,7 @@ use crate::progress;
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
 use crate::recall;
+use crate::reclass;
 use crate::records;
 use crate::resident::Resident;
 use crate::review;
@@ -288,6 +289,7 @@ enum Admitted {
     Address(Box<crate::address::Admitted>),
     Review(review::Admitted),
     Packs(Box<crate::packs::Admitted>),
+    Reclass(Box<reclass::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
@@ -307,6 +309,7 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
         Op::Address => crate::address::admit(request).map(|admitted| Admitted::Address(Box::new(admitted))),
         Op::Review => review::admit(request, resident).map(Admitted::Review),
         Op::Packs => crate::packs::admit(request).map(|admitted| Admitted::Packs(Box::new(admitted))),
+        Op::Reclass => reclass::admit(request).map(|admitted| Admitted::Reclass(Box::new(admitted))),
     }
 }
 
@@ -333,6 +336,7 @@ fn run(
         Admitted::Address(admitted) => crate::address::serve(request, admitted, window),
         Admitted::Packs(admitted) => crate::packs::serve(request, admitted, window),
         Admitted::Review(admitted) => review::serve(request, admitted, window, resident),
+        Admitted::Reclass(admitted) => reclass::serve(request, admitted, window),
     }
 }
 

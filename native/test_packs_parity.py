@@ -38,7 +38,12 @@ from evermatter.domain_packs import HOLD_REVIEW_CATEGORY, held, mapped, operatio
 from evermatter.domain_packs import format as pack_format
 from evermatter.domain_packs.errors import PackError
 from evermatter.governance import egress
-from evermatter.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
+from evermatter.governance.principal import (
+    RequestPrincipal,
+    library_scope,
+    owner_principal,
+    request_scope,
+)
 from evermatter.read_engine_packs_state import packs_frame_state
 
 pytestmark = pytest.mark.timeout(400)
