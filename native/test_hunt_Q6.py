@@ -173,7 +173,7 @@ PARTS = [
     [""] * 6 + [":", ":80", ":443", ":0443", ":0", ":65535", ":65536", ":99999999999", ":" + "0" * 12 + "80", ":x", ":-1", ":+80", ":8_0", ":٨"],
     ["", "/", "/tide", "/A//b", "/%c3%a4;p=1", "/ä \u00f5", "/a\u0303", "/潮", "/a\\b", "/a:b@c", "/\u200b", "/[a]", "/a\tb", "/a\nb", "/a\x7f", "/a\x1fb", "//"],
     [""] * 4 + ["?", "??", "?b=1&a=2", "?a?b", "?ä", "?a b", "?/"],
-    [""] * 4 + ["#", "#low", "#a?b", "##", "#ä ", "\u2003", " "],
+    [""] * 4 + ["#", "#low", "#a?b", "##", "#ä ", "\u2003", " ", " #low", "? #low", " ?"],
 ]
 #: Values of a header line as YAML text: each type of YAML 1.1, the edges of days, years and numbers, other scripts.
 VALUES = [
@@ -311,7 +311,9 @@ class Store:
         data = f"{self.plans} plan {self.random.randrange(12)}".encode()
         digest = sha(data)
         self.digests.append(digest)
-        path = f"{folder}/{name}.bin"
+        # Three in a hundred have a name that Python opens for nobody.
+        ending = self.one(".md.evermatter-relations.jsonl", ".bin\u1680", ".bin\u2028") if self.rare(0.03) else ".bin"
+        path = f"{folder}/{name}{ending}"
         stated = path
         place = self.shelf.root / path
         place.parent.mkdir(parents=True, exist_ok=True)

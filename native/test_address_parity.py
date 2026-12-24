@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import sqlite3
 import time
 import uuid
@@ -32,7 +31,6 @@ from evermatter import (
     init,
     kbdir,
     read_engine_client,
-    reserved_paths,
     schema,
     vault,
 )
@@ -441,14 +439,6 @@ def test_the_engine_refuses_what_it_cannot_say(shelf):
         # One that failed waits for a later try, which may never succeed. It keeps no other page from an answer.
         shelf.sql("UPDATE store_derivation_queue SET failed_code = 'derivation_failed'")
         shelf.same("https://harbour.example/first", "found", 1)
-
-
-def test_a_reserved_file_name_has_a_dot_in_front_or_the_end_that_the_engine_is_told():
-    """A new reserved name without either would let the engine offer a file that Python opens for nobody."""
-    ends = re.escape(re.escape(reserved_paths.RELATIONS_FILE_SUFFIX))
-    for descriptor in reserved_paths._REGISTRY:  # noqa: SLF001
-        for pattern in (*descriptor.leaf_patterns, *descriptor.component_tree_patterns):
-            assert re.match(r"\^?\\\.", pattern.pattern) or re.search(f"{ends}$", pattern.pattern), pattern
 
 
 def test_the_settings_of_the_owner_come_as_python_gives_them(shelf):
