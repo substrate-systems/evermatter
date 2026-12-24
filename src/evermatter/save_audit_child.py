@@ -136,11 +136,15 @@ def _text(
     """Whether each page of ``save`` holds what the save committed, which its audit rows and its reply both state."""
     audited = dict(trail[revision] if revision in trail else
                    conn.execute("SELECT path, sha256 FROM store_audit WHERE revision = ?", (revision,)))
-    for path in sorted((save.wrote | save.originals.keys()) - audited.keys()):
+    originals = save.originals
+    if save.command == NO_JOURNAL:
+        # Only the journal names the files of a save. Without it the page beside a file does, and the store's hash is judged.
+        originals = {path: sha256 for path, sha256 in audited.items() if path not in save.wrote and f"{path}.md" in save.wrote}
+    for path in sorted((save.wrote | originals.keys()) - audited.keys()):
         yield {"page": path, "classes": [stored_rows.UNPROVED]}
-    for path in sorted(save.originals.keys() & audited.keys()):
+    for path in sorted(originals.keys() & audited.keys()):
         # A file has no page row and no derived ones. The store keeps its hash, which the save's audit row states too.
-        sha256 = save.originals[path]
+        sha256 = originals[path]
         stored = conn.execute("SELECT sha256, revision FROM store_binaries WHERE path = ?", (path,)).fetchone()
         if stored is not None and stored[1] == revision:
             yield {"page": path, "classes": [] if (stored[0], audited[path]) == (sha256, sha256) else [stored_rows.UNPROVED]}
