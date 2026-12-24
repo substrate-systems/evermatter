@@ -5797,7 +5797,7 @@ def _replacement_predecessor_hash(vault_root: Path, old_path: str) -> str:
         raise ValueError(f"{refusal.code}: {refusal.reason}") from None
     # A predecessor the caller may not see is unavailable exactly as a missing
     # one is, and is never read.
-    if egress_module.write_target_withheld(vault_root, old_path):
+    if excluded_path(vault_root, old_path) or egress_module.write_target_withheld(vault_root, old_path):
         raise ValueError(unavailable)
     try:
         return hashlib.sha256(read_bytes_without_pinning(

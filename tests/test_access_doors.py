@@ -35,11 +35,9 @@ EXCLUDED = {
     SOURCE: _page("Hidden Source", SECRET, type="source", source_type="article"),
     OUTSIDE: _page("Hidden Outside", SECRET, type="insight"),
 }
-#: Other spellings that lead to the hidden page: through a parent folder, without the root, by its ids, by a link.
-SPELLINGS = (
-    HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}",
-    page_ids.id_head(ID, ""), f"{NOTES}/alias.md",
-)
+#: Other spellings that lead to the hidden page: through a parent folder, without the root, by its id, by a link.
+LINKED = f"{NOTES}/link/hidden.md"
+SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", LINKED)
 _RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+")
 
 
@@ -50,7 +48,6 @@ def _build(root: Path, pages: dict[str, str]) -> Path:
         **{f"{Path(rel).parent.as_posix()}/.keep": "" for rel in EXCLUDED}, **pages,
     }
     _materialize(root, files, "external")
-    (root / NOTES / "alias.md").symlink_to("Closed/hidden.md")
     return root
 
 
@@ -89,6 +86,7 @@ def _changes(path: str, text: str = SECRET) -> Iterator[tuple[str, dict[str, Any
 def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
     """Every call that takes `path`: the reads and the previews, then the calls that would change it."""
     yield "read_memory", {"path": path}
+    yield "browse_memory", {"path": path}
     yield "maintain_memory", {"mode": "curation", "curation_action": "work-item", "paths": [path]}
     yield "maintain_memory", {"mode": "curation", "curation_action": "relocate", "pages": [path], "folder": "Notes/Other"}
     yield _file("move", old_path=path, new_path=f"{NOTES}/moved.md", validate_only=True)
@@ -117,8 +115,13 @@ def test_an_excluded_page_answers_as_an_absent_one_and_never_changes(tmp_path: P
     watched = (*EXCLUDED, OPEN)
     before = {vault: _state(vault, watched) for vault in (with_page, without)}
     faults = []
-    for path in (*SPELLINGS, SOURCE, OUTSIDE):
-        for command, arguments in _doors(path):
+    short_id = page_ids.id_head(ID, "")
+    calls = {path: list(_doors(path)) for path in (SOURCE, OUTSIDE, *SPELLINGS)}
+    for path, doors in {short_id: [("read_memory", {"path": short_id}), *_edits(short_id, SECRET)], **calls}.items():
+        if path == LINKED:  # Last: a vault of files that holds a link refuses most writes.
+            for vault in before:
+                (vault / NOTES / "link").symlink_to("Closed", target_is_directory=True)
+        for command, arguments in doors:
             present, absent = (
                 _RUN_VALUES.sub("#", json.dumps(_owner(vault, command, arguments), sort_keys=True)) for vault in (with_page, without)
             )
@@ -134,9 +137,13 @@ def test_a_read_only_page_is_read_and_never_changed(tmp_path: Path) -> None:
     before = _state(vault, (FROZEN, OPEN))
     for command, arguments in _changes(FROZEN, "Frozen"):
         answer = _owner(vault, command, arguments)
-        assert "`readonly` tree" in answer.get("message", "") or "protects a path inside" in answer["message"], (command, arguments, answer)
+        assert re.search("`readonly` tree|protects a path inside", json.dumps(answer)), (command, arguments, answer)
         assert _state(vault, (FROZEN, OPEN)) == before, (command, arguments)
     assert "Frozen words." in json.dumps(_owner(vault, "read_memory", {"path": FROZEN}))
+    (vault / NOTES / "link").symlink_to("Frozen", target_is_directory=True)
+    for command, arguments in _changes(f"{NOTES}/link/still.md", "Frozen"):
+        answer = _owner(vault, command, arguments)
+        assert _state(vault, (FROZEN,)) == {FROZEN: before[FROZEN]}, (command, arguments, answer)
 
 
 def test_a_folder_that_holds_a_protected_folder_is_not_deleted(tmp_path: Path) -> None:
