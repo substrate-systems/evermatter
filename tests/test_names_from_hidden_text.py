@@ -7,6 +7,7 @@ pages and the plan of an import; this file covers collection rows, stored propos
 from __future__ import annotations
 
 import ast
+import json
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -251,7 +252,9 @@ def test_a_restricted_caller_resumes_no_run_that_would_make_a_hidden_name(root_v
 #: The shared helpers that turn a text into a file name.
 NAMING = {"resolve_filename_slug", "title_filename", "sanitize_title_filename", "slugify_title",
           "slugify_with_truncation_check", "corrected_title_name", "render_item_path", "title_stem", "planned_path",
-          "planned_destination"}
+          "planned_destination", "fit_filename", "unique_path", "unique_vault_path"}
+#: A format string that ends in ``.md`` and holds a value with one of these words in its name makes a file name too.
+NAME_WORDS = ("title", "slug", "stem", "filename")
 
 #: Every function that calls one, by why a restricted caller gets no hidden name through it. A new caller is added
 #: here with its reason: whose text it is, and what asks `egress.title_hider` when the text is a stored one.
@@ -266,6 +269,7 @@ CALLERS = {
         "structured_files.py:_build_plan",
     },
     "the caller's own argument": {
+        "adopt.py:_resolve_manifest_path",
         "automatic_collection.py:minimal_manifest",
         "automatic_collection.py:usable_title",
         "episode_capture.py:_subject_slug",
@@ -277,9 +281,14 @@ CALLERS = {
     # `curation._require_readable_names` asks for a stored plan, `adoption_run.apply` for an import of files and
     # `adoption_proposals.apply_proposal` for a proposal.
     "a direct write's own argument, or a title that the stored operation above it asked about": {
+        "add.py:add",
+        "add.py:admit_source_destination",
+        "add.py:artifact_pair",
         "add.py:prepare_source_metadata",
         "link.py:link",
         "note.py:_legacy_note",
+        "note.py:_numbered_slug",
+        "note.py:_resolve_path",
         "note.py:note",
         "note.py:planned_destination",
         "skill_notes.py:_name",
@@ -301,21 +310,44 @@ CALLERS = {
         "record_formats.py:inspection_contribution",
         "relayout/alternatives.py:drift",
     },
-    "the relayout, which only the operator of the vault's machine runs": {"layout.py:place"},
+    "the relayout, which only the operator of the vault's machine runs": {"layout.py:allocate", "layout.py:place"},
+    "the file name that a page or a file has already": {
+        "commands.py:_link_target_pages",
+        "export_expansion.py:_free_stem",
+        "export_expansion.py:_write",
+        "extraction_parts.py:source_page_for",
+        "kind_move.py:_unknown_kind",
+        "kind_move.py:refuse_kind_change",
+        "page_names.py:_spellings_by_root",
+        "recover_from_trash.py:_vault_unique_page",
+        "skill_block.py:_trashed_path",
+    },
     "a name from a collection's manifest, for a page that lists its rows": {"collection_store/summary.py:view_pages"},
     "a title that the package ships": {"source_refresh.py:_create"},
     "a helper of these helpers": {
         "relocate.py:title_stem",
+        "structured_collections.py:_item_path_candidate",
         "structured_collections.py:disambiguate_item_path",
         "structured_collections.py:render_item_path",
+        "title_occupancy.py:TitleCheck.unique_page_path",
         "vault.py:corrected_title_name",
         "vault.py:filename_adjusted_warning",
+        "vault.py:numbered_stem",
         "vault.py:resolve_filename_slug",
         "vault.py:safe_name_parts",
         "vault.py:slugify_with_truncation_check",
         "vault.py:title_filename",
+        "vault.py:unique_vault_path",
     },
 }
+
+
+def _formats_a_name(node: ast.AST) -> bool:
+    if not isinstance(node, ast.JoinedStr) or not node.values:
+        return False
+    end = node.values[-1]
+    values = " ".join(ast.unparse(part.value) for part in node.values if isinstance(part, ast.FormattedValue))
+    return isinstance(end, ast.Constant) and str(end.value).endswith(".md") and any(word in values for word in NAME_WORDS)
 
 
 def _naming_callers() -> set[str]:
@@ -329,11 +361,13 @@ def _naming_callers() -> set[str]:
                 called = child.func.attr if isinstance(child.func, ast.Attribute) else getattr(child.func, "id", None)
                 if called in NAMING:
                     found.add(f"{file}:{'.'.join(inside)}")
+            elif _formats_a_name(child):
+                found.add(f"{file}:{'.'.join(inside)}")
             visit(child, (*inside, child.name) if named else inside, file)
 
     for path in source.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
-        if any(name in text for name in NAMING):
+        if ".md" in text or any(name in text for name in NAMING):
             visit(ast.parse(text), (), path.relative_to(source).as_posix())
     return found
 
@@ -508,6 +542,89 @@ def test_a_stored_step_on_a_readable_page_shows_until_the_page_changes(root_vaul
         assert not any(word in str(shown).lower() for word in TEXT)
 
 
+def _refusal(call) -> tuple[object, str]:
+    with pytest.raises((OpError, ValueError)) as refused:
+        call()
+    return getattr(refused.value, "code", None), str(refused.value)
+
+
+@pytest.mark.parametrize("kind", ["edit", "delete", "move"])
+def test_a_step_on_a_withheld_page_answers_like_one_on_a_page_that_is_gone(root_vault: Path, kind: str) -> None:
+    """Catches a preview that calls the withheld page current, an approval left behind, and a proposal that tells how
+    the withheld page differs from what the caller guessed."""
+    with library_scope():
+        pages = [_write(root_vault, title, note_type="insight") for title in ("Zebra quorum lantern", "Zebra harbour lantern")]
+        steps = [{"edit": {"path": page, "why": "The order changed.", "operation": {
+                      "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
+                      "expected_hash": vault.content_hash((root_vault / page).read_text(encoding="utf-8")),
+                      "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}},
+                  "delete": {"path": page},
+                  "move": {"old_path": page, "new_path": page.replace("lantern", "beacon")}}[kind] for page in pages]
+        drafts = [{"version": 1, "title": "Change", "steps": [{"step_id": "s1", "kind": kind, "args": args}]} for args in steps]
+        plans = [curation.propose(root_vault, draft) for draft in drafts]
+        (root_vault / pages[1]).unlink()
+    find.clear_cache()
+    _withhold_from_external(root_vault, "Insights/**")
+
+    def answers(page: str, draft: dict, plan: dict) -> list[object]:
+        run = {"run_id": plan["run_id"]}
+        shown = curation.preview(root_vault, **run)
+        found = [
+            {key: shown[key] for key in ("title", "actions", "binding_manifest", "binding_health", "blockers")},
+            _refusal(lambda: curation.apply(root_vault, **run, plan_id=plan["plan_id"], why="Approved.",
+                                            expected_plan_fingerprint=plan["plan_fingerprint"])),
+            {key: value for key, value in curation.status(root_vault, **run).items() if key not in ("run_id", "plan_id", "plan_fingerprint")},
+            _refusal(lambda: curation.propose(root_vault, draft)),
+        ]
+        assert not curation.CurationStore(root_vault).approval_path(plan["run_id"]).exists()
+        return json.loads(json.dumps(found).replace(page, "PAGE"))
+
+    with request_scope(RESTRICTED_WRITER):
+        withheld, gone = (answers(*each) for each in zip(pages, drafts, plans, strict=True))
+    assert withheld == gone
+    assert withheld[0]["binding_health"] == "stale"
+
+
+def test_a_restricted_resume_leaves_the_run_open_for_the_owner(root_vault: Path) -> None:
+    """Catches a refusal that ends the approved run of an owner who may read the page."""
+    with library_scope():
+        pages = [_write(root_vault, title, note_type="insight") for title in ("Zebra quorum lantern", "Zebra harbour lantern")]
+        plan = curation.propose(root_vault, {"version": 1, "title": "Remove", "steps": [
+            {"step_id": f"s{index}", "kind": "delete", "args": {"path": page}}
+            for index, page in enumerate(pages)]})
+        run = {"run_id": plan["run_id"], "plan_id": plan["plan_id"]}
+        store = curation.CurationStore(root_vault)
+        store.create_approval(run["run_id"], plan_id=run["plan_id"], fingerprint=plan["plan_fingerprint"], why="Approved.")
+    _withhold_from_external(root_vault, "Insights/**")
+    with request_scope(RESTRICTED_WRITER):
+        assert _refusal(lambda: curation.resume(root_vault, **run))[0] == "CURATION_BINDING_STALE"
+        assert curation.status(root_vault, run_id=run["run_id"])["receipts"] == []
+    with library_scope():
+        done = curation.resume(root_vault, **run)
+        while done["phase"] == "executing":
+            done = curation.resume(root_vault, **run)
+    assert done["phase"] == "completed"
+
+
+def test_the_entity_of_a_plan_shows_to_no_restricted_caller(root_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its name can come from pages that no step binds, so a readable step does not make it readable."""
+    with library_scope():
+        page, plan = _planned_edit(root_vault)
+    store = curation.CurationStore
+    load, sealed = store.load_plan, store(root_vault).identities(plan["run_id"])
+    monkeypatch.setattr(store, "load_plan", lambda self, run_id: {
+        **load(self, run_id), "entity_candidate": {"identity": "Meadow tide gauge", "target_refs": []}})
+    monkeypatch.setattr(store, "identities", lambda self, run_id: sealed)
+    monkeypatch.setattr(curation, "_validate_entity_candidate_plan", Mock())
+    _withhold_from_external(root_vault, "Archive/**")
+    with library_scope():
+        assert "Meadow tide gauge" in str(curation.preview(root_vault, run_id=plan["run_id"]))
+    with request_scope(RESTRICTED_WRITER):
+        shown = curation.preview(root_vault, run_id=plan["run_id"])
+    assert shown["actions"][0]["args"]["path"] == page
+    assert "Meadow tide gauge" not in str(shown)
+
+
 def test_the_answer_to_a_planned_move_names_no_hidden_file_beside_the_page(root_vault: Path) -> None:
     """The plan keeps the endings of neighbour names that start with the page's name, to tell its links apart. The
     short answer leaves the plan out, so ask the module that builds the long one."""
@@ -548,7 +665,7 @@ def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(roo
             done = curation.resume(root_vault, run_id=plan["run_id"], plan_id=plan["plan_id"])
         whole = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     find.clear_cache()
-    _withhold_from_external(root_vault, HIDDEN)
+    _withhold_from_external(root_vault, "Archive/**")
 
     # The dispatcher's own check leaves out most of it too, so ask the module that builds the answer.
     with request_scope(RESTRICTED_WRITER):
@@ -558,6 +675,13 @@ def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(roo
     # The moved page is readable, but the owner can have opened it because the plan took a line out.
     assert [(step["kind"], step["args"]) for step in undo["steps"]] == [
         ("unrepoint-links", egress.UNAVAILABLE_REFERENCE), ("unmove", egress.UNAVAILABLE_REFERENCE)]
+    # An undo that changes a withheld page is refused like one whose page is gone, and names no page.
+    _withhold_from_external(root_vault, HIDDEN)
+    with request_scope(RESTRICTED_WRITER):
+        withheld = _refusal(lambda: curation.propose_compensation(root_vault, run_id=plan["run_id"]))
+        (root_vault / HIDDEN).unlink()
+        assert withheld == _refusal(lambda: curation.propose_compensation(root_vault, run_id=plan["run_id"]))
+    assert withheld[0] == "CURATION_BINDING_STALE" and "Harbour" not in withheld[1]
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])

@@ -2077,7 +2077,7 @@ def op_bootstrap(
                     else "advisory in the default committed response. kind='rename': a write changed the page's title so that its file name no longer follows it; it carries the outcome, the current and planned names and the spelled-out relocate call for that page, and the user's edit is the approval. kind='ownership': the written page is asked whether it belongs in its current project and home folder while its review item is open; it carries the item's ref and fingerprint and one question, and the runtime never says the page is misfiled. kind='note_cohesion': the written compiled page reached a size step while its review item is open; it carries units, step_units, next_step_units, the item's ref and fingerprint, and one question. The runtime measures size and never says the page is overloaded. kind='source_classification_debt': carries strength (strong|moderate) and ordered reasons; the vault holds sources with no chosen kind, counted with their Sources/ folders"
                 ),
                 "structure_suggestion_handling": (
-                    "rename: preview the call, tell the user the new name in one line and apply it; the user's retitle is the approval. ownership: answer its question about the page in hand and never change the page to answer it. Serves the project's goal: "
+                    "rename: preview the call, tell the user the new name in one line (say only that it changes when the reply marks the name) and apply it; the user's retitle is the approval. ownership: answer its question about the page in hand and never change the page to answer it. Serves the project's goal: "
                     + call_text("triage_memory", {"item_id": "<id>", "action": "dismiss", "why": "intentional: <the project goal>"})
                     + ". Unsure: dismiss with a `deferred:` reason or make no call. Elsewhere or several: tell the user, and on their yes propose it with "
                     + call_text("maintain_memory", {"mode": "curation", "curation_action": "propose"})
@@ -5794,18 +5794,20 @@ def op_replace(
 
 def _replacement_predecessor_hash(vault_root: Path, old_path: str) -> str:
     unavailable = f"OLD_NOT_FOUND: replacement predecessor is unavailable: {old_path}"
+    # One path for each question, so a short spelling is not judged as another file than the one that is read.
+    target, rel = kb_page_target(vault_root, old_path)
     try:
         # A restricted writer's predecessor is decided before it is read.
-        admit_write_target(vault_root, kb_page_target(vault_root, old_path)[1])
+        admit_write_target(vault_root, rel)
     except VaultPathError as refusal:
         raise ValueError(f"{refusal.code}: {refusal.reason}") from None
     # A predecessor the caller may not see is unavailable exactly as a missing
     # one is, and is never read.
-    if egress_module.write_target_withheld(vault_root, old_path):
+    if egress_module.write_target_withheld(vault_root, rel):
         raise ValueError(unavailable)
     try:
         return hashlib.sha256(read_bytes_without_pinning(
-            Path(vault_root) / old_path, vault_root=vault_root,
+            target, vault_root=vault_root,
         )).hexdigest()
     except OSError as error:
         raise ValueError(unavailable) from error

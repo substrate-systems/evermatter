@@ -955,7 +955,7 @@ def _derive(
                 identity=memory_refs.read_identity(page.frontmatter).id,
             )
         except (OpError, ValueError) as error:
-            derived.refused.append(_refusal(page.path, NO_DESTINATION, str(error)))
+            derived.refused.append(_refusal(page.path, NO_DESTINATION, _reason_shown(root, error)))
             continue
         if target is None and len(changes) > 1:
             derived.refused.append(_refusal(
@@ -1024,6 +1024,16 @@ def _repoint_steps(
         }
         for ordinal, start in enumerate(range(0, len(referrers), REFERRERS_PER_STEP), start=1)
     ]
+
+
+def _reason_shown(root: Path, error: Exception) -> str:
+    """Why no name can be planned for a page. The error can spell the new name, which some readers see marked."""
+    from .governance import egress
+
+    text = str(error)
+    if text == egress.TITLE_NOT_READABLE or not egress.hides_planned_names(root):
+        return text
+    return "no file name can be planned for this page now"
 
 
 def _refusal(page: str, code: str, reason: str) -> dict[str, str]:
@@ -1263,8 +1273,10 @@ def planned_path(
     that the caller cannot see never changes the name. A restricted caller's page with no
     identity keeps its name: any suffix would be made up. In a `nested` vault nothing changes.
 
-    A page whose title the caller does not read in full is refused, unless it keeps its name: a new
-    name would show the hidden part (`Names.hides_part_of`), also with only a number added.
+    A page whose title the caller does not read in full is refused: a new name would show the hidden
+    part (`Names.hides_part_of`), also with only a number added. It is refused also when its name
+    follows the title already, because "unchanged" would tell a caller who renamed it to a guess that
+    the guess is right.
     """
     from . import note, title_occupancy
     from .governance import egress
@@ -1275,12 +1287,7 @@ def planned_path(
     unnamed = names.vault_wide and identity is None and egress.caller_restricted(root)
     hidden = names.hides_part_of(title)
     if hidden and not unnamed:  # A page without an identity keeps its name, so only a number could change it.
-        try:
-            follows = title_stem(root, path, note_type, title) in (None, current.stem)
-        except (OpError, ValueError):  # The error can repeat the title.
-            follows = False
-        if not follows:
-            raise ValueError(egress.TITLE_NOT_READABLE)
+        raise ValueError(egress.TITLE_NOT_READABLE)
     stem = title_stem(root, path, note_type, title) or current.stem
     parent = current.parent.as_posix()
     # `project` is the closed partition value of a type whose folder its project splits.
