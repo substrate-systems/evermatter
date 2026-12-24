@@ -10,21 +10,27 @@ import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import page_bytes
 from _vault_backend import vault_backend as vault_backend
 from test_derived_identifier_egress import KB, NOTES, _call, _filler, _materialize, _page
 
-from evermatter import page_ids
-from evermatter.governance.principal import owner_principal
+from evermatter import originals, page_ids, records
+from evermatter.domain_packs import source as pack_source
+from evermatter.domain_packs.errors import PackError
+from evermatter.governance.principal import library_scope, owner_principal
+from evermatter.structured_collections import CollectionError
 from evermatter.vault_store import read
 
 HIDDEN = f"{NOTES}/Closed/hidden.md"
 SOURCE = f"{KB}/Sources/Articles/Closed/hidden.md"
 OUTSIDE = "Outside/hidden.md"
-FROZEN = f"{NOTES}/Frozen/still.md"
+DEEP = f"{NOTES}/Closed/sub/deep.md"
+FROZEN = f"{NOTES}/Frozen/deep/still.md"
 OPEN = f"{NOTES}/lonely.md"
 ID = "6f1f3a52-3c55-4d0b-9a53-0c4f6b0f7a11"
 SECRET = "marmalade"
@@ -34,18 +40,24 @@ EXCLUDED = {
     HIDDEN: _page("Hidden", f"{SECRET}\n\n- [fact] {SECRET} ^u1", type="insight", exomem_id=ID),
     SOURCE: _page("Hidden Source", SECRET, type="source", source_type="article"),
     OUTSIDE: _page("Hidden Outside", SECRET, type="insight"),
+    DEEP: _page("Hidden Deep", SECRET, type="insight"),
 }
+#: The excluded folders that both twins have. The folder of `DEEP` is one that only twin A has.
+FOLDERS = tuple(Path(rel).parent.as_posix() for rel in (HIDDEN, SOURCE, OUTSIDE))
 #: Other spellings that lead to the hidden page: through a parent folder, without the root, by its id, by a link.
 LINKED = f"{NOTES}/link/hidden.md"
+#: A link that lies in the excluded folder of twin A and leads to an open page.
+ALIAS = f"{NOTES}/Closed/alias.md"
 SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", LINKED)
 _RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+")
 
 
-def _build(root: Path, pages: dict[str, str]) -> Path:
+def _build(root: Path, pages: dict[str, str], rules: str = "") -> Path:
+    """A vault with `RULES`; `rules` are further lines of its `readonly` list."""
     files = {
-        **_filler(), f"{KB}/_access.yaml": RULES, FROZEN: _page("Still", "Frozen words.", type="insight"),
+        **_filler(), f"{KB}/_access.yaml": RULES + rules, FROZEN: _page("Still", "Frozen words.", type="insight"),
         f"{KB}/_trash/t/lonely.md": _page("Thrown away", "Old words.", type="insight"),
-        **{f"{Path(rel).parent.as_posix()}/.keep": "" for rel in EXCLUDED}, **pages,
+        **{f"{folder}/.keep": "" for folder in FOLDERS}, **pages,
     }
     _materialize(root, files, "external")
     return root
@@ -94,6 +106,14 @@ def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
     yield "maintain_memory", {"mode": "curation", "curation_action": "relocate", "pages": [path], "folder": "Notes/Other"}
     preview = {"kind": "replace_string", "old_string": SECRET, "new_string": "x", "validate_only": True}
     yield "edit_memory", {"path": path, "why": "w", "operation": preview}
+    for kind, args in {
+        "edit": {"path": path, "why": "w", "operation": {
+            "kind": "replace_string", "old_string": SECRET, "new_string": "x", "expected_hash": "0" * 64,
+            "relation_disposition": "reviewed_none", "relation_review_reason": "none"}},
+        "move": {"old_path": OPEN, "new_path": path},
+    }.items():
+        yield "maintain_memory", {"mode": "curation", "curation_action": "propose", "plan": {
+            "version": 1, "title": "Plan", "steps": [{"step_id": "s1", "kind": kind, "args": args}]}}
     yield _file("move", old_path=path, new_path=f"{NOTES}/moved.md", validate_only=True)
     yield _file("move", old_path=OPEN, new_path=path, validate_only=True)
     yield _file("delete", path=path)
@@ -102,10 +122,17 @@ def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
     yield _file("reclassify", path=path, source_kind="paper", reason="r")
     yield _file("revert-reclassification", path=path, reason="r")
     yield _file("classify", path=path, sensitivity=[], reason="r")
-    if path != LINKED:  # An import report leaves out the row of a link that leads to an excluded page.
+    if path not in (LINKED, ALIAS):  # An import report leaves out the row of a link that leads to an excluded page.
         yield "adopt_vault", {"mode": "copy-as-sources", "selected_paths": [path]}
         yield "adopt_vault", {"mode": "compile-selected", "selected_paths": [path]}
     yield from _changes(path)
+
+
+def _folder_doors(folder: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    yield "browse_memory", {"path": folder}
+    yield _file("delete", path=folder)
+    yield _file("delete", path=folder, confirm=True)
+    yield _file("delete", path=folder, confirm=True, recursive=True)
 
 
 def _state(vault: Path, rels: tuple[str, ...]) -> dict[str, tuple[bytes | None, bytes | None]]:
@@ -122,11 +149,14 @@ def test_an_excluded_page_answers_as_an_absent_one_and_never_changes(tmp_path: P
     before = {vault: _state(vault, watched) for vault in (with_page, without)}
     faults = []
     short_id = page_ids.id_head(ID, "")
-    calls = {path: list(_doors(path)) for path in (SOURCE, OUTSIDE, *SPELLINGS)}
+    calls = {path: list(_doors(path)) for path in (SOURCE, OUTSIDE, *SPELLINGS, ALIAS)}
+    calls[DEEP] = list(_folder_doors(Path(DEEP).parent.as_posix()))
+    calls = {path: calls[path] for path in (DEEP, *(path for path in calls if path != DEEP))}
     for path, doors in {short_id: [("read_memory", {"path": short_id}), *_edits(short_id, SECRET)], **calls}.items():
         if path == LINKED:  # Last: a vault of files that holds a link refuses most writes.
             for vault in before:
                 (vault / NOTES / "link").symlink_to("Closed", target_is_directory=True)
+            (with_page / ALIAS).symlink_to("../lonely.md")
         for command, arguments in doors:
             present, absent = (
                 _RUN_VALUES.sub("#", json.dumps(_owner(vault, command, arguments), sort_keys=True)) for vault in (with_page, without)
@@ -146,7 +176,7 @@ def test_a_read_only_page_is_read_and_never_changed(tmp_path: Path) -> None:
         assert re.search("readonly|protects a path inside", json.dumps(answer)), (command, arguments, answer)
         assert _state(vault, (FROZEN, OPEN)) == before, (command, arguments)
     assert "Frozen words." in json.dumps(_owner(vault, "read_memory", {"path": FROZEN}))
-    (vault / NOTES / "link").symlink_to("Frozen", target_is_directory=True)
+    (vault / NOTES / "link").symlink_to("Frozen/deep", target_is_directory=True)
     for command, arguments in _changes(f"{NOTES}/link/still.md", "Frozen"):
         answer = _owner(vault, command, arguments)
         assert _state(vault, (FROZEN,)) == {FROZEN: before[FROZEN]}, (command, arguments, answer)
@@ -159,3 +189,84 @@ def test_a_folder_that_holds_a_protected_folder_is_not_deleted(tmp_path: Path) -
     answers = [_owner(vault, *_file("delete", path=NOTES, confirm=True, recursive=True, force_orphan=True)) for vault in vaults]
     assert "READONLY_PROTECTED" in answers[0]["message"] and answers[0] == answers[1]
     assert _state(vaults[0], (*EXCLUDED, FROZEN)) == before
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # A store keeps one spelling of a name.
+def test_two_spellings_of_an_excluded_name_answer_as_an_absent_page(tmp_path: Path) -> None:
+    """Both spellings of one name are on disk, which every door refuses as ambiguous for an open page."""
+    vaults = _build(tmp_path / "A" / "vault", {}), _build(tmp_path / "B" / "vault", {})
+    composed, decomposed = f"{NOTES}/Closed/caf\u00e9.md", f"{NOTES}/Closed/cafe\u0301.md"
+    for path in (composed, decomposed):
+        (vaults[0] / path).write_text(_page("Hidden", SECRET, type="insight"), encoding="utf-8")
+    for command, arguments in _changes(composed):
+        present, absent = (_RUN_VALUES.sub("#", json.dumps(_owner(vault, command, arguments), sort_keys=True)) for vault in vaults)
+        assert present == absent, (command, arguments)
+    assert all((vaults[0] / path).is_file() for path in (composed, decomposed))
+
+
+def test_a_source_does_not_tell_whether_its_excluded_destination_is_taken(tmp_path: Path) -> None:
+    """A correction and its undo name a destination that the rules exclude; twin A has a page there."""
+    kept, taken = f"{KB}/Sources/Articles/kept.md", f"{KB}/Sources/Articles/Closed/kept.md"
+    page = _page("Kept", "Words.", type="source", source_type="article", moved_from=[{"path": taken, "kind": "article", "domain": None}])
+    vaults = [
+        _build(tmp_path / name / "vault", {kept: page, **occupied})
+        for name, occupied in (("A", {taken: _page("Taken", SECRET, type="source")}), ("B", {}))
+    ]
+    answers = [_owner(vault, *_file("revert-reclassification", path=kept, reason="r")) for vault in vaults]
+    assert answers[0] == answers[1] and "READONLY_PROTECTED" in json.dumps(answers[0])
+
+    for vault in vaults:  # Now the folder that a corrected kind files into.
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Sources/Papers\n", encoding="utf-8")
+    papers = f"{KB}/Sources/Papers/kept.md"
+    (vaults[0] / papers).parent.mkdir(parents=True, exist_ok=True)
+    (vaults[0] / papers).write_text(_page("Taken", SECRET, type="source"), encoding="utf-8")
+    previews = [json.dumps(_owner(vault, *_file("propose-reclassification", path=kept, source_kind="paper"))) for vault in vaults]
+    assert all("READONLY_PROTECTED" in preview and "DEST_EXISTS" not in preview for preview in previews)
+
+
+def test_a_folder_is_not_restored_over_a_protected_place_below_it(tmp_path: Path) -> None:
+    upper = f"{NOTES}/Upper"
+    vault = _build(tmp_path / "vault", {f"{upper}/a.md": _page("A", "Words.", type="insight")})
+    deleted = _owner(vault, *_file("delete", path=upper, confirm=True, recursive=True))
+    (vault / KB / "_access.yaml").write_text(f"{RULES}  - Notes/Upper/Held\n", encoding="utf-8")
+    answer = _owner(vault, *_file("recover", trash_path=deleted["trash_path"]))
+    assert "protects a path inside the restore folder" in json.dumps(answer), (deleted, answer)
+    assert not (vault / upper / "a.md").exists()
+
+
+def test_a_file_does_not_carry_its_protected_companion_page_along(tmp_path: Path) -> None:
+    """The rule names the companion page alone, once at the old place and once at the new one."""
+    held, free = f"{KB}/Evidence/Held/one.png", f"{KB}/Evidence/Free/two.png"
+    files = {path: "bytes" for path in (held, free)} | {
+        f"{path}.md": _page("Picture", "Words.", type="evidence", evidence_file=path) for path in (held, free)}
+    vault = _build(tmp_path / "vault", files, "  - Evidence/Held/one.png.md\n  - Evidence/Held/new.png.md\n")
+    before = _state(vault, tuple(files))
+    for old, new in ((held, f"{KB}/Evidence/Free/one.png"), (free, f"{KB}/Evidence/Held/new.png")):
+        answer = _owner(vault, *_file("move", old_path=old, new_path=new))
+        assert "READONLY_PROTECTED" in json.dumps(answer), answer
+        assert _state(vault, tuple(files)) == before
+
+
+def test_an_excluded_file_is_no_original_no_pack_and_no_receipt(tmp_path: Path) -> None:
+    vault = _build(tmp_path / "vault", EXCLUDED)
+    (vault / NOTES / "Closed/pack.zip").write_bytes(b"zip")
+    fields = {"proof": "link", "remote": "string", "seen": "boolean"}
+    manifest = SimpleNamespace(schema=SimpleNamespace(fields={name: SimpleNamespace(type=kind) for name, kind in fields.items()}))
+
+    def refusal(call: Any, name: str) -> str:
+        with pytest.raises((PackError, CollectionError)) as caught:
+            call(name)
+        return f"{caught.value.code} {caught.value}".replace(name, "NAME")
+
+    def pack(name: str) -> None:
+        pack_source.open_source(vault, {"zip": f"{NOTES}/Closed/{name}"}, surface=pack_source.REMOTE)
+
+    def delivery(name: str) -> None:
+        records._validate_artifact_delivery(vault, manifest, {}, {
+            "evidence_page": f"{NOTES}/Closed/{name}", "link_field": "proof", "reported_remote_ref": "ref",
+            "reported_remote_field": "remote", "verified_remote_field": "seen"})
+
+    with library_scope():
+        assert not originals.caller_may_see(vault, HIDDEN) and originals.caller_may_see(vault, OPEN)
+        assert refusal(pack, "pack.zip") == refusal(pack, "none.zip")
+        assert refusal(delivery, "hidden.md") == refusal(delivery, "none.md")

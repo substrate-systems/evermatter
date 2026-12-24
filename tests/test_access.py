@@ -64,6 +64,13 @@ def test_excluded_hides_and_blocks(vault: Path) -> None:
     assert access.writable_reason(vault, "Knowledge Base/Private/secret.md") is not None
 
 
+def test_a_path_is_judged_by_the_place_it_names(vault: Path) -> None:
+    _write_cfg(vault, "excluded:\n  - Private\n")
+    for spelled in ("Open/../Private/a.md", "./Private/a.md", "Private//a.md", "Open/./../Private/a.md"):
+        assert access.access_tier(vault, f"Knowledge Base/{spelled}") == access.TIER_EXCLUDED, spelled
+    assert access.access_tier(vault, "Knowledge Base/Private/../Open/a.md") == access.TIER_READ_WRITE
+
+
 def test_excluded_outranks_readonly(vault: Path) -> None:
     _write_cfg(vault, "readonly:\n  - Shared\nexcluded:\n  - Shared/Private\n")
     assert access.access_tier(vault, "Shared/notes.md") == access.TIER_READONLY

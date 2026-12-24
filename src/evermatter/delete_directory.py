@@ -48,7 +48,6 @@ from .vault import (
     DIRECTORY_TRANSITION_LIMIT,
     VaultPathError,
     batch_atomic_write,
-    excluded_path,
     find_inbound_wikilinks,
     in_append_only_tree,
     in_curated_tree,
@@ -103,12 +102,6 @@ def _read_tree(vault_root: Path, rel_path: str) -> tuple[reserved_paths.GenericT
     except reserved_paths.ReservedPathLeafError as error:
         code = "NOT_FOUND" if error.code == "MISSING" else "RESERVED_PATH"
         raise DeleteDirectoryError(code=code, reason="directory could not be acquired through the generic boundary") from None
-
-
-def _refuse_excluded(vault_root: Path, path: str) -> None:
-    """Answer an excluded path as an absent one, whether a folder, a page or nothing is there."""
-    if excluded_path(vault_root, path):
-        raise DeleteDirectoryError("NOT_FOUND", missing_path_reason(path))
 
 
 def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool) -> str | None:
@@ -348,7 +341,6 @@ def _delete_directory_local(
             now=now,
         )
     try:
-        _refuse_excluded(vault_root, path)
         abs_path, rel_path = resolve_under_vault(
             vault_root, path, must_exist=True, must_be_dir=True
         )
@@ -800,7 +792,6 @@ def _delete_in_store(
         # The read phase sees one revision; the commit's expectations recheck all that it read.
         reading.enter_context(store_read.request_snapshot(root))
         try:
-            _refuse_excluded(root, path)
             abs_path, rel_path = resolve_under_vault(root, path)
         except VaultPathError as e:
             raise DeleteDirectoryError(code=e.code, reason=e.reason) from e
