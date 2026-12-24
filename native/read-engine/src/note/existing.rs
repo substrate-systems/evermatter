@@ -165,6 +165,8 @@ pub struct Edit<'a> {
     pub named: Option<(String, Vec<String>)>,
     /// What the caller learns of the links in the new text.
     pub warnings: &'a [String],
+    /// What Python may add to the answer besides what it adds to every save of a note, and this engine does not find.
+    pub advice: &'a [&'a str],
 }
 
 impl Sides<'_> {
@@ -401,7 +403,10 @@ impl Sides<'_> {
             records,
             derived: Some(self.vault.inputs.clone()),
             collection_free: true,
-            intents: intents(&[], self.note.side, links::named_before(Some(self.before), self.after, rules, names)?),
+            intents: {
+                let named = links::named_before(Some(self.before), self.after, rules, names)?;
+                intents(edit.advice, self.note.side, named)
+            },
             finish: Box::new(move |committed| if committed.records == J::Bool(false) { moved } else { known }),
         })
     }

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::args::{self, has_plain_lines, is_plain, Detail};
-use super::edit::{Pair, Writer};
+use super::edit::{Pair, Writer, NEW_BODY};
 use super::existing::{Edit, Held, Sides};
 use super::names::{settled, Resolver};
 use super::page::{stored, Side};
@@ -98,6 +98,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         has_judged: false,
         named: None,
         warnings: &warnings,
+        advice: &NEW_BODY,
     };
     let sides = Sides { request, store, vault: &vault, held: &held, before: &before, after: &after, note };
     let leaf = |semantic: J| {

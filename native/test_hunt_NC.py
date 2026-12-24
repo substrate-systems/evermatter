@@ -112,7 +112,8 @@ SHAPES = {
 #: The same shapes in the other commands that can hold them. An edit has its own in `test_note_plans`. A page with a NUL
 #: comes last, because Python keeps it.
 ELSEWHERE = {
-    "instead_hub": _instead("Quarry path map", "Quarry path chart", tags=["#Snapshot"]),
+    # Python takes no snapshot as the note that follows another.
+    "instead_hub": _instead("Quarry path map", "Quarry path chart", tags=["#Snapshot"], expect="INACTIVE_SUCCESSOR"),
     "instead_linked_tag": _instead("Quarry fence notes", "Quarry fence rules", tags=["[[tide]]"]),
     "instead_nul": _instead("Quarry bell notes", "Quarry bell rules", "The bell\x00 rings.", expect="INVALID_DRAFT_SOURCE"),
     "instead_one_name_twice": _instead(

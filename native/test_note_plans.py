@@ -15,9 +15,11 @@ import difflib
 import functools
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "benchmarks"))
 
 from write_conformance import planned  # noqa: E402
+
+from evermatter.sensitivity_classes import UNKNOWN  # noqa: E402
 
 ADD, CREATE, EDIT = "add_observation", "create_note", "edit_note"
 DRIVER = "note::proof::plan_the_captures"
@@ -1032,6 +1036,10 @@ def recorded(binary: str, tmp_path_factory, layout: str, tool: str) -> dict[tupl
         ran([*child, "--layout", layout], environment)
         record = [sys.executable, str(HERE / "note_captures.py"), "--work", str(work), "--out", str(work / "twin.pickle")]
         ran([*record, *served], {**environment, "NOTE_CAPTURES": str(held)})
+    for path in held.glob("*.sqlite"):  # a row of Records whose class cannot be read is no page and keeps no note back
+        with closing(sqlite3.connect(path)) as store, store:
+            store.execute("INSERT INTO sensitivity_items(item_id, key) VALUES (0, '/row/0')")
+            store.execute("INSERT INTO sensitivity_support(item_id, class, basis) VALUES (0, ?, 'own')", (UNKNOWN,))
     asked = [binary, "--exact", DRIVER, "--ignored", "--nocapture"]
     ran(asked, {**environment, "EVERMATTER_NOTE_CAPTURES": str(held)})
     calls = {}
@@ -1127,6 +1135,19 @@ def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, to
     assert set(call["advice"]) - asked - {"capture_sweep"} <= skipped  # the door gives the reminder after a pause
     before = [intent["named_before"] for intent in call["made"]["intents"] if "named_before" in intent]
     assert before == [call["named_before"]] or not (before or asked)
+
+
+#: The advice that Python finds by the vectors of a text, for each kind of save that it compares with the other pages.
+COMPARED = {None: set(), "edit": {"overlap"}, "remember": {"near_duplicate", "overlap"}}
+
+
+@pytest.mark.parametrize(("layout", "tool", "case", "step"), PLANNED)
+def test_a_save_names_the_comparison_that_python_would_make(captures, layout, tool, case, step):
+    """Catches a new text of a note that no longer compares itself with the others while nothing says so, and a save that
+    names a comparison which Python does not make. These runs have no vectors, so no answer of Python's shows it."""
+    call = captures(layout, tool)[case, step]
+    skipped = {name for intent in call["made"]["intents"] for name in intent.get("advice_skipped", ())}
+    assert skipped & COMPARED["remember"] == COMPARED[call["compared"]]
 
 
 @pytest.mark.parametrize("step", [step for step, back in STEPS[CREATE]["cited"].items() if back is None])

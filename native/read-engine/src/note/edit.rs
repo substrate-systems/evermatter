@@ -34,6 +34,9 @@ const COMMAND: &str = "edit_memory";
 const OPERATION: &str = "edit";
 /// How the log names an edit of several places.
 const BATCH: &str = "multi_edit";
+/// What Python may add to the answer where the body of a note changes: the pages that say something close to it, which
+/// it finds by their vectors after the commit (`edit.commit_edit`).
+pub(super) const NEW_BODY: [&str; 1] = ["overlap"];
 /// What the title of a page may not hold where a link shows it: a reader would take it for the link's own marks
 /// (`vault._LINK_TITLE_REFUSED`).
 const MARKS: [char; 8] = ['#', '|', '[', ']', '`', '\r', '\n', '/'];
@@ -311,6 +314,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         has_judged: true,
         named: None,
         warnings: &warnings,
+        advice: if matches!(call.change, Change::Tags(_)) { &[] } else { &NEW_BODY },
     };
     let (vault, held, before, after) = (&vault, &held, &before, &after);
     let sides = Sides { request, store, vault, held, before, after, note };

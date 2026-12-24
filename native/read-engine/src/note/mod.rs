@@ -309,6 +309,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         relations,
         has_judged: false,
         warnings: &linked.warnings,
+        advice: &[],
     };
     let (vault, held, before, after) = (&vault, &held, &before, &after);
     let sides = Sides { request, store, vault, held, before, after, note };

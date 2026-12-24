@@ -149,6 +149,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         has_judged: false, // a text that states a new relation goes back
         named: None,
         warnings: &[],
+        advice: &[],
     };
     let sides = Sides { request, store, vault: &vault, held: &held, before: &before, after: &after, note };
     let token = OnceCell::new();
