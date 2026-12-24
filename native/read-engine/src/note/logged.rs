@@ -14,8 +14,6 @@ pub struct Record<'a> {
     pub path: &'a str,
     /// The hash of the page before the save, or None for a new one, and after it.
     pub before: Option<&'a str>,
-    /// The hash of the page whose place a new one takes.
-    pub predecessor: Option<&'a str>,
     pub after: &'a str,
     pub at: &'a str,
     /// Why a new page stands where it does.
@@ -41,7 +39,7 @@ impl Record<'_> {
             ("operation_id", J::Str(hex_digest(dumps(&id, COMPACT_SORTED).as_bytes()))),
             ("path", J::str(self.path)),
             ("placement", self.placement.map_or(J::Null, |basis| J::obj([("basis", J::str(basis))]))),
-            ("predecessor_hash", self.predecessor.map_or(J::Null, J::str)),
+            ("predecessor_hash", J::Null),
             ("server_at", J::str(self.at)),
             ("version", J::Int(1)),
         ]);

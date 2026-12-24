@@ -6,14 +6,10 @@ pub mod fields;
 pub mod history;
 pub mod note;
 pub mod observation;
-pub mod patched;
 pub mod prepared;
 pub mod recap;
-pub mod sensitivity;
 pub mod shared;
 pub mod superseded;
-pub mod take;
-pub mod typed;
 
 /// A page's exact bytes. Only this folder makes one, so no other module can put text into a page.
 #[derive(Clone, Debug, PartialEq, Eq)]

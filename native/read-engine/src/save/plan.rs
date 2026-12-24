@@ -46,6 +46,7 @@ pub enum Write {
     /// The header of a page whose place the page `by` takes, which the same plan creates: the text of the link to it, and
     /// the second of the change. The transaction makes the text itself, so nothing goes but the old values of `status` and
     /// `updated`, for which Python keeps no history entry either.
+    #[allow(dead_code)] // no ported command replaces a page by another one yet
     Superseded { page: PageRef, base: Base, by: PageRef, link: String, second: String },
     /// A JSON file of the review state whose bytes the command knows, such as a relation decision. `base` is None for
     /// a file that the store does not hold.

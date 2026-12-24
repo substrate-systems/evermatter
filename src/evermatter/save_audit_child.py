@@ -56,7 +56,7 @@ from .planning_values import PlanningValues
 from .save_audit import AGE_PUT_BACK, LOST_NAMED, MEMORY_BYTES, NO_JOURNAL, PYTHON, Order
 from .save_audit_saves import Save
 from .stored_rows import DECLARED, STORE, Address, Declared, Field, Twin, Verdict
-from .vault_store import derivation, derive, read
+from .vault_store import derivation, derive, read, sensitivity_lineage
 from .vault_store.write import BEGINS_A_LIFE, ENDS_A_LIFE
 
 # --- which pages ------------------------------------------------------------------------------
@@ -195,10 +195,17 @@ class Again:
         names = getattr(self, "_names", None)
         self._conn.execute("BEGIN IMMEDIATE")
         try:
+            owed = set(self._owed())
             delta = derive.rederive_pages(self._conn, self._root, pages, before=self._before, catalogue=names)
+            # The links of a page are written anew, so each file that it links owes its classes again. After a save the
+            # store thread settles that. What was owed before is owed in the stored rows too, and stays.
+            sensitivity_lineage._derive_binaries(self._conn, [path for path in self._owed() if path not in owed])
             return delta.catalogue, stored_rows.read(self._conn, STORE, self._touched)
         finally:
             self._conn.execute("ROLLBACK")
+
+    def _owed(self) -> list[str]:
+        return sensitivity_lineage._binary_debt(self._conn, -1)  # no limit
 
     def page(self, path: str) -> Verdict:
         """How the stored rows (the candidate's) differ from the ones that Python derives now."""

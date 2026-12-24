@@ -230,7 +230,7 @@ impl Added<'_> {
     }
 
     /// `semantic_units.serialize_semantic_unit`.
-    pub(super) fn unit(&self) -> Result<J, Refusal> {
+    fn unit(&self) -> Result<J, Refusal> {
         let unit = self.unit;
         let kind = self.note.kind(unit)?;
         let raw = unit.title.as_deref().unwrap_or(kind);

@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension};
 
-use super::entity::Kind;
 use super::rules::{Class, NoteType, Rules};
 use super::{back, require};
 use crate::derive::inputs::Inputs;
@@ -91,8 +90,6 @@ pub struct Side {
     pub id: String,
     pub note_type: String,
     pub role: String,
-    /// What the page is where a relation takes only some types of Entity.
-    pub kind: Kind,
     pub projects: BTreeSet<String>,
     /// Whether a typed relation can connect the page and another one (`eligible_governed`).
     pub is_eligible: bool,
@@ -133,7 +130,6 @@ impl Side {
             path: page.path.to_owned(),
             id: id.ok_or_else(|| back(PageUnported))?,
             note_type,
-            kind: Kind::of(page, meaning, rules),
             role: meaning.role.clone().ok_or_else(|| back(PageUnported))?,
             projects: page.projects()?,
             is_eligible: page.place.placed && meaning.qualifies && is_current(page, rules)?,

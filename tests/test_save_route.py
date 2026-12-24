@@ -10,21 +10,20 @@ import pytest
 
 from evermatter import __main__ as cli
 from evermatter import (
-    commands,
     metrics,
     mode,
-    public_surface,
     read_engine_client,
     resource_status,
     save_protocol,
     save_route,
+    vault,
 )
 from evermatter.collection_store import connection
 from evermatter.governance import policy
+from evermatter.governance.principal import owner_principal, request_scope
 
 PORTED = (
     "add_observation", "add_plan_item", "add_record", "create_note", "edit_note", "edit_plan_item", "edit_record", "save_episode",
-    "supersede_note",
 )
 
 
@@ -125,19 +124,6 @@ def test_no_command_is_on_with_a_sqlite_that_two_writers_can_damage(
     assert _states() == ["off", "refused"]
 
 
-@pytest.mark.parametrize(("tool", "wire"), [
-    ("add_observation", {"note": "Tide log", "category": "finding", "text": "The gauge stuck"}),
-    ("edit_note", {"action": "link_observation", "note": "Tide log", "span": "The gauge stuck", "why": "Seen again"}),
-])
-def test_a_save_with_links_reaches_the_core_in_the_words_of_its_tool(tool: str, wire: dict) -> None:
-    """Catches links in the words of the grouped command, which the core refuses, so Python makes each such save."""
-    wire = {**wire, "links": [{"relation": "supports", "page": "Harbor rota"}]}
-    command, leaf = public_surface.public_surface().tools[tool].translate(dict(wire), public_surface._CONTEXT)
-
-    grouped = next(entry for entry in commands.COMMANDS if entry.name == command)
-    assert public_surface.spelled(grouped, leaf) == (tool, wire)
-
-
 def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_still_write(tmp_path: Path) -> None:
     """Catches a save that lands under a policy that was withdrawn after its request began, one beside a machine that
     took the lease over, and one into a store that this process may not write any more."""
@@ -169,6 +155,21 @@ def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_st
     manager._collection_store = None
     with pytest.raises(save_route._Passed):
         save_route._confirm(manager, root, 7)
+
+
+@pytest.mark.parametrize(("size", "passed"), [
+    (None, "unkeyed"), (str(vault.LOG_ROTATE_BYTES_DEFAULT), "unkeyed"), ("soon", "unkeyed"), ("4096", "log_rotation"),
+])
+def test_python_saves_where_the_owner_chose_another_size_for_the_log(
+    size: str | None, passed: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a log that the core rotates at the shipped size and Python at the owner's, so that lines move twice or never."""
+    monkeypatch.delenv("EVERMATTER_LOG_ROTATE_BYTES", raising=False)
+    if size is not None:
+        monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", size)
+    with request_scope(owner_principal(surface="mcp")), pytest.raises(save_route._Passed) as refused:
+        save_route._request(SimpleNamespace(), tmp_path, "add_observation", "token", key=None, public_key=None)
+    assert str(refused.value) == passed
 
 
 def test_the_status_says_what_the_serving_process_counted(

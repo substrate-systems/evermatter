@@ -108,7 +108,7 @@ const MAX_TARGETS: usize = 32;
 
 /// What the prose of a page names, each name once and as first written (`SemanticPageState.body_wikilinks`). Python
 /// leaves out the links of relation lines, and `page::check` refuses a page that has any.
-pub(super) fn named<'a>(page: &'a Page) -> Result<Vec<&'a str>, Refusal> {
+fn named<'a>(page: &'a Page) -> Result<Vec<&'a str>, Refusal> {
     let semantics = page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?;
     let targets = semantics.links.iter().map(|link| strip(link.target.split('#').next().unwrap_or_default()));
     let mut seen = HashSet::new();

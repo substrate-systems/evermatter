@@ -9,6 +9,7 @@ Everything here is invented.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
@@ -174,6 +175,31 @@ def _episode(subject: str, summary: str, expect: str = SAVED, *, meanwhile: Sequ
         return {name: value(replies) if callable(value) else value for name, value in given.items()}
 
     return Step("save_episode", arguments, expect, meanwhile=meanwhile)
+
+
+_CLASS_POLICY = {
+    "scopes/tar-ledgers.yaml": "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD0\nname: Tar ledgers\nsensitivity: [financial]\n",
+    "rules/tar-ledgers.yaml": "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD1\n"
+                              'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FD0"]\naudience: external\nceiling: 0\n',
+}
+
+
+def _govern_a_class() -> Step:
+    """The owner's editor keeps the pages of one class from outside readers, and the owner reads a page.
+
+    No public call does it here: `governance.propose` refuses a scope of a class in this vault, whose attachments have no
+    class to go by. An `Edit` adds pages only.
+    """
+    def arguments(_replies: Replies) -> dict[str, Any]:
+        from evermatter.governance import policy
+
+        for name, text in _CLASS_POLICY.items():
+            file = policy.governance_root(Path(os.environ["EVERMATTER_VAULT_PATH"])) / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text, encoding="utf-8")
+        return {"page": TIDE}
+
+    return Step("read_page", arguments, READ)
 
 
 def _deliver(
@@ -429,7 +455,7 @@ CASES: tuple[Case, ...] = (
         _read(_TIDE),
     )),
     Case("edit_note/set_tags", (_edit(_TIDE, "set_tags", tags=["harbor", "tides", "gezeiten"]), _read(_TIDE))),
-    Case("edit_note/set_fields", (_edit(_TIDE, "set_fields", fields={"severity": "low"}), _read(_TIDE))),
+    Case("edit_note/set_fields", (_edit(_TIDE, "set_fields", fields={"severity": "low"}), _read(_TIDE)), python=_PYTHONS),
     Case("edit_note/edit_observation", (
         _read(_ROSTER, "units"),
         _edit(_ROSTER, "edit_observation", observation=_unit(0), text="The keeper rota was set for summer"),
@@ -534,6 +560,11 @@ CASES: tuple[Case, ...] = (
         _episode("Boat shed inventory", "Counted the oars", worked_on=["Set [[Harbor budget]] beside the shed"]),
         _observe(_TIDE, "The oars stand in [[Boat shed inventory]]"), _read(_TIDE),
     ), python=_PYTHONS),
+    Case("save_episode/policy_of_a_class", (  # the recap waits for its classes before it is in the caller's ledger
+        _govern_a_class(), _episode("Tar brush round", "Tar brushes were counted, round 1", worked_on=["Read page 1"]),
+        _episode("Tar brush round", "Tar brushes were counted, round 2", worked_on=["Read page 2"], episode=_reply(1, "episode")),
+        _read("Tar brush round"),
+    ), GOVERNED, python=_PYTHONS),
     Case("save_episode/blank_summary", (_episode("Bell repair", " ", expect="EPISODE_INVALID"),), python=_REFUSED),
     # create_note
     Case("create_note/plain", (
@@ -810,12 +841,7 @@ CASES: tuple[Case, ...] = (
     ), python=_OVERTAKEN),
 )
 
-from .cases_entity_links import CASES as _LINKED  # noqa: E402 (they build on the helpers above)
-from .cases_note_fields import CASES as _FIELDS  # noqa: E402
-from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
-from .cases_small_edits import CASES as _SMALL_EDITS  # noqa: E402
-from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
-from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
+from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402 (it builds on the helpers above)
 
-CASES += _SUPERSEDE + _FIELDS + _SMALL_EDITS + _TYPED_NOTES + _LINKED + _SENSITIVITY
+CASES += _SUPERSEDE
 BY_ID = {case.id: case for case in CASES}

@@ -11,12 +11,9 @@ mod created;
 mod draft;
 mod edit;
 pub mod edited;
-mod entity;
 mod existing;
-mod fields;
 #[cfg(test)]
 mod hostile;
-mod linked;
 mod links;
 mod logged;
 pub mod names;
@@ -28,12 +25,8 @@ mod relations;
 mod review;
 mod routing;
 mod rules;
-mod superseded;
 mod tags;
-mod take;
 mod terminal;
-mod typed;
-mod unlinked;
 mod words;
 
 use std::borrow::Cow;
@@ -57,7 +50,7 @@ use crate::derive::temporal::DateTime;
 use crate::derive::units::{is_anchor, Form, Unit};
 use crate::edge::text::observation;
 use crate::json::J;
-use crate::protocol::Reason::{self, ArgsUnported, Governance, NameUnresolved, PageUnported, VaultLayout};
+use crate::protocol::Reason::{self, ArgsUnported, Governance, PageUnported, VaultLayout};
 use crate::save::plan::Plan;
 use crate::save::{Decision, Given, Refusal, Request};
 use crate::sha256::hex_digest;
@@ -124,7 +117,7 @@ impl Vault {
         request.agrees(inputs.hold(store)?, "a page that the state was read from changed since")?;
         let mut rules: Rules = request.stated("note")?;
         rules.routing.words.unicode = Some(inputs.versions.unicode);
-        request.agrees(rules.is_sound, "the vault's vocabularies have findings")?;
+        request.agrees(rules.is_sound, "the vault's vocabularies have findings, or kinds, labels or traits of their own")?;
         request.agrees(!rules.has_contracts, "the vault has contracts of its own")?;
         request.agrees(rules.routing.fits(store)?, "the store's collections are not the ones of the state")?;
         require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
@@ -144,10 +137,6 @@ pub fn create_note(request: &Request, store: &Connection) -> Result<Decision, Re
     Ok(Decision::Commit(Box::new(create::plan(request, store)?)))
 }
 
-pub fn supersede_note(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
-    Ok(Decision::Commit(Box::new(superseded::plan(request, store)?)))
-}
-
 fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {
     units_in(page.reading, page.inputs)
 }
@@ -159,15 +148,7 @@ fn units_in<'a>(reading: &'a Reading, inputs: &Inputs) -> Result<Vec<&'a Unit>, 
 
 /// An edit of a stored note: of its text, or of one claim.
 fn changed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
-    if fields::is_asked(&request.args) {
-        fields::plan(request, store)
-    } else if linked::is_asked(&request.args) {
-        linked::plan(request, store)
-    } else if unlinked::is_asked(&request.args) {
-        unlinked::plan(request, store)
-    } else if take::is_asked(&request.args) {
-        take::plan(request, store)
-    } else if Act::of(&request.args).is_some() {
+    if Act::of(&request.args).is_some() {
         observed(request, store)
     } else {
         edit::plan(request, store)
@@ -194,11 +175,6 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;
     require(args::is_plain(&linked.text, rules), ArgsUnported)?;
     call.observation.content = linked.text;
-    if let Some(context) = &call.observation.context {
-        // Python keeps the links of a context as the caller spells them, and says nothing of one that leads nowhere.
-        let known = links::written(context, names.names(), &inputs.layout, &rules.editor)?;
-        require(known.warnings.is_empty(), NameUnresolved)?;
-    }
 
     let held = Held::load(store, inputs, path)?;
     let before = held.page(store, &vault, &held.text)?;

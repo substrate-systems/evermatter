@@ -1,8 +1,7 @@
 """The engine writes the headers of `supersede_note` as `replace._mark_superseded` and `replace._inject_supersedes` do.
 
 Each page goes through both. The engine must give the same bytes, or give back a page of a form that it leaves to Python.
-The transaction writes the older page itself (`save::plan::Write::Superseded`), beside the page that takes
-its place (`note::superseded`). `test_served_saves.py` compares whole saves.
+The transaction writes the older page itself (`save::plan::Write::Superseded`). No command uses it yet.
 
 Run it with ``PYTHONPATH=src:benchmarks pytest native/test_note_supersede.py``. It needs the engine's test binary, as
 `test_note_plans.py` does.
