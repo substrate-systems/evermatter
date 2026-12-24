@@ -26,6 +26,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 #: The most of a log that one run reads. A turn is far smaller, and a longer gap only loses its oldest rows.
@@ -152,12 +153,53 @@ def state_path(home: Path, kind: str, conversation: str) -> Path:
     return home / ".cache" / "exomem-nudge" / f"antigravity_{kind}_{digest}"
 
 
-def read_state(core, path: Path) -> dict:  # noqa: ANN001
+def _read(core, path: Path) -> dict:  # noqa: ANN001
     try:
         state = json.loads(core.read_nudge_file(path, _STATE_MAX_BYTES))
     except Exception:  # noqa: BLE001 - no state, or a damaged one, starts over
         return {}
-    return state if isinstance(state, dict) and isinstance(state.get("at"), int) else {}
+    return state if isinstance(state, dict) else {}
+
+
+def read_state(core, path: Path) -> dict:  # noqa: ANN001
+    state = _read(core, path)
+    return state if isinstance(state.get("at"), int) else {}
+
+
+# --- The notice about an old plugin ---
+
+#: The plugin's own release stands beside the folder of its scripts.
+_MANIFEST = Path(__file__).resolve().parents[1] / "plugin.json"
+#: Releases are frequent, and most do not change the plugin.
+_TOLD_EVERY = 7 * 24 * 60 * 60
+_CLOUD_UPDATE = "agy plugin install https://github.com/substrate-systems/evermatter/tree/v{release}/plugins/cloud/generated/antigravity"
+_OWN_UPDATE = "evermatter install-hook --client antigravity"
+
+
+def _release_path(home: Path) -> Path:
+    return home / ".cache" / "exomem-nudge" / "antigravity_release"
+
+
+def note_release(core, home: Path, reply: dict) -> None:  # noqa: ANN001
+    """Keep the release that the server's instructions name. The message hook compares it and asks nobody."""
+    server = reply.get("server")
+    release = server.get("version") if isinstance(server, dict) else None
+    held = _read(core, _release_path(home))
+    if isinstance(release, str) and len(release) <= 40 and release != held.get("server"):
+        core.write_nudge_file(_release_path(home), json.dumps({**held, "server": release}).encode())
+
+
+def _old_plugin(retrieve, core, home: Path, self_hosted: bool) -> str:  # noqa: ANN001
+    """The line that the plugin is older than the server, once in seven days whatever was released since."""
+    held, now = _read(core, _release_path(home)), time.time()
+    if not held.get("server") or 0 <= now - held.get("told", -_TOLD_EVERY) < _TOLD_EVERY:
+        return ""
+    own = json.loads(_MANIFEST.read_bytes())["version"]
+    if not retrieve._is_older(own, held["server"]):
+        return ""
+    core.write_nudge_file(_release_path(home), json.dumps({**held, "told": now}).encode())
+    update = _OWN_UPDATE if self_hosted else _CLOUD_UPDATE.format(release=held["server"])
+    return retrieve._STALE_LINE.format(stamped=own, running=held["server"], steps=f"`{update}`")
 
 
 # --- The message hook ---
@@ -245,6 +287,9 @@ def _texts(argv: list[str]) -> list[str]:
     if new and level != "off":
         held["answered"] = held["message"]
         lines.append(retrieve._deferred_capture_reminder(prompt))
+        if level:
+            with suppress(Exception):  # the other parts do not wait for it
+                lines.append(_old_plugin(retrieve, core, home, args.self_hosted))
     core.write_nudge_file(path, json.dumps(held).encode())
     return [text for text in ("\n\n".join(filter(None, lines)), *context) if text]
 

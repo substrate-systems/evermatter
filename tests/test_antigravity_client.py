@@ -304,6 +304,14 @@ def test_a_report_in_the_helpers_own_folder_is_named_until_it_is_kept(client: Cl
     assert client.sent("next")[-1].count(FILES) == 1
 
 
+def test_an_old_plugin_is_named_at_the_next_message(client: Client) -> None:
+    client.replies["read_instructions"]["server"] = {"version": "999.0.0"}
+    conversation = client.say("root", root=[[LEVEL], [says("Done.")]])
+    client.say("next", conversation, next=[[says("Yes.")]])
+    last = client.sent("next")[-1]
+    assert last.count("out of date") == 1 and "evermatter/tree/v999.0.0/plugins/cloud/generated/antigravity" in last
+
+
 def test_a_hook_that_crashes_leaves_the_conversation_alone(client: Client) -> None:
     for script in client.home.glob(".gemini/config/plugins/evermatter/scripts/*.py"):
         script.write_text("raise RuntimeError('broken')\n")

@@ -387,6 +387,10 @@ def _run(args: argparse.Namespace) -> int:
     proven = _proven_level(tool_name, tool_input, payloads, args.account_level) if teaches else None
     if proven is not None:
         core.save_hook_cadence(hook_home, *proven, account=args.account_level)
+    if teaches and args.client == "antigravity":  # its plugin has no update of its own
+        antigravity = core.optional_sibling_module("evermatter_antigravity.py")
+        for payload in payloads:
+            antigravity.note_release(core, hook_home, _unwrapped(payload))
 
     # At `off` the Stop hook returns before it reads the state, so a mark would only wait for the next take.
     # While no level is known the mark is kept: the level may be learned later in this turn.

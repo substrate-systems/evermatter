@@ -272,6 +272,64 @@ def test_a_start_request_that_the_client_cut_off_is_not_sent_again_at_each_call(
     assert client.call_model("Compare the two lamps", "--self-hosted") == [_level("balanced")]
 
 
+def _plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, release: str) -> None:
+    (tmp_path / "plugin.json").write_text(json.dumps({"version": release}))
+    monkeypatch.setattr(message_hook, "_MANIFEST", tmp_path / "plugin.json")
+
+
+def _instructions(client: Client, release: str) -> None:
+    client.tool("mcp_evermatter_evermatter_read_instructions", {}, json.dumps({"server": {"version": release}}))
+
+
+def _ask(client: Client, text: str, *flags: str) -> str:
+    client.log.person(text)
+    return "\n".join(client.call_model(text, *flags))
+
+
+def test_an_old_plugin_is_named_once_in_seven_days(client: Client, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _plugin(monkeypatch, tmp_path, "1.9.0")
+    # The hook runs in the test's own process, so its clock can be set.
+    now = time.time()
+    monkeypatch.setattr(message_hook.time, "time", lambda: now)
+    assert "out of date" not in _ask(client, "Compare the two lamps")
+    said = []
+    for later, release in ((0, "1.10.0"), (0, "1.10.0"), (3, "1.11.0"), (6, "1.12.0"), (8, "1.12.0")):
+        monkeypatch.setattr(message_hook.time, "time", lambda later=later: now + later * 86400)
+        _instructions(client, release)
+        said.append(_ask(client, f"And the third, {len(said)}?"))
+
+    assert ["out of date" in text for text in said] == [True, False, False, False, True]
+    command = "`agy plugin install https://github.com/substrate-systems/evermatter/tree/v1.10.0/plugins/cloud/generated/antigravity`"
+    assert command in said[0] and "1.9.0" in said[0]
+
+
+@pytest.mark.parametrize(("release", "level"), [("1.9.0", "balanced"), ("1.8.9", "balanced"), ("1.10.0", "off")])
+def test_a_plugin_that_is_not_older_and_a_person_at_off_get_no_notice(
+    client: Client, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, release: str, level: str
+) -> None:
+    _plugin(monkeypatch, tmp_path, "1.9.0")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
+    _instructions(client, release)
+
+    assert _ask(client, "Compare the two lamps") == _level(level)
+
+
+def test_a_self_hosted_plugin_names_its_own_command(
+    client: Client, service: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _plugin(monkeypatch, tmp_path, "1.9.0")
+    _instructions(client, "1.10.0")
+
+    assert "`evermatter install-hook --client antigravity`" in _ask(client, "Compare the two lamps", "--self-hosted")
+
+
+def test_the_version_of_another_server_says_nothing(client: Client, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _plugin(monkeypatch, tmp_path, "1.9.0")
+    client.tool("mcp_evermatter_work_read_instructions", {}, json.dumps({"server": {"version": "1.10.0"}}))
+
+    assert "out of date" not in _ask(client, "Compare the two lamps")
+
+
 # --- The end of a turn ---
 
 
