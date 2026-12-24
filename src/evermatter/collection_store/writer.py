@@ -1005,7 +1005,12 @@ class CollectionWriter:
                 "reason": "a write that carries these lifecycle guards will be refused, because the host's "
                           "connector boundary limits this connection and they cover only the rows it can read. "
                           f"The boundary does not limit a write {governance.UNLIMITED_WRITE_ROUTES}."})
-        if pending:
+        # The fault names the collection's own folder, which the contract below shows too.
+        cid = manifest.collection_id
+        stopped, fault = views.unpublishable(self.connection, cid).get(cid, (0, None)) if pending else (0, None)
+        if fault is not None:
+            diagnostics.append({"code": views.VIEW_PATH_REFUSED, "reason": views.refused_sentence(fault)})
+        if pending > stopped:
             diagnostics.append({"code": "PROJECTION_PENDING", "reason": "collection views are pending publication"})
         for code in sorted({candidate[5] for candidate in corrections}):
             diagnostics.append({"code": code, "reason": "held collection view correction"})
@@ -2716,6 +2721,7 @@ class CollectionWriter:
         # The core fields come first: a view or presentation that names an omitted one then parses.
         manifest_text, supplied = planning._with_core_fields(manifest_text) if planning_scaffold else (manifest_text, ())
         manifest = collections.parse_manifest_bytes(self.root, manifest_path, manifest_text.encode())
+        collections.require_portable_paths(manifest)
         declared = types.type_for_manifest(manifest)
         if self._facade_profile is not None and manifest.semantic_profile != self._facade_profile:
             raise collections.CollectionError(

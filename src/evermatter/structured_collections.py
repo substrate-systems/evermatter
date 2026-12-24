@@ -2429,6 +2429,25 @@ def schema_natural_key(schema: ItemSchema, values: Mapping[str, Any]) -> str:
     )
 
 
+def require_portable_paths(manifest: CollectionManifest) -> None:
+    """Refuse a new collection whose manifest path or `storage.source` no file can be published at on every platform.
+
+    Only a create asks this. An existing collection at such a path still parses, so it can be read and changed.
+    """
+    from . import graph_sync
+    from .collection_store import views
+
+    for name, path in (("manifest_path", manifest.path), ("storage.source", manifest.storage.source)):
+        # A view of the source lies in it, as each view of the manifest's folder lies beside the manifest.
+        view = f"{path}/view" if name == "storage.source" else path
+        fault = graph_sync.relative_path_fault(path) or views.publication_fault(view)
+        if fault is not None:
+            raise CollectionError(
+                "INVALID_COLLECTION_PATH", f"{name} cannot be used: {fault.sentence()}. Choose another name for it",
+                {"field": name, "part": fault.part, **({"character": fault.character} if fault.character else {})},
+            )
+
+
 def require_same_representation(current: CollectionManifest, proposed: CollectionManifest) -> None:
     """Refuse a revision that changes what a collection can never change in place, naming each such property."""
     changed = [name for name, before, after in (

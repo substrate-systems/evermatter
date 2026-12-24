@@ -8,13 +8,22 @@ import os
 import secrets
 import sqlite3
 import threading
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import held_fs, memory_refs, record_formats, request_budget, reserved_paths, vault
+from .. import (
+    graph_sync,
+    held_fs,
+    memory_refs,
+    record_formats,
+    request_budget,
+    reserved_paths,
+    vault,
+)
 from . import (
     authority,
     capability,
@@ -29,6 +38,74 @@ from . import (
 STAGE_PREFIX = ".exomem-collection-stage-"
 ASIDE_PREFIX = ".exomem-collection-aside-"
 _DESCRIPTOR = "collection-publication"
+
+
+def publication_fault(path: str) -> graph_sync.PathFault | None:
+    """Why no view file can ever be published at ``path``, or None when nothing in its name prevents it.
+
+    A view reaches its path through a stage beside it, and the reserved-path rules refuse to register a stage
+    whose folder name they refuse. Trying again cannot change that. Windows itself refuses more names.
+    """
+    folder = held_fs.split_relative(path)[0]
+    if folder == ".":
+        return None  # the vault's own folder has no name to refuse
+    portable = graph_sync.relative_path_fault(unicodedata.normalize("NFC", folder))
+    if os.name == "nt" and portable is not None:
+        return portable
+    if _stage_refusal(folder) is None:
+        return None
+    if portable is not None:
+        return portable
+    parts = folder.split("/")
+    part = next((part for part in parts if _stage_refusal(part) is not None), parts[-1])
+    changed = next((mark for mark in part if unicodedata.normalize("NFKC", mark) != mark), None)
+    return graph_sync.PathFault(part, "a file or folder name cannot hold this character here", changed)
+
+
+#: The inspection and doctor code for view files that the service has stopped trying to write.
+VIEW_PATH_REFUSED = "VIEW_PATH_REFUSED"
+
+
+def refused_sentence(fault: graph_sync.PathFault) -> str:
+    """What a person reads about a collection whose view files can never be written."""
+    return (f"the rows are saved, but this collection's files cannot be written: {fault.sentence()}. The service has "
+            "stopped trying; to have files, create a collection under another folder name and move the rows there")
+
+
+def _stage_refusal(folder: str) -> str | None:
+    found = reserved_paths.classify_logical(f"{folder}/{STAGE_PREFIX}{'0' * 32}")
+    return found.reason if found.disposition is reserved_paths.PathDisposition.INVALID else None
+
+
+def unpublishable(conn, collection_id=None) -> dict[str, tuple[int, graph_sync.PathFault]]:
+    """Each collection whose pending views can never be published, with their number and the first fault."""
+    found: dict[str, tuple[int, graph_sync.PathFault]] = {}
+    for cid, fault in _pending_folders(conn, collection_id):
+        if fault is not None:
+            count, first = found.get(cid, (0, fault))
+            found[cid] = (count + 1, first)
+    return found
+
+
+def only_unpublishable(conn) -> bool:
+    """Whether views are pending and none of them can ever be published."""
+    pending = False
+    for _cid, fault in _pending_folders(conn):
+        if fault is None:
+            return False
+        pending = True
+    return pending
+
+
+def _pending_folders(conn, collection_id=None):
+    faults: dict[str, graph_sync.PathFault | None] = {}
+    for cid, path in conn.execute(
+            "SELECT collection_id, path FROM projection_state WHERE state='pending' AND (?1 IS NULL OR collection_id=?1)",
+            (collection_id,)):
+        folder = held_fs.split_relative(path)[0]
+        if folder not in faults:
+            faults[folder] = publication_fault(path)
+        yield cid, faults[folder]
 
 
 def _digest(data: bytes) -> str:
@@ -576,6 +653,10 @@ class PublicationBatch:
             for publication in publications:
                 if self.stopped():
                     break
+                if publication_fault(publication.path) is not None:
+                    # Its stage could not be registered, and that error would take every other view of the batch with it.
+                    self.pending = True
+                    continue
                 if publication.projection["kind"] == "history":
                     # Its prepared policy predates filesystem identity exclusion; do not widen that domain here.
                     version, text = self.history_contexts[publication.context].render_many((publication.path,))[

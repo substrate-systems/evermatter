@@ -2489,6 +2489,7 @@ class StoreServer:
         self._derived_retry = DERIVED_RETRY_SECONDS
         self._views_after = None  # where the current pass over pending views continues
         self._views_passes = 0  # completed passes since the last maintenance wake
+        self._views_stopped = frozenset()  # collections whose unpublishable views were logged
         self._views_owed = False  # a publication pass that a wake or a yielding tick left unstarted
         self._edit_back = None  # this store's edit-back settle state, made at its first views tick
         self._edit_handle = None
@@ -5587,6 +5588,7 @@ class StoreServer:
             return min(wait, projection_wait, IMPORT_IDLE_SECONDS)
         try:
             from . import history
+            from . import views as view_files  # `views` is this tick's edit-back switch
 
             # Every file-held input of a history release, not the policy alone: no census render repairs the rest.
             inputs = history.release_inputs(self.root)
@@ -5600,6 +5602,10 @@ class StoreServer:
             with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
                 if reader.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone() is None:
                     self._views_after, self._views_passes = None, 0
+                    return min(wait, IMPORT_IDLE_SECONDS)
+                if self._views_after is None and self._views_passes >= 2 and view_files.only_unpublishable(reader):
+                    # Both passes have run since the last write, and no later pass can write these files.
+                    self._say_views_stopped(view_files.unpublishable(reader))
                     return min(wait, IMPORT_IDLE_SECONDS)
             if not starved and self._aside():
                 # Leave the pass where it is and owed, so it stays views work, and keep this tick's age, so
@@ -5630,6 +5636,15 @@ class StoreServer:
         if self._views_after is None:
             self._views_passes += 1
         return min(wait, 0.0 if self._views_after is not None or self._views_passes < 2 else IMPORT_RETRY_SECONDS)
+
+    def _say_views_stopped(self, stopped):
+        """Log once per collection that its pending views will not be tried again; inspect and doctor say it too."""
+        from . import views
+
+        for cid, (_count, fault) in stopped.items():
+            if cid not in self._views_stopped:
+                logger.warning("collection %s: %s", cid, views.refused_sentence(fault))
+        self._views_stopped = frozenset(stopped)
 
     def _idle_released(self):
         """Whether this process released the lease on idle and has not taken it again.

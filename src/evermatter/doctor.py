@@ -1252,6 +1252,32 @@ def _check_collection_store(vault_root: Path | None) -> DoctorCheck | None:
     return _check("collection_store", "pass", f"This vault has store collections. {connection.UNSUPPORTED_WRITERS}")
 
 
+def _check_collection_view_paths(vault_root: Path | None) -> DoctorCheck | None:
+    """Store collections whose files can never be written, because of a character in their folder's name."""
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .collection_store import connection, views
+    from .collection_store.connection import CollectionStoreError
+
+    path = connection.store_path(vault_root)
+    if not path.is_file():
+        return None
+    try:
+        with closing(connection.open_reader(path)) as reader:
+            stopped = views.unpublishable(reader)
+            manifests = dict(reader.execute("SELECT collection_id, manifest_path FROM collections"))
+    except (CollectionStoreError, OSError, sqlite3.Error):
+        return None  # a store that cannot be read, or that its writer has not migrated yet, is no finding about a path
+    if not stopped:
+        return None
+    return _check(
+        "collection_view_paths", "warn",
+        " ".join(f"{manifests[cid]}: {views.refused_sentence(fault)}." for cid, (_count, fault) in sorted(stopped.items())),
+        "Create a collection under a folder name without that character and move the rows there.",
+        details={"collections": {manifests[cid]: count for cid, (count, _fault) in sorted(stopped.items())}},
+    )
+
+
 def _check_collection_import(vault_root: Path | None) -> DoctorCheck | None:
     """A store-mode vault's unfinished import of file collections, and the import gaps nobody acknowledged."""
     if vault_root is None or not vault_root.is_dir():
@@ -4956,6 +4982,9 @@ def _doctor_report(
     collection_store = _check_collection_store(vault_root)
     if collection_store is not None:
         checks.append(collection_store)
+    view_paths = _check_collection_view_paths(vault_root)
+    if view_paths is not None:
+        checks.append(view_paths)
     collection_import = _check_collection_import(vault_root)
     if collection_import is not None:
         checks.append(collection_import)
