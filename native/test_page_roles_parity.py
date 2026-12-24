@@ -9,7 +9,10 @@ its bytes and rows are those of any other page, and only a receipt beside the st
 from __future__ import annotations
 
 import asyncio
+import os
 import string
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -37,6 +40,7 @@ from evermatter import (
     preserve,
     read_door_serve,
     read_engine_client,
+    reserved_paths,
     skill_files,
     source_corrections,
 )
@@ -260,6 +264,7 @@ NAMED = {f"{INSIGHTS}/{BARE}.md": "---\ntype: insight\n---\n\n# Quay letters\n",
 ADDRESS = f"{SKILLS}/address/SKILL.md"
 #: Folders with more files than the field lists, and with more than Python looks at.
 MANY, VAST = f"{SKILLS}/many", f"{SKILLS}/vast"
+TIDE, LEDGERS = f"{SKILLS}/tide", "Knowledge Base/_Approvals"
 
 
 def opened(engine) -> read_engine_client.ReadEngineClient:  # noqa: F811
@@ -573,5 +578,57 @@ def test_the_files_of_a_skill_are_listed_as_python_lists_them(vault_root, engine
             await asyncio.to_thread(receipts.mkdir, parents=True, exist_ok=True)
             await asyncio.to_thread((receipts / f"{OLD_ID}.json").write_text, "{}")
             await refused("replaced")
+
+    asyncio.run(scenario())
+
+
+def mounted(request: pytest.FixtureRequest) -> bool:
+    """Whether this process may mount a folder. When not, run the test that asks in a process that may."""
+    if os.environ.get("EVERMATTER_TEST_MOUNTS"):
+        return True
+    if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode:
+        pytest.skip("this machine gives a user no mounts of their own")
+    env = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST")}
+    ran = subprocess.run(
+        ["unshare", "-Urm", sys.executable, "-m", "pytest", "-q", "-p", "conftest", "-p", "no:cacheprovider",
+         f"{request.node.path}::{request.node.name}"],
+        cwd=Path(__file__).parents[1], env={**env, "EVERMATTER_TEST_MOUNTS": "1"}, capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stdout[-6000:]
+    return False
+
+
+def test_a_page_with_a_mount_in_its_way_is_left_to_python(request):
+    """Python opens nothing across a mount, so an engine that does lists files that are not the vault's own.
+
+    Each place here is bound to itself: its bytes and its device stay the same, and only the kernel tells the mount."""
+    if not mounted(request):
+        return
+    root, engine_client = request.getfixturevalue("vault_root"), opened(request.getfixturevalue("engine"))
+    page, letter = f"{TIDE}/SKILL.md", f"{TIDE}/private/letter.txt"
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            both, refused = readers(client, engine_client, root)
+            await asyncio.to_thread(
+                save, root, page, "---\nname: tide\ndescription: Read the tide.\n---\n\nStand by.\n")
+            await derived(root, page)
+            for folder in ((root / letter).parent, root / LEDGERS):
+                await asyncio.to_thread(folder.mkdir, exist_ok=True)
+            await asyncio.to_thread((root / letter).write_text, "Dear quay.\n")
+            oracle, served = await both(page)
+            same_reply(oracle, served, "before a mount")
+            assert [file["path"] for file in oracle["skill"]["files"]] == ["private/letter.txt"]
+            for place in (f"{TIDE}/private", letter, TIDE, SKILLS, LEDGERS):
+                at = root / place
+                await asyncio.to_thread(subprocess.run, ["mount", "--bind", at, at], check=True)
+                try:
+                    # A warm inventory of the vault would not know the mount yet.
+                    reserved_paths.invalidate_identity_catalogue(root)
+                    oracle = await refused(page, "approval" if place == LEDGERS else "vault_layout")
+                finally:
+                    await asyncio.to_thread(subprocess.run, ["umount", "-l", at], check=True)
+                assert place == LEDGERS or "files" not in oracle.get("skill", {}), place
+            reserved_paths.invalidate_identity_catalogue(root)
+            same_reply(*await both(page), "after the last mount")
 
     asyncio.run(scenario())
