@@ -155,8 +155,9 @@ def gap_marker_path() -> Path:
 
 
 def note_lost_row() -> None:
-    """Keep in memory that a call has no row. It takes no file and no lock that a stalled append holds, so the
-    event loop may call it. The next `record_call` marks the loss beside the ledger (`_mark_lost_rows`)."""
+    """Keep in memory that a call has no row. It takes no file and no lock that a stalled append
+    holds, so the event loop may call it. The next `record_call` marks the loss beside the ledger
+    (`_mark_lost_rows`)."""
     at = dt.datetime.now(dt.UTC)
     with _failure_lock:
         seen = _append_failure["at"]
@@ -164,7 +165,8 @@ def note_lost_row() -> None:
 
 
 def _mark_lost_rows() -> None:
-    """Mark a loss that only memory holds beside the ledger, if possible. It writes, so never on the event loop.
+    """Mark a loss that only memory holds beside the ledger, if possible. It writes, so never on
+    the event loop.
 
     The marker's modification time is set explicitly to the failure time rounded up
     to the next millisecond, unless it already holds a later time: Linux stamps a
@@ -188,8 +190,8 @@ def _mark_lost_rows() -> None:
 
 
 def write_later(write: Callable[[], None]) -> None:
-    """Hand `write`, which records a call, to the thread that writes after the replies. It never waits: a call
-    that finds no room there has no row, and the gap is noted."""
+    """Hand `write`, which records a call, to the thread that writes after the replies. It never
+    waits: a call that finds no room there has no row, and the gap is noted."""
     from .governance.authorization_transport import submit_exact_observation
 
     if not submit_exact_observation(write) and enabled():
@@ -648,8 +650,9 @@ def build_row(
         # before this field keeps the shape it was hashed with.
         row["refusal_holder"] = holder
     if hook_fetch is not None:
-        # Which of the retrieve hook's fetches a REST recall was, and how that hook's earlier ones ended for it:
-        # closed kinds, random ids and times (`hook_cadence_carrier.fetch_note`). Absent on every other row.
+        # Which of the retrieve hook's fetches a REST recall was, and how that hook's earlier ones
+        # ended for it: closed kinds, random ids and times (`hook_cadence_carrier.fetch_note`).
+        # Absent on every other row.
         row["hook_fetch"] = dict(hook_fetch)
     from .activation_result import project_block
 
