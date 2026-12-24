@@ -1123,9 +1123,9 @@ Process CPU over wall time was 1.89 at p50 in R3 page level, with the encoder
 loaded, and 0.42 in the model-free M1 run. Something keeps about one core busy
 for each request while the encoder is loaded. The likely cause is ONNX
 Runtime's intra-op pool spinning between runs, because
-`configure_onnx_session_options` never disables `allow_spinning`
-(`runtime_resources.py:155-169`), or OpenBLAS spinning while idle. Neither is
-verified.
+`configure_onnx_session_options` did not disable `allow_spinning`, or OpenBLAS
+spinning while idle. The first is confirmed, and #4415 turned that spin off for
+both pools. The second is not verified.
 
 Every span therefore records CPU time (`cpu_ms`) beside its wall time. While
 no stage on another thread overlaps a span, its `cpu_ms` is the process CPU

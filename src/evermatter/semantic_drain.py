@@ -28,9 +28,10 @@ RETRY_POLL_SECONDS = 1.0
 MIN_WAKE_SECONDS = 0.05
 PROOF_LIMIT = 64
 # On an overloaded machine three parts rest to one part work leave most of the time to the person's own programs;
-# the limit keeps a very long turn from putting off the next one for hours.
+# the limit keeps a very long turn from putting off the next one for hours. It is below the 15 minutes after which an
+# unused model is unloaded, so a rest does not make the next turn load the model again.
 OVERLOAD_REST_FACTOR = 3.0
-OVERLOAD_REST_MAX_SECONDS = 15 * 60.0
+OVERLOAD_REST_MAX_SECONDS = 10 * 60.0
 _LOCK = threading.Lock()
 _ACTIVE: dict[str, SemanticDrain] = {}
 _STORE_ACTIVE: dict[str, StoreVectorDrain] = {}
@@ -249,7 +250,8 @@ def _load_average() -> float | None:
 def _overload_rest(took: float) -> float:
     """The seconds to rest after a turn of `took` seconds: none unless the machine is overloaded."""
     load = _load_average()
-    if load is None or load <= runtime_resources.effective_online_cpus():
+    # The load average counts the whole machine, so it is compared with all its processors, not with this process's share.
+    if load is None or load <= (os.cpu_count() or 1):
         return 0.0
     return min(OVERLOAD_REST_FACTOR * took, OVERLOAD_REST_MAX_SECONDS)
 
@@ -270,6 +272,7 @@ class StoreVectorDrain:
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._failure: str | None = None
+        self._resting = False
         self._catching_up = False
 
     def start(self) -> StoreVectorDrain:
@@ -301,6 +304,10 @@ class StoreVectorDrain:
             began = time.monotonic()
             progressed, interval = self._turn()
             rest = _overload_rest(time.monotonic() - began) if progressed else 0.0
+            if progressed and bool(rest) != self._resting:
+                self._resting = bool(rest)
+                log.info("store-mode vector job %s", "rests between turns while the machine is overloaded" if rest
+                         else "no longer rests between turns")
             if rest:
                 # Not on `_wake`: a commit must not end the rest. It stays set, so the commit is seen right after.
                 self._stop.wait(timeout=rest)

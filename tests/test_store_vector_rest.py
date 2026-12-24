@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from evermatter import runtime_resources, semantic_drain
+from evermatter import semantic_drain
 
 CPUS = 4
 BUSY = CPUS + 0.5
@@ -44,7 +44,7 @@ def clock(monkeypatch):
     clock = Clock()
     monkeypatch.setattr(semantic_drain, "time", clock)
     monkeypatch.setattr(semantic_drain.mode, "defer_expensive_indexes", lambda: False)
-    monkeypatch.setattr(runtime_resources, "effective_online_cpus", lambda: CPUS)
+    monkeypatch.setattr(os, "cpu_count", lambda: CPUS)
     return clock
 
 
@@ -82,8 +82,8 @@ LAST = (0.0, False, False)
 
 @pytest.mark.parametrize(
     ("took", "waited"),
-    [(20.0, 60.0), (299.0, 897.0), (400.0, 900.0)],
-    ids=["three-times", "just-below-the-limit", "at-most-15-minutes"],
+    [(20.0, 60.0), (199.0, 597.0), (400.0, 600.0)],
+    ids=["three-times", "just-below-the-limit", "at-most-10-minutes"],
 )
 def test_under_load_the_next_turn_waits_three_times_as_long_as_this_one_took(
     monkeypatch, tmp_path, clock, took, waited,
@@ -111,7 +111,7 @@ def test_a_machine_that_stays_overloaded_still_gets_every_turn(monkeypatch, tmp_
 
     drain._run()
 
-    assert began == [1900.0 * turn for turn in range(5)]
+    assert began == [1600.0 * turn for turn in range(5)]
 
 
 @pytest.mark.parametrize("average", [0.0, float(CPUS)], ids=["idle", "exactly-full"])
@@ -149,6 +149,20 @@ def test_a_machine_that_reports_no_load_is_as_before(monkeypatch, tmp_path, cloc
     drain._run()
 
     assert began == pytest.approx([0.0, 20.0 + NEXT])
+
+
+def test_the_log_says_once_that_the_rests_began_and_once_that_they_ended(monkeypatch, tmp_path, clock, caplog):
+    loads = iter([BUSY, BUSY, 0.0, 0.0])
+    monkeypatch.setattr(os, "getloadavg", lambda: (next(loads), 0.0, 0.0), raising=False)
+    drain, _began = worker(monkeypatch, tmp_path, clock, *[(20.0, True, True)] * 4, LAST)
+
+    with caplog.at_level("INFO", logger=semantic_drain.log.name):
+        drain._run()
+
+    assert [record.getMessage() for record in caplog.records if "rests" in record.getMessage()] == [
+        "store-mode vector job rests between turns while the machine is overloaded",
+        "store-mode vector job no longer rests between turns",
+    ]
 
 
 def test_a_commit_during_a_rest_starts_no_turn_and_is_seen_when_the_rest_ends(monkeypatch, tmp_path, clock):
