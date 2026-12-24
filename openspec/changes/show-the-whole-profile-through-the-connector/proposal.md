@@ -21,7 +21,7 @@ The same reply also cuts the list of the person's own skills down to a count. Th
 
 ## Impact
 
-- `activation_conventions.py` and its shipped file, `domain_profiles.py`, `command_surface.py`, `recall_fit.py`, `recall_summary.py`, and the settings that Python sends to the read engine (`read_engine_recall_units.py`).
+- `activation_conventions.py` and its shipped file, `domain_profiles.py`, `command_surface.py`, `recall_fit.py`, `recall_summary.py`, the step that adds the notices to a reply (`write_intake.py`, `write_intake_notice.py`, `reporting_detail.py` and their caller), and the settings that Python sends to the read engine (`read_engine_recall_units.py`).
 - The engine's code does not change: its profile budgets already come with each request.
 - `read_engine_recall_units.py` comes with the change that serves recall from the read engine, so this change is built on top of that one.
 - Task 6.4 of `print-the-whole-profile-at-session-start` ends with this change.

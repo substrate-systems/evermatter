@@ -146,7 +146,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 
 ### Requirement: A connector recall brings the whole profile of the product
 
-A compact connector recall of at least the default size SHALL bring every line of a touched profile that the caller may see, while the budget for connector recalls holds it. A profile without room SHALL be named and SHALL NOT count as delivered. Each profile SHALL state its number of lines before the lines, and a cut one how many are missing.
+A compact connector recall of at least the default size SHALL bring every line of a touched profile that the caller may see, while the budget for connector recalls holds it. A profile without room SHALL be named and SHALL NOT count as delivered. Each profile with lines SHALL state before them how many it shows, and a cut one how many are missing. `profiles` SHALL be the last key of that block.
 
 #### Scenario: A goal past the ordinary budget
 - **WHEN** an assistant without hooks recalls for the first time about a product whose profile is longer than the ordinary budget

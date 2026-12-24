@@ -38,7 +38,9 @@ Full detail, the CLI, REST and the hooks keep the ordinary budgets. So does a ca
 
 The fit no longer counts or cuts the profiles of such a recall. Their own budget bounds them. The packet already works this way, and now the reply does too. The text of `max_chars` in the tool says it in a few words. The whole reply can then be as long as `max_chars` and the profiles together. In JSON the profiles take more characters than the budget counts, up to about one and a half times.
 
-The key `domain_profiles` stands last in the reply, after the leads, `continuity`, `user_summary` and `limits`. A client that cuts a long reply then loses the end of the profile and nothing else. Each profile states its number of lines before the lines, so the assistant can see that some are missing and read the page.
+The key `domain_profiles` stands last in the text that the server sends, after the leads, `continuity`, `user_summary` and `limits`. The transport adds the save notice, the unsettled saves and the reporting detail after the tool has returned. For such a recall it puts them before the profiles, because nothing else tells the person that a save failed.
+
+Inside the block, `profiles` is the last key, after `omitted`, the definitions and `about`. A profile with lines states how many lines it shows before them. A client that cuts a long reply then loses the end of the profiles and nothing else, and the assistant can see that lines are missing and read the page. Every other reply keeps the order of its keys.
 
 ### 4. The missing count travels
 
@@ -50,7 +52,7 @@ When the reply describes only some skills, it names the others, up to 600 charac
 
 ### 6. A client that does not send the token back
 
-The server knows what a conversation holds only from the token. Some clients do not return it. They then get the whole profile with each recall about the product, as they get the shorter one today. That costs tokens. When messages keep naming two products, the first can fill the budget each time, and the second is then only named, where today it gets a short form. The assistant can read its page. The tool's description already asks for the token.
+The server knows what a conversation holds only from the token. Some clients do not return it. They then get the whole profile with each recall about the product, as they get the shorter one today. That costs tokens. When messages keep naming two products, the first can fill the budget each time, and the second is then only named, where today it gets a short form. The register of a product that is only named is missing from that reply too. The assistant can read its page. The tool's description already asks for the token.
 
 A client with hooks has the profile from its session start and gets it once more from its first own recall. The request carries nothing that tells the two apart.
 
@@ -64,14 +66,15 @@ Free tests, on both engines where recall has two:
 - A small recall first, then a default one: the whole profile arrives.
 - No token: each recall holds the profile.
 - A restricted caller sees no trace of a withheld line, also when its page holds one of the lines past the ordinary budget.
-- The other parts of the packet are equal with the larger and the ordinary budgets.
+- The other parts of the packet are equal with the larger and the ordinary budgets, with three exceptions: the registers follow the profiles that are served, `continuity` holds their generations, and `budget.serialized_chars` counts their text.
+- In the text that the server sends, the profiles stand last, also beside a save notice, unsettled saves and the reporting detail.
 - A line whose category sends the recall back to Python gives the same reply.
 - Full detail, REST and hook packets are unchanged, byte for byte.
 - More skills than fit: every name up to the bound, and a count.
 
 A real assistant with the connector alone, on a made-up product whose deciding goal stands last: three runs. The answer must weigh that goal in each. No run without the change is needed: the old reply cannot hold the line, which a free test shows.
 
-Before the merge, one recall in full detail in a chat app shows whether a reply longer than this one arrives whole. Full detail is not cut, so this needs no build. When the app cuts it, the shipped default goes below that length.
+Before the merge, one recall in full detail in a chat app shows whether a reply longer than this one arrives whole. Full detail is not cut, so this needs no build. When the app cuts it, the shipped default goes so low that the longest whole reply stays below the cut. The whole reply is `max_chars`, the profiles in JSON and the names of the skills together.
 
 The length of the block is measured on real profiles before the merge. The time of a recall with a whole profile is compared with the shorter one on a large store. It must stay within the noise of repeated runs, because no read is added. The exception is a recall that the read engine hands back to Python for the meaning of a category.
 
