@@ -5135,6 +5135,8 @@ class _PacketRelease:
     def decide(self, rel_path: str, *, tombstones: frozenset[str] | None = None) -> None:
         """Decide `rel_path` for this caller, record the outcome, and add it to
         `withheld` when it may not be released. Only with a file policy."""
+        from ..vault_store import read as store_read
+
         vault_root = self.vault_root
         decision = _decide_path(
             vault_root,
@@ -5152,7 +5154,7 @@ class _PacketRelease:
         if decision is not None:
             if decision.level < RELEASE_FLOOR:
                 self.withheld.add(rel_path)
-        elif rel_path in self.tombstoned or (vault_root / rel_path).exists():
+        elif rel_path in self.tombstoned or store_read.page_exists(vault_root, rel_path):
             # `_decide_path` returns `None` for BOTH a genuinely
             # tombstoned/unreadable/unclassifiable EXISTING path and a
             # path that simply does not exist. The latter is expected
@@ -5217,6 +5219,8 @@ def _packet_release(
 ) -> _PacketRelease | None:
     """Decide every path `packet` names for `who`, or `None` when there is
     nothing to decide: no governance, no gate and nothing withheld."""
+    from ..vault_store import read as store_read
+
     named_paths, prose_names, interpretations, unresolvable = _working_set_paths(packet)
     # One lifecycle snapshot per pass. The terminal guard takes its own after compilation.
     tombstones = lifecycle.tombstoned_paths(vault_root) if named_paths or prose_names else frozenset()
@@ -5295,7 +5299,7 @@ def _packet_release(
                 decision = ctx.decisions.get(reading)
                 if decision is not None:
                     existing_decisions.append(decision)
-                elif reading in tombstoned or (vault_root / reading).exists():
+                elif reading in tombstoned or store_read.page_exists(vault_root, reading):
                     existing_decisions.append(None)
             if not existing_decisions or any(
                 d is None or d.level < RELEASE_FLOOR for d in existing_decisions
@@ -7541,19 +7545,21 @@ def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[
     """Map directory-carrying references onto the vault paths they name.
 
     A wikilink is written either vault-relative or Knowledge-Base-relative, so
-    both are tried against the filesystem — two `is_file()` calls per
+    both are tried against the vault as the store holds it — two lookups per
     reference, versus the whole-vault walk a stem lookup would cost on every
     page carrying provenance. An unresolvable reference is kept verbatim, so
     that the caller still decides it: it can name an erased page.
     """
+    from ..vault_store import read as store_read
+
     out: set[str] = set()
     for token in targets:
         candidate = token if token.lower().endswith(".md") else f"{token}.md"
-        if (vault_root / candidate).is_file():
+        if store_read.holds_file(vault_root, candidate):
             out.add(candidate)
             continue
         prefixed = managed_form(candidate)
-        out.add(prefixed if (vault_root / prefixed).is_file() else candidate)
+        out.add(prefixed if store_read.holds_file(vault_root, prefixed) else candidate)
     return out
 
 

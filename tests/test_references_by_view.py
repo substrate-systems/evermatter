@@ -25,6 +25,7 @@ from test_derived_identifier_egress import (
     _filler,
     _page,
     _principal,
+    _reset,
     _text,
     _twins,
     _writer,
@@ -1194,3 +1195,43 @@ def test_the_owner_reads_every_reference_that_no_rule_withholds_from_them(tmp_pa
     assert read["sources"] == kept
     assert read["transcripts"] == kept
     assert _call(vault, owner, "read_memory", path=f"{NOTES}/one.md")["frontmatter"]["superseded_by"] == kept[0]
+
+
+@pytest.mark.parametrize("vault_backend", ["store"], indirect=True)
+def test_the_owner_keeps_the_sources_whose_file_is_not_written_yet(tmp_path: Path) -> None:
+    """Catches `sources` that leave the owner's read while the store holds the page and the disk does not yet."""
+    kept = ["[[Notes/lonely]]", "Notes/lonely.md", f"{NOTES}/lonely.md"]
+    page = _page("Probe", "Probe cites.", type="insight", title="Probe", sources=json.dumps(kept))
+    vault = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, "owner")["A"]
+    (vault / NOTES / "lonely.md").unlink()
+
+    read = _call(vault, owner_principal(surface="mcp"), "read_memory", path=PROBE)
+    assert read["frontmatter"]["sources"] == kept
+
+
+@pytest.mark.parametrize("vault_backend", ["store"], indirect=True)
+def test_a_page_that_cannot_be_judged_is_withheld_before_its_file_is_written(tmp_path: Path) -> None:
+    """Catches a recalled statement that names a page with unproven classes, because the page's file is not written yet."""
+    hidden, scope = f"{NOTES}/ferry-draft.md", "01ARZ3NDEKTSV4RRFFQ69G5FD0"
+    sealed = {
+        "Knowledge Base/_Governance/scopes/sealed.yaml": f"governance_version: 1\nid: {scope}\nname: Sealed\ntags: [sealed]\n",
+        "Knowledge Base/_Governance/rules/sealed.yaml":
+            f'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD1\nscope_ids: ["{scope}"]\naudience: external\nceiling: 0\n',
+    }
+    pages = {**_filler(), **sealed, PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe")}
+    unreadable = "---\ntitle: [\ntags: sealed\n---\n# Ferry Draft\n\nWithheld body text.\n"
+    vault = _twins(tmp_path, pages, {hidden: unreadable}, "external")["A"]
+    units = [
+        {"ref": f"{hidden}#crew", "text": "The crew rests.", "provenance": {"path": hidden}},
+        {"ref": f"{PROBE}#crew", "text": "The crew follows [[Notes/ferry-draft]].", "provenance": {"path": PROBE}},
+    ]
+
+    def verdicts() -> list[str]:
+        _reset()
+        with request_scope(_principal("external")):
+            return egress.classify_units(vault, units)
+
+    written = verdicts()
+    (vault / hidden).unlink()
+    assert verdicts() == written
+    assert egress.UNIT_KEPT not in written
