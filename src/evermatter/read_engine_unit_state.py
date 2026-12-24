@@ -68,10 +68,12 @@ def state(root: Path) -> dict[str, Any] | None:
                        if relations.has_label(label, "replaces")],
             "keys": sorted(relations.keys_with("replaces")),
         },
+        "relations": sorted(relations.keys),
         "precisions": {
             key: {"grain": precision.grain, "bound": precision.bound, "applies_to": sorted(precision.applies_to)}
             for key, precision in date_precision.precisions().items()
         },
+        "precision": date_precision.default().key,
         "rows": list(semantic_blocks.GOVERNED_UNIT_METADATA_KEYS),
         "belief_rows": list(semantic_blocks.BELIEF_UNIT_METADATA_KEYS),
         "labels": {

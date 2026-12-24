@@ -227,6 +227,7 @@ pub enum Op {
     Search,
     Suggest,
     Address,
+    Review,
 }
 
 /// A device and inode pair. A file replaced by rename gets a new one, which is what the window checks.

@@ -14,7 +14,7 @@ mod excerpt;
 mod filters;
 mod frames;
 pub mod graph;
-mod images;
+pub mod images;
 mod lexical;
 pub mod links;
 pub mod pages;
@@ -27,7 +27,7 @@ mod referents;
 pub mod semantic;
 mod stem;
 pub mod ties;
-mod timed;
+pub mod timed;
 pub mod units;
 mod values;
 pub mod words;
@@ -112,7 +112,7 @@ pub struct State {
     embeddings: bool,
     pub vectors: Option<semantic::Vectors>,
     /// The pictures' vectors, when the worker ranks pictures by what they show.
-    images: Option<images::Images>,
+    pub images: Option<images::Images>,
     recordings: semantic::Recordings,
     /// The types of the pages whose transcripts a hit quotes (`note_types.raw`).
     quoted: HashSet<String>,
@@ -224,14 +224,14 @@ impl Moves {
 /// A search the engine may serve once its window opens.
 pub struct Admitted {
     read: read::State,
-    search: State,
-    query: Query,
+    pub search: State,
+    pub query: Query,
     /// The person or the thing that the query asks for by a noun.
     cue: Option<referents::Cue>,
     /// The query's vector; none while the encoder loads.
-    vector: Option<Vec<f32>>,
+    pub vector: Option<Vec<f32>>,
     /// The same query among pictures; none until a search met one.
-    pictured: Option<Vec<f32>>,
+    pub pictured: Option<Vec<f32>>,
 }
 
 /// The owner's request, at one of these `doors`, over a vault whose vocabularies the engine reads as the worker does.
@@ -705,7 +705,7 @@ pub fn neighbours(from: &Snapshot, text: &str, limit: i64, vault: bool) -> Resul
 }
 
 /// The pictures that the worker ranks by what they show, or none when it holds none (`_prepare_clip_query`).
-fn pictures(
+pub fn pictures(
     window: &mut Window,
     request: &Request,
     resident: &Arc<Resident>,

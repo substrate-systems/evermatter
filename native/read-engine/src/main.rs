@@ -32,6 +32,7 @@ mod read;
 mod recall;
 mod records;
 mod resident;
+mod review;
 mod rows;
 mod search;
 mod sha256;

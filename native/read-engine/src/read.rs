@@ -796,7 +796,7 @@ fn manifest_path(path: &str, state: &State) -> bool {
 
 /// Whether a path is at or below the root of a collection layer (`structured_collections._portable_path_key`). None where
 /// the supported Pythons do not agree on a name.
-fn layered(path: &str, state: &State) -> Option<bool> {
+pub(crate) fn layered(path: &str, state: &State) -> Option<bool> {
     let path = fold::label_key(path)?;
     for layer in &state.vault.layer_roots {
         let below = path.strip_prefix(fold::label_key(layer)?.as_str());
@@ -1793,9 +1793,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         _ => None,
     };
     if let (Part::Unit(asked), Some(units)) = (&admitted.part, &units) {
-        let (mut fields, found) = units.one(&reader, asked, &page.frontmatter)?;
+        let (mut fields, found, linked) = units.one(&reader, asked, &page.frontmatter)?;
         fields.extend(evidence_version(&page).filter(|_| raw && found));
-        return Ok(served(request, &page, memory_ref, fields, Vec::new(), false, revision));
+        return Ok(served(request, &page, memory_ref, fields, linked, false, revision));
     }
     // A part of a page says nothing of what cites it (`commands._with_cited_by`).
     let cited = match &reference {
@@ -2221,27 +2221,17 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// Catches an engine that answers for a unit whose links Python shows, or of which Python says that it cannot tell.
+    /// Catches an engine that shows a unit's links where Python says that it could not check them.
     #[test]
-    fn a_unit_with_a_stored_link_is_left_to_python() {
+    fn links_need_a_page_that_the_graph_has_as_it_is_now() {
         let conn = Connection::open_in_memory().unwrap();
         let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
         let reader = Reader { conn: &conn, control: &control, state: &state };
-        let source = units::Source { path: "Quay.md", sha256: "now", revision: 1, body: "", parent: String::new() };
-        let look = |name| units::unlinked(&reader, &source, name);
-        assert_eq!(look(None), Err(Reason::UnitLinks), "a store that keeps no links");
-        conn.execute_batch(
-            "CREATE TABLE store_unit_ids(id, parent_path, parent_ref, anchor);\
-             CREATE TABLE store_relationships(id, source_unit_id, retired_revision);\
-             CREATE TABLE graph_nodes(node_key, metadata);\
-             INSERT INTO store_unit_ids VALUES('1', 'Quay.md', NULL, 'linked'), ('2', 'Quay.md', NULL, 'retired');\
-             INSERT INTO store_unit_ids VALUES('3', 'Pier.md', NULL, 'free');\
-             INSERT INTO store_relationships VALUES('a', '1', NULL), ('b', '1', 4), ('c', '2', 4), ('d', '3', NULL);",
-        )
-        .unwrap();
-        assert_eq!(look(Some("retired")), Err(Reason::UnitLinks), "a page that the graph does not have");
-        for (hash, parser, complete, retired) in [
-            ("now", 17, true, Ok(())),
+        let look = || units::graphed(&reader, "Quay.md", "now");
+        conn.execute_batch("CREATE TABLE graph_nodes(node_key, metadata);").unwrap();
+        assert_eq!(look(), Err(Reason::UnitLinks), "a page that the graph does not have");
+        for (hash, parser, complete, found) in [
+            ("now", 17, true, Ok(None)),
             ("before", 17, true, Err(Reason::UnitLinks)),
             ("now", 16, true, Err(Reason::UnitLinks)),
             ("now", 17, false, Err(Reason::UnitLinks)),
@@ -2250,9 +2240,7 @@ mod tests {
                 "parent_source_hash": hash, "parser_version": parser, "structural_complete": complete}});
             conn.execute("DELETE FROM graph_nodes", []).unwrap();
             conn.execute("INSERT INTO graph_nodes VALUES('file:Quay.md', ?)", [row.to_string()]).unwrap();
-            assert_eq!(look(Some("retired")), retired, "{row}");
-            assert_eq!(look(Some("linked")), Err(Reason::UnitLinks), "{row}");
-            assert_eq!((look(Some("free")), look(None)), (Ok(()), Ok(())), "{row}");
+            assert_eq!(look(), found, "{row}");
         }
     }
 

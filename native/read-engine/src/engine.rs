@@ -21,6 +21,7 @@ use crate::read;
 use crate::recall;
 use crate::records;
 use crate::resident::Resident;
+use crate::review;
 use crate::search;
 use crate::store::{Store, Window};
 use crate::suggest;
@@ -259,6 +260,7 @@ enum Admitted {
     Dataset(Box<dataset::Admitted>),
     Suggest(Box<suggest::Admitted>),
     Address(Box<crate::address::Admitted>),
+    Review(review::Admitted),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
@@ -274,6 +276,7 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
         Op::Dataset => dataset::admit(request).map(|admitted| Admitted::Dataset(Box::new(admitted))),
         Op::Suggest => suggest::admit(request).map(|admitted| Admitted::Suggest(Box::new(admitted))),
         Op::Address => crate::address::admit(request).map(|admitted| Admitted::Address(Box::new(admitted))),
+        Op::Review => review::admit(request, resident).map(Admitted::Review),
     }
 }
 
@@ -296,6 +299,7 @@ fn run(
         Admitted::Dataset(admitted) => dataset::serve(request, admitted, window),
         Admitted::Suggest(admitted) => suggest::serve(request, admitted, window, resident),
         Admitted::Address(admitted) => crate::address::serve(request, admitted, window),
+        Admitted::Review(admitted) => review::serve(request, admitted, window, resident),
     }
 }
 
