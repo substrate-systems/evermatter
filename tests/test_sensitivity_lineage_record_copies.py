@@ -549,7 +549,10 @@ def test_a_rule_for_the_owner_holds_a_row_of_a_labelled_copy_of_record_text(serv
 
 def test_a_change_of_the_policy_counts_a_file_whose_classes_are_unproven(served, writer):  # noqa: F811
     """Defect: one such file stopped every change that adds or changes a class scope. Without the class scope the external
-    reader gets the file, so adding the scope narrows, and removing it widens, also when no rule names the scope."""
+    reader gets the file, so adding the scope narrows, and removing it widens, also when no rule names the scope.
+
+    Defect: the file is withheld before and after a change of the scope's rule, so removing the rule was reported as
+    a narrowing, although it opens the file as soon as its classes are known."""
     copies = unproven_files(served, writer)
     write_policy(served, {"scopes/other.yaml": scope_text(PLACE, 'paths: ["Reference/None.md"]')})
 
@@ -565,15 +568,17 @@ def test_a_change_of_the_policy_counts_a_file_whose_classes_are_unproven(served,
             op_govern_memory(served, operation="commit", proposal_id=asked["proposal_id"], principal=OWNER)
             return asked["consequences"]["direction"], asked["consequences"]["widened"]
 
+    # A scope with a constraint gives a file new terms at the same level, which counts as a widening for every file.
+    plain = {"scopes/secret.yaml": scope_text(CLASS_SCOPE, HEALTH)}
     external = {"rules/external.yaml": rule(CLASS_SCOPE, "external")}
     assert levels() == {egress.LEVEL_FULL}
-    assert change(CLASS_FILE) == ("narrowing", 0)
+    assert change(plain) == ("narrowing", 0)
     assert levels() == {egress.DISCLOSURE_MIN}
     assert change(external)[0] == "narrowing"
-    # Without its rule the scope still withholds the files, so nobody gains yet.
-    assert (change(), levels()) == ("narrowing", {egress.DISCLOSURE_MIN})
+    # Without its rule the scope withholds the files only until their classes are known.
+    assert (change(), levels()) == ("widening", {egress.DISCLOSURE_MIN})
     assert (change(), levels()) == ("widening", {egress.LEVEL_FULL})
-    assert (change({**CLASS_FILE, **external})[0], levels()) == ("narrowing", {egress.DISCLOSURE_MIN})
+    assert (change({**plain, **external})[0], levels()) == ("narrowing", {egress.DISCLOSURE_MIN})
     assert (change(), levels()) == ("widening", {egress.LEVEL_FULL})
 
 
