@@ -291,7 +291,7 @@ def test_every_path_argument_of_a_command_answers_a_closed_place_as_an_absent_on
             (vault / rel).write_bytes(body)
         keep = {f"{folder}/.keep": "" for folder in {str(Path(place).parents[1]) for place in PLACES.values()}}
         _materialize(vault, _filler() | {rel: text for rel, text in keep.items() if "Closed" in rel}, "external")
-    doors = {call: Door(with_pages, call.name, lambda name, **arguments: _owner(with_pages, name, arguments)) for call in calls}
+    doors = {call: Door(with_pages, call.name, _owner) for call in calls}
     arguments = {call: call.arguments(door) for call, door in doors.items()}
     rules = "excluded:\n" + "".join(f"  - {folder}\n" for folder in CLOSED)
     for vault in (with_pages, without):

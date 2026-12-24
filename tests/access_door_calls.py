@@ -6,9 +6,13 @@ folder is still open, so its hashes, units and item versions are true ones, and 
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
+import time
 import uuid
+import wave
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,8 +23,9 @@ from record_presentation_fixtures import values as _record_values
 from test_derived_identifier_egress import KB, NOTES, _page
 from test_planning_mutation import _manifest as _plans_manifest
 
-from evermatter import commands, operation_entries, reserved_paths, semantic_index
+from evermatter import commands, compiled_history, epistemic_graph, graph_sync, operation_entries, reserved_paths, semantic_index
 from evermatter.edit_operations import OPERATION_MODELS
+from evermatter.governance.principal import library_scope
 
 SECRET, TITLE = "marmalade", "Quincunx"
 REVIEWED = {"relation_disposition": "reviewed_none", "relation_review_reason": "The page stands alone."}
@@ -29,10 +34,17 @@ PIXEL = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000004000000040802000000269309290000001049444154789c63507068802306"
     "e2380066430e01bc2aa16e0000000049454e44ae426082"
 )
+with io.BytesIO() as _held:
+    with wave.open(_held, "wb") as _sound:
+        _sound.setparams((1, 2, 8000, 8000, "NONE", ""))
+        _sound.writeframes(bytes(16000))
+    #: One second of silence.
+    SOUND = _held.getvalue()
 #: The place of each kind of page, with the folder of one call for `{}`. `own` lies in no closed folder.
 PLACES = {
     "note": f"{NOTES}/Closed/{{}}/page.md",
-    "source": f"{KB}/Sources/Articles/Closed/{{}}/origin.md",
+    "source": f"{KB}/Sources/Articles/Closed/{{0}}/{{0}}.md",
+    "moved": f"{KB}/Sources/Articles/Closed/{{}}/moved.md",
     "picture": f"{KB}/Evidence/Closed/{{}}/one.png",
     "sound": f"{KB}/Evidence/Closed/{{}}/one.wav",
     "rows": f"{KB}/Evidence/Closed/{{}}/rows.csv",
@@ -56,7 +68,7 @@ def pages(kind: str, name: str) -> dict[str, bytes]:
     if kind == "own":
         return {path: _page(f"Own {name}", "- [fact] Open words. ^u1", type="insight", exomem_id=_id(path)).encode()}
     if kind in ("picture", "sound", "rows"):
-        original = {"picture": PIXEL, "sound": b"RIFF", "rows": b"day,count\n2026-01-01,41\n"}[kind]
+        original = {"picture": PIXEL, "sound": SOUND, "rows": b"day,count\n2026-01-01,41\n"}[kind]
         companion = _page(
             f"{TITLE} {name}", SECRET, type="evidence", evidence_file=path, exomem_id=_id(path), original_filename=Path(path).name,
             binary_sha256=hashlib.sha256(original).hexdigest(), binary_size=len(original))
@@ -67,9 +79,9 @@ def pages(kind: str, name: str) -> dict[str, bytes]:
         text = "\n".join(f"title: {TITLE} {name}" if line.startswith("title:") else line for line in lines)
         return {path: text.encode(), f"{Path(path).parent.as_posix()}/Items/.keep": b""}
     fields: dict[str, Any] = {"type": "insight"}
-    if kind == "source":
+    if kind in ("source", "moved"):
         before = {"path": f"{KB}/Sources/Papers/{name}.md", "kind": "paper", "domain": None}
-        fields = {"type": "source", "source_type": "article", "moved_from": [before]}
+        fields = {"type": "source", "source_type": "article", **({"moved_from": [before]} if kind == "moved" else {})}
     body = f"{SECRET}\n\n- [fact] {SECRET} ^u1\n- [fact] Second {SECRET}. ^u2\n\nSee [[filler-orchard]].\n\n## Table\n\n- Tide (2014) [take: ]\n"
     return {path: _page(f"{TITLE} {name}", body, **fields, tags=["old"], exomem_id=_id(path)).encode()}
 
@@ -80,7 +92,12 @@ class Door:
 
     vault: Path
     name: str
-    ask: Callable[..., Any]
+    call: Callable[[Path, str, dict[str, Any]], Any]
+
+    def ask(self, command: str, **arguments: Any) -> Any:
+        answer = self.call(self.vault, command, arguments)
+        assert "__error__" not in answer, (command, arguments, answer)
+        return answer
 
     def __getattr__(self, kind: str) -> str:
         if kind not in PLACES:
@@ -110,8 +127,8 @@ class Call:
     argument: str
     needs: tuple[str, ...]
     build: Callable[[Door], dict[str, Any]]
-    #: Why the call cannot succeed in this suite even where no rule closes its place.
-    unproved: str = ""
+    #: The refusal of a step that comes after the place was found, for a call that this suite cannot take to its end.
+    late: str = ""
 
     @property
     def name(self) -> str:
@@ -142,7 +159,7 @@ def _edit(kind: str, **fields: Any) -> Call:
         "kind": kind, **fields, **REVIEWED, **({"expected_hash": door.hash("note")} if kind == "replace_body" else {})}})
 
 
-def _unit(action: str, **fields: Any) -> Iterable[Call]:
+def _unit(action: str, late: str = "", **fields: Any) -> Iterable[Call]:
     """One operation of `observe_memory`, by the path of its page and by the reference of one unit of it."""
     def by_path(door: Door) -> dict[str, Any]:
         return {"path": door.note, **({} if action in ("add", "insert", "validate") else door.unit()), **fields, **REVIEWED}
@@ -150,16 +167,16 @@ def _unit(action: str, **fields: Any) -> Iterable[Call]:
     def by_unit(door: Door) -> dict[str, Any]:
         return {**by_path(door), "path": door.ref("note"), "unit_ref": door.unit()["unit_ref"]}
 
-    return Call("observe_memory", action, "path", ("note",), by_path), Call("observe_memory", action, "unit_ref", ("note",), by_unit)
+    return tuple(Call("observe_memory", action, argument, ("note",), build, late) for argument, build in (("path", by_path), ("unit_ref", by_unit)))
 
 
 def _file(action: str, argument: str = "path", needs: tuple[str, ...] = ("note",), **fields: Any) -> Call:
     return Call("manage_memory_file", action, argument, needs, lambda door: {argument: getattr(door, needs[0]), **fields})
 
 
-def _collection(command: str, action: str, build: Callable[[Door], dict[str, Any]] = lambda door: {}) -> Call:
+def _collection(command: str, action: str, build: Callable[[Door], dict[str, Any]] = lambda door: {}, late: str = "") -> Call:
     kind = "records" if command == "record_memory" else "plans"
-    return Call(command, action, "collection", (kind,), lambda door: {"collection": getattr(door, kind), **build(door)})
+    return Call(command, action, "collection", (kind,), lambda door: {"collection": getattr(door, kind), **build(door)}, late)
 
 
 def _manifest(door: Door, kind: str) -> str:
@@ -184,8 +201,30 @@ def _guards(door: Door, kind: str) -> dict[str, Any]:
 
 def _revision(door: Door) -> str:
     """The version of the page before one edit of it."""
-    door.ask("edit_memory", path=door.note, why="w", operation={"kind": "replace_tags", "tags": ["other"], **REVIEWED})
-    return door.ask("read_memory", path=door.note, include_history=True)["history"][0]["version"]
+    door.ask("edit_memory", path=door.note, why="w", operation={
+        "kind": "replace_string", "old_string": f"Second {SECRET}", "new_string": "Other words", **REVIEWED})
+    with library_scope():
+        return compiled_history.read(door.vault, path=door.note)["revisions"][0]["version"]
+
+
+def _relation(door: Door) -> dict[str, Any]:
+    """The relation that the queue offers for the link on the page of this call."""
+    with library_scope():
+        for _attempt in range(200):
+            with contextlib.suppress(graph_sync.GraphRebuildInProgress):
+                epistemic_graph.EpistemicGraphIndex(door.vault).rebuild_all()
+                break
+            time.sleep(0.1)
+    queue = door.ask("review_memory", mode="relation-queue", limit=100)
+    for _attempt in range(3):
+        if queue["status"] != "warming":
+            break
+        time.sleep(0.1)
+        queue = door.ask("review_memory", mode="relation-queue", limit=100)
+    group = next(group for group in queue["groups"] if group["path"] == door.note)
+    item = group["items"][0]
+    return {"expected_hash": group["content_hash"], "requested_relation": item["options"][0]["key"], "why": "w",
+            "expected_fingerprint": item["fingerprint"], "ref": item["ref"]}
 
 
 def _review(door: Door, mode: str = "attention", kind: str = "source") -> dict[str, Any]:
@@ -213,15 +252,15 @@ CALLS: tuple[Call, ...] = (
         "kind": "revert", "revision": _revision(door), **REVIEWED}}),
     *_unit("validate", category="fact", content="Third words."),
     *_unit("add", category="fact", content="Third words."),
-    *_unit("insert", category="fact", content="Third words."),
+    *_unit("insert", "UNIT_STORE_MODE_REQUIRED", category="fact", content="Third words."),
     *_unit("update", category="fact", content="Changed words."),
     *_unit("remove"),
-    *_unit("assess", relations=[{"kind": "supports", "target": "#u2"}], reason="r"),
+    *_unit("assess", kind="claim", relations=[{"kind": "supports", "target": "#u2"}], reason="r"),
     *_unit("supersede", category="fact", content="Newer words.", reason="r"),
-    *(Call("observe_memory", action, "path", ("note", "own"), lambda door: {
-        "path": door.note, "unit_ref": door.unit("own")["unit_ref"], **REVIEWED}) for action in ("embed", "move")),
-    *(Call("observe_memory", action, "unit_ref", ("note", "own"), lambda door: {
-        "path": door.own, "unit_ref": door.unit()["unit_ref"], **REVIEWED}) for action in ("embed", "move")),
+    *(Call("observe_memory", action, "path", ("note", "own"), late="UNIT_STORE_MODE_REQUIRED", build=lambda door: {
+        "path": door.note, "unit_ref": door.unit("own")["unit_ref"]}) for action in ("embed", "move")),
+    *(Call("observe_memory", action, "unit_ref", ("note", "own"), late="UNIT_STORE_MODE_REQUIRED", build=lambda door: {
+        "path": door.own, "unit_ref": door.unit()["unit_ref"]}) for action in ("embed", "move")),
     Call("replace_memory", "", "old_path", ("note",), lambda door: {
         "old_path": door.note, "content": FRESH, "title": f"Fresh {door.name}", "reason": "r", **REVIEWED}),
     Call("replace_memory", "", "sources", ("source", "own"), lambda door: {
@@ -247,7 +286,11 @@ CALLS: tuple[Call, ...] = (
     Call("process_media", "reprocess", "paths", ("picture",), lambda door: {"paths": [door.picture]}),
     Call("process_media", "attach-readings", "path", ("picture",), lambda door: {
         "path": door.picture, "binary_sha256": door.hash("picture"), "binary_size": len(PIXEL), "engine": "a reader",
-        "reader": "client", "readings": [{"region": [0, 0, 1, 1], "text": "Words"}]}),
+        "reader": "client", "readings": [{"region": [0, 0, 1, 1], "text": "Words"}]}, "READINGS_STATE_UNAVAILABLE"),
+    Call("process_media", "attach-speech", "path", ("sound",), lambda door: {
+        "path": door.sound, "binary_sha256": door.hash("sound"), "binary_size": len(SOUND), "engine": "a reader",
+        "segments": [{"start": 0.0, "end": 1.0, "text": "Words."}]}, "ATTACH_DURATION_UNKNOWN"),
+    Call("process_media", "rename-speakers", "path", ("sound",), lambda door: {"path": door.sound, "renames": {"Speaker A": "Ada"}}, "SPEAKER_LABEL_UNKNOWN"),
     Call("review_memory", "provenance", "path", ("source",), lambda door: {"path": door.source}),
     Call("review_memory", "evolution", "path", ("note",), lambda door: {"path": door.note}),
     Call("review_memory", "compilation", "sources", ("source",), lambda door: {"sources": [door.source]}),
@@ -256,6 +299,8 @@ CALLS: tuple[Call, ...] = (
     Call("review_item_context", "item-context", "ref", ("source",), lambda door: {"ref": _review(door)["ref"]}),
     Call("triage_memory", "decision", "ref", ("source",), lambda door: {
         "ref": _review(door)["ref"], "expected_fingerprint": _review(door)["fingerprint"], "action": "dismiss", "why": "handled: w"}),
+    Call("triage_memory", "decision", "source_path", ("source",), lambda door: {
+        "ref": _review(door)["ref"], "source_path": door.source, "action": "dismiss", "why": "handled: w"}),
     Call("review_memory", "vocabulary", "path", ("note",), lambda door: {
         "path": door.note, "query": "What does this mean?", "family": "entity-instance/v1"}),
     *(Call("connect_memory", action, "path", ("note",), lambda door: {"path": door.note})
@@ -265,6 +310,11 @@ CALLS: tuple[Call, ...] = (
     Call("connect_memory", "inbound-links", "target", ("note",), lambda door: {"target": door.note}),
     Call("connect_memory", "resolve-relation", "path", ("note",), lambda door: {"path": door.note, "query": "supports"}),
     Call("connect_memory", "resolve-relation", "target", ("note",), lambda door: {"target": door.note, "query": "supports"}),
+    Call("connect_memory", "accept-relation", "path", ("note",), lambda door: {
+        **{name: value for name, value in _relation(door).items() if name != "ref"}, "path": door.note}),
+    Call("connect_memory", "accept-relation", "ref", ("note",), _relation),
+    Call("connect_memory", "create-entity", "ref", ("note",), lambda door: {
+        "entity_type": "concept", "name": f"Tidal {door.name}", "summary": "Words.", "ref": door.note}),
     Call("adopt_vault", "scan-only", "path", ("loose",), lambda door: {"path": door.folder("loose")}),
     Call("adopt_vault", "save-manifest", "path", ("loose",), lambda door: {
         "path": door.folder("loose"), "manifest_path": f"{KB}/Notes/{door.name}.json"}),
@@ -279,6 +329,12 @@ CALLS: tuple[Call, ...] = (
     Call("maintain_memory", "curation", "paths", ("note",), lambda door: {"curation_action": "work-item", "paths": [door.note]}),
     Call("maintain_memory", "curation", "refs", ("note",), lambda door: {"curation_action": "work-item", "refs": [door.ref("note")]}),
     Call("govern_memory", "explain", "path", ("note",), lambda door: {"path": door.note, "audience": "external"}),
+    Call("govern_memory", "grant", "path", ("note",), lambda door: {
+        "path": door.note, "scope": "standing", "grant_id": "01ARZ3NDEKTSV4RRFFQ69G5FB0", "audience": "external", "raw_release": {
+            "version": 1, "surface": "mcp", "issuer_family": "sample", "purpose": None, "includes_location": True}}, "INVALID_RAW_RELEASE"),
+    Call("govern_memory", "propose", "selector_paths", ("note",), lambda door: {
+        "intent": "Limit one page.", "documents": {"scopes/one.yaml": (
+            f"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC2\npaths: [\"{door.note.removeprefix(KB + '/')}\"]\n")}, "selector_paths": [door.note], "target_ceiling": 1, "duration": "standing"}),
     Call("govern_memory", "simulate", "paths", ("note",), lambda door: {
         "paths": [door.note], "documents": {}, "audience": "external"}),
     Call("manage_memory_file", "list", "path", ("note",), lambda door: {"path": door.folder("note")}),
@@ -295,12 +351,20 @@ CALLS: tuple[Call, ...] = (
     Call("manage_memory_file", "recover", "restore_path", ("trash", "note"), lambda door: {
         "trash_path": door.trash, "restore_path": f"{door.folder('note')}/back.md"}),
     _file("reclassify", needs=("source",), source_kind="paper", reason="r"),
-    _file("revert-reclassification", needs=("source",), reason="r"),
+    _file("reclassify", "old_path", ("source",), source_kind="paper", reason="r"),
+    _file("revert-reclassification", needs=("moved",), reason="r"),
     _file("classify", sensitivity=[], reason="r"),
     *(_collection("record_memory", action) for action in ("inspect", "query")),
+    _collection("record_memory", "validate", lambda door: {"manifest_text": _manifest(door, "records")}),
     _collection("record_memory", "history", lambda door: {"item_key": _item(door, "records")["item_key"]}),
     _collection("record_memory", "update", lambda door: {**_item(door, "records"), "changes": {"note": "New words."}}),
-    _collection("record_memory", "retract", lambda door: _item(door, "records")),
+    _collection("record_memory", "retract", lambda door: _item(door, "records"), "RETRACT_UNAVAILABLE"),
+    _collection("record_memory", "rebaseline", lambda door: {
+        **_guards(door, "records"), "acknowledged_gap_codes": [], "why": "w"}, "RECORD_AUDIT_GAP"),
+    _collection("record_memory", "discard", lambda door: {"held": "none", "why": "w"}, "HELD_NOT_FOUND"),
+    _collection("record_memory", "import", lambda door: {"import_request": {"mode": "status", "job": "none"}}, "IMPORT_UNAVAILABLE"),
+    _collection("record_memory", "save_view", lambda door: {
+        "name": "days", "sql": "SELECT count(*) FROM records", "description": "How many rows."}, "QUERY_UNAVAILABLE"),
     _collection("record_memory", "bulk_upsert", lambda door: {
         "expected_container_hash": _guards(door, "records")["expected_container_hash"], "rows": [_record_values()], "why": "w"}),
     _collection("record_memory", "revise", lambda door: {
@@ -314,7 +378,8 @@ CALLS: tuple[Call, ...] = (
     *(_collection("plan_memory", action) for action in ("inspect", "query")),
     _collection("plan_memory", "history", lambda door: {"plan_id": _item(door, "plans")["plan_id"]}),
     _collection("plan_memory", "update", lambda door: {**_item(door, "plans"), "changes": {"title": "High tide"}}),
-    _collection("plan_memory", "triage", lambda door: {**_item(door, "plans"), "transition": {"status": "active"}}),
+    _collection("plan_memory", "triage", lambda door: {**_item(door, "plans"), "transition": {"status": "cancelled"}}),
+    _collection("plan_memory", "rebaseline", lambda door: {**_guards(door, "plans"), "acknowledged_gap_codes": [], "why": "w"}, "RECORD_AUDIT_GAP"),
     _collection("plan_memory", "revise", lambda door: {
         **_guards(door, "plans"), "manifest_text": _manifest(door, "plans").replace(TITLE, "Renamed"), "why": "w"}),
     _collection("plan_memory", "validate", lambda door: {"manifest_text": _manifest(door, "plans")}),
@@ -324,10 +389,32 @@ CALLS: tuple[Call, ...] = (
         "manifest_text": _plans_manifest(), "manifest_path": f"{door.folder('plans')}/New/_collection.md", "why": "w"}),
     _collection("plan_memory", "add", lambda door: {"item": {"title": "Release"}, "why": "w"}),
     Call("query_dataset", "dataset", "path", ("rows",), lambda door: {"path": door.rows}),
-    Call("read_media", "image", "path", ("picture",), lambda door: {"path": door.picture}),
-    Call("read_media", "image", "paths", ("picture",), lambda door: {"paths": [door.picture]}),
+    Call("read_media", "image", "path", ("picture",), lambda door: {"path": door.picture}, "IMAGE_DEPS_MISSING"),
+    Call("read_media", "image", "paths", ("picture",), lambda door: {"paths": [door.picture]}, "IMAGE_DEPS_MISSING"),
+    Call("read_media", "video", "path", ("sound",), lambda door: {"path": door.sound}, "NOT_A_VIDEO"),
+    Call("read_media", "audio", "path", ("sound",), lambda door: {"path": door.sound}, "AUDIO_DEPS_MISSING"),
     Call("read_media", "preview", "path", ("picture",), lambda door: {"path": door.picture}),
 )
 
 #: The path arguments with no call, each with its reason.
-SKIPPED: dict[tuple[str, str, str], str] = {}
+_RUN = "tested by test_an_import_run_tells_nothing_about_a_closed_folder, because each vault has its own run"
+SKIPPED: dict[tuple[str, str, str], str] = {
+    **{("adoption_studio", action, argument): _RUN for action, argument in (
+        ("select", "include"), ("select", "exclude"), ("work-item", "sources"), ("apply", "only_paths"), ("apply-proposal", "ref"))},
+    ("adoption_studio", "file", "path"): "a file that the client sends, by its name in the import and not in the vault",
+    ("adoption_studio", "acknowledge", "paths"): "a file that the client sent, by its name in the import and not in the vault",
+    ("review_memory", "adoption", "ref"): _RUN,
+    ("preserve_artifacts", "", "files"): "a file that the client sends; test_filing_tells_nothing_about_a_closed_folder names the folder",
+    ("process_media", "status", "paths"): "the operation refuses the argument",
+    ("maintain_memory", "tag-variants", "collection"): "the operation refuses the argument",
+    ("maintain_memory", "collections-store-adopt-local", "collection"): "the operation refuses the argument",
+    ("maintain_memory", "collections-store-export", "collection"): "the operation refuses the argument",
+    ("maintain_memory", "collections-store", "collection"): "the id of a collection in a stopped move of the whole vault to the store",
+    ("review_memory", "queued-write", "ref"): "a write that waits, by its own id",
+    ("review_memory", "write-advisory-result", "ref"): "the advice of an earlier write, by its own id",
+    ("review_memory", "vocabulary", "ref"): "a question about words, by its own id",
+    ("triage_memory", "vocabulary-decision", "ref"): "a question about words, by its own id",
+    ("triage_memory", "family", "ref"): "a class of review items, by its own id",
+    ("triage_memory", "envelope", "ref"): "a setting of the review, by its own id",
+    ("triage_memory", "redeem-save", "ref"): "a refused save that was kept, by its own id",
+}
