@@ -545,8 +545,6 @@ def ruled(vault, tmp_path, monkeypatch):
     (vault / "Knowledge Base/Notes/spare.yaml").write_text("excluded: []\n", encoding="utf-8")
     (vault / ACCESS_FILE).write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
     writer = grant_writer(vault, tmp_path, monkeypatch, writable_paths=["**"], capture_paths=["Knowledge Base"])
-    # The boundary is not armed over a folder that holds a link, so the link comes after it.
-    (vault / "Knowledge Base/Notes/link.yaml").symlink_to(vault / ACCESS_FILE)
     return writer("external")
 
 
@@ -554,6 +552,8 @@ def ruled(vault, tmp_path, monkeypatch):
 def test_a_restricted_writer_cannot_change_the_access_file(ruled, vault, door):
     """The access file limits the writer, so no writable scope admits it, whatever the operation or the spelling."""
     before = (vault / ACCESS_FILE).read_bytes()
+    if door == "delete through a link":
+        (vault / "Knowledge Base/Notes/link.yaml").symlink_to(vault / ACCESS_FILE)
 
     answer = _call(vault, ruled, "manage_memory_file", **_ACCESS_FILE_DOORS[door])
 
