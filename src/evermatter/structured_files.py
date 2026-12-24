@@ -205,7 +205,8 @@ def _rewrite_links(
             return f"[[{new_basename}{anchor_suffix}{alias}]]"
         return match.group(0)
 
-    return semantic_writes.MOVE_WIKILINK_PATTERN.sub(replace, text), changed, ambiguous
+    links = vault.iter_wikilinks(semantic_writes.MOVE_WIKILINK_PATTERN, text)
+    return vault.replace_matches(text, links, replace), changed, ambiguous
 
 
 def _path_is_transactionally_writable(root: Path, relative: str) -> bool:

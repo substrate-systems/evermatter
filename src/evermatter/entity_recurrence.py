@@ -50,7 +50,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
-from . import foreground_priority, markdown_relations, note_types
+from . import audit_pages, foreground_priority, markdown_relations, note_types
 from .entity_candidates import _aliases as alias_values
 from .entity_candidates import identity_key
 from .entity_types import EntityTypeRegistry
@@ -62,8 +62,10 @@ from .vault import (
     WikilinkResolver,
     _mask_code_spans,
     find_body_wikilinks,
+    iter_markdown_links,
     kb_folder_pages,
     normalize_wikilink,
+    replace_matches,
     slashed_path_check,
 )
 
@@ -750,6 +752,9 @@ def _cue_snapshot(
     return {cue: tuple(sorted(values)) for cue, values in sorted(cues.items())}
 
 
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\([^\)\n]+\)")
+
+
 def _markdown_text(body: str) -> str:
     """Mask code and expose link display text without exposing link targets."""
     text = _mask_code_spans(body)
@@ -764,7 +769,7 @@ def _markdown_text(body: str) -> str:
 
     text = re.sub(r"\[\[([^\[\]\n]+)\]\]", _wikilink, text)
     # The visible label is ordinary prose; the Markdown target is never a span.
-    text = re.sub(r"\[([^\]\n]+)\]\([^\)\n]+\)", r"\1", text)
+    text = replace_matches(text, iter_markdown_links(_MARKDOWN_LINK, text), lambda link: link.group(1))
     return unicodedata.normalize("NFKC", text)
 
 
@@ -1668,7 +1673,7 @@ def collect_pages(
 ) -> list[Candidate]:
     """The full sweep: `collect_evidence` over pages the caller has already parsed."""
     cues = cue_grammar(entity_types)
-    by_path = {str(page.rel_path): page for page in foreground_priority.yielding_in_bulk(pages)}
+    by_path = audit_pages.by_path(pages)
 
     # The pages the sweep holds are the caller's visible ones: a folder that holds none of them is absent.
     is_path = slashed_path_check(vault_root, lambda: kb_folder_pages(by_path))
