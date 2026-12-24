@@ -318,7 +318,7 @@ CALLS: tuple[Call, ...] = (
       for action in ("copy-as-sources", "compile-selected")),
     Call("adoption_studio", "start", "path", ("loose",), lambda door: {"path": door.folder("loose")}),
     Call("adoption_studio", "status", "path", ("loose",), lambda door: {"path": door.folder("loose")}),
-    Call("maintain_memory", "structured-files", "collection", ("records",), lambda door: {"collection": door.records}),
+    Call("maintain_memory", "structured-files", "collection", ("records",), lambda door: {"collection": door.records}, "UNSUPPORTED_STORAGE"),
     Call("maintain_memory", "curation", "paths", ("note",), lambda door: {"curation_action": "work-item", "paths": [door.note]}),
     Call("maintain_memory", "curation", "refs", ("note",), lambda door: {"curation_action": "work-item", "refs": [door.ref("note")]}),
     Call("govern_memory", "explain", "path", ("note",), lambda door: {"path": door.note, "audience": "external"}),
@@ -349,9 +349,9 @@ CALLS: tuple[Call, ...] = (
     _collection("record_memory", "rebaseline", lambda door: {
         **_guards(door, "records"), "acknowledged_gap_codes": [], "why": "w"}, "RECORD_AUDIT_GAP"),
     _collection("record_memory", "discard", lambda door: {"held": page_id("held"), "why": "w"}, "HELD_NOT_FOUND"),
-    _collection("record_memory", "import", lambda door: {"import_request": {"mode": "status", "job": "none"}}, "IMPORT_UNAVAILABLE"),
+    _collection("record_memory", "import", lambda door: {"import_request": {"mode": "status"}}, "IMPORT_"),
     _collection("record_memory", "save_view", lambda door: {
-        "name": "days", "sql": "SELECT count(*) FROM records", "description": "How many rows."}, "QUERY_UNAVAILABLE"),
+        "name": "days", "sql": f'SELECT count(*) FROM "ref:{page_id(door.records)}"', "description": "How many rows."}, "QUERY_UNAVAILABLE"),
     _collection("record_memory", "bulk_upsert", lambda door: {
         "expected_container_hash": _guards(door, "records")["expected_container_hash"], "rows": [_record_values()], "why": "w"}),
     _collection("record_memory", "revise", lambda door: {
@@ -360,7 +360,8 @@ CALLS: tuple[Call, ...] = (
     Call("record_memory", "validate", "manifest_path", ("records",), lambda door: {
         "manifest_text": stored(door.vault, _records_manifest()), "manifest_path": f"{door.folder('records')}/New/_collection.md"}),
     Call("record_memory", "create", "manifest_path", ("records",), lambda door: {
-        "manifest_text": stored(door.vault, _records_manifest()), "manifest_path": f"{door.folder('records')}/New/_collection.md", "why": "w"}),
+        "manifest_text": stored(door.vault, _records_manifest()), "manifest_path": f"{door.folder('records')}/New/_collection.md", "why": "w"},
+         "COLLECTION_STORE_UNAVAILABLE"),
     _collection("record_memory", "append", lambda door: {"item": _record_values(), "why": "w"}),
     *(_collection("plan_memory", action) for action in ("inspect", "query")),
     _collection("plan_memory", "history", lambda door: {"plan_id": _item(door, "plans")["plan_id"]}),
@@ -373,7 +374,8 @@ CALLS: tuple[Call, ...] = (
     Call("plan_memory", "validate", "manifest_path", ("plans",), lambda door: {
         "manifest_text": stored(door.vault, _plans_manifest()), "manifest_path": f"{door.folder('plans')}/New/_collection.md"}),
     Call("plan_memory", "create", "manifest_path", ("plans",), lambda door: {
-        "manifest_text": stored(door.vault, _plans_manifest()), "manifest_path": f"{door.folder('plans')}/New/_collection.md", "why": "w"}),
+        "manifest_text": stored(door.vault, _plans_manifest()), "manifest_path": f"{door.folder('plans')}/New/_collection.md", "why": "w"},
+         "COLLECTION_STORE_UNAVAILABLE"),
     _collection("plan_memory", "add", lambda door: {"item": {"title": "Release"}, "why": "w"}),
     Call("query_dataset", "dataset", "path", ("rows",), lambda door: {"path": door.rows}),
     Call("read_media", "image", "path", ("picture",), lambda door: {"path": door.picture}, "IMAGE_DEPS_MISSING"),

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from collections.abc import Iterable, Iterator
 from contextlib import nullcontext
 from pathlib import Path
@@ -33,7 +34,7 @@ from access_door_calls import (
     page_id,
     pages,
 )
-from conftest import initialize_vault_state_offline
+from conftest import FIXTURE_VAULT, initialize_vault_state_offline
 from test_derived_identifier_egress import (
     _COMMANDS,
     KB,
@@ -96,24 +97,34 @@ _RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:)
 _SHORT_ID = re.compile(r"\b[a-z2-7]{7}\.[a-z2-7]{4}\b")
 
 
+#: The open collection that both twins have, so that both vaults have a collection store where one holds a closed collection.
+SHELF = f"{KB}/Records/Open/shelf/_collection.md"
+_SHELF_TEXT = pages("records", "shelf")[PLACES["records"].format("shelf")].replace(TITLE.encode(), b"Open")
+
+
 def _build(root: Path, pages: dict[str, str], rules: str = "") -> Path:
     """A vault with `RULES`; `rules` are further lines of its `readonly` list. Its collections are made before the rules hold."""
     made = {rel: text.encode() for rel, text in pages.items() if rel.endswith("/_collection.md")}
     pages = {rel: text for rel, text in pages.items() if not rel.endswith("/_collection.md")}
     files = {
         **_filler(), f"{KB}/_access.yaml": RULES + rules, FROZEN: _page("Still", "Frozen words.", type="insight"),
-        f"{KB}/_trash/t/lonely.md": _page("Thrown away", "Old words.", type="insight"),
+        f"{KB}/_trash/t/lonely.md": _page("Thrown away", "Old words.", type="insight"), LOG: "# Activity\n",
         **{f"{folder}/.keep": "" for folder in FOLDERS}, **pages,
     }
-    _materialize(root, files | ({LOG: "# Activity\n"} if made else {}), "external")
-    if made:
-        (root / KB / "_access.yaml").unlink()
-        _make(root, creations(root, made))
-        find.clear_cache()
-        if not mode.store_mode_for_reads(root):  # A store derives the graph itself.
-            epistemic_graph.EpistemicGraphIndex(root).rebuild_all()
-        (root / KB / "_access.yaml").write_text(files[f"{KB}/_access.yaml"], encoding="utf-8")
+    _materialize(root, files, "external")
+    (root / KB / "_access.yaml").unlink()
+    _make(root, creations(root, {SHELF: _SHELF_TEXT} | made))
+    (root / KB / "_access.yaml").write_text(files[f"{KB}/_access.yaml"], encoding="utf-8")
+    _regraph(root)
     return root
+
+
+def _regraph(vault: Path) -> None:
+    """The graph under the rules that hold now. A store derives it by itself."""
+    find.clear_cache()
+    if not mode.store_mode_for_reads(vault):
+        with library_scope():
+            epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
 
 
 def _make(vault: Path, calls: Iterable[tuple[str, dict[str, Any]]]) -> None:
@@ -398,7 +409,7 @@ def test_every_path_argument_of_a_command_answers_a_closed_place_as_an_absent_on
         keep = {f"{folder}/.keep": "" for folder in {str(Path(place).parents[1]) for place in PLACES.values()}}
         keep = {rel: text for rel, text in keep.items() if "Closed" in rel} | {LOG: "# Activity\n"}
         _materialize(vault, _filler() | keep, "external")
-        _make(vault, creations(vault, held))
+        _make(vault, creations(vault, held | {SHELF: _SHELF_TEXT}))
     doors = {call: Door(with_pages, call.name, _owner) for call in calls}
     arguments = {call: call.arguments(door) for call, door in doors.items()}
     _make(without, [("process_media", {"operation": "process", "paths": [doors[call].seen]}) for call in calls if "seen" in call.needs])
@@ -604,7 +615,9 @@ def test_a_web_address_does_not_lead_to_a_closed_source(tmp_path: Path) -> None:
     _make(vaults[0], [("capture_source", {
         "title": f"{TITLE} Tide", "slug": "tide", "content": SECRET, "source_kind": "article", "source_schema": None, **address})])
     for vault in vaults:
-        assert lexstore.get_store(vault).rebuild_atomic()
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")  # As `prepare_vault` builds its rows.
+            assert lexstore.get_store(vault).rebuild_atomic()
     found = _owner(vaults[0], "inspect_source_url", address)
     assert found["count"] == 1 and found["sources"][0]["path"].startswith(f"{KB}/Sources/Articles/"), found
     for vault in vaults:
@@ -653,6 +666,8 @@ def test_a_relation_of_a_closed_page_is_not_accepted(tmp_path: Path) -> None:
     assert not (faults := _told(vaults, calls)), "\n\n".join(faults)
     assert _state(vaults[0], tuple(closed)) == before
     (vaults[0] / KB / "_access.yaml").unlink()
+    _regraph(vaults[0])
+    _owner(vaults[0], "review_memory", {"mode": "relation-queue", "limit": 100})
     assert "__error__" not in (accepted := _owner(vaults[0], *calls[1])), accepted
 
 
@@ -694,8 +709,9 @@ def test_the_transfer_routes_tell_nothing_about_a_closed_file(tmp_path: Path, mo
     closed = {rel: data.decode() for rel, data in pages("rows", "Check").items()} | {HIDDEN: EXCLUDED[HIDDEN]}
     for name in ("A", "B"):  # The routes start a server, which takes a vault only when its state is ready.
         (tmp_path / name / "vault").mkdir(parents=True)
+        shutil.copytree(FIXTURE_VAULT / KB / "_Schema", tmp_path / name / "vault" / KB / "_Schema")
         initialize_vault_state_offline(tmp_path / name / "vault", source="folder rules fixture")
-    vaults = _twins(tmp_path, RULES.replace("readonly:", "  - Evidence/Closed\nreadonly:"), closed, {f"{KB}/_Schema/SKILL.md": "# Skill\n"})
+    vaults = _twins(tmp_path, RULES.replace("readonly:", "  - Evidence/Closed\nreadonly:"), closed)
     key = {"Authorization": "Bearer sekret"}
     settings = {
         "EVERMATTER_UPLOAD_TOKEN": "sekret", "EVERMATTER_JWT_SIGNING_KEY": "signing", "EVERMATTER_BASE_URL": "https://archive.example"}
