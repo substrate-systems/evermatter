@@ -81,6 +81,7 @@ class _Page:
     #: that Python refuses the name once another hand has changed or renamed the page.
     anchored: set[str] = field(default_factory=set)
     links: bool = False  # it names another page
+    cites: bool = False  # it names a source, which names it back
     replaced: bool = False  # another page took its place, so Python refuses to change it
     #: The text and the claims before the last save, while nothing but that save has changed the page since.
     before: tuple[str | None, list[str]] | None = None
@@ -534,7 +535,8 @@ class _Writer:
         if occupied:
             return True
         taken = vault.twins(title)
-        page = _Page(title, None if taken else title, step, type=kind, text=text, claims=[claim], links=link is not None or bool(more))
+        page = _Page(title, None if taken else title, step, type=kind, text=text, claims=[claim],
+                     links=link is not None or bool(more), cites="sources" in more)
         vault.freed = [each for each in vault.freed if each != title]
         vault.pages.append(page)
         return True
@@ -776,6 +778,9 @@ class _Writer:
         else:
             page.file, page.before = vault.title(), None
             arguments = {"old_path": was, "new_path": page.path()}
+            if page.cites:  # the move changes the source too, which Python does only for who has seen the preview
+                preview = self._call("inspect_memory", READ, operation=operation, arguments={**arguments})
+                arguments["preview_digest"] = cases._reply(preview, "preview_digest")
         self._call("manage_memory", operation=operation, arguments=arguments)
         return True
 

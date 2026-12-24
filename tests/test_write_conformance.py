@@ -19,6 +19,7 @@ from write_conformance import cli, compare, report
 from write_conformance import score as scoring
 from write_conformance.cases import CASES, SAVED, Case, CaseError, Edit, saves
 from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy
+from write_conformance.declared import entries
 from write_conformance.image import STORE, Address, Camera, Whole, taken_apart
 from write_conformance.score import READS, Run, idle, misdeclared, score
 from write_conformance.served import advise_as_the_engine
@@ -287,6 +288,27 @@ def test_a_file_identity_may_come_a_turn_late_but_not_move_in_one_twin_alone(ear
     compare.opened(python, candidate, {view: (*view.key, "8:7")}, {view: (*view.key, earlier)})
     told = {"reply": {}, "error": False, "claims": False}
     verdict = compare.judge(python, candidate, {**told, "changed": {}}, {**told, "changed": {view: (*view.key, "8:9")}})
+    assert [diff.cls for diff in verdict.diffs] == found
+
+
+@pytest.mark.parametrize("candidate", ["python", "served"])
+@pytest.mark.parametrize(("moved", "found"), [
+    ({"ab.txt": b"33"}, []), ({}, ["lease.bytes:value"]), ({"ab.txt": b"33", "cd.txt": b"44"}, ["lease:extra"]),
+])
+def test_the_token_of_the_private_names_may_be_another_but_moves_in_both_twins(
+    candidate: str, moved: dict[str, bytes], found: list[str],
+) -> None:
+    # The token is random, and Python draws it once more where its view writer takes one more turn. A reader that keeps the
+    # private names asks whether it moved, so a save that leaves it alone hides the new names from that reader.
+    def at(name: str) -> Address:
+        return Address("lease", "file", (f"reserved-identity-generations/{name}",))
+
+    held = entries(candidate)
+    twins = [compare.Twin({("lease", "file"): ("bytes",)}, {}, declared=held) for _ in range(2)]
+    compare.opened(*twins, *({at("ab.txt"): (b"11",)} for _ in twins))
+    told = {"reply": {}, "error": False, "claims": False}
+    verdict = compare.judge(*twins, {**told, "changed": {at("ab.txt"): (b"22",)}},
+                            {**told, "changed": {at(name): (token,) for name, token in moved.items()}})
     assert [diff.cls for diff in verdict.diffs] == found
 
 

@@ -430,6 +430,9 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 "titles_moved": titles_moved,
                 "advice_left_out": sorted(left_out),
             })
+            if arguments.history is not None and says != step.expect:
+                # The later steps were drawn for a vault that this step was to make, so one of them would stop on it instead.
+                raise RuntimeError(f"it answered {says}, and the steps after it need {step.expect}")
             return True
 
         for case in chosen:

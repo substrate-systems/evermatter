@@ -250,11 +250,6 @@ fn passed(stop: &Stop) -> bool {
 /// A write connection for one save. Python is the store's only checkpointer, so this one moves no page from the WAL.
 fn open(store: &StoreRef) -> Result<Connection, Refusal> {
     let file = store.root.join(STORE_FILE);
-    let expected = store.files.get(std::path::Path::new(STORE_FILE));
-    let pinned = || expected.is_some() && FileIdentity::of(&file).as_ref() == expected;
-    if !pinned() {
-        return Err(Reason::IdentityMismatch.into());
-    }
     let connection =
         Connection::open_with_flags(&file, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
@@ -264,8 +259,10 @@ fn open(store: &StoreRef) -> Result<Connection, Refusal> {
          PRAGMA recursive_triggers = ON;",
     )?;
     let journal: String = connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-    // The mode was read from the file itself, so the identity still holds for what is open.
-    if journal != "wal" || !pinned() {
+    // Asked only here, once the mode was read from the file: asked before the open, it would hold for a file that may be
+    // another one by now.
+    let granted = store.files.get(std::path::Path::new(STORE_FILE));
+    if journal != "wal" || granted.is_none() || FileIdentity::of(&file).as_ref() != granted {
         return Err(Reason::IdentityMismatch.into());
     }
     Ok(connection)
@@ -322,20 +319,10 @@ fn unfenced(store: &Connection) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `now`, or the time of the last audit row where a clock was set back since: the audit's times follow its order.
-fn in_order(tx: &Connection, now: i64) -> Result<i64, Refusal> {
-    let last = "SELECT unixepoch(at) FROM store_audit ORDER BY seq DESC LIMIT 1";
-    let last: Option<i64> = tx.query_row(last, [], |row| row.get(0)).optional()?.flatten();
-    Ok(last.map_or(now, |seconds| now.max(seconds.saturating_mul(1_000_000_000))))
-}
-
 fn stamp(tx: &Connection, turn: &Turn) -> Result<Stamp, Refusal> {
-    let text = |at_ns: i64| -> Result<String, Refusal> {
-        let at = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')";
-        Ok(tx.query_row(at, [at_ns.div_euclid(1_000_000_000)], |row| row.get(0))?)
-    };
-    let audited = text(in_order(tx, turn.at_ns)?)?;
-    Ok(Stamp { revision: turn.revision, at_ns: turn.at_ns, at: text(turn.at_ns)?, audited })
+    let at = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')";
+    let at = tx.query_row(at, [turn.at_ns.div_euclid(1_000_000_000)], |row| row.get(0))?;
+    Ok(Stamp { revision: turn.revision, at_ns: turn.at_ns, at })
 }
 
 /// Have the worker confirm what this process cannot see, as Python's writer asks inside its own transaction: that no
@@ -395,6 +382,7 @@ fn forget(tx: &Connection, now: i64) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::GateRef;
 
     /// A second plan that reads on keeps every other writer out, and a limit that outlives it stops the commit.
     #[test]
@@ -408,6 +396,27 @@ mod tests {
         let ended = anew(&endless, &store, &stop, Instant::now() + Duration::from_millis(5));
         assert!(ended.is_err_and(|refusal| refusal == Reason::Deadline.into()));
         assert!(!passed(&stop));
+    }
+
+    /// A store that was put back from a copy has every row of the granted one, its names too. A save that lands in the
+    /// file that the worker no longer reads is lost.
+    #[test]
+    fn only_the_file_that_was_granted_is_opened() {
+        let root = std::env::temp_dir().join(format!("evermatter-granted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join(STORE_FILE);
+        Connection::open(&file).unwrap().execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t(x);").unwrap();
+        let gate = GateRef { lock: root.join("gate.lock"), state: root.join("gate.json") };
+        let files = std::collections::BTreeMap::from([(STORE_FILE.into(), FileIdentity::of(&file).unwrap())]);
+        let store = StoreRef { root: root.clone(), store_id: "s".into(), instance_id: "i".into(), gate, files };
+        assert!(open(&store).is_ok());
+        let copy = root.join("copy");
+        std::fs::copy(&file, &copy).unwrap();
+        std::fs::rename(&copy, &file).unwrap();
+        let refused = open(&store).err();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(refused == Some(Reason::IdentityMismatch.into()), "another file under the name of the granted one");
     }
 
     /// A pending create stops every save or only its own collection's, by what it says of itself. A save that comes
@@ -431,21 +440,14 @@ mod tests {
         assert!(!stands("diverged", "0"), "a reconcile ended it");
     }
 
-    /// A clock that was set back would put a later change before an earlier one for everyone who reads the audit by time.
+    /// A row that took its time from the audit row before it would keep the date of a clock that once ran ahead, and
+    /// nobody could say when each later save was made.
     #[test]
-    fn an_audit_row_is_never_earlier_than_the_row_before_it() {
+    fn a_save_has_the_time_of_its_turn_to_the_second() {
         let store = Connection::open_in_memory().unwrap();
-        store.execute_batch("CREATE TABLE store_audit(seq INTEGER PRIMARY KEY, at TEXT NOT NULL)").unwrap();
-        let last = 1_773_133_200_000_000_000;
-        assert_eq!(in_order(&store, last), Ok(last), "a store without an audit row");
-        store.execute_batch("INSERT INTO store_audit(at) VALUES ('2030-01-01T00:00:00Z'), ('2026-03-10T09:00:00Z')").unwrap();
-        assert_eq!(in_order(&store, last - 5), Ok(last));
-        assert_eq!(in_order(&store, last + 5), Ok(last + 5));
-        // The files and the queues have the machine's own time, as Python gives them.
-        let early = Turn { revision: 2, at_ns: last - 3_600_000_000_000 };
-        let stamp = stamp(&store, &early).unwrap();
-        assert_eq!((stamp.at_ns, stamp.at.as_str()), (early.at_ns, "2026-03-10T08:00:00Z"));
-        assert_eq!(stamp.audited, "2026-03-10T09:00:00Z");
+        let turn = Turn { revision: 2, at_ns: 1_773_133_200_999_999_999 };
+        let stamp = stamp(&store, &turn).unwrap();
+        assert_eq!((stamp.revision, stamp.at_ns, stamp.at.as_str()), (2, turn.at_ns, "2026-03-10T09:00:00Z"));
     }
 
     /// A clock that jumps ahead for one save and then comes back would let a retry save again what stands, and would take

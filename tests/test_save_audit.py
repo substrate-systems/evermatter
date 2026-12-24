@@ -296,8 +296,11 @@ def test_what_the_store_cannot_prove_of_a_right_page_is_named_and_is_no_alarm(st
         spoil(writer, ("UPDATE store_manifest SET canonical_sha256 = sha256, sha256 = ?, size = size + 9 WHERE path = ?",
                        ("e" * 64, GAMMA)))
     else:
-        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "an invented tidying", supersessions=(
-            canonicity.Supersession(GAMMA, DELTA, "invented-copy"),)))
+        # The commit that finds a copy brings the true original with it: a change that names no page is refused.
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "an invented tidying",
+            puts=(write.PagePut(DELTA, body("Delta log", "The first tide table.")),),
+            supersessions=(canonicity.Supersession(GAMMA, DELTA, "invented-copy"),)))
     derivation.drain(stored, writer)
     made = audited(stored)
     assert (made["state"], made["commands"]["create_note"]["rows"]) == (

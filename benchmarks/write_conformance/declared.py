@@ -47,6 +47,10 @@ NORMALISED: dict[Field, Declared] = {
     Field("lease", "file", "commit-generations/*", "bytes"): Declared(
         "counts the turns at the vault's boundary, and the projector takes a turn again after it found the boundary busy; "
         "a reader asks only whether it moved", True),
+    Field("lease", "file", "reserved-identity-generations/*", "bytes"): Declared(
+        "a random token that each turn at the names of the vault's private files draws anew. How many turns the view writer "
+        "takes for a save depends on time, also between two twins of Python, and a save of the core leaves a held page to "
+        "that writer; a reader asks only whether the token moved, and the file is named by the vault", True),
 }
 
 _OUTCOME = ("lease:idempotency-*.sqlite", "mutations", "*")
@@ -62,9 +66,6 @@ SERVED: dict[Field, Declared] = {
     Field(*_RECEIPT, "bytes.terminal_projection_sha256"): Declared("a hash of the stored outcome, which is compared by field", True),
     Field(*_RECEIPT, "bytes.terminal_projection.result_sha256"): Declared("the same", True),
     Field(*_RECEIPT, "bytes.receipt_hmac_sha256"): Declared("signs those hashes", True),
-    Field("lease", "file", "reserved-identity-generations/*", "bytes"): Declared(
-        "a random token that each turn of the view writer draws anew: Python removes a resumed row's held page inside the "
-        "save, and leaves it to that writer after a save of the core; a reader asks only whether the token moved", True),
 }
 # What the core leaves in a step that Python made: of its earlier commits, and of the save that it handed back.
 BESIDE_THE_CORE: dict[Field, Declared] = {

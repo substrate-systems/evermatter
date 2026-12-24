@@ -60,7 +60,7 @@ state that the route kept too long, a page with fifty remarks, a name that was u
 draws it from the seed: every ported command, saves that only Python makes, refusals, and a second writer who commits
 inside one save of eight and as often between two. A command that is newly ported gets an entry in its deck of kinds, and
 from then on each seed draws another history: compare runs of a seed only where the deck is the same. The generator keeps a small model of the vault, so each step says what
-Python must answer, and one that Python answers otherwise breaks the run. A shorter history is the beginning of a longer one.
+Python must answer, and the history ends, red, at the first step that a twin answers otherwise. A shorter history is the beginning of a longer one.
 
 Every save and its reply are judged as a step of a case is, by the same declared differences. After every tenth save both
 twins also answer a few reads and searches, and the report counts these ten saves as one comparison.
