@@ -58,7 +58,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 4.3 Compare searches in shadow, and show what callers would wait with the switch `on`.
   - Proof: the same two files, and the scoreboard in both layouts.
 - [ ] 4.4 Run the shadow on the installed service, and check that the release's time limit fits (design D10, *The limit is a constant of the release*). If it does not, ship another one, and compare again from zero. Turn searches on when the command has the three results.
-- [ ] 4.5 Before 4.4 or 5.6 turns a command on: decide from one day of the shadow whether the copies of searches and recalls get a place of their own in the door. They get one when more than one in a hundred of the callers' searches and recalls found the shared place taken: `timed` in the `slots` lines of `handed_back` for the two commands, against their `reads` under `this_release` (design D10, *One search or recall at a time*).
+- [ ] 4.5 Before 4.4 or 5.6 turns a command on: decide from one day of the shadow whether the copies of searches and recalls get a place of their own in the door. They get one when more than one in a hundred of the callers' searches and recalls found the shared place taken: `timed` in the `slots` lines of `handed_back` for the two commands, against their `reads` under `this_release`, less those handed back as `surface` (design D10, *One search or recall at a time*).
 
 ## 5. Reads 3, recall (design D10)
 
