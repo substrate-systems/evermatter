@@ -82,16 +82,22 @@ PRODUCTS = "Knowledge Base/Products"
 APART = {"turn": "Tell me about the Quillon Vantry window."}
 
 
+#: What a service takes as an insight: one with an observation.
+HERON = "The heron ladder stands by the lock.\n\n## Observations\n- [finding] It has nine rungs #timber"
+
+
 def _page(title: str, body: str, kind: str = "insight", **fields: str) -> str:
     extra = "".join(f"{name}: {value}\n" for name, value in fields.items())
     return f"---\ntype: {kind}\nstatus: active\nupdated: 2026-09-10\n{extra}---\n\n# {title}\n\n## Summary\n\n{body}\n"
 
 
 PAGES = LOOSE | {
-    f"{NOTES}/gull-count.md": _page("Gull count", "Forty gulls sit on the breakwater."),
+    f"{NOTES}/gull-count.md": _page(
+        "Gull count", "Forty gulls sit on the breakwater.\n\n## Observations\n\n- [finding] They came at dawn #birds"),
     f"{NOTES}/eel-trap.md": _page("Eel trap", "The trap lies under the jetty."),
     f"{NOTES}/peat-stack.md": _page("Peat stack", "The peat dries behind the barn."),
-    f"{PRODUCTS}/Tar kettle.md": _page("Tar kettle", "It holds ten litres of tar.", "note"),
+    f"{PRODUCTS}/Tar kettle.md": _page(
+        "Tar kettle", f"It holds ten litres of tar. It hangs over [[{NOTES}/eel-trap|the trap]].", "note"),
 }
 
 
@@ -250,7 +256,7 @@ def test_the_recall_after_each_kind_of_save_is_pythons(held, monkeypatch):
 
         await held.save("create_note", {
             "title": "Heron ladder", "type": "insight", "unlinked_reason": "standalone",
-            "content": "The heron ladder stands by the lock."})
+            "content": HERON})
         packet = await apart("Heron ladder")
         await held.left({"turn": "Where does the heron stand?"}, "one word of a new page's title")
         await held.left(hunting.after("Draft it", "What is the Heron ladder?"), "an earlier message names it")
@@ -267,9 +273,13 @@ def test_the_recall_after_each_kind_of_save_is_pythons(held, monkeypatch):
         await apart("Heron ladder", "gulls")
         await held.left({"turn": "What does the gull count say?"}, "an edited note")
 
+        refreshed = {"turn": "What does the Tar kettle hold?", "trigger": "task_refresh",
+                     "conversation": {"focus": "What are the Cargo Sled constraints?"}}
+        await held.older(refreshed, key)
         await held.save("manage_memory_file", {
             "operation": "delete", "path": f"{NOTES}/eel-trap.md", "confirm": True, "force_orphan": True})
         await apart("Eel trap", "eel-trap")
+        await held.left(refreshed, "the turn reaches an anchor with a link to a page that is gone")
         await held.save("manage_memory_file", {
             "operation": "move", "old_path": f"{NOTES}/peat-stack.md", "new_path": f"{NOTES}/turf-stack.md"})
         await apart("peat-stack", "turf-stack")
@@ -355,7 +365,7 @@ def test_a_new_record_row_leaves_nothing_behind(held, register):  # noqa: F811
         assert packet["map"]["stale"] is False and "index_stale" not in packet["generation"], packet["generation"]
         await held.save("create_note", {
             "title": "Heron ladder", "type": "insight", "unlinked_reason": "standalone",
-            "content": "The heron ladder stands by the lock."})
+            "content": HERON})
         await noted("2026-09-03")
         await held.older(turn, key)
 
@@ -396,7 +406,7 @@ def test_a_page_closed_after_the_last_fold_leaves_in_no_reply_of_the_engine(held
         await asyncio.to_thread(indexed, root)
         await held.save("create_note", {
             "title": "Heron ladder", "type": "insight", "unlinked_reason": "standalone",
-            "content": "The heron ladder stands by the lock."})
+            "content": HERON})
         before = await asyncio.to_thread(read_engine_client.governance_digest, root)
         earlier = []
         for args in turns:

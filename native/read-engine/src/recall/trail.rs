@@ -19,7 +19,7 @@ use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::search::pages::Pages;
 
-use super::anchors::{self, Anchors};
+use super::anchors::{self, Anchor, Anchors};
 use super::catalogue::{self, Lag, Row, COLLECTION};
 use super::resolve;
 use super::text::unlinked;
@@ -68,6 +68,8 @@ pub struct Trail {
     pub index_generation: i64,
     /// Both paths of a page that moved.
     changed: BTreeSet<String>,
+    /// Those of them that the store has no more.
+    gone: BTreeSet<String>,
     /// The names of those pages, by their rows and as they read now.
     names: Vec<String>,
     /// Whether one of them says, or said, how a person relates to the owner.
@@ -98,7 +100,8 @@ impl Trail {
         let freshness_key = if folded == live || index_at < fold_at { indexed } else { folded };
         let changed = changed(reader.conn, index_at.min(fold_at)).map_err(reader.fail(Reason::StoreError))?;
         let changed = changed.ok_or(reason)?;
-        let mut trail = Trail { reason, freshness_key, index_generation, changed, names: Vec::new(), related: false };
+        let (gone, names) = Default::default();
+        let mut trail = Trail { reason, freshness_key, index_generation, changed, gone, names, related: false };
         trail.read(rules, files)?;
         Ok(Some(trail))
     }
@@ -133,7 +136,10 @@ impl Trail {
             }
             self.names.extend(was.map(|(title, _)| title));
             // A page that is gone has no names now. A header that the store could not read may hold any.
-            let Some(header) = reader.stored_frontmatter(path).map_err(|_| self.reason)? else { continue };
+            let Some(header) = reader.stored_frontmatter(path).map_err(|_| self.reason)? else {
+                self.gone.insert(path.clone());
+                continue;
+            };
             if rules.everywhere(&header) {
                 return Err(self.reason);
             }
@@ -149,6 +155,12 @@ impl Trail {
     /// Refuse a row or a page that changed.
     pub fn unmoved(&self, path: &str) -> Result<(), Reason> {
         if self.changed.contains(path) { Err(self.reason) } else { Ok(()) }
+    }
+
+    /// Refuse an anchor with a link to a page that is gone. Python says how the words of a turn resolve only while the
+    /// page of every such link is there (`egress.guard_working_set`).
+    pub fn linked(&self, anchor: &Anchor) -> Result<(), Reason> {
+        if self.gone.is_disjoint(&anchor.neighbourhood) { Ok(()) } else { Err(self.reason) }
     }
 
     /// Refuse an entry of the catalogue that is not as the store has it. An item of a plan has no page of its own. Its

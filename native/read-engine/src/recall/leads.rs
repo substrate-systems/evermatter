@@ -219,6 +219,9 @@ impl Basis<'_> {
             let heard = self.conversation.heard(self, Some(turn), focus.as_ref(), reached)?;
             return self.reached(turn, &reach, heard, &halves, leads);
         }
+        if let Some(trail) = self.trail {
+            reached.iter().try_for_each(|item| trail.linked(item.row))?;
+        }
         // The turn only says how its own words resolve. What the agent looks for is the focus alone.
         let resolution = resolve(reached, &turn.tokens, turn, self.language, &self.rules.resolution)?;
         leads.intent = Some(resolution.status);
