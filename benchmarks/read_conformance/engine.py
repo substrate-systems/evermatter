@@ -281,7 +281,7 @@ class Engine:
         if op in _LOOKUPS:
             named = set(_words(leaf))
             answer = replace(answer, records=[record for record in answer.records if record["path"] not in named
-                                              and (record["fragment"] or record["whole"])])
+                                              and (record["fragment"] or record.get("whole"))])
         return _answered(answer, reply)
 
     def _asked(self, op: str, leaf: dict[str, Any]) -> Answer:

@@ -41,7 +41,7 @@ from test_read_page_parity import (  # noqa: E402
     runtime_dir,  # noqa: F401
     store_vault,
 )
-from test_search_parity import extracted, python_search, serving, settled  # noqa: E402
+from test_search_parity import CARGO, extracted, python_search, serving, settled  # noqa: E402
 from test_vector_search_parity import embedded, install_encoder, warmed  # noqa: E402
 
 from evermatter import (  # noqa: E402
@@ -540,6 +540,27 @@ def test_the_engine_gives_the_chains_of_a_topic_exactly_as_python_does(side):
     assert side.told == {"served": len(found)}
 
 
+def test_the_engine_gives_the_chains_of_a_topic_in_a_vault_with_a_collection_too(side):
+    """There the release gate makes `search_memory` rank a larger pool. The search of a review never does."""
+    async def scenario():
+        async with serving() as client:
+            await side.opened(client)
+            await side.write(chain("Lamp", 28, lambda at: f"# Lamp {at}\n\nThe workshop lamp in its form {at}.\n")
+                             | chain("Bench", 3, lambda at: f"# Bench {at}\n\nThe workshop bench in its form {at}.\n"))
+            manifest = side.path("Records/Cargo/_collection.md")
+            made = await client.call_tool("manage_memory", {"operation": "records.create", "arguments": {
+                "manifest_path": manifest, "manifest_text": CARGO, "why": "Invented sightings.", "scaffold": True}})
+            assert "error" not in made.structured_content, made
+            await settled(side.root, [])
+            assert (await asyncio.to_thread(side.frame))["state"]["search"]["release_gate"], "the gate does not act"
+            return {(query, limit): len((await side.same({"mode": "evolution", "query": query, "limit": limit}))["timelines"])
+                    for query in ("workshop", "workshop bench", "lamp form 7") for limit in (None, 1, 0)}
+
+    found = asyncio.run(scenario())
+    assert found["workshop", 0] == 2 and found["workshop", 1] == 1, found
+    assert side.told == {"served": len(found)}
+
+
 def test_a_topic_whose_search_can_differ_stays_with_python(side):
     """`search_memory` lifts a transcript that it quotes above the note that cites it. The search of a review does not."""
     async def scenario():
@@ -825,8 +846,6 @@ def test_every_other_review_and_caller_stays_with_python(side):
                     await side.refused(asked, "bad_frame", state=lambda state, part=part: {
                         name: held for name, held in state.items() if name != part})
                 await side.refused(asked, "deadline", budget_ms=lambda _budget: 1)
-            await side.refused(of_topic, "governance", state=lambda state: {
-                **state, "search": {**state["search"], "release_gate": 100}})
 
     asyncio.run(scenario())
     assert side.told["served"] == 4

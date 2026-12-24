@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import importlib
+import inspect
 import json
 import os
+import random
 import sqlite3
 import sys
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +20,7 @@ import pytest
 from read_conformance import (
     cases,
     cli,
+    drawn,
     engine,
     environment,
     fixtures,
@@ -27,7 +32,7 @@ from read_conformance import (
 )
 from read_conformance.child import _carried_out, _from_its_own_start
 
-from evermatter import read_door_serve, state_paths
+from evermatter import commands, read_door_serve, state_paths
 from evermatter.read_engine_client import PROTOCOL_VERSION, EngineReply
 
 REPOSITORY = Path(__file__).resolve().parent.parent
@@ -506,3 +511,37 @@ def test_a_run_serves_cases_through_the_door_and_the_ratchet_fails_an_engine_tha
     assert file_mode["python"]["reply"]["title"] == "Harbor tide log"
     assert file_mode["revision"] == {"before": None, "after": None}
     assert not os.path.exists(out / "work"), "the fixture's vault and state are removed after the run"
+
+
+@pytest.mark.parametrize("name", sorted(drawn.KINDS))
+def test_a_drawer_gives_many_different_requests_that_its_function_takes(name, tmp_path) -> None:
+    store = tmp_path / "a store" / "collections.sqlite"
+    store.parent.mkdir()
+    pages = {f"Notes/Insights/Bench plane {at}.md": ({"supersedes": [f"[[Bench plane {at - 1}]]"]} if at % 4 == 1 else {},
+                                                      f"---\ntitle: x\n---\nThe iron was honed. <!-- grit:{at} -->\n") for at in range(12)}
+    pages |= {f"Sources/Workshop/Lesson {at}.md": ({}, "Oak moves across the grain.") for at in range(12)}
+    pages |= {"Notes/bare.md": (None, ""), "Notes/picture.png": ({}, "no page")}
+    with closing(sqlite3.connect(store)) as conn, conn:
+        conn.execute("CREATE TABLE store_pages(path TEXT PRIMARY KEY, body BLOB NOT NULL, frontmatter_json TEXT)")
+        conn.executemany("INSERT INTO store_pages VALUES (?, ?, ?)", [
+            (path, text.encode(), front if front is None else json.dumps(front)) for path, (front, text) in pages.items()])
+    kind = drawn.KINDS[name]
+
+    def requests() -> list[dict[str, Any]]:
+        return list(islice(kind.draw(random.Random(7), tmp_path, store), 1000))
+
+    made = requests()
+    assert made == requests()
+    different = {json.dumps(args, sort_keys=True): args for args in made}
+    assert len(different) >= 100
+    function = inspect.signature(getattr(commands, kind.function))
+    for args in different.values():
+        function.bind(tmp_path, **args)
+        assert not {"", "Notes/picture.png"} & {value for value in args.values() if isinstance(value, str)}, args
+    if name == "tags":
+        assert {("grit", "3"), ("grit", None)} <= {(args.get("key"), args.get("value")) for args in made}
+    if name == "history":
+        named = [args["path"] for args in made if "path" in args]
+        assert sum(int(path.split()[-1].removesuffix(".md")) % 4 == 1 for path in named if "plane" in path) > len(named) / 2
+    for module, state in kind.state.values():
+        assert callable(getattr(importlib.import_module(f"evermatter.{module}"), state))

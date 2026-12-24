@@ -29,7 +29,7 @@ from test_note_plans import binary  # noqa: E402, F401
 from test_read_page_parity import vault_root  # noqa: E402, F401
 from write_conformance import cli, served  # noqa: E402
 
-from evermatter import save_state_rows, save_state_schema  # noqa: E402
+from evermatter import registry_history, save_state_rows, save_state_schema  # noqa: E402
 from evermatter.collection_store import connection  # noqa: E402
 from evermatter.governance.principal import owner_principal, request_scope  # noqa: E402
 from evermatter.vocabulary import contract, registry, registry_specs  # noqa: E402
@@ -43,7 +43,7 @@ pytestmark = pytest.mark.timeout(1500)
 KEPT = {
     "forms": {"args_unported": 1},  # a chain of replacements that ends in no active entry
     "providers": {"args_unported": 1},  # a field that the registry does not take
-    "units": {"args_unported": 3},  # Python judges a new unit, and the aliases that its check reads
+    "units": {"args_unported": 4},  # Python judges a new unit, the aliases that its check reads, and a unit that comes back
     "names": {"args_unported": 3},  # and a new pattern, and the description that its check reads
     "alike": {"args_unported": 1},  # the hash of an older state
     "many_versions": {"args_unported": 1},  # the oldest version is gone
@@ -194,6 +194,13 @@ def _frame(root: Path, inputs: dict[str, Any], name: str, operation: str = "sche
                 "request_id": "r", "receipt_id": None, "idempotency_key": None, "ids": ["0" * 32], "turn_ns": None}}
 
 
+def _kept(root: Path, inputs: dict[str, Any], back: dict[str, Any], text: str) -> dict[str, Any]:
+    """The call that restores the version of the forms with this text."""
+    version = registry_history.history_dir(root, registry_specs()[FORMS].stem) / f"{back['version']}.yaml"
+    held = f"{registry_history._HEADER_PREFIX}{{}}\n{text}"  # noqa: SLF001
+    return {**_frame(root, inputs, FORMS, "schema.restore", **back), "kept": {version.relative_to(root).as_posix(): held}}
+
+
 def _made(binary: str, folder: Path, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:  # noqa: F811
     """What the engine makes of the calls (`src/schema/proof.rs`)."""
     (folder / "calls.json").write_text(json.dumps(calls), encoding="utf-8")
@@ -257,13 +264,34 @@ def test_the_engine_gives_back_what_only_python_judges(binary, inputs, owner, tm
         # The engine reads another overlay than the door did, then one that the two read unlike each other.
         ({**good, "text": good["text"] + "# more\n"}, "conflict"),
         ({**good, "state": {**good["state"], "schema": {**stated, "registry": {**stated["registry"], "digest": "0"}}}}, "page_unported"),
+        ({**good, "state": {**good["state"], "schema": {**stated, "registry": {**stated["registry"], "is_clean": False}}}}, "page_unported"),
         ({**good, "state": {**good["state"], "schema": {"is_open": False, "registry": None}}}, "governance"),
+        # The version that a person wrote. One that a save wrote passes every check, and stops at the log, which this store lacks.
+        (_kept(root, inputs, back, WRITTEN), "page_unported"),
+        (_kept(root, inputs, back, _proposed(root, FORMS, save["proposal"])["text"]), "vault_layout"),
     ]:
         calls.append(change)
         asked.append(("changed", {}, reason))
     made = _made(binary, tmp_path, [*calls, good])
     assert set(made.pop()) == {"answer", "text"}
     assert made == [{"refused": reason} for _operation, _arguments, reason in asked]
+
+
+def test_the_save_that_passes_the_limit_of_a_registry_goes_back(binary, inputs, owner, tmp_path):  # noqa: F811
+    """Catches a registry that the engine fills past its limit: Python then refuses every later save of it."""
+    spec, proposal = registry_specs()[FORMS], _upsert("tide-table")
+    calls, proposed = [], []
+    for count in (spec.cap - 1, spec.cap):
+        overlay = spec.overlay(root := tmp_path / f"holds-{count}")
+        overlay.parent.mkdir(parents=True)
+        rows = "".join(f"  plan-{number}: {{label: Plan {number}}}\n" for number in range(count))
+        overlay.write_text(f"schema_version: 1\nentries:\n{rows}", encoding="utf-8")
+        calls.append(_frame(root, inputs, FORMS, proposal=proposal))
+        proposed.append(_proposed(root, FORMS, proposal))
+    fits, passes = _made(binary, tmp_path, calls)
+    assert fits == proposed[0]
+    assert [answer["answer"]["valid"] for answer in proposed] == [True, False]
+    assert passes == {"refused": "args_unported"}
 
 
 def test_only_a_registry_with_fixed_entries_is_stated(owner, tmp_path):

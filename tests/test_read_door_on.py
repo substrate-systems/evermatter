@@ -199,6 +199,8 @@ def test_a_read_waits_for_an_engine_that_is_out_of_time_three_times_and_then_not
             assert [await on.read() for _ in range(10)] == ["resting"] * 10
             assert on.in_door == ["read_page"] * 3 and on.in_worker == ["read_page"] * 13
             on.engine = lambda attempt: mcp(REPLY)
+            # An engine in time needs more than the short limit of the reads above on a busy machine.
+            monkeypatch.setattr(read_door, "BUDGET_MS", 5000)
             assert await on.read("query_records") == "served", "another command is no part of this rest"
             assert await on.read() == "resting"
 

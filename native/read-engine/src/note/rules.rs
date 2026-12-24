@@ -41,6 +41,8 @@ pub struct Rules {
     pub relations: BTreeMap<String, Relation>,
     /// The spellings of relations to which the vault gives a meaning of its own.
     pub own_relations: BTreeSet<String>,
+    /// The folders of the pages that a note may cite.
+    pub citable: Vec<String>,
     /// The types of Entity that each relation takes. None where Python cannot read the types of the vault.
     pub entity_ends: Option<Ends>,
     /// The version of the relations' registry, as an answer names it.
@@ -86,8 +88,6 @@ pub struct New {
     pub names: Naming,
     /// The folders whose pages do not count as users of a tag, each between slashes.
     pub untagged: Vec<String>,
-    /// The folders of the pages that a note may cite.
-    pub citable: Vec<String>,
     /// The ids of the sources that a corrected one replaced.
     pub corrected: BTreeSet<String>,
     /// The folder of the files that bind a source to its originals.
@@ -221,6 +221,8 @@ pub struct Relation {
     pub is_generic: bool,
     /// Whether a save may add it without a review of its own.
     pub is_addable: bool,
+    /// Whether the header of a page can say it, in the field that names the page's sources.
+    pub is_citation: bool,
     pub symmetric: bool,
     /// The roles that the pages at both ends may have, or None where any may.
     pub endpoints: Option<Endpoints>,
@@ -288,6 +290,11 @@ impl Rules {
             return Some(Class::Live);
         }
         self.statuses.get(&token(&written)).copied()
+    }
+
+    /// Whether a note may cite the page at `path`.
+    pub fn is_citable(&self, path: &str) -> bool {
+        self.citable.iter().any(|folder| path.starts_with(folder.as_str()))
     }
 
     /// Whether `text` may hold a card number or a labelled credential, which Python takes out before it saves.

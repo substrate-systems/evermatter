@@ -5593,7 +5593,8 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     print(json.dumps(figures))
     if report := os.environ.get("EVERMATTER_SERVED_DRILL_REPORT"):
         Path(report).write_text(json.dumps(figures, indent=1), encoding="utf-8")
-    assert [r.getMessage() for r in caplog.records if r.name.startswith("evermatter.vault_store")] == []
+    # A drain says how long it took at INFO, which another test of the process may have let through.
+    assert [r.getMessage() for r in caplog.records if r.name.startswith("evermatter.vault_store") and r.levelno >= logging.WARNING] == []
     assert sorted(imported.imported) == sorted(batch)
     # The wall figures above are a report: on a loaded host one fsync can stall a single hold or
     # wait for a second, which says nothing about the drain. The checks use what load does not

@@ -5,12 +5,13 @@ use unicode_normalization::UnicodeNormalization;
 /// The ASCII letters and digits of `title` in words with `-` between them, the words that fit in `max` letters. Empty
 /// where the title has none. None for a letter whose ASCII spelling this module does not know.
 pub fn of(title: &str, max: usize) -> Option<String> {
+    // A typed apostrophe parts two words. One that comes from another mark joins them, also from one of another width.
+    let title: String = title.replace('\'', "-").nfkd().collect();
     if title.contains('&') && title.contains(';') {
         return None; // Python reads an HTML character reference
     }
     let mut ascii = String::new();
-    // A typed apostrophe parts two words. One that comes from another mark joins them.
-    for c in title.replace('\'', "-").nfkd() {
+    for c in title.chars() {
         match spelled(c)? {
             "'" => {}
             spelled if spelled.is_empty() && c.is_ascii() => ascii.push(c.to_ascii_lowercase()),
@@ -56,6 +57,7 @@ pub fn of(title: &str, max: usize) -> Option<String> {
 fn spelled(c: char) -> Option<&'static str> {
     Some(match c {
         '\0' => return None,
+        '\'' => "'",
         c if c.is_ascii() => "",
         // An accent goes, and a pictograph past the 16-bit letters too.
         '\u{300}'..='\u{34e}' | '\u{360}'..='\u{362}' | '\u{ad}' | '\u{200c}'..='\u{200f}' | '\u{10000}'.. => "'",
@@ -93,6 +95,7 @@ mod tests {
             ("naïve ½", "naive-1-2"),
             ("It's 1,000 kg — “hemp” rope", "it-s-1000-kg-hemp-rope"),
             ("Tõnu’s õ Š ž → ok", "tonus-o-s-z-ok"),
+            ("Winch\u{ff07}s 'log'", "winchs-log"),
             ("a\u{1f331}b, £5 and 5€", "ab-ps5-and-5eur"),
             ("a\u{fe0f}b x≈y x² ﬁne", "a-b-x-y-x2-fine"),
             ("--", ""),
@@ -102,7 +105,7 @@ mod tests {
             assert_eq!(of(title, 40).as_deref(), Some(name), "{title}");
         }
         assert_eq!(of(&"a".repeat(50), 40), Some("a".repeat(40)));
-        for unknown in ["港口", "R&amp;D", "Ω"] {
+        for unknown in ["港口", "R&amp;D", "R\u{ff06}amp\u{ff1b}D", "Ω"] {
             assert_eq!(of(unknown, 40), None, "{unknown}");
         }
     }

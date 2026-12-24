@@ -109,7 +109,7 @@ def test_a_save_of_the_core_says_that_advice_is_missing_and_counts_for_the_next_
     page = "evermatter://memory/11111111-1111-4111-8111-111111111111"
     capture_sweep.reset_state()
     with write_advice.collecting(tmp_path) as collector:
-        save_door._advised(tmp_path, {"path": "Tide table.md", "leaf_result": {"unit_ref": f"{page}#obs-1"}}, {})
+        save_door._advised(tmp_path, {"path": "Tide table.md", "leaf_result": {}}, {"page_ref": page})
     run = write_advice.Run(collector, {
         "_terminal": "exomem.mutation-terminal", "version": 1, "ok": True, "state": "committed", "leaf_result": {},
     })
