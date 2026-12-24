@@ -23,6 +23,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -608,11 +609,16 @@ def holding_entries(
 
     The proof of an entry reads the kept history of its registry or its pages, which is most of the time
     of a listing. A caller off the request path makes the proofs, and `served_rows` lists from them.
+    Each proof has one view of the store. A view over all of them would keep every commit made meanwhile in
+    the write-ahead log.
     """
+    from .vault_store import read as store_read
+
     return frozenset(
         promotion_id for promotion_id, _entry in _told(
             vault_root, principal=principal, purpose=purpose,
             today=today or dt.datetime.now(dt.UTC).date(), me="", holding=None,
+            view=lambda: store_read.request_snapshot(Path(vault_root), holder="due_state"),
         )
     )
 
@@ -628,6 +634,7 @@ def _told(
     today: dt.date,
     me: str,
     holding: frozenset[str] | None,
+    view: Callable[[], AbstractContextManager[None]] = nullcontext,
 ) -> list[tuple[str, dict[str, Any]]]:
     """The open entries that this audience may be told about.
 
@@ -674,14 +681,16 @@ def _told(
         # Each notice reads a registry and its history: stop between two when the caller's time is over.
         request_budget.checkpoint()
         kind = str(entry.get("kind") or "")
-        with request_scope((principal or effective_principal()).with_purpose(purpose)):
-            visible = [
-                s for s in entry["subjects"]
-                if subject_visible(vault_root, kind, s, keep, registry_access=registry_access)
-            ]
-        if len(visible) != len(entry["subjects"]) or not visible:
-            continue
-        if holding is None and not any(subject_holds(vault_root, kind, s, resolve) for s in visible):
+        with view():
+            with request_scope((principal or effective_principal()).with_purpose(purpose)):
+                visible = [
+                    s for s in entry["subjects"]
+                    if subject_visible(vault_root, kind, s, keep, registry_access=registry_access)
+                ]
+            if len(visible) != len(entry["subjects"]) or not visible:
+                continue
+            holds = holding is not None or any(subject_holds(vault_root, kind, s, resolve) for s in visible)
+        if not holds:
             settle(vault_root, promotion_id, "settled by state: the promotion no longer holds")
             continue
         told.append((promotion_id, entry))

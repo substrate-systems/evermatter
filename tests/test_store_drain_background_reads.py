@@ -707,7 +707,7 @@ def test_a_service_that_starts_builds_the_due_list_and_says_so_until_then(served
 
     def listed():
         """The reply once the background has built the list after a start, with no conversation asking for it."""
-        _until(lambda: due_state._SERVE_TOOK and not due_state._SERVE_REFRESHING, seconds=60)
+        _until(lambda: due_state._SERVE_RESTS and not due_state._SERVE_REFRESHING, seconds=60)
         return _reply(served)
 
     due_state.reset_serve_cache()
@@ -728,19 +728,34 @@ def test_a_service_that_starts_builds_the_due_list_and_says_so_until_then(served
         due_state.reset_serve_cache()
         path = due_state.state_path(served)
         path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "version": 1}), encoding="utf-8")
-        go_on = threading.Event()
-        with monkeypatch.context() as patched, store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
-            _hold_the_rebuild(patched, lambda: go_on.wait(120))
+        breaks, go_on, rebuild = threading.Event(), threading.Event(), due_state_queue._Projection._rebuild
+
+        def damaged(self, *args, **kwargs):
+            """The first try fails once `breaks` is set. It holds no read of the store until then."""
+            if threading.current_thread().name == REBUILD and not breaks.is_set():
+                breaks.wait(120)
+                raise RuntimeError("the store's rows are damaged")
+            return rebuild(self, *args, **kwargs)
+
+        # Before the start, which asks for the rebuild at once.
+        monkeypatch.setattr(due_state_queue._Projection, "_rebuild", damaged)
+        _hold_the_rebuild(monkeypatch, lambda: go_on.wait(120))
+        with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
             try:
                 _until(lambda: due_state_queue.serves(served), seconds=60)
                 for _ in range(2):
                     with pytest.raises(due_state.ListBeingBuilt):
                         _reply(served)
+                breaks.set()
+                _until(lambda: due_state._PROJECTION_FAILED, seconds=60)
+                with pytest.raises(RuntimeError, match="projection failed"):
+                    _reply(served)
             finally:
+                breaks.set()
                 go_on.set()
             _rebuilt(served)
             after = listed()
-        assert after == before
+        assert after == before and not due_state._PROJECTION_FAILED
     finally:
         due_state.reset_serve_cache()
 

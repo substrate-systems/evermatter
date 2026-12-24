@@ -258,6 +258,9 @@ def start(vault_root: Path) -> None:
 
 def stop(vault_root: Path) -> None:
     """Drain the queue, then save the last payload at once. The store calls it when it closes."""
+    from . import due_state
+
+    due_state.end_builds(vault_root)
     with _RUNTIMES_LOCK:
         projection = _RUNTIMES.pop(str(Path(vault_root).resolve()), None)
     if projection is not None:
@@ -806,6 +809,7 @@ class _Projection:
             try:
                 answered = self._rebuild_requested(wait=60.0)
             except (Exception, ReadBudgetExhausted):  # noqa: BLE001 -- the mark stays; a later read starts it again
+                due_state.projection_rebuilt(self.root, failed=True)
                 log.warning("due-state rebuild failed for %s", self.root, exc_info=True)
                 with self.lock:
                     self.rebuilding = False
@@ -853,6 +857,7 @@ class _Projection:
                             self.root, spent(), error.__cause__ or error,
                         )
                     except (Exception, ReadBudgetExhausted):  # noqa: BLE001 -- the mark stays; the rebuild starts again
+                        due_state.projection_rebuilt(self.root, failed=True)
                         log.warning("due-state rebuild failed for %s", self.root, exc_info=True)
                     # Nothing was handed on. The next try can cost a whole pass, so the wait before it grows.
                     with self.lock:
@@ -884,6 +889,7 @@ class _Projection:
         with self.lock:
             self.repair_owed = False
         self._rebuild(lambda: due_state._rebuilt(self.root), wait=wait)
+        due_state.projection_rebuilt(self.root, failed=False)
         with self.lock:
             # The publish that ended the wait can be another build's, and this one's decides whether a loss is left.
             self.lock.wait_for(lambda: self.stopping or not self._replay_due(), wait)

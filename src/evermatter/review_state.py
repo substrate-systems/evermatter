@@ -1001,11 +1001,13 @@ class ReviewStateStore:
         vocabulary_refs: Iterable[str] | None = None,
         vocabulary_families: Iterable[str] | None = None,
         vocabulary_review_id: str | None = None,
+        delivery_only: bool = False,
     ) -> None:
         """Publish canonical state, then best-effort point-maintain its queue view.
 
         The projection has no standing authority: an unhinted caller leaves it
         warming instead of guessing which vocabulary rows changed.
+        `delivery_only` marks a write of delivery stamps, which no due list reads.
         """
         import sqlite3
 
@@ -1037,6 +1039,14 @@ class ReviewStateStore:
             # Canonical review state is already durable.  Keeping the old
             # source fence makes the derived reader report warming on retry.
             log.debug("vocabulary review projection publication deferred: %s", exc)
+        if delivery_only:
+            return
+        try:
+            from . import due_state
+
+            due_state.projection_published(self.vault_root)
+        except Exception:  # noqa: BLE001 - the state is durable, and the next start reply asks for its list
+            log.debug("no due list planned after a change of the review state", exc_info=True)
 
 
 # --------------------------------------------------------------------------
@@ -1487,7 +1497,7 @@ def record_surfaced(
                 stamps[key] = timestamp
                 added = True
             if added:
-                store._write(payload, vocabulary_refs=(), vocabulary_families=())
+                store._write(payload, vocabulary_refs=(), vocabulary_families=(), delivery_only=True)
     except (OSError, ValueError, OpError) as error:
         log.debug("first-surfaced ledger not recorded: %s", error)
         for review_id, fingerprint in pairs:

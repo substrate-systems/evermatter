@@ -2,13 +2,15 @@
 
 ## 1. The list
 
-- [x] 1.1 One worker for each vault builds the served rows and proves the promotion notices, after a start, after a change of the projection, and when an item becomes due with no write.
-- [x] 1.2 The start reply takes the last finished build, asks again for every page, waits out its time for a newer build when it knows of a change, and names the time of an older list.
+- [x] 1.1 One worker for each vault builds the served rows and proves the promotion notices: in store mode after a start for the owner without connector limits, at the first start reply of every other reader, after a change of the projection or the review state, and when an item becomes due with no write.
+- [x] 1.2 The start reply takes the last finished build, asks again for every page, waits for a newer build only when the last one fits into its time, and names the time of an older list. Age alone asks for a build and says nothing.
 - [x] 1.3 A build belongs to one reader, with the scopes that its connector is denied, and records whether it holds the owner's queues.
+- [x] 1.4 The background pauses ten times as long as its builds took, and at least a minute. It tries a failed build once more after five minutes, and logs one that runs for longer than ten. A reply that knows of a change asks at once.
+- [x] 1.5 A reader that something is withheld from gets one fixed marker in place of `as_of`, and his reply never waits.
 
 ## 2. What the reply and the log say
 
-- [x] 2.1 `due_state_unavailable` tells `being_built` from `read_failed`, and the guidance says what `being_built` and `as_of` mean.
+- [x] 2.1 `due_state_unavailable` tells `being_built` from `read_failed`, also when the rebuild of the projection fails, and the guidance says what `being_built` and `as_of` mean.
 - [x] 2.2 The reason, each try and the end of a projection rebuild are logged.
 
 ## 3. After the release
