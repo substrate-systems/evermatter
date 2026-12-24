@@ -322,7 +322,10 @@ def test_a_file_that_the_trail_lost_too_is_reported(stored, writer, clock):  # n
     token = _filed(stored, writer, journal="a" * 64)
     assert night(stored)["examples"] == []
     spoil(writer, ("DELETE FROM store_binaries WHERE path = ?", (FILE,)))
-    spoil(writer, ("DELETE FROM store_audit WHERE path = ?", (FILE,)))
+    # The store lets no one take a row from its trail, so the guard goes and comes back.
+    ((guard, made),) = rows(stored, "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'store_audit' "
+                                    "AND sql LIKE '%BEFORE DELETE%'")
+    spoil(writer, (f"DROP TRIGGER {guard}", ()), ("DELETE FROM store_audit WHERE path = ?", (FILE,)), (made, ()))
     clock.ahead += 86_400
     assert [(example["page"], example["classes"]) for example in night(stored)["examples"]] == [(FILE, ["store_audit:missing"])]
     (raw,), = rows(stored, "SELECT CAST(value AS TEXT) FROM store_meta WHERE key = ?", save_settle.RESULT + token)
