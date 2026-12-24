@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import collection_refs, operation_entries, page_ids, structured_collections
@@ -38,6 +38,18 @@ def supports(custody: operation_entries.Custody | None) -> bool:
             guard.reading == "item_ref" for guard in custody.guard
         )
     )
+
+
+def same_edit(original: operation_entries.Custody | None, merged: operation_entries.Custody | None) -> bool:
+    """Whether a redeem's merged call edits what its kept call edited, under the same guard.
+
+    The argument that carries the new values may differ: a status move and a field change of one
+    plan item are both edits of that row, held to the same version. The argument that removes fields
+    may not: a record retraction has none, and it takes back the row that a kept update changes.
+    """
+    if original is None or merged is None:
+        return original is merged
+    return replace(original, values=None) == replace(merged, values=None)
 
 
 def _name(guard: operation_entries.GuardPath) -> str:
@@ -136,6 +148,7 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
     with that id states another version, which is refused the same way. The current values ride
     with the kept reference, where every surface's reply carries them.
     """
+    from . import write_intake_carried, write_intake_kept
     from .governance.egress import postfilter_error
 
     values = current.values if current is not None else {}
@@ -162,11 +175,17 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
         "withheld_fields": [*withheld, *(field for field in values if field not in visible)],
     }
     # A later save supersedes an open row by the target that its keep recorded, once: a row kept with no
-    # target, or one already superseded, is replaced by no new edit.
+    # target, or one already superseded, is replaced by no new edit. Some rows leave by their target alone and
+    # others only with their whole change (`write_intake_carried`), so the sentence names what closes both. A page
+    # edit with a corrected old text or heading counts as another edit, and the first one is refused each time.
     replaceable = kept.target is not None and None not in kept.target and not kept.superseded
+    corrected = replaceable and write_intake_carried.finds_its_place(kept.original)
+    # A Cloud cell takes no dismissal until its gateway can confirm one.
+    ends = "dismiss this one" if write_intake_kept.person_parts_on() else "this one stays listed"
     error.kept_fate = (  # type: ignore[attr-defined]
         "This save stays kept; its reference is in `kept`."
-        + (" A new edit of the row replaces it." if replaceable else ""))
+        + (" A new edit that makes the same change replaces it." if replaceable else "")
+        + (f" If you corrected the old text or heading, {ends}." if corrected else ""))
     error.kept_diagnostics = {  # type: ignore[attr-defined]
         "kept_state": "kept", "attempts": kept.attempts,
     }

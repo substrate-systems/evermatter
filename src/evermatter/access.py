@@ -28,16 +28,18 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
 import logging
+import posixpath
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
 
-from .kbdir import Layout, managed_root, managed_split_parts
+from .kbdir import Layout, managed_root, managed_root_rel, managed_split, managed_split_parts
 
 log = logging.getLogger(__name__)
 
@@ -65,15 +67,40 @@ def append_only_areas() -> frozenset[str]:
     return frozenset(area for area in areas if area is not None)
 
 
-# (stat signature, byte fingerprint, parsed config) per config-file path. Find
-# refreshes the byte fingerprint once before its hot-cache lookup; page-level
-# access checks then reuse this parsed snapshot without rereading the policy.
-# ONLY a successful load is ever stored here: caching a degraded read would
+_PolicySignature = tuple[int, int, int, int, int]
+_PolicyState = tuple[str, dict[str, list[str]], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class _Rules:
+    """The rules in force for one access file, and the stat of the bytes that gave them.
+
+    `source` is the digest of those bytes, so that they decide the same way each time this process reads them.
+    `fault` is what the owner must know when the bytes do not decide alone. `known` is False when no byte of the file
+    could be read as a rule and no earlier rules were kept, so nothing may fall back on this.
+    """
+
+    signature: _PolicySignature
+    fingerprint: str
+    tiers: dict[str, list[str]]
+    source: str = ""
+    fault: str | None = None
+    known: bool = True
+
+
+# The rules in force per config-file path. Find refreshes the byte fingerprint
+# once before its hot-cache lookup; page-level access checks then reuse this
+# parsed snapshot without rereading the policy.
+# ONLY bytes that were read are ever stored here: caching a degraded read would
 # install a policy more permissive than the real one under an unchanged stat
 # signature, which is a cached fail-open on a privacy boundary.
-_PolicySignature = tuple[int, int, int, int, int]
-_CACHE: dict[str, tuple[_PolicySignature, str, dict[str, list[str]]]] = {}
-_PolicyState = tuple[str, dict[str, list[str]], bool]
+_CACHE: dict[str, _Rules] = {}
+#: Per config-file path, what the owner must know while the file cannot be opened.
+_UNOPENED: dict[str, str] = {}
+#: The signature of rules that an earlier process kept, so no stat of the file ever equals it.
+_KEPT: _PolicySignature = (-1, -1, -1, -1, -1)
+#: The rules in force, in the vault's private state folder: a restart beside a broken file still has them.
+KEPT_RULES_FILENAME = ".access-rules.json"
 _BOUND_ACCESS_POLICY: ContextVar[tuple[Path, _PolicyState] | None] = ContextVar("exomem_bounded_access_policy", default=None)
 PUBLICATION_POLICY_MAX_BYTES = 64 * 1024
 
@@ -92,6 +119,20 @@ class PublicationPolicySnapshot:
     fingerprint: str
 
 
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """What the bytes of `_access.yaml` declare: every entry that can be read, and the first fault, if any.
+
+    The fault is text for the owner. It names a line and quotes nothing. `whole` says that the tiers hold every entry,
+    so that an unknown key is the only fault. `parsed` is False when the bytes are no YAML text at all.
+    """
+
+    tiers: dict[str, list[str]]
+    fault: str | None = None
+    whole: bool = True
+    parsed: bool = True
+
+
 #: The access file's name at the managed root, for the code that must tell a user's file from the policy file.
 ACCESS_FILENAME = "_access.yaml"
 
@@ -103,9 +144,10 @@ def access_config_path(vault_root: Path) -> Path:
 def _load_config(vault_root: Path) -> dict[str, list[str]]:
     """Read ``_access.yaml`` → ``{"readonly": [...], "excluded": [...]}``.
 
-    Missing/malformed → empty policy (never raises — a broken config must not
-    take down search). Live-reloaded on content change. A transient stat/read
-    error retains the last known-good policy instead of widening; callers that
+    Missing → empty policy. Never raises: a broken config must not take down
+    search. Live-reloaded on content change. A file that cannot be read or
+    understood retains the rules in force instead of widening, and
+    :func:`unread_rules` tells the owner; callers that
     ENFORCE tiers must go through :func:`access_tier`, which additionally
     honors the fail-closed state this function cannot express.
     """
@@ -150,14 +192,9 @@ def publication_policy_exclusions(vault_root: Path) -> tuple[str, bool] | None:
 def bounded_policy_state(vault_root: Path) -> _PolicyState | None:
     """Return verified access policy at the publication byte allowance."""
     evidence = _publication_policy_evidence(vault_root)
-    if evidence is None:
+    if evidence is None or evidence[1] is None:
         return None
-    snapshot, raw = evidence
-    try:
-        config = _empty_policy() if raw is None else parse_config(raw)
-    except (UnicodeError, yaml.YAMLError, TypeError):
-        return None
-    return snapshot.fingerprint, config, False
+    return evidence[0].fingerprint, evidence[1], False
 
 
 @contextmanager
@@ -174,7 +211,7 @@ def unbounded_policy_state(vault_root: Path) -> _PolicyState:
     """The Access state that `access_tier` reads, from the file whatever its size and outside any bound state.
 
     A snapshot read whose Access rules the bounded check cannot prove decides under it, as the store
-    thread would (design D4): invalid YAML gives no rules, and a failed read the degraded state.
+    thread would (design D4): a file that is not understood leaves the rules in force, and a failed read the degraded state.
     """
     token = _BOUND_ACCESS_POLICY.set(None)
     try:
@@ -194,13 +231,16 @@ def policy_file_stamp(vault_root: Path) -> _PolicySignature | str:
         return f"unreadable:{error.errno}"
 
 
-def _publication_policy_evidence(vault_root: Path) -> tuple[PublicationPolicySnapshot, bytes | None] | None:
+def _publication_policy_evidence(
+    vault_root: Path,
+) -> tuple[PublicationPolicySnapshot, dict[str, list[str]] | None] | None:
+    """The identity and tiers of the bytes on disk; no tiers when nothing in them reads and no rules are kept."""
     root = Path(vault_root)
     path = access_config_path(root)
     try:
         path.lstat()
     except FileNotFoundError:
-        return PublicationPolicySnapshot(MISSING_POLICY_FINGERPRINT), None
+        return PublicationPolicySnapshot(MISSING_POLICY_FINGERPRINT), _empty_policy()
     except OSError:
         return None
     try:
@@ -214,7 +254,8 @@ def _publication_policy_evidence(vault_root: Path) -> tuple[PublicationPolicySna
     except (OSError, ValueError):
         return None
     # The same identity as `policy_fingerprint`: a recall checkpoint is published only while the two agree.
-    return PublicationPolicySnapshot(_bound_to_areas(hashlib.sha256(raw).hexdigest())), raw
+    rules = _decided(root, str(path), raw)
+    return PublicationPolicySnapshot(_bound_to_areas(rules.fingerprint)), rules.tiers if rules.known else None
 
 
 def _policy_signature(path: Path) -> _PolicySignature:
@@ -240,35 +281,218 @@ def _empty_policy() -> dict[str, list[str]]:
     return {"readonly": [], "excluded": []}
 
 
-def _degraded_state(key: str) -> tuple[str, dict[str, list[str]], bool]:
-    """Resolve a transient stat/read failure without ever widening visibility.
-
-    The last successful load stays in force under its own fingerprint — and it
-    is reused REGARDLESS of whether the stat signature moved. Reuse can only
-    hold visibility narrower or equal to the real policy, never wider, and
-    convergence to changed content happens at the next successful read. With no
-    successful load to fall back on there is nothing safe to serve, so every
-    path is excluded until a read succeeds.
-    """
+def _in_force(vault_root: Path, key: str) -> _Rules | None:
+    """The rules in force before this read: of this process, else those that an earlier one kept."""
     cached = _CACHE.get(key)
     if cached is not None:
-        return _bound_to_areas(cached[1]), cached[2], False
+        return cached if cached.known else None
+    rules = _kept(vault_root)
+    if rules is not None:
+        _CACHE[key] = rules
+    return rules
+
+
+def _kept(vault_root: Path) -> _Rules | None:
+    """The rules in force that a process of this vault kept last."""
+    from . import state_paths
+
+    try:
+        kept = json.loads((state_paths.vault_state_dir(vault_root) / KEPT_RULES_FILENAME).read_bytes())
+        return _Rules(_KEPT, str(kept["fingerprint"]), {name: [str(x) for x in kept[name]] for name in _empty_policy()})
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _decided(vault_root: Path, key: str, raw: bytes, signature: _PolicySignature = _KEPT) -> _Rules:
+    """The rules in force once these bytes are read.
+
+    Bytes without a fault decide alone. Beside a fault a folder stays closed that either the rules in force before or
+    an entry that reads closes, so a slip opens nothing that was closed, however many slips follow each other. Another
+    process of the vault may have read a slip that this one missed, so what it kept counts too.
+    """
+    source = hashlib.sha256(raw).hexdigest()
+    cached = _CACHE.get(key)
+    if cached is not None and cached.source == source:
+        return replace(cached, signature=signature)
+    reading = read_config(raw)
+    if reading.fault is None:
+        return _Rules(signature, _identity(raw, reading.tiers), reading.tiers, source)
+    before = _in_force(vault_root, key)
+    earlier = [rules.tiers for rules in (before, _kept(vault_root)) if rules is not None]
+    tiers = {name: list(dict.fromkeys(x for part in (*earlier, reading.tiers) for x in part[name])) for name in reading.tiers}
+    unmoved = before is not None and tiers == before.tiers
+    return _Rules(
+        signature, before.fingerprint if unmoved else _identity(raw, tiers), tiers, source,
+        f"{ACCESS_FILENAME} has a fault: {reading.fault}. Until it is corrected, a folder is closed only if the rules"
+        " in force before or another entry of the file closes it, so a folder that you mean to hide may be open.",
+        known=reading.parsed or before is not None,
+    )
+
+
+def _keep(vault_root: Path, rules: _Rules) -> None:
+    """Keep the rules in force for the next process. A vault without a state folder keeps none."""
+    from . import durable_write, state_paths
+
+    text = json.dumps({"fingerprint": rules.fingerprint, **rules.tiers}, ensure_ascii=False, sort_keys=True) + "\n"
+    try:
+        target = state_paths.vault_state_dir(vault_root) / KEPT_RULES_FILENAME
+        if target.parent.is_dir() and not (target.is_file() and target.read_bytes() == text.encode("utf-8")):
+            durable_write.replace_text(target, text, newline="")
+    except (OSError, ValueError) as error:
+        log.warning("could not keep a copy of the access rules (%s)", type(error).__name__)
+
+
+def _degraded_state(vault_root: Path, key: str) -> _PolicyState:
+    """Resolve a transient stat/read failure without opening what is closed.
+
+    The rules in force stay so under their own fingerprint — and they are
+    reused REGARDLESS of whether the stat signature moved. So nothing that they
+    close opens; a folder that the unread bytes add stays open until the next
+    successful read, and the owner is told that the file cannot be opened. With
+    no rules to fall back on there is nothing safe to serve, so every path is
+    excluded until a read succeeds.
+    """
+    kept = _in_force(vault_root, key)
+    if kept is not None:
+        return _bound_to_areas(kept.fingerprint), kept.tiers, False
     return UNAVAILABLE_POLICY_FINGERPRINT, _empty_policy(), True
 
 
-def parse_config(raw: bytes) -> dict[str, list[str]]:
-    """The tiers that the bytes of `_access.yaml` declare.
+def _unread(vault_root: Path, key: str, error: OSError) -> _PolicyState:
+    """The state while the file cannot be opened, noted for the owner."""
+    state = _degraded_state(vault_root, key)
+    after = "Every page stays hidden until it can be read." if state[2] else "The rules in force before stay in force."
+    _UNOPENED[key] = f"{ACCESS_FILENAME} cannot be opened ({type(error).__name__}). {after}"
+    return state
 
-    Bytes that are not UTF-8 or not YAML raise `UnicodeError` or `yaml.YAMLError`; a document
-    that is not a mapping declares no tier.
+
+def unread_rules(vault_root: Path) -> str | None:
+    """What the owner must know while `_access.yaml` does not decide alone, else None."""
+    unbounded_policy_state(vault_root)
+    key = str(access_config_path(vault_root))
+    rules = _CACHE.get(key)
+    return _UNOPENED.get(key) or (None if rules is None else rules.fault)
+
+
+def read_config(raw: bytes) -> Reading:
+    """Read the bytes of `_access.yaml`. Each entry is relative to the managed root.
+
+    A name is the text that its author wrote: a folder called `No` or `1.10` is no boolean and no number. One name in
+    place of a list is a list of one, the names that a mapping lists count like list entries, and a tier that is
+    written twice holds both. Whatever else the bytes say is a fault, because an entry that is passed over leaves a
+    folder open that its author closed. The entries beside a fault are still read.
     """
-    data = yaml.safe_load(raw.decode("utf-8")) or {}
-    if not isinstance(data, dict):
-        data = {}
-    return {
-        "readonly": [str(x) for x in (data.get("readonly") or [])],
-        "excluded": [str(x) for x in (data.get("excluded") or [])],
-    }
+    tiers = _empty_policy()
+    try:
+        loader = yaml.SafeLoader(raw.decode("utf-8"))
+        try:
+            document = loader.get_single_node()
+            if isinstance(document, yaml.MappingNode):
+                loader.flatten_mapping(document)
+        finally:
+            loader.dispose()
+    except UnicodeError:
+        return Reading(tiers, "it is not UTF-8 text", whole=False, parsed=False)
+    except yaml.YAMLError as error:
+        mark = getattr(error, "problem_mark", None)
+        return Reading(tiers, "it is not valid YAML" + (f" (line {mark.line + 1})" if mark else ""), whole=False, parsed=False)
+    if document is None or _is_null(document):
+        return Reading(tiers)
+    if not isinstance(document, yaml.MappingNode):
+        return Reading(tiers, "it must name the folders under `readonly:` or `excluded:`", whole=False)
+    faults: list[str] = []
+    whole = True
+    for name, value in document.value:
+        if not isinstance(name, yaml.ScalarNode) or name.value not in tiers:
+            faults.append(f"line {name.start_mark.line + 1} is neither `readonly:` nor `excluded:`")
+            continue
+        for entry, beside in [] if _is_null(value) else _names(value):
+            fault = beside or _entry_fault(entry, alone=entry is value)
+            if fault is not None:
+                faults.append(f"line {entry.start_mark.line + 1} {fault}")
+                whole = False
+            if isinstance(entry, yaml.ScalarNode) and not _is_null(entry):
+                tiers[name.value].append(_entry(entry.value))
+    return Reading(tiers, faults[0] if faults else None, whole)
+
+
+def _names(node: yaml.Node) -> list[tuple[yaml.Node, str | None]]:
+    """The entries of a tier: its items, the keys of a mapping, or the one name that stands in place of a list.
+
+    Each comes with the fault of its place, if it has one.
+    """
+    if isinstance(node, yaml.MappingNode):
+        return [part for key, value in node.value for part in ((key, None), *_beside(value))]
+    if isinstance(node, yaml.SequenceNode):
+        return [part for item in node.value
+                for part in (_names(item) if isinstance(item, yaml.MappingNode) else [(item, None)])]
+    return [(node, None)]
+
+
+def _beside(value: yaml.Node) -> list[tuple[yaml.Node, str | None]]:
+    """What stands behind the colon of a name. `Private:` and `Private: true` name `Private` and nothing else.
+
+    `Personal: [Diary]` means a tree to its author, and `path: Private` a label. The name closes whatever it means,
+    the text behind the colon closes too, and the owner hears that the line may not say what they meant.
+    """
+    if _is_null(value) or value.tag == "tag:yaml.org,2002:bool":
+        return []
+    return [(value, "has a colon behind a name; write each folder on its own line after a dash")]
+
+
+def _entry_fault(entry: yaml.Node, *, alone: bool) -> str | None:
+    """Why this entry may not close the folder that its author meant, else None."""
+    if not isinstance(entry, yaml.ScalarNode):
+        return "is a list inside a list"
+    if _is_null(entry) or not _entry(entry.value):
+        return "names no folder"
+    if not entry.tag.startswith("tag:yaml.org,2002:"):
+        return "starts with `!`; put the name in quotes"
+    if alone and entry.value.startswith("-"):
+        return "needs a space after the dash"
+    if entry.start_mark.line != entry.end_mark.line or (alone and "," in entry.value):
+        return "reads as one folder name; write each folder on its own line after a dash"
+    if "*" in entry.value:
+        return "holds a `*`, which matches nothing; name the folder alone"
+    if _slashes(entry.value).casefold() == managed_root_rel(layout=Layout.NESTED).casefold():
+        return "names the whole managed folder; name a folder inside it"
+    return None
+
+
+def _is_null(node: yaml.Node) -> bool:
+    return node.tag == "tag:yaml.org,2002:null"
+
+
+def _entry(value: str) -> str:
+    """One authored folder without the managed folder in front, which the author may write in any letter case."""
+    path = posixpath.normpath(_slashes(value))
+    path = "" if path == "." else path
+    inside = managed_split(path, key=str.casefold, layout=Layout.NESTED)
+    return path if inside is None else inside
+
+
+def _slashes(value: str) -> str:
+    return value.replace("\\", "/").strip("/")
+
+
+def _identity(raw: bytes, tiers: dict[str, list[str]]) -> str:
+    """The identity of these bytes as they are read now.
+
+    Up to v0.259 an entry with the managed folder in front, one name in place of a list and a name that YAML types
+    matched no page. An index of that time counts as current while the identity stays, so such bytes get a new one.
+    Every other file keeps the hash of its bytes, and its indexes.
+    """
+    plain = hashlib.sha256(raw).hexdigest()
+    try:
+        before = yaml.safe_load(raw)
+    except (yaml.YAMLError, ValueError):
+        before = None
+    before = before if isinstance(before, dict) else {}
+    lists = {name: before.get(name) or [] for name in tiers}
+    if all(isinstance(lists[name], (list, dict)) and [_slashes(str(x)) for x in lists[name]] == tiers[name]
+           for name in tiers):
+        return plain
+    return hashlib.sha256(f"{plain}\0{json.dumps(tiers, sort_keys=True)}".encode()).hexdigest()
 
 
 def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
@@ -277,7 +501,11 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     An ABSENT file is a real state carrying the stable ``missing`` identity:
     only the built-in defaults apply. A stat/read ERROR is not a state — it is
     a transient failure, and is resolved by :func:`_degraded_state` rather than
-    by installing (or caching) an empty policy.
+    by installing (or caching) an empty policy. Bytes with a fault leave the
+    earlier rules in force beside every entry that reads (`_decided`). With no
+    earlier rules those entries apply alone, so that a first slip neither empties
+    every index nor shuts out an owner who cannot edit the file. Each of these
+    is told to the owner (`unread_rules`).
     """
     bound = _BOUND_ACCESS_POLICY.get()
     if bound is not None and Path(vault_root) == bound[0]:
@@ -286,8 +514,11 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     key = str(path)
     try:
         signature = _policy_signature(path)
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if path.is_symlink():  # A link whose target is gone is a file that cannot be opened, not a file that nobody made.
+            return _unread(vault_root, key, error)
         _CACHE.pop(key, None)
+        _UNOPENED.pop(key, None)
         return MISSING_POLICY_FINGERPRINT, _empty_policy(), False
     except OSError as error:
         log.warning(
@@ -295,10 +526,11 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
             path.name,
             error,
         )
-        return _degraded_state(key)
+        return _unread(vault_root, key, error)
     cached = _CACHE.get(key)
-    if cached is not None and cached[0] == signature:
-        return _bound_to_areas(cached[1]), cached[2], False
+    if cached is not None and cached.signature == signature:
+        _UNOPENED.pop(key, None)
+        return _bound_to_areas(cached.fingerprint), cached.tiers, False
     try:
         raw = path.read_bytes()
     except OSError as error:
@@ -314,18 +546,15 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
             path.name,
             error,
         )
-        return _degraded_state(key)
-    fingerprint = hashlib.sha256(raw).hexdigest()
-    if cached is not None and cached[1] == fingerprint:
-        _CACHE[key] = (signature, fingerprint, cached[2])
-        return _bound_to_areas(fingerprint), cached[2], False
-    try:
-        cfg = parse_config(raw)
-    except (UnicodeError, yaml.YAMLError) as error:
-        log.warning("could not parse %s (%s); treating as no access policy", path.name, error)
-        cfg = _empty_policy()
-    _CACHE[key] = (signature, fingerprint, cfg)
-    return _bound_to_areas(fingerprint), cfg, False
+        return _unread(vault_root, key, error)
+    rules = _decided(vault_root, key, raw, signature)
+    if rules.fault is not None:
+        log.warning("%s", rules.fault)
+    if rules.known:
+        _keep(vault_root, rules)
+    _CACHE[key] = rules
+    _UNOPENED.pop(key, None)
+    return _bound_to_areas(rules.fingerprint), rules.tiers, False
 
 
 def _kb_relative(rel_path: str, translated_for: Layout | None = None) -> str:

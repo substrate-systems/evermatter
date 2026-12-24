@@ -22,7 +22,7 @@ from . import (
     vocabulary_resolution,
 )
 from .preserve import DuplicateArtifact
-from .vault import folder_lookalike_key, kb_root
+from .vault import folder_lookalike_key, kb_root, with_newline
 
 Family = tuple[str, str]
 
@@ -121,16 +121,24 @@ def holds(vault_root: Path, *, scope: str, category: str, sha256: str, protected
     return False if lookup.available else None
 
 
-def _stored_description(text: str) -> str | None:
-    """The caption that the page's description section holds, or None when it has none."""
+def _stored_description(text: str, sent: str | None) -> str | None:
+    """The caption that the page's description section holds, or None when it has none.
+
+    A caption can hold a heading of its own, so the section is `sent` where the page has it whole there. Otherwise it
+    ends at the next section.
+    """
     marker = f"\n{preserve.DESCRIPTION_HEADING}\n\n"
-    at = text.find(marker)
-    if at == -1:
+    _before, found, section = with_newline(text, "\n").partition(marker)
+    if not found:
         return None
-    return text[at + len(marker):].partition("\n## ")[0].strip() or None
+    if sent is not None and section.startswith(sent):
+        rest = section[len(sent):]
+        if not rest.strip() or rest.startswith("\n") and rest.lstrip("\n").startswith("## "):
+            return sent
+    return section.partition("\n## ")[0].strip() or None
 
 
-def _not_applied(
+def fields_left_out(
     vault_root: Path, hit: duplicates.Duplicate, *, filename: str, description: str | None,
     sensitivity: Sequence[str] | None = None, title: str | None = None, domain: str | None = None,
 ) -> tuple[dict[str, str | None], ...]:
@@ -141,7 +149,7 @@ def _not_applied(
     """
     kept_name = PurePosixPath(hit.payload.artifact_path or "").name
     provided_name = preserve._sanitize_filename(filename)  # noqa: SLF001 - the stored name's own derivation
-    caption = description.strip() if description and description.strip() else None
+    caption = with_newline(description.strip(), "\n") if description and description.strip() else None
     kept_classes = sensitivity_classes.classes_of(hit.payload.frontmatter)
     classes_differ = sensitivity is not None and set(sensitivity) != set(kept_classes)
     kept_title = str(hit.payload.frontmatter.get("title") or "").strip()
@@ -156,10 +164,12 @@ def _not_applied(
         {"field": name, "provided": provided, "kept": kept}
         for name, provided, kept in (
             ("filename", provided_name or None, kept_name or None),
-            ("description", caption, _stored_description(hit.payload.text)),
+            ("description", caption, _stored_description(hit.payload.text, caption)),
             ("sensitivity", (", ".join(sensitivity or ()) or "none") if classes_differ else None,
              ", ".join(kept_classes) or "none"),
-            ("title", " ".join(title.split()) or None if title is not None else None, kept_title or None),
+            # As a stored page records it: without card numbers and credentials.
+            ("title", preserve.redacted_title(" ".join(title.split()))[0] or None if title is not None else None,
+             kept_title or None),
             ("domain", domain, ", ".join(topics) or None),
         )
         if provided is not None and provided != kept
@@ -173,7 +183,7 @@ def _page_duplicate(
     """The reuse receipt's artifact view of a found page: where the bytes live, and what the page did not take."""
     return DuplicateArtifact(
         hash=sha256, path=hit.payload.artifact_path or "", sidecar_path=hit.path, ref=hit.ref, families=families,
-        fields_not_applied=_not_applied(
+        fields_not_applied=fields_left_out(
             vault_root, hit, filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
         ),
     )

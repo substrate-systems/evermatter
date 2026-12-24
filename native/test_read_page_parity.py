@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -24,7 +25,7 @@ from fastmcp import Client
 from test_collection_store_migration import OPERATOR, stop_writer
 from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
-from test_vault_store_default_migration import RELEASED, _lease_environment
+from test_vault_store_default_migration import _lease_environment
 
 from evermatter import (
     access,
@@ -36,6 +37,7 @@ from evermatter import (
     operation_entries,
     procedure_approval,
     read_engine_client,
+    read_engine_unit_state,
     read_gate,
     reserved_paths,
     runtime_state,
@@ -163,7 +165,7 @@ def vault_root(tmp_path, monkeypatch, coordinator_url):  # noqa: F811
     for name, value in _lease_environment(tmp_path, coordinator_url).items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
-    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
     if capability.vault_store_migration_platform_refusal():
         monkeypatch.setattr(capability, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
@@ -228,7 +230,7 @@ def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame
         "digests": {"connector_boundary": read_engine_client.boundary_digest(root)},
     }
     with capabilities.active_surface(SURFACE):
-        request["state"] = {"read": read_engine_client.read_frame_state(root)}
+        request["state"] = {"read": read_engine_client.read_frame_state(root, units=read_engine_unit_state.wanted(args))}
     for name, change in frame.items():
         request[name] = change(request[name])
     return engine_client.request(op, args, **request)
@@ -295,12 +297,18 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             # A file outside the store whose header the engine cannot read: it stops no link that it cannot answer.
             unread = "---\nkinds: [a,\n  b]\n---\n\nWrite \\x41 for A.\n"
             (vault_root / "Tide table.md").write_text(unread, encoding="utf-8")
+            # A skill takes its title from its name, so one kept in a hidden folder is not the page that a link does not find.
+            skill = vault_root / "Knowledge Base" / "Guides" / ".kept" / "tides" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("---\nname: tide-logs\ndescription: Read the tides.\n---\n\n# No such page\n", encoding="utf-8")
             odd = f"{INSIGHTS}/Odd scalars.md"
             await asyncio.to_thread(save, vault_root, odd, ODD + LINKS)
             await asyncio.to_thread(save, vault_root, path, await asyncio.to_thread(stored, vault_root, path) + LINKS)
             marked = f"{INSIGHTS}/L'été — harbour, quay (old) & b; c + d.md"
             await asyncio.to_thread(save, vault_root, marked, "---\ntype: insight\n---\n\nSee [[Odd scalars]].\n")
-            for rel in (path, odd, marked):
+            bare = f"{INSIGHTS}/bare-page.md"
+            await asyncio.to_thread(save, vault_root, bare, "# A page with no header\n\nSee [[Odd scalars]].\n")
+            for rel in (path, odd, marked, bare):
                 await derived(vault_root, rel)
 
             read = await python_read(client, {"page": path}, current=vault_root)
@@ -324,6 +332,8 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "path with the marks of a title": {"page": marked},
                 "file name with the marks of a title": {"page": marked.rpartition("/")[2].removesuffix(".md")},
                 "frontmatter of a path with marks": {"page": marked, **HEADER},
+                "page with no header": {"page": bare},
+                "frontmatter of a page with no header": {"page": bare, **HEADER},
                 "no option": {"page": path, "options": {}},
                 "the option, off": {"page": path, "options": {"frontmatter_only": False}},
             }
@@ -385,7 +395,8 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
                 "continuation": ({"page": path, "more": "next"}, {}, "args_unported"),
                 "history": ({"page": path, "part": "history"}, {}, "args_unported"),
-                "units": ({"page": path, "part": "units"}, {}, "args_unported"),
+                "units without their vocabulary": ({"page": path, "part": "units"}, {"state": lambda state: {"read": {
+                    **state["read"], "units": None}}}, "registry_skew"),
                 "brief": ({"page": path, "part": "brief"}, {}, "args_unported"),
                 "options": ({"page": path, "options": {"frontmatter_only": True, "links": True}}, {}, "args_unported"),
                 "not the owner": ({"page": path}, {"principal": lambda who: {**who, "is_owner": False}}, "not_owner"),
@@ -410,9 +421,10 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             reply = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})
             assert (reply.status, reply.reason) == ("not_served", "governance")
             tombstones.rmdir()
-            # So may an access file that hides a folder. One that only keeps folders from writes decides no read.
+            # So may an access file that hides a folder, and one that cannot be used owes the owner a warning. One that
+            # only keeps folders from writes decides no read.
             rules = kbdir.managed_root(vault_root) / access.ACCESS_FILENAME
-            for text, reason in (("excluded: [Archive]", "governance"), ("readonly: [Notes]", None), (": [", None)):
+            for text, reason in (("excluded: [Archive]", "governance"), ("readonly: [Notes]", None), (": [", "governance")):
                 rules.write_text(f"{text}\n", encoding="utf-8")
                 oracle = await python_read(client, {"page": path}, current=vault_root)
                 reply = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})
@@ -440,14 +452,83 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
     asyncio.run(scenario())
 
 
-def test_every_reserved_name_pattern_needs_a_dot_which_no_name_the_engine_serves_has():
+def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, engine):  # noqa: F811
+    """An engine that keeps what it read before would show a page that is gone, or its links by a name that no page has."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    moved, chart, index = (f"{INSIGHTS}/{name}.md" for name in ("Quay berth plan", "Old tide chart", "Harbour index"))
+    now = f"{INSIGHTS}/South berth plan.md"
+    texts = {
+        rel: f"---\ntype: insight\ntitle: {title}\nexomem_id: {at:08x}-0000-4000-8000-0000000000e0\n---\n\n{body}\n"
+        for at, (rel, title, body) in enumerate((
+            (moved, "Berth plan of the quay", "Three berths."), (chart, "Tide chart of old", "High water at four."),
+            (index, "Index of the harbour", f"See [[{moved}]], [[Quay berth plan]], [[{chart}]] and [[Tide chart of old]].")), 1)
+    }
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+
+            async def compared(names: dict[str, str]) -> dict:
+                """Each name read by both, whole and its frontmatter alone: what the engine said to it."""
+                said = {}
+                for shape, name in names.items():
+                    for extra in ({}, HEADER):
+                        oracle = await python_read(client, {"page": name, **extra}, current=vault_root)
+                        served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name, **extra})
+                        if served.status == "served":
+                            same_reply(oracle, served, f"{shape} {extra}")
+                        else:
+                            assert served.reply is None, shape
+                        said.setdefault(shape, []).append(served.reason or served.reply.get("path") or "served")
+                return said
+
+            async def changed(operation: str, *paths: str, **leaf) -> None:
+                await call(client, "manage_memory_file", {"operation": operation, **leaf})
+                # At once, before its rows are derived: the old place is empty.
+                served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": paths[0]})
+                assert (served.status, served.reason, served.reply) == ("not_served", "name_unresolved", None), operation
+                for rel in paths:
+                    await derived(vault_root, rel)
+
+            for rel, text in texts.items():
+                await asyncio.to_thread(save, vault_root, rel, text)
+            for rel in texts:
+                await derived(vault_root, rel)
+            names = {}
+            for rel, title in ((moved, "Berth plan of the quay"), (chart, "Tide chart of old")):
+                reply = await python_read(client, {"page": rel})
+                names[rel] = {"path": rel, "ref": reply["ref"], "id": reply["id"], "title": title}
+                assert set(map(tuple, (await compared(names[rel])).values())) == {(rel, "served")}
+            before = (await python_read(client, {"page": index}, current=vault_root))["body"]
+            assert await compared({"index": index}) == {"index": [index, "served"]}
+
+            await changed("move", moved, now, index, old_path=moved, new_path=now)
+            after_move = await compared({**names[moved], "new path": now, "new name": "South berth plan", "index": index})
+            await changed("delete", chart, index, path=chart, confirm=True, force_orphan=True)
+            after_deletion = await compared({**names[chart], "index": index})
+            known = ("ref", "id", "title", "new path", "new name")
+            assert (after_move, after_deletion) == ({
+                "path": ["name_unresolved"] * 2, **{shape: [now, "served"] for shape in known}, "index": [index, "served"],
+            }, {
+                "path": ["name_unresolved"] * 2, "ref": ["served"] * 2, "id": ["name_unresolved"] * 2,
+                "title": ["name_unresolved"] * 2, "index": [index, "served"],
+            })
+            assert (await python_read(client, {"page": index}, current=vault_root))["body"] != before
+
+    asyncio.run(scenario())
+
+
+def test_no_reserved_name_pattern_matches_a_page_that_the_engine_serves():
     """The engine reads reserved names from the frame's exact names and trees; it cannot run the patterns.
 
-    Each pattern matches only names with a dot outside the page's `.md` extension, which the engine's path
-    rule refuses, so a pattern added without one must also reach the engine.
+    Each folder that it serves has no dot in its name, and each page starts with a letter or digit and ends in `.md`.
+    So each pattern must need a dot at the start of a name, or a file with another ending, or it must also reach the
+    engine.
     """
     for descriptor in reserved_paths.internal_state_registry():
         patterns = (*descriptor.patterns, *descriptor.tree_patterns, *descriptor.leaf_patterns,
                     *descriptor.component_tree_patterns)
         for pattern in patterns:
-            assert r"\." in pattern.pattern, (descriptor.id, pattern.pattern)
+            source = pattern.pattern.removeprefix("^").removesuffix("$")
+            assert source.startswith(r"\.") or re.search(r"\\\.[^/]*[a-ce-z0-9]$", source), (descriptor.id, pattern.pattern)

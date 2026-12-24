@@ -40,8 +40,10 @@ _UV_STDERR_TAIL_MAX_BYTES = 4 * 1024
 _UV_STDERR_READ_WINDOW_BYTES = 64 * 1024
 #: The whole userinfo segment of a URL (`user:pass` or a bare token before
 #: `@`). Not a shape the shared egress scrubber recognizes on its own, but
-#: exactly what a leaked package-index or git-source URL carries.
-_URL_USERINFO_RE = re.compile(r"(?<=://)[^/\s@]+(?=@)")
+#: exactly what a leaked package-index or git-source URL carries. It reaches to
+#: the last `@` of the word, because a login can hold an unescaped `/` or `@`.
+#: So the host is lost too where a path holds an `@`, as in a git revision.
+_URL_USERINFO_RE = re.compile(r"(?<=://)\S+(?=@)")
 #: The value of a labelled secret assignment such as `UV_INDEX_PASSWORD=...`,
 #: whose value may be too low-entropy for the shared scrubber to recognize.
 _LABELLED_SECRET_RE = re.compile(
@@ -478,6 +480,8 @@ def stage(
 
 #: How long one run of uv may take.
 _UV_SECONDS = 900
+#: More than the engine step's own limits add up to, for an index that sends its answer drop by drop.
+READ_ENGINE_SECONDS = 240
 
 
 def _run_uv(command: list[str], env: dict[str, str] | None = None) -> None:
@@ -494,6 +498,18 @@ def _run_uv(command: list[str], env: dict[str, str] | None = None) -> None:
             tail = _uv_stderr_tail(stderr.read())
             detail = f"; uv stderr: {tail}" if tail else ""
             raise RuntimeError(f"release staging failed (uv exit {result.returncode}){detail}")
+
+
+def _add_read_engine(python: Path) -> None:
+    """Let a staged release fetch its read engine. Python answers every read without one, so no failure ends the upgrade."""
+    try:
+        # The supervisor compares what this process prints, so the step's own output goes to stderr.
+        subprocess.run(
+            [str(python), "-I", "-m", "evermatter.read_engine_install"],
+            stdin=subprocess.DEVNULL, stdout=2, timeout=READ_ENGINE_SECONDS, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"managed upgrade goes on without the read engine: {error}", file=sys.stderr)
 
 
 def _create_environment(uv: str, launcher: Path, environment: Path, service_root: Path) -> None:
@@ -603,6 +619,7 @@ def _stage_into(
                 "installed_python": str(target_python),
             },
         )
+    _add_read_engine(target_python)
     return {
         "python": str(target_python),
         "version": version,

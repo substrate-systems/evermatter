@@ -3123,16 +3123,21 @@ def apply_observation_write_delta(
         )
 
 
+def _is_row(entry: Mapping[str, Any], path: str, key: str) -> bool:
+    """Whether a stored entry is this Records row. An older bulk write stored a log's row under ``<log>#<key>``."""
+    return str(entry.get("key") or "") == str(key) and str(entry.get("path") or "") in (str(path), f"{path}#{key}")
+
+
 def _settle_observations_for_record(
     pages: dict[str, Any],
     manifest: Any,
     path: str,
     key: str,
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | None,
     today: dt.date,
     affected_paths: set[str] | None = None,
 ) -> None:
-    """Refresh one record's reflection support without rescanning Records."""
+    """Refresh one record's reflection support without rescanning Records. A retracted record supports nothing."""
     from . import audit as audit_module
 
     for page_path in list(pages):
@@ -3154,13 +3159,9 @@ def _settle_observations_for_record(
             reflectors = [
                 dict(record)
                 for record in component.get("reflecting_records") or ()
-                if isinstance(record, Mapping)
-                and not (
-                    str(record.get("path") or "") == str(path)
-                    and str(record.get("key") or "") == str(key)
-                )
+                if isinstance(record, Mapping) and not _is_row(record, path, key)
             ]
-            support = audit_module._record_observation_support(
+            support = None if values is None else audit_module._record_observation_support(
                 manifest,
                 values,
                 page_path=str(component.get("page_path") or ""),
@@ -3350,7 +3351,7 @@ def _apply_recurrence_delta(
     *,
     path: str,
     key: str,
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | None,
     today: dt.date,
     affected_paths: set[str] | None,
 ) -> dict[str, Any] | None:
@@ -3360,6 +3361,7 @@ def _apply_recurrence_delta(
     write, from the persisted index: it never re-reads the collection. A missing
     index row or a manifest hash the index predates leaves the whole family
     untouched -- stale until reconcile, the same answer the claims census gives.
+    A retracted row (``values`` None) belongs to no group after the write.
     """
     from . import audit as audit_module
     from . import recurrence as recurrence_module
@@ -3377,29 +3379,16 @@ def _apply_recurrence_delta(
     binding = recurrence_module.parse_binding(manifest)
     if not isinstance(binding, recurrence_module.Binding):
         return None
-    rows = [
-        dict(row)
-        for row in index_row.get("rows") or []
-        if isinstance(row, Mapping)
-        and not (
-            str(row.get("path") or "") == str(path) and str(row.get("key") or "") == str(key)
-        )
-    ]
-    old = next(
-        (
-            row
-            for row in index_row.get("rows") or []
-            if isinstance(row, Mapping)
-            and str(row.get("path") or "") == str(path)
-            and str(row.get("key") or "") == str(key)
-        ),
-        None,
-    )
+    stored = [row for row in index_row.get("rows") or [] if isinstance(row, Mapping)]
+    rows = [dict(row) for row in stored if not _is_row(row, path, key)]
+    old_groups = {
+        str(group) for row in stored if _is_row(row, path, key) for group in row.get("groups") or ()
+    }
     # The write path borrows the resident resolver and never builds one (the
     # projection's no-read rule). A link value only a resolver can decide is
     # therefore undecidable here: leave the family untouched -- stale until
     # reconcile -- rather than count the row unlinked.
-    link_values = [str(value) for value in binding.link.values(values)]
+    link_values = [] if values is None else [str(value) for value in binding.link.values(values)]
     if link_values and any(
         audit_module._link_needs_resolver(vault_root, value) for value in link_values
     ):
@@ -3407,16 +3396,18 @@ def _apply_recurrence_delta(
 
         if find_module.borrow_query_resolver(vault_root, schedule_rebuild=False) is None:
             return None
-    resolve = audit_module._linked_page_reader(vault_root)
-    new_facts = recurrence_module.row_facts(
-        binding, path=str(path), key=str(key), values=values, resolve=resolve
-    )
-    rows.append(new_facts.to_dict())
+    new_groups: set[str] = set()
+    if values is not None:
+        resolve = audit_module._linked_page_reader(vault_root)
+        new_facts = recurrence_module.row_facts(
+            binding, path=str(path), key=str(key), values=values, resolve=resolve
+        )
+        rows.append(new_facts.to_dict())
+        new_groups = set(new_facts.groups)
     index_row["rows"] = rows
     index_row.pop("unlinked", None)
-    old_groups = set(str(group) for group in (old or {}).get("groups") or ())
     group_info = dict(index_row.get("groups") or {})
-    for group in sorted(set(new_facts.groups) - old_groups):
+    for group in sorted(new_groups - old_groups):
         if group not in group_info:
             frontmatter = audit_module._page_frontmatter(vault_root, group)
             group_info[group] = {
@@ -3433,7 +3424,7 @@ def _apply_recurrence_delta(
         group: info for group, info in group_info.items() if group in referenced
     }
     pages = dict(categories.get(_RECURRENCE_FAMILY) or {})
-    for group in sorted(old_groups | set(new_facts.groups)):
+    for group in sorted(old_groups | new_groups):
         members = [row for row in rows if group in (row.get("groups") or ())]
         info = group_info.get(group) or {}
         component = recurrence_module.component_for(
@@ -3612,7 +3603,7 @@ def apply_record_write_delta(
     *,
     path: str,
     key: str,
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | None,
     previous: Mapping[str, Any] | None = None,
     today: dt.date | None = None,
     affected_paths: set[str] | None = None,
@@ -3624,6 +3615,9 @@ def apply_record_write_delta(
     value lands on. It therefore reads exactly one thing -- the bound Planning
     snapshot -- and edits only the entries for the items whose join key matches
     the record's new value, or (on an update) its previous one.
+
+    ``values`` None is a retracted record: it leaves each place where its ``path``, ``key`` and
+    ``previous`` values had put it.
 
     What it deliberately does NOT do: discover collections, re-read the Records
     collection to recount, or ask the release plane about anything. Those three
@@ -3661,19 +3655,16 @@ def apply_record_write_delta(
         items = [
             dict(item)
             for item in claim_row.get("items") or []
-            if isinstance(item, Mapping)
-            and not (
-                str(item.get("path") or "") == str(path)
-                and str(item.get("key") or "") == str(key)
-            )
+            if isinstance(item, Mapping) and not _is_row(item, path, key)
         ]
-        items.append(
-            {
-                "path": str(path),
-                "key": str(key),
-                "values": _claim_values(manifest, values),
-            }
-        )
+        if values is not None:
+            items.append(
+                {
+                    "path": str(path),
+                    "key": str(key),
+                    "values": _claim_values(manifest, values),
+                }
+            )
         claim_row["items"] = items
         claims[str(manifest.path)] = claim_row
         categories = dict(current.get("categories") or {})
@@ -3737,7 +3728,7 @@ def apply_record_write_delta(
             join = dict(row.get("join") or {})
             record_fields = list(join)
             plan_fields = [join[name] for name in record_fields]
-            new_key = audit_module.join_key(record_fields, values)
+            new_key = audit_module.join_key(record_fields, values) if values is not None else None
             old_key = (
                 audit_module.join_key(record_fields, previous) if previous is not None else None
             )
@@ -3764,11 +3755,10 @@ def apply_record_write_delta(
                 existing = _find_outcome_entry(
                     pages, item.source.path, item.identity.key, records_path
                 )
-                joined = set(_stored_joined(existing))
+                joined = {pair for pair in _stored_joined(existing)
+                          if not _is_row({"path": pair[0], "key": pair[1]}, path, key)}
                 if item_key == new_key:
                     joined.add((str(path), str(key)))
-                else:
-                    joined.discard((str(path), str(key)))
                 _put_outcome_entry(
                     pages,
                     item.source.path,
@@ -3957,7 +3947,7 @@ def block_for_structured_write(
     *,
     path: str,
     key: str,
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | None,
     previous: Mapping[str, Any] | None = None,
     today: dt.date | None = None,
 ) -> dict[str, Any] | None:

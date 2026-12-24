@@ -12,6 +12,7 @@ mod evidence;
 mod filters;
 mod fold;
 mod frame;
+mod held;
 mod json;
 mod links;
 mod list;
@@ -25,7 +26,10 @@ mod records;
 mod rows;
 mod sha256;
 mod shown;
+mod skill;
+mod skill_files;
 mod store;
+mod units;
 mod yaml;
 
 use std::io::Read;
