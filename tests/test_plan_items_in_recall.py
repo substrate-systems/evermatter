@@ -37,7 +37,7 @@ from evermatter.governance.principal import request_scope
 from evermatter.init import init_vault
 from evermatter.plan_memory import plan_memory
 from evermatter.structured_collections import CollectionError
-from evermatter.vault_store import default_migration, projector
+from evermatter.vault_store import default_migration
 from evermatter.writer_lease import invoke_command
 
 pytestmark = pytest.mark.timeout(300)  # a store with its whole service starts slowly on a busy machine
@@ -174,12 +174,13 @@ def _pass(kept: Collections, monkeypatch, strategy: str) -> tuple[set[str], list
     query, read_served = planning.query, runtime.read_served
 
     def one_read(root, work, **named):
-        reads.append([])
+        reads.append(set())
         return read_served(root, work, **named)
 
     def queried(root, collection, **asked):
         if getattr(collection, "path", None) == path:
-            reads[-1].append(asked["limit"])
+            # A query calls itself once the store's collection is bound, so a page is told by where it begins.
+            reads[-1].add((asked["continuation"], asked["limit"]))
         return query(root, collection, **asked)
 
     with monkeypatch.context() as held, closing(working_set_index.WorkingSetIndex(kept.root)) as index:
@@ -188,7 +189,8 @@ def _pass(kept: Collections, monkeypatch, strategy: str) -> tuple[set[str], list
         held.setattr(planning, "query", queried)
         index.update(freshness_stamp=working_set_runtime._live_stamp(kept.root))
         assert not index.plans_behind()
-        return {anchor.title for anchor in index.anchors() if anchor.kind == "plan"}, [read for read in reads if read]
+        return {anchor.title for anchor in index.anchors() if anchor.kind == "plan"}, [
+            [limit for _begins, limit in read] for read in reads if read]
 
 
 #: What opens or looks at a file, and what opens a store.
@@ -349,7 +351,7 @@ def test_only_the_request_of_a_planning_save_asks_for_the_pass(kept, monkeypatch
 
     asked.clear()
     with request_scope(OWNER):
-        projector.store_thread_runner(kept.root)(lambda writer: writer.append_record(
+        kept.on_store(lambda writer: writer.append_record(
             OTHER, item={"title": "Oil the sluice gate", "kind": "outcome"}, why="Brought in."))
     assert asked == [], "a commit without a request asked for a pass"
     _recall(kept.root, "")

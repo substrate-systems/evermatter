@@ -802,8 +802,9 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
     from evermatter.collection_store import runtime
     from evermatter.governance.principal import owner_local_producer
 
-    # With the usual share the map has no room for the plan's items. The engine is told this one too.
-    monkeypatch.setattr(context_views, "TURN_SLICE_SHARE", 0.25)
+    # The largest recall, and most of it for the map: with the usual share the map has no room for the plan's items. The
+    # engine is told this share too.
+    monkeypatch.setattr(context_views, "TURN_SLICE_SHARE", 0.15)
     room = {"max_chars": 8_000}
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
@@ -820,7 +821,7 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
         ask("add", collection=path, why="An invented plan", item={
             "title": title, "kind": "outcome", "status": "planned", "commitment": "committed", "horizon": "week"})
 
-    def change(title: str, **changes: str) -> None:
+    def change(title: str, /, **changes: str) -> None:
         [row] = [row for row in ask("query", collection=path)["rows"] if row["title"] == title]
         ask("update", collection=path, item_id=row["id"], why="It changed.", changes=changes)
 
@@ -852,13 +853,13 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
             assert before.status == "served", before
             shown = before.reply["map"]
             assert "Oil the runners" in compact(shown), ([row["title"] for row in shown["items"]], shown.get("overflow"))
-            key = await asyncio.to_thread(store_key, vault_root)
             held = ("Sweep the bench", "Wax the runners")
             for step, titles in (
                 (functools.partial(change, "Oil the runners", title="Wax the runners"), held),
                 (functools.partial(change, "Sweep the bench", status="completed"), held),
                 (functools.partial(add, "Mend the harness"), (*held, "Mend the harness")),
             ):
+                key = await asyncio.to_thread(store_key, vault_root)
                 await asyncio.to_thread(step)
                 assert await asyncio.to_thread(store_key, vault_root) == key, "control: the key does not tell of the change"
                 reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?", **room)
