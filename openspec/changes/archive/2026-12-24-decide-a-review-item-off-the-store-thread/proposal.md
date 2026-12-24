@@ -12,7 +12,7 @@ The first version of the look-up for a review decision had faults. While the bac
 - An older held pass, a list that is cut, and rows that are still derived count as not read.
 - A decision on the item of one family leaves the other families of the page open.
 - Before the commit, the write also checks that the caller may still see the pages of the item.
-- The acceptance of a relation suggestion by id reads its queue as it did before.
+- The acceptance of a relation suggestion reads its queue on the thread that sends the write, before the write.
 
 ## Capabilities
 

@@ -31,12 +31,23 @@ For a caller from whom nothing is withheld, a decision by id SHALL first use a s
 
 ### Requirement: A decision's queue read holds up no other save
 
-A look-up for a triage decision SHALL run outside the store thread, under the request's budget; accepting a relation suggestion reads its queue in the write. Small queues SHALL be read before a whole-vault pass, which one look-up per vault SHALL run at a time. When a part was not read, also an older held pass or a list that is cut, the service SHALL refuse with `REVIEW_QUEUES_WARMING` and `committed: false`, and say what helps. It SHALL answer `ITEM_NOT_FOUND` only after a complete read.
+A look-up for a triage decision, or for the acceptance of a relation suggestion, SHALL run outside the store thread, under the request's budget. Small queues SHALL be read before a whole-vault pass, which one look-up per vault SHALL run at a time. When a part was not read, also an older held pass or a list that is cut, the service SHALL refuse with `REVIEW_QUEUES_WARMING` and `committed: false`, and say what helps. It SHALL answer `ITEM_NOT_FOUND` only after a complete read.
 
 #### Scenario: Other saves do not wait for a queue read
 
 - **WHEN** a triage decision needs a read of the review queues
 - **THEN** the read runs outside the store thread
+
+#### Scenario: Other saves do not wait for the acceptance of a relation suggestion
+
+- **WHEN** a call accepts a relation suggestion by its id or reference, and names no page
+- **THEN** the list is read before the write is sent, and another save finishes during that read
+- **AND** the write checks that one suggestion again on its own page
+
+#### Scenario: The suggestion is no longer there
+
+- **WHEN** the suggestion's page changes between the look-up and the write, or no complete list holds the named id
+- **THEN** the acceptance is refused with `committed: false` and nothing is saved
 
 #### Scenario: The budget ends during the look-up
 
