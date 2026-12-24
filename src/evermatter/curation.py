@@ -1519,8 +1519,6 @@ def _guarded_digest(vault_root: Path, path: str, *, stale: bool) -> str:
 
 
 def _guarded_absent(vault_root: Path, path: str) -> bool:
-    if access.refuse_if_excluded(vault_root, path):
-        return True
     try:
         PathGuard.capture(vault_root, path, leaf_policy="absent")
         return True

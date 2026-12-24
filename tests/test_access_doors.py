@@ -190,6 +190,9 @@ def test_a_folder_that_holds_a_protected_folder_is_not_deleted(tmp_path: Path) -
     before = _state(vaults[0], (*EXCLUDED, FROZEN))
     answers = [_owner(vault, *_file("delete", path=NOTES, confirm=True, recursive=True, force_orphan=True)) for vault in vaults]
     assert "READONLY_PROTECTED" in answers[0]["message"] and answers[0] == answers[1]
+    # A folder that is protected itself has no other files to delete one by one.
+    folder = _owner(vaults[0], *_file("delete", path=str(Path(FROZEN).parent), confirm=True, recursive=True, force_orphan=True))
+    assert "READONLY_PROTECTED: path is in a `readonly` tree" in folder["message"]
     assert _state(vaults[0], (*EXCLUDED, FROZEN)) == before
 
 
