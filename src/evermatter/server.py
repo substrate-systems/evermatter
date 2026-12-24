@@ -25,7 +25,11 @@ from typing import Any
 
 from anyio import CapacityLimiter, to_thread
 from anyio.lowlevel import RunVar
-from fastmcp import FastMCP
+
+from .fastmcp_env import server_import
+
+with server_import():  # fastmcp reads its settings once, here
+    from fastmcp import FastMCP
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
 from fastmcp.server.transforms import Transform
 from fastmcp.utilities.versions import dedupe_with_versions

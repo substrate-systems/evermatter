@@ -18,6 +18,7 @@ import logging
 import os
 from pathlib import Path
 
+from . import env_compat
 from .env_compat import SETTING_PREFIXES
 from .vault import _is_vault
 
@@ -46,14 +47,14 @@ def dotenv_load_guard(path: Path, *, vault: Path | None = None) -> Path | None:
     directory = path.parent.resolve()
     candidate = directory / path.name
     configured = [os.environ.get(name, "") for name in _VAULT_PATH_ENV]
+    declared: list[str] = []
     if vault is not None:
         configured.append(str(vault))
     if candidate.is_file():
         try:
-            from dotenv import dotenv_values
-
-            declared = dotenv_values(candidate)
-            configured += [str(declared.get(name) or "") for name in _VAULT_PATH_ENV]
+            # The loader that reads the accepted file names each line that it leaves out.
+            values, _ = env_compat.read_dotenv(candidate)
+            declared = [value for name in _VAULT_PATH_ENV if (value := (values.get(name) or "").strip())]
         except (OSError, UnicodeDecodeError):
             pass
     roots: list[Path] = []
@@ -63,6 +64,15 @@ def dotenv_load_guard(path: Path, *, vault: Path | None = None) -> Path | None:
                 roots.append(Path(raw.strip()).expanduser().resolve())
             except (OSError, RuntimeError):
                 continue
+    for raw in declared:
+        # Only the file names this path, so a network address in it is compared as text and never contacted.
+        try:
+            path = Path(raw).expanduser()
+            roots.append(Path(os.path.abspath(path)))
+            if not _is_network_path(str(path)):
+                roots.append(path.resolve())
+        except (OSError, RuntimeError):
+            continue
     try:
         resolved_parent = candidate.resolve().parent
     except (OSError, RuntimeError):
@@ -81,6 +91,14 @@ def dotenv_load_guard(path: Path, *, vault: Path | None = None) -> Path | None:
         )
         return None
     return candidate
+
+
+def _is_network_path(path: str) -> bool:
+    r"""Whether Windows would look for `path` on another computer: `\\server\share`, with either slash.
+
+    Resolving such a path contacts that server, so the answer comes from the text, and is the same on every system.
+    """
+    return len(path) > 1 and path[0] in "\\/" and path[1] in "\\/"
 
 
 def working_directory_dotenv() -> Path | None:

@@ -309,6 +309,15 @@ must match both values. `EVERMATTER_VAULT_PATH` is **required**:
 claude.ai connects over HTTP and passes no environment, so the service resolves the
 vault solely from this line in `.env` at startup.
 
+One rule holds for every command and server that reads a `.env` in its working
+folder. `${NAME}` takes its value from the lines above it in the same file, and
+from the process environment only for a home-folder name (`HOME`, `USERPROFILE`,
+`APPDATA`, `XDG_CONFIG_HOME` and the like). A line that needs any other name is
+left out, and stderr names the setting and the missing name. Write the value into
+the file, or export the setting itself. `FASTMCP_*` lines count for the servers
+only, and a `FASTMCP_ENV_FILE` line for neither. A `service.env` that you
+installed still expands every name.
+
 ## 5. Sanity-test locally
 
 ```powershell
@@ -2135,9 +2144,8 @@ The command needs the same environment as `evermatter auth sessions`
 and prints only the session id. Every `evermatter auth` command finds the local
 session store through `FASTMCP_HOME` in its environment, else in `service.env`,
 and never through a `.env` in the folder it runs in. From such a `.env` it takes
-only `EVERMATTER_*` settings (or their older names), without expanding exported
-values into them, and it ignores `EVERMATTER_SERVICE_ENV` and
-`EVERMATTER_CLOUD_CELL` there. `issue-local` and `revoke` stop with exit code 2,
+only `EVERMATTER_*` settings (or their older names), and it ignores
+`EVERMATTER_SERVICE_ENV` and `EVERMATTER_CLOUD_CELL` there. `issue-local` and `revoke` stop with exit code 2,
 before they write anything, when:
 
 - that `.env` sets a `FASTMCP_HOME` other than the store in force;
@@ -2146,13 +2154,15 @@ before they write anything, when:
 
 `sessions` prints a warning in both cases and goes on. Every one of the three
 stops when that `.env` picks the shared storage (`EVERMATTER_OAUTH_STORAGE_*`)
-for a signing key that only the environment holds.
+for a signing key or a storage token that only the environment holds.
 
 Local tokens do not expire. `evermatter auth sessions` lists them with `ingress: local`; `evermatter auth revoke -- SESSION_ID`
 ends one, and exits with code 1 when the store holds no such session.
 `evermatter auth revoke --all` ends them with every other session, and names the
 store it acted on. When that store holds no record of the signing key, no session
 ends and the exit code is 1: check the key, and which store the service uses.
+When that record is damaged, no session ends either, and the message names the
+record to delete.
 A request with a local token acts as the owner and is recorded as
 `principal_kind: owner-local`; access log lines carry `ingress=local` and the
 client label, never the token. Tokens give attribution and revocation, not

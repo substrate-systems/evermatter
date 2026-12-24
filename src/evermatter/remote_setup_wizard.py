@@ -252,7 +252,7 @@ def _prompt_base_url(input_fn, print_fn, default: str) -> str:
 
 def _load_env(env_path: Path) -> None:
     """Reload `.env` into os.environ so doctor's remote checks see fresh values."""
-    env_compat.load_dotenv(env_path, override=True)
+    env_compat.load_dotenv(env_path, override=True, use_fastmcp=False)
 
 
 def run_remote_setup(

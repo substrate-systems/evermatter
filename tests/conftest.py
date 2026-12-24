@@ -580,6 +580,9 @@ def _fresh_settings_conflict_record(monkeypatch):
 def _no_installed_service_env(monkeypatch, tmp_path_factory):
     """No test reads the `service.env` of a service installed on this machine; one that needs a file names its own."""
     monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path_factory.getbasetemp() / "no-installed-service.env"))
+    # A command run in this process sets this for its own lifetime; here the lifetime is the test's.
+    monkeypatch.setenv("FASTMCP_ENV_FILE", "")
+    monkeypatch.delenv("FASTMCP_ENV_FILE")
 
 
 @pytest.fixture(autouse=True)

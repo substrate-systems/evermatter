@@ -22,6 +22,7 @@ import anyio
 
 from . import (
     env_compat,
+    fastmcp_env,
     foreground_priority,
     media_engines,
     media_jobs,
@@ -145,6 +146,8 @@ def initialize_runtime(
     from . import cloud_cell, managed_runtime, managed_stop, read_door
 
     env_compat.refuse_process_conflicts()
+    # For the processes this one starts: the file's accepted settings reach them through the environment.
+    fastmcp_env.ignore_working_folder()
     cloud_cell.resource_policy()
     launch_placement = None
     if managed_socket is not None:

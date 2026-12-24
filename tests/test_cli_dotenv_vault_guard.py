@@ -383,8 +383,8 @@ def test_a_dotenv_that_agrees_with_the_environment_is_no_conflict(
         cli.main(["auth", "revoke", "--all"])
 
 
-def test_auth_takes_only_its_own_settings_from_a_dotenv_and_expands_nothing_from_the_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_auth_takes_only_its_own_settings_from_a_dotenv_and_no_exported_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Defect: a line could carry an exported value into another setting, and set names that are not Evermatter's."""
     from evermatter import __main__ as cli
@@ -398,6 +398,7 @@ def test_auth_takes_only_its_own_settings_from_a_dotenv_and_expands_nothing_from
     service_env = os.environ["EVERMATTER_SERVICE_ENV"]
     (tmp_path / ".env").write_text(
         "EXOMEM_BASE_URL=https://memory.example/${SYNTHETIC_EXPORTED}\nSYNTHETIC_FOREIGN=1\n"
+        f"{_SENTINEL}=folder-${{SYNTHETIC_FOREIGN}}\n"
         "HTTPS_PROXY=http://proxy.example\nKB_MCP_SERVICE_ENV=/other/service.env\nEXOMEM_CLOUD_CELL=1\n",
         encoding="utf-8",
     )
@@ -405,7 +406,9 @@ def test_auth_takes_only_its_own_settings_from_a_dotenv_and_expands_nothing_from
 
     cli._load_cwd_dotenv(refuse_conflicts=True)
 
-    assert os.environ["EVERMATTER_BASE_URL"].startswith("https://memory.example/")
-    assert "exported-value" not in os.environ["EVERMATTER_BASE_URL"]
+    assert "EVERMATTER_BASE_URL" not in os.environ
+    assert os.environ[_SENTINEL] == "folder-1"
+    said = capsys.readouterr().err
+    assert "EXOMEM_BASE_URL" in said and "SYNTHETIC_EXPORTED" in said and "exported-value" not in said
     assert not {"SYNTHETIC_FOREIGN", "HTTPS_PROXY", "EVERMATTER_CLOUD_CELL"} & os.environ.keys()
     assert os.environ["EVERMATTER_SERVICE_ENV"] == service_env

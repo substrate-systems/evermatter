@@ -23,6 +23,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import fastmcp_env
 from ._hooks import evermatter_local_credentials as credentials
 
 #: The client label of the command's own session. It reaches the service's access log lines and
@@ -91,6 +92,7 @@ def _authority():
     """The local session authority and owner identity, from the environment, else from `service.env`."""
     from . import env_compat
 
+    fastmcp_env.ignore_working_folder()
     path = credentials.service_env_path()
     try:
         settings, conflicts = _read_service_env()
@@ -105,7 +107,6 @@ def _authority():
                                "values; keep one name for each setting")
         # The environment keeps what it sets, as the port lookup does; the file fills each gap.
         env_compat.apply_settings(_yield_to_chosen_store(settings), override=False)
-    ignore_working_folder()
     env_compat.promote_legacy()
     try:
         env_compat.refuse_process_conflicts(every_setting=True)
@@ -125,15 +126,6 @@ def _authority():
     return authority, identity
 
 
-def ignore_working_folder() -> None:
-    """Keep fastmcp from reading a `.env` in the current folder; call it before fastmcp loads.
-
-    fastmcp reads that file unless `FASTMCP_ENV_FILE` names another one, so a `FASTMCP_HOME` in it moved the session
-    store away from the service's. A `FASTMCP_ENV_FILE` that is already set stays, as the caller's own choice.
-    """
-    os.environ.setdefault("FASTMCP_ENV_FILE", os.devnull)
-
-
 def take_service_store() -> str | None:
     """Find the local session store where the service does, for `evermatter auth`; call it before fastmcp loads.
 
@@ -142,6 +134,7 @@ def take_service_store() -> str | None:
     """
     from . import env_compat
 
+    fastmcp_env.ignore_working_folder()
     path, problem = credentials.service_env_path(), None
     try:
         settings, _ = _read_service_env()
@@ -150,15 +143,9 @@ def take_service_store() -> str | None:
     else:
         if settings is None and os.environ.get("EVERMATTER_SERVICE_ENV", "").strip():
             problem = f"EVERMATTER_SERVICE_ENV names {path}, which is not a file"
-    store = {name: value for name, value in (settings or {}).items() if is_store_setting(name)}
+    store = {name: value for name, value in (settings or {}).items() if env_compat.is_fastmcp_setting(name)}
     env_compat.apply_settings(_yield_to_chosen_store(store), override=False)
-    ignore_working_folder()
     return problem
-
-
-def is_store_setting(name: str) -> bool:
-    """Whether fastmcp reads this setting, in any case: its `home` holds the local session store."""
-    return name.upper().startswith("FASTMCP_")
 
 
 def store_home(settings: Mapping[str, str]) -> str | None:
@@ -189,7 +176,8 @@ def _read_chosen_file() -> dict[str, str]:
     if path is None:
         os.environ["FASTMCP_ENV_FILE"] = os.devnull  # fastmcp reads the same file when it loads
         return {}
-    return env_compat.dotenv_settings(path)[0] if path.is_file() else {}
+    # fastmcp expands this file by itself when it loads, so its values are read the same way here.
+    return env_compat.dotenv_settings(path, operator_file=True)[0] if path.is_file() else {}
 
 
 def _read_service_env():
@@ -202,7 +190,7 @@ def _read_service_env():
 
     path = credentials.service_env_path()
     # is_file() itself raises PermissionError on Python 3.11 to 3.13 when a folder on the path is closed.
-    return env_compat.dotenv_settings(path) if path is not None and path.is_file() else (None, ())
+    return env_compat.dotenv_settings(path, operator_file=True) if path is not None and path.is_file() else (None, ())
 
 
 def _store_message(error: BaseException) -> str:

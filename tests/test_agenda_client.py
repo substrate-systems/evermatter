@@ -728,11 +728,33 @@ def test_the_folder_cannot_combine_its_storage_with_an_exported_signing_key(else
                    elsewhere("auth", "sessions", **OWNER, EVERMATTER_OAUTH_STORAGE_URL="http://127.0.0.1:9/v1")):
         assert result.returncode == 2 and "EVERMATTER_OAUTH_STORAGE" in result.stderr, result
         assert "synthetic" not in result.stderr
+    # A folder with a key of its own must not get the exported storage token either.
+    _dotenv(tmp_path, storage[0], storage[2], "EVERMATTER_JWT_SIGNING_KEY=folder-key")
+    keyless = {name: value for name, value in OWNER.items() if name != "EVERMATTER_JWT_SIGNING_KEY"}
+    refused = elsewhere("auth", "sessions", **keyless, EVERMATTER_OAUTH_STORAGE_TOKEN="synthetic-token")
+    assert refused.returncode == 2 and "storage token" in refused.stderr, refused
     # With the key beside it the folder describes one deployment: the command gets as far as the storage.
     _dotenv(tmp_path, *storage, "EVERMATTER_JWT_SIGNING_KEY=synthetic-signing-root")
-    without_key = {name: value for name, value in OWNER.items() if name != "EVERMATTER_JWT_SIGNING_KEY"}
-    reached = elsewhere("auth", "sessions", **without_key)
+    reached = elsewhere("auth", "sessions", **keyless)
     assert reached.returncode == 1 and "session authority unavailable" in reached.stderr, reached
+
+
+@pytest.mark.parametrize("damage", [b"{", b'{"value": {"__encrypted_data__": "x", "__encryption_version__": 1}}'],
+                         ids=["no JSON", "no record"])
+def test_a_damaged_generation_record_stops_revoke_all_and_names_the_repair(damage, elsewhere, tmp_path):
+    from fastmcp import settings
+
+    _dotenv(tmp_path, "# no store")
+    issued = _issue(elsewhere, tmp_path)
+    assert issued.returncode == 0, issued.stderr[-2000:]
+    [record] = (settings.home / "oauth-sessions").glob("*generations*/*.json")
+    record.write_bytes(damage)
+    stopped = elsewhere("auth", "revoke", "--all", **OWNER)
+    assert (stopped.returncode, stopped.stdout) == (1, ""), stopped
+    assert f"delete the file {record}" in stopped.stderr, stopped.stderr
+    record.unlink()
+    listed = json.loads(elsewhere("auth", "sessions", "--json", **OWNER).stdout)["sessions"]
+    assert [row["status"] for row in listed] == ["generation_revoked"]
 
 
 @pytest.mark.parametrize("line", ["export FASTMCP_HOME={}", "fastmcp_home={}", "FASTMCP_HOME={}"])

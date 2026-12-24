@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from typing import NamedTuple, TypeVar
 
 log = logging.getLogger(__name__)
@@ -44,6 +44,14 @@ IMPORT_NAMES = ("evermatter", "exomem", "kb_mcp")
 # nosemgrep: ep-word-set -- the closed set is stated in the comment above
 PLACEMENT_SETTINGS = frozenset({"VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT"})
 
+#: The names a `.env` in the working folder may take from the process environment: a path below the user's own folder
+#: needs one of them, and each holds a folder that the operating system or the login sets, never a secret.
+# nosemgrep: ep-word-set -- closed by the operating systems' own variables, not a customer's vocabulary
+HOME_NAMES = (
+    "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+)
+
 
 class Conflict(NamedTuple):
     """One source sets `alias` (an EXOMEM_ name) and `canonical` to different values."""
@@ -53,6 +61,8 @@ class Conflict(NamedTuple):
 
 
 _advised = False
+# The lines of a `.env` already named as left out: several readers of one process read the same file.
+_left_out_reported: set[tuple[str, str, str]] = set()
 # The process environment's conflicts, kept because promotion removes the alias
 # that held one side: the entry point refuses a placement conflict from here.
 _process_conflicts: list[Conflict] = []
@@ -350,20 +360,87 @@ def refuse_placement_conflicts_across(sources: Iterable[Mapping[str, str]], *, s
         )
 
 
-def dotenv_settings(
-    dotenv_path: str | os.PathLike[str] | None = None, *, interpolate: bool = True,
-) -> tuple[dict[str, str], list[Conflict]]:
-    """The values a `.env` file sets, renamed into `EVERMATTER_X`, with the file's own conflicts.
+def read_dotenv(
+    dotenv_path: str | os.PathLike[str] | None = None, *, operator_file: bool = False,
+) -> tuple[dict[str, str | None], dict[str, str]]:
+    """The values a `.env` file sets, under the names it uses, and each setting left out with the name it lacks.
 
-    Without `interpolate`, a `${NAME}` in a value stays as written: no exported value enters a setting.
+    One rule for every command and server. A `${NAME}` takes its value from the lines above it in the same file, and
+    from the process environment only for `HOME_NAMES`. A line that needs another name is left out: a file in a
+    working folder must not carry an exported secret into a setting, and every reader must read one value from it.
+
+    `operator_file` is for a file that the operator installed or named, never the working folder's: its values may
+    take any name from the environment, as python-dotenv expands them.
 
     The caller passes a trusted path: one that `dotenv_guard` checked, or the installer's `service.env`, which
     `agenda_session` reads.
     """
     import dotenv
+    from dotenv.main import DotEnv
+    from dotenv.variables import Variable, parse_variables
 
-    renamed, conflicts = rename_settings(dotenv.dotenv_values(dotenv_path, interpolate=interpolate))
-    return {name: value for name, value in renamed.items() if value is not None}, conflicts
+    path = dotenv_path or dotenv.find_dotenv()
+    if operator_file:
+        return dict(dotenv.dotenv_values(path)), {}
+    values: dict[str, str | None] = {}
+    left_out: dict[str, str] = {}
+    known = {name: value for name in HOME_NAMES if (value := os.environ.get(name))}
+    # Line by line, as python-dotenv resolves them: a name means the last line above that sets it.
+    for name, value in DotEnv(path, interpolate=False, encoding="utf-8").parse():
+        parts = [] if value is None else list(parse_variables(value))
+        lacking = next((part.name for part in parts
+                        if isinstance(part, Variable) and part.name not in known and part.default is None), None)
+        if lacking is None:
+            values[name] = None if value is None else "".join(part.resolve(known) for part in parts)
+            if values[name] is not None:
+                known[name] = values[name]
+            left_out.pop(name, None)
+        else:
+            left_out[name] = left_out.get(lacking, lacking)
+    return values, left_out
+
+
+def dotenv_settings(
+    dotenv_path: str | os.PathLike[str] | None = None, *, operator_file: bool = False,
+    only: Container[str] | None = None,
+) -> tuple[dict[str, str], list[Conflict]]:
+    """`read_dotenv`, renamed into `EVERMATTER_X`, with the file's own conflicts.
+
+    It names each setting left out on stderr, once per process; with `only`, it returns and names just those settings.
+    """
+    values, left_out = read_dotenv(dotenv_path, operator_file=operator_file)
+    renamed, conflicts = rename_settings(values)
+    for name, lacking in left_out.items():
+        if only is None or emitted_name(name) in only:
+            _report_left_out(dotenv_path, name, lacking)
+    return {
+        name: value for name, value in renamed.items()
+        if value is not None and (only is None or name in only)
+        # That name would send fastmcp to a file that this reader never sees.
+        and (operator_file or name.upper() != "FASTMCP_ENV_FILE")
+    }, conflicts
+
+
+def _report_left_out(path: str | os.PathLike[str] | None, name: str, lacking: str) -> None:
+    """Say on stderr which setting is not taken and which name it lacks; never a value."""
+    if (notice := (os.fspath(path or ""), name, lacking)) in _left_out_reported:
+        return
+    _left_out_reported.add(notice)
+    print(
+        f"warning: the .env line for {_shown(name)} is left out: it needs {_shown(lacking)}, which no line above it "
+        "sets. A .env takes only home-folder names from the environment. Write the value into the file, or export "
+        f"{_shown(name)} itself",
+        file=sys.stderr,
+    )
+
+
+def _shown(name: str) -> str:
+    return name if name.isidentifier() else "a name that is not a plain word"
+
+
+def is_fastmcp_setting(name: str) -> bool:
+    """Whether fastmcp reads this setting, in any case: its `home` holds the local session store."""
+    return name.upper().startswith("FASTMCP_")
 
 
 def apply_settings(settings: Mapping[str, str], *, override: bool) -> bool:
@@ -378,6 +455,7 @@ def apply_settings(settings: Mapping[str, str], *, override: bool) -> bool:
 
 def load_dotenv(
     dotenv_path: str | os.PathLike[str] | None = None, *, override: bool = False, use_placement: bool = True,
+    use_fastmcp: bool = True,
 ) -> bool:
     """Load a `.env` file after renaming its alias names, so only `EVERMATTER_X` reaches the environment.
 
@@ -386,8 +464,11 @@ def load_dotenv(
     `EVERMATTER_X` would; without it, an exported value stays. A placement conflict
     inside the file raises `SettingsConflict`. A managed worker already has
     its placement from the supervisor, so it only applies other settings here.
+    A command, unlike a server, leaves out fastmcp's own settings.
     """
     settings, conflicts = dotenv_settings(dotenv_path)
+    if not use_fastmcp:
+        settings = {name: value for name, value in settings.items() if not is_fastmcp_setting(name)}
     if not use_placement:
         settings = {name: value for name, value in settings.items()
                     if not name.startswith(CANONICAL_PREFIX) or name[len(CANONICAL_PREFIX):] not in PLACEMENT_SETTINGS}

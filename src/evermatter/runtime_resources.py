@@ -169,7 +169,7 @@ def preload_local_dotenv_policy() -> None:
     from .env_compat import dotenv_settings
 
     # Its conflicts are settled where the full file loads: this reads resource tunables only.
-    values, _ = dotenv_settings(dotenv_path)
+    values, _ = dotenv_settings(dotenv_path, only=_RESOURCE_POLICY_ENV)
     for name in _RESOURCE_POLICY_ENV:
         value = values.get(name)
         if value is not None:
