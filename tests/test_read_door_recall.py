@@ -431,14 +431,23 @@ def test_a_name_of_no_page_is_let_go_and_any_other_one_needs_the_record_of_its_p
 def test_a_plain_value_of_a_row_leaves_with_its_collection(block, rows):
     """Catches a right engine that loses the command after a save, because the owner of a collection named a field of
     plain texts ``to``, and a page that leaves because a row spells it."""
-    ref, spelled = f"evermatter://memory/{FLEET}", ["Knowledge Base/Notes/other.md", HIDDEN, "[[Other]]"]
-    values = [{"to": text} for text in ("The far quay", *spelled)]
-    entry = {"collection": {"ref": ref}, "units": {"from": "nmi"}, rows: [{"ref": ref, "values": row} for row in values]}
-    named = ["The far quay", "nmi", *spelled, "The near quay"]
-    for path, unit, own in (("Knowledge Base/Records/fleet.md", FLEET, named[:2]), ("Knowledge Base/Notes/new.md", NEW, [])):
+    ref, spelled = f"evermatter://memory/{FLEET}", [
+        "Knowledge Base/Notes/other.md", "Knowledge Base/Notes/other", "Notes/other.md", HIDDEN, "exomem://vault/Notes/other",
+        "[[Other]]", "[[Notes/Other]]"]
+    plain = ["The far quay", "Quay / north", "n/a", "https://harbour.example/tides"]
+
+    def entry(*texts):
+        listed = [{"ref": ref, "values": {"to": text}} for text in texts]
+        return {block: {"entries": [{"collection": {"ref": ref}, "units": {"from": "nmi"}, rows: listed}]}}
+
+    named = [*plain, "nmi", *spelled, "The near quay"]
+    for path, unit, own in (("Knowledge Base/Records/fleet.md", FLEET, named[:5]), ("Knowledge Base/Notes/new.md", NEW, [])):
         lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
-            "served", None, {block: {"entries": [entry]}}, records=[{"path": path, "unit": unit}]))
+            "served", None, entry(*plain, *spelled), records=[{"path": path, "unit": unit}]))
         assert [name for name in named if lets_go(name)] == own
+        # Beside an earlier map, a second answer decides on such a value.
+        found = compare(mcp(packet()), mcp(packet(**entry(*plain))), ([EARLIER], []), recall=True, lets_go=lets_go)
+        assert (found.verdict, "governance" in found.classes) == (("worker_behind", False) if own else ("differs", True))
 
 
 def test_the_state_of_the_vault_names_no_page(tmp_path):
@@ -449,6 +458,8 @@ def test_the_state_of_the_vault_names_no_page(tmp_path):
     assert (in_force["roles_source"], in_force["conventions_source"]) == ("shipped", "shipped")
     generation = {"freshness_key": "pages 7", **in_force, "shared_key": "Knowledge Base/Notes/other.md"}
     assert reply_judge.only_named({"generation": generation}, {}) == ["Knowledge Base/Notes/other.md"]
+    entry = {"ref": NEW, "roles_source": "Harbour rules", "frontmatter": {"conventions_source": "Quay rules"}}
+    assert reply_judge.only_named({"map": {"items": [entry]}}, {}) == [NEW, "Harbour rules", "Quay rules"]
     # Another registry is still a difference, though not one in what a caller may see.
     mine, its = (packet(generation={**in_force, "roles_source": source}) for source in ("shipped", "vault"))
     found = compare(mcp(mine), mcp(its), ([], []), recall=True, lets_go=LETS_GO)

@@ -26,7 +26,8 @@ import httpx
 
 from . import read_door
 
-#: How many copies the door may hold at a time. A copy lasts as long as the worker takes to answer its request.
+#: How many copies of recalls the door may hold at a time, and how many of all other reads. A copy lasts as long as the
+#: worker takes to answer its request, and a recall may wait for its turn after that.
 COPIES = 8
 #: How many times longer than the last one took the next read waits that the worker answers only for a comparison: a
 #: served one of its command, or a shadowed recall, for which it may build a whole map. So the first take at most a
@@ -213,7 +214,8 @@ class DoorUpstream:
         #: The requests a door last asked copies of. They count while no door is ready, too.
         self._shadowed = read_door.Routes()
         self._shadows = False
-        self._copies: set[asyncio.Task[None]] = set()
+        #: The copies that are under way, each with its command.
+        self._copies: dict[asyncio.Task[None], str] = {}
         #: The shadowed reads that no door saw, by command and reason, until the next copy tells the door.
         self._unasked: Counter[tuple[str, str]] = Counter()
         #: The shadow's own rest of each command. Its copies go to no caller, so after it any number of them may try.
@@ -369,8 +371,8 @@ class DoorUpstream:
         kept = [pair for pair in headers if pair[0].lower() != b"content-length"]
         request = functools.partial(httpx.Request, scope["method"], self._client.base_url.copy_with(raw_path=target))
         task = asyncio.create_task(self._compare(copy, request, kept, ask_worker))
-        self._copies.add(task)
-        task.add_done_callback(self._copies.discard)
+        self._copies[task] = copy.command
+        task.add_done_callback(lambda ended: self._copies.pop(ended, None))
         return task
 
     def _missed(self, copy: Copy, reason: str) -> None:
@@ -389,7 +391,8 @@ class DoorUpstream:
             return RESTING
         if not self._shadows:
             return "door_not_ready"
-        return "slots" if len(self._copies) >= COPIES else None
+        recall = command == read_door.RECALL
+        return "slots" if sum((held == read_door.RECALL) is recall for held in self._copies.values()) >= COPIES else None
 
     async def _compare(
         self, copy: Copy, request: Callable[..., httpx.Request], headers: list[tuple[bytes, bytes]],

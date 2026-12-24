@@ -57,7 +57,8 @@ FINISH_SECONDS = (max(map(read_door.budget_ms, read_door.COMMANDS)) + read_door.
 LEAVE_SECONDS = STOP_SECONDS - 0.3
 
 
-#: How many replies wait for the worker's answer at most: the copies that the ingress sends at a time, and one sample.
+#: How many replies wait for the worker's answer at most: the copies of recalls that the ingress sends at a time, and one
+#: sample.
 HELD_REPLIES = 9
 
 
@@ -461,7 +462,9 @@ class Gate:
         stand in for the one that answered. The notice of failed saves is judged apart. When the first two differed in
         it, the engine answers once more for that alone, so that both were asked twice. Only a commit since then puts a
         new reply of the engine's in the place of the first. The ingress makes such a second read wait for its turn
-        (``read_door_ingress.MAP_PAUSE``), and the first reply waits here.
+        (``read_door_ingress.MAP_PAUSE``), and the first reply waits here. When a commit came meanwhile, or this process
+        never had that reply, two equal ones say nothing of it: an engine that was wrong may be right by now. Such a read
+        counts as not compared (``read_door_shadow.FIRST_REPLY_GONE``). Two that differ still count.
         """
         from . import media_brakes, read_door_serve, read_door_shadow, reply_judge, vault
 
@@ -515,6 +518,12 @@ class Gate:
                             compared = dataclasses.replace(compared, notice=read_door_shadow.told_of_saves(
                                 worker.body, self._body(newer) if later.served else None))
                     compared = read_door_shadow.settled(compared, moved=moved, marked=marks is not None, again=again)
+            earlier = None
+            if first is not None and held is None and compared is not None and compared.verdict == "same":
+                earlier = DOOR.shadow.compared(first)
+            gone = earlier is not None and read_door_shadow.WORKER_BEHIND in (earlier.verdict, *earlier.classes)
+            if gone:
+                compared = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
             wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
                 compared.verdict, compared.classes)
             doubted = first is not None and first == DOOR.doubted
@@ -523,7 +532,7 @@ class Gate:
             if confirmed:  # before anything that can fail here
                 DOOR.withdraw(command, wrong)
             # When the first copy's row stands, it says that the read was not compared, or that the served reply was wrong.
-            stands = first is not None and (
+            stands = first is not None and not gone and (
                 compared is None or compared.verdict not in read_door_shadow.JUDGED or doubted and not confirmed)
             if stands:
                 pass

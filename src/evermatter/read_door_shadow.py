@@ -120,6 +120,9 @@ TOLD_APART = "told_apart"
 #: The verdict on two recalls that differ while the worker served the map of an earlier build (``read_door.BEHIND``). It
 #: stands only when the worker could not answer without that map either.
 WORKER_BEHIND = "worker_behind"
+#: The verdict on such a recall when the second replies are equal and nobody judged the first one: a new process of the
+#: door no longer has it, or a commit came since. The engine that gave the first may have been wrong and be right by now.
+FIRST_REPLY_GONE = "first_reply_gone"
 #: Those of them after which a second read decides.
 _ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, TOLD_APART, WORKER_BEHIND)
 #: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files, and on a recall
@@ -552,7 +555,7 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool) -> Co
     if moved and (notice or verdict in ("differs", WORKER_BEHIND)):
         return Compared(STORE_MOVED, classes)
     if notice and verdict != "differs" and (notice == NOTICE_UNKNOWN or not again):
-        return Compared(notice, classes)
+        return Compared(notice, (*classes, WORKER_BEHIND) if verdict == WORKER_BEHIND else classes)
     if notice == NOTICE_DIFFERED and again:
         # The name of an excuse stands for the classes that it explains.
         verdict, classes = "differs", (NOTICE, *(classes if verdict in JUDGED else (verdict,)))
@@ -745,6 +748,12 @@ class Shadow:
                             for cls in ("", *json.loads(classes or "[]"))]
             self._connection.executemany("DELETE FROM reads WHERE id = ?", [row[:1] for row in old])
         return counted
+
+    def compared(self, copy: str) -> Compared | None:
+        """What the row of this copy says, if there is one."""
+        with self._lock:
+            row = self._connection.execute("SELECT verdict, classes FROM reads WHERE copy = ?", (copy,)).fetchone()
+        return None if row is None or row[0] is None else Compared(row[0], tuple(json.loads(row[1] or "[]")))
 
     def withdrawn(self) -> dict[str, dict[str, Any]]:
         """The commands that a door of this release gave back to the worker: where a served reply was wrong, and since

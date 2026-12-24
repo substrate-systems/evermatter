@@ -573,8 +573,9 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+@pytest.mark.parametrize("apart", [False, True], ids=["of_a_lead", "of_a_page_that_nothing_names"])
 def test_a_page_that_is_served_brings_what_keeps_going_wrong_with_it(
-    vault_root, engine, tmp_path, packets, register, monkeypatch,  # noqa: F811
+    vault_root, engine, tmp_path, packets, register, monkeypatch, apart,  # noqa: F811
 ):
     """An agent that is not told of the earlier tries starts the same one again."""
 
@@ -587,28 +588,41 @@ def test_a_page_that_is_served_brings_what_keeps_going_wrong_with_it(
         }
 
     path = f"{LEDGER}/_collection.md"
-    register(path, ledger("Beacon ledger", "claims:\n  terms: [beacon fuel, night watch, seal tally, gull census]\n", "a1"))
-    monkeypatch.setattr(due_state, "recurrence_view", lambda _root, _sees=None, payload=None: [
+    register(path, ledger("Beacon ledger", "claims:\n  terms: [beacon fuel, night watch]\n", "a1"))
+    groups = [
         group("lantern-oil-mix", "Lantern oil mix", 3, "2026-09-02"),
         group("wick-trimming", "It's a \"wick\"", 4, None, regressed=True, latest_settled="2026-08-31"),
         group("beacon-schedule", "", 4, "2026-09-04"),
         group("never-served", "Never served", 9, "2026-09-05"),
         group("not-served-either", "The ledger's own", 1, "2026-08-30", collection=path),
-    ])
-    pages = LAMP | {f"{NOTES}/not-served-either.md": page("Not served either", "Nobody looked at it since.\n")}
+    ]
+    unnamed = ["not-served-either"]
+    if apart:
+        # A group is told as well when its collection leads. Python compares names alone, so a note stands here for the
+        # collection: one that the turn's words reach is in the turn slice, and a page of the slice brings no group.
+        leads = {"spare-tin": "lantern-oil-mix", "blunt-knife": "wick-trimming", "torn-rota": "beacon-schedule"}
+        groups = [group(name, "", 4, "2026-09-04", collection=f"{NOTES}/{lead}.md") for name, lead in leads.items()]
+        unnamed = [*leads]
+    monkeypatch.setattr(due_state, "recurrence_view", lambda _root, _sees=None, payload=None: groups)
+    pages = LAMP | {
+        f"{NOTES}/{name}.md": page(name.replace("-", " ").capitalize(), "Nobody looked at it since.\n") for name in unnamed
+    }
     served = same_parts(vault_root, engine, tmp_path, packets, pages, (
         "lantern oil mix",
         "How much beacon fuel did the night watch burn?",
         "What are the Cargo Sled constraints?",
         *({"turn": "Who trims the wick of the lantern, and on which night is the beacon lit?", "max_chars": most}
           for most in (900, 1200, 1500, 6000)),
-        {"turn": "Where is the seal tally of the gull census?", "max_chars": 6000},
     ))
     blocks = [packet.get("recurrence") for packet in served]
-    assert None in blocks and any(block and len(block["items"]) == 2 for block in blocks)
-    assert any(block and (block["overflow_refs"] or block["omitted"]) for block in blocks)
-    # The last turn serves the ledger, and with it the group of a page that nothing else in the reply names. `same_parts`
-    # asks whether the door knows that page, and it knows it only from the engine's record of the group.
-    rest = dict(served[-1])
-    assert [item["ref"] for item in rest.pop("recurrence")["items"]] == [f"{NOTES}/not-served-either.md"]
-    assert "not-served-either" not in json.dumps(rest)
+    if not apart:
+        assert None in blocks and any(block and len(block["items"]) == 2 for block in blocks)
+        assert any(block and (block["overflow_refs"] or block["omitted"]) for block in blocks)
+        return
+    # `same_parts` asks whether the door knows each page that a reply names. It knows these only from the engine's record of
+    # the group, as long as nothing else in the reply names them.
+    told = [(item["ref"], json.dumps({**packet, "recurrence": None}))
+            for packet, block in zip(served, blocks, strict=True) if block for item in block["items"]]
+    assert told, [(packet["budget"], [lead["source_ref"] for lead in packet["task_context"]["candidates"]]) for packet in served]
+    assert {ref for ref, _ in told} <= {f"{NOTES}/{name}.md" for name in unnamed}
+    assert any(ref not in rest for ref, rest in told), [ref for ref, _ in told]

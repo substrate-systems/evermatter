@@ -872,7 +872,7 @@ def recalled(halves, monkeypatch):
     (False, [LATER], (200, LATER), {"same": 1}),
     (False, [DROPPED], (200, LATER), {"differs": 1}),
     (False, [LATER], (500, b""), {"worker_behind": 1}),
-    (True, [DROPPED, LATER], (200, LATER), {"same": 1}),
+    (True, [DROPPED, LATER], (200, LATER), {"first_reply_gone": 1}),
     (True, [LATER, DROPPED], (200, LATER), {"differs": 1}),
     (True, [LATER, None], (200, LATER), {"worker_behind": 1}),
 ], ids=["equal", "a first reply that was wrong", "no worker", "equal after a commit", "wrong after a commit",
@@ -894,6 +894,25 @@ def test_a_recall_beside_an_earlier_map_is_judged_by_the_worker_without_that_map
     assert asked.endswith(b" anew"), "the worker is told to answer without its map"
     assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
     assert DOOR._held == {}, "no reply stays in this process"
+
+
+@pytest.mark.parametrize(("notice", "door", "again", "verdict"), [
+    ({}, [False, True], 200, "first_reply_gone"), ({}, [False, False], 200, "differs"), ({}, [False, True], 500, "worker_behind"),
+    ({"save_notice": ONE_FAILED}, [False, True], 200, "first_reply_gone"),
+], ids=["equal", "wrong again", "no worker", "equal, and the first two told of failed saves differently"])
+def test_a_first_reply_that_a_new_door_never_had_is_not_judged_by_the_second(recalled, monkeypatch, notice, door, again, verdict):
+    """Catches an engine whose old cache a restart of the door cleared, so that nobody ever hears of its wrong reply."""
+    def said(refs, *, stale=False, **more):
+        return mcp({**RECALL, **more, "map": {"stale": stale, "items": [{"ref": ref} for ref in refs]}})
+
+    marks, right = [[read_door.mark({"kind": read_door.BEHIND})], []], said([MOORINGS, FOG], **notice)
+    monkeypatch.setattr(DOOR.link, "marks", lambda copy: marks.pop(0))
+    monkeypatch.setattr(DOOR, "hold", lambda copy, served: None)
+    recalled.answers(*(right if as_the_worker else said([FOG]) for as_the_worker in door))
+    recalled.again = again, right if again == 200 else b""
+    asyncio.run(recalled.read(reply=said([MOORINGS], stale=True, **notice), tool="recall_context"))
+    rows = recalled.shadow._connection.execute("SELECT verdict, blocks, request IS NOT NULL FROM reads").fetchall()
+    assert rows == [(verdict, verdict == "differs", True)] and len(recalled.repeats) == 1
 
 
 def test_recalls_after_a_save_wait_for_their_turn_and_are_all_compared(recalled, monkeypatch):
@@ -1214,14 +1233,20 @@ def test_the_canarys_reads_are_compared_and_never_counted_as_the_owners(halves):
 
 
 def test_no_copy_goes_out_while_the_door_is_away_or_full(halves):
+    """Catches a comparison that no read gets any more while the recalls after a save wait for their turn."""
+    def full_of(command):
+        halves.upstream._copies.clear()
+        halves.upstream._copies.update(
+            {asyncio.create_task(asyncio.sleep(0)): command for _ in range(read_door_ingress.COPIES)})
+
     async def scenario():
         halves.upstream.advertise(None, None)
         assert await halves.read() == "door_not_ready"
         halves.upstream.advertise(None, DOOR.shadowed)
-        halves.upstream._copies.update(asyncio.create_task(asyncio.sleep(0)) for _ in range(read_door_ingress.COPIES))
-        assert await halves.read() == "slots"
-        halves.upstream._copies.clear()
-        await halves.read()
+        full_of("read_memory")
+        assert await halves.read() == "slots" and halves.upstream._unseen(read_door.RECALL) is None
+        full_of(read_door.RECALL)
+        assert halves.upstream._unseen(read_door.RECALL) == "slots" and await halves.read() is None
 
     asyncio.run(scenario())
     assert {why: part["count"] for why, part in halves.counted()["handed_back"].items()} == {"door_not_ready": 1, "slots": 1}
