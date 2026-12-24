@@ -35,6 +35,7 @@ pub fn restore(
     require(text == NO_OVERRIDE || after.grammar.reads_any_text() || after.render()? == text, PageUnported)?;
     check(&registry.check, &held.overlay, &after)?;
     held.overlay.keeps_owner_values(&after)?;
+    after.admits_restored(&held.overlay)?;
 
     let saving = Saving { request, registry, held, operation: "restore", why, text: text.to_owned(), after: &after };
     saving.plan(store, inputs, |saved| Ok(answer(registry, held, &after, why, given, saved)))

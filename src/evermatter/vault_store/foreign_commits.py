@@ -276,10 +276,12 @@ def _follow_rows(conn: Connection, followed: _Followed) -> None:
     if mixed is not None and mixed[0] > followed.seen.commits:
         for (transition,) in conn.execute(
                 "SELECT transition_id FROM txns WHERE txn_id > ? ORDER BY txn_id", (followed.txn,)).fetchall():
-            # Tokens rise with time, so a new result is among the last. A row that this process saved has none.
+            # Tokens rise with time, so a new result is among the last. A row that this process saved has none. The result
+            # of many rows names their one transition as its first.
             result = conn.execute(
                 "SELECT value FROM store_meta WHERE key > ? AND key < ? "
-                "AND json_extract(value, '$.terminal.leaf_result.audit_correlation') = ? ORDER BY key DESC LIMIT 1",
+                "AND coalesce(json_extract(value, '$.terminal.leaf_result.audit_correlation'), "
+                "json_extract(value, '$.terminal.leaf_result.first_transition')) = ? ORDER BY key DESC LIMIT 1",
                 (RESULT, RESULT + "~", transition)).fetchone()
             for intent in json.loads(result[0])["intents"] if result else []:
                 if "row_saved" in intent:

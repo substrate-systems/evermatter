@@ -102,6 +102,12 @@ turn. A covered ledger is not read again until the session moves its workflow.
 A session that never prepared a candidate never reads it, and an unreachable
 door leaves the turn as it was.
 
+File check (Claude Code, `balanced` and `maximal`; `_FileCheck`). At every Stop the hook also reads what the
+main and the helper transcripts gained. Files that a finished helper or the reply names, and nothing proves
+kept, are named in one reminder, at most twice each, whatever else the turn saved. Files that only the reply names
+continue a turn at most once per capture-reminder cooldown, and those that wait come together. The check runs after
+the two others are decided and only until a fixed time, and the next Stop goes on where it ended.
+
 Native-MCP activation mode (`EVERMATTER_RETRIEVE_INJECT=mcp`, or the explicit
 `--activation-mode mcp`) disables both external inspection paths, including
 credential resolution. Transcript-based record detection and local episode
@@ -128,10 +134,16 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import MutableMapping
+from collections.abc import Iterable, Iterator, MutableMapping
+from contextlib import suppress
+from datetime import datetime
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
+
+#: When this process started, as near as every system tells: the processor time that it used so far lies before now.
+_STARTED = time.monotonic() - time.process_time()
 
 # The server-name token that marks an Evermatter tool; a host fixes it, a vault does not. A host
 # builds tool names from the server key or the connector name, and a connector carries the product's
@@ -619,6 +631,58 @@ def _result_payloads(content: object) -> list[dict]:
     return payloads
 
 
+# nosemgrep: ep-word-set -- field names and values of the server's upload replies, a closed protocol
+_PROOF_MARKS = ("upload-", "handoff_prepared", "stored_path")
+
+
+def _nested(value: object) -> Iterator[object]:
+    """Every value inside a JSON value, itself included, in order."""
+    waiting = [value]
+    while waiting:
+        value = waiting.pop()
+        yield value
+        if isinstance(value, (dict, list)):
+            waiting.extend(reversed(value.values() if isinstance(value, dict) else value))
+
+
+#: Where a JSON object with a key can start. A script or a style sheet is full of other braces.
+_OBJECT_START = re.compile(r'\{\s*"')
+
+
+def _reply_objects(result: object) -> Iterator[dict]:
+    """Every JSON object in a tool result, also one that a shell printed between other text."""
+    for value in _nested(result):
+        if isinstance(value, dict):
+            yield value
+        elif isinstance(value, str) and any(mark in value for mark in _PROOF_MARKS):
+            decoder, start = json.JSONDecoder(), _OBJECT_START.search(value)
+            while start:
+                try:
+                    found, end = decoder.raw_decode(value, start.start())
+                    yield from _reply_objects(found)
+                except (ValueError, RecursionError):
+                    end = start.start() + 1
+                start = _OBJECT_START.search(value, end)
+
+
+def _issued_tickets(reply: object) -> set[str]:
+    """The names of the upload tickets that a reply only issued, `""` for one without a name."""
+    issued = [found for found in _reply_objects(reply) if found.get("handoff_status") == "handoff_prepared"]
+    return {str(row.get("status") or "") for row in _nested(issued) if isinstance(row, dict)}
+
+
+def _proofs(result: object) -> Iterator[str]:
+    """What a tool result proves saved: the digest of a stored file, or the ticket whose answer names the kept page."""
+    for found in _reply_objects(result):
+        if found.get("stored_path") and found.get("hash"):
+            yield str(found["hash"])
+        elif str(found.get("status")).startswith("upload-") and "send" not in found and any(
+            part.get("ref") or part.get("page") or part.get("cite") or part.get("state") == "already_stored"
+            for part in (found, found.get("receipt")) if isinstance(part, dict)
+        ):
+            yield found["status"]
+
+
 def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
     """Return (assistant_text, tool calls) for the latest turn from the JSONL
     transcript. Walks backward, stopping at the human message that began the turn
@@ -638,8 +702,12 @@ def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
     completed_codex_tool_ids: set[str] = set()
     saved_to_vault: set[str] = set()
     shell_failed_ids: set[str] = set()
+    tickets: dict[str, set[str]] = {}
+    proven: set[str] = set()
 
     def observe_result(call_id: str, content: object) -> None:
+        proven.update(_proofs(content))
+        tickets[call_id] = _issued_tickets(content)
         for result in _result_payloads(content):
             if _refusal_payload(result):
                 failed_tool_ids.add(call_id)
@@ -678,6 +746,7 @@ def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
             )
         elif typ in {"function_call_output", "custom_tool_call_output"}:
             call_id = str(record.get("call_id") or "")
+            proven.update(_proofs(record.get("output")))
             if call_id and _exit_code_failed(record.get("output")):
                 shell_failed_ids.add(call_id)
             result = _codex_call_result(record.get("output"))
@@ -738,6 +807,10 @@ def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
     for tool in tools:
         tool_id = tool["id"]
         tool["saved_to_vault"] = bool(tool_id and tool_id in saved_to_vault)
+        # A stored file's row names no ticket: it is a save of this turn all the same.
+        tool["unsent_ticket"] = bool(tickets.get(tool_id)) and not any(
+            proof in tickets[tool_id] or not proof.startswith("upload-") for proof in proven
+        )
         if tool.get("requires_confirmed_output") and _tool_commands(tool):
             # Shell output carries exit codes, not the connector `Output:` JSON,
             # and no code means the command was still running: not a failure.
@@ -765,8 +838,8 @@ def _operation_of(arguments: dict) -> str:
 
 
 def _successful_kb_write(tool: dict) -> bool:
-    """Whether one observed tool call completed a real KB mutation."""
-    if tool.get("failed"):
+    """Whether one observed tool call completed a real KB mutation. An upload ticket that nothing used is none."""
+    if tool.get("failed") or tool.get("unsent_ticket"):
         return False
     name = str(tool.get("name") or "").lower()
     if not re.search(_KB_SERVER, name, re.I):
@@ -1501,11 +1574,11 @@ def _pending_reminder_path(session_id: str) -> Path:
     return _hook_home() / ".cache" / "exomem-nudge" / f"pending_{digest}"
 
 
-def _defer_reminder(session_id: str) -> bool:
-    """Leave the reminder for the session's next prompt; False if the marker cannot be written."""
+def _defer_reminder(session_id: str, reason: str) -> bool:
+    """Leave `reason` for the session's next prompt; False if the marker cannot be written."""
     try:
         _state_core().write_nudge_file(
-            _pending_reminder_path(session_id), str(time.time()).encode("utf-8")
+            _pending_reminder_path(session_id), reason.encode("utf-8")
         )
     except Exception:  # noqa: BLE001 — the caller blocks the stop instead
         return False
@@ -1539,14 +1612,14 @@ def _capture_reason(reason: str) -> str:
     return reason
 
 
-def deferred_reminder() -> str:
-    """The reminder text the prompt hook adds for a deferred reminder, logged as delivered.
+def deferred_reminder(reason: str) -> str:
+    """The text the prompt hook adds for a deferred `reason`, logged as delivered.
 
     Public because `evermatter_retrieve_nudge.py` loads this module for it: the wording and
-    its log row live here, once.
+    its log row live here, once. A marker that an older hook left holds only a time.
     """
     _log("", "delivered")
-    return _capture_reason(REMINDER_SHORT)
+    return _capture_reason(reason if reason.startswith("[Evermatter") else REMINDER_SHORT)
 
 
 #: The first Claude Code release whose changelog lists `additionalContext` on Stop.
@@ -1582,6 +1655,277 @@ def stop_output(reason: str, *, feedback: bool) -> dict:
 #: Whether this run has printed a Stop reply. Antigravity reads an empty reply as invalid JSON, so `main`
 #: prints `{}` (allow the stop) when nothing else was printed.
 _replied = False
+
+
+FILE_CHECK = (
+    "[Evermatter file check] Files written for this work and not proven kept: {files}. All of them: {place}. "
+    "Keep each one that the work rests on, as saving_without_asking says: upload_files, eight per call, as source, or "
+    "evidence for proof. Then send them as the evermatter skill's references/upload-block.md says: pasted text or a "
+    "ticket alone keeps no file. Skip scratch, program code, secrets and files the user already had. Keep outside pages and "
+    "papers that a conclusion cites too: save_source with the url. Tell the user which files could not be kept."
+)
+#: Seconds after the process started. A look ends at the first, and at the second the hook answers without it: a client
+#: can stop the hook after five, and the older reminders must be out by then. Progress is saved twice a second.
+_LOOK_ENDS, _FILE_CHECK_ENDS, _SAVE_SECONDS = 1.5, 2.5, 0.5
+#: A report or a folder gives this many names. A larger file does not count, and a report is in a transcript's last MiB.
+_LOOK_NAMES, _FILE_MAX_BYTES, _REPORT_BYTES = 2_000, 32 * 1024 * 1024, 1024 * 1024
+
+
+def _path_words(text: str) -> Iterator[str]:
+    """What can be a path in a report: each quoted span or line, and each word in it, without a line number."""
+    for span in re.split(r"[`\"\n]", text):
+        for word in (span, *re.split(r"[^\w/\\.~:+@%#=&-]+", span)):
+            word = re.sub(r":\d+(-\d+)?$", "", word.strip().rstrip(".:"))
+            if "." in word or "/" in word or os.sep in word:
+                yield word
+
+
+def _local_path(base: str, word: str) -> str:
+    """The path that `word` names under `base`, or `""` for a network or device path: to look at one contacts its host."""
+    path = os.path.normpath(os.path.join(base, os.path.expanduser(word)))
+    return "" if any(re.match(r"[\\/]([\\/]|\?)", each) for each in (word, path)) else path
+
+
+def _rows(lines: Iterable[bytes]) -> Iterator[dict]:
+    """The JSON objects among transcript lines. A broken line never hides the others."""
+    for line in lines:
+        with suppress(ValueError):
+            if isinstance(row := json.loads(line), dict):
+                yield row
+
+
+def _shown(text: str, limit: int) -> str:
+    """Outside text in quotes, printable and cut to `limit` bytes."""
+    printable = "".join(filter(str.isprintable, text)).encode()
+    return json.dumps(printable[:limit].decode(errors="ignore"), ensure_ascii=False)
+
+
+class _OutOfTime(BaseException):
+    """Ends a look. No `Exception`, because the look goes on after one of those."""
+
+
+class _FileCheck:
+    """The files that one session's reports name. The list beside the transcript, where the client reads without a
+    permission question, is also this check's memory: a row per file, then one row with the proofs and what waits.
+    Each step leaves the memory whole, so a look that ends or is killed at any point goes on from the last save."""
+
+    def __init__(self, transcript: Path) -> None:
+        self.transcript, self.session = transcript, transcript.with_suffix("")
+        self.place = self.session / "evermatter-files.json"
+        self.saved_at, self.stored, self.apart, rows = 0.0, b"", {}, []
+        self.memory = {"read": {}, "reports": [], "folders": {}, "calls": {}, "tickets": {}, "proofs": {}}
+        with suppress(FileNotFoundError):
+            self.stored = _state_core().read_nudge_file(self.place, _FILE_MAX_BYTES)
+            *rows, self.memory = json.loads(self.stored)
+        self.files = {row["path"]: row for row in rows}
+
+    def look(self, data: dict) -> bool:
+        """Take in what is new. False while more can follow: a helper runs, or the time ended before all was listed."""
+        tasks = [task for task in data.get("background_tasks") or () if task.get("status") == "running"]
+        busy = {f"agent-{task.get('id')}" for task in tasks if task.get("type") == "subagent"}
+        workflow = any(task.get("type") == "workflow" for task in tasks)
+        listed = False
+        with suppress(_OutOfTime):
+            for path in (self.transcript, *self.session.glob("subagents/**/agent-*.jsonl")):
+                if path.stem in busy or (workflow and "workflows" in path.parts):
+                    continue  # its last message is no report yet
+                reply = data.get("last_assistant_message") if path == self.transcript else None
+                with suppress(Exception):  # one broken transcript never hides the others
+                    grown = path.stat().st_size != self.memory["read"].get(path.name)
+                    if reply or grown:
+                        self._report(path, reply)
+                    if grown:  # after the report: a position at the end says that both are noted
+                        self._read(path)
+            self._list()
+            listed = True
+            self._digest()
+        proofs = self.memory["proofs"]
+        sent = {path: proofs[name] for name, path in self.memory["tickets"].items() if name in proofs}
+        for path, row in self.files.items():  # a file that changed after its answer is not proven
+            row["kept"] = row["sha256"] in proofs or row["changed"] <= sent.get(path, -1)
+        return listed and not busy and not workflow
+
+    def _tick(self) -> None:
+        """Between two steps: save now and then, and end the look when its time is over."""
+        if time.monotonic() - self.saved_at > _SAVE_SECONDS:
+            try:
+                self.save()
+            finally:
+                self.saved_at = time.monotonic()
+        if time.monotonic() - _STARTED > _LOOK_ENDS:
+            raise _OutOfTime
+
+    def _report(self, path: Path, reply: object) -> None:
+        """Note the words of a transcript's last message, or of `reply`, that can be paths."""
+        with open(path, "rb") as stream:
+            first = next(row for row in _rows(stream) if "cwd" in row)
+            stream.seek(max(0, path.stat().st_size - _REPORT_BYTES))
+            lines = stream.read().splitlines()
+        last, said = {}, []
+        for row in _rows(line for line in reversed(lines) if b'"assistant"' in line):
+            if row.get("type") == "assistant":  # a message can take a row per block
+                if last and row["message"].get("id") != last["message"].get("id"):
+                    break
+                blocks = _content_blocks(row["message"])
+                last, said = row, [*([block.get("text"), block.get("input")] for block in blocks), *said]
+        texts = [text for text in _nested(reply or said) if isinstance(text, str)]
+        words = list(islice(dict.fromkeys(word for text in texts for word in _path_words(text)), _LOOK_NAMES))
+        if words:
+            self.memory["reports"].append({"cwd": last.get("cwd") or first["cwd"], "since": _row_time(first),
+                                           "words": words, "folders": [], "bare": [], "main": path == self.transcript})
+
+    def _read(self, path: Path) -> None:
+        """Note the proofs in the rows that a transcript gained."""
+        marks = [b'"upload"', *map(str.encode, _PROOF_MARKS)]
+        with open(path, "rb") as stream:
+            at = stream.seek(self.memory["read"].get(path.name, 0))
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    break  # the client is still writing it
+                if any(mark in line for mark in marks):
+                    with suppress(Exception):
+                        self._note_proofs(json.loads(line))
+                at = self.memory["read"][path.name] = at + len(line)
+                self._tick()
+
+    def _note_proofs(self, row: dict) -> None:
+        """Keep the file of each upload call, then the tickets of its reply, and what each result proves saved."""
+        calls = self.memory["calls"]
+        for block in _content_blocks(row.get("message")):
+            if block.get("type") == "tool_use" and isinstance(upload := block["input"].get("upload"), dict):
+                calls[block["id"]] = _local_path(row.get("cwd") or "", upload["path"])
+            elif block.get("type") == "tool_result":
+                if path := calls.pop(block.get("tool_use_id"), ""):
+                    self.memory["tickets"].update(dict.fromkeys(_issued_tickets(block.get("content")), path))
+                self.memory["proofs"].update(dict.fromkeys(_proofs(block.get("content")), _row_time(row)))
+
+    def _list(self) -> None:
+        """List the files that the reports name, then the files of their type beside those that a helper names."""
+        roots = {os.sep, os.path.expanduser("~"), os.environ.get("TMPDIR") or "/tmp", os.environ.get("TEMP") or "/tmp"}
+        roots, reports, folders = {*map(os.path.abspath, roots)}, self.memory["reports"], self.memory["folders"]
+        while reports:
+            report = reports[0]
+            while report["words"]:
+                self._tick()
+                word, since = report["words"][0], report["since"]
+                path = _local_path(report["cwd"], word)
+                if path and os.path.isdir(path):
+                    report["folders"].append(path)
+                elif path and os.path.isfile(path):
+                    folder, name = os.path.split(path)
+                    report["folders"].append(folder)
+                    if self._changed(path, since):
+                        self._add(path, since, main=bool(report.get("main")))  # absent in an older hook's memory
+                        if folder not in roots and not report.get("main"):
+                            types, extension = folders.setdefault(folder, {}), os.path.splitext(name)[1]
+                            types[extension] = min(since, types.get(extension, since))
+                elif path and os.path.basename(word) == word:
+                    report["bare"].append(word)
+                del report["words"][0]
+            if not report["bare"]:
+                del reports[0]
+                continue
+            places = [*islice(dict.fromkeys(report["folders"]), 20)]
+            report.update(words=[os.path.join(place, name) for place in places for name in report["bare"]], bare=[])
+        for folder in list(folders):
+            self._tick()
+            with suppress(OSError), os.scandir(folder) as entries:
+                for name in (entry.name for entry in islice(entries, _LOOK_NAMES)):
+                    since = folders[folder].get(os.path.splitext(name)[1])
+                    if since is not None:
+                        self._add(os.path.join(folder, name), since)
+            del folders[folder]
+
+    def _add(self, path: str, since: float, *, main: bool = False) -> None:
+        row = {"path": path, "since": since, "changed": 0.0, "sha256": "", "named": 0, "kept": False, "main": main}
+        row = self.files.setdefault(path, row)
+        row.update(since=min(since, row["since"]), main=main and row.get("main", False))
+
+    def _changed(self, path: str, since: float) -> float:
+        """When a file changed, or 0 when its size, time or place says that it is no result of this work."""
+        with suppress(OSError, ValueError):
+            info, folder = os.lstat(path), os.path.dirname(path)
+            if folder not in self.apart:  # the client's own, hidden or in a git tree, wherever a link leads
+                real = Path(os.path.realpath(folder))
+                self.apart[folder] = self.transcript.parent in (real, *real.parents) or any(
+                    os.path.exists(up / ".git") or up.name.startswith(".") for up in (real, *real.parents))
+            if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= _FILE_MAX_BYTES and info.st_mtime >= since:
+                return 0.0 if self.apart[folder] or os.path.basename(path).startswith(".") else info.st_mtime
+        return 0.0
+
+    def _digest(self) -> None:
+        """Digest each new or changed file, the new ones first. Drop one that is no result of this work."""
+        for path, row in sorted(self.files.items(), key=lambda item: bool(item[1]["sha256"])):
+            if row["named"] > 1:
+                continue  # never named again
+            self._tick()
+            if (changed := self._changed(path, row["since"])) and changed == row["changed"]:
+                continue
+            row["changed"] = 0.0
+            if changed:
+                with suppress(OSError):  # one that cannot be read now is tried again
+                    row.update(sha256=hashlib.sha256(Path(path).read_bytes()).hexdigest(), changed=changed)
+            elif not row["sha256"]:
+                del self.files[path]
+
+    def due(self, pace: float, *, joins: bool) -> list[str]:
+        """The files to name now, each counted as named: at most twice per path and per bytes.
+
+        Files that only the main reply names wait for `pace` seconds after the last such naming, unless this Stop
+        continues the turn anyway (`joins`). An agent that names a new file in each reply is not held at each Stop.
+        """
+        due, times, now = [], {}, time.time()
+        paced = not joins and 0 <= now - self.memory.get("main_named", 0.0) < pace
+        for row in self.files.values():
+            times[row["sha256"]] = max(times.get(row["sha256"], 0), row["named"])
+        for path, row in self.files.items():
+            if row["changed"] and not row["kept"] and times[row["sha256"]] < 2 and not (paced and row.get("main")):
+                row["named"] = times[row["sha256"]] + 1
+                due.append(path)
+        if any(self.files[path].get("main") for path in due):
+            self.memory["main_named"] = now
+        return due
+
+    def save(self) -> None:
+        rows = ",\n".join(map(json.dumps, (*self.files.values(), self.memory)))
+        if (content := f"[{rows}]\n".encode()) != self.stored:
+            _state_core().write_nudge_file(self.place, content)
+            self.stored = content
+
+    def text(self, due: list[str]) -> str:
+        """The reminder, with three folders and eight names at most: the list has them all."""
+        folders = {}
+        for folder, name in map(os.path.split, due):
+            folders.setdefault(folder, []).append(name)
+        parts, each = [], 8 // min(3, len(folders))
+        for folder, names in islice(folders.items(), 3):
+            shown = [_shown(name, 60) for name in names[:each]] + ["…"] * (len(names) > each)
+            parts.append(f"{_shown(folder, 160)}: {len(names)} ({', '.join(shown)})")
+        if len(folders) > 3:
+            parts.append(f"{len(folders) - 3} more folders")
+        return FILE_CHECK.format(files="; ".join(parts), place=_shown(str(self.place), 320))
+
+
+def _row_time(row: dict) -> float:
+    return datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+
+
+def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, joins: bool = False) -> str:
+    """The reminder about files that this session's work produced and nothing proves kept, or `""`.
+
+    Every Stop notes proofs. A finished helper wakes the conversation, so a Stop while one runs names nothing.
+    """
+    transcript = data.get("transcript_path") or data.get("transcriptPath")
+    if _hook_client() != "claude" or not (level == "balanced" or level == "maximal") or not transcript:
+        return ""
+
+    def check() -> str:
+        files = _FileCheck(Path(transcript).resolve())
+        due = files.due(pace, joins=joins) if files.look(data) and not continuing else []
+        files.save()  # before the text: a file whose naming cannot be counted is never named
+        return files.text(due) if due else ""
+
+    return _bounded(check, _STARTED + _FILE_CHECK_ENDS - time.monotonic()) or ""
 
 
 def _continue_turn(reason: str, transcript: str | None) -> None:
@@ -1721,6 +2065,7 @@ def _stop(argv: list[str] | None) -> int:
                 _latest_turn(tpath)[1] if tpath else [],
                 marked_record,
             )
+        _file_check(data, level, continuing=True)
         return 0
     tpath = data.get("transcript_path") or data.get("transcriptPath")
     event_assistant_text = data.get("last_assistant_message") or data.get(
@@ -1758,35 +2103,34 @@ def _stop(argv: list[str] | None) -> int:
         marked_record=marked_record,
         typed_turn=typed_turn,
     )
-    if ask is not None:
-        _log(assistant_text)
-        _continue_turn(_capture_reason(ask), tpath)
-        return 0
     attempted = (
-        marked_write
+        ask is not None  # one of the two is enough
+        or marked_write
         or any(_successful_kb_write(tool) for tool in tools)
         or bool(re.search(r"Saved\s*(?:->|→|:)", assistant_text))
     )
     if attempted:  # capture was attempted this turn; coverage is the checks above
+        due = False
+    elif level == "maximal":  # the most aggressive level keeps the length gate
+        due = substantive
+    else:  # nothing landed or was handed over: Q&A, reading and watching turns stay silent
+        due = any(_successful_landing(tool) for tool in tools) or _handed_over_file(tools, assistant_text)
+    if due:  # fired recently this session — keep cost bounded
+        due, stamp = _cooldown_ok(session_id, cooldown)
+    # Last, in the time that is left, because the answers above must not wait for it. None of them speaks of these files.
+    files = _file_check(data, level, continuing=False, pace=cooldown, joins=due or ask is not None)
+    if due:  # now that it reaches the agent
+        _touch(stamp)
+    reason = "\n".join(filter(None, (ask, REMINDER_SHORT if due else "", files)))
+    if not reason:
         return 0
-    if level == "maximal":  # the most aggressive level keeps the length gate
-        if len(assistant_text.strip()) < min_chars:
-            return 0
-    elif not any(_successful_landing(tool) for tool in tools) and not _handed_over_file(tools, assistant_text):
-        return 0  # nothing landed or was handed over: Q&A, reading and watching turns stay silent
-
-    ok, stamp = _cooldown_ok(session_id, cooldown)
-    if not ok:  # fired recently this session — keep cost bounded
-        return 0
-
-    _touch(stamp)
     # Next-turn delivery: the prompt hook adds the reminder to this session's next prompt. If the
-    # marker cannot be left, the reminder blocks the Stop as usual rather than vanish.
-    if _delivery() == _DELIVERY_NEXT_TURN and _defer_reminder(session_id):
+    # marker cannot be left, the reminder blocks the Stop as usual rather than vanish. The episode ask always does.
+    if ask is None and _delivery() == _DELIVERY_NEXT_TURN and _defer_reminder(session_id, reason):
         _log(assistant_text, "deferred")
         return 0
     _log(assistant_text)
-    _continue_turn(_capture_reason(REMINDER_SHORT), tpath)
+    _continue_turn(_capture_reason(reason), tpath)
     return 0
 
 

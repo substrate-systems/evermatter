@@ -40,12 +40,19 @@ impl Entry {
     pub fn shipped(row: &V) -> Result<Entry, Refusal> {
         let text = |name: &str| row.get(name).and_then(V::as_str).map(str::to_owned);
         let key = text("key").ok_or_else(|| back(PageUnported))?;
-        let entry = Entry::over(&key, row, None)?;
+        let entry = Entry::over(&key, row, None, is_plain)?;
         Ok(Entry { is_shipped: true, ..entry })
     }
 
-    /// `registry._patch` of a row whose fields the registry takes, over `base`.
-    fn over(key: &str, row: &V, base: Option<&Entry>) -> Result<Entry, Refusal> {
+    /// The same for a grammar that puts the keys of every mapping in an order of its own.
+    pub fn shipped_in_order(row: &V) -> Result<Entry, Refusal> {
+        let key = row.get("key").and_then(V::as_str).ok_or_else(|| back(PageUnported))?;
+        Ok(Entry { is_shipped: true, ..Entry::over(key, row, None, is_orderless)? })
+    }
+
+    /// `registry._patch` of a row whose fields the registry takes, over `base`. `is_kept` says which value of an
+    /// attribute the engine holds as Python does.
+    fn over(key: &str, row: &V, base: Option<&Entry>, is_kept: fn(&V) -> bool) -> Result<Entry, Refusal> {
         let text = |name: &str| match row.get(name) {
             None | Some(V::Null) => Ok(None),
             Some(V::Str(text)) => Ok((!text.is_empty()).then(|| strip(text).to_owned())),
@@ -57,17 +64,16 @@ impl Entry {
             _ => base.map_or_else(|| ACTIVE.to_owned(), |base| base.status.clone()),
         };
         require(status == ACTIVE || status == DEPRECATED, ArgsUnported)?;
-        let mut aliases = base.map(|base| base.aliases.clone()).unwrap_or_default();
-        if let Some(given) = row.get("aliases") {
-            for alias in strings(given)? {
-                if !aliases.contains(&alias) {
-                    aliases.push(alias);
-                }
+        let given = row.get("aliases").map(strings).transpose()?.unwrap_or_default();
+        let mut aliases: Vec<String> = Vec::new();
+        for alias in base.iter().flat_map(|base| &base.aliases).chain(&given) {
+            if !aliases.contains(alias) {
+                aliases.push(alias.clone());
             }
         }
         let mut attributes = base.map(|base| base.attributes.clone()).unwrap_or_default();
         for (name, value) in fields(row.get("attributes").unwrap_or(&V::Map(Vec::new())))? {
-            require(is_plain(value), ArgsUnported)?;
+            require(is_kept(value), ArgsUnported)?;
             match attributes.iter_mut().find(|(held, _)| held == name) {
                 Some((_, held)) => *held = value.clone(),
                 None => attributes.push((name.to_owned(), value.clone())),
@@ -214,12 +220,13 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
     let delta = delta.as_object().filter(|delta| !delta.is_empty()).ok_or_else(|| back(ArgsUnported))?;
     let is_verb = |name: &String| matches!(name.as_str(), "upsert" | "alias" | "deprecate" | "remove");
     require(delta.keys().all(is_verb), ArgsUnported)?;
-    let upsert = only(delta.get("upsert"))?;
-    let alias = only(delta.get("alias"))?;
-    let deprecate = only(delta.get("deprecate"))?;
+    let grammar = &before.grammar;
+    let upsert = only(grammar, delta.get("upsert"))?;
+    let alias = only(grammar, delta.get("alias"))?;
+    let deprecate = only(grammar, delta.get("deprecate"))?;
     let remove = match delta.get("remove") {
         None => Vec::new(),
-        Some(Value::Array(keys)) => keys.iter().map(|key| canonical(key.as_str())).collect::<Result<_, _>>()?,
+        Some(Value::Array(keys)) => keys.iter().map(|key| canonical(grammar, key.as_str())).collect::<Result<_, _>>()?,
         Some(_) => return Err(back(ArgsUnported)),
     };
     let mut after = before.clone();
@@ -232,7 +239,7 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
     };
     if let Some((key, row)) = upsert {
         let base = find(&after.entries, key);
-        let row = ordered(registry, value(row)?)?;
+        let row = after.grammar.ordered(ordered(registry, value(row)?)?)?;
         let entry = patched(registry, key, &row, base)?;
         if let Some(base) = base {
             check_in_place(registry, base, &entry)?;
@@ -254,6 +261,7 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
             Value::String(replacement) => Some(replacement.as_str()).filter(|replacement| !replacement.is_empty()),
             _ => return Err(back(ArgsUnported)),
         };
+        require(replacement.is_some() || !grammar.needs_replacement(), ArgsUnported)?;
         turned.push((key, replacement));
     }
     for (at, key) in remove.iter().enumerate() {
@@ -275,23 +283,35 @@ pub fn apply(registry: &Registry, before: &Overlay, delta: &Value) -> Result<Cha
         let entry = Entry { status, replaced_by, ..base.clone() };
         touch(&mut after, entry)?;
     }
+    let sent: Vec<Entry> = touched.iter().filter_map(|key| find(&after.entries, key).cloned()).collect();
     // The text that is there had no fault, so one that is there now is the proposal's.
     let after = Overlay::parsed(registry, after.grammar, after.document)
         .map_err(|refusal| if refusal == back(PageUnported) { back(ArgsUnported) } else { refusal })?;
+    after.grammar.admits(&before.entries, &sent, &after.entries)?;
+    if after.grammar.hangs_on_order() {
+        // Python saves such a text, and finds the fault when it reads it.
+        Overlay::read(registry, after.grammar.clone(), Some(&after.render()?)).map_err(|_| back(ArgsUnported))?;
+    }
     require(after.own().count() <= registry.cap, ArgsUnported)?;
     check(&registry.check, before, &after)?;
+    let is_unreplaced = |entry: &Entry| !entry.is_active() && entry.replaced_by.is_none();
+    // A revert left such an entry. A save keeps it but adds none.
+    let was_so = |entry: &Entry| find(&before.entries, &entry.key).is_some_and(is_unreplaced);
+    let is_sound = |entry: &Entry| !is_unreplaced(entry) || was_so(entry);
+    require(!grammar.needs_replacement() || after.entries.iter().all(is_sound), ArgsUnported)?;
+    before.keeps_spellings(&after)?;
     Ok(Change { after, touched, removal: remove.into_iter().map(str::to_owned).collect() })
 }
 
 /// The one key of a verb and what it gives. The engine's own reading of the call loses the order of several.
-fn only(verb: Option<&Value>) -> Result<Option<(&str, &Value)>, Refusal> {
+fn only<'a>(grammar: &Grammar, verb: Option<&'a Value>) -> Result<Option<(&'a str, &'a Value)>, Refusal> {
     let Some(verb) = verb else { return Ok(None) };
     let rows = verb.as_object().filter(|rows| rows.len() <= 1).ok_or_else(|| back(ArgsUnported))?;
-    rows.iter().next().map(|(key, row)| Ok((canonical(Some(key))?, row))).transpose()
+    rows.iter().next().map(|(key, row)| Ok((canonical(grammar, Some(key))?, row))).transpose()
 }
 
-fn canonical(key: Option<&str>) -> Result<&str, Refusal> {
-    key.filter(|key| is_key(key)).ok_or_else(|| back(ArgsUnported))
+fn canonical<'a>(grammar: &Grammar, key: Option<&'a str>) -> Result<&'a str, Refusal> {
+    key.filter(|key| grammar.is_key(key)).ok_or_else(|| back(ArgsUnported))
 }
 
 /// Whether the key is the one that `FixedPackAdapter.normalize_key` makes of it.
@@ -322,7 +342,12 @@ pub fn patched(registry: &Registry, key: &str, row: &V, base: Option<&Entry>) ->
         let is_known = |(name, _): &(&str, &V)| registry.attributes.iter().any(|attribute| attribute == name);
         require(fields(attributes)?.iter().all(is_known), ArgsUnported)?;
     }
-    Entry::over(key, row, base)
+    let is_kept = match registry.grammar {
+        word if word.orders_mappings() => is_orderless,
+        word if word.holds_words() => is_worded,
+        _ => is_plain,
+    };
+    Entry::over(key, row, base, is_kept)
 }
 
 /// The row of the call with its attributes in the caller's order.
@@ -345,7 +370,7 @@ fn check_in_place(registry: &Registry, before: &Entry, after: &Entry) -> Result<
         rule => match rule.strip_prefix("attributes.") {
             // Python finds an attribute that is missing equal to one that is null.
             Some(name) => {
-                before.attribute(name).unwrap_or(&V::Null) == after.attribute(name).unwrap_or(&V::Null)
+                same(before.attribute(name).unwrap_or(&V::Null), after.attribute(name).unwrap_or(&V::Null))
             }
             None => false,
         },
@@ -431,6 +456,32 @@ fn is_plain(value: &V) -> bool {
         // Of lists alone: in a mapping below a mapping another order could hide.
         V::Map(entries) => entries.len() <= 1 && entries.iter().all(|(_, held)| matches!(held, V::Seq(_)) && is_plain(held)),
         V::Date(_) | V::DateTime(_) => false,
+    }
+}
+
+/// `is_plain` where the grammar settles the order of a mapping, so that one of several texts or lists loses nothing.
+fn is_orderless(value: &V) -> bool {
+    match value {
+        V::Map(entries) => entries.iter().all(|(_, held)| !matches!(held, V::Map(_)) && is_plain(held)),
+        _ => is_plain(value),
+    }
+}
+
+/// `is_plain`, or a mapping of texts to texts. The dump sorts it, and the digest too.
+fn is_worded(value: &V) -> bool {
+    let is_words = |entries: &[(V, V)]| entries.iter().all(|(name, held)| name.as_str().is_some() && held.as_str().is_some());
+    is_plain(value) || matches!(value, V::Map(entries) if is_words(entries))
+}
+
+/// Whether Python finds the two values equal: a mapping has no order, and a list has one.
+pub fn same(one: &V, two: &V) -> bool {
+    match (one, two) {
+        (V::Map(one), V::Map(two)) => {
+            let held = |key: &V| two.iter().find(|(name, _)| name == key).map(|(_, held)| held);
+            one.len() == two.len() && one.iter().all(|(key, value)| held(key).is_some_and(|held| same(value, held)))
+        }
+        (V::Seq(one), V::Seq(two)) => one.len() == two.len() && one.iter().zip(two).all(|(one, two)| same(one, two)),
+        (one, two) => one == two,
     }
 }
 

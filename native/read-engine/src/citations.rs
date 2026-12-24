@@ -85,7 +85,7 @@ pub(crate) struct Cited {
     pub items: Vec<Members>,
     /// Where the list goes on, when it is longer than was asked for.
     more: Option<String>,
-    /// The stored units that `items` shows.
+    /// The stored units that `items` shows, and each other collection that `count` counts a row of.
     pub records: Vec<Record>,
 }
 
@@ -110,30 +110,31 @@ impl<'a> Citations<'a> {
 
     /// The citations of the page with `id`, the first `listed` of them with what they show.
     pub fn of(&self, id: &str, listed: usize) -> Result<Cited, Reason> {
-        let (count, mut entries) = self.entries(id, listed + 1, |_, _| true)?;
+        let (counted, mut entries) = self.entries(id, listed + 1, |_, _| true)?;
         let more = (entries.len() > listed).then(|| cursor(&entries[listed - 1]));
         entries.truncate(listed);
-        let (items, records) = self.items(&entries)?;
+        let (count, items, records) = self.items(&counted, &entries)?;
         Ok(Cited { count, items, more, records })
     }
 
     /// How many rows cite the page with `id`, and the first `most` of them that are of a `listed` link field of
-    /// their collection, with the stored units that they show.
+    /// their collection, with the stored units that they show and each collection that the number counts a row of.
     pub(crate) fn first(
         &self, id: &str, most: usize, listed: impl Fn(&str, &str) -> bool,
     ) -> Result<(i64, Vec<Members>, Vec<Record>), Reason> {
-        let (count, entries) = self.entries(id, most, listed)?;
-        let (items, records) = self.items(&entries)?;
-        Ok((count, items, records))
+        let (counted, entries) = self.entries(id, most, listed)?;
+        self.items(&counted, &entries)
     }
 
+    /// Each collection that cites the page, with the number of its citations, and the first `most` of the listed ones.
     fn entries(
         &self, id: &str, most: usize, listed: impl Fn(&str, &str) -> bool,
-    ) -> Result<(i64, Vec<Entry<'_>>), Reason> {
+    ) -> Result<(Vec<(&Citing, i64)>, Vec<Entry<'_>>), Reason> {
         let cited = format!("memory:{id}");
-        let (mut count, mut entries) = (0, Vec::new());
+        let (mut counted, mut entries) = (Vec::new(), Vec::new());
         // Python lists citations by collection, field and row, which is the order of these loops.
         for citing in &self.declared {
+            let mut count = 0;
             for (field, link) in citing.fields.iter().filter_map(|(name, field)| Some((name, field.link()?))) {
                 let entered = self.reader.entered(&citing.id, field, &cited)?;
                 count += entered;
@@ -144,11 +145,16 @@ impl<'a> Citations<'a> {
                     }));
                 }
             }
+            if count > 0 {
+                counted.push((citing, count));
+            }
         }
-        Ok((count, entries))
+        Ok((counted, entries))
     }
 
-    fn items(&self, entries: &[Entry]) -> Result<(Vec<Members>, Vec<Record>), Reason> {
+    /// How many citations there are, and the members of the `entries`. A number leaves with a record of each collection
+    /// that it counts a row of, also of one that has no entry.
+    fn items(&self, counted: &[(&Citing, i64)], entries: &[Entry]) -> Result<(i64, Vec<Members>, Vec<Record>), Reason> {
         let (mut items, mut records) = (Vec::new(), Vec::new());
         for of_one in entries.chunk_by(|left, right| std::ptr::eq(left.citing, right.citing)) {
             let (shown, source) = self.reader.shown(of_one[0].citing)?;
@@ -158,7 +164,12 @@ impl<'a> Citations<'a> {
             }
             records.push(source);
         }
-        Ok((items, records))
+        for (citing, _) in counted {
+            if !entries.iter().any(|entry| std::ptr::eq(entry.citing, *citing)) {
+                records.push(self.reader.source(citing)?);
+            }
+        }
+        Ok((counted.iter().map(|(_, count)| count).sum(), items, records))
     }
 }
 
@@ -255,6 +266,17 @@ impl Reader<'_> {
                 .collect()
         };
         read().map_err(|error| self.failed(error))
+    }
+
+    /// The unit that the rows of a collection are counted from.
+    fn source(&self, citing: &Citing) -> Result<Record, Reason> {
+        let (path, revision) = self
+            .conn
+            .query_row("SELECT manifest_path,generation FROM collections WHERE collection_id=?", [&citing.id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(|error| self.failed(error))?;
+        Ok(Record { path, unit: citing.id.clone(), revision, fragment: String::new(), whole: false })
     }
 
     /// What the citations show of their collection, and the unit that it is read from.

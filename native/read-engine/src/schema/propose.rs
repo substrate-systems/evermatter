@@ -17,6 +17,7 @@ const NEAR: usize = 2;
 
 pub fn propose(registry: &Registry, held: &Held, delta: &Value) -> Result<J, Refusal> {
     let change = apply(registry, &held.overlay, delta)?;
+    require(registry.grammar.orders_mappings() || shows_no_order(delta), ArgsUnported)?;
     let before = &held.overlay.entries;
     let grammar = &held.overlay.grammar;
     let (claims, counts) = (grammar.claims(), grammar.counts());
@@ -66,6 +67,14 @@ pub fn propose(registry: &Registry, held: &Held, delta: &Value) -> Result<J, Ref
     Ok(J::obj(reply))
 }
 
+/// Whether no attribute of a new row is a mapping of several names. The answer shows them in the caller's order, which
+/// the engine's own reading of the call has lost.
+fn shows_no_order(delta: &Value) -> bool {
+    let rows = delta.get("upsert").and_then(Value::as_object).into_iter().flat_map(|rows| rows.values());
+    let given = rows.filter_map(|row| row.get("attributes")?.as_object()).flat_map(|given| given.values());
+    given.filter_map(Value::as_object).all(|names| names.len() <= 1)
+}
+
 /// `contract._inherited`: what the entry takes from its parent because it does not say it.
 fn inherited(registry: &Registry, grammar: &Grammar, before: &[Entry], entry: &Entry) -> Result<J, Refusal> {
     let parent = entry.parent.as_ref().and_then(|parent| find(before, parent));
@@ -80,6 +89,9 @@ fn inherited(registry: &Registry, grammar: &Grammar, before: &[Entry], entry: &E
             // Python names the owner's value too. Any other one is the product's, which no entry inherits.
             require(!grammar.is_owners(name), ArgsUnported)?;
         }
+    }
+    if let Some(parent) = parent {
+        grammar.inherits(parent, &mut taken)?;
     }
     Ok(J::Obj(taken))
 }

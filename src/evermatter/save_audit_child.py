@@ -308,6 +308,8 @@ class Rows:
             return self._created(leaf, receipt)
         if leaf.get("operation") == "discard":
             return self._discarded(save)
+        if "first_transition" in leaf:
+            return self._many(leaf)
         stored = self._conn.execute(
             "SELECT e.row_id, t.collection_id, e.item_key, e.version_before, e.hash_before, e.version_after, e.hash_after "
             "FROM txns AS t JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
@@ -318,6 +320,25 @@ class Rows:
         said, version = ("before", (before, hash_before)) if after is None else ("after", (after, hash_after))
         is_told = leaf.get(f"{said}_item_hash") == tokens.item_version(*named, *version)
         return self._standing(row) if is_told else [stored_rows.UNPROVED]
+
+    def _many(self, leaf: Mapping[str, Any]) -> list[str]:
+        """The same for the rows of one call, each of which is an effect of the one transaction."""
+        effects = self._conn.execute(
+            "SELECT e.row_id, e.item_key, e.version_before IS NOT NULL, t.collection_id, t.generation_after, t.event_hash "
+            "FROM txns AS t JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ? ORDER BY e.ordinal",
+            (leaf["first_transition"],)).fetchall()
+        if not effects or not self._proved(effects[0][3]):
+            return [stored_rows.UNPROVED]
+        said = [row for row in leaf["rows"] if row["outcome"] in ("inserted", "updated")]
+        # A row that comes back is an inserted one with a version before it.
+        is_told = (
+            [row["item_key"] for row in said] == [key for _, key, *_ in effects]
+            and all(had_one for row, (_, _, had_one, *_) in zip(said, effects, strict=True) if row["outcome"] == "updated")
+            and {row["transition_id"] for row in said} == {leaf["first_transition"]}
+            and leaf["after_container_hash"] == tokens.container_hash(*effects[0][3:]))
+        if not is_told:
+            return [stored_rows.UNPROVED]
+        return [*dict.fromkeys(table for row, *_ in effects for table in self._standing(row))]
 
     def _created(self, leaf: Mapping[str, Any], receipt: Mapping[str, Any]) -> list[str]:
         """The same for a collection that was made from its caller's manifest. Its rows have saves of their own."""

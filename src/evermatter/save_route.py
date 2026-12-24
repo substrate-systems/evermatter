@@ -16,6 +16,7 @@ core's reply is lost, the store says whether it committed (`save_settle`).
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ import sqlite3
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import Context
 from functools import partial
@@ -64,7 +66,7 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "add_plan_item": ("record", "plans"),
     "edit_plan_item": ("record", "plans"),
     "change_records": ("record",),
-    "manage_memory_file": ("inputs", "note"),
+    "manage_memory_file": ("inputs", "note", "new_page", "filed"),
     "schema_memory": ("inputs", "schema"),
 }
 #: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
@@ -72,11 +74,16 @@ _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that
     "records.create": "change_records",
     "records.discard": "change_records",
     "records.retract": "change_records",
+    "records.bulk_upsert": "change_records",
     "plans.create": "add_plan_item",
     "files.append": "manage_memory_file",
+    "files.create": "manage_memory_file",
     "schema.save": "schema_memory",
     "schema.restore": "schema_memory",
 }
+#: The operation of many rows, and the ids that such a save needs beside a key for each row: the batch, what its citations
+#: name as their cause, and the transition.
+_MANY_ROWS, _IDS_OF_A_BATCH = "records.bulk_upsert", 3
 #: The ported commands whose saves may go to the core. Every other one stays off by name until a release adds it here.
 _OPEN: tuple[str, ...] = ("add_observation",)  # nosemgrep: ep-word-set -- the commands that this release may switch on
 #: The public commands that a grouped command carries.
@@ -444,6 +451,56 @@ def _unless_moved(confirm: Callable[[int], str | None], stands: Callable[[], boo
     return confirm(fencing_token) if stands() else None
 
 
+def _ids(wire: Mapping[str, Any]) -> int:
+    """How many random ids a save may need beyond those that each one gets. Only the core tells which rows have a natural
+    key that makes theirs, so there is one for every row of a call that it may take."""
+    if wire.get("operation") != _MANY_ROWS:
+        return 0
+    from .collection_store.writer import BULK_UPSERT_MAX_ROWS
+
+    rows = wire["arguments"].get("rows")
+    count = min(len(rows), BULK_UPSERT_MAX_ROWS) if isinstance(rows, list) else 0
+    return max(0, count + _IDS_OF_A_BATCH - save_protocol.IDS)
+
+
+def _python_refuses(root: Path, owners: tuple[str, ...]) -> str | None:
+    """Why Python refuses every such save as things stand, whatever its page is, or None. The core knows none of these
+    reasons, so each one is asked of the function by which Python's own save refuses."""
+    from . import (
+        activation_manifest,
+        relation_registry,
+        semantic_contract,
+        semantic_language_registry,
+    )
+    from .governance import catalog_publication
+
+    is_page = "note" in owners
+    if not is_page and "source" not in owners:
+        return None
+    try:
+        # A vault without an enrolled catalog publishes nothing. In every other one a batch of no pages is refused, and
+        # the core would leave the catalog behind its pages.
+        catalog_publication.prepare_planned_markdown_batch(root, writes=())
+    except catalog_publication.CatalogPublicationError:
+        return "governance_catalog"
+    if not is_page:
+        return None
+    try:
+        activation_manifest.load_manifest(root)
+    except activation_manifest.ActivationManifestError:
+        return "activation_manifest"
+    if semantic_contract.refuses_build(root):  # elsewhere Python builds a corpus that is missing, and refuses nothing
+        registry, language = semantic_contract.corpus_registry_overrides(
+            root, relation_registry.load_registry(root), semantic_language_registry.load_registry(root))
+        try:
+            semantic_contract.build_corpus_context(root, registry=registry, language_registry=language)
+        except OpError as error:
+            if error.code != "MUTATION_WARMING":
+                raise
+            return "corpus_warming"
+    return None
+
+
 def _request(
     manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
     key: str | None, public_key: str | None,
@@ -466,6 +523,8 @@ def _request(
         raise _Passed("wide_boundary")
     route = _route(root)
     store = route.grant(manager)
+    if refusal := _python_refuses(root, _PORTED[public]):
+        raise _Passed(refusal)
     # Read before the state, so that a policy that changes while the state is read is another one at the commit.
     digests = {"governance": read_engine_client.governance_digest(root)}
     try:
@@ -481,6 +540,7 @@ def _request(
     request_id, _name, receipt = trace
     given = save_protocol.Given.here(
         request_id=request_id, receipt_id=None if receipt == "none" else receipt, idempotency_key=public_key)
+    given = dataclasses.replace(given, ids=[*given.ids, *(uuid.uuid4().hex for _ in range(_ids(wire)))])
     who_frame = read_engine_client.principal_frame(root, who)
     if not manager.idempotency.ask_core(key, token):
         raise _Passed("claimed_before")

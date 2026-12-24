@@ -15,6 +15,8 @@ pub mod edited;
 mod entity;
 mod existing;
 mod fields;
+mod file;
+mod filed;
 #[cfg(test)]
 mod hostile;
 mod linked;
@@ -33,7 +35,7 @@ mod routing;
 mod rules;
 mod stated;
 mod superseded;
-mod tags;
+pub mod tags;
 mod take;
 mod terminal;
 mod typed;
@@ -158,7 +160,8 @@ pub fn supersede_note(request: &Request, store: &Connection) -> Result<Decision,
 }
 
 pub fn manage_memory_file(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
-    Ok(Decision::Commit(Box::new(append::plan(request, store)?)))
+    let plan = if file::is_asked(&request.args) { filed::plan } else { append::plan };
+    Ok(Decision::Commit(Box::new(plan(request, store)?)))
 }
 
 fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {
@@ -224,6 +227,9 @@ fn unit(request: &Request, args: &Value, store: &Connection, asked: Asked) -> Re
         Ok(Link { label: label.clone(), path, unit })
     });
     let mut links = links.collect::<Result<Vec<_>, Refusal>>()?;
+    // This engine does not write the sources of a line into the header of its page.
+    let is_line = claim.is_none() && call.observation.kind.is_none();
+    require(!is_line || !relations::are_citations(&links, inputs, rules), ArgsUnported)?;
     let mut linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;
     require(args::is_plain(&linked.text, rules), ArgsUnported)?;
     call.observation.content = std::mem::take(&mut linked.text);

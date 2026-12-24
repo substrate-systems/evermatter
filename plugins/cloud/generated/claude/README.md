@@ -20,20 +20,21 @@ Give the assistant the information to save or name the project you mean. Evermat
 
 ## Data handling
 
-MCP tool arguments, including user turns sent to `recall_context`, reach the authenticated Evermatter service. Reads return authorized account content; successful writes persist governed memory in that account. OAuth selects the account. This package reaches Evermatter through that admitted MCP connection and, for a file that is saved, through an upload that the connection opens. It does not import a local vault or share authorization between accounts. Your AI provider also processes the conversation and tool results under its policies.
+MCP tool arguments, including user turns sent to `recall_context`, reach the authenticated Evermatter service. Reads return authorized account content; successful writes persist governed memory in that account. OAuth selects the account. This package reaches Evermatter only through that admitted MCP connection. It does not import a local vault or share authorization between accounts. Your AI provider also processes the conversation and tool results under its policies.
 
 ## What runs, reads and sends
 
-- **Runs:** one script, `skills/evermatter/scripts/upload-block.sh`, when the assistant keeps a file and the client
-  allows the command. It keeps a file because you ask, or, while silent saving is on in your Evermatter settings,
-  without being asked: a file that you share, such as a receipt, or one that it makes for you. The script needs `sh`
-  and `curl`. The plugin has no hooks, installs nothing and downloads no code.
-- **Reads:** the file that it keeps. The script reads no password, key or token from your machine.
-- **Sends:** that file, to the upload address that your signed-in connection gave for it, with a ticket that works for
-  that upload only. The address must use HTTPS or be on your own computer, and the script follows no redirect.
-  Everything else goes through the MCP connection.
-- **Writes:** a private folder in your system's temporary folder, so that a cut upload can resume. The script removes
-  its record there when the upload settles.
+- **Runs:** nothing. The plugin holds text, settings and an icon. It has no script and no hook, shows no
+  command to run and installs nothing.
+- **Reads:** nothing by itself. The skills tell the assistant what to keep from your chat. The assistant reads only what
+  you share with it or let it open in your client. The plugin asks for no password and no key.
+- **Sends:** everything goes through the MCP connection that you signed in to. That is text from the chat and each file
+  that your client attaches to a save. It goes because you ask, or, while silent saving is on in your Evermatter
+  settings, without being asked: a receipt that you share, for example, or a report that it writes for you.
+- **Does not send:** a file that your client cannot attach. The assistant tells you that the file is not kept yet, and
+  gives you the link to your Evermatter Home page, where you add it yourself. The tools below that open an upload serve
+  other Evermatter editions. One of those, on the project's GitHub page, can send such a file itself.
+- **Writes:** nothing on your machine by itself. The assistant can keep working notes in your client's own files.
 
 ## What the tools do
 
@@ -64,11 +65,11 @@ Evermatter starts no recording. It transcribes the audio that a person saves, an
 
 ## Surface support
 
-The skills carry the operating rules. This public directory package contains skills, one upload script and a remote MCP connection, without lifecycle hooks.
+The skills carry the operating rules. This public directory package contains skills and a remote MCP connection, without scripts or lifecycle hooks.
 
 ## Release notes
 
-Ships skills, the remote MCP connection and one upload script for Claude Chat, Cowork and Claude Code, without hooks. The skills hold their own rules, and nothing installs a package. Connect an existing Evermatter account through OAuth.
+Ships skills and the remote MCP connection for Claude Chat, Cowork and Claude Code, without scripts or hooks. A file that the client cannot attach goes to your Evermatter Home page, where you add it yourself. Connect an existing Evermatter account through OAuth.
 
 Publisher: Substrate Systems OÜ.
 

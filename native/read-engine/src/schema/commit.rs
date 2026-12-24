@@ -108,7 +108,7 @@ impl Saving<'_> {
             page,
             base: held.base.clone(),
             body: overlay(text),
-            is_derived_from: !only_new_labels(registry, &held.overlay, after),
+            is_derived_from: after.grammar.feeds_rows() && !only_new_labels(registry, &held.overlay, after),
         };
         let leaf = leaf(Saved { route: filled(&registry.route, &version), added, saved })?;
         let answer = committed(&request.given, ("paths", J::Arr(Vec::new())), 0, leaf, &[]);

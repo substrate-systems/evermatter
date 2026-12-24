@@ -32,7 +32,7 @@ from write_conformance.declared import entries
 from write_conformance.image import NOTED, STORE, Address, Camera, Whole, taken_apart
 from write_conformance.parts import new_bytes, told
 from write_conformance.score import READS, Run, idle, misdeclared, score
-from write_conformance.served import advise_as_the_engine
+from write_conformance.served import advise_as_the_engine, stored_ids
 from write_conformance.served import made as made_so_far
 
 from evermatter import save_audit
@@ -205,7 +205,7 @@ def advised(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[str]]:
 
     def begin() -> list[str]:
         for owner, name in ((records, "_due_state_carrier"), (records, "_capture_sweep_carrier"),
-                            (records._RecurrenceAdvice, "due"), (related_pages.RelatedPages, "notes"),
+                            (records._RecurrenceAdvice, "due"), (records.RecurrenceCarrier, "carry"), (related_pages.RelatedPages, "notes"),
                             (write_advice.Run, "_advice_inside")):
             monkeypatch.setattr(owner, name, getattr(owner, name))
         return advise_as_the_engine()
@@ -234,6 +234,44 @@ def test_the_advice_of_a_row_is_worked_out_and_named_and_the_answer_holds_the_re
     assert records._RecurrenceAdvice(None).due() == {}  # type: ignore[arg-type]
     assert related_pages.RelatedPages(SimpleNamespace(root=Path(), _operation=SimpleNamespace(allows_file=None)), None).notes() == {}
     assert (left_out, marked) == (["due_state", "recurrence", "related_pages"], ["the row a"])
+
+
+def test_the_answer_to_many_rows_is_marked_and_counts_as_no_write_after_a_pause(
+    monkeypatch: pytest.MonkeyPatch, advised: Callable[[], list[str]],
+) -> None:
+    # Unmarked, Python's answer differs from the engine's in every such save.
+    from evermatter import records, save_door
+
+    marked: list[Any] = []
+    monkeypatch.setattr(save_door, "_defer", lambda _root, advice: marked.append(advice))
+    advised()
+    carrier = SimpleNamespace(root=Path(), deferred=False, recurrence=None)
+    for result in ({"audit_correlation": "a"}, {"first_transition": "a"}):
+        assert records.RecurrenceCarrier.carry(carrier, result) == result  # type: ignore[arg-type]
+    [advice] = marked
+    assert isinstance(advice, save_door._LeftOut)
+
+
+def test_the_ids_of_many_rows_come_in_the_order_in_which_the_engine_takes_them() -> None:
+    # The store keeps the start of a batch's id only, and nothing of a cause that no citation names. One id too few and
+    # every later one is another row's.
+    keys = [f"{number:08x}-0000-4000-8000-000000000000" for number in (1, 2)]
+    batch, cause, transition, view = "ba" * 6, "c" * 32, "d" * 24, "e" * 32
+    receipt = {"batch_id": batch, "first_transition": transition, "rows": [
+        {"item_key": keys[0], "identity": "generated", "outcome": "inserted"},
+        {"item_key": "of its own", "identity": "natural-key", "outcome": "inserted"},
+        {"outcome": "rejected", "code": "SOURCE_REQUIRED"},
+        {"item_key": keys[1], "identity": "generated", "outcome": "rejected"}]}
+    dashed = "-".join((cause[:8], cause[8:12], cause[12:16], cause[16:20], cause[20:]))
+    changed = {Address(STORE, "txns", (transition,)): (transition, json.dumps(receipt)),
+               Address(STORE, "version_source_bindings", (1,)): (dashed,), Address(STORE, "projection_state", (1,)): (view,)}
+    mints = [("collection_store.source_dependencies._bulk_plan<x", cause), ("records._transition_id<x", f"{transition}{'0' * 8}"),
+             ("collection_store.views.PublicationBatch.prepare<x", view)]
+    first = [*(key.replace("-", "") for key in keys), f"{batch}{'0' * 20}"]
+    last = [f"{transition}{'0' * 8}", view]
+    assert stored_ids({"changed": changed, "mints": mints}) == [*first, cause, *last]
+    del changed[Address(STORE, "version_source_bindings", (1,))]
+    assert stored_ids({"changed": changed, "mints": mints[1:]}) == [*first, "0" * 32, *last]
 
 
 def test_advice_that_the_engine_leaves_out_still_stores_what_python_stores(

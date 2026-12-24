@@ -17,7 +17,7 @@ use crate::search::links::Links;
 use crate::search::semantic::listed;
 use crate::search::ties::NEAR;
 
-use super::ordering;
+use super::ordering::selects;
 
 /// More orders of pages that score alike than this cost more than Python's own answer.
 const ORDERS: usize = 24;
@@ -29,6 +29,9 @@ const ALIKE: usize = 4;
 pub struct Rules {
     /// The media whose pages hold a transcript of speech (`media_engines.SPEECH_KINDS`).
     speech: HashSet<String>,
+    /// The keys of the note types whose pages may carry a recording's line (`note_types.ranks_as_compiled`): the
+    /// compiled ones and Entities.
+    carriers: HashSet<String>,
     /// The front matter fields that name a page's Sources (`epistemic_graph.source_fields`).
     sources: Vec<String>,
 }
@@ -191,7 +194,6 @@ fn rows(matrix: &Arc<Matrix>, world: &Arc<World>) -> Arc<[usize]> {
 pub struct Recordings<'a, 'r> {
     pub recall: &'a Recall<'r>,
     pub rules: &'a Rules,
-    pub types: &'a ordering::Rules,
     /// Whether the turn slice serves this page already.
     pub sliced: &'a dyn Fn(&str) -> bool,
     /// How many pages may lead, and how many of those that may not are looked at.
@@ -239,7 +241,7 @@ impl Recordings<'_, '_> {
             // A collection's manifest is compiled from nothing.
             if (self.sliced)(lead)
                 || pages.in_layer(lead)?
-                || !self.types.compiled(pages.page(lead)?.page_type.as_deref())?
+                || !selects(&self.rules.carriers, pages.page(lead)?.page_type.as_deref())?
             {
                 continue;
             }
@@ -338,7 +340,7 @@ impl Recordings<'_, '_> {
         let mut citing: HashMap<String, HashSet<String>> = HashMap::new();
         for (key, page) in found {
             let leads = world.carriers.contains_key(&page) && !pages.in_layer(&page)? && pages.recalled(&page)?;
-            if leads && self.types.compiled(pages.facts(&page)?.page_type.as_deref())? {
+            if leads && selects(&self.rules.carriers, pages.facts(&page)?.page_type.as_deref())? {
                 let recording = key.strip_prefix(FILE).unwrap_or(&key).to_owned();
                 citing.entry(recording).or_default().insert(page);
             }

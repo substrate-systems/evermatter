@@ -13,7 +13,7 @@ use crate::protocol::Reason::ArgsUnported;
 use crate::save::Refusal;
 
 /// The form in which every writer stores a tag (`tag_variants.written_form`).
-fn written(spelling: &str) -> String {
+pub fn written(spelling: &str) -> String {
     spelling.trim_matches([' ', '\t', '\n', '\r', '\x0c', '\x0b']).replace([' ', '_'], "-")
 }
 

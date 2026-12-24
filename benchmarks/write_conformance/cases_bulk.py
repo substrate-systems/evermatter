@@ -1,8 +1,5 @@
 """The saves of many rows in one call, which go through the write door.
 
-`cases` does not add them to its own yet. Two of them need another writer between the core's plan and its commit, so they
-run only once `save_route._OPERATIONS` sends the operation to the core.
-
 Each row cites a letter that another writer left. Python keeps the custody of a source that it saved itself, and saves
 the rows that cite one."""
 
@@ -60,7 +57,54 @@ def _bulk(
     return Step("manage_memory", arguments, expect, meanwhile=meanwhile)
 
 
+#: Rows of this collection may lack a part of their natural key, and then each gets a random one.
+_LOFT = "Rope loft"
+_LOFT_TEXT = """---
+type: collection
+exomem_id: 00000000-0000-4000-8000-0000000000b9
+title: Rope loft
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+view_mode: summary
+storage: {strategy: sqlite, source: Items, format_version: 1}
+item_schema:
+  natural_key: [rope, hook]
+  fields:
+    rope: {type: string, required: true}
+    metres: {type: integer}
+    hook: {type: string}
+---
+"""
+
+
+def _loft_made(replies: Replies) -> dict[str, Any]:
+    """The collection comes beside the one that the third step looked at, whose folder says how the vault is laid out."""
+    records = replies[2]["contract"]["path"].rsplit("/", 2)[0]
+    return {"operation": "records.create", "arguments": {
+        "manifest_path": f"{records}/{_LOFT}/_collection.md", "manifest_text": _LOFT_TEXT, "why": "An invented loft."}}
+
+
+def _loft(rows: Sequence[dict[str, Any]], state: int, letter: int) -> Step:
+    return Step("manage_memory", lambda replies: {"operation": "records.bulk_upsert", "arguments": {
+        "collection": _LOFT, "why": "An invented count.", "rows": [{"item": row} for row in rows], "source": replies[letter]["path"],
+        "expected_container_hash": replies[state]["lifecycle_guards"]["expected_container_hash"]}}, READ)
+
+
+def _look() -> Step:
+    return Step("inspect_memory", {"operation": "records.inspect", "arguments": {"collection": _LOFT}}, READ)
+
+
 CASES: tuple[Case, ...] = (
+    # More random keys than each save of the door gets, and then a save of one row on them.
+    Case("change_records/bulk_random_keys", (
+        _written(_letter("Loft letter", 0xB8)), _read("Loft letter"), _state(), Step("manage_memory", _loft_made, READ),
+        _look(), _loft([{"rope": f"Rope {number % 7}", "metres": 50 - number} for number in range(40)], 4, 1),
+        _look(), _loft([{"rope": "Zigzag", "hook": "b"}, {"metres": 3, "rope": "Arc"}], 6, 1),
+        Step("add_record", {"collection": _LOFT, "why": "An invented count.", "item": {"rope": "Last", "metres": 1}}, SAVED),
+        Step("query_records", {"collection": _LOFT, "limit": 50}, READ),
+    )),
     Case("change_records/bulk", (
         _written(_letter("Rope letter", 0xB1)), _read("Rope letter"), _state(),
         _bulk(1, 2, [_row("rope", 4), _row("anchor", 1, body="It is rusty.\n"), _row("Ölzeug", 2.5)]), _rows(), _search("rope post"),

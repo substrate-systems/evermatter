@@ -175,6 +175,22 @@ async def _quiet(camera: Any, store: Path, vault: Path, order: Order, seconds: f
         await asyncio.sleep(_LOOK_SECONDS)
 
 
+def _corpus_at_hand(vault: Path) -> None:
+    """Wait until Python has read the pages again. A saved registry changes what they say, and until then Python refuses
+    the next note with `MUTATION_WARMING`. The core makes that save, so the two would go on from different stores."""
+    from evermatter import semantic_contract
+    from evermatter.cli_ops import OpError
+
+    deadline = time.monotonic() + QUIET_SECONDS
+    while True:
+        try:
+            return semantic_contract.warm_corpus_context(vault)
+        except OpError as refused:
+            if time.monotonic() > deadline:
+                raise NotQuiet("Python did not read the pages again after a save") from refused
+        time.sleep(_LOOK_SECONDS)
+
+
 def _titles_at_hand(vault: Path, bring_up: bool = True, left: Any = None) -> tuple[bool, Any]:
     """Bring Python's title index up to the store before a step. Returns whether the step before had left it behind.
 
@@ -503,6 +519,8 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 await _quiet(camera, store, vault, order)
             if await asyncio.to_thread(_announce_views, store, vault):
                 await _quiet(camera, store, vault, order)
+            if arguments.keep:
+                await asyncio.to_thread(_corpus_at_hand, vault)
             spent("wait until the store is quiet")
             moved = view.look()
             if so_far:

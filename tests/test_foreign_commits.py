@@ -31,6 +31,7 @@ from evermatter import (
     find_corpus,
     memory_refs,
     ownership_rotation,
+    query_log,
     request_budget,
     review_state,
     save_door,
@@ -98,7 +99,7 @@ def another_process(monkeypatch, *, marked: bool):
             core_witness._OWN.update(own)
 
 
-def save_row(tx, collection: str, transition: str) -> None:
+def save_row(tx, collection: str, transition: str, named: str = "audit_correlation") -> None:
     """A row's commit as the core leaves it, inside `another_process`: its transaction, its result and the mixed mark."""
     txn = connection.pin_commit(tx) + 1
     tx.execute(
@@ -106,7 +107,7 @@ def save_row(tx, collection: str, transition: str) -> None:
         "receipt_json, committed_at, event_hash, commit_seq, store_head_hash) "
         "VALUES (?, ?, 'tides', 'append', ?, ?, 'core', 'saved', '{}', '2026-03-10T09:00:00Z', ?, ?, ?)",
         (txn, transition, txn, txn + 1, transition, txn, transition))
-    result = {"terminal": {"leaf_result": {"audit_correlation": transition}},
+    result = {"terminal": {"leaf_result": {named: transition}},
               "intents": [{"wrote": []}, {"row_saved": collection}], "revision": 1}
     tx.executemany("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", [
         (f"{save_settle.RESULT}{transition}", json.dumps(result)),
@@ -198,7 +199,8 @@ def test_the_commits_of_this_service_never_drop_its_caches(followed, writer, mon
     assert dropped == []
 
 
-def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, writer, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("named", ["audit_correlation", "first_transition"], ids=["one row", "many rows"])
+def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, writer, monkeypatch, named):  # noqa: F811
     """An item without its point reads as a lost update, so the next start rebuilds the whole projection. A page whose
     observation is not offered stays out of the count that asks for its record. The core stops before it answers here, so
     only the store says that it saved a row. The point covers that row, and no later start would find its due item."""
@@ -214,7 +216,7 @@ def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, 
         with another_process(monkeypatch, marked=True):
             write.commit(writer, put(PAGE.format("Tide table"), identified("Tide table")))
             with writer.handle.transaction() as tx:
-                save_row(tx, *row)
+                save_row(tx, *row, named)
         answer(root)
         store_thread_looks(root)
         projection = due_state_queue._held(root)
@@ -322,6 +324,29 @@ def test_a_page_that_the_core_created_has_its_question_whose_it_is_opened(follow
     contextvars.copy_context().run(follow)
     page_id = memory_refs.read_identity(find_corpus.parse_page(root / tide, 0, root).frontmatter).id
     assert list(ownership_rotation.asked(root)) == ([page_id] if created else [])
+
+
+def test_a_save_of_many_rows_is_logged_once_and_ends_no_pause(tmp_path, monkeypatch):
+    """Catches a door that looks for the one row of the reply, one that logs no such save or one for each row, one whose
+    save the reminder counts although Python's does not, and an answer that hides that its advice is missing."""
+    logged, woken, noted = [], [], []
+    monkeypatch.setattr(query_log, "log_write_call", lambda **said: logged.append(said))
+    monkeypatch.setattr(runtime, "wake_store_thread", woken.append)
+    monkeypatch.setattr(capture_sweep, "note_write", lambda *_, **said: noted.append(said))
+    leaf = {"collection_id": "00000000-0000-4000-8000-0000000000e2", "batch_id": "0" * 12, "committed": True,
+            "first_transition": "0" * 24, "rows": [{"item_key": str(number)} for number in range(3)]}
+    path = "Records/Tides/_collection.md"
+    with write_advice.collecting(tmp_path) as collector:
+        followed = save_door._follow_row(tmp_path, leaf, path, is_advised=True)
+        run = write_advice.Run(collector, {"leaf_result": followed})
+        run.before()
+        run.inside()
+        answer = run.merged(with_due=True)
+    assert (logged, woken, noted) == (
+        [{"tool": "record_memory", "written_path": path, "cited_sources": []}], [tmp_path], [])
+    assert answer["leaf_result"] == leaf and run.inside_skipped
+    # Without a worker the answer has no place for advice.
+    assert save_door._follow_row(tmp_path, leaf, path, is_advised=True) == leaf
 
 
 @pytest.mark.parametrize("linked", [

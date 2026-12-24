@@ -23,7 +23,7 @@ from test_collection_store_writer import CID, KEY, OTHER, manifest_text
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_default_migration import _recording_backup, vault_root  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
-from test_vault_store_read_write import rows, stored, writer  # noqa: F401
+from test_vault_store_read_write import put, rows, stored, writer  # noqa: F401
 
 from evermatter import (
     media_brakes,
@@ -407,6 +407,43 @@ def test_a_collection_made_from_a_manifest_is_judged(stored, writer):  # noqa: F
     spoil(writer, (f"DROP TRIGGER {guard}", ()),
           ("UPDATE collection_manifests SET manifest_text = manifest_text || ' ' WHERE collection_id = ?", (MOORINGS_ID,)))
     assert judged() == figures(1, unproved=1)
+
+
+def test_each_row_of_one_call_is_judged(stored, writer, monkeypatch):  # noqa: F811
+    """Catches an audit that calls a save of many rows unproved, because its reply names no single one, one that looks at
+    its first row alone, and a reply that names other rows, or another state for the next call, than the store has."""
+    def judged() -> dict:
+        return audited(stored)["commands"]["change_records"]["rows"]
+
+    dated = sqlite_text().replace(CID, MOORINGS_ID).replace("storage:", "dated: {starts: seen}\nstorage:").replace(
+        "    count: {type: integer}\n", "    count: {type: integer}\n    seen: {type: date}\n")
+    writer.create_collection(MOORINGS, dated, why="an invented collection", scaffold=False)
+    while writer.migrate_typed_encoding(MOORINGS_ID) == "building":
+        pass
+    writer.append_record(MOORINGS_ID, item={"title": "The pilot boat", "seen": "2026-01-02"}, item_key=KEY, why="an invented row")
+    page = "Knowledge Base/Sources/Quay letter.md"
+    write.commit(writer, put(page, b"---\ntype: source\ntitle: Quay letter\n---\n# Quay letter\n\nTwo boats.\n"))
+    (stored / page).parent.mkdir(parents=True, exist_ok=True)
+    (stored / page).write_bytes(b"---\ntype: source\ntitle: Quay letter\n---\n# Quay letter\n\nTwo boats.\n")
+    leaf = writer.bulk_upsert_records(
+        MOORINGS_ID, why="an invented round", source=page, on_reject="skip",
+        expected_container_hash=writer.current_guards(MOORINGS_ID, KEY)[0],
+        rows=[{"item": {"title": title, "seen": "2026-01-03"}} for title in ("The tug", "The ferry", "The barge")])
+    assert leaf["counts"]["inserted"] == 3, leaf
+    told = leave(stored, writer, "change_records", {**leaf, "affected_paths": []})
+    assert judged() == figures(1)
+
+    last = leaf["rows"][-1]["item_key"]
+    for old, new in ((last, KEY), (leaf["after_container_hash"], "0" * 64), ('"inserted"', '"updated"'), ('"inserted"', '"unchanged"')):
+        change = "UPDATE store_meta SET value = replace(value, ?, ?) WHERE key = ?"
+        kept, = rows(stored, "SELECT value FROM store_meta WHERE key = ?", save_settle.RESULT + told)
+        spoil(writer, (change, (old, new, save_settle.RESULT + told)))
+        assert judged() == figures(1, unproved=1), new
+        spoil(writer, ("UPDATE store_meta SET value = ? WHERE key = ?", (*kept, save_settle.RESULT + told)))
+    assert judged() == figures(1)
+    row = f"(SELECT row_id FROM item_rows WHERE item_key = ? AND collection_id = '{MOORINGS_ID}')"  # noqa: S608
+    spoil(writer, (f"UPDATE item_dates SET starts = '2026-01-04' WHERE row_id = {row}", (last,)))  # noqa: S608
+    assert judged() == figures(1, item_dates=1)
 
 
 def test_a_row_taken_back_is_judged(stored, writer):  # noqa: F811

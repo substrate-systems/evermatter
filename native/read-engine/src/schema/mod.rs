@@ -29,7 +29,7 @@ use crate::json::J;
 use crate::note::page::stored;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, Governance, PageUnported};
-use crate::save::plan::Base;
+use crate::save::plan::{Base, Plan, RegistryPage, Write};
 use crate::save::{Decision, Refusal, Request};
 use crate::sha256::hex_digest;
 
@@ -48,15 +48,30 @@ pub fn schema_memory(request: &Request, store: &Connection) -> Result<Decision, 
         "schema.save" => {
             let (registry, held) = opened(request, store, &inputs, &asked)?;
             require(asked.version.is_none(), ArgsUnported)?;
-            save::save(request, store, inputs, &registry, &held, &asked).map(|plan| Decision::Commit(Box::new(plan)))
+            held.overlay.grammar.stands(store)?;
+            save::save(request, store, inputs, &registry, &held, &asked).and_then(|plan| committed(&held, plan))
         }
         "schema.restore" => {
             let (registry, held) = opened(request, store, &inputs, &asked)?;
             require(asked.proposal.is_null(), ArgsUnported)?;
-            restore::restore(request, store, inputs, &registry, &held, &asked).map(|plan| Decision::Commit(Box::new(plan)))
+            held.overlay.grammar.stands(store)?;
+            restore::restore(request, store, inputs, &registry, &held, &asked).and_then(|plan| committed(&held, plan))
         }
         _ => Err(back(ArgsUnported)),
     }
+}
+
+/// The commit of the plan, once the grammar has judged its new overlay.
+fn committed(held: &Held, mut plan: Plan) -> Result<Decision, Refusal> {
+    for write in &mut plan.writes {
+        if let Write::Registry(RegistryPage::Overlay { body, is_derived_from, .. }) = write {
+            let text = std::str::from_utf8(body.bytes()).map_err(|_| back(PageUnported))?;
+            if let Some(changes_rows) = held.overlay.changes_rows(text)? {
+                *is_derived_from = changes_rows;
+            }
+        }
+    }
+    Ok(Decision::Commit(Box::new(plan)))
 }
 
 /// The public arguments of the grouped tool.
@@ -203,6 +218,9 @@ fn opened(request: &Request, store: &Connection, inputs: &Inputs, asked: &Asked)
         require_assigned(inputs.versions.unicode, text)?;
     }
     let grammar = Grammar::stated(registry.grammar, &registry.grammar_state)?;
+    if grammar.folds_names() {
+        require_assigned(inputs.versions.unicode, &asked.proposal.to_string())?;
+    }
     let overlay = Overlay::read(&registry, grammar, text.as_deref())?;
     // Python read the same text with another reader of YAML.
     require(digest(&registry.name, &overlay.entries)? == registry.digest, PageUnported)?;

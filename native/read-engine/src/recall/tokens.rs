@@ -28,8 +28,8 @@ pub fn name(text: &str) -> String {
     words::folded(text).trim_matches(space).chars().filter(|c| *c != '\u{ad}').map(plain).collect()
 }
 
-/// `_CONTINUA_RANGES`: the scripts in which a word may hold a name, or another word, without a space around it.
-/// Korean is not among them.
+/// `working_set_resolve._CONTINUA_RANGES`: the scripts in which a word may hold a name, or another word, without a space
+/// around it. Korean is not among them.
 const GLUED: [(u32, u32, &str); 16] = [
     (0x0E00, 0x0E7F, "thai"), (0x0E80, 0x0EFF, "lao"), (0x1000, 0x109F, "myanmar"), (0x1780, 0x17FF, "khmer"),
     (0x19E0, 0x19FF, "khmer"), (0x3005, 0x3007, "cjk"), (0x3040, 0x309F, "cjk"), (0x30A0, 0x30FF, "cjk"),
@@ -129,7 +129,7 @@ pub fn unpossessed(token: &str) -> &str {
     token.strip_suffix("'s").or_else(|| token.strip_suffix('\'')).unwrap_or(token)
 }
 
-/// What may follow a path without being part of it.
+/// `working_set_index._CLOSERS`: what may follow a path without being part of it.
 const CLOSERS: &str = ".,;:!?)]}>\"'`*_\u{2018}\u{2019}\u{201c}\u{201d}";
 
 /// The patterns that find a path or an address in a turn (`subject_text`).

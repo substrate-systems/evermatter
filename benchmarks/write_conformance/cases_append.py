@@ -10,6 +10,7 @@ from typing import Any
 
 from .cases import (
     _LONG,
+    _REFUSED,
     _ROSTER,
     _TIDE,
     GOVERNED,
@@ -57,6 +58,12 @@ def _file(name: str, content: str) -> Step:
 def _header(title: str) -> str:
     return f"---\ntype: insight\ntitle: {title}\nstatus: active\ncreated: 2026-01-02\nupdated: 2026-01-02\n---\n# {title}\n\n"
 
+
+#: Python refuses an append while nothing says why the page has no relation. It comes before all others: the page belongs to
+#: the fixture, and a later case that edits it stores the reason.
+FIRST = Case("manage_memory_file/append_undecided", (
+    _read(_TIDE), _append("No reason yet.\n", "RELATION_DISPOSITION_STALE"), _read(_TIDE),
+), python=_REFUSED)
 
 CASES: Sequence[Case] = (
     Case("manage_memory_file/append", (  # to a page that others cite, twice in a row, and the readers see it
@@ -113,8 +120,7 @@ CASES: Sequence[Case] = (
         _append("No end here"), _append(""), _append("", "LIFECYCLE_TRANSITION_MISMATCH"), _read("Caulk iron method"),
     )),
     Case("manage_memory_file/append_decided", (  # an edit stored why the page has no relation, and the append keeps that
-        _read(_TIDE), _append("No reason yet.\n", "RELATION_DISPOSITION_STALE"),
-        _edit(_TIDE, "set_tags", tags=["harbor", "ropes"]), _append("The last rope is dry.\n"),
+        _read(_TIDE), _edit(_TIDE, "set_tags", tags=["harbor", "ropes"]), _append("The last rope is dry.\n"),
         _append("- [finding] A page by itself #harbor"), _append("No more.\n"), _read(_TIDE), _read(_TIDE, "history"),
     )),
     Case("manage_memory_file/append_archived", (  # a page that left the current notes takes no review

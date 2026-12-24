@@ -178,6 +178,24 @@ class _Advice:
         return {}
 
 
+class _LeftOut:
+    """The advice about a save of many rows: the mark that it is missing. Python ends no pause with such a save, and gives
+    no reminder, so this notes no write either."""
+
+    owes_due = False
+
+    def before(self) -> None:
+        return None
+
+    def inside(self) -> dict[str, Any]:
+        from . import write_advice
+
+        return {write_advice.SKIPPED_KEY: True}
+
+    def due(self) -> dict[str, Any]:
+        return {}
+
+
 def _ask_whose(root: Path, path: str) -> None:
     """Open the ownership question of a page that the core created, as `ownership_review.suggestion_after_write` does
     of one that Python created. The ledger is the only record that the question exists."""
@@ -215,7 +233,7 @@ def _advised(root: Path, terminal: Mapping[str, Any], said: Mapping[str, Any]) -
     return {**leaf, holder: {**leaf[holder], **slot}} if slot and holder else leaf
 
 
-def _defer(root: Path, advice: _Advice) -> dict[str, str]:
+def _defer(root: Path, advice: _Advice | _LeftOut) -> dict[str, str]:
     """Leave ``advice`` to the request's worker, and return what marks its place in the answer. Without a worker only
     what it stores is done, here."""
     from . import write_advice
@@ -227,21 +245,25 @@ def _defer(root: Path, advice: _Advice) -> dict[str, str]:
 
 
 def _follow_row(root: Path, leaf: dict[str, Any], collection: str, *, is_advised: bool) -> dict[str, Any]:
-    """Follow a saved row of ``collection``, its manifest's path, and return its answer. Python logs a record under that
-    path, and no plan."""
+    """Follow the saved row or rows of ``collection``, its manifest's path, and return their answer. Python logs records
+    under that path, once for each call, and no plan."""
     from . import query_log, structured_collections
     from .collection_store import runtime
 
-    if leaf["operation"] == "discard":  # it wrote no row, so Python logs nothing either
+    if leaf.get("operation") == "discard":  # it wrote no row, so Python logs nothing either
         _take_away(root, *leaf["affected_paths"])
         return leaf
-    if plan := leaf.get("plan_id"):
-        ref = structured_collections.plan_ref(leaf["collection_id"], plan)
+    advice: _Advice | _LeftOut
+    if "first_transition" in leaf:  # many rows, whose answer names no single one
+        advice = _LeftOut()
+    elif plan := leaf.get("plan_id"):
+        advice = _Advice(root, structured_collections.plan_ref(leaf["collection_id"], plan))
     else:
-        ref = structured_collections.record_ref(leaf["collection_id"], leaf["item_key"])
+        advice = _Advice(root, structured_collections.record_ref(leaf["collection_id"], leaf["item_key"]))
+    if not leaf.get("plan_id"):
         query_log.log_write_call(tool="record_memory", written_path=collection, cited_sources=[])
     runtime.wake_store_thread(root)  # its due-state step is due now, and no page of the commit asks for the thread
-    return {**leaf, **_defer(root, _Advice(root, ref))} if is_advised else leaf
+    return {**leaf, **_defer(root, advice)} if is_advised else leaf
 
 
 def _take_away(root: Path, page: str) -> None:

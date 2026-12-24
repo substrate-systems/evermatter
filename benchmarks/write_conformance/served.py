@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import dataclasses
 import fcntl
+import json
 import os
 import signal
 import sqlite3
@@ -53,6 +54,8 @@ _BUDGET_MS = 60_000
 _ASKS, _BUSY = 20, {"deadline", "boundary_busy"}
 #: Ids that Python draws for the call and for its advice, and not for the save itself.
 _OUTSIDE = ("command_surface.", "write_advice.")
+#: Who draws the id that the citations of many rows name as their cause.
+_CAUSE = "collection_store.source_dependencies._bulk_plan"
 #: Where the draws of another writer and of no save start.
 _OTHERS = (ANOTHER, "projector.store_thread_runner")
 #: Ids beyond those that Python stored. A plan may take one that its commit then needs not, and a call that Python refused
@@ -66,8 +69,24 @@ def stored_ids(step: Mapping[str, Any]) -> list[str]:
     rows = new_bytes(row for address, row in step["changed"].items() if address.sink == STORE)
     dashed = lambda value: "-".join((value[:8], value[8:12], value[12:16], value[16:20], value[20:]))  # noqa: E731
     # The transition of a row is the first 24 digits of an id.
-    return [value for site, value in step["mints"] if len(value) == 32 and not site.startswith(_OUTSIDE)
-            and not any(other in site for other in _OTHERS) and (value[:24].encode() in rows or dashed(value).encode() in rows)]
+    ids = [value for site, value in step["mints"] if len(value) == 32 and not site.startswith(_OUTSIDE)
+           and not any(other in site for other in _OTHERS) and (value[:24].encode() in rows or dashed(value).encode() in rows)]
+    if (made := _of_many(step["changed"])) is None:
+        return ids
+    # In the order in which both writers draw: a key for each row that has none of its own, also for one that is left out,
+    # then the batch, the cause and the transition. The store keeps the first digits of the batch alone, and no cause of
+    # rows whose page has no reference.
+    keys = [row["item_key"].replace("-", "") for row in made["rows"] if row.get("identity") == "generated"]
+    [cause] = [value for site, value in step["mints"] if site.startswith(_CAUSE) and value in ids] or ["0" * 32]
+    many = [*keys, made["batch_id"].ljust(32, "0"), cause, made["first_transition"].ljust(32, "0")]
+    return [*many, *(value for value in ids if value not in many and not value.startswith(made["first_transition"]))]
+
+
+def _of_many(changed: Mapping[Any, Any]) -> dict[str, Any] | None:
+    """The receipt of the transaction in which this step saved many rows, if it did."""
+    values = (value for address, row in changed.items() if address[:2] == (STORE, "txns") for value in row or ())
+    receipts = (json.loads(value) for value in values if isinstance(value, str) and value.startswith("{"))
+    return next((receipt for receipt in receipts if "first_transition" in receipt), None)
 
 
 class Core:
@@ -176,12 +195,14 @@ def _leave_row_advice(left_out: list[str]) -> None:
     """Have Python say none of the advice that the engine leaves out of a row's answer (`record::ADVICE_SKIPPED`), and
     mark it as late. The reminder after a pause stays in the answer.
 
-    It still works all of it out, and moves the due-state projection by the row."""
+    It still works all of it out, and moves the due-state projection by the row. The answer to many rows has no reminder,
+    and is marked where their recurrence is told."""
     from evermatter import records, save_door
     from evermatter.collection_store import related_pages
 
     moving, sweeping = records._due_state_carrier, records._capture_sweep_carrier
     recurring, relating = records._RecurrenceAdvice.due, related_pages.RelatedPages.notes
+    carrying = records.RecurrenceCarrier.carry
 
     def leave(name: str, found: Any) -> None:
         if found:
@@ -192,6 +213,12 @@ def _leave_row_advice(left_out: list[str]) -> None:
         save_door._defer(root, save_door._Advice(root, records._structured_reference(manifest, key)))
         return found
 
+    def carry(this: Any, result: dict[str, Any]) -> dict[str, Any]:
+        if "first_transition" in result:
+            save_door._defer(this.root, save_door._LeftOut())
+        return carrying(this, result)
+
+    records.RecurrenceCarrier.carry = carry  # type: ignore[method-assign]
     records._due_state_carrier = lambda *row, **said: leave("due_state", moving(*row, **said))
     records._capture_sweep_carrier = sweep
     records._RecurrenceAdvice.due = lambda this: leave("recurrence", recurring(this)) or {}  # type: ignore[method-assign]

@@ -269,6 +269,43 @@ def test_a_queued_create_note_answer_names_the_note_by_the_title_the_caller_gave
     _wait_for_state(vault, second["queued_write"]["ref"], "applied")
 
 
+def test_a_queued_note_that_needs_a_vocabulary_decision_fails_with_its_text_and_the_question(
+    vault: Path, managers, drainer
+) -> None:
+    """Defect: the queue settled such a note as applied, dropped its text and never told anybody."""
+    registry = vault / "Knowledge Base" / "_Schema" / "source-taxonomy.yaml"
+    registry.parent.mkdir(exist_ok=True)
+    registry.write_text(
+        "domains:\n  development:\n    description: Software engineering practice and delivery work\n", encoding="utf-8")
+    kwargs = {
+        "note_type": "experiment", "title": "Queued kiln trial", "domain": "software-engineering",
+        "started": "2026-01-02", "duration": "1 day", "hypothesis": "A slower ramp cracks fewer mugs.",
+        "content": "# Queued kiln trial\n\n## Observations\n\n- [result] A slower ramp cracked fewer mugs #kiln\n",
+        "relation_review_reason": "No honest relation exists in the isolated fixture.", "suggestions": False,
+    }
+    _writer, holder = managers
+    with _Hold(holder, vault):
+        # A save behind an earlier one is queued before the note is read, so the question comes up in the replay.
+        _send(_command("remember"), vault, _remember_kwargs(vault, 1))
+        ref = _send(_command("remember"), vault, kwargs)["queued_write"]["ref"]
+    failed = _wait_for_state(vault, ref, "failed")
+    assert failed["error"]["code"] == "VOCABULARY_DECISION_REQUIRED"
+    assert failed["error"]["vocabulary_preparation"]["candidates"][0]["canonical"] == "development"
+    assert failed["error"]["vocabulary_preparation"]["evidence_fingerprint"]
+    assert failed["arguments"]["content"] == kwargs["content"]
+    assert _pages_titled(vault, "Queued kiln trial") == []
+    assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
+
+
+def test_a_save_whose_new_term_was_put_off_is_not_told_to_use_choices_that_its_answer_lacks() -> None:
+    refusal = write_intake._awaits_vocabulary_decision({
+        "mutated": False, "vocabulary_decision": "deferred",
+        "vocabulary_preparation": {"family": "domain", "requested": "kilns"},
+    })
+    assert "was put off" in refusal["message"]
+    assert "candidates" not in refusal["remediation"] and "evidence_fingerprint" not in refusal["remediation"]
+
+
 def test_a_stop_during_a_replay_that_waits_on_a_busy_boundary_ends_promptly_and_loses_nothing(
     vault: Path, managers, drainer
 ) -> None:
@@ -9007,6 +9044,42 @@ def test_a_typed_edit_operation_is_stored_as_json_and_replayed(vault: Path, mana
         _command("edit_memory"), vault, {"path": page, "why": "A source corrected it.", "operation": operation}))
     _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
     assert "1%, 10%, 50%, 100%" in (vault / page).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("key", [{}, {"idempotency_key": "one-key"}], ids=["no key", "own key"])
+@pytest.mark.parametrize("claim", ["read", "unread"])
+def test_a_typed_edit_sent_again_is_answered_from_its_claim(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, claim: str, key: dict
+) -> None:
+    """Defect: the claim of an edit covers its normalised arguments, and the look at that claim took them as they came.
+    A saved edit that was sent again to a busy line met no claim and was queued as a second save, or was told that
+    its key belongs to another call."""
+    writer, _holder = managers
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+
+    def send(steps: str) -> dict:
+        operation = ReplaceStringOperation(kind="replace_string", old_string="1%, 5%, 25%, 100%", new_string=steps)
+        return _send(_command("edit_memory"), vault,
+                     {"path": page, "why": "A source corrected it.", "operation": operation, **key})
+
+    once = "1%, 5%, 25%, 100%, and then it stays"  # made twice, the page would say so twice
+    assert "queued_write" not in send(once)
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.5")
+    ahead = writer._capture_queue.enter_line()
+    try:
+        with _unread_claims(monkeypatch) if claim == "unread" else nullcontext():
+            answer = _answered(lambda: send(once))
+        if key and claim == "read":
+            assert _answered(lambda: send("another text"))["code"] == "IDEMPOTENCY_KEY_REUSED"
+    finally:
+        writer._capture_queue.leave(ahead)
+    if claim == "read":
+        assert answer["committed"] is True and "an identical save already landed" in answer["user_summary"], answer
+    else:
+        assert answer["state"] == "queued" and answer["committed"] is None, answer
+        _wait_for_state(vault, answer["queued_write"]["ref"], "applied")
+    _wait_for_drainer_recount(vault)
+    assert (vault / page).read_text(encoding="utf-8").count("and then it stays") == 1
 
 
 def test_the_same_explicit_identity_with_a_different_payload_lands_two_pages(

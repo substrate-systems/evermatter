@@ -40,7 +40,7 @@ use crate::yaml::{self, Y};
 
 mod history;
 
-/// `page_ids._ID_PATTERN` and `HEAD_CHARS`: a short id is 7 base32 characters, a dot and 4 more.
+/// `page_ids.HEAD_CHARS`: a short id is 7 base32 characters, a dot and 4 more (`_ID_PATTERN`).
 pub const HEAD_CHARS: usize = 7;
 const VERSION_CHARS: usize = 4;
 
@@ -326,7 +326,7 @@ impl Sources {
             Ok(times.into_iter().filter(|timed| *timed).count() > 1)
         };
         // The first line can lose the spaces before it.
-        if body.lines().filter(|line| line.trim_start().starts_with('[')).count() < 2 {
+        if body.lines().filter(|line| line.trim_start_matches(fold::is_space).starts_with('[')).count() < 2 {
             return Ok(None);
         }
         let text = if let Some((head, rest)) = body.split_once(self.extracted.as_str()) {

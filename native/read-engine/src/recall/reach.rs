@@ -28,8 +28,8 @@ use super::tokens::{normalize, tokens_again};
 use super::turn::{letter, Language};
 use super::work::okapi::Corpus;
 
-/// Where a sentence ends. Two words on either side of one are not said together.
-const ENDS: &str = ".!?;\n\r\u{964}\u{965}\u{37e}\u{61f}\u{6d4}\u{589}\u{17d4}\u{3002}\u{ff61}\u{ff0e}\u{ff1b}\u{ff01}\u{ff1f}";
+/// `working_set_runtime._SENTENCE_BREAK`: where a sentence ends. Two words on either side of one are not said together.
+const ENDS: &str = ".!?;\n\r\u{964}\u{965}\u{37e}\u{61f}\u{6d4}\u{589}\u{1362}\u{3002}\u{ff61}\u{ff0e}\u{ff1b}\u{ff01}\u{ff1f}";
 
 /// `read_engine_recall_state._reach`.
 #[derive(Debug, Deserialize)]

@@ -76,7 +76,7 @@ impl Naming {
     }
 
     /// Whether the name says nothing of its page.
-    fn is_plain(&self, stem: &str) -> bool {
+    pub(super) fn is_plain(&self, stem: &str) -> bool {
         let name = lower(stem);
         !(self.breadth.iter().any(|ending| name.ends_with(ending.as_str()))
             || matches!(name.as_str(), "hub" | "index" | "log" | "skill")

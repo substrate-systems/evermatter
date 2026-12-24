@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ import pytest
 
 from evermatter import __main__ as cli
 from evermatter import (
+    activation_manifest,
     commands,
     metrics,
     mode,
@@ -19,10 +21,13 @@ from evermatter import (
     resource_status,
     save_protocol,
     save_route,
+    semantic_contract,
     vault,
+    writer_lease,
 )
-from evermatter.collection_store import connection
-from evermatter.governance import policy
+from evermatter.collection_store import connection, runtime
+from evermatter.governance import catalog_publication, policy
+from evermatter.governance import store as governance_store
 from evermatter.governance.principal import owner_principal, request_scope
 
 PORTED = (
@@ -160,8 +165,9 @@ def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_st
         began = read_engine_client.governance_digest(root)
         assert save_route._confirm(manager, root, 7) == began
         rule.write_text("[", encoding="utf-8")
-        assert read_engine_client.governance_digest(root) == began, "a request keeps the policy that it began with"
-        assert save_route._confirm(manager, root, 7) != began
+        now = save_route._confirm(manager, root, 7)
+        assert now != began
+    assert read_engine_client.governance_digest(root) == now, "the policy that the request keeps is not what stands now"
     # What the runtime's own check raises: a lease taken over, a folder that was replaced, a head that is no commit's.
     refusals.append(connection.CollectionStoreError("COLLECTION_STORE_CUSTODY_UNVERIFIED", "the folder was replaced"))
     with pytest.raises(connection.CollectionStoreError):
@@ -187,6 +193,104 @@ def test_python_saves_where_the_owner_chose_another_size_for_the_log(
     with request_scope(owner_principal(surface="mcp")), pytest.raises(save_route._Passed) as refused:
         save_route._request(SimpleNamespace(), tmp_path, "add_observation", "token", {}, key=None, public_key=None)
     assert str(refused.value) == passed
+
+
+@pytest.fixture
+def before_the_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], str]:
+    """Why the route keeps a save of the named command from the core, in a vault that is sound but for what a test breaks."""
+    monkeypatch.setattr(writer_lease, "active_mutation_trace", lambda: ("request", "remember", "none"))
+    monkeypatch.setattr(save_route, "_route", lambda _root: SimpleNamespace(grant=lambda _manager: {}))
+    monkeypatch.setattr(read_engine_client, "governance_digest", lambda _root: "a policy")
+
+    def state(*_: object, **__: object) -> None:
+        raise save_route._Passed("the core is asked")
+
+    monkeypatch.setattr(save_route, "_state", state)
+    manager = SimpleNamespace(
+        _mutation_coordinator_for=lambda _root: SimpleNamespace(current_thread_holds_boundary=lambda: False))
+
+    def why(command: str) -> str:
+        with request_scope(owner_principal(surface="mcp")), pytest.raises(save_route._Passed) as passed:
+            save_route._request(manager, tmp_path, command, "token", {}, key="key", public_key=None)  # type: ignore[arg-type]
+        return str(passed.value)
+
+    assert [why(command) for command in GATED] == ["the core is asked"] * 3
+    return why
+
+
+#: A save of a page, of a source and of a row.
+GATED = ("add_observation", "save_episode", "add_record")
+
+
+def test_python_refuses_a_page_while_nobody_can_read_the_activation_manifest(
+    before_the_page: Callable[[str], str], tmp_path: Path,
+) -> None:
+    """Catches a page that the core saves while Python's own save would refuse it for the manifest."""
+    path = activation_manifest.manifest_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[an invented list that never ends")
+    with pytest.raises(activation_manifest.ActivationManifestError):
+        activation_manifest.load_manifest(tmp_path)
+    assert [before_the_page(command) for command in GATED] == ["activation_manifest"] + ["the core is asked"] * 2
+
+
+def test_python_refuses_pages_and_sources_while_the_governance_catalog_does_not_open(
+    before_the_page: Callable[[str], str], tmp_path: Path,
+) -> None:
+    """Catches a page or a source that the core saves and that a catalog which must hold it never hears of."""
+    path = governance_store.sidecar_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"An invented text where the catalog should be." * 40)
+    with pytest.raises(catalog_publication.CatalogPublicationError, match="cannot be opened"):
+        catalog_publication.prepare_planned_markdown_batch(tmp_path, writes=())
+    assert [before_the_page(command) for command in GATED] == ["governance_catalog"] * 2 + ["the core is asked"]
+
+
+def test_python_refuses_a_page_while_the_corpus_is_not_read_yet(
+    before_the_page: Callable[[str], str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a page that the core saves after a start, or after a wide change, while Python's own save would have its
+    caller wait. Where Python would build the corpus itself, it refuses nothing and the route builds none."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", True)
+    semantic_contract.reset_corpus_context_cache()
+    built = []
+    build = semantic_contract.build_corpus_context
+    monkeypatch.setattr(semantic_contract, "build_corpus_context", lambda *given, **more: built.append(1) or build(*given, **more))
+    assert before_the_page("add_observation") == "the core is asked" and not built
+    monkeypatch.setattr(runtime, "on_store_thread", lambda _root: True)
+    assert [before_the_page(command) for command in GATED] == ["corpus_warming"] + ["the core is asked"] * 2
+    assert built == [1]
+
+
+@pytest.mark.parametrize(("wire", "sent"), [
+    ({"text": "An invented remark.", "rows": [{}] * 40}, 32),
+    ({"operation": "records.retract", "arguments": {"rows": [{}] * 40}}, 32),
+    ({"operation": "records.bulk_upsert", "arguments": {}}, 32),
+    ({"operation": "records.bulk_upsert", "arguments": {"rows": [{}] * 29}}, 32),
+    ({"operation": "records.bulk_upsert", "arguments": {"rows": [{}] * 30}}, 33),
+    ({"operation": "records.bulk_upsert", "arguments": {"rows": [{}] * 500}}, 503),
+    ({"operation": "records.bulk_upsert", "arguments": {"rows": [{}] * 501}}, 503),
+], ids=["a remark", "another operation", "no rows", "29 rows", "30 rows", "500 rows", "too many rows"])
+def test_a_save_of_many_rows_gets_an_id_for_each_row(
+    wire: dict, sent: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a call of many rows without a natural key that the core always hands back, and one that sends as many ids as
+    a caller has rows, whatever their number."""
+    monkeypatch.setattr(writer_lease, "active_mutation_trace", lambda: ("request", "record_memory", "none"))
+    monkeypatch.setattr(save_route, "_route", lambda _root: SimpleNamespace(grant=lambda _manager: {}))
+    monkeypatch.setattr(save_route, "_state", lambda *_, **__: {})
+    monkeypatch.setattr(read_engine_client, "governance_digest", lambda _root: "a policy")
+    monkeypatch.setattr(read_engine_client, "principal_frame", lambda *_: {})
+    manager = SimpleNamespace(
+        idempotency=SimpleNamespace(ask_core=lambda *_: True),
+        _mutation_coordinator_for=lambda _root: SimpleNamespace(current_thread_holds_boundary=lambda: False))
+    with request_scope(owner_principal(surface="mcp")):
+        _route, frame, _stands = save_route._request(
+            manager, tmp_path, "add_observation", "token", wire, key="key", public_key=None)  # type: ignore[arg-type]
+    ids = frame["given"].ids
+    assert (len(ids), len({*ids})) == (sent, sent)
+    assert all(len(each) == 32 and int(each, 16) for each in ids)
 
 
 def test_the_status_says_what_the_serving_process_counted(
@@ -217,7 +321,7 @@ def test_the_status_says_what_the_serving_process_counted(
 
 
 @pytest.mark.parametrize(("operation", "more", "asked"), [
-    ("retract", {"item_id": "a.b"}, True), ("discard", {"held": "x"}, True), ("bulk_upsert", {"rows": []}, False)])
+    ("retract", {"item_id": "a.b"}, True), ("discard", {"held": "x"}, True), ("bulk_upsert", {"rows": []}, True)])
 def test_the_core_gets_the_operations_of_the_write_door_that_it_ports(
     sound_sqlite: None, all_open: None, monkeypatch: pytest.MonkeyPatch, operation: str, more: dict, asked: bool,
 ) -> None:

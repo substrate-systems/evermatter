@@ -23,7 +23,7 @@ use crate::save::plan::Base;
 use crate::save::Refusal;
 
 /// `access.TIER_READ_WRITE`.
-const READ_WRITE: &str = "read-write";
+pub(super) const READ_WRITE: &str = "read-write";
 /// `NoteIdentity.status` of a page whose id a reference can hold.
 const VALID: &str = "valid";
 
@@ -308,7 +308,7 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
 }
 
 /// Whether Python takes the line for an observation or for no observation, and reports neither.
-fn reads_whole(line: &str, inputs: &Inputs) -> bool {
+pub(super) fn reads_whole(line: &str, inputs: &Inputs) -> bool {
     let Some((label, tail)) = units::compact_line(line) else { return true };
     let label = strip(label);
     if units::is_task_mark(label) || tail.chars().next().is_some_and(|c| !crate::derive::unicode::is_space(c)) {

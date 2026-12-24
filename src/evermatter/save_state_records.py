@@ -36,6 +36,7 @@ from .governance import artifact_census
 from .planning_values import PlanningValues
 from .vault_store import read
 
+# nosemgrep: ep-word-set -- the three standing fields of the planning schema, no words of a person
 STANDING = ("lifecycle", "commitment", "horizon")
 
 
@@ -139,11 +140,9 @@ def _standing(values: PlanningValues, status: str) -> dict[str, list[str]]:
     named = (sorted(planning._LIFECYCLES), _registered(values, "commitment"), _registered(values, "horizon"))  # noqa: SLF001
     allowed = set()
     for standing in product(*named):
-        try:
-            planning._validate_lifecycle({"status": status, **dict(zip(STANDING, standing, strict=True))}, values, None)  # noqa: SLF001
-        except collections.CollectionError:
-            continue
-        allowed.add(standing)
+        item = {"status": status, **dict(zip(STANDING, standing, strict=True))}
+        if not planning._status_needs(values, item, {}, None):  # noqa: SLF001
+            allowed.add(standing)
     parts = [sorted({standing[at] for standing in allowed}) for at in range(len(STANDING))]
     if allowed != set(product(*parts)):
         raise ValueError(f"no list for each field says what an item of status {status} may be")

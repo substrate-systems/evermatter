@@ -250,7 +250,7 @@ impl Routing {
 }
 
 /// `semantic_writes._frontmatter_strings` of one field.
-fn strings(field: Option<&V>) -> Derived<Vec<String>> {
+pub(super) fn strings(field: Option<&V>) -> Derived<Vec<String>> {
     let values = match field {
         Some(V::Str(value)) => vec![value.clone()],
         Some(V::Seq(items)) => {

@@ -1,4 +1,4 @@
-"""The service's route brings an append to the engine.
+"""The service's route brings an append and a new page to the engine.
 
 `native/test_served_saves.py` compares the cases of `write_conformance.cases_append` with Python, and the unit tests of
 `note/append.rs` name each argument that gives a call back.
@@ -20,13 +20,13 @@ COMMAND = "manage_memory_file"
 
 @pytest.mark.parametrize(("arguments", "asks"), [
     ({"operation": "append", "path": "Quay.md", "content": "Oar"}, True),
-    ({"operation": "create", "path": "Quay.md", "content": "Oar"}, False),
+    ({"operation": "create", "path": "Quay.md", "content": "Oar"}, True),
     ({"operation": "delete", "path": "Quay.md", "confirm": True}, False),
 ])
-def test_the_route_hands_an_append_to_the_engine_and_no_other_file_operation(
+def test_the_route_hands_a_ported_file_operation_to_the_engine_and_no_other(
     arguments: dict[str, Any], asks: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Catches an append that the switch cannot bring to the engine, and an operation that reaches it as an append."""
+    """Catches a file operation that the switch cannot bring to the engine, and one that the engine does not have."""
     from evermatter import commands, save_route
 
     asked: list[tuple[str, str]] = []
@@ -40,4 +40,4 @@ def test_the_route_hands_an_append_to_the_engine_and_no_other_file_operation(
     leaf = next(command.leaf for command in commands.PRODUCT_COMMANDS if command.name == COMMAND)
     command = SimpleNamespace(name=COMMAND, leaf=functools.wraps(leaf)(lambda *_injected, **_arguments: {}))
     save_route.run(None, command, (tmp_path,), arguments, key=None, public_key=None)  # type: ignore[arg-type]
-    assert asked == ([(COMMAND, "files.append")] if asks else [])
+    assert asked == ([(COMMAND, f"files.{arguments['operation']}")] if asks else [])

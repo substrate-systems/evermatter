@@ -193,6 +193,14 @@ def _sources(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     return policy.load(root).fingerprint, *_registries(root, view)
 
 
+def _folders(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
+    """The folders that are there, whose kinds of page the homes name too."""
+    from . import homes, save_state_files
+
+    held = homes.load(root)
+    return save_state_files.on_disk(root), held.content_hash, held.findings, *_registries(root, view)
+
+
 def _source_folders(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     from . import save_state_sources
 
@@ -223,6 +231,7 @@ class _Part:
 
 def _parts() -> tuple[_Part, ...]:
     from . import save_state_entity_names as names
+    from . import save_state_files as files
     from . import save_state_notes as notes
     from . import save_state_rows as rows
     from . import save_state_sources as sources
@@ -239,6 +248,7 @@ def _parts() -> tuple[_Part, ...]:
         _Part("note", "routing", _routing, notes.routing),
         _Part("note", "new", _new, lambda root, _store: notes.new(root), only_for="new_page"),
         _Part("note", "listing", _listing, notes.listing, only_for="new_page"),
+        _Part("note", "filed", _folders, lambda root, _store: files.state(root), only_for="filed"),
         _Part("source", None, _sources, lambda root, _store: sources.state(root)),
         _Part("source", "corrected", lambda root, _view: tuple(notes.corrected(root)),
               lambda root, _store: notes.corrected(root)),

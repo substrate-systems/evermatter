@@ -270,4 +270,7 @@ def test_only_a_registry_whose_grammar_the_engine_has_is_stated(owner, tmp_path)
     def is_stated(name: str) -> bool:
         return save_state_schema.state(tmp_path, {"arguments": {"subject": name}})["registry"] is not None
 
-    assert {name for name in registry_specs() if is_stated(name)} == {FORMS, PROVIDERS, UNITS, NAMES, "entity-types", "source-kinds", "domains"}
+    assert {name for name in registry_specs() if is_stated(name)} == {
+        FORMS, PROVIDERS, UNITS, NAMES, "entity-types", "note-types", "source-kinds", "domains", "relations", "planning-values", "statuses",
+        "categories", "kinds", "verdicts", "belief-levels", "modalities", "inference-modes", "dimensions",
+        "homes", "topic-carriers", "vocabulary-topics", "page-fields", "source-formats", "relationship-roles"}

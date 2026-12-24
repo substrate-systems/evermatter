@@ -17,7 +17,7 @@ The operator's requirements (2026-11-30) are:
 - Keep the arguments of every refused knowledge save, after authorization, as a `kept` row in the existing intake. The refusal names the row's reference and the one call that redeems it. A typed tool's wire and translate refusals are kept too. Authority refusals, delegated sessions and Records refusals that write a held candidate keep nothing.
 - Let one writer, the write-intake seam, record every synchronous exit. Absorbed busy retries, saves that the drainer owns and intake replays write no extra row.
 - Behind one switch, `EXOMEM_SYNCHRONOUS_SAVE_ANSWER`, answer every interactive covered save in the serving process with its own outcome within an answer budget W of 1000 ms from entry, with no queued row. The switch ships off (see the open question). The save absorbs a busy store inline: one deadline bounds the contention wait, the capture line and the store's take of its request. The outcome is applied (the save's own reply), refused with its reason, or busy. A busy answer is a refusal and never an acceptance: it keeps the input and carries a retry hint (`COLLECTION_STORE_BUSY`, `retry_after_ms`, in the existing refusal envelope).
-- Release the retry binding on a busy answer: the seam deletes the save's idempotency claim, so an identical resend runs. Let that resend, when it commits, settle the kept row as applied.
+- Release the retry binding on a busy answer: the seam deletes the save's idempotency claim, so an identical resend runs. Let that resend, when it commits, settle the kept row as applied, unless the vault lacks part of its input.
 - Answer busy at once when waiting cannot help: the login's share of parked-writer slots (2 by default) or the process cap is full, or the boundary has been held longer than W. If the store has not taken the request by W, the store drops it and the call answers busy. Wait for a request that the store took up to a ceiling of 3000 ms from entry. No interactive save applies after its call answered refused or busy.
 - With the switch on, cap the inline absorb at W on stdio and the CLI too. Off, they keep today's absorb.
 - Leave explicit heavy work (fetched multi-file Source batches and file uploads) on its progress receipts, and leave early receipts mode on its queued receipt.
@@ -43,6 +43,7 @@ The operator's requirements (2026-11-30) are:
 - `records` owns exact scalar coercion and the JSON-text reading of a Records edit reference.
 - `planning` owns the JSON-text reading of a plan item edit reference.
 - `command-surface` owns the typed refusal that names every failing field.
+- `client-artifact-preservation` owns what a hand-over of a file that was stored already reports as not recorded.
 
 ## Impact
 
