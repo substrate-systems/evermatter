@@ -1018,7 +1018,7 @@ class MediaWorker:
                 # A shared original is pinned too: its pool object outlives any one filing only while held.
                 pinned = (originals.binding_for(self._vault_root) is not None
                           or originals.pooled(self._vault_root, job.binary_path) is not None)
-                original = (media_store.open_original(self._vault_root, job.binary_path, job=job)
+                original = (media_store.open_original(self._vault_root, job.binary_path, job=job, keep_busy_pin=True)
                             if pinned else contextlib.nullcontext())
                 with contextlib.ExitStack() as held:
                     try:
@@ -1032,7 +1032,8 @@ class MediaWorker:
             # After the extraction that it compares: a claim that still extracts leaves it to that text's publication.
             if job.do_match and not job.do_ocr and outcome.state == _COMPLETE:
                 outcome = self._run_match(job)
-        if outcome.state == _HANDOFF:
+        # The offload waits on the row, so its error never replaces how a reading ended.
+        if outcome.state == _HANDOFF or outcome.reading_stopped is not None:
             return outcome
         if offload_error is not None:
             if _offload_disposition(offload_error) == _OFFLOAD_WAIT:
@@ -1075,7 +1076,8 @@ class MediaWorker:
         outcome = _ProcessOutcome(_COMPLETE)
         if job.do_ocr and (media_engines.stage_enabled(job.media_type) or job.diarize is not None):
             outcome = self._run_extraction(job)
-        if outcome.state == _HANDOFF:
+        # How a reading ended is written before anything else can fail; the next try runs the other stages.
+        if outcome.state == _HANDOFF or outcome.reading_stopped is not None:
             return outcome
         if job.do_clip:
             # A handed-off result ends the claim, so a claim whose extraction came out blocked or stale
@@ -1305,7 +1307,7 @@ class MediaWorker:
                 kwargs["reading_start"] = ocr_models.ReadingStart(
                     job.short_reading, job.reading_factor, self.reading_until if job.media_type == "image" else None
                 )
-            with media_store.logical_view(self._vault_root, job.binary_path) as view:
+            with media_store.logical_view(self._vault_root, job.binary_path, keep_busy_pin=True) as view:
                 supplied = self._compare_before_transcription(
                     job, view, claimed_content, reprocessing=reprocessing, diarize=diarize, tracks=tracks
                 )

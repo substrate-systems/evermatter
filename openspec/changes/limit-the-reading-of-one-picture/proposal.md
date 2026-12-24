@@ -30,6 +30,7 @@ No setting is added.
 ## Limits of this change
 
 - As before this change, a ledger that another process holds for longer than those waits can lose a reading or fail its job, and it can count as a restart or as a crash.
+- A picture whose reading was stopped gets its picture vector on the next try, and none when it is blocked.
 - A start that could not be noted may count a cut too few, or give a request its larger limit again.
 - The short way finds a model by its name and its letters. Script detection says `Korean`, while the script model is called `Hangul`, and it says `Japanese`, while the letters of the Japanese language packs have other names. A Korean picture, and a Japanese one when only language packs are installed, therefore find no match, and the first listed model reads them.
 - Crashes stay as they are: a picture that crashes the reader has no text until a new release or a person returns it.

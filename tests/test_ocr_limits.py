@@ -6,11 +6,13 @@ Processor time is injected (`Clockwork`), so a crowded machine makes these tests
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,16 +21,22 @@ import pytest
 from _identity_pdf import make_pdf
 
 from evermatter import (
+    artifact_lifecycle,
+    clip_index,
     commands,
+    embeddings,
     extract,
+    face_store,
     media_brakes,
     media_jobs,
     media_processing,
+    media_store,
     media_worker,
     ocr_facts,
     ocr_models,
     ocr_process,
     ocr_second_reader,
+    original_pool,
     preserve,
     semantic_segments,
 )
@@ -265,6 +273,8 @@ with open(here / "calls", "a") as calls:
     calls.write(f"{models} {os.environ.get('OMP_THREAD_LIMIT')} {os.getpid()}" + chr(10))
 modes = dict(line.rsplit(" ", 1) for line in (here / "modes").read_text().splitlines())
 mode = modes.get(models, "reads")
+if mode == "refuses":
+    sys.exit("the image cannot be read")
 if mode in ("works", "hangs"):
     time.sleep(600)
 while mode == "heavy" and not (here / "looked").exists():
@@ -401,6 +411,45 @@ def test_a_reading_that_only_hung_used_nothing_up(install: Install, image: Path,
         ocr_models.read_image(install.command, image)
 
     assert (install.calls, stopped.value.used_up) == ([_ALL, "osd", _SHORT], False)
+
+
+@posix
+def test_a_pass_that_fails_after_a_stopped_one_never_hides_the_stop(
+    install: Install, image: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ocr_process, "_IDLE_LOOKS", 20)
+    install.passes(f"{_ALL} hangs", f"{_SHORT} refuses")
+
+    with pytest.raises(ocr_models.OcrStopped):
+        ocr_models.read_image(install.command, image)
+
+    # The next try takes the short way, where nothing was stopped before the refusal.
+    with pytest.raises(ocr_models.OcrFailed, match="cannot be read") as refused:
+        ocr_models.read_image(install.command, image, start=ocr_models.ReadingStart(ocr_facts.LIMIT))
+    assert not isinstance(refused.value, ocr_models.OcrStopped)
+
+
+@posix
+def test_working_files_that_cannot_be_removed_never_hide_the_stop(
+    install: Install, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("PIL.Image")
+    monkeypatch.setattr(ocr_process, "_IDLE_LOOKS", 20)
+    install.passes(f"{_ALL} hangs", f"{_SHORT} hangs")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    kept = []
+
+    def held(path, **_options) -> None:
+        kept.append(path)
+        raise OSError(errno.EBUSY, "a program holds it", path)
+
+    picture = Path(__file__).parent / "fixtures" / "media-samples" / "ocr-eng.png"
+    with monkeypatch.context() as files:
+        files.setattr(os, "rmdir", held)
+        with pytest.raises(ocr_models.OcrStopped):
+            extract.extract_text(picture)
+
+    assert len(kept) == 2
 
 
 @posix
@@ -1258,6 +1307,77 @@ def test_the_verdict_of_a_stopped_reprocess_waits_for_a_busy_ledger(
 
     kept = (media_jobs.BLOCKED, *verdict, 0, 0, 0)
     assert (_ledger_row(store), len(refusals), _text(sidecar)) == (kept, 1, "harbour")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [media_worker.OpError("MUTATION_BUSY", "another writer holds the vault"), sqlite3.OperationalError("database is locked")],
+    ids=["vault held", "index locked"],
+)
+def test_a_picture_vector_that_cannot_be_written_never_loses_how_the_reading_ended(
+    vault, readings, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    store, _job, _sidecar = _stored_picture(vault)
+    _edit(store, "UPDATE jobs SET do_clip = 1")
+    monkeypatch.setattr(embeddings, "clip_enabled", lambda: True)
+    monkeypatch.setattr(embeddings, "embed_image", lambda _view: [0.0] * 512)
+    monkeypatch.setattr(face_store, "active", lambda _vault: False)
+    monkeypatch.setattr(clip_index.ClipIndex, "upsert", lambda *_args: (_ for _ in ()).throw(failure))
+
+    _hangs_twice_and_is_blocked(vault, store, readings)
+
+
+def test_an_offload_that_fails_never_loses_how_the_reading_ended(vault, readings, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, _job, _sidecar = _stored_picture(vault)
+    _edit(store, "UPDATE jobs SET do_offload = 1")
+    offloads = []
+
+    def refuse(*_args, **_options) -> None:
+        offloads.append(1)
+        raise media_store.MediaStoreError("MEDIA_ORIGINAL_UNVERIFIED", "the stored copy differs")
+
+    monkeypatch.setattr(media_store, "offload", refuse)
+
+    _hangs_twice_and_is_blocked(vault, store, readings)
+    assert len(offloads) == 2
+
+
+def _hangs_twice_and_is_blocked(vault: Path, store: media_jobs.MediaJobStore, readings, read="unread") -> None:
+    assert _start(vault, store, readings, read) == (None, 1)
+    state, reason, _error, *counts = _ledger_row(store)
+    assert (state, reason, counts) == (media_jobs.PENDING, None, [0, 0, 1])
+
+    assert _start(vault, store, readings, read) == (ocr_facts.LIMIT, 1)
+    assert _ledger_row(store) == (media_jobs.BLOCKED, media_jobs.READING_LIMIT, media_jobs.READING_HUNG_ERROR, 0, 0, 0)
+
+
+def _stored_shared_picture(vault: Path, monkeypatch: pytest.MonkeyPatch):
+    """A picture whose bytes are a shared pool object: a pin in the ledger holds it while it is read."""
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    original_pool.enable(vault)
+    store, job, sidecar = _stored_picture(vault)
+    assert not job.binary_path.exists()
+    return store, sidecar
+
+
+def test_a_pin_that_a_busy_ledger_keeps_never_loses_how_the_reading_ended(
+    vault, readings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _sidecar = _stored_shared_picture(vault, monkeypatch)
+    read, refusals = _busy_from_the_end(store, monkeypatch, "unread")
+
+    _hangs_twice_and_is_blocked(vault, store, readings, read)
+    assert len(refusals) == 2
+
+
+def test_a_pin_that_a_busy_ledger_keeps_never_loses_the_text_of_a_stopped_reading(
+    vault, readings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, sidecar = _stored_shared_picture(vault, monkeypatch)
+    read, refusals = _busy_from_the_end(store, monkeypatch, "harbour/limit")
+
+    assert _start(vault, store, readings, read) == (None, 1)
+    assert ("harbour" in _text(sidecar), len(refusals)) == (True, 1)
 
 
 @pytest.mark.parametrize(("kind", "tries"), [("image", 7), ("pdf", 7), ("audio", 1)])

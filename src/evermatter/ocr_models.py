@@ -644,7 +644,8 @@ def read_image(
     always = always_read(models).reading if combined else ()  # empty unless the list applies
     readings: list[OcrReading] = []
     stopped: OcrStopped | None = None
-    with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
+    # A program that outlives its end can hold these files, which must not hide how the reading ended.
+    with tempfile.TemporaryDirectory(prefix="exomem-ocr-", ignore_cleanup_errors=True) as tmp:
         if always and not start.short:
             try:
                 return _read(cmd, image, "+".join(always), _PSM_AUTO, Path(tmp), budget)
@@ -668,6 +669,10 @@ def read_image(
             except OcrStopped as stop:
                 log.warning("a pass over a picture was stopped (%s)", stop)
                 stopped = stop
+            except (OcrFailed, OSError) as failure:
+                if stopped is None:
+                    raise
+                log.warning("a pass after a stopped one failed (%s); the reading ends as stopped", failure)
     if not readings:
         end = stopped or OcrStopped(
             "the only pass for this picture reached its limit before", of_job=start.short == JOB_TIME
