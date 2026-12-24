@@ -450,6 +450,31 @@ def test_refresh_removes_older_observer_environments_and_keeps_the_current_and_p
     assert (environments.root / "cases").is_dir()
 
 
+@pytest.mark.parametrize(
+    "mode, members, removed",
+    [(0o775, [], True), (0o775, ["someone-else"], False), (0o777, [], False)],
+    ids=["the user's own group", "a shared group", "everyone"],
+)
+def test_older_environments_go_when_only_this_user_can_change_their_folder(
+    mode, members, removed, installed, environments, monkeypatch
+):
+    """Defect: a user with a group of their own has group-writable folders, and no old environment ever went."""
+    import grp
+    import pwd
+
+    older = environments.create("0.1.0")
+    gid = older.stat().st_gid
+    user = SimpleNamespace(pw_name="this-user", pw_gid=gid)
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: user)
+    monkeypatch.setattr(pwd, "getpwall", lambda: [user, SimpleNamespace(pw_name="another", pw_gid=gid + 1)])
+    monkeypatch.setattr(grp, "getgrgid", lambda wanted: SimpleNamespace(gr_mem=members))
+    for path in (environments.root, older):
+        path.chmod(mode)
+    retention = monitor.refresh(observer_python=environments.python, unit_dir=installed.units)["retention"]
+    assert (retention["removed"], older.exists()) == (["0.1.0"] if removed else [], not removed)
+    assert (retention["skipped"] is None) is removed
+
+
 def test_refresh_keeps_and_names_a_release_directory_it_cannot_prove_is_an_observer(
     installed, environments, tmp_path
 ):

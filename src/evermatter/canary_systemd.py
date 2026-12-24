@@ -440,9 +440,24 @@ def _environment(python: Path) -> Path | None:
     return None
 
 
+def _private_group(gid: int) -> bool:
+    """Whether this user is the only member of a group: systems with a group per user create folders it may write."""
+    import grp
+    import pwd
+
+    try:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        members = set(grp.getgrgid(gid).gr_mem) | {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == gid}
+    except (KeyError, OSError):
+        return False
+    return members == {user}
+
+
 def _owned_directory(info: os.stat_result) -> bool:
     # A directory that only this user can change. Given an lstat result, a symlink never counts.
-    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o002:
+        return False
+    return not info.st_mode & 0o020 or _private_group(info.st_gid)
 
 
 def _is_observer_environment(path: Path, release: str) -> bool:
