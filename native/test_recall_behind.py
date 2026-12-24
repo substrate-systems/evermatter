@@ -272,7 +272,7 @@ def test_the_recall_after_each_kind_of_save_is_pythons(held, monkeypatch):
         # A second save before the jobs have followed the first.
         await held.save("edit_note", {
             "note": gulls, "action": "replace_text", "old_text": "Forty gulls", "new_text": "Fifty gulls",
-            "why": "They were counted again"})
+            "why": "They were counted again", "unlinked_reason": "standalone"})
         await apart("Heron ladder", "gulls")
         await held.left({"turn": "What does the gull count say?"}, "an edited note")
 
@@ -305,7 +305,7 @@ def test_the_recall_after_each_kind_of_save_is_pythons(held, monkeypatch):
         # A fold can stamp the catalogue with the store's newest state over an index that has not followed it.
         await held.save("edit_note", {
             "note": gulls, "action": "replace_text", "old_text": "Fifty gulls", "new_text": "Sixty gulls",
-            "why": "They were counted again"})
+            "why": "They were counted again", "unlinked_reason": "standalone"})
         await asyncio.to_thread(catalogued, root, await asyncio.to_thread(store_key, root))
         await held.older({"turn": "What are the Cargo Sled constraints?"}, stamp)
 
