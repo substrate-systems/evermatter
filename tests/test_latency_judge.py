@@ -8,6 +8,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from test_log_process_files import (
+    _restore_root_handlers,  # noqa: F401 - `main` adds the CLI's log handler, in a folder that goes with the test
+)
 
 from evermatter import (
     call_ledger,
