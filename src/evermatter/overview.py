@@ -278,6 +278,7 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         root_rp = f"{rel}/{rp}" if rel and rp else (rel or rp)
 
         unsafe_name = False
+        excluded_files = 0
         kept: list[str] = []
         for d in dirnames:
             if _skips_directory(d, include_hidden) and d != GOVERNANCE_DIRNAME:
@@ -289,6 +290,9 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
             disk = None if d in stored_entries else Path(dirpath) / d
             if _directory_kept(root, child_rel, include_hidden, disk):
                 kept.append(d)
+            elif release_keep is not None and access.refuse_if_excluded(root, child_rel):
+                # A folder that holds only withheld files is not counted, whichever way they are withheld.
+                excluded_files += disk is not None and any(files for _, _, files in os.walk(disk))
             elif (not unsafe_name
                   and reserved_paths.omission_code(child_rel) is not None
                   and not access.refuse_if_excluded(root, child_rel)
@@ -299,9 +303,12 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         dirnames[:] = kept
 
         kept_files = []
-        pruned = 0
+        pruned = excluded_files
         for fn in filenames:
             child_rel = f"{root_rp}/{fn}" if root_rp else fn
+            if release_keep is not None and access.refuse_if_excluded(root, child_rel):
+                pruned += 1
+                continue
             if not _file_kept_by_rules(root, child_rel, include_hidden):
                 # Any name the path rules refuse, such as a colon or a trailing dot, is one to rename.
                 if ((include_hidden or not fn.startswith("."))

@@ -30,7 +30,8 @@ def rule_globs(vault: Path, *globs: str, places: tuple[str, ...] = ()) -> list[s
         return list(globs)
     taken = [glob for glob in globs if places or "*" not in glob.removesuffix("/**")]
     entries = places or [glob.removesuffix("/**") for glob in taken]
-    (vault / "Knowledge Base/_access.yaml").write_text(
+    managed = vault / "Knowledge Base"  # In the `root` layout the vault root is the managed root.
+    ((managed if managed.is_dir() else vault) / "_access.yaml").write_text(
         "excluded:\n" + "".join(f"  - {entry}\n" for entry in entries), encoding="utf-8"
     )
     return [glob for glob in globs if glob not in taken] or ["Notes/Sealed/**"]
