@@ -1242,6 +1242,52 @@ def test_linking_an_observation_to_a_link_it_already_holds_leads_with_one_outcom
     ]
 
 
+def test_a_one_line_observation_that_mixes_a_source_citation_with_another_link_keeps_each_in_one_place(
+    served, writer,  # noqa: F811
+):
+    """A one-line observation lifts its links to the page only when every one is a source citation. A call that
+    mixes one with another link keeps both as stored rows of the line, so no target lands in the page's `sources`
+    and in a stored row at once."""
+    note = "Knowledge Base/Notes/Observations/Tide.md"
+    source = "Knowledge Base/Sources/tide-export.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the pages.", puts=(
+            write.PagePut(note, (
+                b"---\ntitle: Tide\ntype: insight\nstatus: active\n"
+                b"exomem_id: 00000000-0000-4000-8000-000000000095\n---\n\n# Tide\n\nExisting prose.\n"
+            )),
+            write.PagePut(source, (
+                b"---\ntype: source\ntitle: Tide export\ningested_into: []\n"
+                b"exomem_id: 00000000-0000-4000-8000-000000000096\n---\n\n# Tide export\n\nTwo high tides.\n"
+            )),
+            write.PagePut("Knowledge Base/Notes/Observations/Harbour.md", (
+                b"---\ntitle: Harbour\ntype: insight\nstatus: active\n"
+                b"exomem_id: 00000000-0000-4000-8000-000000000097\n---\n\n# Harbour\n\nThe pier floods at spring tide.\n"
+            )),
+        ),
+    ))
+    with library_scope():
+        saved = commands.op_observe_memory(
+            served, path=note, operation="add", category="finding", content="The export lists two high tides.",
+            relations=[
+                {"kind": "derived_from", "target": "[[Knowledge Base/Sources/tide-export]]"},
+                {"kind": "supports", "target": "[[Knowledge Base/Notes/Observations/Harbour]]"},
+            ],
+        )
+    assert saved["mutated"], saved
+    frontmatter, _, _ = vault_module.parse_frontmatter(stored_body(served, note).decode())
+    assert "sources" not in frontmatter, frontmatter
+    source_frontmatter, _, _ = vault_module.parse_frontmatter(stored_body(served, source).decode())
+    assert source_frontmatter.get("ingested_into") == [], source_frontmatter
+    assert rows(served, """
+        SELECT relation_type, target_page_path FROM store_relationships
+        WHERE retired_revision IS NULL ORDER BY relation_type
+    """) == [
+        ("derived_from", source),
+        ("supports", "Knowledge Base/Notes/Observations/Harbour.md"),
+    ]
+
+
 def test_an_observation_relation_the_registry_does_not_know_is_refused_before_it_queues(
     served, writer, corpus_cache_on,  # noqa: F811
 ):
