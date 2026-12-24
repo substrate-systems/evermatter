@@ -34,6 +34,7 @@ from typing import NamedTuple
 from .. import (
     call_spans,
     foreground_priority,
+    held_fs,
     mutation_lock,
     read_gate,
     request_budget,
@@ -1960,6 +1961,31 @@ def summary_create(root, arguments):
         return collections.parse_manifest_bytes(Path(root), path, text.encode()).view_mode == "summary"
     except Exception:  # noqa: BLE001 - classification only
         return False
+
+
+def create_look_up(vault_root, arguments):
+    """The read that a create in a served store needs (``Command.look_up_first``), or None for any other call.
+
+    A create checks every file declaration of the vault. The walk that finds them grows with the vault, so the
+    thread that sends the create runs it, and the store thread then only reads the manifests that it names. A row
+    save that may start its collection (``creates_from_row``) looks its title up in the same listing.
+    """
+    from .. import automatic_collection
+    from .. import structured_collections as collections
+    from . import authority
+
+    root = Path(vault_root).resolve()
+    creates = automatic_collection.creates_from_row(
+        arguments.get("action"), arguments.get("collection"), arguments.get("new_collection")
+    ) or (arguments.get("action") == "create" and summary_create(root, arguments))
+    if not creates or not served(root):
+        return None
+    try:
+        if authority.read_marker(root) is None:
+            return None  # A vault without a store creates files, or refuses the enrolment.
+    except (connection.CollectionStoreError, held_fs.HeldFsError, OSError):
+        return None  # The create itself says what is wrong with the marker.
+    return collections.declarations_look_up(root)
 
 
 def served_create(vault_root, arguments, facade_profile=None):

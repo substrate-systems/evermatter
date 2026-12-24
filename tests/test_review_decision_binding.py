@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import test_collection_store_service as store_service
 from test_collection_store_file_writers import (
     container_of,
     episode,
@@ -60,7 +61,8 @@ from evermatter import (
 )
 from evermatter import audit as audit_module
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import runtime
+from evermatter.collection_store import capability, runtime
+from evermatter.governance import artifact_census
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault_store import read as store_read
 from evermatter.vault_store import write
@@ -1795,3 +1797,44 @@ def test_an_episode_with_a_records_step_and_an_acceptance_finishes_in_file_mode(
     finally:
         service.stop()
     assert "## Relations" in (root / acorn).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind", store_service.ROUTINE_CREATES)
+def test_a_routine_create_in_a_store_mode_vault_walks_once_and_before_its_turn(stored, monkeypatch, kind):
+    monkeypatch.setattr(capability, "RELEASED", store_service.ON)
+    worker_writes(monkeypatch)
+    with store_thread(stored):
+        walks, bases = store_service.file_walks(monkeypatch, stored), store_service.chain_proofs(monkeypatch)
+        created = store_service.ROUTINE_CREATES[kind](stored)
+
+        assert store_service.operational(created)["status"] == "committed"
+        assert [walk for walk in walks if any(walk)] == []
+        assert bases.count(0) == 1
+
+
+def test_a_file_collection_that_a_store_mode_save_adds_after_the_listing_refuses_the_create(stored, monkeypatch):
+    """Its file may not exist yet: the projector places it after the commit."""
+    monkeypatch.setattr(capability, "RELEASED", store_service.ON)
+    worker_writes(monkeypatch)
+
+    def add():
+        call(stored, "manage_memory_file", operation="create", path=store_service.OVERLAP_PATH,
+             content=store_service.OVERLAP_TEXT)
+
+    with store_thread(stored):
+        done = store_service.after_the_listing(monkeypatch, stored, add)
+        store_service.refused(lambda: store_service.create_daily(stored), "COLLECTION_STORE_MARKER_CONFLICT")
+        assert done and store_service.DAILY not in store_service._collections(stored)
+
+
+def test_a_page_that_a_store_mode_move_makes_a_declaration_reaches_a_running_create(stored, monkeypatch):
+    """The store commits the move, and the projector places the file later, so no walk at the turn could wait for it."""
+    worker_writes(monkeypatch)
+    page, moved = "Knowledge Base/Notes/declares.md", "Knowledge Base/Notes/Walks/_collection.md"
+    with store_thread(stored):
+        call(stored, "manage_memory_file", operation="create", path=page, content=store_service.OVERLAP_TEXT)
+        files = artifact_census.follow_files(stored, "_collection.md")
+        assert moved not in files.files_named("_collection.md")
+        call(stored, "manage_memory_file", operation="move", old_path=page, new_path=moved)
+        assert moved in files.files_named("_collection.md")
+        assert moved in artifact_census.follow_files(stored, "_collection.md").files_named("_collection.md")

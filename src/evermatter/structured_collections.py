@@ -21,7 +21,16 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 
-from . import call_spans, context_refs, item_keys, memory_refs, query_compat, reserved_paths, vault
+from . import (
+    call_spans,
+    context_refs,
+    item_keys,
+    memory_refs,
+    query_compat,
+    request_side,
+    reserved_paths,
+    vault,
+)
 from .collection_profiles import RECORDS_PROFILE, profile_for
 from .kbdir import (
     Layout,
@@ -37,7 +46,7 @@ from .kbdir import bound as bound_managed_root
 from .planning_values import PlanningValues, Unavailable
 
 if TYPE_CHECKING:
-    from .governance.artifact_census import VaultListing
+    from .governance.artifact_census import FollowedFiles, VaultListing
 
 log = logging.getLogger(__name__)
 
@@ -1945,7 +1954,7 @@ def discover_collections_with_errors(
     reject_duplicates: bool = True,
     ownership_proof=None,
     semantic_profile: str | None = None,
-    listing: VaultListing | None = None,
+    listing: VaultListing | FollowedFiles | None = None,
     title: str | None = None,
 ) -> tuple[tuple[CollectionManifest, ...], tuple[UnreadableManifest, ...]]:
     """Discover releasable manifests AND the ones this sweep could not read.
@@ -2065,6 +2074,28 @@ def _with_file_manifests(root, writer, proof, stored, store_errors, authorize_pa
     return tuple(manifests), tuple(unreadable)
 
 
+def _declarations_key(vault_root: Path) -> tuple[str, str]:
+    return ("collection declarations", str(Path(vault_root).resolve()))
+
+
+def declarations_look_up(vault_root: Path) -> request_side.LookUp:
+    """The walk that finds every file declaration, for the thread that sends the create of a collection."""
+    from .governance import artifact_census
+
+    return request_side.LookUp(
+        _declarations_key(vault_root),
+        lambda: artifact_census.follow_files(Path(vault_root), MANIFEST_FILENAME),
+        # A walk can be long, and it reads no page: a snapshot held through it would only keep the store's log.
+        snapshot=False,
+    )
+
+
+def handed_declarations(vault_root: Path) -> FollowedFiles | None:
+    """The listing that this request's sending thread handed over (`declarations_look_up`), or None: walk then."""
+    files = request_side.sent(_declarations_key(vault_root))
+    return files if files is not None and files.whole else None
+
+
 def discover_served(
     vault_root: Path, *, authorize_path: Callable[[str], bool] | None = None
 ) -> tuple[tuple[CollectionManifest, ...], tuple[UnreadableManifest, ...]]:
@@ -2098,7 +2129,7 @@ def discover_file_manifests(
     authorize: Callable[[str], bool],
     unreadable: list[UnreadableManifest],
     *,
-    listing: VaultListing | None = None,
+    listing: VaultListing | FollowedFiles | None = None,
     max_raw_candidates: int = _MAX_DISCOVERY_CANDIDATES,
     max_candidates: int = _MAX_DISCOVERY_CANDIDATES,
 ) -> list[CollectionManifest]:
@@ -2161,7 +2192,7 @@ def discover_legacy_trackers(
     authorize_path: Callable[[str], bool] | None = None,
     max_raw_candidates: int = 4_096,
     accounted_paths: Container[str] = frozenset(),
-    listing: VaultListing | None = None,
+    listing: VaultListing | FollowedFiles | None = None,
     owned_paths: Callable[[tuple[str, ...]], frozenset[str]] | None = None,
 ) -> tuple[tuple[LegacyCollection, ...], bool]:
     """Discover bounded exact-Records-layer tracker manifests without parsing items.

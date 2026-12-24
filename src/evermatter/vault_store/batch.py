@@ -226,6 +226,8 @@ def commit_batch(
     with call_spans.span("commit_tail.census"):
         # Before the write acknowledges, so the free-text census names the pages that no file holds.
         artifact_census.note_created(root, [write.path for _rel, write in plan.pages])
+        if lifecycle is not None:
+            artifact_census.note_placed(root, [move.dst for move in lifecycle.moves])
     observed = working_set_heat.observe_commit(heat)
     curation_witness.mark_consumed(witness)
     working_set_heat.persist_commit(observed)

@@ -225,7 +225,8 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
     owed = None
     try:
         with call_spans.entered("collection_create.guard",
-                                manager.consistency_guard(session.root, operation="collection_store_create")):
+                                manager.consistency_guard(session.root, operation="collection_store_create")), \
+                chain.proved_once():
             if session.production:
                 capability.require_records_summary(session.root)
                 if session.path.exists():
@@ -385,7 +386,7 @@ def target_marker(root, old, sid, entries, *, fence, supersede=False):
 
 
 def _replay_create(writer, request_id, receipt):
-    head = chain.verify_store_chain(writer.connection)
+    head = chain.verify_held_chain(writer.connection)
     row = writer.connection.execute(
         "SELECT t.txn_id,c.collection_id FROM txns t JOIN collections c ON c.created_txn=t.txn_id "
         "WHERE t.request_id=? AND t.operation='create' AND t.collection_id=c.collection_id",
@@ -410,7 +411,7 @@ def resume_local(session, manager, *, fence_client, on_admit=None, publication_s
     session.verify_custody()
     _ProducerSession.bind(session, manager)
     _bind_fence_client(session, fence_client)
-    with manager.consistency_guard(session.root, operation="collection_store_resume"):
+    with manager.consistency_guard(session.root, operation="collection_store_resume"), chain.proved_once():
         return _resume_locked(session, fence_client, on_admit=on_admit, publication_seconds=publication_seconds)
 
 
@@ -1633,7 +1634,7 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
     runtime = _retire_for_create(session, manager,
                                  cause=connection.IMPORT_DRAIN if migrating else connection.CREATE_DRAIN)
     with closing(connection.open_head_reader(session.path)) as reader:
-        chain.verify_store_chain(reader)
+        chain.verify_held_chain(reader)
         intent = authority.pending_create(reader)
         if intent is None:
             raise CollectionStoreError("COLLECTION_STORE_CREATE_CONFLICT", "there is no pending create")
@@ -2154,7 +2155,7 @@ def _publish_current_epoch(session, writer, token, *, unchanged=None, seconds=No
     published = replica.publish_replica(session.root, writer.handle, authority_check=check, deadline=deadline,
                                        **({"force": True} if force else {}))
     if published.status == "published":
-        if chain.verify_store_chain(writer.connection) != (published.commit_seq, published.head_hash):
+        if chain.verify_held_chain(writer.connection) != (published.commit_seq, published.head_hash):
             raise CollectionStoreError("COLLECTION_STORE_CREATE_CONFLICT", "publication did not reach current head")
         _record_admission(session, token)
     return published
@@ -2259,7 +2260,18 @@ def _require_create_file_ownership(writer, intent):
                 authority.require_new_file_ownership(root, target, entry)
         return
     # An interrupted create may wait behind a new file declaration; retaining its intent costs only C publication.
-    authority.require_new_file_ownership(root, current, target["collections"][-1])
+    entry = target["collections"][-1]
+    authority.require_new_file_ownership(root, current, entry)
+    if raw != target_raw and collections.handed_declarations(root) is not None:
+        from .. import records
+
+        # The handed listing is older than this turn, so check the disk along the collection's own paths again.
+        try:
+            for path in (entry["manifest_path"], entry["source_path"]):
+                records._assert_portable_absent(root, root / path)
+        except collections.CollectionError as error:
+            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT",
+                                       "the new collection's own paths changed on the disk") from error
 
 
 @call_spans.timed("collection_create.marker")
@@ -2269,7 +2281,7 @@ def _install_marker(session, token, fence_client, target, intent, current, write
     fence = fence_client.collection_store_fence()
     if (fence.store_id != target["store_id"]
             or fence.generation != target["collection_store_fence"]["generation"]
-            or chain.verify_store_chain(writer.connection) != current):
+            or chain.verify_held_chain(writer.connection) != current):
         raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "cutover authority changed")
     _require_create_file_ownership(writer, intent)
     expected = None if intent["expected_marker"] is None else intent["expected_marker"].encode()
@@ -2295,7 +2307,7 @@ def _upgrade_marker(session, writer, token):
     if marker["version"] == 2:
         return
     # The same validated canonical head and fence determine every retry; no editable projection supplies ownership.
-    chain.verify_store_chain(writer.connection)
+    chain.verify_held_chain(writer.connection)
     upgraded = authority.upgraded_marker(session.root, writer.connection, marker)
     state_migration.record_collection_store_compatibility(session.root, authority_check=lambda: session.require(token))
     with session.manager._report_lock:
@@ -2343,7 +2355,7 @@ class _CreateAdmission:
         return _routine(self.routine_tenure, authority.pending_create(self.writer.connection))
 
     def check(self, request_id, request_hash, replay):
-        chain.verify_store_chain(self.writer.connection)
+        chain.verify_held_chain(self.writer.connection)
         if not isinstance(request_id, str) or not request_id:
             raise collections.CollectionError("INVALID_REQUEST_ID", "deferred create needs a request identity")
         intent = authority.pending_create(self.writer.connection)
@@ -2428,7 +2440,7 @@ def _recover_create(writer):
             return None
         for entry in intent["collections"]:
             writer._operation.require_collection(entry["collection_id"], complete=True)
-        head = chain.verify_store_chain(writer.connection)
+        head = chain.verify_held_chain(writer.connection)
         receipt = authority.require_intent_binding(writer.connection, intent)
         if intent["kind"] == authority.MIGRATE:
             return {"status": authority.marker_status(writer, intent), "kind": authority.MIGRATE,
