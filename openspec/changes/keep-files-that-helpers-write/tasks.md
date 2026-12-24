@@ -33,7 +33,7 @@
 
 - [x] 4.1 Add the cases `helper-reports-are-kept`, `helper-report-after-a-refused-save` and `helpers-in-a-git-project` to `benchmarks/membench/outcome/incidents/cases/`. Let a case allow the helper tool in the runner.
 - [x] 4.2 Run the first case six times with and six times without the repair, and the other two with it. Finish only if they pass as D7 says.
-- [ ] 4.3 After the release, on an installed client, read back one file check and the pages that it led to.
+- [x] 4.3 After the release, on an installed client, read back one file check and the pages that it led to. A session outside a test kept the proof files that its conclusions rested on, with matching checksums, and left out the raw dumps. The second reminder named only what it had left out.
 - [x] 4.4 Add the case `main-report-is-kept`, and check its files and bounds in `tests/test_incident_helper_file_cases.py`.
 - [x] 4.5 Run `main-report-is-kept` with and without the three rules, and commit its admission line. Every run on both sides kept only the report, so the case guards the behaviour and does not prove the rules. The rules show in the reminder: without them it named two files that the work did not need, with them only the report, in each of three runs.
 - [ ] 4.6 Say the rule in all three served texts that still say the old one: `references/engagement.md`, `references/write-scope.md` and `_ADOPTION_TRIGGER` in `src/evermatter/prominence.py`, and in the documents `QUICKSTART.md`, `docs/ai-assistant-guide.md` and `docs/prominence.md`. The instructions are at their byte ceiling, so replace words there.
