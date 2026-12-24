@@ -303,6 +303,17 @@ def test_an_old_plugin_is_named_once_in_seven_days(client: Client, monkeypatch: 
     assert command in said[0] and "1.9.0" in said[0]
 
 
+@pytest.mark.reads_repository_docs
+def test_the_notice_names_the_line_that_the_plugin_page_gives() -> None:
+    repository = Path(__file__).resolve().parents[1]
+    plugin = repository / "plugins/cloud/generated/antigravity"
+    release = json.loads((plugin / "plugin.json").read_text())["version"]
+    line = f"`{message_hook._CLOUD_UPDATE.format(release=release)}`"
+    guide = (repository / "docs/ai-assistant-guide.md").read_text()
+    assert line in (plugin / "README.md").read_text()
+    assert message_hook._CLOUD_UPDATE.format(release="<version>") in guide
+
+
 @pytest.mark.parametrize(("release", "level"), [("1.9.0", "balanced"), ("1.8.9", "balanced"), ("1.10.0", "off")])
 def test_a_plugin_that_is_not_older_and_a_person_at_off_get_no_notice(
     client: Client, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, release: str, level: str

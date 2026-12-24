@@ -335,6 +335,22 @@ def test_the_command_replaces_the_cloud_plugin_and_starts_a_server_of_its_own(cl
     assert client.sent("root")[-1].count(level_line("balanced")) == 1
 
 
+def test_the_steps_by_hand_connect_to_a_server_that_wants_a_key(client: Client) -> None:
+    (client.stand_in / "key").write_text("not-a-key")
+    with pytest.raises(AssertionError, match="has the steps by hand"):
+        install_hook(client, "--mcp-url", f"http://127.0.0.1:{PORT}")
+    install_hook(client, "--vault", f"{HOME}/work")
+    config = client.home / ".gemini/config/plugins/evermatter/mcp_config.json"
+    servers = json.loads(config.read_text())
+    entry = {"serverUrl": f"http://127.0.0.1:{PORT}/mcp", "headers": {"Authorization": "Bearer not-a-key"}}
+    servers["mcpServers"]["evermatter"] = {**entry, "tools": servers["mcpServers"]["evermatter"]["tools"]}
+    config.write_text(json.dumps(servers))
+    said = install_hook(client, "--check")
+    assert said.startswith("[ok]") and "not-a-key" not in said
+    client.say("root", root=[[LEVEL], [says("Done.")]])
+    assert client.sent("root")[-1].count(level_line("balanced")) == 1
+
+
 def test_a_server_of_ones_own_gives_the_start_context_at_the_start_and_after_a_shortening(own: Client) -> None:
     turns = [[LEVEL], [runs("echo one"), {"tokens": 990000}], [runs("echo two")], [runs("echo three")], [says("Done.")]]
     own.say("root", root=turns)

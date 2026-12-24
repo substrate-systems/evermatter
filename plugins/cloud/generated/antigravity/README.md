@@ -1,6 +1,6 @@
 # Evermatter
 
-For an Evermatter account: connects Antigravity to Evermatter and adds automatic recall. At the `maximal` involvement level, a hook also asks for saves. It needs Antigravity CLI 1.5.22 or App 2.38 or newer.
+For an Evermatter account: connects Antigravity to Evermatter and adds automatic recall and reminders to save. It needs Antigravity CLI 1.5.22 or App 2.38 or newer.
 
 Evermatter is living memory and knowledge for your AI assistants, not a dump of chat history. It preserves decisions, sources, evidence, relationships, plans, and useful conclusions as organised knowledge you can revisit, correct, and build on.
 
@@ -12,8 +12,8 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 1. Remove any older Evermatter entry from your MCP server settings, so Antigravity holds one connection.
 2. Delete the rule file `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.
-3. Download `evermatter-antigravity.zip` from the release `v0.259.1` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`.
-4. In the CLI, run `agy plugin install <folder>` with the path of that folder. In the App, copy the folder into `~/.gemini/config/plugins/`.
+3. In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v0.259.1/plugins/cloud/generated/antigravity`. This needs `git`.
+4. Without `git`, or for the App, download `evermatter-antigravity.zip` from the release `v0.259.1` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into `~/.gemini/config/plugins/` for the App.
 5. Run `agy plugin list` and check that `evermatter` is enabled.
 6. Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access.
 
@@ -64,7 +64,7 @@ Skills and the remote MCP connector carry the portable operating contract. An al
 
 ## Release notes
 
-Brings Evermatter's memory and knowledge skills and tools to the Antigravity CLI and App, with an always-on rule for automatic recall. At the `maximal` involvement level a hook also asks for an episode record after a few turns without one. Below `maximal` the hooks ask for nothing, and saving rests on the rule, the skill and the server's instructions. Connect an existing Evermatter account through OAuth. Needs CLI 1.5.22 or App 2.38.
+Brings Evermatter's memory and knowledge skills and tools to the Antigravity CLI and App, with an always-on rule for automatic recall. Hooks add your saved involvement level, remind the assistant to save after work that landed, and from `balanced` on name files that a subagent wrote and nobody kept. At `maximal` they also ask for an episode record after a few turns without one. The hooks were tested in the CLI and not yet in the App. Connect an existing Evermatter account through OAuth. Needs CLI 1.5.22 or App 2.38.
 
 Publisher: Substrate Systems OÜ.
 
@@ -86,6 +86,6 @@ In a scripted run (`agy -p`) a reminder leads to a second answer, and both are p
 
 ## Updating
 
-1. Run `agy plugin uninstall evermatter`.
-2. Download `evermatter-antigravity.zip` from the newest release, unpack it into an empty folder named `evermatter` and install it as in the steps above. Run `agy plugin list` to check that `evermatter` is enabled.
+1. Run the install line again with the newer release in place of `v0.259.1`. It replaces the plugin and keeps the sign-in, the settings and the hook state.
+2. Run `agy plugin list` to check that `evermatter` is enabled.
 

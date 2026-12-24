@@ -361,8 +361,8 @@ def test_antigravity_readme_names_versions_and_what_to_remove_first(codex_build:
     assert "CLI 1.5.22" in readme and "App 2.38" in readme
     assert "`~/.gemini/config/rules/evermatter.md`" in readme  # remove an earlier rule file first
     assert f"release `v{version}`" in readme and "agy plugin install" in readme
-    assert "no Antigravity hooks" not in readme
-    assert "Below `maximal`" in readme and "the hooks ask for nothing" in readme
+    assert "no Antigravity hooks" not in readme and "Below `maximal`" not in readme
+    assert "not been tested in the App" in readme and "`EVERMATTER_CAPTURE_NUDGE_DISABLE=1`" in readme
 
 
 def test_grok_edition_carries_the_server_the_skills_and_the_hooks(codex_build: Path) -> None:

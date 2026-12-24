@@ -110,6 +110,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if self.path == "/mcp":
+            key = FOLDER / "key"
+            if key.exists() and self.headers.get("Authorization") != f"Bearer {key.read_text()}":
+                return self._send(401, {"error": "a key is needed"})
             reply = mcp(body)
             return self._send(202 if reply is None else 200, reply)
         if self.path.startswith("/api/"):

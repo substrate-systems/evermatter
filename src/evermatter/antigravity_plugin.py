@@ -181,19 +181,25 @@ def check() -> dict:
 
     try:
         manifest = json.loads((folder / "plugin.json").read_bytes())
-        (server,) = json.loads((folder / _CONNECTION).read_bytes())["mcpServers"].values()
+        config = json.loads((folder / _CONNECTION).read_bytes())
+        (server,) = config["mcpServers"].values()
         report["installed"] = manifest["version"]
+        report["connection"] = server.get("serverUrl") or (server.get("env") or {}).get(_VAULT)
+        for name in server.keys() - {"tools"}:  # a person can have written a key here: copy it nowhere
+            del server[name]
     except FileNotFoundError:
         return outcome("The plugin is not installed.")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return outcome("The plugin's files are damaged.")
-    server = {name: value for name, value in server.items() if name != "tools"}
-    report["connection"] = server.get("serverUrl") or (server.get("env") or {}).get(_VAULT)
     with tempfile.TemporaryDirectory(prefix="evermatter-antigravity-") as made:
-        write(Path(made), server)
+        write(Path(made), {})
         for path in sorted(Path(made).rglob("*")):
             name = path.relative_to(made).as_posix()
-            if path.is_file() and not _same(path, folder / name):
+            if name == _CONNECTION:
+                same = json.loads(path.read_bytes()) == config
+            else:
+                same = path.is_dir() or _same(path, folder / name)
+            if not same:
                 report["differs"].append(name)
     if "hooks.json" in report["differs"] and "--self-hosted" not in (folder / "hooks.json").read_text("utf-8", "replace"):
         return outcome("Another edition of the plugin is installed, such as the one for Evermatter Cloud.")
