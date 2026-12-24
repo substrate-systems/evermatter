@@ -144,7 +144,8 @@ CASES = [
     # Python follows the end of a path for a link in a page, not for a link in a row.
     pilot("by_the_end_of_a_path", "Dunlin XVI", NAME, home="Insights/Quay"),
     pilot("by_a_page_without_an_id", "Dunlin XVII", SHAPE, home="Plain page"),
-    pilot("by_the_page_of_a_collection", "Dunlin XXIII", home="Pilots"),
+    # The page of a collection is a file without rows of its own in the store.
+    pilot("by_the_page_of_a_collection", "Dunlin XXIII", NAME, home="Pilots"),
     pilot("by_an_alias", "Dunlin XVIII", SHAPE, home="[[Quay|the quay]]"),
     pilot("odd_marks_in_a_warning", "Dunlin XIX", home='It\'s "gone"', routes=["it's gone", 'a "gone" one']),
     pilot("more_warnings_than_a_reply_has", "Dunlin XX", home="Gone 1", routes=[f"Gone {number}" for number in range(24)]),
@@ -276,16 +277,11 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
         for title, text in PLANS.items():
             await call(server, "plan_memory", {"action": "create", "manifest_path": f"{PLANNING}/{title}/_collection.md",
                                                "manifest_text": text, "why": saves.PLAN_WHY})
-        # A title names the page of a collection once the projector has written the page and its rows. Until then the
-        # engine gives the save back.
-        await asyncio.to_thread(saves.until, lambda: _has_rows(vault_root, f"{RECORDS}/Pilots/_collection.md"), 60)
+        # The projector writes this page some time after the collection is there. Before that its title names nothing.
+        page = vault_root / RECORDS / "Pilots/_collection.md"
+        await asyncio.to_thread(saves.until, page.is_file, 60)
 
     return saves.captured(vault_root, tmp_path / "saves", monkeypatch, CASES, prepare)
-
-
-def _has_rows(root: Path, page: str) -> bool:
-    with closing(sqlite3.connect(f"{saves.connection.store_path(root).as_uri()}?mode=ro", uri=True)) as conn:
-        return conn.execute("SELECT EXISTS(SELECT 1 FROM pages WHERE path=? AND in_vault=1)", (page,)).fetchone() == (1,)
 
 
 #: How far the index of links has come, set before the save.
