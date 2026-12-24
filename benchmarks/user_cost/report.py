@@ -1,6 +1,6 @@
 """The report: what each arm costs, how many cells a node holds, and a decision by rules that were fixed before.
 
-``python -m user_cost.report RUNS... --pairs pairs.jsonl --out DIR --node node.json [--encoder-cost encoder.json]
+``python -m user_cost.report RUNS... --out DIR --node node.json [--pairs pairs.jsonl] [--encoder-cost encoder.json]
 [--mix mix.json] [--shares FILE] [--price X]``
 
 ``RUNS`` are folders that hold a ``manifest.jsonl`` and its runs, or single run folders inside one. Every hash of the
@@ -1377,7 +1377,7 @@ def _plain(value: Any) -> Any:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m user_cost.report", description=__doc__.split("\n")[0])
     parser.add_argument("runs", nargs="+", type=Path, metavar="RUNS")
-    parser.add_argument("--pairs", type=Path, required=True)
+    parser.add_argument("--pairs", type=Path, help="the pairs; without them the processor time of a request stays unknown")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--node", type=Path, required=True, help="the limits of a node, each with its source")
     parser.add_argument("--encoder-cost", type=Path, help="what the served encoder costs more than the small one")
@@ -1387,7 +1387,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         found = make(
-            load(args.runs), read_node(args.node), read_lines(args.pairs), price=args.price,
+            load(args.runs), read_node(args.node), read_lines(args.pairs) if args.pairs else [], price=args.price,
             encoder_cost=None if args.encoder_cost is None else read_json(args.encoder_cost),
             mix=None if args.mix is None else plan.read_mix(args.mix),
             shares=None if args.shares is None else read_json(args.shares),

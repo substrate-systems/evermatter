@@ -412,6 +412,58 @@ def test_a_look_at_the_vault_sees_each_file_and_no_link(tmp_path):
         states.take(frozenset())
 
 
+#: A save whose engine names a page that lacks its place, twice, and then asks to confirm. Each copy of the store takes most
+#: of the budget. It prints the budgets, and what was left for the confirmation.
+SLOW_COPIES = """
+import json, sys, time, types
+from pathlib import Path
+from evermatter import read_engine_client, save_protocol
+
+asked, budgets, left = [], [], []
+def call(self, frame, deadline, answer=None, *, body=None):
+    if frame["op"] == "confirm":
+        left.append(deadline - time.monotonic())
+        return {"op": "saved"}
+    asked.append(frame)
+    budgets.append(frame["budget_ms"])
+    if len(asked) == 3:
+        return {"op": "confirm", "fencing_token": 1}
+    return {"op": "saved", "status": "refused", "reason": "unplaced", "unplaced": [str(len(asked))]}
+
+read_engine_client._Connection.call = call
+import user_cost_recorder
+user_cost_recorder.copy_store = lambda source, target: time.sleep(0.8)
+from evermatter import save_route
+
+connection = object.__new__(read_engine_client._Connection)
+client = object.__new__(save_protocol.SaveClient)
+client._save_ids, client.hard_bound_ms = iter(range(9)), 1000
+client._checkout, client._checkin = lambda deadline: connection, lambda connection: None
+save_protocol._read = lambda answer, token: types.SimpleNamespace(
+    status=answer.get("status", "saved"), reason=answer.get("reason"), unplaced=answer.get("unplaced", []))
+save_protocol._confirmed = lambda answer, confirm: {"op": "confirm", "holds": True}
+save_route._state = lambda *args, **kw: {}
+reply = save_route._ask(
+    types.SimpleNamespace(client=client), "add_observation", {}, "a-token",
+    {"principal": {}, "given": types.SimpleNamespace(), "store": {"root": "/", "files": ["one"]}}, lambda token: None)
+print(json.dumps({"status": reply.status, "budgets": budgets, "left": left, "still": time.monotonic() - save_route.time.monotonic()}))
+"""
+
+
+def test_the_copies_of_the_store_take_nothing_from_the_budget_of_a_save(tmp_path):
+    """Catches a recorder that lets Python serve each observation: the budget was gone after two copies of the store."""
+    (tmp_path / "packages").mkdir()
+    (tmp_path / "out").mkdir()
+    record.plant(tmp_path / "packages", tmp_path / "out")
+    path = os.pathsep.join([str(tmp_path / "packages"), os.environ.get("PYTHONPATH", ""), str(Path(save_route.__file__).parents[1])])
+    done = subprocess.run([sys.executable, "-c", SLOW_COPIES], env={**os.environ, "PYTHONPATH": path},
+                          capture_output=True, text=True, timeout=120, check=False)
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.splitlines()[-1])
+    assert said["status"] == "saved" and len(said["budgets"]) == 3 and min(said["budgets"]) > 1000, said
+    assert said["left"][0] > 1.5 and abs(said["still"]) < 0.01, said
+
+
 def test_the_box_of_a_recording_takes_what_every_box_takes(tmp_path):
     """Catches a recording that ends before its first request: an arm gives its ports as numbers and its files as paths."""
     process = record.Plain().popen([sys.executable, "-c", "import sys; print(sys.argv[1:])", 8080, tmp_path],

@@ -73,8 +73,8 @@ runs copy what they made. `run`, `block` and `pairs` are started as root, make t
 8. **Report**:
 
    ```
-   python -m user_cost.report OUT --pairs OUT/pairs.jsonl --node node.json --out REPORT \
-       [--encoder-cost encoder.json] [--mix mix.json] [--shares FILE] [--price X]
+   python -m user_cost.report OUT --node node.json --out REPORT \
+       [--pairs OUT/pairs.jsonl] [--encoder-cost encoder.json] [--mix mix.json] [--shares FILE] [--price X]
    ```
 
    Two folders with a manifest each, one for each set, are given one after the other. `node.json` has no defaults, and
@@ -128,6 +128,8 @@ runs copy what they made. `run`, `block` and `pairs` are started as root, make t
   to pages that cite none. Every second page of the vault cites one.
 - How often Rust answers the recalls of a client that never saves a recap. From its eighth recall on, Python owes it the
   advice to save one, and answers itself until a reply has room for the advice. In the plan a client asks five recalls.
+- What the page vectors of a cell cost. A cell loads them into memory only for Sources that declare their passages, and
+  otherwise reads them from disk. The vault has no such Source, so the setting that forbids the loading changes nothing here.
 - What a full Rust stack costs. The arm `engine` leaves out the door, publishing, the file watcher and upkeep, so its
   number is no upper limit, also with the door added.
 - What a sleeping cell costs. The part "on demand" is calculated: the front was not measured, the share of cells that is

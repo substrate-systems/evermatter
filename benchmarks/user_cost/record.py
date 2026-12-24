@@ -64,8 +64,10 @@ from contextlib import closing
 from pathlib import Path
 
 FOLDER, MOST_SAVES, ASKED = @SETTINGS@
-CLIENT = "evermatter.read_engine_client"
+CLIENT, ROUTE = "evermatter.read_engine_client", "evermatter.save_route"
 lock, saves = threading.Lock(), {}
+#: For how long the copies of the store have held up the save of this thread.
+held = threading.local()
 
 
 def now():
@@ -122,19 +124,22 @@ def install(module):
         op = frame.get("op")
         if op == "confirm":
             # The second half of a save: the engine's question was the reply to the first.
-            line, sent = saves.pop(id(self), (None, None))
+            line, sent, copied = saves.pop(id(self), (None, None, 0.0))
             if line is None:
                 return call(self, frame, deadline, answer, body=body)
+            deadline += copied
             line["tail"]["answers"][-1]["answer"] = {name: frame.get(name) for name in ("holds", "governance")}
             return finish(self, line, sent, lambda: call(self, frame, deadline, answer, body=body))
         sent = encoded(frame) if body is None else body
-        belongs = op in ASKED and not frame.get("rehearsal")
+        belongs, copied = op in ASKED and not frame.get("rehearsal"), 0.0
         head = {"n": under_way() if belongs else None, "t": 0, "process": role(), "pid": os.getpid()}
         tail = {"answers": [], "reply": None, "done": 0}
         if op == "save":
             started = time.monotonic()
             tail["store"] = keep_store(frame)
-            deadline += time.monotonic() - started
+            copied = time.monotonic() - started
+            deadline += copied
+            held.seconds = getattr(held, "seconds", 0.0) + copied
         head["t"] = now()
         line = {"head": head, "tail": tail, "frame": frame}
 
@@ -145,9 +150,9 @@ def install(module):
             return told["answer"]
 
         return finish(self, line, sent,
-                      lambda: call(self, frame, deadline, None if answer is None else noted, body=sent))
+                      lambda: call(self, frame, deadline, None if answer is None else noted, body=sent), copied)
 
-    def finish(connection, line, sent, ask):
+    def finish(connection, line, sent, ask, copied=0.0):
         tail = line["tail"]
         try:
             reply = ask()
@@ -158,7 +163,7 @@ def install(module):
             raise
         if reply.get("op") == "confirm":
             tail["answers"].append({"ask": "confirm", "about": reply.get("fencing_token"), "answer": None})
-            saves[id(connection)] = (line, sent)
+            saves[id(connection)] = (line, sent, copied)
             return reply
         tail["reply"], tail["done"] = reply, now()
         if tail.get("store") and reply.get("status") == "saved":
@@ -170,25 +175,54 @@ def install(module):
     module._Connection.call = recorded
 
 
+class Clock:
+    """`time` without what the copies of the store took. A save asks up to five times within one budget, and each time
+    the store is copied first: on the real clock the budget would be gone before the last question."""
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    @staticmethod
+    def monotonic():
+        return time.monotonic() - getattr(held, "seconds", 0.0)
+
+
+def slow_down(module):
+    ask = module._ask
+
+    def asked(*args, **kw):
+        held.seconds = 0.0
+        try:
+            return ask(*args, **kw)
+        finally:
+            held.seconds = 0.0
+
+    module._ask, module.time = asked, Clock()
+
+
+CHANGES = {CLIENT: install, ROUTE: slow_down}
+
+
 class Finder(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path, target=None):
-        if name != CLIENT:
+        change = CHANGES.get(name)
+        if change is None:
             return None
         spec = importlib.machinery.PathFinder.find_spec(name, path)
         run = spec.loader.exec_module
 
         def exec_module(module):
             run(module)
-            install(module)
+            change(module)
 
         spec.loader.exec_module = exec_module
         return spec
 
 
-if CLIENT in sys.modules:  # another module of the release loaded it first
-    install(sys.modules[CLIENT])
-else:
-    sys.meta_path.insert(0, Finder())
+for name, change in CHANGES.items():
+    if name in sys.modules:  # another module of the release loaded it first
+        change(sys.modules[name])
+sys.meta_path.insert(0, Finder())
 '''
 
 

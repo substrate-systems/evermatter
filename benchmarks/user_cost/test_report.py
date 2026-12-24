@@ -637,6 +637,16 @@ def test_parts_of_python(tmp_path):
     assert "| interpreter and imports | - |" in words
 
 
+def test_the_command_takes_runs_without_pairs_and_says_so(tmp_path):
+    """Catches a report that asks for pairs before any were made. A file that is named and missing is an error still."""
+    _node(tmp_path)
+    call = [str(_three(tmp_path)), "--node", str(tmp_path / "node.json")]
+    assert report.main([*call, "--out", str(tmp_path / "out")]) == 0
+    assert json.loads((tmp_path / "out" / "report.json").read_text())["processor"] == []
+    assert "No pairs." in (tmp_path / "out" / "report.md").read_text()
+    assert report.main([*call, "--pairs", str(tmp_path / "none.jsonl"), "--out", str(tmp_path / "other")]) == 2
+
+
 def test_the_command_writes_both_files_with_the_same_numbers(tmp_path, capsys):
     store, files = _three(tmp_path), _three(tmp_path, FILES, "files")
     _node(tmp_path)

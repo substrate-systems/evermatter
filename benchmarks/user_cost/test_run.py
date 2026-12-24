@@ -322,7 +322,7 @@ def test_nobody_counts_calls_that_were_made_at_once():
     class Tools:
         meet = False
 
-        def call(self, tool, arguments):
+        def call(self, tool, arguments, client=None):
             if self.meet:
                 both.wait(10)
             if arguments.get("give_back"):
