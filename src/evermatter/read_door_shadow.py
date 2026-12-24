@@ -86,11 +86,6 @@ STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, MARKS_UNKNOWN = (
     "store_moved", "notice_differed", "notice_unknown", "marks_unknown")
 #: Those of them after which both read once more.
 _ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN)
-#: The verdict on a read whose worker could not count yet what cites the page: a start of the worker, no fault of the
-#: engine, and no comparison either.
-WORKER_WARMING = "worker_warming"
-#: What such a worker says in place of the list. No other key stands beside the state.
-_NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
 #: The class of two replies that tell of failed saves differently, also when both are asked twice.
 NOTICE = "notice"
 
@@ -199,13 +194,6 @@ def _titled(stored: Any, shown: Any) -> Any:
     return shown if shown[at:] == stored[done:] else stored
 
 
-def _uncounted(mine: Any, its: Any) -> bool:
-    """Whether only the engine could say what cites the page. An engine without a list of its own is not excused."""
-    if not isinstance(mine, dict) or not isinstance(its, dict) or mine.get("cited_by") not in _NOT_COUNTED:
-        return False
-    return isinstance(block := its.get("cited_by"), dict) and block.get("state") == "ready"
-
-
 @dataclass(frozen=True)
 class Compared:
     verdict: str
@@ -262,8 +250,6 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         left = [mark for mark in left if mark != cold]
         if isinstance(mine, dict) and isinstance(its, dict):
             mine, excused = _warm(mine, its)
-    if uncounted := _uncounted(mine, its):
-        mine, its = ({name: value for name, value in reply.items() if name != "cited_by"} for reply in (mine, its))
     diffs = reply_judge.classify(
         {"reply": mine, "intents": {"marks": left}}, {"reply": its, "intents": {"marks": kept}}, reply_judge.name)
     if ours.refused != theirs.refused:
@@ -273,10 +259,6 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
             {"reply": ours.around, "intents": {}}, {"reply": theirs.around, "intents": {}}, reply_judge.name)
     classes = [diff.cls for diff in diffs]
     classes += _alone(kept_back or {}, None if marks is None else marks[0])
-    if uncounted and not classes:
-        return Compared(WORKER_WARMING, ("$.reply.cited_by", *excused), notice)
-    if uncounted:
-        classes.append(WORKER_WARMING)
     if excused and not classes:
         return Compared(read_door.COLD_TITLES, tuple(excused), notice)
     if excused:

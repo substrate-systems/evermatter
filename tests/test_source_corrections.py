@@ -373,3 +373,70 @@ def test_original_content_type_keeps_recovery_header_bounds(vault, source_schema
     with request_scope(who), pytest.raises(artifact_recovery.RecoveryUnavailable):
         with artifact_recovery.stage(vault, captured.path, who):
             pytest.fail("invalid MIME reached original delivery")
+
+
+@pytest.mark.parametrize("name", ["ref", "title", "unknown", "stale"])
+def test_a_corrected_source_is_found_before_the_save_holds_other_saves(vault, source_schema, monkeypatch, name):
+    """Defect: a correction looked its Source up under the save lock, by a walk of the vault, so one refused correction
+    held up every other save for as long as that walk took."""
+    from test_write_no_loss import _mcp, _mcp_call
+
+    from evermatter import mutation_lock, page_names
+
+    old = add.add(vault, source_schema, source_type="session", title="Harbour talk", content="The talk began at 09:01.")
+    text = (vault / old.path).read_text(encoding="utf-8")
+    under_lock: list[str] = []
+
+    def watch(module, function):
+        original = getattr(module, function)
+
+        def watched(root, value, *args, **kwargs):
+            if mutation_lock.current_thread_holds_boundary():
+                under_lock.append(value)
+            return original(root, value, *args, **kwargs)
+
+        monkeypatch.setattr(module, function, watched)
+
+    watch(page_names, "resolve_page")
+    watch(memory_refs, "resolve_identifier")
+    named = {"title": "Harbour talk", "unknown": "No such talk"}.get(name, old.ref)
+    reply = _mcp_call(_mcp(monkeypatch), "save_source", {
+        "title": "Harbour talk", "source_kind": "session", "content": "The talk began at 09:02.",
+        "options": {"correction": {
+            "supersedes": named, "reason": "The time was wrong.",
+            "expected_hash": "0" * 64 if name == "stale" else vault_module.content_hash(text),
+        }},
+    })
+
+    assert ("error" in reply) == (name in ("unknown", "stale")), reply
+    # A page path answers from one file; a ref or a title is what walks the vault.
+    assert named not in under_lock
+    if "error" in reply:
+        assert under_lock == []
+        assert ("SOURCE_UNAVAILABLE" if name == "unknown" else "SOURCE_CORRECTION_STALE") in str(reply)
+
+
+def test_a_source_that_changes_after_it_was_found_is_not_corrected(vault, source_schema, monkeypatch):
+    """The page is found before the save holds the lock, so the hash the caller read is checked again under it."""
+    from test_write_no_loss import _mcp, _mcp_call
+
+    old = add.add(vault, source_schema, source_type="session", title="Harbour talk", content="The talk began at 09:01.")
+    text = (vault / old.path).read_text(encoding="utf-8")
+    prepare, calls = source_corrections.prepare_correction, []
+
+    def change_after_the_first(root, value):
+        plan = prepare(root, value)
+        if not calls:
+            (vault / old.path).write_text(text.replace("09:01", "09:03"), encoding="utf-8")
+        calls.append(value)
+        return plan
+
+    monkeypatch.setattr(source_corrections, "prepare_correction", change_after_the_first)
+    reply = _mcp_call(_mcp(monkeypatch), "save_source", {
+        "title": "Harbour talk", "source_kind": "session", "content": "The talk began at 09:02.",
+        "options": {"correction": {
+            "supersedes": old.ref, "expected_hash": vault_module.content_hash(text), "reason": "The time was wrong."}},
+    })
+
+    assert "SOURCE_CORRECTION_STALE" in str(reply["error"])
+    assert not source_corrections.receipt_root(vault).exists() or not list(source_corrections.receipt_root(vault).iterdir())

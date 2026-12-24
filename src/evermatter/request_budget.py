@@ -107,6 +107,10 @@ def task_context_reserve() -> float:
     return min(TASK_PROJECTION_RESERVE_SECONDS, budget.seconds * TASK_PROJECTION_RESERVE_SHARE)
 
 
+#: Seconds that the due list may spend inside a start-up reply. The list is an extra of that reply, and a client
+#: waits for the whole of it before it can begin; a list that needs longer is left out, and the reply says so.
+DUE_LIST_MAX_SECONDS = 1.0
+
 #: The share of a request's own budget, and its ceiling in seconds, that the standing-rules block may spend inside the
 #: turn slice's hold. The block runs before task discovery, so its cap comes out of time discovery would otherwise
 #: have; the 6 s activation door gives it 0.6 s.
@@ -487,6 +491,16 @@ class ReadBudgetExhausted(BaseException):
     """Stop owned read work without converting interruption into a fallback scan."""
 
 
+class StageCut(ReadBudgetExhausted):
+    """An optional stage stopped itself at the deadline (`stop_at_deadline`); the stage's owner catches it."""
+
+
+def stop_at_deadline(stage: str) -> None:
+    """`cut_at_deadline` for a stage too deep to return early: end it with `StageCut`, not with a value."""
+    if cut_at_deadline(stage):
+        raise StageCut()
+
+
 _READ_CHECKPOINT: ContextVar[ReadCheckpoint | None] = ContextVar(
     "exomem_read_checkpoint", default=None
 )
@@ -710,16 +724,20 @@ def checking_budget(budget: RequestBudget) -> Iterator[None]:
 
 
 @contextmanager
-def optional_read(stage: str, *, reserve: float = 0.0) -> Iterator[bool]:
+def optional_read(stage: str, *, reserve: float = 0.0, at_most: float | None = None) -> Iterator[bool]:
     """Keep the caller's reserve through an optional read, including its store waits.
 
     `reserve` is held back for the caller after the read. A caller that already holds its time back,
-    such as an activation stage inside the task context's hold, passes none. Start with the unavailable
-    result and replace it only after the read succeeds.
+    such as an activation stage inside the task context's hold, passes none. `at_most` ends the read that
+    many seconds from now when the reserve would let it run longer; without a bound budget it bounds nothing.
+    Start with the unavailable result and replace it only after the read succeeds.
     """
     if skipped_at_deadline(stage, reserve=reserve):
         yield False
         return
+    whole = current()
+    if whole is not None and at_most is not None:
+        reserve = max(reserve, whole.remaining() - at_most)
     with leaving(reserve):
         budget = current()
         check = current_checkpoint()

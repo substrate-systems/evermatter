@@ -25,10 +25,7 @@ mod records;
 mod rows;
 mod sha256;
 mod shown;
-mod skill;
-mod skill_files;
 mod store;
-mod units;
 mod yaml;
 
 use std::io::Read;

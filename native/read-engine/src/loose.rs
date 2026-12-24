@@ -19,7 +19,6 @@ use unicode_normalization::UnicodeNormalization;
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read::{display_title, split_frontmatter};
-use crate::skill;
 use crate::yaml::{self, Mode};
 
 /// Which names a walk of the vault meets as loose files.
@@ -31,8 +30,6 @@ pub struct Rule<'a> {
     pub layers: &'a [String],
     /// Folder names that no scan enters.
     pub skipped: &'a [String],
-    /// The folders of captured text, by their names below the managed root or the vault root.
-    pub append_only: &'a [String],
 }
 
 /// A page name as each lookup compares it.
@@ -72,20 +69,8 @@ static KEPT: Mutex<Option<Arc<Titles>>> = Mutex::new(None);
 const TICK: Duration = Duration::from_secs(2);
 
 impl Rule<'_> {
-    /// Whether a folder is the root of a collection layer (`structured_collections._portable_path_key`), or may be one.
     fn layered(&self, folder: &str) -> bool {
-        let folder = fold::label_key(folder);
-        folder.is_none() || self.layers.iter().any(|layer| fold::label_key(layer) == folder)
-    }
-
-    /// Whether a file is certainly no captured text (`vault.in_append_only_tree` finds no tree).
-    pub(crate) fn authored(&self, path: &str) -> bool {
-        let mut names = path.split('/').map(fold::casefold);
-        let mut head = names.next().flatten();
-        if head == fold::casefold(self.managed) {
-            head = names.next().flatten();
-        }
-        head.is_some() && !self.append_only.iter().any(|folder| fold::casefold(folder) == head)
+        self.layers.iter().any(|layer| layer.eq_ignore_ascii_case(folder))
     }
 }
 
@@ -115,10 +100,9 @@ impl Files {
         self.kept.keys().map(String::as_str)
     }
 
-    /// Each file whose title this port reads, by the key of that title.
-    pub fn titles(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.kept.iter().filter_map(|(path, kept)| match &kept.title {
-            Title::Key(key) => Some((key.as_str(), path.as_str())),
+    pub fn titles(&self) -> impl Iterator<Item = &str> {
+        self.kept.values().filter_map(|kept| match &kept.title {
+            Title::Key(key) => Some(key.as_str()),
             Title::None | Title::Unread => None,
         })
     }
@@ -134,7 +118,7 @@ impl Files {
     /// Whether a file has the title that `key` keys, or may have it.
     pub fn titled(&self, key: &str) -> bool {
         let may = |(path, text): (&str, Option<String>)| text.is_none_or(|text| may_hold(key, path, &text));
-        self.titles().any(|(held, _)| held == key) || self.unread().any(may)
+        self.titles().any(|held| held == key) || self.unread().any(may)
     }
 
     pub fn filed(&self, stem: &str) -> bool {
@@ -176,7 +160,7 @@ fn walk(rule: &Rule, deadline: Instant, before: &Titles, found: &mut Titles) -> 
             if Instant::now() >= deadline {
                 return Err(Reason::Deadline);
             }
-            if let Some(kept) = title_of(rule, &path, before.get(&path))? {
+            if let Some(kept) = title_of(rule.root, &path, before.get(&path))? {
                 found.insert(path, kept);
             }
         }
@@ -185,8 +169,8 @@ fn walk(rule: &Rule, deadline: Instant, before: &Titles, found: &mut Titles) -> 
 }
 
 /// The file's title, read again only when its signature changed. None for a file that is gone.
-fn title_of(rule: &Rule, path: &str, before: Option<&Kept>) -> Result<Option<Kept>, Reason> {
-    let file = rule.root.join(path);
+fn title_of(root: &Path, path: &str, before: Option<&Kept>) -> Result<Option<Kept>, Reason> {
+    let file = root.join(path);
     let gone = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound => Ok(None),
         _ => Err(Reason::NameUnresolved),
@@ -203,18 +187,14 @@ fn title_of(rule: &Rule, path: &str, before: Option<&Kept>) -> Result<Option<Kep
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let settled = u64::try_from(found.ctime()).is_ok_and(|changed| Duration::from_secs(changed) + TICK < now);
     match fs::read(&file) {
-        Ok(bytes) => Ok(Some(Kept { signature, settled, title: key_of_title(title_in(path, &bytes, rule.authored(path))) })),
+        Ok(bytes) => Ok(Some(Kept { signature, settled, title: title_of_bytes(path, &bytes) })),
         Err(error) => gone(error),
     }
 }
 
 /// `vault.title_key_from_bytes`: the key of the title that a page's bytes give.
 pub fn title_of_bytes(path: &str, bytes: &[u8]) -> Title {
-    key_of_title(display_of_bytes(path, bytes))
-}
-
-fn key_of_title(title: Result<Option<String>, Reason>) -> Title {
-    match title {
+    match display_of_bytes(path, bytes) {
         Ok(None) => Title::None,
         Ok(Some(title)) => fold::title_key(&title).map_or(Title::Unread, Title::Key),
         Err(_) => Title::Unread,
@@ -223,28 +203,22 @@ fn key_of_title(title: Result<Option<String>, Reason>) -> Title {
 
 /// `vault.display_title_from_bytes`: the title that a page's bytes give, none for bytes that are no UTF-8 text.
 pub fn display_of_bytes(path: &str, bytes: &[u8]) -> Result<Option<String>, Reason> {
-    title_in(path, bytes, false)
-}
-
-/// `named` says that a skill file at this path takes its title from its name. Without it a skill file refuses.
-fn title_in(path: &str, bytes: &[u8], named: bool) -> Result<Option<String>, Reason> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Ok(None);
     };
-    let skill = skill::is_file(path);
-    if skill && !named {
+    // A skill file takes its title from a rule of its own.
+    if path.rsplit('/').next().is_some_and(|leaf| leaf.eq_ignore_ascii_case("SKILL.md")) {
         return Err(Reason::PageUnported);
     }
     // `vault.markdown_lf`: a text read translates each line end.
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     if !text.trim_start_matches('\u{feff}').starts_with("---") {
-        return display_title(path, None, None, &text).map(Some);
+        return display_title(path, None, &text).map(Some);
     }
     let (header, body) =
         split_frontmatter(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok_or(Reason::PageUnported)?;
     let frontmatter = yaml::parse(header, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
-    let name = if skill { skill::name(&frontmatter)? } else { None };
-    display_title(path, name.as_deref(), Some(&frontmatter), body).map(Some)
+    display_title(path, Some(&frontmatter), body).map(Some)
 }
 
 /// Whether a page whose title this port cannot read may have the title that `wanted` keys.
@@ -286,7 +260,7 @@ mod tests {
         write("Base/Notes/stored.md", "# Stored\n");
         write(".git/x.md", "# Object\n");
         let (layers, skipped) = (["Base/Records".to_owned()], [".git".to_owned()]);
-        let rule = Rule { root: &root, managed: "Base", layers: &layers, skipped: &skipped, append_only: &[] };
+        let rule = Rule { root: &root, managed: "Base", layers: &layers, skipped: &skipped };
         let deadline = Instant::now() + Duration::from_secs(60);
         let ask = |name: &str| {
             let files = Files::list(&rule, deadline).unwrap();
@@ -303,55 +277,6 @@ mod tests {
         assert_eq!((ask("Old quay").0, ask("New quay").0), (false, true));
         assert_eq!(Files::list(&rule, Instant::now()).err(), Some(Reason::Deadline));
         fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// Catches a skill that a lookup finds by its heading or under a name with other spaces, and a source file that is
-    /// taken for a skill.
-    #[test]
-    fn a_skill_is_titled_by_its_name() {
-        let captured = ["Sources".to_owned()];
-        let rule = Rule { root: Path::new("/"), managed: "Base", layers: &[], skipped: &[], append_only: &captured };
-        let title = |path: &str, header: &str| {
-            let text = format!("---\n{header}\n---\n\n# Heading\n");
-            title_in(path, text.as_bytes(), rule.authored(path)).map(|title| title.unwrap())
-        };
-        let kept = "Base/Guides/.kept/tides/SKILL.md";
-        for (header, wanted) in [
-            ("name: \" tide\\t logs \"\ndescription: d", "tide logs"),
-            ("name: n\ndescription: d\ntitle: Tides", "Tides"),
-            ("name: n\ndescription: d\ntitle: ' '", "n"),
-            ("name: n\ndescription: ' '", "Heading"),
-            ("name: 1\ndescription: d", "Heading"),
-        ] {
-            assert_eq!(title(kept, header).as_deref(), Ok(wanted), "{header}");
-        }
-        assert!(title(kept, "name: a [[b]]\ndescription: d").is_err(), "a link is no part of a name");
-        for unsure in ["Base/Sources/.kept/SKILL.md", "base/SOURCES/SKILL.md", "Sources/SKILL.md", "\u{17f}ources/SKILL.md"] {
-            assert!(title(unsure, "name: n\ndescription: d").is_err(), "{unsure}");
-        }
-    }
-
-    /// Catches a captured file that is taken for a skill, and a row file that no name finds, in a vault whose folders are
-    /// spelled with other letters on the disk than in its settings.
-    #[test]
-    fn a_folder_is_known_however_its_letters_are_written() {
-        let (layers, captured) = (["Gro\u{df}e Ablage/\u{dc}bersicht".to_owned()], ["Sources".to_owned()]);
-        let rule = Rule { root: Path::new("/"), managed: "Gro\u{df}e Ablage", layers: &layers, skipped: &[], append_only: &captured };
-        for (path, authored) in [
-            ("GROSSE ABLAGE/Sources/SKILL.md", false),
-            ("Gro\u{df}e Ablage/\u{17f}ources/SKILL.md", false),
-            ("grosse ablage/Skills/tides/SKILL.md", true),
-            ("\u{c4}mter/SKILL.md", true),
-        ] {
-            assert_eq!(rule.authored(path), authored, "{path}");
-        }
-        for (folder, layered) in [
-            ("GROSSE Ablage/\u{fc}bersicht", true),
-            ("Gro\u{df}e Ablage/U\u{308}bersicht", true),
-            ("Gro\u{df}e Ablage/Notes", false),
-        ] {
-            assert_eq!(rule.layered(folder), layered, "{folder}");
-        }
     }
 
     /// Catches a title that Python reads from a page this port cannot read, and a stray page that would stop every

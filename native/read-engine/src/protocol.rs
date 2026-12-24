@@ -278,12 +278,11 @@ pub struct Request {
 }
 
 /// One unit the reply serves, which the door re-decides before the reply leaves (plan D4).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Record {
     pub path: String,
     pub unit: String,
     pub revision: i64,
-    /// The text to decide by, where the reply shows it otherwise.
     pub fragment: String,
 }
 

@@ -436,11 +436,11 @@ pub(crate) const PENDING_CREATE: &str = "SELECT 1 FROM store_meta WHERE key='pen
 /// reading of its lines cannot be sure of it.
 fn header_value(manifest: &str, wanted: &str) -> Option<Option<Y>> {
     let (header, _) = read::split_frontmatter(manifest)?;
-    let (mut before, mut lines) = (Vec::new(), Vec::new());
+    let mut lines = Vec::new();
     let mut within = false;
-    for line in yaml::lines(header)? {
+    for line in header.lines() {
         // Any other line opens the next key.
-        if !line.trim().is_empty() && !line.starts_with([' ', '#', '-']) {
+        if !line.trim().is_empty() && !line.starts_with([' ', '\t', '#', '-']) {
             within = yaml::split_key(line).ok()?.0 == wanted;
             if within && !lines.is_empty() {
                 return None;
@@ -448,18 +448,10 @@ fn header_value(manifest: &str, wanted: &str) -> Option<Option<Y>> {
         }
         if within {
             lines.push(line);
-        } else if lines.is_empty() {
-            before.push(line);
         }
     }
     if lines.is_empty() {
         return Some(None);
-    }
-    // A quoted value can go on at the first column. So after a quote, only the text from the start tells a key from a
-    // part of that value.
-    if before.iter().any(|line| line.contains(['"', '\''])) {
-        before.append(&mut lines);
-        lines = before;
     }
     yaml::parse(&lines.join("\n"), Mode::Frontmatter).ok()?.get(wanted).cloned().map(Some)
 }
@@ -500,13 +492,16 @@ fn log(manifest: &str, declared: impl Fn(&str) -> bool) -> Option<Kept> {
 /// holds the types, with its keys sorted. None for a header that this reading cannot be sure of.
 fn field_order(manifest: &str) -> Option<Vec<String>> {
     let (header, _) = read::split_frontmatter(manifest)?;
+    if header.contains('\t') {
+        return None;
+    }
     let mut order = Vec::new();
     let mut top = String::new();
     let mut schemas = 0;
     // The indent of `item_schema`'s own keys, and of the fields below its `fields` key.
     let (mut member, mut declared) = (None, None);
     let mut within_fields = false;
-    for line in yaml::lines(header)? {
+    for line in header.lines() {
         let text = line.trim_start_matches(' ');
         let indent = line.len() - text.len();
         if text.is_empty() || text.starts_with('#') {
@@ -524,6 +519,10 @@ fn field_order(manifest: &str) -> Option<Vec<String>> {
                 return None;
             }
             top = key;
+        }
+        // A child table changes the columns that a query may name. An escape could hide the word.
+        if top == "record_presentation" && (text.contains("tables") || text.contains('\\')) {
+            return None;
         }
         if top != "item_schema" || indent == 0 {
             continue;
@@ -711,11 +710,6 @@ impl Query<'_> {
         }
         let Schema { fields: mut specs, natural_key } =
             serde_json::from_str(&schema).map_err(|_| Reason::CollectionShape)?;
-        // A child table declares the links of its rows and more columns that a query may name.
-        let recipe = header_value(&manifest, "record_presentation").ok_or(Reason::CollectionShape)?;
-        if recipe.is_some_and(|recipe| recipe.get("tables").is_some()) {
-            return Err(Reason::CollectionShape);
-        }
         let order = field_order(&manifest).ok_or(Reason::CollectionShape)?;
         let fields = order
             .into_iter()

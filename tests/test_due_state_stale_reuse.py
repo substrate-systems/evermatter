@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import due_state, review_state
+from evermatter import commands, due_state, request_budget, review_state
 from evermatter import find as find_module
 from evermatter.governance.principal import RequestPrincipal
 
@@ -183,3 +183,48 @@ def test_after_the_refresh_the_served_rows_equal_a_fresh_build(
     fresh = _serve(vault, _principal(session="s-2"))
     assert after == fresh
     assert len(after) == 2
+
+
+@pytest.mark.parametrize("step", ["a first build", "the kept list"])
+def test_the_read_ends_at_the_next_page_once_its_time_is_over(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """The page checks went on to the last row after the caller's time was over, however many rows there were."""
+    for slug in ("first", "second", "third"):
+        _prediction(vault, slug, check_by="2026-08-01")
+    due_state.reconcile(vault, today=TODAY)
+    who = _principal()
+    if step == "the kept list":
+        assert len(_serve(vault, who)) == 3
+    asked: list[str] = []
+
+    def last_page_in_time(_vault: Path, path: str) -> bool:
+        asked.append(path)
+        request_budget.current().deadline = 0.0
+        return True
+
+    with monkeypatch.context() as patched, request_budget.bound_to(50) as budget:
+        patched.setattr(due_state, "_page_exists", last_page_in_time)
+        with request_budget.optional_read("due list", at_most=1.0) as run:
+            assert run
+            _serve(vault, who)
+            raise AssertionError("the read went on after its time was over")
+
+    assert len(asked) == 1
+    assert budget.truncated == ["due list"]
+    # The cut read left no half-built list behind for the next caller.
+    assert len(_serve(vault, who)) == 3
+
+
+def test_a_start_reply_still_carries_a_short_due_list(vault: Path) -> None:
+    _prediction(vault, "one", check_by="2026-08-01")
+    due_state.reconcile(vault)
+
+    unbounded = commands.op_bootstrap(vault, profile="full")
+    due_state.reset_serve_cache()
+    with request_budget.bound_to(50):
+        reply = commands.op_bootstrap(vault, profile="full")
+
+    assert reply["due_state"]["total"] >= 1
+    assert reply["due_state"] == unbounded["due_state"]
+    assert "budget" not in reply and "due_state_unavailable" not in reply

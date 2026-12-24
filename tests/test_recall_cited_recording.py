@@ -280,11 +280,22 @@ def test_a_note_that_lists_its_recording_as_evidence_carries_the_passage(
     assert [passage["source_ref"] for passage in _carried(block)] == [RECORDING]
 
 
-@pytest.mark.parametrize("link", ["Evidence/Talks/audio/hill-growers-evening.wav", "hill-growers-evening.wav"])
-def test_a_replaced_recording_supplies_no_passage(vault: Path, monkeypatch: pytest.MonkeyPatch, link: str) -> None:
+@pytest.mark.parametrize(
+    ("link", "competitors"),
+    [
+        ("Evidence/Talks/audio/hill-growers-evening.wav", 3),
+        ("hill-growers-evening.wav", 3),
+        # Fourteen pages outrank the note, so its recording's row alone would bring it in past the leads.
+        ("Evidence/Talks/audio/hill-growers-evening.wav", 14),
+    ],
+    ids=["by-a-lead", "by-a-leads-short-link", "past-the-leads"],
+)
+def test_a_replaced_recording_supplies_no_passage(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, link: str, competitors: int
+) -> None:
     """Catches a note's link that brings back the words of a recording page that a successor replaced."""
     note = _note().replace("Evidence/Talks/audio/hill-growers-evening.wav", link)
-    _vault(vault, monkeypatch, competitors=3, citing={NOTE: (note, 0.5)})
+    ranked = _vault(vault, monkeypatch, competitors=competitors, citing={NOTE: (note, 0.5)})
     find.shared_resolver(vault)
     assert _carried(_activate(vault, turn=TURN, max_chars=8000)["task_context"]), "control: the link carries the passage"
 
@@ -294,6 +305,10 @@ def test_a_replaced_recording_supplies_no_passage(vault: Path, monkeypatch: pyte
     working_set_runtime.reset_caches_for_tests()
     packet = _activate(vault, turn=TURN, max_chars=8000)
     assert not _carried(packet["task_context"]) and MATCHED_LINE not in json.dumps(packet, default=str, ensure_ascii=False)
+    # A silent recording takes no lead's place either.
+    assert "displaced" not in _cited(packet["task_context"])
+    leads = [item["source_ref"] for item in packet["task_context"]["candidates"] if item["source_ref"] in ranked]
+    assert leads == ranked[: context_task.MAX_CANDIDATES]
 
 
 def test_a_restricted_caller_gets_its_leads_and_no_passage(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

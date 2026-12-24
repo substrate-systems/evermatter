@@ -296,7 +296,7 @@ class DuplicateArtifact:
     families: tuple[tuple[str, str], ...] = ()
     #: Whether this call added the requested family to the page.
     family_added: bool = False
-    #: The caller-provided fields the earlier page did not take, as `{field, provided, kept}` rows. Evidence only.
+    #: The caller-provided fields the earlier page did not take, as `{field, provided, kept}` rows.
     fields_not_applied: tuple[dict[str, str | None], ...] = ()
 
     def receipt(self, *, size: int | None, content_type: str | None) -> dict:
@@ -319,9 +319,9 @@ class DuplicateArtifact:
         }
 
     def evidence_fields(self) -> dict:
-        """`families`, `family_added` and `fields_not_applied` for an Evidence outcome; nothing for a Source."""
+        """`families`, `family_added` and `fields_not_applied` for an Evidence outcome; the last, where any, for a Source."""
         if not self.families:
-            return {}
+            return {"fields_not_applied": list(self.fields_not_applied)} if self.fields_not_applied else {}
         return {
             "families": [{"scope": scope, "category": category} for scope, category in self.families],
             "family_added": self.family_added,
@@ -2353,7 +2353,7 @@ def set_speech_tracks_pin(content: str, tracks: Sequence[Track] | None) -> str:
 
 
 class _OneLineDumper(yaml.SafeDumper):
-    """Write a hand-edited value on one line, which is all that `_set_frontmatter_field` replaces later.
+    """Write a hand-edited value on one line, as every field that the writers here set.
 
     JSON cannot hold every value that YAML reads, such as a date as a key. Plain YAML style spreads a text
     with a line break over several lines, so every text is double-quoted, with its line breaks escaped.
@@ -2767,7 +2767,7 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
 
 
 def _remove_frontmatter_fields(content: str, selected: Callable[[str], bool]) -> str:
-    """Drop the single-line frontmatter fields whose key `selected` accepts."""
+    """Drop the frontmatter fields whose key `selected` accepts, each with its whole value."""
     if not content.startswith("---"):
         return content
     original = content
@@ -2776,9 +2776,20 @@ def _remove_frontmatter_fields(content: str, selected: Callable[[str], bool]) ->
     end = content.find("\n---", 3)
     if end == -1:
         return original
+    head = content[:end]
+    spans = _entry_spans(head)
+    if spans is not None:
+        block = head + "\n"
+        for key, (start, stop) in sorted(spans.items(), key=lambda item: item[1], reverse=True):
+            if selected(key):
+                if block[stop - 1] != "\n":  # a comment can follow the value on its last line
+                    stop = block.index("\n", stop) + 1
+                block = block[:start] + block[stop:]
+        updated = block[:-1] + content[end:]
+        return original if updated == content else with_newline(updated, newline)
     kept: list[str] = []
     dropping = False
-    for line in content[:end].split("\n"):
+    for line in head.split("\n"):
         continuation = line[:1] in (" ", "\t") or line.startswith("- ")
         if continuation:
             if not dropping:
@@ -3033,7 +3044,7 @@ def update_sidecar_processing_pending(
 
 
 def _set_frontmatter_field(content: str, field: str, value: str) -> str:
-    """Set `field: value` in the leading `---` frontmatter (replace or insert)."""
+    """Set `field: value` in the leading `---` frontmatter (replace or insert). The whole old value goes."""
     if not content.startswith("---"):
         return content
     original = content
@@ -3044,13 +3055,48 @@ def _set_frontmatter_field(content: str, field: str, value: str) -> str:
         return original
     head, body = content[:end], content[end:]
     pattern = re.compile(rf"(?m)^{re.escape(field)}:.*$")
-    if pattern.search(head):
-        line = f"{field}: {value}"
-        head = pattern.sub(lambda _match: line, head, count=1)  # a callable: a backslash in a value is no template escape
+    match = pattern.search(head)
+    if match:
+        stop = max(match.end(), _value_stop(head, field, match.start()))
+        head = f"{head[:match.start()]}{field}: {value}{head[stop:]}"
     else:
         head = head.rstrip("\n") + f"\n{field}: {value}"
     updated = head + body
     return original if updated == content else with_newline(updated, newline)
+
+
+def _entry_spans(head: str) -> dict[str, tuple[int, int]] | None:
+    """Each field of the frontmatter `head` with its span, or None when the spans cannot be trusted.
+
+    That is a block that cannot be read as YAML, and one where more than comments and blank lines
+    stands between two fields: an alias reports the end of its target, and a flow mapping holds commas.
+    """
+    from .record_formats import FrontmatterSpliceError, frontmatter_entry_spans
+
+    block = head + "\n"
+    try:
+        spans = frontmatter_entry_spans(block)
+    except FrontmatterSpliceError:
+        return None
+    at = len("---")
+    for start, stop in [*sorted(spans.values()), (len(block), len(block))]:
+        between = block[at:start].split("\n")
+        if start < at or stop < start or any(line.strip() and not line.lstrip().startswith("#") for line in between):
+            return None
+        at = stop
+    return spans
+
+
+def _value_stop(head: str, field: str, start: int) -> int:
+    """Where the value of the `field` that starts at `start` ends, its last line break left out.
+
+    0 when the block cannot be read as YAML: then only the field's first line is known.
+    """
+    block = head + "\n"
+    span = (_entry_spans(head) or {}).get(field)
+    if span is None or span[0] != start:
+        return 0
+    return span[1] - (block[span[1] - 1] == "\n")
 
 
 def _set_extracted_text(content: str, text: str, low_confidence: str = "") -> str:

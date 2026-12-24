@@ -174,7 +174,7 @@ class _Session:
 def _onnx_encoder(monkeypatch: pytest.MonkeyPatch, path: Path, *, compact: bool):
     session = _Session()
     ort = types.SimpleNamespace(
-        SessionOptions=lambda: types.SimpleNamespace(),
+        SessionOptions=lambda: types.SimpleNamespace(add_session_config_entry=lambda _key, _value: None),
         GraphOptimizationLevel=types.SimpleNamespace(ORT_ENABLE_ALL="all"),
         InferenceSession=lambda *_args, **_kwargs: session,
         get_available_providers=lambda: ["CPUExecutionProvider"],

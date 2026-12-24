@@ -271,7 +271,7 @@ def test_onnx_encoder_pads_and_pools_as_its_profile_says(
             return [hidden]
 
     ort = types.ModuleType("onnxruntime")
-    ort.SessionOptions = lambda: types.SimpleNamespace()
+    ort.SessionOptions = lambda: types.SimpleNamespace(add_session_config_entry=lambda _key, _value: None)
     ort.GraphOptimizationLevel = types.SimpleNamespace(ORT_ENABLE_ALL=99)
     ort.InferenceSession = Session
     ort.get_available_providers = lambda: ["CPUExecutionProvider"]

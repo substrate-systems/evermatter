@@ -108,16 +108,16 @@ def ask(vault, tmp_path, monkeypatch):
     return asked
 
 
-def _workers_marks(vault, page, again=False, **options):
+def _workers_marks(vault, page, again=False):
     """The marks of the worker's own read of a page, which a shadow asked for, once or ``again``."""
     command = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
     marks = []
     token, repeated = read_door._LEFT.set(marks), read_door._AGAIN.set(again)
     try:
         with principal.request_scope(principal.owner_principal(surface="mcp")):
-            writer_lease.invoke_command(command, vault, path=page, **options)
+            writer_lease.invoke_command(command, vault, path=page)
     except ValueError as refused:
-        assert ("SECRET_BLOCKED" if options else "NOT_FOUND") in str(refused)
+        assert "NOT_FOUND" in str(refused)
     finally:
         read_door._AGAIN.reset(repeated)
         read_door._LEFT.reset(token)
@@ -222,13 +222,6 @@ def test_the_door_and_the_worker_mark_alike_what_each_kept_back(ask, door, vault
     assert door(shadow=True)[0] == "served"
     scrubbed, shown = ask.attempts[-1].kept_back, _workers_marks(vault, PAGE)
     assert list(scrubbed.values()) == ["filtered $.body"] and scrubbed.keys() < shown
-    # A whole file that shows its secret only as it is stored: the worker refuses the read before it filters anything.
-    way, _, receipts = ask("read_memory", {"path": PAGE, "include_raw": True},
-                           lambda command: {**command.leaf(vault, path=PAGE), "content": "# Deploy\n"},
-                           [{"path": PAGE, "fragment": TEXT}], shadow=True)
-    blocked = ask.attempts[-1].kept_back
-    assert (way, receipts, list(blocked.values())) == ("scrubbed", [], ["withheld $.content"])
-    assert blocked.keys() <= _workers_marks(vault, PAGE, include_raw=True) and not blocked.keys() & shown
     assert door(shadow=True, meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[0] == "withheld"
     withheld = ask.attempts[-1].kept_back
     assert list(withheld.values()) == ["withheld $.records[]"] and not withheld.keys() & shown

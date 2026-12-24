@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import itertools
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -35,7 +36,7 @@ from test_collection_store_service import (
 )
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
-from evermatter import call_spans, commands, writer_lease
+from evermatter import call_spans, commands, due_state_queue, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import local_owner_principal, request_scope
 
@@ -72,6 +73,12 @@ def store_thread_held(server, *, under_boundary=False):
         finally:
             release.set()
             holder.result(timeout=15)
+
+
+def a_save_is_queued(server):
+    """Whether a client's save waits for the store thread. The replica's own step may wait there too, before the save
+    or after it, so the length of the queue does not tell."""
+    return any(request.client_write for request in list(server._requests))
 
 
 def hold_a_candidate(root, collection=CID):
@@ -437,7 +444,7 @@ def test_a_planning_query_waits_for_its_own_clients_add_that_waits_behind_other_
         with store_thread_held(server) as (_holder, release):
             adding = pool.submit(call, root, "plan_memory", action="add", collection=PLAN,
                                  why="plan more", item=item)
-            _until(lambda: len(server._requests) == 1)
+            _until(lambda: a_save_is_queued(server))
             waiting.clear()
             querying = pool.submit(call, root, "plan_memory", action="query", collection=PLAN)
             _until(waiting.is_set)
@@ -647,7 +654,7 @@ def test_a_read_whose_connections_save_waits_past_the_reads_deadline_answers_que
             saving = pool.submit(save, root, "record_memory", action="append", collection=CID,
                                  item={"title": "Behind other work"},
                                  why="a save behind other work")
-            _until(lambda: len(server._requests) == 1)
+            _until(lambda: a_save_is_queued(server))
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
             try:
@@ -682,7 +689,7 @@ def test_a_read_over_another_connection_answers_beside_a_save_that_waits_behind_
                                  action="append", collection=CID,
                                  item={"title": "Behind other work"},
                                  why="a save behind other work")
-            _until(lambda: len(server._requests) == 1)
+            _until(lambda: a_save_is_queued(server))
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
             try:
@@ -3772,6 +3779,33 @@ def test_a_fresh_snapshot_that_cannot_be_served_names_its_cause(service, monkeyp
         call(service.root, "record_memory", **QUERY)
     assert len(passes) == 2, "the read did not get its fresh snapshot"
     assert refused.value.code == code, refused.value.message
+
+
+@pytest.mark.parametrize("route", ["a Records query", "another read"])
+def test_the_stores_wal_record_can_name_a_read_beside_the_store_thread(service, monkeypatch, route):
+    """Defect: a long read beside the store thread kept the WAL from being copied back, while the store's own record
+    of the oldest snapshot named a younger one, or named every such read alike."""
+    from evermatter.collection_store import connection
+
+    root, holders, eligible = service.root, [], connection.records_snapshot_eligible
+
+    def look(*args):
+        holders.extend(holder for _path, _since, holder in list(connection._PINS.values()))
+        return eligible(*args) if args else None
+
+    monkeypatch.setattr(connection, "records_snapshot_eligible", look)
+    if route == "a Records query":
+        assert call(root, "record_memory", **QUERY)["rows"]
+        site = r"[a-z_.]+:[a-z_]+:\d+"
+    else:
+        # A background pass, which no MCP call binds.
+        monkeypatch.setattr(due_state_queue, "_served_points", lambda _root: look())
+        due_state_queue._Projection(root)._build_served(dict)
+        site = r"due_state_queue:_build_served:\d+"
+
+    named = [holder for holder in holders if holder.startswith(runtime.READ_BESIDE_HOLDER)]
+    assert named and all(re.fullmatch(f"{runtime.READ_BESIDE_HOLDER}@{site}", holder) for holder in named), holders
+    _until(lambda: connection.oldest_pin(connection.store_path(root)) is None)
 
 
 def test_a_unit_that_holds_the_store_thread_past_the_wal_limit_does_not_close_the_gate(service):

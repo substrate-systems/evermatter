@@ -613,6 +613,8 @@ def served_rows(
     rows: list[dict[str, Any]] = []
     complete_registry_access: dict[str, bool] = {}
     for promotion_id, entry in open_entries:
+        # Each notice reads a registry and its history: stop between two when the caller's time is over.
+        request_budget.checkpoint()
         kind = str(entry.get("kind") or "")
         with request_scope((principal or effective_principal()).with_purpose(purpose)):
             visible = [
