@@ -375,6 +375,8 @@ def _run(args: argparse.Namespace) -> int:
     tool_name, tool_input, response, client_error, session_id = _event(data, args.client)
     if not re.search(capture._KB_SERVER, tool_name, re.I):
         return 0
+    if antigravity is not None and antigravity.began_elsewhere(capture._hook_home(), session_id):
+        return 0
     payloads, errored = _grok_payloads(response) if args.client == "grok" else _payloads(response)
     errored = errored or client_error
     try:

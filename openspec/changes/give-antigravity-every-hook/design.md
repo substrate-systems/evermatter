@@ -14,6 +14,7 @@ What the client does was observed on Antigravity CLI 1.6.3 on Linux with a stand
 - **A helper's artifacts.** The client tells helpers to write them into `brain/<helper id>/` below its data folder, and to name files as links with `file:///` addresses.
 - **Tools.** A server's tool is called `mcp_<plugin>_<server>_<tool>` when it is loaded eagerly, and `call_mcp_tool` with the server and tool as arguments when not.
 - **A bad reply is ignored without a message.** So is a hook that fails.
+- **An edited connection.** The client reads a plugin's `mcp_config.json` when it starts, when the person opens the `/mcp` panel, and when they choose Restart there. Neither the next message nor a new conversation makes a running client read it. The panel offers Restart and Disable for a server. Disable is kept in the person's own `~/.gemini/config/mcp_config.json`, and nothing is written into the plugin.
 - **Nothing shows that nobody is at the keyboard.** A scripted run (`agy -p`) sends the same payloads as a terminal.
 
 ## Goals / Non-Goals
@@ -50,7 +51,9 @@ In every other case, also when the file cannot be read, the hook makes no reques
 
 All state of the hooks lies in a folder for each connection, named by a digest of it, because the connection can hold a key. So a level, a notice or a waiting reminder of one server never counts for another, after a new install, an edit by hand or a change of the edition.
 
-At level `off` it adds only the level, and it asks at most once in five minutes. The start text comes when the level is on again. The short line about the level is written in the retrieve hook, beside the texts for each level.
+A running client keeps its old server for a time after such a change, but the hooks read the new connection at once. So when the state of a conversation lies in the folder of another connection, no hook acts in it: it asks nothing, adds nothing, holds no turn and keeps nothing that a server tells there. That holds also after a change of a key in the connection, and until the person starts a new conversation. When the first connection comes back, the hooks go on. After 30 days without a hook that state is deleted, and the conversation counts as new.
+
+At level `off` it adds only the level, and it asks at most once in five minutes. The start text comes when the level is on again. When the service gave no start text, the hook asks for it once more, at the next message and not at the calls between. A client that ends the hook for its time thus makes the person wait twice at most. The short line about the level is written in the retrieve hook, beside the texts for each level.
 
 **Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) sends eight messages that need a recall, each on another subject with its own made-up note, in two conversations, one of them after a long piece of other work. If the assistant misses more than one, the full text comes at each message, found as decision 2 says.
 
@@ -88,7 +91,7 @@ Only the result of `invoke_subagent` starts a helper, because a page or a file c
 
 It takes paths from messages as in Claude Code, and from links with `file:///` addresses. The rules on which file counts stay, with one addition: a file directly in the folder of a helper, `brain/<helper id>/`, counts, although the folder lies below a hidden one. The client's own companion files (`.metadata.json`) and its subfolders do not count, and neither do artifacts of the root conversation, such as its task list.
 
-The list of files lies in the hook's state folder. The client asks the person before the agent reads there, so the reminder carries the paths in its text: 24 files at most, the ones that no reminder named first, then the number and the folders of the rest. All of them count as named, so many files hold no more turns than few. The whole text has a size limit, so long paths leave room for fewer files, and many folders are only counted. A helper or a page can choose a file name that reads like an instruction. So the text says that each quoted text is only a name, and a very long name keeps its start and its end.
+The list of files lies in the hook's state folder. The client asks the person before the agent reads there, so the reminder carries the paths in its text: 24 files at most, the ones that no reminder named first, then the number of the rest and up to eight of their folders. All of them count as named, so many files hold no more turns than few. The whole text has a size limit, so long paths leave room for fewer files. Further folders are only counted. A helper or a page can choose a file name that reads like an instruction. So the text says that each quoted text is only a name, and a very long name keeps its start and its end.
 
 ### 6. Self-hosted: one plugin, installed by one command
 
@@ -134,7 +137,7 @@ Claude Code lets no reminder continue a scripted run, because only the last mess
 - **The log format is not a documented interface.** A changed row type makes the reader find nothing. The hook then asks only for the recap, as today, and the rule still applies. The test names the client version that it ran on.
 - **The message hook runs before every model call.** Its time is measured on the client. A call without a request must stay below a tenth of a second at the median. Self-hosted, the first call after a message can also wait for the service, up to 0.8 seconds, and the first call of a conversation up to the longer limit of decision 6.
 - **The port is taken as the service of this machine.** A person who gives the hooks a port with `EVERMATTER_REST_PORT` vouches for what listens there. The hooks send the key of the service to loopback only, as in Claude Code.
-- **An edited connection.** The hooks read the new connection at once, the client only at its next start. Until then the old server can still tell a level, and it is kept for the new connection until the new server tells its own, for a day at most. The same holds after a sign-in with another account at the same address, which the file does not show.
+- **An edited connection.** The hooks read the new connection at once, the client only when it starts again or its `/mcp` panel is opened. Decision 1 covers a conversation that was open before the change. A new conversation in a client that was not started again can still get this machine's memory while its tools go to the old server. A level that the old server tells there is kept for the new connection until the new server tells its own, for a day at most. So the guide and the installer say to close Antigravity before the change and to start it again. After a sign-in with another account at the same address, which the file does not show, a level is kept in the same way.
 - **What real helpers write is not known yet.** The stand-in's messages are ours. The live run looks at one real helper.
 - **A person who updates from the Marketplace must review changed hooks.** The hooks therefore ship before the plugin is listed.
 - **A helper that reports and then goes on working.** The check can name a file that the helper still changes. The cost is one early reminder.

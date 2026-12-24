@@ -26,7 +26,7 @@
 
 ### Requirement: Self-hosted Antigravity follows the saved level
 
-While the plugin's own connection is the service of this machine, its hooks SHALL ask that service for the saved level at most once for each message of the person. Otherwise they SHALL ask nothing, and only the level that the plugin's own server told the agent SHALL count. While neither an answer in force nor the environment says a level, they SHALL state none and remind of nothing. A level of one connection SHALL NOT count for another.
+While the plugin's own connection is this machine's service with a credentialed lane, its hooks SHALL ask it for the saved level at most once for each message of the person. Otherwise they SHALL ask nothing, and only the level that the plugin's own server told the agent SHALL count. While neither an answer in force nor the environment says a level, they SHALL state none and remind of nothing. Once Antigravity was started again, a level of one connection SHALL NOT count for another.
 
 #### Scenario: Another client saved off
 - **WHEN** a person saves `off` in another client and then sends a message
@@ -45,16 +45,36 @@ While the plugin's own connection is the service of this machine, its hooks SHAL
 - **THEN** the hooks remind of nothing until that server told the agent the level, and then follow it
 
 #### Scenario: The connection is changed by hand
-- **WHEN** a person replaces the server in the plugin's connection file
+- **WHEN** a person replaces the server in the plugin's connection file and starts Antigravity again
 - **THEN** the level of the old server counts no more
+
+### Requirement: A changed connection does not reach an open conversation
+
+After a change of the plugin's connection, by hand, by a new install or by the other edition, its hooks SHALL ask nothing, add nothing and hold no turn in a conversation that they knew under another connection. They SHALL keep no level and no release that a server tells there. A new conversation SHALL follow the new connection once Antigravity was started again.
+
+#### Scenario: The new connection is this machine's service
+- **WHEN** a conversation began with a server elsewhere, a person connects the plugin to the service of this machine, and the conversation goes on
+- **THEN** no text and no level of this machine's service enter that conversation, and the hooks do not ask that service
+
+#### Scenario: The new connection is a server elsewhere
+- **WHEN** a conversation began with the service of this machine, and the plugin is then connected to a server elsewhere or replaced by the Cloud edition
+- **THEN** a level that is told in that conversation does not count for the new connection
+
+#### Scenario: The first connection comes back
+- **WHEN** the plugin is connected again to the server that the conversation began with
+- **THEN** the hooks act in that conversation as before
 
 ### Requirement: Self-hosted Antigravity gets the start context
 
-While the plugin's own connection is the service of this machine, its hooks SHALL add the session context and the whole profile when a conversation starts. With any other connection they SHALL add no memory of this machine. After the client shortened the conversation they SHALL add them again before the second model call that follows.
+While the plugin's own connection is this machine's service with a credentialed lane, its hooks SHALL add the session context and the whole profile when a conversation starts. When neither came, they SHALL ask once more with the next message, and not again. With any other connection they SHALL add no memory of this machine. After the client shortened the conversation they SHALL add them again before the second model call that follows.
 
 #### Scenario: A new conversation
 - **WHEN** a person sends the first message of a conversation
 - **THEN** the session context and the whole profile are present before the first answer, or the text says what could not be read
+
+#### Scenario: The service starts after the conversation
+- **WHEN** the service does not answer at the first message, and answers at the second
+- **THEN** the session context and the whole profile are present before the second answer
 
 #### Scenario: A new conversation with another server than this machine's
 - **WHEN** the plugin is connected to a server elsewhere, or to another vault, and a person sends the first message

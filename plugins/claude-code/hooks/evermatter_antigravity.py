@@ -13,8 +13,9 @@ ends with it.
 `gained`, `claude_row`, `message`, `is_input` and `is_message` read the log, one JSON row per step. The client does not document
 that format. A row of an unknown kind is skipped, so a changed format makes the readers find nothing.
 
-`follow_connection` gives each server that the plugin is connected to its own state. `state_path`, `read_state` and
-`forget_old` keep what a hook knows of a conversation between two runs.
+`follow_connection` gives each server that the plugin is connected to its own state, and `began_elsewhere` finds a
+conversation of another one. `state_path`, `read_state` and `forget_old` keep what a hook knows of a conversation between
+two runs.
 
 Standard library only.
 """
@@ -193,6 +194,23 @@ def follow_connection(core, home: Path) -> bool:  # noqa: ANN001
     return (core.stored_hook_cadence(own) or {}).get("source") != core.HOOK_CADENCE_NONE
 
 
+def _others(home: Path) -> list[Path]:
+    """The folders of the other connections, beside the one of this connection."""
+    with suppress(OSError):
+        return [path for path in home.parent.iterdir() if re.fullmatch("[0-9a-f]{32}", path.name) and path != home]
+    return []
+
+
+def began_elsewhere(home: Path, conversation: str) -> bool:
+    """Whether the message hook knew this conversation under another connection.
+
+    The client reads a changed connection later than the hooks, so the conversation can still talk to the old server.
+    No hook then acts in it: it gets no memory and no level of the new one, and teaches the new one nothing.
+    """
+    said = state_path(Path(), "said", conversation)
+    return any((other / said).is_file() for other in _others(connection_home(home)))
+
+
 def _place(url: object) -> tuple | None:
     """What an address names, or None for one that is no plain address, which two readers could read in two ways."""
     found = _URL.fullmatch(url) if isinstance(url, str) else None
@@ -256,9 +274,7 @@ def forget_old(core, home: Path) -> None:  # noqa: ANN001
 
     Never raises.
     """
-    homes = [home]
-    with suppress(OSError):
-        homes += [path for path in home.parent.iterdir() if re.fullmatch("[0-9a-f]{32}", path.name) and path != home]
+    homes = [home, *_others(home)]
     if home.parent == Path.home() / ".gemini" / "evermatter-hooks":  # held the state of earlier releases, and no other client's
         homes.append(home.parent)
     for own in homes:
@@ -308,6 +324,10 @@ def _old_plugin(retrieve, core, home: Path, self_hosted: bool) -> str:  # noqa: 
 
 
 # --- The message hook ---
+
+#: How often one conversation asks for its start context while none comes. A client that ends the hook for its time
+#: makes the person wait each time.
+_START_TRIES = 2
 
 
 def _retrieve():  # noqa: ANN202
@@ -366,6 +386,8 @@ def _texts(argv: list[str]) -> list[str]:
         return []
 
     core, home = retrieve._state_core(), connection_home(retrieve._hook_home())
+    if began_elsewhere(home, root):
+        return []
     level = _known_level(retrieve, core, home)
     path = state_path(home, "said", root)
     held = read_state(core, path)
@@ -392,20 +414,24 @@ def _texts(argv: list[str]) -> list[str]:
         keep()  # before the requests: when the client ends this hook for its time, the next call must not wait again
 
     context: list[str] = []
+    tries = held.get("start", 0)
+    due = args.self_hosted and tries < _START_TRIES and (new or not tries)
     if args.self_hosted:
         retrieve._credentialed_lanes = lambda: _own_lanes(retrieve)
         if level is None:  # until the answer comes, this machine's setting says whether the start context is wanted
             retrieve._account_level = False
-    if args.self_hosted and new and (held.get("start") or retrieve._prominence() == "off"):
+    if args.self_hosted and new and (not due or retrieve._prominence() == "off"):
         retrieve._refresh_saved_cadence(root, prompt, always=True)
-    if args.self_hosted and not held.get("start") and retrieve._prominence() != "off":
-        held["start"] = True
+    if due and retrieve._prominence() != "off":
+        held["start"] = tries + 1
         keep()
         context = _start_context(retrieve, prompt, started)  # its reply brings the level too
         if _known_level(retrieve, core, home) == "off":  # nothing was shown, so all of it is still due at another level
             context = []
             del held["start"]
             core._clear_activation_token(home, args.client, root)
+        elif context:
+            held["start"] = _START_TRIES
     lines, level = [], _known_level(retrieve, core, home)
     if level and level != held.get("level"):
         held["level"] = level

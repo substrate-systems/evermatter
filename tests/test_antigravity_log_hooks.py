@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,6 @@ from antigravity_log import HELPER, LEAF, ROOT, Log, command, eager, lazy
 from evermatter._hooks import evermatter_antigravity as message_hook
 from evermatter._hooks import evermatter_capture_nudge as capture
 from evermatter._hooks import evermatter_continuation_checkpoint as core
-from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 from evermatter._hooks import evermatter_tool_result as tool_result
 
 CAPTURE, EPISODE, FILES = "[Evermatter capture check]", "[Evermatter episode check]", "[Evermatter file check]"
@@ -28,6 +28,8 @@ SAVED = json.dumps({"success": True, "data": {"saved_to_vault": True}})
 LONG = "We compared the two lamps and settled the finish. " + "x" * 400
 UPLOAD = "upload-0123456789abcdef"
 START, PROFILE = "[Evermatter session context]", "The person's lines"
+#: A copy of its own, as each run of the hook has: the message hook sets names in the module that it is handed.
+retrieve = message_hook._retrieve()
 
 
 class Client:
@@ -381,6 +383,29 @@ def test_a_start_request_that_the_client_cut_off_is_not_sent_again_at_each_call(
     monkeypatch.setattr(retrieve, "_session_start_context", lambda data: pytest.fail("asked again"))
 
     assert client.call_model("Compare the two lamps", "--self-hosted") == [_level("balanced")]
+
+
+@pytest.mark.parametrize("ends", ["no answer", "cut off"])
+def test_a_start_request_without_a_text_is_sent_again_once_with_the_next_message(
+    client: Client, service: list[str], monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    def context(data: dict) -> str:
+        service.append("start")
+        if ends == "cut off":
+            raise KeyboardInterrupt
+        return ""
+
+    monkeypatch.setattr(retrieve, "_session_start_context", context)
+    monkeypatch.setattr(retrieve, "_print_session_profile", lambda *_args: None)
+    asked = []
+    for text in ("Compare the two lamps", "And the third?", "And the fourth?"):
+        client.log.person(text)
+        for _ in range(3):
+            with suppress(KeyboardInterrupt):
+                client.call_model(text, "--self-hosted")
+        asked.append(service.count("start"))
+
+    assert asked == [1, 2, 2]
 
 
 def _plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, release: str) -> None:

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -37,8 +38,10 @@ class Machine:
         self.home, self.saved, self.asked = home, "balanced", []
         self.plugin = home / ".gemini/config/plugins/evermatter"
         self.config = self.plugin / "mcp_config.json"
-        for made in ("work", "notes", "other", ".config/evermatter", ".gemini"):
+        for made in ("work", "notes", "other", ".gemini"):
             (home / made).mkdir(parents=True)
+        # Each system has its own place for these two files, so the hooks are told where they are.
+        self.placed = {"EVERMATTER_SERVICE_ENV": home / "service.env", "EVERMATTER_CONFIG_PATH": home / "config.json"}
         self.log = Log(home / "brain")
         machine = self
 
@@ -67,12 +70,21 @@ class Machine:
         self.service = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Service)
         self.port = self.service.server_port
         self.settings(EVERMATTER_VAULT_PATH=str(home / "notes"), EVERMATTER_BASE_URL="https://notes.example.org")
-        antigravity_plugin.write(self.plugin, {})
+        self.install()
+
+    def install(self) -> None:
+        """The edition of a server of one's own, connected to the service of this machine."""
+        if self.plugin.exists():
+            shutil.rmtree(self.plugin)
+        antigravity_plugin.write(self.plugin, _own(self))
+
+    def new_conversation(self) -> None:
+        self.log = Log(self.home / "brain", "a-new-conversation")
 
     def settings(self, **values: str) -> None:
         """What the installer of this machine's service wrote."""
         rows = [f'{name}="{value}"' for name, value in {"EVERMATTER_REST_API_KEY": "not-a-key", **values}.items()]
-        (self.home / ".config/evermatter/service.env").write_text("\n".join(rows))
+        self.placed["EVERMATTER_SERVICE_ENV"].write_text("\n".join(rows))
 
     def connect(self, server: object) -> None:
         """Write the plugin's connection as a person or the installer does."""
@@ -83,6 +95,7 @@ class Machine:
         ((entry,),) = json.loads((self.plugin / "hooks.json").read_text())[f"evermatter-{event}"].values()
         given = {name: value for name, value in os.environ.items() if not re.match("EVERMATTER_|EXOMEM_|KB_|XDG_|CLAUDE|CODEX", name)}
         home = {"HOME": str(self.home), "USERPROFILE": str(self.home), "PYTHONDONTWRITEBYTECODE": "1"}
+        home |= {name: str(path) for name, path in self.placed.items()}
         done = subprocess.run(
             [sys.executable, *shlex.split(entry.get("hooks", [entry])[0]["command"])[1:]],
             cwd=self.plugin, input=json.dumps(payload), capture_output=True, text=True, timeout=100, check=False,
@@ -213,6 +226,7 @@ def test_only_the_listener_that_the_plugin_uses_is_asked(machine: Machine, tmp_p
     assert machine.message(**listener, EVERMATTER_REST_PORT="9") == ""
     assert machine.asked == []
 
+    machine.new_conversation()
     machine.connect({"serverUrl": "https://notes.example.org/mcp"})
     assert GOAL in machine.message(**listener, EVERMATTER_REST_PORT="9")
 
@@ -220,8 +234,7 @@ def test_only_the_listener_that_the_plugin_uses_is_asked(machine: Machine, tmp_p
 @pytest.mark.parametrize("server", ["another vault", "a team's server"])
 def test_without_a_service_to_ask_the_end_of_a_turn_follows_what_the_server_told(machine: Machine, server: str) -> None:
     machine.connect(OTHERS[server](machine))
-    settings = machine.home / ".config/evermatter/config.json"
-    settings.write_text('{"prominence": "maximal"}')
+    machine.placed["EVERMATTER_CONFIG_PATH"].write_text('{"prominence": "maximal"}')
 
     assert machine.lands() is False  # `off` can be saved there, and nothing has said the level yet
     machine.told("balanced", "default")
@@ -263,6 +276,69 @@ def test_a_level_counts_only_for_the_connection_it_came_from(machine: Machine) -
 
     machine.connect({"serverUrl": "https://team.example.org/mcp", "tools": {"read_page": {"eager": True}}})
     assert machine.lands("Commit the fourth table") is True
+
+
+def _cloud_edition(machine: Machine) -> None:
+    shutil.rmtree(machine.plugin)
+    shutil.copytree(CLOUD, machine.plugin)
+
+
+#: What the plugin was before a person connected it to the service of this machine.
+BEFORE = {
+    "a team's server": lambda machine: machine.connect(OTHERS["a team's server"](machine)),
+    "another vault": lambda machine: machine.connect(OTHERS["another vault"](machine)),
+    "the other edition": _cloud_edition,
+}
+
+
+@pytest.mark.parametrize("before", BEFORE.values(), ids=BEFORE)
+def test_a_conversation_begun_with_another_server_gets_nothing_of_this_machine(machine: Machine, before) -> None:  # noqa: ANN001
+    """The client reads the changed connection later than the hooks, so the conversation can still hold the old server."""
+    before(machine)
+    assert machine.message() == ""
+
+    machine.install()
+    assert machine.message("And the second?") == ""
+    assert machine.lands() is False
+    machine.told("maximal")  # by the old server, so it is no level of the new one
+    assert machine.message("And the third?") == ""
+    assert machine.lands("Commit the second table") is False
+    assert machine.asked == []
+
+    machine.new_conversation()
+    text = machine.message()
+    assert GOAL in text and "balanced" in text
+
+
+@pytest.mark.parametrize("after", BEFORE.values(), ids=BEFORE)
+def test_a_conversation_begun_with_this_machines_service_takes_no_level_to_another_server(machine: Machine, after) -> None:  # noqa: ANN001
+    machine.connect(_own(machine))
+    assert GOAL in machine.message()
+    first, asked = machine.log, len(machine.asked)
+
+    after(machine)
+    machine.told("maximal")  # by this machine's service, to which the client still talks
+    assert machine.message("And the second?") == ""
+    assert machine.lands() is False
+    assert len(machine.asked) == asked
+    machine.new_conversation()
+    assert machine.message() == ""
+    assert machine.lands() is False
+
+    machine.log = first
+    machine.install()
+    machine.saved = "light"
+    assert "light" in machine.message("And the third?")
+
+
+def test_the_start_context_comes_with_the_next_message_when_the_service_did_not_answer(machine: Machine) -> None:
+    machine.connect(SAME["its base URL"](machine))
+
+    assert machine.message(EVERMATTER_REST_PORT="9") == ""
+    text = machine.message("And the second?")
+
+    assert GOAL in text and "balanced" in text
+    assert machine.message("And the third?") == ""
 
 
 def test_the_state_holds_no_part_of_the_connection(machine: Machine) -> None:

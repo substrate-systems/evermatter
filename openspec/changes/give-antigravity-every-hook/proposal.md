@@ -8,7 +8,7 @@ The earlier design left these out, because the client's pages disagree on which 
 
 - A hook adds the saved level, a waiting reminder and a notice about an old plugin, each only when it is new. The always-on rule keeps carrying the activation text.
 - The capture hook reads Antigravity's log. It reminds after work that landed, and it names helper files that nobody kept.
-- For a self-hosted Evermatter, `evermatter install-hook --client antigravity` installs one plugin with the connection, the skills, the rule and the hooks. Its hooks also add the session context and the whole profile when a conversation starts, and again after Antigravity shortened it.
+- For a self-hosted Evermatter, `evermatter install-hook --client antigravity` installs one plugin with the connection, the skills, the rule and the hooks. Only when the plugin is connected to the service of this machine, its hooks also add the session context and the whole profile when a conversation starts, and again after Antigravity shortened it.
 - The guides give the one-line install and update.
 - A test runs the real client against a stand-in model. Its result is a condition of a release that changes these hooks.
 

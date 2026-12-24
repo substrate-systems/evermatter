@@ -16,7 +16,7 @@
 - [x] 3.2 The start text for the self-hosted plugin, at a start and after a shortening.
 - [x] 3.3 The notice about an old plugin (decision 7).
 - [x] 3.4 `README.md`, `docs/ai-assistant-guide.md`, `docs/cloud-plugin-distribution.md`, `plugins/cloud/definition.json` and the edition's readme: the one-line install and update, what the hooks do at each level, that the install line needs `git`, the gap of decision 3, scripted runs, and that the App is not proven. One user note.
-- [x] 3.5 The hooks ask the service of this machine only while the plugin is connected to it, and each connection has a state of its own (decision 1). The installer takes no address from a `.env` file (decision 6).
+- [x] 3.5 The hooks ask the service of this machine only while the plugin is connected to it, and each connection has a state of its own. They do nothing in a conversation that began with another connection (decision 1). The installer takes no address from a `.env` file (decision 6).
 
 ## 4. Proof and delivery
 

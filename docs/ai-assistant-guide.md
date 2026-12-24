@@ -512,6 +512,9 @@ the settings and the hook state.
 
 ### Your own Evermatter server
 
+Close Antigravity before you install the plugin or change its connection, and start it again afterwards. An open
+Antigravity goes on with the server that it had, while the hooks follow the new connection at once.
+
 ```bash
 evermatter install-hook --client antigravity
 ```
@@ -537,7 +540,8 @@ The command writes no key, so it refuses a connection that needs one. Then do it
    "headers": {"Authorization": "Bearer YOUR_KEY"}
    ```
 
-4. Start a new conversation. The next `install-hook` run replaces the file, so repeat the steps after it.
+4. Start Antigravity again, and a new conversation. The next `install-hook` run replaces the file, so repeat the
+   steps after it.
 
 ### What the rule and the hooks do
 
@@ -554,7 +558,8 @@ unasked until it has the level.
 
 The hooks add text only when it is new in the conversation. They follow the level that the plugin's own server
 told the assistant. Until it told one, and from a day after the last time, they add no level and remind of
-nothing. The level of one server never counts for another.
+nothing. The level of one server never counts for another. After a change of the connection the hooks do nothing
+in the conversations that were open before it, so start a new one.
 
 When the plugin is connected to the Evermatter service of the same machine, the hooks also ask that service.
 They ask for your level at each message you send, so a change in another client holds from your next message.
@@ -564,6 +569,9 @@ starts, they add the session context and your whole profile. The connection coun
 - its address is on this machine, at the port that the hooks ask: `EVERMATTER_REST_PORT`, else 8765;
 - its address is the `EVERMATTER_BASE_URL` in the `service.env` of the service;
 - it starts a server for the vault that `service.env` names.
+
+The hooks ask that service only with a key: its `EVERMATTER_REST_API_KEY` in `service.env`, or the token that
+`EVERMATTER_LOCAL_TOKEN_FILE` names. Without one they add nothing from it.
 
 With any other server, and on Evermatter Cloud, nothing of this machine's service reaches the conversation. The
 assistant then reads the profile from the server.

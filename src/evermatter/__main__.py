@@ -4288,7 +4288,11 @@ def _install_antigravity(args: argparse.Namespace) -> int:
     print(f"{report['outcome']} It connects to {report['connection']}.")
     if report["server_answered"] is False:
         print("That server did not answer now. Antigravity connects when it runs.")
-    print("Start a new Antigravity session to use it. Remove it with `agy plugin uninstall evermatter`.")
+    print("Remove it with `agy plugin uninstall evermatter`.")
+    print(
+        "If Antigravity is open, close it now and start it again: until then it goes on with its old server. "
+        "Before a later change of the connection, close it first."
+    )
     return 0
 
 

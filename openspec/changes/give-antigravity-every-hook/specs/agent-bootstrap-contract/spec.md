@@ -2,7 +2,7 @@
 
 ### Requirement: Antigravity checks for helper files
 
-The Antigravity capture hook SHALL apply Claude Code's file check at the end of a root turn, and hold a turn as rarely. It SHALL name nothing while a helper that has not reported runs. The reminder SHALL carry at most 24 paths, fewer when they are long, marked as names, and point to no list elsewhere. It SHALL give the number of the rest, and their folders as far as the size limit allows, else the folders' count. All SHALL count as named. A file in a helper's own artifact folder SHALL count.
+The Antigravity capture hook SHALL apply Claude Code's file check at the end of a root turn, and hold a turn as rarely. It SHALL name nothing while a helper that has not reported runs. The reminder SHALL carry at most 24 paths, fewer when they are long, marked as names, and point to no list elsewhere. It SHALL give the number of the rest, up to eight of their folders and the count of further folders. All SHALL count as named. A file directly in a helper's own artifact folder SHALL count.
 
 #### Scenario: A helper wrote a report into its own folder
 - **WHEN** a helper reports a file in its artifact folder, the turn ends and nothing shows that the file was kept
@@ -11,7 +11,7 @@ The Antigravity capture hook SHALL apply Claude Code's file check at the end of 
 #### Scenario: Helpers wrote more files than the reminder names
 - **WHEN** helpers reported 100 files and nothing shows that they were kept
 - **THEN** the reminder names 24 of them, or fewer when the paths are long, and says how many more there are
-- **AND** it names the folders of the rest as far as its size limit allows, else says how many folders more there are
+- **AND** it names up to eight folders of the rest, and says how many folders more there are
 - **AND** these files hold at most two turns in all
 
 #### Scenario: A file name reads like an instruction

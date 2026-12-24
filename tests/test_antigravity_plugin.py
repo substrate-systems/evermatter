@@ -199,7 +199,9 @@ def test_a_vault_under_the_former_name_is_named_too(
 ) -> None:
     monkeypatch.setenv("EXOMEM_VAULT_PATH", str(home / "notes"))
     assert _install_hook_main(["--client", "antigravity"]) == 0
-    assert f"It connects to {home / 'notes'}." in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert f"It connects to {home / 'notes'}." in said
+    assert "close it now and start it again" in said.splitlines()[-1]
 
 
 def test_a_vault_that_is_no_folder_installs_nothing(home: Path, agy: Path, capsys: pytest.CaptureFixture) -> None:

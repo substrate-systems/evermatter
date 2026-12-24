@@ -2289,8 +2289,8 @@ def _stop_event(data: dict) -> _StopEvent | None:
 
     Antigravity's Stop fires in every conversation and for every way a run ends, so only the root
     conversation's Stop that ends a turn counts: `conversationId` equals `rootConversationId` and
-    `terminationReason` is `NO_TOOL_CALL`. A subagent's Stop, a cancel, a limit, an error and a client without
-    `rootConversationId` get nothing. Its `lastUserInput` is the latest prompt of the conversation. A server or a
+    `terminationReason` is `NO_TOOL_CALL`. A subagent's Stop, a cancel, a limit, an error, a conversation of another
+    connection and a client without `rootConversationId` get nothing. Its `lastUserInput` is the latest prompt of the conversation. A server or a
     helper in the background keeps `fullyIdle` false, so only a log that shows no message waits for it: such a turn
     could not be told from the next Stop of the same one. Grok Build counts only `reason` `end_turn`.
     """
@@ -2300,6 +2300,9 @@ def _stop_event(data: dict) -> _StopEvent | None:
         if not isinstance(root, str) or not root or data.get("conversationId") != root:
             return None
         if data.get("terminationReason") != "NO_TOOL_CALL":
+            return None
+        antigravity = _state_core().optional_sibling_module("evermatter_antigravity.py")
+        if antigravity is not None and antigravity.began_elsewhere(_hook_home(), root):
             return None
         turn = None
         with suppress(Exception):  # without a readable log, the recap still counts the turn
