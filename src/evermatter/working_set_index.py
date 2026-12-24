@@ -1204,6 +1204,17 @@ def page_signatures(vault_root: Path, paths: Iterable[str]) -> dict[str, str]:
     return out
 
 
+def same_page(held: str, now: str) -> bool:
+    """Whether two signatures of `page_signatures` stand for one state of a page.
+
+    The store writes a page's file after the commit, and then gives the page the time of that file. So where the store
+    has the page, its revision and size decide, and the time does not.
+    """
+    if held == now:
+        return True
+    return held.startswith("store:") and now.startswith("store:") and held.split(":")[2:] == now.split(":")[2:]
+
+
 @dataclass(frozen=True, slots=True)
 class _PageEntry:
     """What one walked page contributes to a build, derived from its bytes,
@@ -3523,7 +3534,7 @@ class WorkingSetIndex:
         read = 0
         for row in rows:
             signature = stored[row.path] if row.path in stored else now[row.path]
-            if row.source_signature == signature:
+            if same_page(row.source_signature, signature):
                 continue
             candidate = None
             if signature and read < READ_AGAIN_MAX:

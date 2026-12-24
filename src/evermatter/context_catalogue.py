@@ -1711,7 +1711,7 @@ def pages_behind(vault_root: Path, held: Mapping[str, str]) -> dict[str, bool]:
         if path in stored:
             if stored[path] != manifest:
                 behind[path] = True
-        elif page != now[path]:
+        elif not working_set_index.same_page(page, now[path]):
             behind[path] = bool(now[path])
     return behind
 
