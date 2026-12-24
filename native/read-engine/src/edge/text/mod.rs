@@ -2,10 +2,13 @@
 //! A command that writes a page adds its renderer here, as a file of its own.
 
 pub mod edited;
+pub mod evidence;
 pub mod fields;
+pub mod filed;
 pub mod history;
 pub mod note;
 pub mod observation;
+pub mod original;
 pub mod prepared;
 pub mod recap;
 pub mod shared;

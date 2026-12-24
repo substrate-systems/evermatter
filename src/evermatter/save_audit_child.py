@@ -134,10 +134,19 @@ def _text(
     conn: sqlite3.Connection, save: Save, revision: int, bodies: Mapping[tuple[str, int], str], trail: Trail,
 ) -> Iterator[dict[str, Any]]:
     """Whether each page of ``save`` holds what the save committed, which its audit rows and its reply both state."""
-    audited = trail[revision] if revision in trail else dict(
-        conn.execute("SELECT path, sha256 FROM store_audit WHERE revision = ?", (revision,)))
-    for path in sorted(save.wrote - audited.keys()):
+    audited = dict(trail[revision] if revision in trail else
+                   conn.execute("SELECT path, sha256 FROM store_audit WHERE revision = ?", (revision,)))
+    for path in sorted((save.wrote | save.originals.keys()) - audited.keys()):
         yield {"page": path, "classes": [stored_rows.UNPROVED]}
+    for path in sorted(save.originals.keys() & audited.keys()):
+        # A file has no page row and no derived ones. The store keeps its hash, which the save's audit row states too.
+        sha256 = save.originals[path]
+        stored = conn.execute("SELECT sha256, revision FROM store_binaries WHERE path = ?", (path,)).fetchone()
+        if stored is not None and stored[1] == revision:
+            yield {"page": path, "classes": [] if (stored[0], audited[path]) == (sha256, sha256) else [stored_rows.UNPROVED]}
+        else:
+            yield {"page": path, "unchecked": "changed_since"}
+        del audited[path]
     for path, sha256 in sorted(audited.items()):
         said = save.said if path == save.path else ()
         classes = [stored_rows.UNPROVED] if any(each != sha256 for each in said) else []

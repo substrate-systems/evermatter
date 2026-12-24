@@ -6120,55 +6120,59 @@ def op_preserve(
     digest, redaction_warnings = text.digest, text.warnings
     # A text save is one file: the title is the caller's, else the caption's first sentence.
     page_title = evidence_title_module.capture_title(title, description)
-    # The same lookup the batch command uses, under this command's mutation hold, which also covers the write
-    # below: Evidence is append-only, so the same bytes in any family are one fact, and reporting the copy that is
-    # already there, with the requested family added to its page, beats adding a second copy that no later
-    # reader can tell apart.
+    # The same lookup the batch command uses, under one hold of the mutation boundary with the write below, which a
+    # caller that already holds the boundary re-enters. Evidence is append-only, so the same bytes in any family are
+    # one fact, and reporting the copy that is already there, with the requested family added to its page, beats
+    # adding a second copy that no later reader can tell apart.
     from . import evidence_reuse
+    from .writer_lease import active_manager, active_mutation_request_id
 
-    held = evidence_reuse.reuse(
-        vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
-        filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
-    )
-    duplicate = held.duplicate
-    if duplicate is not None:
-        from .mutation_terminal import as_reused
-        from .writer_lease import mark_active_mutation_committed
+    with active_manager().mutation_guard(
+        vault_root, request_id=active_mutation_request_id(), operation="preserve_evidence", holder_kind="command",
+    ):
+        held = evidence_reuse.reuse(
+            vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
+            filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
+        )
+        duplicate = held.duplicate
+        if duplicate is not None:
+            from .mutation_terminal import as_reused
+            from .writer_lease import mark_active_mutation_committed
 
-        # Nothing is handed to the ledger: this call committed nothing, and the
-        # path it resolved to was recorded by the call that did.
-        receipt = duplicate.receipt(
-            size=len(content.encode("utf-8")) if isinstance(content, str) else None,
-            # The same derivation the stored branch uses, from the sanitized
-            # filename: a name whose sanitized form has a different extension
-            # must not yield two content types for one set of bytes.
-            content_type=mimetypes.guess_type(preserve_module._sanitize_filename(filename))[0],
-        )
-        receipt["warnings"] = [*redaction_warnings, *receipt.get("warnings", ())]
-        # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
-        if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
-            receipt["sensitivity"] = kept
-        if duplicate.family_added:
-            # The page gained a family: that edit is a committed write.
-            mark_active_mutation_committed()
-            return receipt
-        # Nothing was written, so the call settles with the request identity and no commit.
-        return as_reused(receipt)
-    try:
-        result = preserve_module.preserve(
-            vault_root,
-            scope=scope,
-            category=category,
-            filename=filename,
-            content=content,
-            description=description,
-            raw_protection=raw_protection,
-            sensitivity=sensitivity,
-            title=page_title,
-            domain=domain,
-        )
-    except preserve_module.PreserveError as e:
-        raise ValueError(_leaf_error_message(e)) from e
+            # Nothing is handed to the ledger: this call committed nothing, and the
+            # path it resolved to was recorded by the call that did.
+            receipt = duplicate.receipt(
+                size=len(content.encode("utf-8")) if isinstance(content, str) else None,
+                # The same derivation the stored branch uses, from the sanitized
+                # filename: a name whose sanitized form has a different extension
+                # must not yield two content types for one set of bytes.
+                content_type=mimetypes.guess_type(preserve_module._sanitize_filename(filename))[0],
+            )
+            receipt["warnings"] = [*redaction_warnings, *receipt.get("warnings", ())]
+            # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
+            if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
+                receipt["sensitivity"] = kept
+            if duplicate.family_added:
+                # The page gained a family: that edit is a committed write.
+                mark_active_mutation_committed()
+                return receipt
+            # Nothing was written, so the call settles with the request identity and no commit.
+            return as_reused(receipt)
+        try:
+            result = preserve_module.preserve(
+                vault_root,
+                scope=scope,
+                category=category,
+                filename=filename,
+                content=content,
+                description=description,
+                raw_protection=raw_protection,
+                sensitivity=sensitivity,
+                title=page_title,
+                domain=domain,
+            )
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
     payload = result.as_dict()
     payload["warnings"] = [*redaction_warnings, *payload.get("warnings", ())]
     if not held.available:
@@ -8085,11 +8089,9 @@ def op_activate_context(
     # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
-    from . import read_next_action
-    from .vault_store import read as store_read_module
-
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
-    from . import project_binding
+    from . import project_binding, read_next_action
+    from .vault_store import read as store_read_module
 
     if workspace and (folder := project_binding.recall_folder(workspace)):
         workspace, found_repository = folder

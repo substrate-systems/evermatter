@@ -464,7 +464,7 @@ fn fenced_capture(page: &str) -> Option<&str> {
 }
 
 /// `duplicates.canonical_url` of a plain address; Python's other readings of a host are refused.
-fn canonical_url(url: &str) -> Derived<Option<String>> {
+pub(crate) fn canonical_url(url: &str) -> Derived<Option<String>> {
     let url = strip(url);
     let Some((scheme, rest)) = url.split_once(':') else { return Ok(None) };
     let is_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())

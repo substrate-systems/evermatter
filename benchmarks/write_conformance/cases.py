@@ -844,4 +844,16 @@ CASES: tuple[Case, ...] = (
 from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402 (it builds on the helpers above)
 
 CASES += _SUPERSEDE
+
+from .cases_sources import CASES as _SOURCES  # noqa: E402 - it takes the forms of a step from here
+
+CASES += _SOURCES
+
+from .cases_evidence import CASES as _EVIDENCE  # noqa: E402 - its cases are made of the names above
+
+CASES += _EVIDENCE
+
+from .cases_source_files import CASES as _SOURCE_FILES  # noqa: E402 - as above
+
+CASES += _SOURCE_FILES
 BY_ID = {case.id: case for case in CASES}
