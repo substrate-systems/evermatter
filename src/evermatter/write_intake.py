@@ -5143,11 +5143,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     )
     summary = sentence(can_gather=can_gather, past=past)
     # An agent repeats the reply's `user_summary` as it stands, so that takes only the saves that are not past their
-    # window: no count of the older ones, no note of the retired ones and no offer that only they would carry.
-    spoken = sentence(can_gather=any(
-        row["state"] in (FAILED, KEPT) and shared_dismissal_allowed(row["error_code"], row["commit_reached"])
-        for row in rows[:_UNSETTLED_LIMIT]
-    ))
+    # window: no count of the older ones and no note of the retired ones. How to prepare a dismissal is for the agent,
+    # so it stays in the block's own summary.
+    spoken = sentence(can_gather=False)
     if summary and retired:
         # Beside what it announces only: a block of old saves alone is silent about them, as the notice is.
         summary += " " + write_intake_notice.OLDER_IN_REVIEW
