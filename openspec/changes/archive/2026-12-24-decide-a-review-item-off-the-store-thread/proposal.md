@@ -22,7 +22,7 @@ A write reply can name a new review item before the background due-state index h
 - A partial list decides an item that it holds, because the write checks the suggestion on its page. Refusing every cut list was rejected: a retry would stop at the same pages.
 - In a store-mode vault the list is never read on the store thread, because every other save would wait.
 - A plan step finds its page when the plan is proposed: the thread that sends the proposal reads the list once for all steps, and the sealed step holds the page. The apply reads that page only. Plans that an earlier release sealed hold the page too. A suggestion that the read did not find is refused at its own step, because a proposal that is sent again can hold a step that is already done.
-- A queued acceptance waits while the list is being rebuilt, and the saves behind it wait too, for at most the queue's head wait (30 minutes by default). A refusal at once would fail it after each restart.
+- A queued acceptance waits while the list is being rebuilt, and the saves behind it wait too, for at most the queue's head wait (30 minutes by default, counted again after a restart). A refusal at once would fail it after each restart.
 
 ## Capabilities
 

@@ -4,7 +4,7 @@
 
 ### Requirement: Relation review decisions revalidate one hinted source
 
-Each relation queue group and item SHALL carry its source path and content hash, and a decision by reference on a new item MUST echo that path. A hinted decision SHALL rederive and validate candidates only for that source page, the graph snapshot, the review fingerprint, and the content hash where required. A hintless request SHALL search only the bounded queue prefix; if no exact ref is found there, it SHALL refuse as `epistemic-inbox` says and SHALL NOT widen work or scan Markdown.
+Each relation queue group and item SHALL carry its source path and content hash, and a decision by reference SHOULD echo that path. A hinted decision SHALL rederive and validate candidates only for that source page, the graph snapshot, the review fingerprint, and the content hash where required. A hintless request SHALL search only the bounded queue prefix; if no exact ref is found there, it SHALL refuse as `epistemic-inbox` says and SHALL NOT widen work or scan Markdown.
 
 #### Scenario: Hinted acceptance stays page-local
 - **WHEN** an agent accepts a current queue item with its ref, fingerprint, source path, page hash, and audit reason
