@@ -94,14 +94,17 @@ def unpublishable(conn) -> dict[str, tuple[int, graph_sync.PathFault]]:
 
 def pending_views(conn) -> tuple[bool, dict[str, tuple[int, graph_sync.PathFault]]]:
     """Whether a pending view can be published, and what `unpublishable` answers, from one read."""
-    publishable, stopped = False, {}
-    for cid, path in conn.execute("SELECT collection_id, path FROM projection_state WHERE state='pending' ORDER BY path"):
+    publishable, faults, stopped = False, [], {}
+    # The idle tick runs this each second, so only the faults are sorted: ORDER BY would walk an index over every row.
+    for cid, path in conn.execute("SELECT collection_id, path FROM projection_state WHERE state='pending'"):
         fault = publication_fault(path)
         if fault is None:
             publishable = True
         else:
-            count, first = stopped.get(cid, (0, fault))
-            stopped[cid] = (count + 1, first)
+            faults.append((path, cid, fault))
+    for _path, cid, fault in sorted(faults, key=lambda row: row[:2]):
+        count, first = stopped.get(cid, (0, fault))
+        stopped[cid] = (count + 1, first)
     return publishable, stopped
 
 

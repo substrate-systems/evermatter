@@ -2,7 +2,7 @@
 
 ### Requirement: A new collection's paths can hold its files
 
-Before any write, a create and its validation SHALL refuse, with `INVALID_COLLECTION_PATH`, a manifest path or a `storage.source` at which the write path can write no file on the serving machine. The error SHALL name the path, its part and the character at fault, if one is. A name that only another platform refuses SHALL be accepted.
+Before any write, a create and its validation SHALL refuse, with `INVALID_COLLECTION_PATH`, a manifest path or a `storage.source` at which the write path can write no file on the serving machine, or none that it can read back. The error SHALL name the path, its part and the character at fault, if one is. A name that only another platform refuses SHALL be accepted.
 
 A collection that already has such a path SHALL still be read and changed as any other.
 
@@ -36,4 +36,4 @@ A publication pass SHALL leave out a pending view file that can never be written
 #### Scenario: The file belongs to a withheld row
 
 - **WHEN** a restricted caller inspects a collection whose only such file is that of a row withheld from it
-- **THEN** the answer is the same as without that row
+- **THEN** the answer names no such fault and does not count that file among those that wait
