@@ -602,8 +602,8 @@ def _short_passes(
 ) -> list[tuple[str | None, str]]:
     """The passes of the short way: the listed models of the detected script, else the installed ones of that script.
 
-    The vertical models of the script read beside them, as they do without a list, which never holds one. Without
-    a script that an installed model is known to read, the first listed model reads the picture.
+    The vertical models of the script read beside them, as they do without a list, which never holds one. When no
+    installed model's name or letters match the detected script, the first listed model reads the picture.
     """
     # `Hangul` starts with `Han` and is another script's name; `HanS` is a name of `Han`.
     others = {
@@ -659,7 +659,9 @@ def read_image(
             detected = _detect_script(cmd, image, budget)
             plans = _short_passes(models, always, detected) if always else passes_for(models, detected)
         if always and (stopped is not None or start.short in (LIMIT, JOB_TIME)) and _same_pass(plans[0], always):
-            plans = []  # the short way would repeat the stopped pass, and a vertical pass alone is no reading of the page
+            # The short way would repeat the stopped pass. Its vertical pass does not start without that one; where both
+            # start and only the vertical one finishes, it is the best reading and is kept as an incomplete one.
+            plans = []
         for lang, psm in plans:
             try:
                 readings.append(_read(cmd, image, lang, psm, Path(tmp), budget))

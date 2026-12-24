@@ -2019,7 +2019,7 @@ class MediaJobStore:
     def begin_reading(self, job: MediaJob) -> bool:
         """Note that this claim's reading starts now: it uses the larger limit of a request, whatever ends it.
 
-        False when the claim is no longer this job's.
+        False when the claim is no longer this job's. Only a note: the reading goes on without it.
         """
         with closing(self._connect()) as conn, conn:
             return conn.execute(

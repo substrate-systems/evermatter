@@ -116,11 +116,11 @@ A scanned page that loses a pass to a limit SHALL keep the text of its best fini
 #### Scenario: No page is read
 
 - **WHEN** no pass over any page of a scanned document ends within its limit
-- **THEN** the job is blocked as `reading_limit`
+- **THEN** the job is blocked as `reading_limit`, and its reason names what ended the last stopped page
 
 ### Requirement: A Picture That Cannot Be Read Within Its Limits Waits For A Person
 
-A picture that used the time of a whole pass and gave no text SHALL be blocked at once as `reading_limit`, with its reason and next action, unless the end of its job's time ended the reading. Then, and when its passes hung before that, it SHALL be tried once more, if no person asked for the reading, without the pass with all listed models, and then blocked. The reason SHALL name what was seen: after a hang it SHALL say that the reading stopped working and SHALL NOT blame the time.
+A picture that used the time of a whole pass and gave no text SHALL be blocked at once as `reading_limit`, with its reason and next action, unless the end of its job's time ended the reading. Then, and when its passes hung before that, it SHALL be tried once more, if no person asked for it, without the pass with all listed models where there is one, and then blocked. After a hang the reason SHALL say that the reading stopped working and SHALL NOT blame the time.
 
 #### Scenario: A picture uses its whole time
 
@@ -136,12 +136,12 @@ A picture that used the time of a whole pass and gave no text SHALL be blocked a
 
 #### Scenario: The ledger is busy when a reading starts
 
-- **WHEN** another process holds the media ledger when the reading of a picture or a document starts, and lets it go
-- **THEN** the job returns to the queue unread and without an error
+- **WHEN** the start of the reading of a picture or a document cannot be noted in the media ledger, because another process holds it or the write fails
+- **THEN** the reading goes on, and the job is not returned, failed or counted as a crash for it
 
 #### Scenario: The ledger is busy when a result is recorded
 
-- **WHEN** another process holds the media ledger when the result of a picture or a document is recorded
+- **WHEN** another process holds the media ledger when the result of a picture or a document, or the verdict of its stopped reading, is recorded
 - **THEN** that write waits for the ledger longer than other writes do
 
 ### Requirement: A Reading That A Person Asks For Has More Time
@@ -155,7 +155,7 @@ A retry or a reprocess request SHALL read the file the full way with four times 
 
 #### Scenario: A requested reading is interrupted
 
-- **WHEN** the media process is stopped during a requested reading and the job returns by itself
+- **WHEN** the media process is stopped during a requested reading whose start was noted and the job returns by itself
 - **THEN** the next try has the usual limits
 
 #### Scenario: A new reading of a complete text is stopped
@@ -166,13 +166,13 @@ A retry or a reprocess request SHALL read the file the full way with four times 
 
 #### Scenario: One request buys one larger reading
 
-- **WHEN** a requested reading started and a restart, a crash or a deferral returned its job
+- **WHEN** the start of a requested reading was noted and a restart, a crash or a deferral returned its job
 - **THEN** the next try has the usual limits
-- **AND** a job that returned before its reading started keeps the larger limits
+- **AND** a job that returned before that note keeps the larger limits
 
 ### Requirement: Restarts That Cut A Reading Hold No Other File Up
 
-A restart that cuts a reading SHALL be counted on its job. Among jobs of the same rank the queue SHALL take those with fewer cuts first. From the third cut a picture SHALL be read by its detected script. No number of restarts SHALL block it. Only a finished reading or a person's request SHALL clear the count, and the media status SHALL name it while it is not 0.
+A restart that cuts a reading whose start was noted SHALL be counted on its job. Among jobs of the same rank the queue SHALL take those with fewer cuts first. From the third cut a picture SHALL be read by its detected script. No number of restarts SHALL block it. Only a finished reading or a person's request SHALL clear the count, and the media status SHALL name it while it is not 0.
 
 #### Scenario: A restart cuts a reading
 

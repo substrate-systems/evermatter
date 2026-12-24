@@ -459,6 +459,21 @@ def _reads_pages(job: _Job) -> bool:
     return job.do_ocr and job.media_type in {"image", "pdf"}
 
 
+def _write_result(job: _Job, write: Callable[..., bool], *args: Any, **result: Any) -> bool:
+    """Write a job's result or verdict to the ledger; that of a picture or a document waits longer for a busy one,
+    because its reading can have taken long. A ledger that stays busy raises as ever.
+    """
+    for wait in _RESULT_WAITS_SECONDS if _reads_pages(job) else ():
+        try:
+            return write(job, *args, **result)
+        except (sqlite3.Error, OpError) as busy:
+            if not _ledger_busy(busy):
+                raise
+            log.warning("the ledger is busy; the result of %s waits %.0fs (%s)", job.binary_path.name, wait, busy)
+        time.sleep(wait)
+    return write(job, *args, **result)
+
+
 def _has_whole_text(completed: str) -> bool:
     """Whether the text of a completed sidecar comes from a reading that was not stopped."""
     return not ocr_facts.ocr_text_incomplete(parse_frontmatter(completed)[0].get("extracted_by"))
@@ -1028,21 +1043,6 @@ class MediaWorker:
             raise offload_error
         return outcome
 
-    def _record_result(self, job: _Job, **result: Any) -> bool:
-        """Hand a result to the parent (`MediaJobStore.record_result`); that of a picture or a document waits longer
-        for a busy ledger, because its reading can have taken long. A ledger that stays busy raises as ever.
-        """
-        assert self._store is not None
-        for wait in _RESULT_WAITS_SECONDS if _reads_pages(job) else ():
-            try:
-                return self._store.record_result(job, **result)
-            except (sqlite3.Error, OpError) as busy:
-                if not _ledger_busy(busy):
-                    raise
-                log.warning("the ledger is busy; the result of %s waits %.0fs (%s)", job.binary_path.name, wait, busy)
-            time.sleep(wait)
-        return self._store.record_result(job, **result)
-
     def _hands_work_to_parent(self) -> bool:
         """Whether this process, a child with a job ledger, cannot commit to the vault's store and leaves that to the parent."""
         from .vault_store import media as store_media
@@ -1274,15 +1274,10 @@ class MediaWorker:
             )
         reads_pages = _reads_pages(job)
         if reads_pages and self._store is not None and job.id is not None and media_engines.stage_available("image"):
-            # Outside the block below, which fails the file: a busy ledger only returns the job (`run_child`).
             try:
-                begun = self._store.begin_reading(job)
-            except sqlite3.Error as busy:
-                if not _ledger_busy(busy):
-                    raise
-                raise OpError("MUTATION_BUSY", f"the media ledger is busy: {busy}") from busy
-            if not begun:
-                return _ProcessOutcome(_STALE, "the job was claimed again")
+                self._store.begin_reading(job)
+            except Exception as unnoted:  # noqa: BLE001 - only a note: without it a cut is not counted, or a request's limit holds twice
+                log.warning("the ledger does not note that the reading of %s starts: %s", job.binary_path.name, unnoted)
         try:
             if job.diarize is not None and not media_engines.stage_enabled(job.media_type):
                 raise extract.EngineDisabled(media_engines.SPEECH, "the speech engine is switched off")
@@ -1391,7 +1386,8 @@ class MediaWorker:
             return self._publication_outcome(committed, FAILED, error)
         except ocr_models.OcrStopped as e:
             log.warning("no OCR pass read %s within its limits: %s", job.binary_path.name, e)
-            # One more try only where it can end otherwise: after a hang, or the short way first in the time of a job.
+            # One more try only where it can end otherwise: after a hang, or after the end of a job's time, which runs by
+            # the clock and so depends on the load of the machine.
             another = job.reading_factor == 1 and not job.reading_stopped and (e.of_job or not e.used_up)
             if self._store is not None and job.media_type == "image" and another:
                 return _ProcessOutcome(
@@ -2146,8 +2142,9 @@ class MediaWorker:
                 payload["replaces"] = replaces
             if supplied is not None:
                 payload["supplied"] = supplied.payload()
-            return self._record_result(
+            return _write_result(
                 job,
+                self._store.record_result,
                 kind="extraction",
                 sidecar_before_hash=expected_sidecar,
                 sidecar_before_evidence_version=expected_evidence_version,
@@ -2336,8 +2333,8 @@ class MediaWorker:
             # so the failure lives on the job alone and the sidecar bytes stay as they are.
             if self._store is None:
                 return True
-            return self._store.mark(
-                job, state, error, blocked_reason=blocked_reason, blocked_context=blocked_context
+            return _write_result(
+                job, self._store.mark, state, error, blocked_reason=blocked_reason, blocked_context=blocked_context
             )
         if self._store is not None:
             payload: dict[str, object] = {
@@ -2347,8 +2344,9 @@ class MediaWorker:
             }
             if presented_pending:
                 payload["presented_state"] = media_jobs.PENDING
-            return self._record_result(
+            return _write_result(
                 job,
+                self._store.record_result,
                 kind="failure",
                 sidecar_before_hash=expected_sidecar,
                 sidecar_before_evidence_version=expected_evidence_version,

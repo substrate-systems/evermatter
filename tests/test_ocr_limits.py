@@ -5,7 +5,6 @@ Processor time is injected (`Clockwork`), so a crowded machine makes these tests
 
 from __future__ import annotations
 
-import contextlib
 import ctypes
 import os
 import signal
@@ -416,9 +415,13 @@ def test_a_reading_that_a_person_asked_for_has_more_time(install: Install, image
 
 
 @posix
-def test_a_finished_pass_is_kept_when_another_is_stopped(install: Install, image: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("kept", ["3", "5"], ids=["horizontal", "vertical"])
+def test_a_finished_pass_is_kept_when_another_is_stopped(
+    install: Install, image: Path, monkeypatch: pytest.MonkeyPatch, kept: str
+) -> None:
     monkeypatch.delenv(ocr_models.ALWAYS_LANGS_ENV)
-    monkeypatch.setattr(ocr_models, "passes_for", lambda _models, _script: [("eng", "3"), ("Arabic", "5")])
+    plans = [("eng", kept), ("Arabic", "5" if kept == "3" else "3")]
+    monkeypatch.setattr(ocr_models, "passes_for", lambda _models, _script: sorted(plans, key=lambda plan: plan[1]))
     install.passes("Arabic works")
 
     reading = ocr_models.read_image(install.command, image)
@@ -478,6 +481,9 @@ def test_a_listed_model_of_another_script_never_stands_in_for_an_installed_one_t
     assert ocr_models._short_passes(models, ("eng", "Hangul", "jpn"), "Han") == [("jpn", "3")]
     assert ocr_models._short_passes(models, ("eng", "Hangul"), "Hangul") == [("Hangul", "3")]
     assert ocr_models._short_passes(models, ("eng", "Hangul"), "Thai") == [("eng", "3")]
+    # Detection's own names for Korean and Japanese are neither the name nor the letters of these models.
+    assert ocr_models._short_passes(models, ("eng", "Hangul"), "Korean") == [("eng", "3")]
+    assert ocr_models._short_passes(models, ("eng", "jpn"), "Japanese") == [("eng", "3")]
 
 
 @posix
@@ -556,6 +562,17 @@ def test_a_document_whose_every_page_tesseract_refuses_is_not_an_empty_text(
 
     with pytest.raises(ocr_models.OcrFailed, match="Tesseract exited 1"):
         extract.extract_text(make_pdf(tmp_path / "scan.pdf", ["", ""]))
+
+
+def test_a_document_that_could_not_be_read_names_what_ended_its_last_stopped_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("pypdfium2")
+    ends = [ocr_models.OcrStopped("its limit"), ocr_models.OcrStopped("did no work"), ocr_models.OcrFailed("exited 1")]
+    monkeypatch.setattr(extract, "_ocr_pdf_page", lambda _page: (_ for _ in ()).throw(ends.pop(0)))
+
+    with pytest.raises(ocr_models.OcrStopped, match="did no work"):
+        extract.extract_text(make_pdf(tmp_path / "scan.pdf", ["", "", ""]))
 
 
 # --- What a person sees --------------------------------------------------------------------------
@@ -1134,27 +1151,59 @@ def test_a_ledger_that_another_process_holds_never_fails_a_healthy_picture(
     assert (_text(sidecar), len(readings.starts)) == ("harbour", 1)
 
 
-@pytest.mark.parametrize("kind", ["image", "pdf"])
-def test_a_ledger_that_is_busy_when_a_reading_starts_returns_the_job_unread(
-    vault, readings, monkeypatch: pytest.MonkeyPatch, kind: str
+@pytest.mark.parametrize(("kind", "refusal"), [("image", "busy"), ("pdf", "busy"), ("image", "broken")])
+def test_a_reading_whose_start_cannot_be_noted_is_read_and_stored(
+    vault, readings, monkeypatch: pytest.MonkeyPatch, kind: str, refusal: str
 ) -> None:
     store, _job, sidecar = _stored_picture(vault) if kind == "image" else _stored(vault, "scan.pdf", b"%PDF-1.4", kind)
     begin = media_jobs.MediaJobStore.begin_reading
 
-    def locked(ledger, job):
-        monkeypatch.setattr(media_jobs.MediaJobStore, "begin_reading", begin)
-        with contextlib.closing(sqlite3.connect(ledger.path, isolation_level=None)) as other:
-            other.execute("BEGIN IMMEDIATE")
+    other: list[sqlite3.Connection] = []
+
+    def refused(ledger, job):
+        if refusal == "broken":
+            raise OSError("no space left on device")
+        other.append(sqlite3.connect(ledger.path, isolation_level=None))
+        other[0].execute("BEGIN IMMEDIATE")  # another process holds the ledger from here until the reading ends
+        with monkeypatch.context() as held:
+            held.setitem(media_jobs.MediaJobStore._connect.__kwdefaults__, "timeout", 0.05)
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                begin(ledger, job)
             return begin(ledger, job)
 
-    with monkeypatch.context() as held:
-        held.setitem(media_jobs.MediaJobStore._connect.__kwdefaults__, "timeout", 0.05)
-        monkeypatch.setattr(media_jobs.MediaJobStore, "begin_reading", locked)
-        media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.01)
+    def read() -> str:
+        for connection in other:
+            connection.close()
+        return "harbour"
+
+    monkeypatch.setattr(media_jobs.MediaJobStore, "begin_reading", refused)
+
+    assert _start(vault, store, readings, read) == (None, 1)
+
+    assert (_text(sidecar), len(readings.starts), len(other)) == ("harbour", 1, 1 if refusal == "busy" else 0)
+
+
+def test_the_verdict_of_a_stopped_reprocess_waits_for_a_busy_ledger(
+    vault, readings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, job, sidecar = _stored_picture(vault)
+    _start(vault, store, readings, "harbour")
+    media_processing.reprocess_media(vault, job.binary_path)
+    mark, asked = media_jobs.MediaJobStore.mark, []
+
+    def busy_once(*args, **verdict):
+        asked.append(1)
+        if len(asked) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return mark(*args, **verdict)
+
+    monkeypatch.setattr(media_jobs.MediaJobStore, "mark", busy_once)
+    monkeypatch.setattr(media_worker, "_RESULT_WAITS_SECONDS", (0,))
+
+    _start(vault, store, readings, "used up")
 
     row = _row(vault)
-    assert (row["state"], row["error"], readings.starts) == (media_jobs.PENDING, None, [])
-    _start(vault, store, readings, "harbour")
+    assert (row["state"], row["error"], len(asked)) == (media_jobs.BLOCKED, media_jobs.READING_KEPT_ERROR, 2)
     assert _text(sidecar) == "harbour"
 
 
@@ -1168,12 +1217,11 @@ def test_only_the_result_of_a_picture_or_a_document_waits_longer_for_the_ledger(
         asked.append(1)
         raise sqlite3.OperationalError("database is locked")
 
-    worker = SimpleNamespace(_store=SimpleNamespace(record_result=busy))
     monkeypatch.setattr(media_worker.time, "sleep", waits.append)
     job = media_jobs.MediaJob(binary_path=tmp_path / "a", sidecar_path=tmp_path / "a.md", media_type=kind)
 
     with pytest.raises(sqlite3.OperationalError, match="database is locked"):
-        media_worker.MediaWorker._record_result(worker, job, kind="extraction")
+        media_worker._write_result(job, busy, kind="extraction")
 
     assert (len(asked), sum(waits)) == (tries, 63 if tries > 1 else 0)
 
