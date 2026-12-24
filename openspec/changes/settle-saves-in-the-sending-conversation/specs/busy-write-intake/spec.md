@@ -147,7 +147,7 @@ After the window the `unsettled_writes` block SHALL drop the titles and referenc
 
 ### Requirement: Two states limit the window
 
-A login that holds a receipt under an older access identifier outside the scope index SHALL have no retirement in its `unsettled_writes` block. Its block SHALL name saves inside their window only, and count as past it each save that is older than seven days or whose age it does not read. A registration whose failed or kept saves fill the bounded age read SHALL have neither, in the block and in the notice: a reply names saves up to its usual limit whatever their age.
+A login that holds a receipt under an older access identifier outside the scope index SHALL have no retirement in its `unsettled_writes` block. That block SHALL name only saves inside their window and count each older one as past it. A failed save under that identifier SHALL become old there when it does in `save_notice`. A registration whose failed or kept saves fill the bounded age read SHALL have neither, in both channels: a reply names saves up to its usual limit whatever their age.
 
 #### Scenario: One older receipt leaves an old save as a count
 
@@ -156,8 +156,13 @@ A login that holds a receipt under an older access identifier outside the scope 
 
 #### Scenario: The older receipt is itself a failed save
 
-- **WHEN** a login's only failed save stands under an older access identifier outside the index
+- **WHEN** a login's only failed save stands under an older access identifier outside the index, and is past its window
 - **THEN** its `unsettled_writes` counts that save as an old one, gives the review route, and `user_summary` says nothing of it
+
+#### Scenario: The older receipt is a new failure
+
+- **WHEN** that save is still inside its window
+- **THEN** `save_notice` names it, and `unsettled_writes` and `user_summary` count it as a save that is not confirmed
 
 #### Scenario: One older receipt keeps a new failure named
 

@@ -4937,6 +4937,8 @@ class FailedSaves:
     kept: tuple[int, ...]
     #: Those of `others` that another sign-in of the caller's client sent and the caller's list shows.
     others_listed: int = 0
+    #: The access identifiers that `older` counts.
+    older_scopes: tuple[str, ...] = ()
 
     @property
     def own(self) -> int:
@@ -4977,9 +4979,10 @@ def failed_saves(conn: sqlite3.Connection, scopes: tuple[str, ...], told_before:
     # Failures under this login's older access identifiers are its own once the issuer verified them;
     # unresolved ones are neither its own nor another login's, and the coverage says so.
     complete = write_intake_access.complete_coverage(conn, scopes)
-    older, unmatched = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
+    by_scope, unmatched = ({}, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
+    older = sum(by_scope.values())
     others = max(0, all_failed - listed - older - unmatched) + max(0, all_kept - sum(kept))
-    return FailedSaves(listed, older, unmatched, others, complete, tuple(kept))
+    return FailedSaves(listed, older, unmatched, others, complete, tuple(kept), older_scopes=tuple(by_scope))
 
 
 def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, Any] | None:
@@ -5047,14 +5050,15 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
             split = failed_saves(conn, scopes, told_before)
             complete = split.complete
-            # The registration's age read runs only for a caller whose own scopes hold a save it could leave out.
-            own_holds = conn.execute(
+            # The registration's age read runs only for a caller that holds a save it could leave out or call old.
+            own_holds = split.older > 0 or conn.execute(
                 f"SELECT 1 FROM intake_receipt_counts WHERE scope IN ({', '.join('?' for _scope in scopes)}) "
                 "AND state IN (?, ?) AND n > 0 LIMIT 1", (*scopes, FAILED, KEPT),
             ).fetchone() is not None
-            # The notice's own rule, so both leave out the same saves. An older access identifier's failures are
-            # counted, never read by row, so a login that holds a receipt under one retires none: its count would mix
-            # every age. Its window still decides the names, and what is older than the window counts as past it.
+            # The notice's own rule, so both call the same saves old, also one that failed under an older access
+            # identifier. A login that holds a receipt under one retires none (OpenSpec
+            # settle-saves-in-the-sending-conversation, "Two states limit the window"): a save past seven days counts as
+            # past its window.
             retire = (write_intake_notice.retirement(conn, scopes, time.time()) if own_holds
                       else write_intake_notice.Retirement.none(time.time()))
             failed_rows, queued_rows, kept_rows = [], [], []
@@ -5062,7 +5066,10 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             own_queued, own_kept, own_later = 0, 0, 0
             # The caller's counted saves whose naming window has ended, which the rows below leave out, and
             # whether one of them can be dismissed with others.
-            past_failed, past_later, past_kept, gather_past = split.older, 0, 0, False
+            past_failed, past_later, past_kept, gather_past = 0, 0, 0, False
+            for scope in split.older_scopes:
+                if (aged := retire.scopes.get(scope)) is not None:
+                    past_failed += aged.failed + aged.past_failed
             # The caller's retired failed saves, those of them a later save answered, and its retired kept saves.
             retired_failed, retired_later, retired_kept = 0, 0, 0
             for scope, scope_kept in zip(scopes, split.kept, strict=True):

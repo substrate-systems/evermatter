@@ -200,6 +200,13 @@ def _refreshed(vault: Path, holder, monkeypatch, *, failed: bool):
         time.sleep(0.1)
 
 
+def _older_save_failed(vault: Path, seconds: float) -> None:
+    """The one save of `_refreshed` failed `seconds` ago."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        ((row,),) = conn.execute("SELECT id FROM intake WHERE state = 'failed'").fetchall()
+    _window_started(vault, write_intake.ref_for(row), seconds)
+
+
 @pytest.mark.parametrize("failed", (False, True), ids=("applied", "failed"))
 def test_old_kept_saves_beside_an_older_receipt_are_counted_and_not_named(
     server, vault: Path, managers, drainer, signed_logins, monkeypatch, failed: bool,  # noqa: F811
@@ -207,6 +214,8 @@ def test_old_kept_saves_beside_an_older_receipt_are_counted_and_not_named(
     """Defect: a login with any receipt from before a token refresh had no window, so each of its kept saves was named
     in full on every reply for days."""
     who = _refreshed(vault, managers[1], monkeypatch, failed=failed)
+    if failed:
+        _older_save_failed(vault, write_intake_notice.naming_window_seconds() + 3600)
     refs = [_keep_as(vault, who, LONG.format(number)) for number in range(4)]
     _end_every_grace(vault)
     for ref in refs[:3]:
@@ -226,19 +235,25 @@ def test_old_kept_saves_beside_an_older_receipt_are_counted_and_not_named(
     assert GATHER in saved["unsettled_writes"]["summary"]
 
 
-def test_an_older_receipt_that_is_the_only_failure_counts_as_old(
-    server, vault: Path, managers, drainer, signed_logins, monkeypatch,  # noqa: F811
+@pytest.mark.parametrize("days", (0, 9), ids=("past-its-window", "past-seven-days"))
+def test_a_failure_from_an_older_sign_in_is_new_and_then_old_in_both_channels(
+    server, vault: Path, managers, drainer, signed_logins, monkeypatch, days: int,  # noqa: F811
 ) -> None:
-    """Defect: a failure whose age no reply reads was told as news in every conversation."""
+    """Defect: the block called such a failure old from its first minute, while `save_notice` named it as new."""
     who = _refreshed(vault, managers[1], monkeypatch, failed=True)
-
-    reply = _recall(server, vault, who, fits._small())  # noqa: SLF001
+    _older_save_failed(vault, 60)
+    new = _recall(server, vault, who, fits._small())  # noqa: SLF001
+    _older_save_failed(vault, write_intake_notice.naming_window_seconds() + 3600 + days * 86400)
+    old = _recall(server, vault, who, fits._small())  # noqa: SLF001
     _new_failures(vault, who, 1, "Fresh notes")
     beside_new = _recall(server, vault, who, fits._small())  # noqa: SLF001
 
-    summary = reply["unsettled_writes"]["summary"]
+    summary = new["unsettled_writes"]["summary"]
+    assert "1 save from earlier is not confirmed. " in summary and PAST not in summary + new["save_notice"]
+    assert "Earlier, " in new["save_notice"] and "1 save from earlier is not confirmed. " in new["user_summary"]
+    summary = old["unsettled_writes"]["summary"]
     assert "1 earlier save failed; " in summary and REVIEW in summary and PAST in summary
-    assert "earlier" not in reply["user_summary"]
+    assert "Earlier, " not in old.get("save_notice", "") and "earlier" not in old["user_summary"]
     assert "Fresh notes" in beside_new["user_summary"] and "Fresh notes" in beside_new["save_notice"]
 
 

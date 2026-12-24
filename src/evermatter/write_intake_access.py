@@ -437,25 +437,26 @@ def complete_coverage(conn: sqlite3.Connection, allowed: Scopes) -> bool:
     ).fetchone() is None
 
 
-def older_failed_counts(conn: sqlite3.Connection, allowed: Scopes) -> tuple[int, int]:
-    """Failed saves under this client binding's older access identifiers: (verified as this login, unresolved).
+def older_failed_counts(conn: sqlite3.Connection, allowed: Scopes) -> tuple[dict[str, int], int]:
+    """Failed saves under this client binding's older access identifiers: (by scope, those verified as this login; unresolved).
 
     The same aliases that make `complete_coverage` partial: an alias the issuer resolved to this login's
     family is this login's own, and an unresolved one may belong to this login or another.
     """
     if allowed is None or len(allowed) < 2:
-        return 0, 0
+        return {}, 0
     family, access = allowed
     first, after = _binding_range(access)
-    own = unresolved = 0
-    for done, n in conn.execute(
-        "SELECT alias.done, counts.n FROM intake_legacy_aliases AS alias JOIN intake_receipt_counts AS counts "
-        "ON counts.scope = alias.access_scope AND counts.state = 'failed' "
+    own: dict[str, int] = {}
+    unresolved = 0
+    for scope, done, n in conn.execute(
+        "SELECT alias.access_scope, alias.done, counts.n FROM intake_legacy_aliases AS alias "
+        "JOIN intake_receipt_counts AS counts ON counts.scope = alias.access_scope AND counts.state = 'failed' "
         "WHERE alias.access_scope >= ? AND alias.access_scope < ? AND alias.access_scope != ? "
         "AND (alias.done = 0 OR alias.family_scope = ?)", (first, after, access, family),
     ):
         if done:
-            own += n
+            own[scope] = own.get(scope, 0) + n
         else:
             unresolved += n
     return own, unresolved
