@@ -8191,7 +8191,7 @@ def _postfilter(
         from ..write_intake import with_unsettled_writes
 
         # A recall reply names the caller's saves that are not confirmed, as a save reply does.
-        cleaned = with_unsettled_writes(vault_root, cleaned)
+        cleaned = with_unsettled_writes(vault_root, cleaned, recall=True)
     return (canonical_governance._seal_metadata_projection(cleaned, metadata_evidence)
             if metadata_evidence is not None else cleaned)
 

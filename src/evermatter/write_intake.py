@@ -143,7 +143,12 @@ _CLAIM_READ_PAUSE_SECONDS = 0.025
 _CLAIM_ANSWER_SECONDS = 0.25
 _STORE_TIMEOUT_SECONDS = 5.0
 #: One `unsettled_writes` read opens the store and runs a few bounded seeks; a miss shows unknown.
-_UNSETTLED_READ_SECONDS = 0.1
+#: It leaves room for a loaded host to open the store.
+_UNSETTLED_READ_SECONDS = 0.5
+#: Reads that fail in a row log one warning per this many seconds, however many replies they reach.
+_UNSETTLED_WARNING_SECONDS = 60.0
+_unsettled_warning_lock = threading.Lock()
+_unsettled_warned_at: float | None = None
 # One receipt snapshot's allowance covers the store open and its reads. A miss refuses retryably,
 # so it must leave room for a loaded host to open the store.
 _RECEIPT_SNAPSHOT_SECONDS = 0.25
@@ -4623,6 +4628,8 @@ class ReceiptDelivery:
     unverified_cleared: bool = False
     #: The vault and caller scopes whose `unsettled_writes` block the reply carries after release.
     unsettled: tuple[Path, tuple[str, ...]] | None = None
+    #: That block rides on a committed save's reply, so its login check gets a save's allowance.
+    committed_save: bool = False
     reference_started: float | None = None
     reference_found: bool = False
     stored_details: bool = False
@@ -4687,7 +4694,8 @@ class ReceiptDelivery:
             # A reply whose only reason to check is its save notice draws on the notice's own pool of checks.
             notice = self.notice_without_names is not None and not self.receipt and self.read_reservation is None
             with write_intake_access.receipt_issuer_binding(self.read_reservation):
-                state = write_intake_access.release_state(principal, notice=notice)
+                state = write_intake_access.release_state(
+                    principal, notice=notice, patient=self.committed_save)
             if self.counts and state is auth_sessions.OriginLogin.UNREADABLE:
                 raise _ReceiptCountsUnavailable
             if self.lists_receipts and state is auth_sessions.OriginLogin.UNREADABLE:
@@ -4762,9 +4770,16 @@ def receipt_diagnostics_deferred() -> bool:
 
 #: A reply names at most this many unsettled saves; its totals still count every one.
 _UNSETTLED_LIMIT = 5
+#: The block's own note of what `user_summary` takes from it; `render_unsettled_writes` removes it
+#: from every reply.
+_SPOKEN = "spoken_summary"
+#: `user_summary` takes nothing from it: there, a doubt about earlier saves reads as one about the
+#: save in the reply.
 _UNKNOWN_UNSETTLED: dict[str, Any] = {
     "state": "unknown",
-    "summary": "Evermatter could not check earlier saves. Do not tell the user they are saved.",
+    "summary": ("Evermatter could not check your earlier saves just now. "
+                "This says nothing about the save in this reply."),
+    _SPOKEN: "",
 }
 
 
@@ -4802,10 +4817,6 @@ def _later_save_next_step(count: int) -> str:
     named line for the failure carries the same step."""
     return (f"Read what {_plural(count, 'it', 'each one')} carried with {review_route()} and its ref. "
             f"{_LATER_SAVE_CHECK}")
-
-
-#: The block's own note of what `user_summary` takes from it; `render_unsettled_writes` removes it from every reply.
-_SPOKEN = "spoken_summary"
 
 
 def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
@@ -4938,6 +4949,22 @@ def failed_saves(conn: sqlite3.Connection, scopes: tuple[str, ...], told_before:
     return FailedSaves(listed, older, unmatched, others, complete, tuple(kept))
 
 
+def _warn_unsettled_unread(error: Exception, elapsed: float) -> None:
+    """Say why replies call the earlier saves unknown: the error's type and the time spent.
+
+    Never the error's text, which can hold a path or a title.
+    """
+    global _unsettled_warned_at
+    with _unsettled_warning_lock:
+        now = time.monotonic()
+        if (_unsettled_warned_at is not None
+                and now - _unsettled_warned_at < _UNSETTLED_WARNING_SECONDS):
+            return
+        _unsettled_warned_at = now
+    log.warning("event=unsettled_saves outcome=unread error=%s elapsed_ms=%d", type(error).__name__,
+                round(elapsed * 1000))
+
+
 def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, Any] | None:
     """The caller's `unsettled_writes` block, read from current state before the final release check.
 
@@ -4961,8 +4988,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     cloud = cloud_cell.cloud_mode_enabled()
     queued_before = time.time() - intake_wait_seconds()
     told_before = time.time() - GRACE_SECONDS
+    started = time.monotonic()
     try:
-        deadline = time.monotonic() + _UNSETTLED_READ_SECONDS
+        deadline = started + _UNSETTLED_READ_SECONDS
         with _store(vault_root, mode="read", deadline=deadline) as conn:
             _limit_sqlite_work(conn, deadline)
             conn.execute("BEGIN")
@@ -5073,7 +5101,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     ).fetchone()[0]
     except FileNotFoundError:
         return None
-    except Exception:  # noqa: BLE001 - an unreadable intake is a visible unknown and never fails the reply
+    except Exception as error:  # noqa: BLE001 - an unreadable intake shows as unknown, never fails
+        _warn_unsettled_unread(error, time.monotonic() - started)
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
     # One split for this block and the settings (`failed_saves`); a retired failure leaves only the block's own count.
@@ -5192,8 +5221,10 @@ def _carries_unsettled(result: Any) -> bool:
             and not isinstance(result.get("error"), Mapping) and result.get("replayed") is not True)
 
 
-def with_unsettled_writes(vault_root: Path, result: Any, *, scopes: tuple[str, ...] | None = None) -> Any:
-    """`result` with the caller's `unsettled_writes` block, for a recall reply or an owner's save reply.
+def with_unsettled_writes(
+    vault_root: Path, result: Any, *, scopes: tuple[str, ...] | None = None, recall: bool = False,
+) -> Any:
+    """`result` with the caller's `unsettled_writes` block, for an owner's save or a `recall` reply.
 
     A replay and a delegated session carry no block. A signed login gets its block from the
     transport after the final login check, so this only marks the reply for it.
@@ -5213,6 +5244,7 @@ def with_unsettled_writes(vault_root: Path, result: Any, *, scopes: tuple[str, .
     delivery = _RECEIPT_DELIVERY.get()
     if delivery is not None and who is not None and write_intake_access.needs_authoritative_release(who):
         delivery.unsettled = (Path(vault_root), scopes)
+        delivery.committed_save = not recall
         return result
     block = _pending_unsettled(Path(vault_root), scopes)
     if block is None:

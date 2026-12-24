@@ -131,6 +131,108 @@ def test_a_reply_under_a_read_view_lists_no_unsettled_save(vault: Path, managers
     assert viewed == reply
 
 
+def _slow_valid_login(monkeypatch, seconds: float) -> None:
+    """An issuer that confirms every login, but only after `seconds`."""
+    def slow(_who, **_kwargs):
+        time.sleep(seconds)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", slow)
+
+
+def _released(vault: Path, sender, **options) -> dict:
+    """The reply that the transport releases for `sender`, with its list of earlier saves."""
+    with request_scope(sender), write_intake.receipt_delivery() as delivery:
+        saved = write_intake.with_unsettled_writes(
+            vault, {"success": True, "user_summary": "Saved the note."}, **options)
+        return authorization_transport.release_receipt(
+            delivery, sender, saved, check_boundary=lambda: None, rewrite=lambda apply: apply(saved))
+
+
+def test_a_committed_save_waits_for_a_slow_valid_login_check(
+    vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
+) -> None:
+    """Defect: the final login check of a committed save had a fraction of the time that a receipt read gets, so a
+    busy host turned the caller's list of earlier saves into an unknown one."""
+    monkeypatch.setattr(
+        write_intake, "_UNSETTLED_READ_SECONDS", _intake_bounds_off_the_runner_clock["unsettled_read"])
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    _slow_valid_login(monkeypatch, 0.7)
+
+    assert _released(vault, sender)["unsettled_writes"]["state"] == "ready"
+
+
+def test_a_recall_reply_does_not_wait_for_a_slow_login_check(vault: Path, managers, drainer, monkeypatch) -> None:
+    """A recall reports no save of its own, so it keeps the short allowance and marks the list unknown."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    _slow_valid_login(monkeypatch, 0.7)
+
+    assert _released(vault, sender, recall=True)["unsettled_writes"]["state"] == "unknown"
+
+
+def test_a_committed_save_of_an_ended_login_still_names_no_earlier_save(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """The longer allowance stays a check: a login that the issuer refuses gets no names."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.NOT_VALID)
+
+    reply = _released(vault, sender)
+
+    assert reply["unsettled_writes"]["state"] == "unknown"
+    assert "Field notes" not in json.dumps(reply)
+
+
+def test_an_unknown_block_adds_no_doubt_to_a_committed_save() -> None:
+    """Defect: the reply to a save that landed ended "Do not tell the user they are saved", which read as if it spoke
+    of that save."""
+    reply = write_intake.render_unsettled_writes(None, {"success": True, "user_summary": "Saved the note."})
+
+    assert reply["unsettled_writes"] == {
+        "state": "unknown",
+        "summary": "Evermatter could not check your earlier saves just now. "
+                   "This says nothing about the save in this reply.",
+    }
+    assert reply["user_summary"] == "Saved the note."
+
+
+def test_a_failed_read_of_earlier_saves_warns_once_a_minute_without_private_text(
+    vault: Path, managers, drainer, signed_logins, monkeypatch, caplog,
+) -> None:
+    """Defect: a failed read of the earlier saves was logged at debug level only, so nobody could tell why a reply
+    called them unknown."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    monkeypatch.setattr(write_intake, "_unsettled_warned_at", None)
+
+    @contextmanager
+    def broken_store(*_args, **_kwargs):
+        raise sqlite3.OperationalError(f"cannot read Field notes in {vault}")
+        yield
+
+    monkeypatch.setattr(write_intake, "_store", broken_store)
+    scopes = write_intake._unsettled_scopes(sender)  # noqa: SLF001
+    said = []
+    with caplog.at_level(logging.WARNING, logger=write_intake.log.name):
+        for last_warned in (None, time.monotonic(), time.monotonic() - 60):
+            monkeypatch.setattr(write_intake, "_unsettled_warned_at", last_warned)
+            caplog.clear()
+            assert write_intake._pending_unsettled(vault, scopes)["state"] == "unknown"  # noqa: SLF001
+            said.append([logging.Formatter().format(record) for record in caplog.records])
+
+    assert [len(lines) for lines in said] == [1, 0, 1]
+    assert "OperationalError" in said[0][0] and "elapsed_ms=" in said[0][0]
+    assert "Field notes" not in said[0][0] and str(vault) not in said[0][0]
+
+
 def test_saves_not_confirmed_are_counted_apart_from_failed_ones(
     vault: Path, managers, drainer, monkeypatch,
 ) -> None:

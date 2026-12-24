@@ -52,8 +52,9 @@ _ISSUER_SLOT_WAIT_SECONDS = 0.25
 # A save's login check gets longer for each step: the save waits on the store anyway, and a busy host
 # made the status-read allowance refuse valid logins' saves. One issuer check of an exact receipt read gets
 # this long too: a busy host must not leave a sender unable to read the receipt of a save that it made. So does each
-# check of a list read, the one route to the name of an older failed save. A read of the counts alone and every other
-# check keep `_ISSUER_RELEASE_SECONDS`.
+# check of a list read, the one route to the name of an older failed save, and the final check of a
+# committed save's reply. A read of the counts alone and every other check keep
+# `_ISSUER_RELEASE_SECONDS`.
 _ISSUER_ADMISSION_SECONDS = 2.0
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
@@ -214,12 +215,14 @@ class StatusUnavailable(Exception):
     """The service could not check the login or the store in time, so the outcome is unknown."""
 
 
-def release_state(principal: RequestPrincipal, *, exact: bool = False, notice: bool = False) -> auth_sessions.OriginLogin:
+def release_state(principal: RequestPrincipal, *, exact: bool = False, notice: bool = False,
+                  patient: bool = False) -> auth_sessions.OriginLogin:
     """Recheck a signed login without accepting stale personal connector evidence.
 
     `notice` draws the check from the pool of a reply's save notice, which no exact receipt lookup holds.
+    `patient` gives the check and its wait for a slot `_ISSUER_ADMISSION_SECONDS` each.
     """
-    return _issuer_state(principal, admission=False, exact=exact, notice=notice)
+    return _issuer_state(principal, admission=False, exact=exact, notice=notice, patient=patient)
 
 
 def can_release(principal: RequestPrincipal, *, exact: bool = False) -> bool:
@@ -231,7 +234,7 @@ def admission_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogi
 
 
 def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool = False,
-                  notice: bool = False) -> auth_sessions.OriginLogin:
+                  notice: bool = False, patient: bool = False) -> auth_sessions.OriginLogin:
     if cloud_cell.is_cloud_issuer_family(principal.issuer_family):
         # The cell relies on the gateway's request proof. Personal issuer checks cannot verify it.
         return auth_sessions.OriginLogin.VALID
@@ -244,11 +247,14 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
         return auth_sessions.OriginLogin.NOT_VALID
     slot = (reservation if reservation is not None
             else _IssuerReleaseSlot(login, admission=admission, exact=exact, notice=notice))
+    # A save's check waits as long for its slot as the check may take.
+    save = admission or patient
     # A read that names saves, exact or a list, gets `_ISSUER_ADMISSION_SECONDS` for each of its checks.
-    patient = exact or reservation is not None and reservation.patient
-    check = _ISSUER_ADMISSION_SECONDS if admission or patient else _ISSUER_RELEASE_SECONDS
+    named_read = exact or reservation is not None and reservation.patient
+    check = _ISSUER_ADMISSION_SECONDS if save or named_read else _ISSUER_RELEASE_SECONDS
     # A reservation already belongs to this request, so only a check without one waits for a slot.
-    wait = 0.0 if reservation is not None else _ISSUER_ADMISSION_SECONDS if admission else _ISSUER_SLOT_WAIT_SECONDS
+    wait = (0.0 if reservation is not None
+            else _ISSUER_ADMISSION_SECONDS if save else _ISSUER_SLOT_WAIT_SECONDS)
     seconds = wait + check
     if (budget := request_budget.current()) is not None:
         seconds = min(seconds, budget.remaining())
