@@ -283,3 +283,21 @@ bytes are held elsewhere.
 A compensation plan restores the pages and bytes of either fold. Typed `append-record` and `update-record` steps
 support Records collections that use `markdown-items` or `sqlite`. Store collections need their serving service.
 If it is unavailable, a prepared run stays resumable. Planning steps remain unsupported.
+
+## Forgetting a statement
+
+When the person asks you to forget something, call `inspect_memory(operation="forget.find")` with the pages you know
+in `known` and up to ten `wordings` in which it is stored. It answers only the owner with full access.
+
+1. Read every text under `to_read` yourself, and call again with `next` until none is left. A linked text can say
+   the same in other words, which no search for letters finds.
+2. Drop lookalikes, such as a person with a similar name.
+3. Mark the exact sentence in each place and leave the others. The wordings themselves also go, as whole words, from
+   links, titles, file names, logs and stored replies that nobody marks, so tell the person. A longer word that holds
+   them stays: give each form with an ending as a wording.
+4. Show the person what you marked, what would remain, and how many files were not checked.
+
+This release can find but not yet remove, so say that nothing was removed. Do not save the words again, nor a note
+that the person asked. The most you may ever claim, once a removal has run: the words are gone wherever they were
+found as whole words; a text without a link to these pages that says it in other words could still be there and was
+not read.

@@ -42,7 +42,7 @@ Remove cleans first what a chat could be handed, then the copies. It can be cut 
 The server refuses a removal without a list or with a list that a change has overtaken.
 This change names no command; the builder names it in piece 1.
 
-The answer may be no stronger than this: the words are gone wherever they were found, and a text with no link to those pages, which says the same in other words, could still be there and was not read. The same is said of the rest of a long file that was shown by entry.
+The answer may be no stronger than this: the words are gone wherever they were found as whole words, and a text with no link to those pages, which says the same in other words, could still be there and was not read. The same is said of the rest of a long file that was shown by entry.
 
 ### D2. The search reads files, not a list of places
 
@@ -53,7 +53,7 @@ The list of texts to read holds every text that a link ties to a found page, bec
 The order is by what can be lost. Pages, versions, record stores, saves, replies and logs are read first, then every other file, and last what the program can build again, which includes the search and graph tables that a store keeps beside its rows. One large search file would otherwise use up the time of a call, and the answer would be that the words were not found.
 A call to an assistant has a time limit, and a hosted owner has no command line, so the next call goes on from the last place read, also inside a long file. A text can be read before the page that it links to is found, so the last call ties the texts to all pages found in the run; what it carries from call to call are ids and hashes, because a path can be made of the words. Where that is lost, as at a restart, the reply says to start again.
 What can be built again is one place, left at its first hit. A removal builds it again or cleans it where the cut places fed it, not by the wordings, so a page about another name stays findable.
-The found list has a limit in bytes as well, because one page with many versions makes a reply that no assistant can take. The page is shown in full, because it may say the same in other words. An earlier version, a row or a recap shows the passage around the words, and what else it says beyond the shown pages goes to the list of texts to read. A log or an export shows the whole entry, and the reply says that the rest was not read for other words, because nobody can read it all. Whatever is marked to go whole is fetched in full first, because D12 rests on the person having seen it.
+The found list has a limit in bytes as well, because one page with many versions makes a reply that no assistant can take. The page is shown in full, because it may say the same in other words. An earlier version, a row or a recap shows the passage around the words, and what else it says beyond the shown pages goes to the list of texts to read. A log or an export shows the whole entry, and the reply says that the rest was not read for other words, because nobody can read it all. Whatever is marked to go whole is fetched in full first, or by every entry with the words where an original is longer than one reply, because D12 rests on the person having seen it.
 
 ### D2a. Compared, but not shown
 
@@ -206,7 +206,7 @@ If the move to the single store is complete by then, only the store paths are bu
 
 ### D12. Deleted at once after the yes
 
-A confirmed removal deletes at once. The person has just seen every sentence that goes, and a thing that goes whole was shown whole, and a safety copy would be one more place that holds the words.
+A confirmed removal deletes at once. The person has just seen every sentence that goes, and a thing that goes whole was shown whole (of a long original, its entries with the words), and a safety copy would be one more place that holds the words.
 The guard against a mistaken yes is the list that the person sees before it.
 
 ## Traceability

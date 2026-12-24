@@ -210,7 +210,7 @@ A picture, recording, PDF or other saved document SHALL be judged by the text re
 
 ### Requirement: Removal acts only on what the caller marked in a list
 
-A removal SHALL act only on the places and sentences that the call marks in a find list. The find reply SHALL tell the assistant to drop lookalikes, to mark the exact sentence in each place, to show the person what remains and the number of files not checked, and to ask before it removes.
+A removal SHALL act only on the places and sentences that the call marks in a find list and, where a requirement here says so, on unmarked copies of the wording. The find reply SHALL say that such copies go too. It SHALL tell the assistant to drop lookalikes, to mark the exact sentence in each place, to show the person what remains and the number of files not checked, and to ask before it removes.
 
 #### Scenario: The reply carries the steps
 
@@ -280,17 +280,31 @@ Removal SHALL cut the marked sentence from the page and from every earlier versi
 
 ### Requirement: An unmarked replacement takes whole words only
 
-Where a removal replaces a wording that no mark names as a stretch, as in a link, a title, a file name, a log line or a stored reply, it SHALL act on whole words only. A longer word that holds the letters SHALL stay, and the answer SHALL name its place as holding the letters inside a longer word. That SHALL NOT make a removal unfinished.
+Where a removal replaces a wording that no mark names as a stretch, as in a link, a title, a file name, a log line or a stored reply, it SHALL act on whole words only. In a script that puts no spaces between words, every match SHALL count as whole. In the path of a page that goes whole, letters inside a longer word SHALL count too.
 
 #### Scenario: A longer name in a link
 
-- **WHEN** the wording is `John Smith` and links on kept pages read `John Smith` and `John Smithson`
+- **WHEN** the wording is `John Smith`, one link reads `John Smith` and points to a page that goes whole, and another reads `John Smithson` and points to one that stays
 - **THEN** the first reads `removed on request`, the second is unchanged and the answer names its page
+
+#### Scenario: A script without spaces
+
+- **WHEN** the wording is `田中` and a log line that no mark names holds `田中さんは糖尿病です`
+- **THEN** the letters of the wording go from the line
+
+#### Scenario: A path with an ending
+
+- **WHEN** the wording is `Mira` and the page `miral-diabeet.md` is marked whole
+- **THEN** it gets a path without `mira` before it is deleted
+
+### Requirement: A longer word that stays is named
+
+A longer word that holds the letters of a wording and that no mark names SHALL stay. The answer SHALL name its place and SHALL say that it can be the same word with an ending, which goes when it is marked or given as a wording. That SHALL NOT make a removal unfinished.
 
 #### Scenario: A form with an ending
 
 - **WHEN** the wording is `Mira` and a log line that no mark names holds `Miral`
-- **THEN** the line is unchanged and the answer names the log as holding the letters inside a longer word
+- **THEN** the line is unchanged, and the answer names the log and says how that form can go too
 
 ### Requirement: Named things are deleted whole, after they are shown
 
@@ -503,7 +517,7 @@ Faces and voice profiles SHALL stay unchanged. The answer SHALL name each whose 
 
 ### Requirement: The answer claims only what was done
 
-A removal answer SHALL say at most that the words are gone wherever they were found, and that texts with no link to a found page, and the rest of a long file shown by entry, were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exported files, copies the program may not delete, another program's history of the folder, the chat in the assistant's app, other devices' copies and state folders not searched.
+A removal answer SHALL say at most that the words are gone wherever they were found as whole words, and that texts with no link to a found page, and the rest of a long file shown by entry, were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exported files, copies the program may not delete, another program's history of the folder, the chat in the assistant's app, other devices' copies and state folders not searched.
 
 #### Scenario: The answer after a removal
 

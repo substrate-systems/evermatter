@@ -83,6 +83,8 @@ def test_every_shown_text_of_every_place_holds_the_words(home):  # noqa: F811
 FIELDS = """    amount: {type: number}
     count: {type: integer}
     day: {type: date}
+    at: {type: datetime}
+    page: {type: link}
     state: {type: enum, enum: [Diabetes, Asthma]}
     flag: {type: boolean}
     tags: {type: array, items: {type: string}}
@@ -110,10 +112,12 @@ def test_a_number_a_date_and_a_choice_are_found_in_every_form_of_a_row(home, rec
     if form is not None:
         assert form(records) == "ready"
     records.append_record(CID, why="add", item={
-        "title": "Entry", "amount": 734219.5, "count": 48213, "day": "2026-03-14", "state": "Diabetes",
+        "title": "Entry", "amount": 734219.5, "count": 48213, "day": "2026-03-14", "at": "2026-04-17T09:41:00+02:00",
+        "page": "[[Notes/Harvest]]", "state": "Diabetes",
         "flag": True, "tags": ["harbour"], "meta": {"room": "attic", "size": 99173}})
 
-    for wording, name in (("734219.5", "amount"), ("48213", "count"), ("2026-03-14", "day"), ("Diabetes", "state"),
+    for wording, name in (("734219.5", "amount"), ("48213", "count"), ("2026-03-14", "day"), ("2026-04-17T09:41:00+02:00", "at"),
+                          ("Notes/Harvest", "page"), ("Diabetes", "state"),
                           ("harbour", "tags"), ("99173", "meta"), ("attic", "meta")):
         listed = entries(home, wording, "collections.sqlite")
         rows = [entry for entry in listed if any(name in where for where in entry["where"])]

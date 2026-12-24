@@ -187,7 +187,7 @@ def test_the_reply_leads_with_what_the_person_can_hear_and_carries_the_steps(hom
     assert reply["summary"].startswith("I found the words in 1 place.")
     assert reply["summary"].endswith("Nothing was removed.")
     steps = " ".join(reply["next_steps"])
-    for step in ("Drop lookalikes", "Mark the exact sentence", "not checked", "Ask the person before", "can find but not yet remove"):
+    for step in ("Drop lookalikes", "Mark the exact sentence", "that nobody marks", "not checked", "Ask the person before", "can find but not yet remove"):
         assert step in steps
     assert "in other words could still be there and was not read" in reply["strongest_answer"]
     [reference] = reply["diagnostics"]["places"]

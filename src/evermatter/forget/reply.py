@@ -25,8 +25,9 @@ _LEAST_BYTES = 2_000
 _PATHS = 20
 
 STRONGEST_ANSWER = (
-    "The most you may ever claim after a removal: the words are gone wherever they were found, and a text with no link "
-    "to these pages that says it in other words could still be there and was not read. For now nothing was removed."
+    "The most you may ever claim after a removal: the words are gone wherever they were found as whole words, and a "
+    "text with no link to these pages that says it in other words could still be there and was not read. For now "
+    "nothing was removed."
 )
 NO_LINK = "Texts with no link to a found page were not read. They are in neither list."
 REST_NOT_READ = "the rest of this file was not read for other words"
@@ -53,6 +54,8 @@ def steps(*, more: bool) -> list[str]:
         "Read every text under to_read yourself: it can say the same in other words.",
         "Drop lookalikes, such as another person or thing with a similar name.",
         "Mark the exact sentence in each place. Leave every other sentence unmarked.",
+        "Tell the person that the wordings themselves also go, as whole words, from links, titles, file names, logs and "
+        "stored replies that nobody marks. A longer word that holds them stays, so give each form with an ending as a wording.",
         "Show the person the marked sentences, what remains of each text and how many files were not checked.",
         "Ask the person before anything is removed. This release can find but not yet remove, so say that nothing was removed.",
         "Do not save what the person wants forgotten, nor a note that they asked.",
