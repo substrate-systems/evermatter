@@ -41,6 +41,7 @@ from test_vault_store_write_path import served  # noqa: F401
 from evermatter import commands, memory_refs, record_formats, sensitivity_classes
 from evermatter.collection_store import connection, preview, views
 from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import egress, policy
 from evermatter.governance.principal import request_scope
 from evermatter.vault_store import rederive, sensitivity_lineage, write
 
@@ -315,13 +316,37 @@ def layer_files(vault):  # noqa: F811
     }
 
 
+def refused_to_the_owner(root, paths):
+    """Those of `paths` that a decision withholds from the owner, each with the decisions: by the page, by its path alone, by
+    the file, by bytes that the caller holds, and by a direct read."""
+    rules, refused = policy.load(root), {}
+    with request_scope(OWNER):
+        for path in paths:
+            levels = {
+                "page": egress.path_levels(root, egress.release_basis(root), [path])[path],
+                "path": egress.release_level_for_path_only(root, path),
+                "file": egress.release_level_for_file(root, path),
+                "bytes": egress._release_level_for_markdown_snapshot(
+                    root, path, egress._page_bytes(root, path), principal=OWNER, purpose=None, policy=rules),
+            }
+            try:
+                commands.op_get(root, path=path)
+            except ValueError:
+                levels["read"] = egress.DISCLOSURE_MIN
+            if withheld := {name for name, level in levels.items() if level < egress.LEVEL_FULL}:
+                refused[path] = withheld
+    return refused
+
+
 def test_an_update_serves_nothing_that_the_release_before_withheld(vault, monkeypatch):  # noqa: F811
     """Defect: a migration of the release before gave a file that the store does not own no item, so the file was withheld.
     The update derives it from its text, which served the text of rows from each file that only its place in a collection
     layer tells from a note.
 
     What the update serves and the release before did not: the pages of collections whose rows have no class, the files
-    that a collection in files names as its own, and plain Markdown files outside those layers."""
+    that a collection in files names as its own, and plain Markdown files outside those layers.
+
+    The owner, from whom the policy withholds nothing, reads every file that it read before the update."""
     restrict_external(vault, HEALTH)
     entry = (vault / f"{RECORDS}/Publications/Entries/entry-0-0.md").read_bytes()
     marked = note("title: Walks\ntype: note\n", f"### One\n<!-- exomem-record-id: {ROW_ID} -->\n\n- Title: One\n")
@@ -377,4 +402,10 @@ def test_an_update_serves_nothing_that_the_release_before_withheld(vault, monkey
         }
         assert {DIGEST, labelled, *copies} <= after
         assert not any(downloads(vault, path) for path in after)
+        placed = [path for _, files in kinds.values() for path in files]
+        # The release before refused these two as well: they lie where a collection of the store writes its own pages.
+        assert refused_to_the_owner(vault, [*placed, *copies, *citer, plain, labelled]) == dict.fromkeys(
+            (f"{RECORDS}/Publications/Entries/Entry backup.md", f"{RECORDS}/Health/X3/Held/{ROW_ID}.md"),
+            {"page", "path", "file", "bytes", "read"},
+        )
         reads_as_fresh(vault)

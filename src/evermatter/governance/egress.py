@@ -7021,8 +7021,8 @@ def _decide_markdown_snapshot(
                 parsed, policy, content_hash=content_hash
             )
         except membership_module.MembershipUnresolved as unresolved:
-            placeless = isinstance(unresolved, membership_module.PlaceUnproven)
-            scope_ids = _unproven_classes_scopes(vault_root, principal) if placeless else None
+            unproven = isinstance(unresolved, membership_module.ClassesUnproven)
+            scope_ids = _unproven_classes_scopes(vault_root, principal) if unproven else None
         if scope_ids is None:
             _record_blocked_outcome(principal.audience_id)
             return None
@@ -9529,9 +9529,11 @@ def _release_level_for_path_only_snapshot(
                 vault_root, rel_path, policy, resolve_bytes=resolve_bytes
             ).require_classified()
     except membership_module.MembershipUnresolved as unresolved:
-        placeless = isinstance(unresolved, membership_module.PlaceUnproven)
-        scope_ids = _unproven_classes_scopes(vault_root, who) if placeless else None
-        if scope_ids is None and place_by_bytes and _is_folder(vault_root, rel_path):
+        # A folder has no classes to prove: its path alone places it, below.
+        folder = not isinstance(unresolved, membership_module.PlaceUnproven) and _is_folder(vault_root, rel_path)
+        unproven = isinstance(unresolved, membership_module.ClassesUnproven) and not folder
+        scope_ids = _unproven_classes_scopes(vault_root, who) if unproven else None
+        if folder and place_by_bytes:
             # A folder holds no metadata that a semantic selector could match, so its path alone places it
             # (a Records collection's item folder, under a tag scope, would otherwise hide from its owner).
             # Any folder is placed this way, not only the item folder (the collection's own check is no item

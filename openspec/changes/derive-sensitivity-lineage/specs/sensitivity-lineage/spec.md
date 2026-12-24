@@ -66,7 +66,7 @@ A claim SHALL name every stored item that answers to one of its lookup keys: the
 
 ### Requirement: A copy of record text is withheld
 
-A page that carries the mark of a writer of Records or Planning pages, and that no collection of the store keeps, SHALL count as unknown. A page with the identity of a collection that shows its rows in a summary SHALL hold the classes of the rows instead. The page of a refused row SHALL count as such a page, and no collection keeps it. A mark in a fenced code block SHALL not count.
+A page with the mark of a writer of Records or Planning pages SHALL count as unknown when it lies outside the collection layers. In a layer it SHALL do so when no collection of the store keeps it and it carries the view stamp, or names a collection or a row of the store. A page with the identity of a collection that shows its rows in a summary SHALL hold the classes of the rows instead. No collection keeps the page of a refused row. A mark in a fenced code block SHALL not count.
 
 #### Scenario: A copy of a log, of a row's page or of a summary
 
@@ -77,17 +77,18 @@ A page that carries the mark of a writer of Records or Planning pages, and that 
 
 ### Requirement: A file in a collection layer needs a collection that vouches for it
 
-A file in a collection layer that no collection of the store keeps SHALL stay unproven unless a collection that keeps its rows as files names it as its own: its manifest, the file of its rows, or a file with a row of it. The text of such a file SHALL decide its classes. A manifest with the identity of a collection of the store, or with a class, SHALL name nothing. What cites an unproven file SHALL take the classes of its text.
+A Markdown file in a collection layer that no collection of the store keeps SHALL stay unproven unless a collection that keeps its rows as files names it as its own: its manifest, the file of its rows, or a file with a row of it. The text of such a file SHALL decide its classes. A manifest with the identity of a collection of the store, or with a class, SHALL name nothing. What cites an unproven file SHALL take the classes of its text.
 
 #### Scenario: A file that belongs to no collection
 
 - **WHEN** a renamed log, the page of a refused row or a note lies in a collection layer, also below the manifest of a collection that keeps its rows as files
 - **THEN** a caller from whom a class policy withholds anything cannot read it
+- **AND** its unproven classes do not close it to a caller from whom nothing is withheld
 
 #### Scenario: A folder is a copy of a collection's folder
 
 - **WHEN** a folder in a collection layer holds a manifest with the identity of a collection of the store
-- **THEN** a caller from whom a class policy withholds anything can read no file in it
+- **THEN** a caller from whom a class policy withholds anything can read no Markdown file in it
 
 #### Scenario: An update after a migration of an earlier release
 
