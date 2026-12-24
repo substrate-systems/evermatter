@@ -16,6 +16,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -74,6 +75,12 @@ def _held(service: Service, words: str) -> int:  # noqa: F811
     return service.run(HELD.replace("WORDS", repr(words)))
 
 
+def _settled(service: Service) -> None:  # noqa: F811
+    """Wait until no save is in the queue, which the service makes with the first save that has to wait."""
+    if Path(service.intake).exists():
+        _until_none_waits(service)
+
+
 def _ready(service: Service, command: str) -> tuple[str, int]:  # noqa: F811
     """A page of its own, once the core makes this kind of save on it, and how often the store holds the words of one
     save that nothing disturbed."""
@@ -84,7 +91,7 @@ def _ready(service: Service, command: str) -> tuple[str, int]:  # noqa: F811
         words, arguments = _call(command, page)
         before = _made(service, command)["core"]
         _sent(service, command, arguments, words)
-        _until_none_waits(service)
+        _settled(service)
         once[:] = [_held(service, words)]
         return _made(service, command)["core"] > before
 
@@ -115,7 +122,7 @@ def test_calls_with_one_key_that_come_at_once_are_one_save(service: Service, com
 
         with ThreadPoolExecutor(3) as callers:
             times = list(callers.map(send, [words] * 3))
-        _until_none_waits(service)
+        _settled(service)
         assert max(began for began, _ended in times) < min(ended for _began, ended in times), "no three calls ran at once"
         assert _held(service, words) == once
         made.append(_made(service, command) - before)
@@ -138,7 +145,7 @@ def test_a_save_that_meets_a_silent_core_is_made_once_by_python(service: Service
     print(f"{command}: answered after {time.monotonic() - began:.2f} s, {dict(_made(service, command) - before)}")
     with suppress(ProcessLookupError):  # the manager may have replaced it, as one that does not answer
         os.kill(engine, signal.SIGCONT)
-    _until_none_waits(service)
+    _settled(service)
     now = _made(service, command) - before
     assert (now["core"], sum(now.values())) == (0, 1), now
     _ready(service, command)  # on another page, and by the core that runs on or by the one in its place
@@ -160,7 +167,7 @@ def test_a_save_that_meets_another_writer_in_the_store_is_made_once_by_python(se
         finally:
             other.execute("ROLLBACK")
         waiting.result(120)
-    _until_none_waits(service)
+    _settled(service)
     now = _made(service, command) - before
     assert now == {"turn_busy": 1}, now
     assert _held(service, words) == once
