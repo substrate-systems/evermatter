@@ -350,23 +350,30 @@ def talk(name, line, kind="audio", status="active"):
     )
 
 
-#: What was said in recordings that no page cites, of which one is out of date, and in two that one page cites each.
+#: What was said in recordings that no page cites, of which one is out of date, and in three that one page cites each.
 SAID = {
     "gulls": "Gulls nested under the northern gutter and nobody chased them away.",
     "ferry": "Ferry tickets went up twice before anyone complained loudly.",
     "anchor": "Anchor chains rusted because salted puddles stayed on deck.",
     "divers": "Divers found copper nails beneath the sunken jetty.",
+    "pilots": "Pilots lashed spare oars inside our chartroom doorway.",
 }
 SPOKEN = {
     f"Knowledge Base/{TALKS}/gulls.wav.md": talk("gulls.wav", SAID["gulls"]),
     f"Knowledge Base/{TALKS}/ferry.wav.md": talk("ferry.wav", SAID["ferry"], status="superseded"),
     f"Knowledge Base/{TALKS}/anchor.wav.md": talk("anchor.wav", SAID["anchor"]),
     f"Knowledge Base/{TALKS}/divers.mp4.md": talk("divers.mp4", SAID["divers"], kind="video"),
+    f"Knowledge Base/{TALKS}/pilots.wav.md": talk("pilots.wav", SAID["pilots"]),
     f"{NOTES}/anchor-chains.md": page(
         "Anchor chains", "Double seams hold in a gale.\n", sources=f'["[[{TALKS}/anchor.wav]]"]',
     ),
     f"{NOTES}/varnish-drying.md": page(
         "Varnish drying", "Thin coats harden overnight.\n", sources=f'["[[{TALKS}/divers.mp4]]"]',
+    ),
+    # An Entity carries a recording's line as a note does.
+    "Knowledge Base/Entities/People/orla-finch.md": page(
+        "Orla Finch", "Keeps tower keys on Sundays.\n", type="entity", entity_type="person",
+        sources=f'["[[{TALKS}/pilots.wav]]"]',
     ),
 }
 
@@ -384,6 +391,7 @@ def test_a_recording_is_reported_as_the_worker_reports_it(
         SAID["anchor"]: "left_out",
         "lantern oil mix": "none_qualified",
         SAID["divers"]: "brought_in",
+        SAID["pilots"]: "brought_in",
     }
     pages, choose, near = LAMP | STORES | SPOKEN, recall_recording.choose, set()
 
@@ -393,9 +401,8 @@ def test_a_recording_is_reported_as_the_worker_reports_it(
 
     monkeypatch.setattr(recall_recording, "choose", watched)
     install_knowing(tmp_path, monkeypatch, pages, outcomes)
-    served = same_parts(
-        vault_root, engine, tmp_path, packets, pages, tuple(outcomes), carried=(SAID["divers"],), meaning=True,
-    )
+    carried = tuple(turn for turn, outcome in outcomes.items() if outcome == "brought_in")
+    served = same_parts(vault_root, engine, tmp_path, packets, pages, tuple(outcomes), carried=carried, meaning=True)
     told = [packet["task_context"].get("cited_recording", {}).get("outcome") for packet in served]
     assert dict(zip(outcomes, told, strict=True)) == outcomes
     # Each recording is near its turn, so none of them is passed over for its score alone.

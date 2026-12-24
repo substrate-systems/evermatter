@@ -34,6 +34,7 @@ from evermatter import (
     disk_report,
     due_state,
     episode_nudge,
+    kbdir,
     query_log,
     read_door,
     read_door_control,
@@ -545,6 +546,18 @@ def test_a_plain_value_of_a_row_leaves_with_its_collection(block, rows):
         # Beside an earlier map, a second answer decides on such a value.
         found = compare(mcp(packet()), mcp(packet(**entry(*plain))), ([EARLIER], []), recall=True, lets_go=lets_go)
         assert (found.verdict, "governance" in found.classes) == (("worker_behind", False) if own else ("differs", True))
+
+
+@pytest.mark.parametrize("layout", list(kbdir.Layout))
+def test_a_plain_text_with_a_slash_is_no_page_in_either_layout(layout):
+    """Catches a vault without the wrapper folder, where every plain text would pass for a path inside the managed root and
+    a right engine would lose the command, and a path below that folder that leaves there."""
+    kbdir.bind(kbdir.Managed(layout))
+    ref, texts = f"evermatter://memory/{FLEET}", ["Quay / north", "n/a", "Knowledge Base/Notes/other"]
+    lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
+        "served", None, {"records": {"entries": [{"collection": {"ref": ref}, "units": dict(enumerate(texts))}]}},
+        records=[{"path": "Knowledge Base/Records/fleet.md", "unit": FLEET}]))
+    assert [text for text in texts if lets_go(text)] == texts[:2]
 
 
 def test_the_state_of_the_vault_names_no_page(tmp_path):

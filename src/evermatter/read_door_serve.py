@@ -15,7 +15,8 @@ owner from whom nothing is withheld, or, for records, leaves out what the frame 
 began under is compared before the reply leaves (``_recheck``), and a caller with rules gets no reply of the engine's.
 
 Every other end is a ``Pass``: the worker answers, and nothing is recorded here. Nothing that decides a release is
-kept from one request to the next (``_forget``).
+kept from one request to the next (``_forget``), but for the access rules while the access file has a fault: then every
+read is the worker's.
 """
 
 from __future__ import annotations
@@ -254,8 +255,9 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 attempt.kept_back = {
                     read_door.mark({"kind": read_door.WITHHELD, "path": reply["path"]}): "withheld $.content"}
                 raise Pass("scrubbed")
-            if result != reply and (reply.get("truncated") is True or arguments.get("action") == "find_title"
-                                    or "content" in reply):
+            if result != reply and (reply.get("truncated") is True
+                                    # nosemgrep: ep-lexical-intent -- a closed list of actions of the tool
+                                    or arguments.get("action") == "find_title" or "content" in reply):
                 # What follows a cut is counted from the rows as they were read, so the worker cuts its own. It also
                 # releases the rows of a title by another rule than this filter's, and a masked file is no whole file.
                 raise Pass("scrubbed")
@@ -675,15 +677,15 @@ def _list_folders(read: Callable[[], str]) -> str | None:
 
 
 def routes(held_over: Collection[str] = ()) -> read_door.Routes:
-    """The public tools whose calls the engine serves. No REST path is among them: the engine answers as the MCP
-    surface does, and refuses every other one. The commands ``held_over`` from an earlier release run in the shadow."""
+    """The public tools whose calls the door serves. No REST path is among them, so a recall over REST stays with the
+    worker, although the engine would answer it. The commands ``held_over`` from an earlier release run in the shadow."""
     return read_door.Routes(
         {_tool(command): command for command in read_door.commands_in("on") if command not in held_over})
 
 
 def shadowed(held_over: Collection[str] = ()) -> read_door.Routes:
     """The requests this door wants copies of. The REST paths are among them, so that the shadow counts the reads that
-    the engine does not answer there."""
+    the door does not serve there."""
     commands = [*read_door.commands_in("shadow"), *held_over]
     return read_door.Routes(
         {_tool(command): command for command in commands},
