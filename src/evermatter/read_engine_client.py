@@ -869,7 +869,7 @@ def governance_digest(vault_root: str | os.PathLike[str]) -> str:
     root = Path(vault_root)
     fingerprint, _rules, blocked = access._policy_state(root)  # noqa: SLF001
     parts = (layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
-             sorted(lifecycle.tombstoned_paths(root)))
+             access.unread_rules(root), sorted(lifecycle.tombstoned_paths(root)))
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
 
 

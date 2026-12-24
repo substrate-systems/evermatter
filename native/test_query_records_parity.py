@@ -36,6 +36,7 @@ from evermatter import (
     capabilities,
     context_refs,
     due_state,
+    kbdir,
     measurement_units,
     query_data,
     read_engine_client,
@@ -809,19 +810,26 @@ def test_a_withheld_row_leaves_no_trace(ask, vault_root, monkeypatch):  # noqa: 
             patched.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({lifecycle.FAIL_CLOSED_TOMBSTONE}))
             assert await asker.agree(pilots) == "governance"
 
-        # So may an access file that hides a folder. Beside a fault another process may hide one that this one does not.
-        rules = access.access_config_path(vault_root)
-        for text, reason in (("readonly: [Notes]", None), (": [", "governance"), ("excluded: [Archive]", "governance")):
-            rules.write_text(f"{text}\n", encoding="utf-8")
-            assert await asker.agree(pilots) == reason, text
-        rules.unlink()
-        assert await asker.agree(pilots) is None, "with the file gone the engine serves again"
-
         write_scope(vault_root, paths="Records/Harbor works/**")
         write_rule(vault_root, ceiling=0)
         assert await asker.agree({"collection": CID}) is None, "a rule for another audience"
         write_rule(vault_root, ceiling=0, audience="owner")
         assert await asker.agree({"collection": CID}) == "governance"
+
+    ask(scenario)
+
+
+def test_a_query_is_pythons_while_the_access_file_cannot_be_used(ask, vault_root):  # noqa: F811
+    """Python puts a warning to the owner on each reply then, and a reply of the engine has none."""
+    async def scenario(client, asker):
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        await published(vault_root)
+        rules = kbdir.managed_root(vault_root) / access.ACCESS_FILENAME
+        for text, reason in (("readonly: [Notes]", None), ("readonly: [Notes]\nmine: 1", "governance"), (": [", "governance")):
+            rules.write_text(f"{text}\n", encoding="utf-8")
+            for args in ({}, {"collection": "Pilots", "columns": ["pilot"]}):
+                assert ("access_warning" in await python_query(client, args)) == (reason is not None), (text, args)
+                assert await asker.agree(args) == reason, (text, args)
 
     ask(scenario)
 

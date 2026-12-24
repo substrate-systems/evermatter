@@ -593,6 +593,21 @@ def test_a_link_to_a_missing_file_is_a_file_that_cannot_be_opened(vault: Path) -
     assert disclosure._load_access(vault)[0] == disclosure.STATE_UNKNOWN
 
 
+def test_the_engine_answers_no_query_of_records_while_the_owner_is_owed_a_warning(vault: Path) -> None:
+    """Catches a reply of the Rust engine without the warning, also when the fault comes while the engine reads."""
+    from evermatter import read_engine_client
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    config = _write_cfg(vault, "readonly:\n  - Notes\n")
+    with request_scope(owner_principal(surface="mcp")):
+        assert read_engine_client._released_whole(vault)
+        before = access.policy_fingerprint(vault), read_engine_client.governance_digest(vault)
+        config.write_text("readonly:\n  - Notes\nmine: 1\n", encoding="utf-8")
+        assert not read_engine_client._released_whole(vault)
+        assert access.policy_fingerprint(vault) == before[0], "the rules in force are the same"
+        assert read_engine_client.governance_digest(vault) != before[1]
+
+
 @pytest.mark.parametrize("missed", ["an exclusion", "all earlier rules"])
 def test_no_row_is_released_by_rules_that_only_this_process_remembers(vault: Path, missed: str) -> None:
     """Catches the read door, which releases rows by the rules that it knew itself, while the worker closed a folder."""
