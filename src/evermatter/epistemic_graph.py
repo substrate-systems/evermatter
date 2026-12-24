@@ -12224,7 +12224,7 @@ class EpistemicGraphIndex:
         source_cap = min(200, max(page_cap, page_cap * 4))
         per_source_cap = min(64, max(1, item_cap * 4))
         branch_cap = max(1, source_cap * max(200, per_source_cap))
-        identity_snapshot = semantic_contract.current_reference_identity_snapshot(
+        identity_snapshot = semantic_contract.graph_identity_snapshot(
             self.vault_root
         )
         conn = self._open_read_snapshot()
@@ -13133,7 +13133,7 @@ class EpistemicGraphIndex:
         shown = sum(len(group["items"]) for group in groups)
         if identity_census_needed and (
             identity_snapshot is None
-            or not semantic_contract.reference_identity_snapshot_is_current(
+            or not semantic_contract.graph_identity_snapshot_is_current(
                 self.vault_root, identity_snapshot
             )
         ):

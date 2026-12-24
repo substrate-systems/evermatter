@@ -2175,9 +2175,12 @@ _CORPUS_CONTEXT_JOIN_TIMEOUT_SECONDS = 2.0
 
 @dataclass(frozen=True, slots=True)
 class ReferenceIdentitySnapshot:
-    """One immutable, event-captioned view of canonical reference ownership."""
+    """One immutable view of canonical reference ownership.
 
-    checkpoint: freshness.FreshnessCheckpoint
+    ``checkpoint`` is the event caption of a file-mode vault, and None in store mode.
+    """
+
+    checkpoint: freshness.FreshnessCheckpoint | None
     reference_paths: frozenset[str]
     canonical_refs_by_path: Mapping[str, str | None]
     # Identity -> every reference path holding it. Unlike
@@ -2358,6 +2361,37 @@ def reference_identity_snapshot_is_current(
                 and entry[1].identity_census._reference_owners
                 is snapshot.reference_owners
             )
+
+
+def graph_identity_snapshot(vault_root: Path) -> ReferenceIdentitySnapshot | None:
+    """The canonical references for a read of the stored graph, in either vault mode.
+
+    In store mode no file registry proves the identities (``current_reference_identity_snapshot``).
+    There the resident corpus does, whose census names the store's point.
+    """
+    root = Path(vault_root)
+    if _store_census_owns(root) is None:
+        return current_reference_identity_snapshot(root)
+    published = borrow_published_corpus(root)
+    if published is None:
+        return None
+    identity = published._corpus.identity_census
+    return ReferenceIdentitySnapshot(
+        None,
+        identity._reference_paths,
+        identity._canonical_refs_by_path,
+        identity._reference_owners,
+        published._corpus,
+    )
+
+
+def graph_identity_snapshot_is_current(vault_root: Path, snapshot: ReferenceIdentitySnapshot) -> bool:
+    """Whether ``snapshot`` of ``graph_identity_snapshot`` still stands, without a walk."""
+    root = Path(vault_root)
+    if snapshot.checkpoint is not None:
+        return reference_identity_snapshot_is_current(root, snapshot)
+    published = borrow_published_corpus(root)
+    return published is not None and published._corpus is snapshot._cache_context_identity
 
 
 def current_identity_paths(vault_root: Path, identity: str) -> tuple[str, ...] | None:

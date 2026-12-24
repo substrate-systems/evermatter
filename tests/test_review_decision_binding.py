@@ -501,6 +501,52 @@ def test_a_served_look_up_that_its_budget_ends_says_so_and_is_recorded(served, t
     ]
 
 
+@pytest.fixture
+def corpus(stored, monkeypatch) -> None:  # noqa: F811
+    """Let the service keep its parsed pages, as it does outside the tests. Ask for it before `served`."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+
+
+def _suggestions(root: Path) -> dict:
+    """The list of relation suggestions, once its own state says that it is built."""
+    def listed() -> dict:
+        return call(root, "review_memory", mode="relation-queue", limit=50)
+
+    _until(lambda: listed()["status"] == "available")
+    return listed()
+
+
+def test_a_served_decision_under_a_budget_binds_from_a_queue_and_then_proves_a_miss(corpus, served) -> None:
+    """The list of relation suggestions never became ready on a served vault, so no miss was ever proved."""
+    item = _debt(served.root)
+    assert not due_state.stored_by_head(served.root, item["id"].partition(".")[0])
+    served.reads.clear()
+
+    with _budget(50):
+        assert _dismiss(served.root, item["id"])["state"] == "dismissed"
+    assert served.reads and not any(on_store for _mode, on_store in served.reads)
+
+    _suggestions(served.root)
+    with _budget(50):
+        assert _refused(served.root, "aaaaaaa.bbbb").code == "ITEM_NOT_FOUND"
+
+
+def test_a_served_relation_suggestion_binds_by_its_listed_id(corpus, served) -> None:
+    """The list shows its suggestions, and a page that is saved later is in it."""
+    _suggestions(served.root)
+    source = f"{FOLDER}/linked.md"
+    text = _page(2).replace("5a1", "5d1") + "\nSee [[seasonal-fare-scouting]] for the fares.\n"
+    _commit(served.root, source, text)
+    _until(lambda: _suggestions(served.root)["groups"])
+    group = next(group for group in _suggestions(served.root)["groups"] if group["path"] == source)
+    item = group["items"][0]
+    assert (item["from"], item["to"]) == (source, PAGE)
+
+    with _budget(50):
+        assert _dismiss(served.root, item["id"])["ref"] == item["ref"]
+    assert not [group for group in _suggestions(served.root)["groups"] if group["path"] == source]
+
+
 @pytest.mark.parametrize("item", ["aaaaaaa.bbbb", f"{review_state.REVIEW_PREFIX}{'a' * 24}"])
 def test_an_audit_that_the_budget_cut_short_proves_no_item_missing(notes, monkeypatch, item: str) -> None:
     """An audit at its deadline returns what it has and only notes the rest."""

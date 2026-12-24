@@ -1078,7 +1078,7 @@ def _hinted_candidate_refs(
     paths = tuple(dict.fromkeys((from_path, to_path)))
     if not all(paths):
         return None
-    identity_snapshot = semantic_contract_module.current_reference_identity_snapshot(
+    identity_snapshot = semantic_contract_module.graph_identity_snapshot(
         vault_root
     )
     index = epistemic_graph_module.EpistemicGraphIndex(vault_root)
@@ -1102,11 +1102,11 @@ def _hinted_candidate_refs(
         return None
     if identity_snapshot is None:
         if (
-            semantic_contract_module.current_reference_identity_snapshot(vault_root)
+            semantic_contract_module.graph_identity_snapshot(vault_root)
             is not None
         ):
             return None
-    elif not semantic_contract_module.reference_identity_snapshot_is_current(
+    elif not semantic_contract_module.graph_identity_snapshot_is_current(
         vault_root, identity_snapshot
     ):
         return None
