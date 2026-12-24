@@ -20,9 +20,10 @@ from test_access_doors import (
     _told,
     _twins,
 )
-from test_derived_identifier_egress import KB, NOTES, _page
+from test_derived_identifier_egress import KB, NOTES, _call, _page, _text
 
-from evermatter import context_views
+from evermatter import commands, context_views
+from evermatter.governance.principal import owner_principal, request_scope
 
 SECRET = "tidemarkword"
 CLOSED = f"{NOTES}/Closed/harbour.md"
@@ -158,3 +159,27 @@ def test_a_list_answers_for_a_page_closed_later_as_for_one_that_is_gone(tmp_path
         _regraph(vault)
     faults = _told(vaults, LISTS)
     assert not faults, "\n\n".join(faults)
+
+
+def test_a_protected_original_of_a_closed_folder_is_not_released(vault: Path) -> None:
+    local = owner_principal(surface="library")
+    with request_scope(local):
+        saved = commands.op_preserve_evidence(
+            vault, scope="Archive", category="Raw", filename="tides.csv", content="hour,height\n1,2\n", raw_protection=True,
+        )
+    asked = {
+        "operation": "grant", "scope": "standing", "path": saved["path"], "audience": "external",
+        "raw_release": {"version": 1, "surface": "mcp", "issuer_family": "test-issuer", "purpose": None, "includes_location": True},
+    }
+
+    def grant(number: int, path: str) -> str:
+        return _text(_call(vault, local, "govern_memory", **{**asked, "path": path, "grant_id": f"01ARZ3NDEKTSV4RRFFQ69G5FB{number}"}))
+
+    folder = Path(saved["path"]).parent.relative_to(KB).as_posix()
+    absent = saved["path"].replace("tides", "nothing")
+    rules = vault / KB / "_access.yaml"
+    rules.write_text(f"excluded:\n  - {folder}\n", encoding="utf-8")
+    assert "protected original is unavailable" in (refused := grant(0, saved["path"])), refused
+    assert refused == grant(0, absent)
+    rules.unlink()
+    assert "__error__" not in (granted := grant(1, saved["path"])), granted
