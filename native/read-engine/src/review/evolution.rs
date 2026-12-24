@@ -120,6 +120,7 @@ fn asking(request: &Request, args: Value) -> Request {
         },
         state: request.state.clone(),
         answers: request.answers,
+        rehearsal: request.rehearsal,
     }
 }
 
