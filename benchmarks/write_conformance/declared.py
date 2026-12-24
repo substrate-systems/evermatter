@@ -38,7 +38,8 @@ NORMALISED: dict[Field, Declared] = {
         "contains store_meta.revision_token", True),
     Field("state:.working-set.sqlite", "index_meta", "freshness_key", "value"): Declared(
         "contains store_meta.revision_token", True),
-    Field("state:.deferred-index.sqlite", "vocabulary_review_meta", "*", "source_ino"): Declared("the file's inode number", True),
+    Field("state:.deferred-index.sqlite", "vocabulary_review_meta", "*", "source_ino"): Declared(
+        "the file's inode number, which a file that was replaced twice can have again", False),
     Field("state:.deferred-index.sqlite", "vocabulary_review_meta", "*", "source_ctime_ns"): Declared(
         "the kernel stamps a file's change time; source_mtime_ns beside it is held equal", True),
     Field("state:.working-set-heat.sqlite", "attributed", "*", "ctime_ns"): Declared(

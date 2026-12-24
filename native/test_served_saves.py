@@ -44,7 +44,7 @@ CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
                      "Python: add_observation page_unported", "Python: add_observation registry_skew"}),
     # A page that becomes one whose relations are reviewed stays with Python.
     ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported",
-                   "vault_layout", "Python: create_note vault_layout"}),
+                   "vault_layout", "Python: connect_memory vault_layout", "Python: create_note vault_layout"}),
     # An older page that another writer left, or that names pages already, stays with Python, and so does an entity. The
     # index pages do not count such a page, so the next new note is Python's too, also one that replaces a sound page.
     ("supersede_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported", "vault_layout",
