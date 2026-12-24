@@ -2114,8 +2114,7 @@ def page_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> Pag
     None outside a request snapshot of this vault, while the store's admission rows are behind, for an unfiltered
     caller, and for a view that withholds every page at once (`governed_views.page_cut`). The caller is the one bound
     now, so a purpose that the request declared after it began decides the cut; `purpose` names one that the reader
-    holds explicitly. A worker thread of the request reads the same cut, at the request's revision. A restricted
-    caller's cut leaves out what `_access.yaml` excludes.
+    holds explicitly. A worker thread of the request reads the same cut, at the request's revision.
     """
     from ..governance.principal import effective_principal
 
@@ -2128,26 +2127,7 @@ def page_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> Pag
         if governed_views.admission_rows_behind(view.connection):
             return None
         with view.governed(principal=effective_principal(), purpose=purpose) as conn:
-            cut = governed_views.page_cut(conn, floor)
-        return None if cut is None else _cut_within_access(root, view, cut)
-
-
-def _cut_within_access(root: Path, view: StoreSnapshot, cut: PageCut) -> PageCut:
-    """`cut` without the pages that `_access.yaml` excludes, for a restricted caller: the store's admission rows
-    follow the policy alone, and `egress.release_walk_filter` refuses those pages too."""
-    from .. import access
-    from ..governance import egress
-    from ..governance.admitted_view import PageCut
-
-    if not egress.caller_restricted(root):
-        return cut
-    fingerprint, indexable = access.indexable_filter(root)
-    if indexable is None:
-        return cut
-    key = ("cut_within_access", cut, fingerprint)
-    if (within := view.memo.get(key)) is None:
-        within = view.memo[key] = PageCut(frozenset(filter(indexable, cut.paths)))
-    return within
+            return governed_views.page_cut(conn, floor)
 
 
 def caller_unfiltered(vault_root: Path, *, purpose: str | None = None) -> bool:
