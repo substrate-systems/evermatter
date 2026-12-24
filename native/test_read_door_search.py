@@ -167,6 +167,7 @@ def test_a_folder_that_the_owner_closes_leaves_the_search_at_once(service):
         assert way != "served" and "Retry policy" not in closed.text
     finally:
         rules.unlink()
+    pages.followed(service, rules)
     again, way = pages.in_time(service, ask)
     assert way == "served" and result_of(again) == result_of(found)
 
@@ -185,8 +186,10 @@ def test_every_search_is_the_workers_while_the_access_file_has_a_fault(service):
             for name, call in calls.items():
                 reply, way = pages.in_time(service, call)
                 assert way != "served" and "access_warning" in reply.text, (fault, name, way)
+        pages.followed(service, rules)
     finally:
         rules.unlink()
+    pages.followed(service, rules)
     for name, call in calls.items():
         assert pages.in_time(service, call)[1] == "served", name
 
