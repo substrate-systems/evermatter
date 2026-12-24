@@ -48,6 +48,7 @@ from evermatter.vault import (  # noqa: E402
     PlannedWrite,
     WikilinkResolver,
     batch_atomic_write,
+    iter_wikilinks,
     kb_root,
     normalize_body_wikilinks,
     normalize_wikilink,
@@ -115,7 +116,7 @@ def normalize_frontmatter_wikilinks(
     """
     warnings: list[str] = []
     new_text = fm_text
-    matches = list(_YAML_WIKILINK.finditer(fm_text))
+    matches = list(iter_wikilinks(_YAML_WIKILINK, fm_text))
     for m in reversed(matches):
         target = m.group(1).strip()
         alias = (m.group(2) or "").strip()

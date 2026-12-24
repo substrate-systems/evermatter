@@ -491,12 +491,13 @@ def pytest_runtest_makereport(item, call):  # noqa: ANN001, ANN201
 
 @pytest.fixture
 def lineage_read_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep general lineage correctness checks independent of _VERIFY_SECONDS."""
+    """Keep general lineage correctness checks independent of the save allowance."""
     from evermatter import image_lineage
 
     # The scheduled latency job runs the same workflow under the actual save allowance.
     if not os.environ.get("EVERMATTER_MEASURE_LINEAGE"):
-        monkeypatch.setattr(image_lineage, "_VERIFY_SECONDS", 5.0)
+        monkeypatch.setattr(image_lineage, "_READ_SECONDS", 5.0)
+        monkeypatch.setattr(image_lineage, "_RECHECK_SECONDS", 5.0)
 
 
 @pytest.fixture
@@ -536,15 +537,22 @@ def _intake_bounds_off_the_runner_clock():
     """A functional intake test must not depend on how loaded the runner is.
 
     The kept write, the save notice's count read, its wait for another reply's count read and its
-    refresh bound, a receipt's snapshot, a reply's read of earlier saves and a declared refusal's
-    check each stop at a wall-clock bound of a few tens to a few hundred milliseconds, and each miss
-    is a designed fail-open answer (`kept: unavailable`, an unknown notice, an unavailable receipt,
-    earlier saves unknown, a save queued instead of refused at once). A loaded test runner
+    refresh bound, a receipt's snapshot, a reply's read of earlier saves, a declared refusal's
+    check and the read of a call's own claim each stop at a wall-clock bound of a few tens to a few
+    hundred milliseconds, and each miss is a designed answer (`kept: unavailable`, an unknown notice,
+    an unavailable receipt, earlier saves unknown, a save queued instead of refused at once, a
+    retryable answer that ran nothing). A loaded test runner
     misses them while the test asserts the success path. The session widens them; a test of a miss
     forces it (a store fault, a held lock, a bound of 0) or sets the shipped bound from the yielded
     values, so a miss is never left to the clock.
     """
-    from evermatter import commands, write_intake, write_intake_kept, write_intake_notice
+    from evermatter import (
+        commands,
+        write_intake,
+        write_intake_kept,
+        write_intake_notice,
+        writer_lease,
+    )
 
     shipped = {
         "kept_write": write_intake_kept.WRITE_BOUND_SECONDS,
@@ -554,6 +562,7 @@ def _intake_bounds_off_the_runner_clock():
         "receipt_snapshot": write_intake._RECEIPT_SNAPSHOT_SECONDS,
         "unsettled_read": write_intake._UNSETTLED_READ_SECONDS,
         "declared_refusal": commands._DECLARED_REFUSAL_SECONDS,
+        "claim_read": writer_lease._FOREGROUND_CLAIM_READ_SECONDS,
     }
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(write_intake_kept, "WRITE_BOUND_SECONDS", 5.0)
@@ -563,6 +572,7 @@ def _intake_bounds_off_the_runner_clock():
         patch.setattr(write_intake, "_RECEIPT_SNAPSHOT_SECONDS", 5.0)
         patch.setattr(write_intake, "_UNSETTLED_READ_SECONDS", 5.0)
         patch.setattr(commands, "_DECLARED_REFUSAL_SECONDS", 5.0)
+        patch.setattr(writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", 5.0)
         yield shipped
 
 

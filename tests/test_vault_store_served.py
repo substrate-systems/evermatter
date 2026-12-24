@@ -1241,30 +1241,36 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         assert retried["sync"] == {"state": "unavailable", "reason": cause}
 
 
+def declare_work(root, **declared):
+    """Revise the store's Work collection so that its manifest also holds `declared`, and return its path."""
+    import yaml
+    from test_collection_store_writer import manifest_path
+
+    from evermatter import vault as vault_module
+
+    path = manifest_path()
+    front, body, _ = vault_module.parse_frontmatter((root / path).read_text(), strict=True)
+    guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
+    manifest = "---\n" + yaml.safe_dump({**front, **declared}, sort_keys=False) + "---\n" + body
+    call(root, "record_memory", action="revise", collection=path, why="declared routing",
+         manifest_text=manifest, **guards)
+    return path
+
+
 def claimed_work(root, match=None, method=None):
     """The store's Work collection, revised to declare the pages that hold a finding, so the
     QUOKKA save routes to it, and `method` as its capture method. The due-state projection is
     reconciled after the revise."""
-    import yaml
-    from test_collection_store_writer import manifest_path
-
     from evermatter import due_state, semantic_contract
-    from evermatter import vault as vault_module
 
-    path = manifest_path()
     server = runtime._SERVERS[root.resolve()]
     with request_scope(owner_principal(surface="mcp")):
         if due_state.load(root) is None:
             server.call(lambda: due_state.reconcile(root))
-    front, body, _ = vault_module.parse_frontmatter((root / path).read_text(), strict=True)
-    guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
-    manifest = "---\n" + yaml.safe_dump(
-        {**front, "claims": {"terms": ["quokka", "census"], "match": match or {"category": ["finding"]}},
-         **({"capture": {"method": method}} if method else {})},
-        sort_keys=False,
-    ) + "---\n" + body
-    call(root, "record_memory", action="revise", collection=path, why="declared routing",
-         manifest_text=manifest, **guards)
+    path = declare_work(
+        root, claims={"terms": ["quokka", "census"], "match": match or {"category": ["finding"]}},
+        **({"capture": {"method": method}} if method else {}),
+    )
     with request_scope(owner_principal(surface="mcp")):
         server.call(lambda: due_state.reconcile(root))
     semantic_contract.warm_corpus_context(root)
@@ -3585,7 +3591,8 @@ def test_a_save_is_derived_before_the_next_queued_request_when_its_slice_was_sma
         release.wait(30)
 
     def queued():
-        return len(server._requests)
+        # The replica's own step may wait here too, and is no client.
+        return sum(request.execution != "publication" for request in list(server._requests))
 
     threads = [threading.Thread(target=server.call, args=(occupy,))]
     threads[0].start()

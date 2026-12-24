@@ -204,7 +204,8 @@ def _mib(value: int | None) -> str:
 def catalogue_prewarm(report: dict) -> None:
     stage = report["stages"]["catalogue_prewarm"]
     run = stage.get("evidence") or {}
-    print("## Catalogue pre-warm (warm-cell-catalogue task 3.1)\n")
+    print(f"## Catalogue pre-warm (warm-cell-catalogue tasks 3.1 and 3.4), scenario set "
+          f"{(run.get('plan') or {}).get('scenarios', 'not recorded')}\n")
     print(f"- verdict: **{run.get('state', 'none: the run did not finish')}** (a partial proof; steps 3 to 12 did not run)")
     if run.get("failure"):
         print(f"- failure: {str(run['failure'])[:600]}")
@@ -224,6 +225,14 @@ def catalogue_prewarm(report: dict) -> None:
         # A scenario whose build never ran records that state instead of peaks.
         figures = [peaks["state"]] * 2 if "state" in peaks else [peaks.get("cpu_cores_peak"), _mib(peaks.get("memory_peak_bytes"))]
         print(f"| {name} | " + " | ".join("unknown" if cell is None else str(cell) for cell in [*cells, *figures]) + " |")
+    print("\n| build | vault notes | vault MiB | non-reclaimable peak MiB | memory peak with page cache MiB "
+          "| memory limit MiB | times at the limit | how its container ended |\n" + "|---" * 8 + "|")
+    for name, scenario in (run.get("scenarios") or {}).items():
+        vault, build, peaks = (scenario.get(key) or {} for key in ("vault", "build", "peaks"))
+        cells = [vault.get("notes"), _mib(vault.get("bytes")), _mib(peaks.get("unreclaimable_peak_bytes")),
+                 _mib(peaks.get("memory_peak_bytes")), _mib(build.get("memory_limit_bytes")), peaks.get("memory_limit_hits"),
+                 build.get("ended_reason")]
+        print(f"| {name} | " + " | ".join("unknown" if cell is None else str(cell) for cell in cells) + " |")
     for name, scenario in (run.get("scenarios") or {}).items():
         failed = [check for check, passed in (scenario.get("checks") or {}).items() if not passed]
         if scenario.get("failure") or failed:

@@ -52,6 +52,7 @@ from . import (
     note_types,
     request_budget,
     sidecar_store,
+    source_corrections,
     vault,
 )
 from .collection_store.preview import (
@@ -185,6 +186,8 @@ MAX_ANCHORS = 2000
 #: vectorless until a later pass, which costs them `vector_band`, not a request.
 INLINE_VECTOR_ENCODE_LIMIT = 64
 MAX_PLAN_ITEMS = 200
+#: Changed pages that one request reads again while an index or a map trails the vault. Each costs one page read.
+READ_AGAIN_MAX = 32
 MAX_LINKS_PER_ANCHOR = 40
 #: Inbound wikilinks kept past `MAX_LINKS_PER_ANCHOR`, under a relation of
 #: their own. They corroborate nothing (`AnchorRow.neighbourhood` leaves them
@@ -849,6 +852,8 @@ class AnchorRow:
     #: store and has no page of its own; empty otherwise. `ref` and `anchor_id` keep their shape: this only names
     #: the row whose release decides the anchor.
     row_ref: str = ""
+    #: The signature of the page or the manifest that this row was built from (`_Candidate.source_signature`).
+    source_signature: str = ""
 
     @property
     def neighbourhood(self) -> frozenset[str]:
@@ -1166,6 +1171,33 @@ def _source_signature(path: Path, stored: tuple[Any, ...] | None = None) -> str:
     return f"{int(stat.st_mtime_ns)}:{int(stat.st_size)}"
 
 
+def page_signatures(vault_root: Path, paths: Iterable[str]) -> dict[str, str]:
+    """Each page's signature now, as the index and the context catalogue key it; empty for a page that the vault no longer has.
+
+    One read answers for all the pages that the store holds, at the request's own snapshot. A page that a file answers
+    for costs one stat.
+    """
+    from .vault_store import read
+
+    root = Path(vault_root)
+    wanted = list(dict.fromkeys(paths))
+    served: Mapping[str, bool] = {}
+    metas: Mapping[str, Any] = {}
+    if wanted and find_corpus.store_serves(root):
+        served = read.serves_many(root, wanted)
+        with read.snapshot(root) as view:
+            metas = view.page_metas(rel for rel in wanted if served[rel])
+    out: dict[str, str] = {}
+    for rel in wanted:
+        if served.get(rel):
+            meta = metas.get(rel)
+            stored = None if meta is None else find_corpus._stored_signature(meta)  # noqa: SLF001 - the store's page signature
+            out[rel] = "" if stored is None else _source_signature(root / rel, stored)
+        else:
+            out[rel] = _source_signature(root / rel)
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class _PageEntry:
     """What one walked page contributes to a build, derived from its bytes,
@@ -1316,10 +1348,11 @@ def _page_entry(
     )
     # A carrier is attribution, not a link (`provenance.without_carriers`),
     # exactly as in the inbound-link index: its links are never an edge.
+    body_links = vault.iter_wikilinks(_WIKILINK, provenance.without_carriers(page.body))
     links = tuple(
         dict.fromkeys(
             normalize(match)
-            for match in _WIKILINK.findall(provenance.without_carriers(page.body))
+            for match in [found.group(1) for found in body_links]
             + list(_strings(frontmatter.get("relations")))
             + list(_strings(frontmatter.get("links")))
             if normalize(match)
@@ -1848,6 +1881,32 @@ def _page_anchor_kind(
     return None
 
 
+def _collection_candidate(manifest: Any, rel: str, source_signature: str) -> _Candidate:
+    """The anchor of one Records collection, from its manifest: its title, status, fields and claims."""
+    fields = tuple(getattr(getattr(manifest, "schema", None), "fields", {}) or ())
+    claims = tuple(
+        dict.fromkeys(
+            normalize(value)
+            for values in (getattr(manifest, "claims", None) or {}).values()
+            for value in _strings(values)
+        )
+    )
+    title = str(getattr(manifest, "title", "") or Path(rel).parent.name).strip()
+    return _Candidate(
+        anchor_id=rel,
+        path=rel,
+        ref=None,
+        title=title,
+        kind="collection",
+        lifecycle=normalize(getattr(manifest, "lifecycle", "active") or "active"),
+        signature=_signature(title, "", extra=(*fields, *claims)),
+        aliases=(),
+        terms=terms_of(" ".join((title, *fields, *claims))),
+        categories=("fact",),
+        source_signature=source_signature,
+    )
+
+
 @canonical_read(receipt_boundary=QUERY_RECEIPT_BOUNDARY)
 def _collection_candidates(
     vault_root: Path, *, carried: Callable[[Collection[str]], list[_Candidate]] | None = None
@@ -1901,33 +1960,9 @@ def _collection_candidates(
     records: list[_Candidate] = []
     plans: list[_Candidate] = []
     for manifest, rel, stored in discovered:
-        absolute = Path(vault_root) / rel
-        fields = tuple(getattr(getattr(manifest, "schema", None), "fields", {}) or ())
-        claims = tuple(
-            dict.fromkeys(
-                normalize(value)
-                for values in (getattr(manifest, "claims", None) or {}).values()
-                for value in _strings(values)
-            )
-        )
-        title = str(getattr(manifest, "title", "") or absolute.parent.name).strip()
         profile = str(getattr(manifest, "semantic_profile", "") or "")
         if profile == "records":
-            records.append(
-                _Candidate(
-                    anchor_id=rel,
-                    path=rel,
-                    ref=None,
-                    title=title,
-                    kind="collection",
-                    lifecycle=normalize(getattr(manifest, "lifecycle", "active") or "active"),
-                    signature=_signature(title, "", extra=(*fields, *claims)),
-                    aliases=(),
-                    terms=terms_of(" ".join((title, *fields, *claims))),
-                    categories=("fact",),
-                    source_signature=stored or _source_signature(absolute),
-                )
-            )
+            records.append(_collection_candidate(manifest, rel, stored or _source_signature(Path(vault_root) / rel)))
         elif profile == "planning":
             if stored is None:
                 plans.extend(_planning_candidates(vault_root, manifest, rel))
@@ -2215,8 +2250,12 @@ def _resolve_links(
     outbound: Mapping[str, tuple[str, ...]],
     names: Mapping[str, Sequence[str]],
     anchor_paths: Mapping[str, str],
+    replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED,
 ) -> dict[str, list[tuple[str, str, str]]]:
     """Turn wikilink names into edges between the pages the index knows.
+
+    A page that a correction replaced gets no edge: no reply may name it, and
+    it would use up a place under the cap that a page that speaks could have.
 
     Both directions are recorded. An anchor's neighbourhood is what corroborates
     it and what bounds its lanes, and a hub that is linked TO but links nowhere
@@ -2240,10 +2279,12 @@ def _resolve_links(
                 spill.append(extra)
 
     for source_rel, targets in outbound.items():
+        if replaced.covers(source_rel):
+            continue
         source_anchor = anchor_paths.get(source_rel)
         for name in targets:
             for target_rel in names.get(name) or ():
-                if target_rel == source_rel:
+                if target_rel == source_rel or replaced.covers(target_rel):
                     continue
                 if source_anchor is not None:
                     _add(source_anchor, target_rel, "outbound")
@@ -2836,6 +2877,8 @@ class WorkingSetIndex:
         self.vault_root = Path(vault_root)
         self._path: Path | None = None
         self._conn: sqlite3.Connection | None = None
+        #: What `follow_the_vault` found of the anchors whose page moved, by id: the row now, or None.
+        self._moved: dict[str, AnchorRow | None] = {}
 
     # -- lifecycle ---------------------------------------------------------- #
 
@@ -3257,8 +3300,86 @@ class WorkingSetIndex:
         except sqlite3.Error:
             return None
 
+    def follow_the_vault(self, asked: Callable[[str], bool] | None = None, *, collections: bool = False) -> None:
+        """From here on `anchors` of this reader gives each page, or each that `asked` admits, as the vault has it now.
+
+        A request may read an index that the background build has yet to bring to the vault. One read at the request's
+        own snapshot compares the signature of every page here. A page that is gone, or is no anchor any more, has no
+        row. A changed page and a changed manifest are read again, `READ_AGAIN_MAX` of them at most, and give the row
+        its title, status and names; its links trail until the build. What was not read again has no row either. A
+        restricted caller's own filter is its `asked`, so no page it may not see takes one of its reads.
+
+        With `collections`, only they are compared: an index at a store's freshness key has every page as it is, but
+        that key covers no collection's manifest.
+        """
+        from . import record_governance
+
+        rows = [
+            row for row in self._anchor_rows()
+            if row.anchor_id == row.path and (row.kind == "collection" or not collections)
+            and (asked is None or asked(row.path))
+        ]
+        # A manifest that the store holds is signed by its hash (`_collection_candidates`).
+        stored = record_governance.stored_manifest_hashes(self.vault_root)
+        now = page_signatures(self.vault_root, (row.path for row in rows if row.path not in stored))
+        self._moved = {}
+        read = 0
+        for row in rows:
+            signature = stored[row.path] if row.path in stored else now[row.path]
+            if row.source_signature == signature:
+                continue
+            candidate = None
+            if signature and read < READ_AGAIN_MAX:
+                candidate = self._candidate_now(row, signature)
+                read += 1
+            self._moved[row.anchor_id] = None if candidate is None else replace(
+                row, ref=candidate.ref, title=candidate.title, kind=candidate.kind, lifecycle=candidate.lifecycle,
+                signature=candidate.signature, terms=candidate.terms, categories=candidate.categories,
+                aliases=candidate.aliases,
+                entity_type=candidate.entity_type, relationship=candidate.relationship,
+                source_signature=candidate.source_signature,
+            )
+
+    def _candidate_now(self, row: AnchorRow, signature: str) -> _Candidate | None:
+        """What the page or manifest of `row` makes as it reads now; None when it is no anchor or cannot be read."""
+        from . import activation_conventions, recall_policy, record_governance, structured_collections
+        from .cli_ops import OpError
+        from .collection_store.connection import CollectionStoreError
+
+        if row.kind == "collection":
+            try:
+                manifest, _text = record_governance.manifest_now(self.vault_root, row.path)
+            except (structured_collections.CollectionError, CollectionStoreError, OpError, OSError):
+                return None
+            if str(getattr(manifest, "semantic_profile", "") or "") != "records":
+                return None
+            return _collection_candidate(manifest, row.path, signature)
+        path = self.vault_root / row.path
+        page = None if recall_policy.is_structured_only_path(self.vault_root, row.path) else find_corpus.CACHE.get(
+            path, self.vault_root)
+        if page is None:
+            return None
+        conventions = activation_conventions.load_conventions(self.vault_root).conventions
+        entry = _page_entry(
+            path, row.path, page, conventions=conventions,
+            filler=activation_conventions.shipped_conventions().conventions.referential_filler,
+        ).anchor
+        if entry is None:
+            return None
+        (candidate,), _owners = _finalize_anchor_aliases([entry], stopwords=conventions.stopwords)
+        # Only a build, which sees every anchor, can admit a name that it derives from a title.
+        aliases = tuple(name for name in candidate.aliases if name in entry["aliases"] or name in row.aliases)
+        return replace(candidate, aliases=aliases, source_signature=signature)
+
     def anchors(self) -> tuple[AnchorRow, ...]:
-        """Every anchor row, copy-on-write cached on the sidecar's write token."""
+        """Every anchor row, each as `follow_the_vault` found it if this reader was told to follow."""
+        rows = self._anchor_rows()
+        if not self._moved:
+            return rows
+        return tuple(now for row in rows if (now := self._moved.get(row.anchor_id, row)) is not None)
+
+    def _anchor_rows(self) -> tuple[AnchorRow, ...]:
+        """Every stored anchor row, copy-on-write cached on the sidecar's write token."""
         conn = self._connect()
         if conn is None:
             return ()
@@ -3320,8 +3441,8 @@ class WorkingSetIndex:
             str(row[0]) for row in conn.execute("SELECT path FROM anchors")
         )
         out: list[AnchorRow] = []
-        for anchor_id, path, ref, title, kind, lifecycle, signature in conn.execute(
-            "SELECT anchor_id, path, ref, title, kind, lifecycle, signature FROM anchors "
+        for anchor_id, path, ref, title, kind, lifecycle, signature, source_signature in conn.execute(
+            "SELECT anchor_id, path, ref, title, kind, lifecycle, signature, source_signature FROM anchors "
             "ORDER BY anchor_id"
         ):
             out.append(
@@ -3346,6 +3467,7 @@ class WorkingSetIndex:
                     entity_type=str(entity_types.get(anchor_id) or ""),
                     relationship=str(relationships.get(anchor_id) or ""),
                     row_ref=str(row_refs.get(anchor_id) or ""),
+                    source_signature=source_signature,
                 )
             )
         return tuple(out)
@@ -4150,7 +4272,10 @@ class WorkingSetIndex:
             for candidate in candidates
             if candidate.path
         }
-        edges = _resolve_links(outbound, names, anchor_paths)
+        # Only the pages that an index names: to look for the others would read every page of the vault,
+        # and a reply drops those by itself (`Silence.covers`).
+        replaced = replace(source_corrections.silence(self.vault_root), unplaced=frozenset())
+        edges = _resolve_links(outbound, names, anchor_paths, replaced)
         # A project anchor's member links, merged the same way a page's own
         # wikilink edges are: only for an anchor that survived the cap (the
         # same guard `_resolve_links` gets for free from `anchor_paths`
