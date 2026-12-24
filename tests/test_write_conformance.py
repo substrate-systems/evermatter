@@ -197,7 +197,7 @@ def advised(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[str]]:
     return begin
 
 
-def test_the_advice_of_a_row_is_worked_out_and_named_and_no_answer_holds_it(
+def test_the_advice_of_a_row_is_worked_out_and_named_and_the_answer_holds_the_reminder_alone(
     monkeypatch: pytest.MonkeyPatch, advised: Callable[[], list[str]],
 ) -> None:
     # Python's advice beside a row would be a difference of every save. Left out without its name, an engine that never
@@ -206,7 +206,7 @@ def test_the_advice_of_a_row_is_worked_out_and_named_and_no_answer_holds_it(
     from evermatter.collection_store import related_pages
 
     marked: list[Any] = []
-    monkeypatch.setattr(save_door, "_leave_advice_out", lambda _root, ref: marked.append(ref))
+    monkeypatch.setattr(save_door, "_defer", lambda _root, advice: marked.append(advice.ref))
     monkeypatch.setattr(records, "_structured_reference", lambda _manifest, key: f"the row {key}")
     monkeypatch.setattr(records, "_due_state_carrier", lambda *_row, **_said: {"open": 1})
     monkeypatch.setattr(records, "_capture_sweep_carrier", lambda *_row, **_said: {"writes": 3})
@@ -214,10 +214,10 @@ def test_the_advice_of_a_row_is_worked_out_and_named_and_no_answer_holds_it(
     monkeypatch.setattr(related_pages.RelatedPages, "notes", lambda _this, _created=None: {"related_pages": [PAGE]})
     left_out = advised()
     assert records._due_state_carrier(Path(), None, path=PAGE, key="a", values={}) is None
-    assert records._capture_sweep_carrier(Path(), None, key="a") is None
+    assert records._capture_sweep_carrier(Path(), None, key="a") == {"writes": 3}
     assert records._RecurrenceAdvice(None).due() == {}  # type: ignore[arg-type]
     assert related_pages.RelatedPages(SimpleNamespace(root=Path(), _operation=SimpleNamespace(allows_file=None)), None).notes() == {}
-    assert (left_out, marked) == (["due_state", "capture_sweep", "recurrence", "related_pages"], ["the row a"])
+    assert (left_out, marked) == (["due_state", "recurrence", "related_pages"], ["the row a"])
 
 
 def test_advice_that_the_engine_leaves_out_still_stores_what_python_stores(
@@ -231,7 +231,7 @@ def test_advice_that_the_engine_leaves_out_still_stores_what_python_stores(
 
     def inside(_advice: Any) -> dict[str, Any]:
         asked.append(PAGE)
-        return {"structure_suggestion": {"question": "whose"}, "capture_sweep": None, "records_routing": {"to": "Log"}}
+        return {"structure_suggestion": {"question": "whose"}, "capture_scope": None, "records_routing": {"to": "Log"}}
 
     monkeypatch.setattr(semantic_writes._PageAdvice, "inside", inside)
     left_out = advised()

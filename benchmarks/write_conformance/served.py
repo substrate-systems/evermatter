@@ -164,14 +164,16 @@ class Core:
             self.kill()
 
 
-#: The advice about a page that a save of the engine gives: its collection, and the names it links that have no page.
-GIVEN = ("records_routing", "entity_candidate", "undeclared_referents")
+#: The advice about a page that a save of the engine gives: its collection, the names it links that have no page, and the
+#: reminder after a pause.
+GIVEN = ("records_routing", "entity_candidate", "undeclared_referents", "capture_sweep")
 
 
 def _leave_row_advice(left_out: list[str]) -> None:
-    """Have Python say none of the advice that the engine leaves out of a row's answer (`record::ADVICE_SKIPPED`).
+    """Have Python say none of the advice that the engine leaves out of a row's answer (`record::ADVICE_SKIPPED`), and
+    mark it as late. The reminder after a pause stays in the answer.
 
-    It still works all of it out, moves the due-state projection by the row, and notes the write."""
+    It still works all of it out, and moves the due-state projection by the row."""
     from evermatter import records, save_door
     from evermatter.collection_store import related_pages
 
@@ -182,9 +184,10 @@ def _leave_row_advice(left_out: list[str]) -> None:
         if found:
             left_out.append(name)
 
-    def sweep(root: Path, manifest: Any, *, key: str) -> None:
-        leave("capture_sweep", sweeping(root, manifest, key=key))
-        save_door._leave_advice_out(root, records._structured_reference(manifest, key))
+    def sweep(root: Path, manifest: Any, *, key: str) -> Any:
+        found = sweeping(root, manifest, key=key)
+        save_door._defer(root, save_door._Advice(root, records._structured_reference(manifest, key)))
+        return found
 
     records._due_state_carrier = lambda *row, **said: leave("due_state", moving(*row, **said))
     records._capture_sweep_carrier = sweep
@@ -194,8 +197,7 @@ def _leave_row_advice(left_out: list[str]) -> None:
 
 
 def advise_as_the_engine() -> list[str]:
-    """Have Python answer with the part of a page's advice that a save of the engine gives, and mark the rest as late.
-    A row's answer carries no advice of the engine.
+    """Have Python answer with the part of its advice that a save of the engine gives, and mark the rest as late.
 
     All of the advice still runs, because it also stores: the question to whom a created page belongs is asked once and
     recorded as asked. A save of the engine that stores no such row then differs, as it should. The returned list takes

@@ -96,7 +96,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let basis = draft.basis;
     let answer = saved.terminal(&Route::Known(draft.route.as_ref()))?;
     let moved = if basis.is_empty() { J::Null } else { saved.terminal(&Route::Moved)? };
-    let mut intents = intents(&ADVICE_SKIPPED, draft.named_before);
+    let mut intents = intents(&ADVICE_SKIPPED, side, draft.named_before);
     // Python's log of the writes names this save and its sources in words of its own.
     let logged = J::obj([("tool", J::str(LOGGED)), ("cited_sources", texts(&call.cited))]);
     intents.push(J::obj([("logged", logged)]));

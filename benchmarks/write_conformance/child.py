@@ -38,6 +38,9 @@ OPENING_SECONDS = 900.0
 _LOOK_SECONDS = 0.1
 # Longer than the store thread's idle wait below, so work that a save left behind has started by then.
 _QUIET_LOOKS = 5
+#: A case begins after a pause without saves, for which Python has a reminder (`capture_sweep`), and so does each step of
+#: it after that many others.
+PAUSE_EVERY = 5
 
 
 class NotQuiet(RuntimeError):
@@ -381,11 +384,16 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
             view = Whole(camera)
         checked = Whole(Camera(places, store)) if arguments.check else None
         steps, missed, unasked, left, ended = [], [], [], None, None
+        from evermatter import capture_sweep
+
+        paused = 0
+        capture_sweep._clock = lambda: float(paused * capture_sweep.QUIET_SECONDS)
 
         async def turn(case: Case, number: int, step: Step, replies: list[Any]) -> bool:
             """Serve one step and record what it stored. False when an earlier reply lacks what it asks for."""
-            nonlocal left
+            nonlocal left, paused
             at = candidates.At(case.id, number)
+            paused += number % PAUSE_EVERY == 0
             titles_behind, left = await asyncio.to_thread(_titles_at_hand, vault, step.tool not in cores, left)
             view.ready()
             sources.step(f"{case.id}#{number}")

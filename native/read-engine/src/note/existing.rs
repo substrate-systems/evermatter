@@ -401,7 +401,7 @@ impl Sides<'_> {
             records,
             derived: Some(self.vault.inputs.clone()),
             collection_free: true,
-            intents: intents(&[], links::named_before(Some(self.before), self.after, rules, names)?),
+            intents: intents(&[], self.note, links::named_before(Some(self.before), self.after, rules, names)?),
             finish: Box::new(move |committed| if committed.records == J::Bool(false) { moved } else { known }),
         })
     }

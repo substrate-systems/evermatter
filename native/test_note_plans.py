@@ -1078,7 +1078,7 @@ def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, to
     same(call["route"], route)
     skipped = {name for intent in call["made"]["intents"] for name in intent.get("advice_skipped", ())}
     asked = set(call["advice"]) & {"entity_candidate", "undeclared_referents"}
-    assert set(call["advice"]) - asked <= skipped
+    assert set(call["advice"]) - asked - {"capture_sweep"} <= skipped  # the door gives the reminder after a pause
     before = [intent["named_before"] for intent in call["made"]["intents"] if "named_before" in intent]
     assert before == [call["named_before"]] or not (before or asked)
 

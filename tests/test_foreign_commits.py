@@ -25,6 +25,7 @@ from test_vault_store_served import worker_writes
 from test_vault_store_write_path import served  # noqa: F401
 
 from evermatter import (
+    capture_sweep,
     due_state,
     due_state_queue,
     find_corpus,
@@ -44,6 +45,7 @@ from evermatter.vault_store import derivation, foreign_commits, read, rederive, 
 from evermatter.vocabulary import registry
 
 PAGE = "Knowledge Base/Notes/Insights/{}.md"
+REFERENCE = memory_refs.memory_ref("00000000-0000-4000-8000-0000000000e1")
 REVISION = "SELECT revision FROM store_mode WHERE id = 1"
 
 
@@ -325,7 +327,9 @@ def test_a_page_that_the_core_created_has_its_question_whose_it_is_opened(follow
 def test_a_name_without_a_page_that_a_core_save_links_is_offered(followed, writer, monkeypatch, linked):  # noqa: F811
     """The core asks nobody whether a name deserves a page, so a question that the door drops is lost, and one without a
     record cannot be dismissed. A page that linked the name before would ask again at each edit. Without a corpus the
-    reply must say that advice is missing, or it passes for one with nothing to ask."""
+    reply must say that advice is missing, or it passes for one with nothing to ask.
+
+    It is the first save after a pause, so the reply reminds, and names what it can. No later save would remind."""
     root, _dropped = followed
     worker_writes(monkeypatch)
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
@@ -338,7 +342,8 @@ def test_a_name_without_a_page_that_a_core_save_links_is_offered(followed, write
     terminal = {"_terminal": "exomem.mutation-terminal", "version": 1, "ok": True, "state": "committed", "path": tide,
                 "leaf_result": {"path": tide, "semantic": {"kept": True}}}
     reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=terminal, intents=[
-        {"wrote": [tide], "created": [], "named_before": ["lantern ferry"] if linked == "before the save too" else []}])
+        {"wrote": [tide], "created": [], "page_ref": REFERENCE,
+         "named_before": ["lantern ferry"] if linked == "before the save too" else []}])
 
     def answered() -> dict:
         writer_lease._ACTIVE_MUTATION_TRACE.set(("a-request", "edit_note", "none"))
@@ -350,6 +355,9 @@ def test_a_name_without_a_page_that_a_core_save_links_is_offered(followed, write
         return run.merged(with_due=True)
 
     given = contextvars.copy_context().run(answered)
+    reminder = given["leaf_result"]["semantic"].pop("capture_sweep")
+    assert (reminder["boundary"], reminder["written_recently"], reminder.get("unpaged_mentions", [])) == (
+        capture_sweep.BOUNDARY_QUIET_INTERVAL, [REFERENCE], ["Lantern ferry"] * (linked != "while no corpus is at hand"))
     offered = given["leaf_result"]["semantic"].pop("undeclared_referents", {"names": []})["names"]
     recorded = [row["family"] for row in review_state.ReviewStateStore(root).load()["surfaced"].values()]
     is_new = linked == "for the first time"

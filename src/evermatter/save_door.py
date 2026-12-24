@@ -109,38 +109,49 @@ def kill(vault_root) -> bool:
 
 
 @dataclass
-class _LinkAdvice:
-    """The advice about a page that the core changed (`write_advice.Advice`): of the names that the page newly links and
-    that no page answers to, and nothing else, which the reply says. About a row it says nothing.
+class _Advice:
+    """The advice about a save of the core (`write_advice.Advice`): the reminder that Python gives with the first save
+    after a pause, and of a page the names that it newly links and that no page answers to. The reply says that the rest
+    is missing.
 
     What the advice stores is no advice. A page that the save created has its question whose it is opened here too.
     """
 
     vault_root: Path
-    path: str
     ref: str | None
+    #: The page, or nothing for a row.
+    path: str = ""
     created: Sequence[str] = ()
     #: What the page linked before the save, or None when the save links no new name of that kind.
     named_before: Sequence[str] | None = None
     owes_due: bool = False
+    #: The pause that this save ended, as `capture_sweep.note_write` tells it.
+    _pause: Any = None
 
     def before(self) -> None:
         from . import capture_sweep
 
-        # The next save's advice counts from this one, and names its page: a unit's reference counts for its page.
-        capture_sweep.note_write(self.vault_root, ref=(self.ref or "").partition("#")[0] or None)
+        self._pause = capture_sweep.note_write(self.vault_root, ref=self.ref)
         for path in self.created:
             _ask_whose(self.vault_root, path)
 
     def inside(self) -> dict[str, Any]:
-        from . import semantic_writes, write_advice
+        from . import call_spans, capture_sweep, find_corpus, semantic_writes, write_advice
 
         blocks: dict[str, Any] = {write_advice.SKIPPED_KEY: True}
-        if self.named_before is None:
+        if self._pause is None and self.named_before is None:
             return blocks
-        corpus = _corpus_at_hand(self.vault_root)
+        corpus = _corpus_at_hand(self.vault_root) if self.path else None
         state = None if corpus is None else corpus.pages.get(self.path)
-        if state is None:
+        if self._pause is not None:
+            page: Any = state
+            if page is None and self.path:
+                # Without a corpus the reminder lists no name without a page, but the page's domains still decide on it.
+                page = find_corpus.parse_page(self.vault_root / self.path, 0, self.vault_root)
+            with call_spans.span("post_commit.capture_sweep"):
+                blocks["capture_sweep"] = capture_sweep.advisory(
+                    self.vault_root, self._pause, page_state=page, corpus=corpus)
+        if state is None or self.named_before is None or write_advice.out_of_time():
             return blocks
         # Of the page before the save the advice reads its links alone.
         before = SimpleNamespace(body_wikilinks=[(name, 0) for name in self.named_before])
@@ -185,36 +196,27 @@ def _page_of(terminal: Mapping[str, Any]) -> str:
 
 def _advised(root: Path, terminal: Mapping[str, Any], said: Mapping[str, Any]) -> dict[str, Any]:
     """The answer of a page's save, with the place that the request's worker puts the advice in."""
-    from . import write_advice
-
     leaf = terminal["leaf_result"]
-    ref = leaf.get("unit_ref") or leaf.get("ref") or leaf.get("new_ref")
-    advice = _LinkAdvice(root, _page_of(terminal), ref, said.get("created", ()), said.get("named_before"))
-    slot = _defer(root, advice)
-    if slot is None or advice.named_before is None:
-        return leaf
-    holder = "creation" if "creation" in leaf else "semantic"
-    return {**leaf, holder: {**leaf[holder], write_advice.SLOT_KEY: slot}}
+    slot = _defer(root, _Advice(
+        root, said.get("page_ref"), _page_of(terminal), said.get("created", ()), said.get("named_before")))
+    holder = next((name for name in ("creation", "semantic") if name in leaf), None)
+    return {**leaf, holder: {**leaf[holder], **slot}} if slot and holder else leaf
 
 
-def _leave_advice_out(root: Path, ref: str | None) -> None:
-    """Give no advice about the row that ``ref`` names."""
-    _defer(root, _LinkAdvice(root, "", ref))
-
-
-def _defer(root: Path, advice: _LinkAdvice) -> str | None:
-    """Leave ``advice`` to the request's worker, and return its place in the answer. Without one only what it stores is
-    done here."""
+def _defer(root: Path, advice: _Advice) -> dict[str, str]:
+    """Leave ``advice`` to the request's worker, and return what marks its place in the answer. Without a worker only
+    what it stores is done, here."""
     from . import write_advice
 
     if (collector := write_advice.current(root)) is None:
         write_advice._guarded("advice before", advice.before)
-        return None
-    return collector.defer(advice)
+        return {}
+    return {write_advice.SLOT_KEY: collector.defer(advice)}
 
 
-def _follow_row(root: Path, leaf: dict[str, Any], collection: str, *, is_advised: bool) -> None:
-    """Follow a saved row of ``collection``, its manifest's path. Python logs a record under that path, and no plan."""
+def _follow_row(root: Path, leaf: dict[str, Any], collection: str, *, is_advised: bool) -> dict[str, Any]:
+    """Follow a saved row of ``collection``, its manifest's path, and return its answer. Python logs a record under that
+    path, and no plan."""
     from . import query_log, structured_collections
     from .collection_store import runtime
 
@@ -224,8 +226,7 @@ def _follow_row(root: Path, leaf: dict[str, Any], collection: str, *, is_advised
         ref = structured_collections.record_ref(leaf["collection_id"], leaf["item_key"])
         query_log.log_write_call(tool="record_memory", written_path=collection, cited_sources=[])
     runtime.wake_store_thread(root)  # its due-state step is due now, and no page of the commit asks for the thread
-    if is_advised:
-        _leave_advice_out(root, ref)
+    return {**leaf, **_defer(root, _Advice(root, ref))} if is_advised else leaf
 
 
 def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
@@ -257,7 +258,8 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
 
         terminal = save_follow_create.follow(root, terminal, said["row_saved"], said["collection_made"])
     elif (collection := said.get("row_saved")) is not None:
-        _follow_row(root, terminal["leaf_result"], collection, is_advised="advice_skipped" in said)
+        terminal["leaf_result"] = _follow_row(
+            root, terminal["leaf_result"], collection, is_advised="advice_skipped" in said)
     elif (trace := writer_lease.active_mutation_trace()) is not None:
         # Python logs a new page and an observation as a write, and an edit of a page's text or fields not.
         logged = said.get("logged") or ({"tool": trace[1], "cited_sources": []} if trace[1] == "observe_memory" else None)

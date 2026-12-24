@@ -34,8 +34,9 @@ A save of the engine carries only a part of the advice that Python gives with a 
 that part too and marks the rest as Python marks advice that ran out of time (`served.advise_as_the_engine`). The
 report names each block that was left out and its steps, neither as equal nor as different. What the advice stores is
 compared: Python's whole advice still runs, so a question that it records as asked is a difference when the engine's
-save records none. Before each save the run also reads the parts of the state that a door keeps, and fails when one of
-them is older than the vault (`evermatter.save_state`).
+save records none. The reminder that Python gives with the first save after half an hour without one is compared too: the
+run puts such a pause before each case, and one after every five steps of it. Before each save the run also reads the
+parts of the state that a door keeps, and fails when one of them is older than the vault (`evermatter.save_state`).
 
 A new vault keeps its pages at its root, and an older one in a folder inside, which changes how a page is named and
 linked. A run therefore builds and judges each fixture in both layouts, at the same time, and prints one line for each.

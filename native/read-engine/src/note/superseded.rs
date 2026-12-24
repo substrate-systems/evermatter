@@ -165,7 +165,7 @@ impl Save<'_> {
         };
         let answer = saved.terminal(&Route::Known(draft.route.as_ref()))?;
         let moved = if draft.basis.is_empty() { J::Null } else { saved.terminal(&Route::Moved)? };
-        let mut intents = intents(&ADVICE_SKIPPED, draft.named_before);
+        let mut intents = intents(&ADVICE_SKIPPED, &draft.side, draft.named_before);
         let logged = J::obj([("tool", J::str(LOGGED)), ("cited_sources", texts(&draft.call.cited))]);
         intents.push(J::obj([("logged", logged)]));
         let basis = draft.basis;
