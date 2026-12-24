@@ -1,8 +1,8 @@
 """Hunt for a wrong answer of the read engine to `inspect_source_url`: which Sources hold one web address or one file.
 
 Python is the oracle. For the same store and the same call the engine gives Python's reply byte for byte, or it refuses
-by a name and Python answers. Each other test here shows one real difference and fails until it is repaired. The last one
-asks both sides about random stores, which leave those known shapes out. A longer hunt:
+by a name and Python answers. Each other test here holds one difference that a hunt found and that is repaired. The last
+one asks both sides about random stores. A longer hunt:
 
     EVERMATTER_HUNT_SEED=7 EVERMATTER_HUNT_ROUNDS=60 pytest -p conftest native/test_hunt_Q6.py -k random
 """
@@ -244,16 +244,13 @@ class Store:
         return self.one("{}", "{}", "{}", "'{}'", '"{}"', "[{}]", "{{a: {}}}", "|\n  {}", ">-\n  {}").format(text)
 
     def address(self) -> str:
-        """A random address. One whose canonical form has another canonical form is a known difference."""
-        while True:
-            url = "".join(map(self.random.choice, PARTS))
-            form = duplicates.canonical_url(url)
-            if form is None or duplicates.canonical_url(form) == form:
-                return url
+        """A random address, one in some whose canonical form has another canonical form too."""
+        return "".join(map(self.random.choice, PARTS))
 
     def folder(self) -> str:
         if self.paths and self.rare(0.04):
-            return f"{self.random.choice(self.paths).removesuffix('.md')}.frames"
+            above, _, name = self.random.choice(self.paths).removesuffix(".md").rpartition("/")
+            return f"{above}/{self.one('', '', '.')}{name}{self.one('.frames', '.parts')}"
         below = self.random.choices(
             ["Sources/Harbour Session", "Sources", "Sources/Harbour Session/Old Works", "Evidence/harbour/works", "Notes/Insights",
              "Sources/_archive", "Sources/plans.asice.documents"], [60, 8, 12, 6, 6, 4, 1])[0]

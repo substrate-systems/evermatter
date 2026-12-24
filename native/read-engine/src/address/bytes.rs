@@ -32,7 +32,7 @@ impl Lookup<'_> {
     /// `duplicates.original_recorded` for the original of the page at `page`. An original that is not simply there can be
     /// in shared storage, moved away or lost, and only Python can tell these apart.
     fn recorded(&self, page: &str, original: &str) -> Result<bool, Reason> {
-        if !plain_path(original) {
+        if !plain_path(original) || original.to_lowercase().ends_with(&self.state.relations_suffix) {
             return Err(Reason::PageUnported);
         }
         // An original outside the page's own folder is some other file.

@@ -65,6 +65,7 @@ def address_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
         "catalogue_schema": str(lexstore.SCHEMA_VERSION),
         "sources": duplicates.SOURCES,
         "protected_prefix": raw_protection.PREFIX,
+        "relations_suffix": reserved_paths.RELATIONS_FILE_SUFFIX,
         "capture_heading": source_coverage.CAPTURE_HEADING,
         "retired": _retired(),
         "full_texts": _full_texts(),

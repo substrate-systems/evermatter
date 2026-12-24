@@ -39,6 +39,8 @@ struct State {
     sources: String,
     /// `raw_protection.PREFIX`: the start of the name of a file or a folder that raw protection marks.
     protected_prefix: String,
+    /// `reserved_paths.RELATIONS_FILE_SUFFIX`: the end of the only reserved file name that has no dot in front.
+    relations_suffix: String,
     /// `source_coverage.CAPTURE_HEADING`.
     capture_heading: String,
     /// The statuses of a page that is a retired copy, so it holds nothing.
@@ -93,7 +95,13 @@ fn arguments(args: &Value) -> Result<(String, Option<String>), Reason> {
         }
     }
     let asked = asked.filter(|asked| asked.chars().count() <= MAX_URL_CHARS).ok_or(Reason::ArgsUnported)?;
-    Ok((url::canonical_url(asked).ok().flatten().ok_or(Reason::ArgsUnported)?, sha256))
+    let canonical = |url: &str| url::canonical_url(url).ok().flatten().ok_or(Reason::ArgsUnported);
+    let url = canonical(asked)?;
+    // Python takes the form twice. A space that stood before a fragment goes only the second time.
+    if canonical(&url)? != url {
+        return Err(Reason::ArgsUnported);
+    }
+    Ok((url, sha256))
 }
 
 /// The vault answers from its store, in one of the two layouts, and the worker can hold its files.
@@ -384,8 +392,8 @@ fn plain_path(path: &str) -> bool {
     };
     let plain = |name: &str| {
         !name.is_empty()
-            && !name.starts_with(['.', ' '])
-            && !name.ends_with(['.', ' '])
+            && !name.starts_with(|c: char| c == '.' || c.is_whitespace())
+            && !name.ends_with(|c: char| c == '.' || c.is_whitespace())
             && !name.contains(|c: char| c.is_control() || matches!(c, '\\' | ':'))
             && !quoted(name.as_bytes())
     };
