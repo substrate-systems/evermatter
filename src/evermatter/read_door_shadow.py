@@ -19,6 +19,10 @@ A change of the store between the two reads explains a difference as well as a f
 between them, which each process tells the caller of. Both then read once more, and the result of that takes the first
 one's place (``settled``). A governance difference counts at once: no change excuses it.
 
+After a save the worker serves the map of an earlier build until its next one is ready, and the engine reads the rows as
+they stand. That excuses nothing: a difference beside such a map only waits (``WORKER_BEHIND``). The worker answers once
+more without that map, and the engine's first reply is compared with that answer, whole and by the rules of any other pair.
+
 Some differences have a cause that is no fault of the engine: a worker without a list of the vault's titles, a cut to
 the caller's size, a search that was cut short. Such an excuse takes out of the comparison only the fields that its cause
 explains, and the rest is compared. The pages that the engine names are judged on the whole replies, before any excuse.
@@ -113,14 +117,17 @@ _ENTRY = ("unit_ref", "path", "ref", "target_ref")  # nosemgrep: ep-word-set -- 
 #: differ only in their leads, when the worker could not choose or complete its own (``read_door.COLD_LEADS``). The copy
 #: that asks again is told nothing once, and neither is the worker.
 TOLD_APART = "told_apart"
-#: Those of them after which both read once more.
-_ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, TOLD_APART)
+#: The verdict on two recalls that differ while the worker served the map of an earlier build (``read_door.BEHIND``). It
+#: stands only when the worker could not answer without that map either.
+WORKER_BEHIND = "worker_behind"
+#: Those of them after which a second read decides.
+_ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, TOLD_APART, WORKER_BEHIND)
 #: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files, and on a recall
 #: whose worker had no current list of titles and so quoted no line of a linked page: no fault of the engine, and no
 #: comparison either.
 WORKER_WARMING = "worker_warming"
-#: The classes that name an excuse beside a difference that it does not explain. None forbids a switch by itself.
-_EXCUSES = (read_door.COLD_TITLES, WORKER_WARMING, TOLD_APART, WORKER_CUT)
+#: The classes that name another verdict beside a difference that it does not explain. None forbids a switch by itself.
+_EXCUSES = (read_door.COLD_TITLES, WORKER_WARMING, TOLD_APART, WORKER_CUT, WORKER_BEHIND)
 #: What such a worker says in place of the list. No other key stands beside the state.
 _NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
 #: The fields of a skill's block that such a worker has no answer for.
@@ -136,7 +143,7 @@ _NOT_COMPARED = "not_compared:"
 #: The marks that say what a release or a cut took out of a reply, and nothing of what the read leaves to record.
 _NO_RECORD = tuple(f"{kind}:" for kind in (read_door.WITHHELD, read_door.FILTERED, read_door.CUT_OUT))
 #: The marks of a worker that say why its reply is no measure of a part of the engine's.
-_REASONS = (read_door.COLD_TITLES, read_door.COLD_LEADS, read_door.CUT_SEARCH)
+_REASONS = (read_door.COLD_TITLES, read_door.COLD_LEADS, read_door.CUT_SEARCH, read_door.BEHIND)
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS reads (
@@ -330,16 +337,18 @@ def _omitted(recall: dict[str, Any]) -> list[str]:
     return recall.get(OMITTED) or []
 
 
-def _in_both(mine: Any, its: Any, *, entry: bool = False) -> tuple[Any, Any]:
+def _in_both(mine: Any, its: Any, *, entry: bool = False, whole: bool = False) -> tuple[Any, Any]:
     """What both replies state of each entry that both hold. No cut explains a difference in that: it takes an entry away
-    and never makes it say something else."""
+    and never makes it say something else. A pointer to a picture counts ``whole``: its page alone decides what it says."""
     if isinstance(mine, dict) and isinstance(its, dict):
-        pairs = {key: (value, its[key]) if entry and _stated(key, value) and _stated(key, its[key]) else _in_both(value, its[key])
+        pairs = {key: (value, its[key]) if entry and _stated(key, value) and _stated(key, its[key])
+                 else _in_both(value, its[key], whole=key == "pictures")
                  for key, value in mine.items() if key in its}
         return {key: ours for key, (ours, _) in pairs.items()}, {key: theirs for key, (_, theirs) in pairs.items()}
     if isinstance(mine, list) and isinstance(its, list):
         held = {name: one for one in its if (name := _entry(one)) is not None}
-        found = [_in_both(one, held[name], entry=True) for one in mine if (name := _entry(one)) in held]
+        found = [(one, held[name]) if whole else _in_both(one, held[name], entry=True)
+                 for one in mine if (name := _entry(one)) in held]
         return [ours for ours, _ in found], [theirs for _, theirs in found]
     return None, None
 
@@ -381,11 +390,11 @@ def _stated(key: str, value: Any) -> bool:
     return plain and (key in reply_judge.TRUTH_FIELDS or reply_judge.names_a_page(key))
 
 
-def _beyond(its: Any, carried: Any, left: list[str] | None) -> bool:
-    """Whether the engine names a page that ``carried`` does not. The marks of the worker (``left``) say which pages a cut
+def _beyond(its: Any, carried: Any, left: list[str] | None) -> list[str]:
+    """The pages that the engine names and ``carried`` does not. The marks of the worker (``left``) say which pages a cut
     to a size took out of its recall."""
-    return any(read_door.mark({"kind": read_door.CUT_OUT, "name": name}) not in (left or ())
-               for name in reply_judge.only_named(its, carried))
+    return [name for name in reply_judge.only_named(its, carried)
+            if read_door.mark({"kind": read_door.CUT_OUT, "name": name}) not in (left or ())]
 
 
 def _differences(mine: Any, its: Any, left: list[str] | None = None, kept: list[str] | None = None) -> list[str]:
@@ -425,8 +434,22 @@ def handed_back(worker: bytes, left: list[str] | None, kept_back: dict[str, str]
     return _unavailable(Answer.read(worker)) or Compared(ONLY_THE_DOOR, tuple(dict.fromkeys(alone))) if alone else None
 
 
+def notices(mine: Any, its: Any) -> str | None:
+    """How two replies tell of failed saves differently, if they do. Each process looks them up for itself, at its own
+    moment and within its own time."""
+    if not (isinstance(mine, dict) and isinstance(its, dict)) or mine.get(NOTICE_KEY) == its.get(NOTICE_KEY):
+        return None
+    return NOTICE_UNKNOWN if agree(mine.get(NOTICE_KEY), its.get(NOTICE_KEY)) is None else NOTICE_DIFFERED
+
+
+def told_of_saves(worker: bytes, door: bytes | None) -> str | None:
+    """``notices`` for two MCP replies. Without one of the door's nobody knows."""
+    return NOTICE_UNKNOWN if door is None else notices(Answer.read(worker).result, Answer.read(door).result)
+
+
 def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | None = None,
-            kept_back: dict[str, str] | None = None, *, recall: bool = False) -> Compared:
+            kept_back: dict[str, str] | None = None, *, recall: bool = False,
+            lets_go: Callable[[str], bool] | None = None) -> Compared:
     """The judge's verdict on two MCP replies to one request, a ``recall`` or a read.
 
     ``marks`` is what the two reads leave to record, or None when the worker cannot say. ``kept_back`` is what the
@@ -434,6 +457,9 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     marks or a change of the store make of it, ``settled`` says.
 
     An excuse takes the fields that it explains out of both replies. Its name is the verdict only when the rest is equal.
+
+    A recall that the worker answered from an earlier map decides nothing when it differs (``WORKER_BEHIND``). Only a page
+    that the door's own release check did not let go (``lets_go``), or that only the door kept back, counts at once.
     """
     ours, theirs = Answer.read(worker), Answer.read(door)
     if unavailable := _unavailable(ours):
@@ -443,12 +469,9 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     known = None if marks is None else marks[0]
     # Each process writes its rows in its own order.
     left, kept = (sorted(mark for mark in found if not mark.startswith(_NO_RECORD)) for found in marks or ([], []))
-    cold, led, short = (both and read_door.mark({"kind": kind}) in left for kind in _REASONS)
+    cold, led, short, behind = (both and read_door.mark({"kind": kind}) in left for kind in _REASONS)
     left = [mark for mark in left if not mark.startswith(tuple(f"{kind}:" for kind in _REASONS))]
-    # Each process looks up the failed saves for itself, at its own moment and within its own time.
-    notice = None
-    if both and mine.get(NOTICE_KEY) != its.get(NOTICE_KEY):
-        notice = NOTICE_UNKNOWN if agree(mine.get(NOTICE_KEY), its.get(NOTICE_KEY)) is None else NOTICE_DIFFERED
+    if (notice := notices(mine, its)) is not None:
         mine, its = ({name: value for name, value in reply.items() if name != NOTICE_KEY} for reply in (mine, its))
     apart, uneven, more = [], False, []
     if both and recall:
@@ -468,7 +491,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         # A worker that lost its marks cannot say which pages its cut took out, only from which blocks.
         beside = (*beside, *_omitted(mine))
     alone = _alone(kept_back or {}, known)
-    beyond = bool(alone) or _beyond([its, *more], [ours.result, *(its[name] for name in beside if name in its)], known)
+    beyond = _beyond([its, *more], [ours.result, *(its[name] for name in beside if name in its)], known)
 
     excused: dict[str, list[str]] = {WORKER_WARMING: warming} if warming else {}
     quotes: list[str] = []
@@ -505,7 +528,9 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         found.append(f"$.refused.{ours.refused}:{'missing' if theirs.refused is None else 'value'}")
     elif ours.refused is None:
         found += _differences(ours.around, theirs.around)
-    if classes := [*([reply_judge.GOVERNANCE] if beyond else ()), *found, *alone]:
+    if behind and recall and (found or beyond) and not alone and all(map(lets_go or (lambda _name: False), beyond)):
+        return Compared(WORKER_BEHIND, tuple(dict.fromkeys([*found, *excused, *apart])), notice)
+    if classes := [*([reply_judge.GOVERNANCE] if beyond or alone else ()), *found, *alone]:
         return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *apart])), notice)
     explained = [cls for classes in excused.values() for cls in classes]
     return Compared(next(iter(excused), "same"), tuple(dict.fromkeys([*explained, *apart])), notice)
@@ -513,18 +538,18 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
 
 def settled(compared: Compared, *, moved: bool, marked: bool, again: bool) -> Compared:
     """What one read counts as: whether the store ``moved`` between the two reads, whether what both leave to record was
-    compared (``marked``), and whether this is the read asked ``again``.
+    compared (``marked``), and whether both processes were asked for this ``again``.
 
-    A difference that something else explains is no comparison, unless the caller may not see what the engine sent. Two
-    notices of failed saves that differ are a difference once both were asked twice, whatever else explains the rest of the
-    reply. Beside another difference nobody is asked again: that one counts by itself. A process that had no time to count
-    or to name the saves is no comparison, however often. Unknown marks explain no difference: they only keep equal replies
-    from counting as equal.
+    A difference that something else explains is no comparison, unless the caller may not see what the engine sent. After a
+    change of the store both read once more, also when the worker's map was an earlier one. Two notices of failed saves that
+    differ are a difference once both were asked twice, whatever else explains the rest of the reply. Beside another
+    difference nobody is asked again: that one counts by itself. A process that had no time to count or to name the saves is
+    no comparison, however often. Unknown marks explain no difference: they only keep equal replies from counting as equal.
     """
     verdict, classes, notice = compared.verdict, compared.classes, compared.notice
-    if reply_judge.GOVERNANCE in classes or verdict not in JUDGED and notice is None:
+    if reply_judge.GOVERNANCE in classes or verdict not in (*JUDGED, WORKER_BEHIND) and notice is None:
         return compared
-    if moved and (notice or verdict == "differs"):
+    if moved and (notice or verdict in ("differs", WORKER_BEHIND)):
         return Compared(STORE_MOVED, classes)
     if notice and verdict != "differs" and (notice == NOTICE_UNKNOWN or not again):
         return Compared(notice, classes)
@@ -540,7 +565,7 @@ def worth_repeating(compared: Compared) -> bool:
 
 
 def asks_again(compared: Compared) -> bool:
-    """Whether both read once more, so that what lay between the first two reads no longer explains anything."""
+    """Whether a second read decides, so that what lay between the first two no longer explains anything."""
     return compared.verdict in _ASKED_AGAIN
 
 

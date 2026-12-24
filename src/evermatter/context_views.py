@@ -59,6 +59,7 @@ from . import (
     plan_row_release,
     project_keys,
     published_admission,
+    read_door,
     request_budget,
     skills_context,
     source_corrections,
@@ -1393,24 +1394,28 @@ def _served_map(
 
     An owner's request serves the map built for its exact key. When the key differs and a background pass is
     to rebuild it (`deferring`), the earlier build is served `stale` and that pass is scheduled.
+
+    A read that only measures (`read_door.asked_anew`) takes no earlier build that it can do without: it builds
+    the map from the sidecars, and leaves what is held, asked for and scheduled as it was.
     """
     catalogue, caller = prepared.catalogue, prepared.caller
     assert catalogue is not None
     index_generation = metadata.get("index_generation")
     exact = None if family is None else _exact_key(prepared, freshness_key, index_generation, metadata["conventions_hash"])
-    held = None
+    held, anew = None, read_door.asked_anew()
     if family is not None:
         asker = _Asker(caller, purpose, map_chars, principal_module.effective_principal())
         with _OWNER_MAPS_LOCK:
             held = _OWNER_MAPS.get(family)
             if held is not None:
                 _OWNER_MAPS.move_to_end(family)
-            _ASKERS[family] = asker
-            _ASKERS.move_to_end(family)
-            while len(_ASKERS) > CACHE_SIZE:
-                _ASKERS.popitem(last=False)
+            if not anew:
+                _ASKERS[family] = asker
+                _ASKERS.move_to_end(family)
+                while len(_ASKERS) > CACHE_SIZE:
+                    _ASKERS.popitem(last=False)
     hit = held is not None and held[0] == exact
-    stale = held is not None and not hit and deferring
+    stale = held is not None and not hit and deferring and not anew
     with find_types.timing_span(timings, "working_set.map", source="cache" if held and (hit or stale) else "computed"):
         if held is not None and (hit or stale):
             owner = held[1].speaking(source_corrections.silence(prepared.root))
@@ -1422,7 +1427,8 @@ def _served_map(
                 # the build to the vault's background pass. An earlier build is served `stale` meanwhile; with
                 # none, the request abstains (`unavailable`), as any activation stage that runs out of budget does.
                 # With no earlier build, the request abstains until the map exists: build it without waiting.
-                _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family, cold=held is None)
+                if not anew:
+                    _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family, cold=held is None)
                 if held is None:
                     raise
                 stale = True
@@ -1438,7 +1444,7 @@ def _served_map(
                 owner, prepared, map_chars, graph=graph, timings=timings,
                 source="cache" if hit or stale else "computed",
             )
-    if family is not None and exact is not None:
+    if family is not None and exact is not None and not anew:
         if held is not None and (hit or stale):
             # More states were read, or pages that moved were read again: publish a copy that holds them, unless the
             # entry has moved on. It stays under the key it was built for, so a stale build is still rebuilt.
@@ -1448,7 +1454,7 @@ def _served_map(
                         _OWNER_MAPS[family] = (held[0], owner)
         elif compiled.view.state_available and catalogue.token() == exact[0]:
             _publish(family, exact, owner)
-    if deferring and not hit:
+    if deferring and not hit and not anew:
         _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family)
     return compiled, owner if stale else None
 
@@ -1980,6 +1986,7 @@ def _activation_packet(
                     index_generation=built_from.index_generation, freshness_key=built_from.freshness_key,
                     index_stale=True,
                 )
+                read_door.left_behind()
             view = compiled.view
         metadata["map_generation"] = view.generation
         # Bind terminal restoration to the public limit; material space already excludes reserved prose.

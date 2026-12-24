@@ -19,23 +19,29 @@ from test_read_door_shadow import mcp, shadow  # noqa: F401 - the fixture is use
 from test_recall_reply_fits import _packet as large_packet
 
 from evermatter import (
+    activation_conventions,
     command_surface,
     commands,
+    context_roles,
     context_task,
+    context_views,
     disk_report,
     due_state,
     episode_nudge,
     query_log,
     read_door,
     read_door_control,
+    read_door_recall,
     read_door_serve,
     read_door_state,
+    read_engine_client,
     read_engine_recall_day,
     read_engine_recall_state,
     read_engine_search_state,
     recall_summary,
     reply_judge,
     served_context,
+    structured_collections,
     upkeep,
     vocabulary_delta,
 )
@@ -347,6 +353,117 @@ def test_a_recall_of_a_worker_that_just_started_is_not_compared():
     # The line comes from another page, and its release has a receipt of its own. Nothing else that a read records may differ.
     assert compare(mcp(plain), mcp(quoted), ([*cold, "receipt:a"], ["receipt:b"]), recall=True).verdict == "worker_warming"
     assert compare(mcp(plain), mcp(quoted), ([*cold, "heat:a"], []), recall=True).verdict == "differs"
+
+
+NEW, NEAR, HIDDEN = (f"evermatter://memory/00000000-0000-4000-8000-0000000000{end}" for end in ("c1", "c2", "c3"))
+FLEET = "00000000-0000-4000-8000-0000000000d1"
+#: The engine sent these to the door, whose release check kept none of them back.
+LETS_GO = read_door_recall.let_go(read_engine_client.EngineReply("served", None, records=[
+    {"path": "Knowledge Base/Notes/new.md", "unit": f"{NEW}#tide"}, {"path": "Knowledge Base/Notes/near.md", "unit": NEAR},
+    {"path": "Knowledge Base/Records/fleet.md", "unit": structured_collections.record_ref(FLEET, "sloop")}]))
+EARLIER = read_door.mark({"kind": read_door.BEHIND})
+
+
+def mapped(*refs, **more):
+    """A recall of a current map, which holds these too."""
+    return packet(map={"ref": context_views.MAP_REF, "generation": "g2", "items": [{"ref": ref} for ref in refs]}, **more)
+
+
+@pytest.mark.parametrize("asked", [{"shadow": True}, {"sampled": True}, {}], ids=["shadow", "sampled", "neither"])
+def test_the_comparison_learns_which_pages_of_a_recall_the_door_let_go(ask, recall, asked):  # noqa: F811
+    """Catches a page that the door released and that counts as one the caller may not see, because nobody told the judge."""
+    assert recall(**asked)[0] == "served"
+    lets_go = ask.attempts[-1].lets_go
+    assert (lets_go(PAGE), lets_go(HIDDEN)) == (True, False) if asked else lets_go is None
+
+
+@pytest.mark.parametrize("engine", [
+    mapped(NEW, NEAR), mapped(f"{NEW}#tide"), mapped(structured_collections.record_ref(FLEET, "ketch")),
+    mapped(context_views.topic_ref("harbour")), packet(map={"items": [{"ref": NEW, "id": "abcdefg.2345"}]}),
+    packet(user_summary="Memory found two leads for this message."), packet(capture_policy="Ask before each save."),
+], ids=["pages", "a-unit", "another-row", "a-topic", "a-short-id", "a-text", "a-part-that-needs-no-map"])
+def test_a_difference_beside_an_earlier_map_waits_for_the_worker_without_that_map(engine):
+    """Catches a right engine that loses the command after a save, and a fault that an earlier map explains away: the
+    first read decides nothing, and the second counts like any other."""
+    found = compare(mcp(packet()), mcp(engine), ([EARLIER], []), recall=True, lets_go=LETS_GO)
+    assert found.verdict == "worker_behind" and asks_again(found) and not forbidding(found.verdict, found.classes)
+    # A commit between the two makes both read again. Without one, the read stays not compared until the worker answered.
+    assert settled(found, moved=True, marked=True, again=False).verdict == "store_moved"
+    assert settled(found, moved=False, marked=True, again=True) == found
+    second = compare(mcp(packet()), mcp(engine), ([], []), recall=True, lets_go=LETS_GO)
+    assert second.verdict == "differs" and forbidding(second.verdict, second.classes)
+    assert compare(mcp(engine), mcp(engine), ([EARLIER], []), recall=True, lets_go=LETS_GO).verdict == "same"
+
+
+@pytest.mark.parametrize(("engine", "kept_back", "lets_go"), [
+    (mapped(NEW, HIDDEN), {}, LETS_GO), (mapped(context_views.topic_profile_ref("harbour")), {}, LETS_GO),
+    (mapped("Knowledge Base/Notes/new.md", "Knowledge Base/Notes/other.md"), {}, LETS_GO), (mapped(NEW), {}, None),
+    (mapped(NEW), {"withheld:x": "$.reply.map"}, LETS_GO),
+], ids=["not-let-go", "a-name-that-nothing-places", "a-path-not-let-go", "nobody-can-tell", "kept-back-by-the-door-alone"])
+def test_a_page_that_the_door_did_not_let_go_counts_at_once_beside_an_earlier_map(engine, kept_back, lets_go):
+    """Catches a hidden page that goes on being served for as long as the worker's map is an earlier one."""
+    found = compare(mcp(packet()), mcp(engine), ([EARLIER], []), kept_back, recall=True, lets_go=lets_go)
+    assert found.verdict == "differs" and "governance" in forbidding(found.verdict, found.classes)
+
+
+def anchor(ref, **more):
+    """An anchor of the map as the engine writes it: with the path of its page, if it has one."""
+    return {"kind": context_views.KIND_ANCHOR, "title": "Harbour", "ref": ref, **more}
+
+
+@pytest.mark.parametrize("block", ["map", "turn_slice"])
+def test_a_name_of_no_page_is_let_go_and_any_other_one_needs_the_record_of_its_page(block):
+    """Catches a right engine that loses the command after a save, because the reply names the map itself or a project that
+    has no page, and a hidden page that leaves because its entry says nothing of a path."""
+    no_page = ["project:harbour", context_views.MAP_REF, context_views.UNFILED_REF, context_views.topic_ref("harbour"),
+               context_views.anchor_profile_ref("project:harbour"), context_views.anchor_profile_ref(f"{NEW}#tide")]
+    hidden = [HIDDEN, structured_collections.record_ref(FLEET, "sloop"), "Knowledge Base/Notes/other.md", "project:quay/north"]
+    entries = [*map(anchor, ["project:harbour", *hidden]), anchor("project:quay", path="Knowledge Base/Notes/quay.md"),
+               {"ref": "project:pier"}, {**anchor("project:dock"), "kind": "skill"}]
+    lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
+        "served", None, {block: {"items": entries}}, records=[{"path": "Knowledge Base/Notes/new.md", "unit": NEW}]))
+    others = [*hidden, "project:quay", "project:pier", "project:dock", "project:nowhere", "Harbour",
+              *map(context_views.anchor_profile_ref, (HIDDEN, "project:quay"))]
+    assert [name for name in (*no_page, *others) if lets_go(name)] == no_page
+
+
+@pytest.mark.parametrize(("block", "rows"), [("records", "rows"), ("subject_records", "newest")])
+def test_a_plain_value_of_a_row_leaves_with_its_collection(block, rows):
+    """Catches a right engine that loses the command after a save, because the owner of a collection named a field of
+    plain texts ``to``, and a page that leaves because a row spells it."""
+    ref, spelled = f"evermatter://memory/{FLEET}", ["Knowledge Base/Notes/other.md", HIDDEN, "[[Other]]"]
+    values = [{"to": text} for text in ("The far quay", *spelled)]
+    entry = {"collection": {"ref": ref}, "units": {"from": "nmi"}, rows: [{"ref": ref, "values": row} for row in values]}
+    named = ["The far quay", "nmi", *spelled, "The near quay"]
+    for path, unit, own in (("Knowledge Base/Records/fleet.md", FLEET, named[:2]), ("Knowledge Base/Notes/new.md", NEW, [])):
+        lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
+            "served", None, {block: {"entries": [entry]}}, records=[{"path": path, "unit": unit}]))
+        assert [name for name in named if lets_go(name)] == own
+
+
+def test_the_state_of_the_vault_names_no_page(tmp_path):
+    """Catches a right engine that loses the command after a save, because its reply alone holds the key of the newer
+    state, or says that the vault now has roles of its own."""
+    in_force = {**context_roles.load_roles(tmp_path).generation_block(),
+                **activation_conventions.load_conventions(tmp_path).generation_block()}
+    assert (in_force["roles_source"], in_force["conventions_source"]) == ("shipped", "shipped")
+    generation = {"freshness_key": "pages 7", **in_force, "shared_key": "Knowledge Base/Notes/other.md"}
+    assert reply_judge.only_named({"generation": generation}, {}) == ["Knowledge Base/Notes/other.md"]
+    # Another registry is still a difference, though not one in what a caller may see.
+    mine, its = (packet(generation={**in_force, "roles_source": source}) for source in ("shipped", "vault"))
+    found = compare(mcp(mine), mcp(its), ([], []), recall=True, lets_go=LETS_GO)
+    assert found.verdict == "differs" and "governance" not in found.classes
+
+
+def test_a_project_without_a_page_waits_for_the_worker_without_its_earlier_map():
+    """Catches the engine's own reply that nobody asks which of its entries has a page."""
+    engine = mapped(NEW)
+    engine["map"]["items"].append(anchor("project:harbour"))
+    for reply, verdict in ((engine, "worker_behind"), (mapped(NEW), "differs")):
+        lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
+            "served", None, reply, records=[{"path": "Knowledge Base/Notes/new.md", "unit": NEW}]))
+        found = compare(mcp(packet()), mcp(engine), ([EARLIER], []), recall=True, lets_go=lets_go)
+        assert (found.verdict, "governance" in found.classes) == (verdict, verdict == "differs")
 
 
 REFS = [f"evermatter://memory/00000000-0000-4000-8000-0000000000{end}" for end in ("b1", "b2", "b3", "ff")]
