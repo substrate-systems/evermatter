@@ -756,13 +756,19 @@ def test_a_save_queued_on_an_unread_claim_runs_only_if_that_claim_holds_no_save(
     if meanwhile == "the_key_has_other_arguments":
         assert settled["error"]["code"] == "IDEMPOTENCY_KEY_REUSED", settled
         return
-    if not copies:
-        # Nobody knows what the stopped run saved, so nothing repeats it by itself; the sender's next call does.
+    if copies:
+        _send(observe, vault, keyed)
+    else:
+        # Nobody knows what the stopped run saved, so nothing repeats it by itself; the sender's next call does. The
+        # key still says so: the answer of that call must not deny a save that may stand on the page.
         assert settled["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN", settled
-    answer = _send(observe, vault, keyed)
+        with _Hold(holder, vault):
+            assert _send(_command("remember"), vault, _remember_kwargs(vault, 73))["state"] == "queued"
+            answer = _send(observe, vault, keyed)
+        assert answer["state"] == "queued" and answer["committed"] is None, answer
+        settled = _wait_for_state(vault, answer["queued_write"]["ref"], "applied")
+        assert "twice" in json.dumps(settled), settled
     assert _times_on_its_page(vault, _REMARK) == 1
-    if not copies:
-        assert "twice" in json.dumps(answer), answer
 
 
 @pytest.mark.parametrize(("age", "waits", "gone", "copies"), [
