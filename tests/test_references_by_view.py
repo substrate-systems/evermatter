@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import quote
 
 import pytest
+from _hidden_by import hidden_by as hidden_by
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import page_bytes
 from _vault_backend import vault_backend as vault_backend
@@ -27,9 +28,9 @@ from test_derived_identifier_egress import (
     _page,
     _principal,
     _text,
+    _twins,
     _writer,
 )
-from test_derived_identifier_egress import _twins as _governed_twins
 from test_derived_identifier_egress import granted_writer as granted_writer
 
 from evermatter import commands, extraction_parts, find, page_ids, page_names
@@ -67,27 +68,14 @@ FORMS = (
 )
 NAME, SPACED = "quiet-otter", "quiet plan for spring"
 _TOLD = ("quiet", "otter", "spring", "Hidden Draft", _ID)
-_SECRET = _page("Hidden Draft", "Withheld body text.", type="insight", title="Hidden Draft", exomem_id=_ID)
+#: The hidden pages link the visible page `lonely`, by its name and by its path, so a reader of its links can tell them.
+_SECRET = _page("Hidden Draft", "Withheld body text on [[lonely]].\n\n- [decision] hold [[lonely]]\n\n"
+                "## Relations\n\n- supports [[Notes/lonely]]", type="insight", title="Hidden Draft", exomem_id=_ID)
 WITHHELD = {
-    f"{WITHHELD_DIR}/{NAME}.md": _SECRET, f"{WITHHELD_DIR}/{SPACED}.md": _page("Spaced", "Withheld body text.", type="insight"),
+    f"{WITHHELD_DIR}/{NAME}.md": _SECRET,
+    f"{WITHHELD_DIR}/{SPACED}.md": _page("Spaced", "Withheld body text on [[Notes/lonely]].", type="insight"),
     f"{WITHHELD_DIR}/{NAME}.png": "picture", f"{WITHHELD_DIR}/{SPACED}.png": "picture",
 }
-
-
-#: What hides the folder of the withheld pages: a rule for this caller, or `_access.yaml` for every caller.
-_HIDDEN_BY = "rule"
-
-
-@pytest.fixture(autouse=True, params=["rule", "excluded"])
-def hidden_by(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
-    monkeypatch.setitem(globals(), "_HIDDEN_BY", request.param)
-    return request.param
-
-
-def _twins(tmp_path: Path, base: dict[str, str], withheld: dict[str, str], audience: str, scope: str | None = None) -> dict[str, Path]:
-    if _HIDDEN_BY == "excluded" and scope is None:  # The vault keeps a rule, for another folder.
-        base, scope = {**base, "Knowledge Base/_access.yaml": "excluded:\n  - Notes/Withheld\n"}, "Notes/Sealed/**"
-    return _governed_twins(tmp_path, base, withheld, audience, scope or "Notes/Withheld/**")
 
 
 def _forms() -> list[str]:

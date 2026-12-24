@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from _hidden_by import hidden_by as hidden_by
 from test_adoption_proposals import (
     _applied_run,
     _imported_paths,

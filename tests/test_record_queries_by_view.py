@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 import test_records_title_lookup as titles
+from _hidden_by import hidden_by as hidden_by
+from _hidden_by import rule_globs
 from test_collection_rollups import manifest
 from test_collection_store_derived import DERIVED, finish
 from test_collection_store_derived import derived as derived  # noqa: F401
@@ -54,6 +56,11 @@ def _shown(reply) -> Any:
     return [_shown(value) for value in reply] if isinstance(reply, list) else reply
 
 
+def _hide(root: Path, *globs: str, places: tuple[str, ...] = ()) -> None:
+    write_scope(root, paths='", "'.join(rule_globs(root, *globs, places=places)))
+    write_rule(root, ceiling=0)
+
+
 def _page(root: Path, name: str) -> None:
     page = root / "Knowledge Base/Notes" / name
     page.parent.mkdir(parents=True, exist_ok=True)
@@ -70,8 +77,7 @@ def noted(store):  # noqa: F811
             store.append_record(CID, item={"id": name, "note": note},
                                 item_key=f"00000000-0000-4000-8000-0000000000e{number}", why="record")
     _page(store.root, "lonely.md")  # A path counts from a folder that the caller can see.
-    write_scope(store.root, paths="Notes/Withheld/**")
-    write_rule(store.root, ceiling=0)
+    _hide(store.root, "Notes/Withheld/**")
     return store
 
 
@@ -189,8 +195,7 @@ def test_an_exact_title_that_names_a_hidden_page_finds_no_row(store):  # noqa: F
         titles.add(store, CID, "First", TEXTS["r1"])
         titles.add(store, CID, "Second", TEXTS["r3"])
     _page(store.root, "Withheld/quiet-otter.md")
-    write_scope(store.root, paths="Notes/Withheld/**")
-    write_rule(store.root, ceiling=0)
+    _hide(store.root, "Notes/Withheld/**")
     found = [len(titles.lookup(store, who=who, title=title)["matches"])
              for who in (OWNER, _external()) for title in (TEXTS["r1"], TEXTS["r3"])]
     assert found == [1, 1, 0, 1]
@@ -214,8 +219,7 @@ def test_a_guess_in_a_row_reads_the_same_for_a_withheld_and_an_absent_page(store
     sheet = "Knowledge Base/Notes/sheet.csv"
     _page(store.root, "lonely.md")
     (store.root / sheet).write_text("\n".join(["id,path", *(f"{name},{next(iter(item.values()))}" for name, item in guesses.items())]))
-    write_scope(store.root, paths="**/closed/**")
-    write_rule(store.root, ceiling=0)
+    _hide(store.root, "**/closed/**", places=("Private/closed",))
     data = next(command for command in commands.COMMANDS if command.name == "query_data")
 
     def replies():
@@ -254,8 +258,7 @@ def test_no_later_pass_changes_what_the_reader_of_a_row_decided(store, command, 
         _page(store.root, name)
     linking = store.root / "Knowledge Base/Notes/linking.md"
     linking.write_text("---\ntype: insight\nsources: ['[[Alpha note]]']\n---\n# A page\n\nBeside [[Alpha note]].\n", encoding="utf-8")
-    write_scope(store.root, paths='**/closed/**", "**/Withheld/**')
-    write_rule(store.root, ceiling=0)
+    _hide(store.root, "**/closed/**", "**/Withheld/**", places=("Private/closed", "Notes/Withheld"))
     row = {"path": "Private/closed", "files": ["plan.md", "Notes/Alpha", "and/or"], "source": "Alpha note",
            "sources": ["Alpha note", "plain"], "whole": "Private/closed/plan.md",
            "map": {"Knowledge Base/Notes/Withheld/quiet-otter.md": "why", "Notes/linking": "kept"},
@@ -301,8 +304,7 @@ def import_keyed(derived, sql_on):  # noqa: F811
             "coverage": {source: {"classification": None} for source in ("$value", "$index")}})
         assert finish(writer, job)["state"] == "complete"
         _page(writer.root, "lonely.md")
-        write_scope(writer.root, paths="Notes/Withheld/**")
-        write_rule(writer.root, ceiling=0)
+        _hide(writer.root, "Notes/Withheld/**")
         return writer
     return build
 
@@ -383,8 +385,7 @@ def test_the_label_of_a_row_gives_no_link_to_a_hidden_page(store):  # noqa: F811
     with request_scope(OWNER):
         store.create_collection(manifest_path(), text, why="create", scaffold=False)
         store.append_record(CID, item={"page": "quiet-otter"}, item_key=key, why="record")
-    write_scope(store.root, paths="Notes/Withheld/**")
-    write_rule(store.root, ceiling=0)
+    _hide(store.root, "Notes/Withheld/**")
 
     def labels(who):
         with request_scope(who), store.read_collection(CID, facade_profile="records"):
@@ -411,8 +412,7 @@ def test_a_refused_statement_suggests_no_title_that_holds_a_hidden_name(store, s
         store.create_collection(manifest_path(), text, why="create", scaffold=False)
     _page(store.root, "lonely.md")
     _page(store.root, "Withheld/quiet-otter-by-the-lake.md")
-    write_scope(store.root, paths="Notes/Withheld/**")
-    write_rule(store.root, ceiling=0)
+    _hide(store.root, "Notes/Withheld/**")
 
     def refused(who, letters):
         with pytest.raises(OpError) as error:

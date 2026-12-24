@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _hidden_by import hidden_by as hidden_by
+from _hidden_by import rule_globs
 from _vault_backend import backend_writer, initialize_backend, page_bytes, prepare_vault, write_page
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
@@ -92,11 +94,11 @@ def _filler() -> dict[str, str]:
 
 
 def _govern(vault: Path, audience: str, scope: str = "Notes/Withheld/**") -> None:
-    """Withhold `scope` (one glob, or several separated by commas) at L0."""
+    """Withhold `scope` (one glob, or several separated by commas) at L0, or exclude it: see `_hidden_by`."""
     governance = vault / KB / "_Governance"
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
     (governance / "rules").mkdir(parents=True, exist_ok=True)
-    paths = json.dumps([glob.strip() for glob in scope.split(",")])
+    paths = json.dumps(rule_globs(vault, *(glob.strip() for glob in scope.split(","))))
     (governance / "scopes" / "withheld.yaml").write_text(
         f"governance_version: 1\nid: {SCOPE_ID}\nname: Withheld\npaths: {paths}\n",
         encoding="utf-8",

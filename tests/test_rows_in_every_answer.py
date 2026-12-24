@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 import test_subject_records as ledgers
+from _hidden_by import hidden_by as hidden_by
+from _hidden_by import rule_globs
 from test_activate_context_maps import _activate
 from test_collection_store_writer import store as store  # noqa: F401
 from test_context_catalogue import _built
@@ -80,7 +82,8 @@ def world(store, monkeypatch, corpus_cache_on):  # noqa: F811
     _page(built.root, "Knowledge Base/Notes/Withheld/Alpha note.md")
     _page(built.root, "Knowledge Base/Notes/linking.md", "Beside [[Alpha note]].", sources=["[[Alpha note]]"])
     (built.root / SHEET).write_text(",".join(TEXT) + "\n" + ",".join(f'"{value}"' for value in TEXT.values()) + "\n")
-    write_scope(built.root, paths='**/closed/**", "**/Withheld/**')
+    write_scope(built.root, paths='", "'.join(rule_globs(built.root, "**/closed/**", "**/Withheld/**", places=(
+        "Private/closed", "Private stuff/closed", "Notes/closed", "Notes/Withheld"))))
     write_rule(built.root, ceiling=0)
     ledgers._ready(built, ledgers.LEDGER)
     built.reconcile_views()
