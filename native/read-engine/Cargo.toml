@@ -45,3 +45,8 @@ allowed-linkage = ["sqlite3"]
 
 [profile.release]
 panic = "abort"
+
+# The comparisons with Python commit through the test program, under the engine's own limit on how long a save may hold
+# the store. Without optimization a save that reads many pages goes past that limit on a slow machine and is given back.
+[profile.test]
+opt-level = 1
