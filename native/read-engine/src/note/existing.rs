@@ -7,6 +7,7 @@ use rusqlite::Connection;
 
 use super::names::waiting;
 use super::page::{self, check, fingerprint, note_type, stored, Side};
+use super::preview::Shown;
 use super::relations::{relating, stored_edges, unit_at, Added, Edge, Others, Relations};
 use super::review::{self, Previewed, Reviews, Standing, Transition, Version};
 use super::routing::Basis;
@@ -258,10 +259,41 @@ impl Sides<'_> {
         names: &Names,
         edit: Edit,
         body: Body,
+        others: Others<'a>,
+        ids: Ids<'_>,
+        leaf: impl Fn(J) -> Result<J, Refusal>,
+    ) -> Result<Plan, Refusal> {
+        Ok(self.planned(names, edit, body, others, ids, leaf, |_| Ok(()))?.0)
+    }
+
+    /// What a preview shows of the same save, whose plan is made whole and dropped.
+    pub fn preview<'a>(
+        &'a self,
+        names: &Names,
+        edit: Edit,
+        body: Body,
+        others: Others<'a>,
+        ids: Ids<'_>,
+    ) -> Result<Shown, Refusal> {
+        let show = |saved: &terminal::Saved| {
+            let (is_full, token) = (saved.standing.is_some(), saved.token.to_owned());
+            Ok(Shown { is_full, operation: saved.operation, token, contract: saved.contract()? })
+        };
+        Ok(self.planned(names, edit, body, others, ids, Ok, show)?.1)
+    }
+
+    /// The plan of the save, and what `show` takes from it.
+    #[allow(clippy::too_many_arguments)]
+    fn planned<'a, T>(
+        &'a self,
+        names: &Names,
+        edit: Edit,
+        body: Body,
         mut others: Others<'a>,
         mut ids: Ids<'_>,
         leaf: impl Fn(J) -> Result<J, Refusal>,
-    ) -> Result<Plan, Refusal> {
+        show: impl FnOnce(&terminal::Saved) -> Result<T, Refusal>,
+    ) -> Result<(Plan, T), Refusal> {
         let Sides { request, store, held, .. } = *self;
         let Note { side: note, units, .. } = self.note;
         let (inputs, rules, given) = (&*self.vault.inputs, &self.vault.rules, &request.given);
@@ -375,6 +407,7 @@ impl Sides<'_> {
             let leaf = leaf(saved.semantic(route)?)?;
             Ok(committed(given, ("path", J::str(&note.path)), edit.warnings.len(), leaf, &[route.mark()]))
         };
+        let shown = show(&saved)?;
         let known = answer(&Route::Known(route.as_ref()))?;
         // The turn does not wait for a new comparison. It only looks whether the rows still stand.
         let moved = if basis.is_empty() { J::Null } else { answer(&Route::Moved)? };
@@ -392,7 +425,7 @@ impl Sides<'_> {
             Ok::<_, Refusal>(Landing { unit, old_refs })
         });
         let landing = landing.transpose()?;
-        Ok(Plan {
+        let plan = Plan {
             operation: edit.command.to_owned(),
             writes,
             reads,
@@ -408,6 +441,7 @@ impl Sides<'_> {
                 intents(edit.advice, self.note.side, named)
             },
             finish: Box::new(move |committed| if committed.records == J::Bool(false) { moved } else { known }),
-        })
+        };
+        Ok((plan, shown))
     }
 }

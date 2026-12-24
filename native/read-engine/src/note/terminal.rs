@@ -7,7 +7,7 @@ use super::page::{fingerprint, kind, reference, Side};
 use super::relations::Relations;
 use super::review::Standing;
 use super::rules::{Finding, Known, Rules};
-use super::{back, require, Suffix};
+use super::{back, require, Asked, Suffix};
 use crate::derive::inputs::Inputs;
 use crate::derive::page::{MEMORY, STORED_MEMORY};
 use crate::derive::pyjson::{dumps, DEFAULT};
@@ -28,6 +28,8 @@ const MAX_ANSWER_BYTES: usize = 120 * 1024;
 /// The derivations that the save's own commit holds (`Plan::derived`), and how an answer says that they are done.
 const DERIVED: [&str; 3] = ["memory_refs", "lexstore", "epistemic_graph"];
 const DONE: &str = "store_derivation";
+/// How the answer of a preview names what the call did, whichever change it previews.
+const VALIDATE: &str = "validate";
 
 /// The note as the save leaves it, and what the registries make of it.
 #[derive(Clone, Copy)]
@@ -195,25 +197,33 @@ impl Note<'_> {
 impl Added<'_> {
     /// The command's own answer, around what every save of a note says.
     pub fn leaf(&self, semantic: J) -> Result<J, Refusal> {
+        self.told(semantic, Asked::Save)
+    }
+
+    /// The same answer, or the one of a preview, which commits nothing and says what the save would do
+    /// (`observe_memory._result`).
+    pub fn told(&self, semantic: J, asked: Asked) -> Result<J, Refusal> {
+        let is_preview = asked == Asked::Preview;
         let anchor = self.unit.anchor.as_deref();
         let note = self.note.side;
         let own = note.reference(anchor);
         let mut leaf = vec![
-            ("operation", J::str(self.step)),
+            ("operation", J::str(if is_preview { VALIDATE } else { self.step })),
             ("path", J::str(&note.path)),
-            ("mutated", J::Bool(true)),
+            ("mutated", J::Bool(!is_preview)),
             ("before_hash", J::str(self.before)),
             ("after_hash", J::str(self.after)),
             ("semantic", semantic),
         ];
         if self.dates > 0 {
             leaf.push(("kind_defaulted", J::str(&self.unit.kind)));
-            let said = if self.dates > 1 { "Saved with its dates." } else { "Saved with its date." };
-            leaf.push(("outcome", J::str(said)));
+            let saved = if is_preview { "Committing this will save it" } else { "Saved" };
+            let dates = if self.dates > 1 { "dates" } else { "date" };
+            leaf.push(("outcome", J::Str(format!("{saved} with its {dates}."))));
         }
         if let Some(suffix) = &self.suffix {
             leaf.push(("suffix_read", J::obj([("tags", texts(suffix.tags)), ("context", text(suffix.context))])));
-            leaf.push(("outcome", J::Str(said(suffix))));
+            leaf.push(("outcome", J::Str(said(suffix, asked))));
         }
         if !self.warnings.is_empty() {
             leaf.push(("warnings", texts(self.warnings)));
@@ -345,7 +355,7 @@ impl Saved<'_> {
     }
 
     /// `semantic_writes._bounded_semantic_feedback` of a contract whose findings are all warnings.
-    fn contract(&self) -> Result<J, Refusal> {
+    pub fn contract(&self) -> Result<J, Refusal> {
         let mut cut = Cut::default();
         let standing = self.standing.map(|(standing, _)| standing);
         let rules = self.note.rules;
@@ -378,12 +388,16 @@ impl Saved<'_> {
 }
 
 /// `_suffix_read_outcome`.
-fn said(suffix: &Suffix) -> String {
+fn said(suffix: &Suffix, asked: Asked) -> String {
+    let [read, saved] = match asked {
+        Asked::Save => ["read", "saved"],
+        Asked::Preview => ["would read", "would save"],
+    };
     let tags = suffix.tags.iter().map(|tag| format!("#{tag}"));
     let context = suffix.context.map(|context| format!("({context})"));
     let parts = [(!suffix.tags.is_empty()).then_some("tags"), context.is_some().then_some("the context")];
     format!(
-        "The text ends with {}; Evermatter read that as {} and saved the line as you wrote it.",
+        "The text ends with {}; Evermatter {read} that as {} and {saved} the line as you wrote it.",
         tags.chain(context).collect::<Vec<_>>().join(" "),
         parts.into_iter().flatten().collect::<Vec<_>>().join(" and "),
     )

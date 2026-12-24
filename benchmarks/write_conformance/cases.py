@@ -869,12 +869,14 @@ from .cases_append import CASES as _APPENDED  # noqa: E402
 from .cases_changes import CASES as _CHANGES  # noqa: E402
 from .cases_create import CASES as _CREATES  # noqa: E402
 from .cases_declared import CASES as _DECLARED  # noqa: E402
+from .cases_discard import CASES as _DISCARDS  # noqa: E402
 from .cases_entity_links import CASES as _ENTITY_LINKS  # noqa: E402
 from .cases_fields import CASES as _FIELDS  # noqa: E402
 from .cases_fields import FIRST as _FIRST  # noqa: E402
 from .cases_links import CASES as _LINKED  # noqa: E402
 from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
 from .cases_note_fields import CASES as _NOTE_FIELDS  # noqa: E402
+from .cases_preview import CASES as _PREVIEWS  # noqa: E402
 from .cases_revert import CASES as _REVERT  # noqa: E402
 from .cases_schema import CASES as _SCHEMA  # noqa: E402
 from .cases_schema_entity_types import CASES as _ENTITY_TYPES  # noqa: E402
@@ -885,7 +887,7 @@ from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
-CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
+CASES = (_FIRST, *CASES, *_CHANGES, *_DISCARDS, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
          *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_APPENDED, *_DECLARED,
-         *_SCHEMA, *_ENTITY_TYPES, *_TAXONOMY)
+         *_SCHEMA, *_ENTITY_TYPES, *_TAXONOMY, *_PREVIEWS)
 BY_ID = {case.id: case for case in CASES}

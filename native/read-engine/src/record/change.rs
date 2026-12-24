@@ -1,9 +1,8 @@
-//! The operations of `manage_memory` on collections that this engine makes: the create of one (`declared.rs`), and the
-//! retract of a record (`writer.retract_record`).
+//! The operations of `manage_memory` on collections that this engine makes: the create of one (`declared.rs`), the
+//! discard of a refused row (`discarded.rs`), and the retract of a record (`writer.retract_record`).
 //!
 //! A row that is taken back leaves the present state and the indexes, and keeps its key and its versions. A write of the
-//! same key brings it back (`append.rs`). A refused row is Python's to discard: its answer names the page only once the
-//! page is gone, and this engine leaves its removal to Python.
+//! same key brings it back (`append.rs`).
 
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
@@ -12,7 +11,7 @@ use serde_json::{Map, Value};
 
 use super::row::Present;
 use super::{
-    bulk, chain, declared, edit, is_reason, object, planned, spans, timeline, totals, transition, verify, views, Asker, Named,
+    bulk, chain, declared, discarded, edit, is_reason, object, planned, spans, timeline, totals, transition, verify, views, Asker, Named,
     Profile, Target,
 };
 use crate::json::J;
@@ -51,6 +50,7 @@ pub fn decide(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     require(call.other.values().all(Value::is_null), ArgsUnported)?;
     match call.operation.as_str() {
         "records.retract" => retract(request, store, read(&call.arguments)?),
+        "records.discard" => discarded::plan(request, store, read(&call.arguments)?),
         "records.bulk_upsert" => bulk::upsert(request, store, read(&call.arguments)?),
         "records.create" => declared::plan(request, store, &call.arguments, Profile::Records),
         "plans.create" => declared::plan(request, store, &call.arguments, Profile::Planning),

@@ -70,6 +70,7 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
 #: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
 _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
     "records.create": "change_records",
+    "records.discard": "change_records",
     "records.retract": "change_records",
     "plans.create": "add_plan_item",
     "files.append": "manage_memory_file",

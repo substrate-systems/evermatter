@@ -13,6 +13,7 @@ mod cited;
 mod create;
 mod dates;
 mod declared;
+mod discarded;
 mod edit;
 mod fields;
 mod founded;

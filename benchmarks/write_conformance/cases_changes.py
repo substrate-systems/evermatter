@@ -8,7 +8,6 @@ from typing import Any
 
 from .cases import (
     _DELIVERIES,
-    _PYTHONS,
     SAVED,
     Case,
     Edit,
@@ -68,7 +67,7 @@ CASES: tuple[Case, ...] = (
     Case("change_records/discard", (
         _deliver("windlass", "2026-03-21", "many", expect="SCHEMA_FIELD_TYPE"), _discard(0), _discard(0, expect="HELD_NOT_FOUND"),
         _rows(),
-    ), python=_PYTHONS),
+    )),
     Case("change_records/meanwhile_row", (
         _deliver("hawser", "2026-03-22", 1),
         _retract(0, meanwhile=(Row(_DELIVERIES, {"item": "bollard", "date": "2026-03-22", "quantity": 1}),)), _rows(),

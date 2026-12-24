@@ -20,7 +20,8 @@ here can reach the live store. It reads one JSON order from standard input and w
   transaction of its own that rolls back, so it is judged alone. For a save of a collection's row, which
   writes no page: whether Python's own verifier proves the whole history of its collection, whether the reply names the
   version that is stored, and whether the current row and its dates are the ones that Python makes of its newest version.
-  A create from a whole manifest saves no row, so its receipt, its manifest and its tables are judged instead.
+  A create from a whole manifest saves no row, so its receipt, its manifest and its tables are judged instead. Of a
+  refused row that was thrown away, whether it is gone.
 - `stopped`: the time ran out, or the memory. `end`: the audit reached its end.
 
 A page that could not be judged says why, and never counts as equal. No line carries text of a page.
@@ -29,6 +30,7 @@ A page that could not be judged says why, and never counts as equal. No line car
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import functools
 import hashlib
 import json
@@ -304,6 +306,8 @@ class Rows:
         leaf = save.leaf
         if isinstance(receipt := leaf.get("receipt"), dict):
             return self._created(leaf, receipt)
+        if leaf.get("operation") == "discard":
+            return self._discarded(save)
         stored = self._conn.execute(
             "SELECT e.row_id, t.collection_id, e.item_key, e.version_before, e.hash_before, e.version_after, e.hash_after "
             "FROM txns AS t JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
@@ -332,6 +336,17 @@ class Rows:
         except typed_storage.TypedStorageError:
             return ["items"]
         return []
+
+    def _discarded(self, save: Save) -> list[str]:
+        """The same for a refused row that was thrown away, of which the history says nothing: the refused row is gone.
+
+        The same call that is refused again later has the same id, and the time of that refusal.
+        """
+        collection_id, held = save.leaf.get("collection_id"), save.leaf.get("held_id")
+        made = dt.datetime.fromtimestamp(save_audit_saves.made_ms(save.token) / 1000, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        still = self._conn.execute(
+            "SELECT 1 FROM held_candidates WHERE held_id = ? AND (updated_at IS NULL OR updated_at <= ?)", (held, made)).fetchone()
+        return [] if held and still is None and self._proved(collection_id) else [stored_rows.UNPROVED]
 
     def _standing(self, row: int) -> list[str]:
         """The tables whose entry for the row is not the one that Python makes of its newest version.

@@ -217,7 +217,7 @@ def test_the_status_says_what_the_serving_process_counted(
 
 
 @pytest.mark.parametrize(("operation", "more", "asked"), [
-    ("retract", {"item_id": "a.b"}, True), ("discard", {"held": "x"}, False), ("bulk_upsert", {"rows": []}, False)])
+    ("retract", {"item_id": "a.b"}, True), ("discard", {"held": "x"}, True), ("bulk_upsert", {"rows": []}, False)])
 def test_the_core_gets_the_operations_of_the_write_door_that_it_ports(
     sound_sqlite: None, all_open: None, monkeypatch: pytest.MonkeyPatch, operation: str, more: dict, asked: bool,
 ) -> None:

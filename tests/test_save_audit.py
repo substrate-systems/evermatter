@@ -38,6 +38,7 @@ from evermatter.collection_store import connection, schema, typed_storage
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.init import init_vault
 from evermatter.kbdir import Layout
+from evermatter.structured_collections import CollectionError
 from evermatter.vault_store import (
     canonicity,
     default_migration,
@@ -429,6 +430,38 @@ def test_a_row_taken_back_is_judged(stored, writer):  # noqa: F811
     row = f"(SELECT row_id FROM item_rows WHERE item_key = ? AND collection_id = '{MOORINGS_ID}')"  # noqa: S608
     spoil(writer, (f"UPDATE item_dates SET row_id = {row} WHERE row_id = {row}", (KEY, OTHER)))  # noqa: S608
     assert judged() == figures(1, item_dates=1)
+
+
+def test_a_refused_row_that_was_thrown_away_is_judged(stored, writer):  # noqa: F811
+    """Catches an audit that calls each discard unproved, because the history says nothing of it, one that passes a discard
+    whose refused row is still there, or a broken collection, and one that takes the same refusal of a later call for it."""
+    def judged() -> dict:
+        return audited(stored)["commands"]["change_records"]["rows"]
+
+    def refused() -> str:
+        with pytest.raises(CollectionError) as found:
+            writer.append_record(MOORINGS_ID, item={"title": "The pilot boat", "count": "many"}, item_key=KEY, why="an invented row")
+        return found.value.details["held"]["held_id"]
+
+    writer.create_collection(MOORINGS, sqlite_text().replace(CID, MOORINGS_ID), why="an invented collection", scaffold=False)
+    kept = "UPDATE held_candidates SET updated_at = ? WHERE held_id = ?"
+    held = refused()
+    thrown = writer.discard_held(MOORINGS_ID, held=held, why="it was no boat")
+    leave(stored, writer, "change_records", thrown)
+    assert judged() == figures(1)
+    assert refused() == held
+    spoil(writer, (kept, ("2999-01-01T00:00:00Z", held)))
+    assert judged() == figures(1)
+    spoil(writer, (kept, ("2026-01-01T00:00:00Z", held)))
+    assert judged() == figures(1, unproved=1)
+    writer.discard_held(MOORINGS_ID, held=held, why="it was no boat")
+    assert judged() == figures(1)
+    writer.append_record(MOORINGS_ID, item={"title": "The ferry"}, item_key=OTHER, why="an invented row")
+    guard = "audit_effects_append_only_update"
+    (guarded,), = rows(stored, "SELECT sql FROM sqlite_master WHERE name = ?", guard)
+    spoil(writer, (f"DROP TRIGGER {guard}", ()),
+          ("UPDATE audit_effects SET hash_after = ? WHERE item_key = ?", ("0" * 64, OTHER)), (guarded, ()))
+    assert judged() == figures(1, unproved=1)
 
 
 def test_a_vault_without_a_knowledge_folder_is_judged_by_its_own_layout(vault_root, monkeypatch):  # noqa: F811

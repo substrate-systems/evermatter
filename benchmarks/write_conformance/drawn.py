@@ -14,6 +14,8 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from read_conformance.fixtures import FOLDERS, ROOT
+
 from evermatter.stored_rows import reader
 
 from .cases import ANY, READ, CaseError
@@ -43,7 +45,10 @@ class _Draw:
         self._collections: dict[str, list[tuple[str, dict[str, Any], bool]]] = {_RECORDS: [], _PLANNING: []}
         with closing(reader(store)) as conn:
             self._pages = [path for (path,) in conn.execute(
-                "SELECT path FROM identities WHERE status = 'valid' AND '/' || path LIKE '%/Notes/%' ORDER BY path")]
+                "SELECT path FROM identities WHERE status = 'valid' AND ('/' || path LIKE '%/Notes/%' "
+                # A vault at its own root has no folder around the folders of its notes.
+                "OR path LIKE ? || '/%' OR path LIKE ? || '/%') ORDER BY path",
+                (FOLDERS[ROOT].insights, FOLDERS[ROOT].patterns))]
             for kind, name, schema, filled in conn.execute(
                 "SELECT c.type_name, c.collection_id, m.schema_json, EXISTS (SELECT 1 FROM item_rows r "
                 "WHERE r.collection_id = c.collection_id AND r.retracted_txn IS NULL) "
@@ -123,6 +128,15 @@ class _Draw:
                 "collection": name, "item_id": _reply(0, "id"), "why": _WHY}}),
         ]
 
+    def refused_row(self, number: int) -> Steps:
+        """A new row that is refused, for a field that no collection has, and what Python kept of it thrown away."""
+        name, row, _ = self._row(number)
+        return [
+            _step("add_record", {"collection": name, "item": {**row, f"invented_{number}": number}, "why": _WHY}),
+            _step("manage_memory", {"operation": "records.discard", "arguments": {
+                "collection": name, "held": _reply(0, "error", "retry", "arguments", "held"), "why": _WHY}}),
+        ]
+
     def new_collection(self, number: int) -> Steps:
         title = f"Invented ropes {number}"
         more = "dated: {starts: spliced}\n" if number % 2 else ""
@@ -139,11 +153,12 @@ class _Draw:
         row: dict[str, Any] = {"label": f"Invented thing {number}", "aliases": [f"invented item {number}"]}
         if subject == _ENTITY_TYPES:
             row |= {"guidance": "An invented thing of a comparison.", "attributes": {"folder": f"Inventions{number}"}}
+        # As in `cases_schema`: the reply of a registry names no row or page that could prove the save, so it is a `READ`.
         return [
             _step("inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": subject}}, READ),
             _step("manage_memory", {"operation": "schema.save", "arguments": {
                 "subject": subject, "proposal": {"upsert": {f"invented-{number}": row}}, "expected_hash": _reply(0, "content_hash"),
-                "why": _WHY}}),
+                "why": _WHY}}, READ),
         ]
 
     def plan(self, number: int) -> Steps:
@@ -194,7 +209,7 @@ class _Draw:
 #: How many saves of each kind a round has. A round begins with one of each, so that a run that is cut short has them too.
 _ROUND: dict[Callable[[_Draw, int], Steps], int] = {
     _Draw.observation: 20, _Draw.record: 5, _Draw.plan: 3, _Draw.note: 5, _Draw.episode: 5, _Draw.note_change: 5,
-    _Draw.record_change: 3, _Draw.plan_change: 3, _Draw.record_withdrawn: 1,
+    _Draw.record_change: 3, _Draw.plan_change: 3, _Draw.record_withdrawn: 1, _Draw.refused_row: 1,
     _Draw.new_collection: 1, _Draw.vocabulary: 1,
 }
 ROUND = sum(_ROUND.values())

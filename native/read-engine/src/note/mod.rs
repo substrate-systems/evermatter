@@ -23,6 +23,7 @@ mod logged;
 pub mod names;
 pub(crate) mod naming;
 pub mod page;
+mod preview;
 #[cfg(test)]
 mod proof;
 mod relations;
@@ -44,6 +45,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
 
 use self::args::Observation;
 use self::claim::Act;
@@ -134,10 +136,16 @@ impl Vault {
 }
 
 pub fn add_observation(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    if preview::is_asked(&request.args) {
+        return preview::answer(request, store);
+    }
     Ok(Decision::Commit(Box::new(observed(request, store)?)))
 }
 
 pub fn edit_note(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    if preview::is_asked(&request.args) && Act::of(&request.args).is_some() {
+        return preview::answer(request, store);
+    }
     Ok(Decision::Commit(Box::new(changed(request, store)?)))
 }
 
@@ -181,13 +189,30 @@ fn changed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     }
 }
 
-/// One unit of a stored note that is new, takes the place of an older one or gets other words.
 fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
+    match unit(request, &request.args, store, Asked::Save)? {
+        Decision::Commit(plan) => Ok(*plan),
+        Decision::Answer(_) => Err(back(ArgsUnported)),
+    }
+}
+
+/// What a call wants of the change of a unit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Save,
+    Preview,
+}
+
+/// One unit of a stored note that is new, takes the place of an older one or gets other words, as `args` say it.
+fn unit(request: &Request, args: &Value, store: &Connection, asked: Asked) -> Result<Decision, Refusal> {
     let vault = Vault::of(request, store)?;
     let (inputs, rules, given) = (&*vault.inputs, &vault.rules, &request.given);
-    let (mut call, claim) = match Act::of(&request.args) {
-        Some(act) => claim::read(act, &request.args, inputs, rules).map(|(call, claim)| (call, Some(claim)))?,
-        None => (args::read(&request.args, inputs, rules)?, None),
+    // A policy decides who may see each page that has a part in the answer, and a preview commits nothing that would ask
+    // for it again.
+    require(asked == Asked::Save || inputs.policy.scopes.is_empty(), Governance)?;
+    let (mut call, claim) = match Act::of(args) {
+        Some(act) => claim::read(act, args, inputs, rules).map(|(call, claim)| (call, Some(claim)))?,
+        None => (args::read(args, inputs, rules)?, None),
     };
     names::settled(store, inputs, rules)?;
     let names = names::Resolver::over(store, inputs, rules)?;
@@ -278,7 +303,12 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
             Some(relations::added(store, &note, &anchor, links, &mut others, &mut ids, told)?)
         }
     };
-    let reason = review::kept(call.reason.as_deref(), &after, rules, &mut linked.warnings)?;
+    // A preview says in another place that a reason is not kept.
+    let mut unkept = Vec::new();
+    let reason = review::kept(call.reason.as_deref(), &after, rules, &mut unkept)?;
+    if asked == Asked::Save {
+        linked.warnings.append(&mut unkept);
+    }
     let step = claim.as_ref().map_or("add", |claim| claim.act.step());
     let note = terminal::Note { rules, inputs, side: &note, units: &units };
     let added = terminal::Added {
@@ -313,7 +343,16 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     };
     let (vault, held, before, after) = (&vault, &held, &before, &after);
     let sides = Sides { request, store, vault, held, before, after, note };
-    sides.plan(names.names(), edit, new.body.clone(), others, ids, |semantic| added.leaf(semantic))
+    let (names, body) = (names.names(), new.body.clone());
+    if asked == Asked::Save {
+        let plan = sides.plan(names, edit, body, others, ids, |semantic| added.leaf(semantic))?;
+        return Ok(Decision::Commit(Box::new(plan)));
+    }
+    let shown = sides.preview(names, edit, body, others, ids)?;
+    let is_grandfathered = preview::is_grandfathered(store, rules, before, &note.side.id)?;
+    let hashes = [added.before, added.after];
+    let semantic = shown.semantic(&note.side.path, hashes, is_grandfathered, !unkept.is_empty());
+    Ok(Decision::Answer(added.told(semantic, Asked::Preview)?))
 }
 
 /// The plan's clock as Python writes it: to the microsecond, and to the second.

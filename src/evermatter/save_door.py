@@ -232,6 +232,9 @@ def _follow_row(root: Path, leaf: dict[str, Any], collection: str, *, is_advised
     from . import query_log, structured_collections
     from .collection_store import runtime
 
+    if leaf["operation"] == "discard":  # it wrote no row, so Python logs nothing either
+        _take_away(root, *leaf["affected_paths"])
+        return leaf
     if plan := leaf.get("plan_id"):
         ref = structured_collections.plan_ref(leaf["collection_id"], plan)
     else:
@@ -239,6 +242,29 @@ def _follow_row(root: Path, leaf: dict[str, Any], collection: str, *, is_advised
         query_log.log_write_call(tool="record_memory", written_path=collection, cited_sources=[])
     runtime.wake_store_thread(root)  # its due-state step is due now, and no page of the commit asks for the thread
     return {**leaf, **_defer(root, _Advice(root, ref))} if is_advised else leaf
+
+
+def _take_away(root: Path, page: str) -> None:
+    """Take the page of a refused row that the core threw away out of the vault, as Python does before it answers. The store
+    thread does it by itself later when this fails."""
+    from .collection_store import preview, runtime
+    from .governance import principal
+
+    def work() -> None:
+        writer = preview.bound_writer(root)
+        with principal.library_scope():
+            # The first page that waits after every path before this one, which is this one until it is gone.
+            preview._mutate(root, writer.reconcile_views, limit=1, after=page[:-1], pending_only=True,  # noqa: SLF001
+                            missing_ready=lambda _collection: False)
+
+    try:
+        if preview.bound_writer(root) is not None:
+            work()
+        elif (server := runtime._server(root)) is not None:  # noqa: SLF001
+            server.call(work)
+    except Exception:  # noqa: BLE001 - the refused row is gone, and its page stays queued for the store thread
+        logger.warning("the page of a refused row that was thrown away is still there", exc_info=True)
+    runtime.wake_store_thread(root)
 
 
 def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:

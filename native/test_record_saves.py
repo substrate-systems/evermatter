@@ -286,7 +286,7 @@ CASES = [
     # Its values are the ones that it had, so the time that the call states dates nothing.
     add("back_as_it_was", item={"vessel": "Petrel", "crew": 6}, effective_at="2026-01-02"),
     add("a_wrong_row", "args_unported", item={"vessel": "Teal", "crew": "many"}),
-    change("the_wrong_row_thrown_away", "discard", "args_unported", held="a_wrong_row"),
+    change("the_wrong_row_thrown_away", "discard", held="a_wrong_row"),
     # The value of the row stays, and Python alone writes a number of that size.
     add("a_large_number", "args_unported", item={"vessel": "Albatross", "tons": 1e22}, effective_at="2026-02-01"),
     edit("before_a_large_number", "Albatross", "args_unported", changes={"tons": 2.0}, effective_at="2026-01-20"),
@@ -522,7 +522,8 @@ def _given(after: Path, terminal: dict[str, Any] | None, held: str | None) -> di
         retired = [json.loads(install)["token"] for (install,) in conn.execute(
             "SELECT install_json FROM projection_state WHERE kind='held' AND path LIKE '%/'||?||'.md'", (held,))]
         if terminal["leaf_result"]["operation"] == "discard":
-            return given  # the chain says nothing of it, so no row has its time
+            # The chain says nothing of it, so no row has its time.
+            return {**given, "request_id": terminal["request_id"], "receipt_id": terminal["receipt_id"], "ids": retired}
         txn = conn.execute("SELECT * FROM txns ORDER BY commit_seq DESC LIMIT 1").fetchone()
         (key,) = conn.execute(
             "SELECT iif(i.natural_key IS NULL AND e.effect='insert',i.item_key,NULL) FROM audit_effects e JOIN item_rows i USING(row_id) "
@@ -559,8 +560,8 @@ def compared(kept: dict[str, Any], case: Case, held: Path) -> str:
     if case.reason is not None or "refused" in made:
         return "" if made == {"refused": case.reason} else f"asked for {case.reason}: {json.dumps(made)[:300]}"
     *advice, saved = made["intents"]
-    # Python gives no advice about a row that is taken back.
-    is_advised = kept["terminal"]["leaf_result"]["operation"] != "retract"
+    # Python gives no advice about a row that is taken back or was never saved.
+    is_advised = kept["terminal"]["leaf_result"]["operation"] not in ("retract", "discard")
     assert advice == [{"advice_skipped": ["related_pages", "due_state", "recurrence"]}] * is_advised
     assert saved["row_saved"].endswith("/_collection.md")
     python, ours = kept["terminal"], made["terminal"]
