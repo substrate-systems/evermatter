@@ -14,13 +14,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::rules::Rules;
-use super::{evidence_page, keeps_links, listed, listing, named_page, ACTIVITY, SOURCES};
+use super::{evidence_filed, evidence_page, filed, keeps_links, listed, listing, named_page, ACTIVITY, SOURCES};
 use crate::derive::carriers;
 use crate::derive::inputs::Inputs;
 use crate::derive::page::MEMORY;
 use crate::derive::temporal::DateTime;
 use crate::derive::unicode::{casefold, class, is_alnum, lower, nfc, strip, Class};
-use crate::edge::text::evidence::{original, Sidecar};
+use crate::edge::text::evidence::{original, Inspected, Sidecar};
 use crate::edge::text::{shared, SharedEdit};
 use crate::json::J;
 use crate::note::page::stored;
@@ -48,12 +48,12 @@ const SPARE: u64 = 64 << 20;
 /// The public tool's arguments (`public_tools.SaveEvidence`). A field that this engine does not know gives the call back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     scope: String,
     category: String,
-    name: String,
+    pub(super) name: String,
     text: String,
-    description: Option<String>,
+    pub(super) description: Option<String>,
     title: Option<String>,
     domain: Option<String>,
     files: Option<Value>,
@@ -80,8 +80,9 @@ pub(super) struct Tree {
     tree_name: String,
     label: String,
     tag: String,
-    /// The kind of source of a page that nobody gave one.
+    /// The kind of source of a page that nobody gave one, and the kinds that give their pages no class.
     kind: String,
+    pub(super) plain_kinds: BTreeSet<String>,
     title_mark: (String, String),
     /// The endings that the engine takes, each with its media kind and its content type.
     endings: BTreeMap<String, (Option<String>, Option<String>)>,
@@ -100,70 +101,62 @@ struct Routed {
     routing: Routing,
 }
 
+/// What a save of an original is planned from, once the store is the one that it was read from.
+pub(super) struct Vault {
+    inputs: Inputs,
+    pub(super) rules: Rules,
+    pub(super) tree: Tree,
+}
+
+/// The file that the save keeps, wherever its bytes are.
+pub(super) struct Original<'a> {
+    pub(super) sha256: &'a str,
+    pub(super) size: u64,
+    pub(super) media: Option<&'a str>,
+    /// The kind of source that its page names.
+    pub(super) kind: &'a str,
+    pub(super) inspected: Option<&'a Inspected>,
+    /// Whether a later worker reads its text, and its page says so.
+    pub(super) is_pending: bool,
+    pub(super) bytes: Bytes,
+}
+
+/// What the save writes, and the names that its answer gives.
+pub(super) struct Kept {
+    pub(super) writes: Vec<Write>,
+    pub(super) path: String,
+    pub(super) page: String,
+    /// The page's id.
+    pub(super) id: String,
+    /// What Python's text door says of the collections. Its file door does not ask.
+    routed: Option<J>,
+}
+
 pub fn evidence(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
-    // Another caller has a ceiling and an answer of its own.
-    require(request.principal.unrestricted, Governance)?;
-    let inputs = request.inputs()?;
-    request.agrees(inputs.hold(store)?, "a page that the state was read from changed since")?;
-    let (rules, tree): (Rules, Tree) = (request.stated("source")?, request.stated("evidence")?);
-    request.agrees(tree.is_sound, "the vault does more with an original than keep it")?;
-    let disclosure = tree.disclosure.as_ref().ok_or_else(|| back(Governance))?;
-    require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
-
-    let given = &request.given;
-    let wire = read(&request.args, &rules.secrets, &tree)?;
-    let (media, content_type) = &tree.endings[&ending(&wire.name)];
-    let description = wire.description.as_deref().map(strip).filter(|text| !text.is_empty());
-    let title = evidence_page::title(wire.title.as_deref(), description)?;
-    let folder = format!("{}/{}/{}", tree.tree, wire.scope, wire.category);
-    let path = format!("{folder}/{}", wire.name);
-    let page = format!("{path}{PAGE}");
-    is_free(store, &tree, &wire, &path, &inputs)?;
+    if filed::is_asked(request) {
+        return evidence_filed::plan(request, store);
+    }
+    let vault = open(request, store)?;
+    let wire = read(&request.args, &vault.rules.secrets, &vault.tree)?;
+    let (media, content_type) = &vault.tree.endings[&ending(&wire.name)];
     let (sha256, size) = (hex_digest(wire.text.as_bytes()), wire.text.len() as u64);
-    is_new(store, &tree, &sha256)?;
-    has_room(&tree, size)?;
-
-    let family = [&wire.scope, &wire.category].map(|name| lower(name).replace(' ', "-"));
-    let tags: Vec<String> = [tree.tag.clone()].into_iter().chain(family).collect();
-    let routed = routed(request, store, &inputs, &tree, &wire.name, &tags, description)?;
-    let id = dashed(given.ids().take()?)?;
-    let now = DateTime { micros: 0, ..DateTime::at(given.at_ns) };
-    let second = now.iso('T').replace("+00:00", "Z");
-    let sidecar = Sidecar {
-        id: (&rules.id_field, &id),
-        title: title.as_deref(),
-        title_mark: (&tree.title_mark.0, &tree.title_mark.1),
-        label: &tree.label,
-        kind: &tree.kind,
-        captured: &second,
-        topics: wire.domain.as_slice(),
-        folders: [&tree.tree_name, &wire.scope, &wire.category],
-        tags: &tags,
-        description,
-        name: &wire.name,
-        path: &path,
+    let file = Original {
         sha256: &sha256,
         size,
         media: media.as_deref(),
-    };
-    let mut writes =
-        vec![Write::Create { page: named_page(&page)?, body: sidecar.page().ok_or_else(|| back(PageUnported))? }];
-    writes.extend(activity(store, &inputs, &rules, &wire, &path, description, (&given.day, &second))?);
-    // Python's batch keeps its pages first.
-    writes.push(Write::Original {
-        page: named_page(&path)?,
-        place: Place { vault: tree.vault.clone(), stage: tree.stage.clone() },
+        kind: &vault.tree.kind,
+        inspected: None,
+        is_pending: false,
         bytes: Bytes::Here(original(&wire.text)),
-        sha256: sha256.clone(),
-        size,
-    });
+    };
+    let kept = keep(request, store, &vault, &wire, file)?;
 
     let text = |text: &str| J::str(text);
     let mut leaf = vec![
-        ("path", text(&path)),
-        ("stored_path", text(&path)),
-        ("sidecar_path", text(&page)),
-        ("ref", J::Str(format!("{MEMORY}{id}"))),
+        ("path", text(&kept.path)),
+        ("stored_path", text(&kept.path)),
+        ("sidecar_path", text(&kept.page)),
+        ("ref", J::Str(format!("{MEMORY}{}", kept.id))),
         ("state", text("stored")),
         ("outcome", text("stored")),
         ("warnings", J::Arr(Vec::new())),
@@ -172,35 +165,125 @@ pub fn evidence(request: &Request, store: &Connection) -> Result<Plan, Refusal> 
         ("hash_algorithm", text("sha256")),
         ("media_id", J::Str(format!("sha256:{sha256}"))),
         ("content_type", content_type.as_deref().map_or(J::Null, J::str)),
-        (
-            "sensitivity",
-            J::obj([
-                ("classes", J::Arr(Vec::new())),
-                ("basis", text(&tree.basis)),
-                ("disclosure", J::obj(disclosure.iter().map(|(name, value)| (name.as_str(), text(value))))),
-            ]),
-        ),
+        ("sensitivity", vault.tree.sensitivity()?),
     ];
-    leaf.extend(routed.map(|route| ("records_routing", route)));
-    let answer = committed(given, ("path", text(&path)), 0, J::obj(leaf), &[]);
-    Ok(Plan {
-        operation: COMMAND.to_owned(),
-        writes,
-        reads: Vec::new(),
-        relations: None,
-        landings: Vec::new(),
-        entities: rules.entities.clone(),
-        meta: Vec::new(),
-        records: None,
-        derived: Some(Arc::new(inputs)),
-        collection_free: true,
-        intents: Vec::new(),
-        finish: Box::new(move |_| answer),
-    })
+    leaf.extend(kept.routed.map(|route| ("records_routing", route)));
+    let answer = committed(&request.given, ("path", text(&kept.path)), 0, J::obj(leaf), &[]);
+    Ok(vault.plan(COMMAND, kept.writes, answer))
 }
 
-/// The call, once Python would keep every word of it as it stands.
+/// What every save of an original asks first of the call and the store.
+pub(super) fn open(request: &Request, store: &Connection) -> Result<Vault, Refusal> {
+    // Another caller has a ceiling and an answer of its own.
+    require(request.principal.unrestricted, Governance)?;
+    let inputs = request.inputs()?;
+    request.agrees(inputs.hold(store)?, "a page that the state was read from changed since")?;
+    let (rules, tree): (Rules, Tree) = (request.stated("source")?, request.stated("evidence")?);
+    request.agrees(tree.is_sound, "the vault does more with an original than keep it")?;
+    tree.sensitivity()?;
+    require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
+    Ok(Vault { inputs, rules, tree })
+}
+
+impl Tree {
+    /// What the answer says of the page's classes.
+    pub(super) fn sensitivity(&self) -> Result<J, Refusal> {
+        let disclosure = self.disclosure.as_ref().ok_or_else(|| back(Governance))?;
+        Ok(J::obj([
+            ("classes", J::Arr(Vec::new())),
+            ("basis", J::str(&self.basis)),
+            ("disclosure", J::obj(disclosure.iter().map(|(name, value)| (name.as_str(), J::str(value))))),
+        ]))
+    }
+}
+
+impl Vault {
+    pub(super) fn plan(self, operation: &str, writes: Vec<Write>, answer: J) -> Plan {
+        Plan {
+            operation: operation.to_owned(),
+            writes,
+            reads: Vec::new(),
+            relations: None,
+            landings: Vec::new(),
+            entities: self.rules.entities.clone(),
+            meta: Vec::new(),
+            records: None,
+            derived: Some(Arc::new(self.inputs)),
+            collection_free: true,
+            intents: Vec::new(),
+            finish: Box::new(move |_| answer),
+        }
+    }
+}
+
+/// The file, its page and the lines of the vault's index and log, once Python would keep the file under this name.
+pub(super) fn keep(
+    request: &Request,
+    store: &Connection,
+    vault: &Vault,
+    wire: &Wire,
+    file: Original,
+) -> Result<Kept, Refusal> {
+    let Vault { inputs, rules, tree } = vault;
+    let given = &request.given;
+    let description = wire.description.as_deref().map(strip).filter(|text| !text.is_empty());
+    let title = evidence_page::title(wire.title.as_deref(), description)?;
+    let folder = format!("{}/{}/{}", tree.tree, wire.scope, wire.category);
+    let path = format!("{folder}/{}", wire.name);
+    let page = format!("{path}{PAGE}");
+    is_free(store, tree, wire, &path, inputs)?;
+    is_new(store, tree, file.sha256)?;
+    has_room(tree, file.size)?;
+
+    let family = [&wire.scope, &wire.category].map(|name| lower(name).replace(' ', "-"));
+    let tags: Vec<String> = [tree.tag.clone()].into_iter().chain(family).collect();
+    let is_text = matches!(file.bytes, Bytes::Here(_));
+    let routed = if is_text { routed(request, store, inputs, tree, &wire.name, &tags, description)? } else { None };
+    let id = dashed(given.ids().take()?)?;
+    let now = DateTime { micros: 0, ..DateTime::at(given.at_ns) };
+    let second = now.iso('T').replace("+00:00", "Z");
+    let sidecar = Sidecar {
+        id: (&rules.id_field, &id),
+        title: title.as_deref(),
+        title_mark: (&tree.title_mark.0, &tree.title_mark.1),
+        label: &tree.label,
+        kind: file.kind,
+        captured: &second,
+        topics: wire.domain.as_slice(),
+        folders: [&tree.tree_name, &wire.scope, &wire.category],
+        tags: &tags,
+        description,
+        name: &wire.name,
+        path: &path,
+        sha256: file.sha256,
+        size: file.size,
+        media: file.media,
+        inspected: file.inspected,
+        is_pending: file.is_pending,
+    };
+    let mut writes =
+        vec![Write::Create { page: named_page(&page)?, body: sidecar.page().ok_or_else(|| back(PageUnported))? }];
+    writes.extend(activity(store, inputs, rules, wire, &path, description, (&given.day, &second))?);
+    // Python's batch keeps its pages first.
+    writes.push(Write::Original {
+        page: named_page(&path)?,
+        place: Place { vault: tree.vault.clone(), stage: tree.stage.clone() },
+        bytes: file.bytes,
+        sha256: file.sha256.to_owned(),
+        size: file.size,
+    });
+    Ok(Kept { writes, path, page, id, routed })
+}
+
+/// The call of a text, once Python would keep every word of it as it stands.
 fn read(args: &Value, secrets: &Secrets, tree: &Tree) -> Result<Wire, Refusal> {
+    let wire = said(args, secrets, tree)?;
+    require(tree.endings.contains_key(&ending(&wire.name)), ArgsUnported)?;
+    Ok(wire)
+}
+
+/// The call of a text or a file, once Python would keep its words and its names as they stand.
+pub(super) fn said(args: &Value, secrets: &Secrets, tree: &Tree) -> Result<Wire, Refusal> {
     let wire = Wire::deserialize(args).map_err(|_| back(ArgsUnported))?;
     let is_bare = [&wire.files, &wire.upload, &wire.sensitivity, &wire.options].iter().all(|field| field.is_none());
     require(is_bare && !wire.text.is_empty(), ArgsUnported)?;
@@ -209,18 +292,22 @@ fn read(args: &Value, secrets: &Secrets, tree: &Tree) -> Result<Wire, Refusal> {
         is_name(name) && !name.ends_with('.') && !tree.devices.contains(&device)
     };
     require([&wire.scope, &wire.category, &wire.name].into_iter().all(is_kept), ArgsUnported)?;
-    let is_file = wire.name.len() + PAGE.len() <= NAME && tree.endings.contains_key(&ending(&wire.name));
+    let is_file = wire.name.len() + PAGE.len() <= NAME;
     require(is_file && wire.domain.as_ref().is_none_or(|key| tree.domains.contains(key)), ArgsUnported)?;
     let said = [&wire.title, &wire.description];
     for text in said.into_iter().flatten() {
-        // Python reads an origin comment as attribution, and links lead to pages that the answer would name.
-        // A mark that parts lines for Python and not here would part the log's entry.
-        let is_odd = |c: char| c.is_control() && c != '\n' && c != '\t' || matches!(c, '\u{2028}' | '\u{2029}');
-        require(!text.contains(is_odd) && !text.contains("[[") && !carriers::may_carry(text), ArgsUnported)?;
+        require(is_plain(text), ArgsUnported)?;
     }
     let is_clean = |text: &String| !secrets.may_be_in(text);
     require(is_clean(&wire.text) && said.into_iter().flatten().all(is_clean), ArgsUnported)?;
     Ok(wire)
+}
+
+/// Whether a page may hold `text`. Python reads an origin comment as attribution, and links lead to pages that the answer
+/// would name. A mark that parts lines for Python and not here would part the log's entry.
+pub(super) fn is_plain(text: &str) -> bool {
+    let is_odd = |c: char| c.is_control() && c != '\n' && c != '\t' || matches!(c, '\u{2028}' | '\u{2029}');
+    !text.contains(is_odd) && !text.contains("[[") && !carriers::may_carry(text)
 }
 
 /// Whether `name` names a folder or a file as it stands, in a tree that is nobody else's. A mark at the start or an
@@ -250,7 +337,7 @@ pub(super) fn is_hidden(c: char) -> bool {
 }
 
 /// The ending of a file's name with its dot, in lower case. Empty where it has none.
-fn ending(name: &str) -> String {
+pub(super) fn ending(name: &str) -> String {
     name.rfind('.').filter(|at| *at > 0).map(|at| lower(&name[at..])).unwrap_or_default()
 }
 
@@ -480,7 +567,7 @@ mod tests {
             "is_sound": true, "vault": vault, "stage": vault, "floor": null, "credits": vault.join("none"),
             "tree": "Kept", "tree_name": "Kept", "label": "Kept", "tag": "kept", "kind": "other",
             "title_mark": ["a", "b"], "endings": {".txt": ["text", "text/plain"]}, "domains": ["tides"],
-            "devices": ["con"], "basis": "none", "disclosure": [],
+            "plain_kinds": [], "devices": ["con"], "basis": "none", "disclosure": [],
         }))
         .unwrap()
     }
