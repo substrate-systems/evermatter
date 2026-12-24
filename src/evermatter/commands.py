@@ -2119,17 +2119,15 @@ def op_bootstrap(
                 ),
                 "due_state_handling": (
                     "Consult review; judge relevance. Raise at most one item per conversation in the user's language. "
-                    "Keep mentions through compaction and renewal; receipts are not mentions. "
-                    "as_of: built then, later changes may be missing. "
-                    "Never poll or interrupt. Dismissed/snoozed fingerprints await change. "
-                    "Absent advice proves nothing; prefer silence. "
-                    "Backlog: review a batch of the largest category, group by topic, "
-                    "write each group with the usual writers, check outstanding fell. "
-                    "Dismissal is not completion."
+                    "Keep mentions, not receipts, over compaction and renewal. "
+                    "Prefer silence; never poll or interrupt. Dismissed/snoozed fingerprints await change. "
+                    "Absent or being_built never means nothing is due; as_of may lack later changes. "
+                    "Backlog: batch the top category by topic; outstanding must fall. Dismissal isn't completion."
                     if profile == "compact"
                     else
                     "Read counts; do not poll or interrupt. Consult review when useful and judge semantic relevance. "
                     "With as_of, the list was built at that time and later changes may be missing. "
+                    "With being_built, the list is not ready yet, so never say that nothing is due. "
                     "Raise at most one due item per maintained client conversation in the user's language. "
                     "Remember any due mention through hooks, MCP, REST, continuation, compaction and OAuth renewal; "
                     "receipt is not a mention. Dismissed or snoozed fingerprints stay quiet until state changes. "

@@ -102,7 +102,7 @@ _EMBEDDINGS_SPACE_RE = re.compile(
 )
 _REVIEW_TEMP_RE = re.compile(r"^\.\.review-state\.json\.[a-z0-9_]{8}\.tmp$", re.ASCII)
 _DUE_TEMP_RE = re.compile(
-    r"^\.\.due-state(?:-emission|-candidates|-last-list)?\.json\.[a-z0-9_]{8}\.tmp$", re.ASCII
+    r"^\.\.due-state(?:-emission|-candidates)?\.json\.[a-z0-9_]{8}\.tmp$", re.ASCII
 )
 #: The atomic-replace temp name of the rotation file: a closed file-name format.
 _OWNERSHIP_TEMP_RE = re.compile(r"^\.\.ownership-rotation\.json\.[a-z0-9_]{8}\.tmp$", re.ASCII)
@@ -1019,7 +1019,6 @@ _REGISTRY = (
             ".due-state.json",
             ".due-state-emission.json",
             ".due-state-candidates.json",
-            ".due-state-last-list.json",
         ),
         patterns=(_DUE_TEMP_RE,),
         migrates_from_vault=True,

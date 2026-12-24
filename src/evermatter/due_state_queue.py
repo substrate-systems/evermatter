@@ -600,6 +600,7 @@ class _Projection:
                 self.loaded = True
                 self.version += 1
                 self.lock.notify_all()
+            due_state.build_after_start(self.root)
             if gap:
                 self._mark_lost()
             delay = 0.05
@@ -747,8 +748,11 @@ class _Projection:
         self.request_rebuild()
 
     def _publish(self) -> None:
+        from . import due_state
+
         with self.lock:
-            if self.current is not self.published:
+            changed = self.current is not self.published
+            if changed:
                 self.published = self.current
                 self.version += 1
             # A reply reads the published payload, so it waits for this point, not for the take.
@@ -756,6 +760,8 @@ class _Projection:
             if self.published is not None:
                 self.to_save = (self.published, self.pin if self.lost else self.covered, self.lost, self.taken)
             self.lock.notify_all()
+        if changed:
+            due_state.projection_published(self.root)
 
     def _publish_build(
         self, payload: dict[str, Any], points: Points | None, lost_count: int, read_to: int

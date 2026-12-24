@@ -74,8 +74,9 @@ def _graph_rows(
     `{graph_unit_categories}` field, which each snapshot fills with its trusted source: the usage report reads
     every stored row, for an owner only.
 
-    `count` keeps the rows until a write changes the graph: a count statement scans the stored rows, and
-    each start-up reply asks for the same counts. Who may see them is decided before this is called.
+    `count` keeps the rows until the next commit to the store or the next derived rows: a count statement scans
+    the stored rows, and each start-up reply asks for the same counts. Who may see them is decided before this
+    is called.
     """
     from ..epistemic_graph import (
         UNIT_CATEGORIES,
@@ -105,14 +106,17 @@ def _graph_rows(
             # A snapshot from before the table holds no unit with a second category.
             else "(SELECT NULL AS path, NULL AS node_key, NULL AS position, NULL AS category_key WHERE 0)"
         )
-        statement = sql.format(**sources)
         token = snapshot_cache_token(connection) if count else None
-        kept = _counted(vault_root, token, statement)
+        if token is not None and getattr(connection, "governed_slot", None) is not None:
+            # A pass over the store derives rows with no commit (`store_read.scope_triple`).
+            token = (*token, store_read.lexical_revision(connection))
+        # Not under the filled statement: a store connection names its sources at random.
+        kept = _counted(vault_root, token, sql)
         if kept is not None:
             return kept
-        rows = [tuple(row) for row in connection.execute(statement).fetchall()]
+        rows = [tuple(row) for row in connection.execute(sql.format(**sources)).fetchall()]
         if token is not None:
-            _keep_counted(vault_root, token, statement, rows)
+            _keep_counted(vault_root, token, sql, rows)
         return rows
     except Exception:  # noqa: BLE001
         return "graph_unavailable"
@@ -121,16 +125,16 @@ def _graph_rows(
 
 
 def _counted(
-    vault_root: Path, token: tuple[str | None, ...] | None, statement: str,
+    vault_root: Path, token: tuple[str | None, ...] | None, sql: str,
 ) -> list[tuple[Any, ...]] | None:
-    """The kept rows of `statement`, when they were read from the state of the graph that `token` names."""
+    """The kept rows of the count statement `sql`, when they were read from the state of the graph that `token` names."""
     with _COUNTED_LOCK:
         held = _COUNTED.get(str(vault_root))
-        return held[1].get(statement) if held is not None and held[0] == token else None
+        return held[1].get(sql) if held is not None and held[0] == token else None
 
 
 def _keep_counted(
-    vault_root: Path, token: tuple[str | None, ...], statement: str, rows: list[tuple[Any, ...]],
+    vault_root: Path, token: tuple[str | None, ...], sql: str, rows: list[tuple[Any, ...]],
 ) -> None:
     root = str(vault_root)
     with _COUNTED_LOCK:
@@ -140,7 +144,7 @@ def _keep_counted(
             if len(_COUNTED) >= _COUNTED_VAULTS:
                 _COUNTED.pop(next(iter(_COUNTED)))
             held = _COUNTED[root] = (token, {})
-        held[1][statement] = rows
+        held[1][sql] = rows
 
 
 def _holders(

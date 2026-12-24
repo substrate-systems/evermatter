@@ -120,8 +120,6 @@ def test_complete_census_refuses_an_ordinary_alias_instead_of_omitting_it(tmp_pa
         ("..review-state.json.abc123_4.tmp", "review-state"),
         (".due-state.json", "due-state"),
         ("..due-state.json.abc123_4.tmp", "due-state"),
-        (".due-state-last-list.json", "due-state"),
-        ("..due-state-last-list.json.abc123_4.tmp", "due-state"),
         (".lexical.sqlite.rebuild-0123456789abcdef0123456789abcdef.tmp", "lexical-rebuild"),
         (
             ".lexical.sqlite.rebuild-0123456789abcdef0123456789abcdef.tmp-wal",
@@ -350,8 +348,8 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         media_previews,
         memory_refs,
         ownership_rotation,
-        procedure_approval,
         read_door_shadow,
+        procedure_approval,
         release_notes,
         review_state,
         served_context,
@@ -500,7 +498,6 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
             "due-state",
         ),
         (due_state.side_path(root), "due-state"),
-        (due_state.last_list_path(root), "due-state"),
         (
             due_state.side_path(root).with_name(
                 f".{due_state.SIDE_FILENAME}.abc123_4.tmp"
