@@ -132,3 +132,27 @@ def test_a_restricted_writer_learns_of_an_excluded_parent_from_no_write(tmp_path
         one, two = (_scrubbed(_text(_call(vault, _writer("external"), command, **asked))) for vault in vaults)
         assert one == two, (command, asked, one[:600], two[:600])
         assert "__error__" in one, (command, asked, one[:600])
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["from-the-start", "after-the-build"])
+def test_the_trash_shows_no_scene_that_an_excluded_video_withheld(tmp_path: Path, late: bool) -> None:
+    """The copy in the trash leads to no parent, so the deletion decides that it stays withheld."""
+    told = []
+    for name in ("excluded", "missing"):
+        vault = _vault(tmp_path / name, parents=name == "excluded", rules="" if late else RULES, scope="Notes/Sealed/**")
+        (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+        gone = _call(vault, owner_principal(surface="mcp"), "manage_memory_file", operation="delete", path=SCENE, confirm=True)
+        assert "__error__" not in gone, gone
+        [copy] = [path.relative_to(vault).as_posix() for path in (vault / KB / "_trash").rglob("*scene-0001.jpg.md")]
+        for command, asked in (
+            ("read_memory", {"path": copy}), ("browse_memory", {"path": Path(copy).parent.as_posix()}),
+            ("read_memory", {"path": SCENE}), ("find", {"query": "marmalade"}),
+            ("manage_memory_file", {"operation": "recover", "trash_path": copy}),
+        ):
+            answer = _text(_call(vault, _principal("external"), command, **asked))
+            for shown, sent in ((copy, "the copy"), (Path(copy).name, "the copy"), (Path(copy).parent.as_posix(), "the trash")):
+                answer = answer.replace(shown, sent)
+            assert "marmalade on" not in answer and '"the copy"' not in answer, (command, answer)
+            told.append(_scrubbed(answer))
+    half = len(told) // 2
+    assert told[:half] == told[half:]

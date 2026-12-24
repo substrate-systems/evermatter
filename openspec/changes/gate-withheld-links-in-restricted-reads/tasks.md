@@ -52,8 +52,8 @@
       Verify: `test_no_governed_view_gives_a_restricted_caller_a_row_of_an_excluded_page`, `test_a_kept_page_cut_answers_only_under_the_access_file_that_it_was_read_under`, `test_every_decision_withholds_a_hidden_page_from_a_restricted_caller`, `test_an_excluded_page_or_original_downloads_like_a_missing_one`, `test_an_exclusion_counts_from_its_first_request_to_its_last` and `tests/test_page_deciders.py` pass, and the modules that use `tests/_hidden_by.py` pass for both ways to hide a page.
 - [x] 1.26 Count a parent that the caller may not see as absent in every search mode and filter, and list each function that asks the policy about a path.
       Verify: `tests/test_hidden_parents.py` and `tests/test_page_deciders.py` pass.
-- [x] 1.27 Take no scopes from an excluded parent when a restricted caller's request is decided, in the kernel and in the inner governed view, and keep the stored scope sets free of the access file.
-      Verify: `tests/test_excluded_scope_parent.py` passes.
+- [x] 1.27 Take no scopes from an excluded parent when a restricted caller's request is decided, in the kernel and in the inner governed view, and keep the stored scope sets free of the access file. A deletion, a restore and the source of a bridge refuse such a parent whoever asks.
+      Verify: `tests/test_excluded_scope_parent.py`, `tests/test_page_deciders.py` and `tests/test_governance_bridges.py` pass.
 
 ## 2. Verify the released package
 
