@@ -26,7 +26,15 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, context_refs, guards, knowledge_packs, lifecycle_statuses, note_types
+from . import (
+    capabilities,
+    context_refs,
+    guards,
+    knowledge_packs,
+    lifecycle_statuses,
+    note_types,
+    review_lookup,
+)
 from . import get_page as get_page_module
 from . import relation_registry as relation_registry_module
 from . import review_state as review_state_module
@@ -915,6 +923,7 @@ def build_queue(
         proposals = (store.load_proposals(rid).get("proposals")) or []
         items: list[dict] = []
         for proposal in proposals:
+            review_lookup.checkpoint()
             status = proposal.get("status")
             if status == "invalid":
                 filtered["invalid"] += 1

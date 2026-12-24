@@ -9,6 +9,7 @@ failure only it catches.
 from __future__ import annotations
 
 import datetime as dt
+import json
 from pathlib import Path
 
 import pytest
@@ -292,7 +293,12 @@ def test_a_restricted_caller_cannot_tell_a_withheld_page_id_from_no_id(vault: Pa
         with pytest.raises(OpError) as no_such_id:
             _keep_whole(vault, {"id": "aaaaaaa.bbbb"})
 
-    assert withheld_id.value.code == no_such_id.value.code == "ITEM_NOT_FOUND"
+    def answer(refused, item: str) -> dict:
+        told = json.loads(json.dumps(refused.value.as_public_dict()).replace(item, "<id>"))
+        return {key: value for key, value in told.items() if key != "request_id"}
+
+    assert withheld_id.value.code == "ITEM_NOT_FOUND"
+    assert answer(withheld_id, asked["id"]) == answer(no_such_id, "aaaaaaa.bbbb")
 
 
 @pytest.mark.parametrize("status", ["superseded", "dropped"])
@@ -312,8 +318,6 @@ def test_a_tag_that_only_contains_a_breadth_word_still_asks(vault: Path) -> None
 def test_a_stored_quiet_for_a_removed_family_is_not_offered_as_a_decision(vault: Path) -> None:
     """The removed scope-divergence audit left quiet decisions in existing vaults.
     Listed, they offered a reset that the family registry then refused."""
-    import json
-
     store = review_state.ReviewStateStore(vault)
     payload = review_state.empty_state()
     payload["dispositions"]["scope_divergence_semantic"] = {

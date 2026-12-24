@@ -168,6 +168,29 @@ def payload(vault_root: Path | str) -> Any:
         return (("due-state-queue", id(projection), projection.version), projection.published)
 
 
+def published_points(vault_root: Path | str) -> tuple[Points | None, bool] | None:
+    """The point pair that the payload readers see covers, and whether queued items follow it.
+
+    None where no queue serves the vault, as each delta is then in the projection when its write
+    returns. The pair is None while the payload can miss an earlier commit: before the drainer has
+    read the file, with no projection, and until the rebuild of a lost update publishes.
+    """
+    projection = _held(vault_root)
+    if projection is None:
+        return None
+    projection.notice_replacement()
+    with projection.lock:
+        current = projection.loaded and projection.published is not None and not projection.lost
+        return projection.points if current else None, bool(projection.items) or projection.done < projection.taken
+
+
+def refresh(vault_root: Path | str) -> None:
+    """Rebuild the projection in the background, so that its covered points reach the newest commit."""
+    projection = _held(vault_root)
+    if projection is not None:
+        projection.request_rebuild()
+
+
 def lost(vault_root: Path | str) -> bool:
     """Whether a lost update waits for its rebuild, so due-state reads may miss a commit."""
     projection = _held(vault_root)
@@ -302,6 +325,11 @@ def _read_points(conn: Any) -> Points:
         int(audit_point(conn)),
         int(pin_commit(conn)),
     )
+
+
+def points_of(conn: Any) -> Points:
+    """The point pair that one open read of the store sees."""
+    return _read_points(conn)
 
 
 def _store_thread_points(root: Path) -> Points | None:
@@ -478,6 +506,8 @@ class _Projection:
         self.file_token: Any = None
         # Shared under `lock`.
         self.lost = False
+        #: The covered points of ``published``.
+        self.points: Points | None = None
         #: The covered points before the first lost item, which saves keep until a rebuild publishes.
         self.pin: Points | None = None
         self.lost_count = 0
@@ -585,7 +615,7 @@ class _Projection:
             covered, gap = self.check
             with self.lock:
                 self.current = self.published = payload
-                self.covered = covered
+                self.covered = self.points = covered
                 self.loaded = True
                 self.version += 1
                 self.lock.notify_all()
@@ -740,6 +770,8 @@ class _Projection:
             if self.current is not self.published:
                 self.published = self.current
                 self.version += 1
+            # A payload that misses an update covers no point until its rebuild publishes.
+            self.points = None if self.lost else self.covered
             # A reply reads the published payload, so it waits for this point, not for the take.
             self.done = self.taken
             if self.published is not None:

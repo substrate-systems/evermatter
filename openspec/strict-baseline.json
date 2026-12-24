@@ -1132,7 +1132,6 @@
     "too-long spec/epistemic-graph :: Registry changes rebind derived edges without a Markdown census",
     "too-long spec/epistemic-graph :: Relation Suggestions Are Propose-Only",
     "too-long spec/epistemic-graph :: Relation filtering expands aliases, families, and replacements coherently",
-    "too-long spec/epistemic-graph :: Relation review decisions revalidate one hinted source",
     "too-long spec/epistemic-graph :: Relation review queue assembly is graph-native and bounded",
     "too-long spec/epistemic-graph :: Structural Relation Suggestions From Authored Semantic Units",
     "too-long spec/epistemic-relation-registry :: Core relations carry closed behaviours",

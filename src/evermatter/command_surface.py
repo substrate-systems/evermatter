@@ -485,6 +485,12 @@ class Command:
     prepare_arguments: Callable[..., dict[str, typing.Any]] | None = field(
         default=None, compare=False, hash=False
     )
+    #: The read that the write needs and that grows with the vault, `(vault_root, kwargs)`: a key
+    #: and the read, or None. The thread that sends the write runs it
+    #: (`request_side.before_sending`).
+    look_up_first: Callable[..., tuple[typing.Any, Callable[[], typing.Any]] | None] | None = field(
+        default=None, compare=False, hash=False
+    )
     #: Admit the call's target, `(vault_root, kwargs)`, before the dispatcher's key replay, so a replay never
     #: answers for a page the caller may not write or see. It refuses by raising; it writes nothing.
     admit_before_replay: Callable[..., None] | None = field(default=None, compare=False, hash=False)

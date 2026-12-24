@@ -3447,6 +3447,16 @@ def dependent_paths(
     return found - changed
 
 
+#: The name of the relation list among the parts of a call that its request budget cut short.
+_RELATION_LIST_STAGE = "relation_list"
+#: The part of a call's remaining time that the relation list keeps for all that follows its scan.
+#: The statements for the candidates read whole tables, so their time grows with the vault too.
+_RELATION_CANDIDATES_SHARE = 0.5
+#: The part of it that no statement may use: it is for the candidates' menus, the release rules and
+#: the reply, and never more than the delivery reserve.
+_RELATION_REPLY_SHARE = 0.25
+
+
 class GraphSnapshotUnavailable(RuntimeError):
     """The graph's read snapshot could not be opened after the index reported itself available."""
 
@@ -12205,6 +12215,10 @@ class EpistemicGraphIndex:
         Stream all current file metadata for exact coverage and live source
         selection, then run the existing bounded candidate-family queries.
         No Markdown census, embeddings or writer authority are involved.
+
+        Under a request budget the scan stops in time for the candidates and the reply. The list
+        then says that it is partial and how many pages it did not reach. A statement that still
+        runs near the deadline ends, and the answer is `warming`.
         """
         from types import SimpleNamespace
 
@@ -12212,11 +12226,18 @@ class EpistemicGraphIndex:
             activation,
             context_refs,
             relation_queue,
+            review_lookup,
             review_state,
             semantic_contract,
             vocabulary_topics,
         )
 
+        budget = request_budget.current()
+        time_left = budget.remaining() if budget is not None else 0.0
+        candidates_reserve = time_left * _RELATION_CANDIDATES_SHARE
+        reply_reserve = min(
+            request_budget.DELIVERY_RESERVE_SECONDS, time_left * _RELATION_REPLY_SHARE
+        )
         status_basis = status_basis or lifecycle_statuses.Basis(self.vault_root)
         type_basis = note_types.Basis(self.vault_root)
         page_cap = min(50, max(0, int(limit_pages)))
@@ -12224,7 +12245,7 @@ class EpistemicGraphIndex:
         source_cap = min(200, max(page_cap, page_cap * 4))
         per_source_cap = min(64, max(1, item_cap * 4))
         branch_cap = max(1, source_cap * max(200, per_source_cap))
-        identity_snapshot = semantic_contract.current_reference_identity_snapshot(
+        identity_snapshot = semantic_contract.graph_identity_snapshot(
             self.vault_root
         )
         conn = self._open_read_snapshot()
@@ -12241,6 +12262,8 @@ class EpistemicGraphIndex:
                 "coverage": {"eligible_pages": 0, "relation_scan_complete": False},
             }
         try:
+            if budget is not None:
+                conn.set_progress_handler(lambda: int(not budget.can_afford(reply_reserve)), 1000)
             coverage = dict.fromkeys(
                 (
                     "eligible_pages",
@@ -12295,7 +12318,15 @@ class EpistemicGraphIndex:
                     type_basis=type_basis,
                 )
             ]
-            for row in rows:
+            not_reached = 0
+            for position, row in enumerate(rows):
+                if budget is not None and not budget.can_afford(candidates_reserve):
+                    not_reached = len(rows) - position
+                    if review_lookup.current() is None:
+                        # A look-up may find its item in the part that was read. The list says what
+                        # it did not reach, so a miss there is refused.
+                        budget.note_truncated(_RELATION_LIST_STAGE)
+                    break
                 path = str(row[0])
                 view.hold(path, row[8])
                 parent = view.parent(path)
@@ -12336,6 +12367,10 @@ class EpistemicGraphIndex:
                             2 if connected and not typed else 3 if not connected else 4)
                 source_rows.append((priority, path, row[:6]))
                 source_rows = heapq.nsmallest(source_cap + 1, source_rows)
+            if not_reached:
+                if not source_rows:
+                    raise ValueError("RELATION_SCAN_NOT_STARTED")
+                coverage["pages_not_reached"] = not_reached
             eligible_total = coverage["eligible_pages"]
             selected_rows = [item[2] for item in source_rows[:source_cap]]
             selected = [str(row[0]) for row in selected_rows]
@@ -12482,6 +12517,8 @@ class EpistemicGraphIndex:
             resolution_targets = {
                 str(row[2]): _path_for_node_key(conn, str(row[2])) for row in resolution_rows
             }
+            # `authored` has no index. Each statement reads it once, into one look-up set, because a
+            # search of it for every row costs most of the time of a long list.
             authored_cte = (
                 "authored(source_path, dst_page_key, relation_type, origin, core_relation) AS ("
                 "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), "
@@ -12511,10 +12548,8 @@ class EpistemicGraphIndex:
                 "ON d.node_key = e.dst_key AND d.kind = 'file' "
                 f"WHERE e.source_path IN ({placeholders}) AND e.origin = 'frontmatter' "
                 f"AND e.source_anchor = ? AND e.relation_type = ?{leads_on} "
-                "AND NOT EXISTS (SELECT 1 FROM authored p "
-                "WHERE p.source_path = e.source_path "
-                "AND p.dst_page_key = e.dst_key AND p.origin = 'markdown_relation' "
-                "AND p.core_relation = ?)) "
+                "AND (e.source_path, e.dst_key) NOT IN (SELECT source_path, dst_page_key "
+                "FROM authored WHERE origin = 'markdown_relation' AND core_relation = ?)) "
                 "SELECT source_path, target_path, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
@@ -12550,10 +12585,8 @@ class EpistemicGraphIndex:
                 "AND e2.origin = 'frontmatter' AND e2.source_anchor = ? "
                 "AND e2.relation_type = ? "
                 f"AND e2.source_path <> e1.source_path{both_lead_on} "
-                "AND NOT EXISTS (SELECT 1 FROM authored p "
-                "WHERE p.source_path = e1.source_path "
-                "AND p.dst_page_key = ('file:' || e2.source_path) "
-                "AND p.relation_type = ?)) "
+                "AND (e1.source_path, 'file:' || e2.source_path) NOT IN "
+                "(SELECT source_path, dst_page_key FROM authored WHERE relation_type = ?)) "
                 "SELECT source_path, target_path, dst_key, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
@@ -12580,6 +12613,8 @@ class EpistemicGraphIndex:
                 ).items()
             }
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
+            if budget is not None and not budget.can_afford(reply_reserve):
+                budget.note_truncated(_RELATION_LIST_STAGE)
             return {
                 "status": "warming",
                 "groups": [],
@@ -13129,32 +13164,36 @@ class EpistemicGraphIndex:
                         "items": visible,
                     }
                 )
-        pages_truncated = pages_scanned < eligible_total
+        pages_truncated = pages_scanned < eligible_total or not_reached > 0
         shown = sum(len(group["items"]) for group in groups)
         if identity_census_needed and (
             identity_snapshot is None
-            or not semantic_contract.reference_identity_snapshot_is_current(
+            or not semantic_contract.graph_identity_snapshot_is_current(
                 self.vault_root, identity_snapshot
             )
         ):
-            return {
-                "status": "warming",
-                "groups": [],
-                "shown": 0,
-                "pages_shown": 0,
-                "pages_scanned": 0,
-                "pages_truncated": False,
-                "items_truncated": False,
-                "filtered": {
-                    "authored_edge": 0,
-                    "placeholder_target": 0,
-                    "decided": 0,
-                },
-                "coverage": {
-                    "eligible_pages": 0,
-                    "relation_scan_complete": False,
-                },
-            }
+            if review_lookup.current() is None:
+                return {
+                    "status": "warming",
+                    "groups": [],
+                    "shown": 0,
+                    "pages_shown": 0,
+                    "pages_scanned": 0,
+                    "pages_truncated": False,
+                    "items_truncated": False,
+                    "filtered": {
+                        "authored_edge": 0,
+                        "placeholder_target": 0,
+                        "decided": 0,
+                    },
+                    "coverage": {
+                        "eligible_pages": 0,
+                        "relation_scan_complete": False,
+                    },
+                }
+            # Another save landed during the read. The decision checks what it finds again, on the
+            # suggestion's own pages, and a miss here proves nothing.
+            review_lookup.note_unread(review_lookup.INDEXING)
         return {
             "status": "available",
             "mode": "relation-queue",
@@ -13164,7 +13203,7 @@ class EpistemicGraphIndex:
             "pages_shown": len(groups),
             "pages_scanned": pages_scanned,
             "pages_truncated": pages_truncated,
-            "pages_unscanned": max(0, eligible_total - pages_scanned),
+            "pages_unscanned": max(0, eligible_total - pages_scanned) + not_reached,
             "items_truncated": items_truncated,
             "filtered": filtered,
             "coverage": {

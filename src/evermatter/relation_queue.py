@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,7 @@ from . import (
     relation_endpoints,
     relation_options,
     relation_registry,
+    review_lookup,
     semantic_language_registry,
     semantic_units,
     source_corrections,
@@ -305,7 +306,7 @@ class RelationFit:
                    for candidate in candidates if registry.is_bare(str(candidate.get("relation_type") or ""))}
         self._authored_pages = {path: _page_for(self._root, path) for path in sorted(targets)}
         pages = [page, *(other for other in self._authored_pages.values() if other is not None)]
-        self._authored_snapshot = semantic_contract_module.current_reference_identity_snapshot(self._root)
+        self._authored_snapshot = semantic_contract_module.graph_identity_snapshot(self._root)
         self._authored_links = semantic_contract_module.resolve_reference_wikilinks(
             self._root, self._authored_snapshot,
             (str(relation.target or "") for source in pages for relation in self.note_relations(source)),
@@ -313,11 +314,14 @@ class RelationFit:
 
     def authored_links(self, targets: tuple[str, ...]) -> Iterable[semantic_contract_module.ReferenceWikilinkResolution]:
         if self._authored_links is None:
-            snapshot = semantic_contract_module.current_reference_identity_snapshot(self._root)
+            snapshot = semantic_contract_module.graph_identity_snapshot(self._root)
             return semantic_contract_module.resolve_reference_wikilinks(self._root, snapshot, targets).values()
         unavailable = semantic_contract_module.ReferenceWikilinkResolution("unavailable")
-        if self._authored_snapshot is None or not semantic_contract_module.reference_identity_snapshot_is_current(
-            self._root, self._authored_snapshot,
+        if (
+            self._authored_snapshot is None
+            or not semantic_contract_module.graph_identity_snapshot_is_current(
+                self._root, self._authored_snapshot
+            )
         ):
             return (unavailable,)
         return (self._authored_links.get(target, unavailable) for target in targets)
@@ -620,7 +624,7 @@ def _authors_toward(
         return False
     targets = tuple(str(relation.target or "") for relation in matching_relations)
     if fit is None:
-        snapshot = semantic_contract_module.current_reference_identity_snapshot(vault_root)
+        snapshot = semantic_contract_module.graph_identity_snapshot(vault_root)
         resolutions = semantic_contract_module.resolve_reference_wikilinks(vault_root, snapshot, targets).values()
     else:
         resolutions = fit.authored_links(targets)
@@ -1077,9 +1081,19 @@ def _hinted_candidate_refs(
     paths = tuple(dict.fromkeys((from_path, to_path)))
     if not all(paths):
         return None
-    identity_snapshot = semantic_contract_module.current_reference_identity_snapshot(
+    from .collection_store import runtime
+
+    identity_snapshot = semantic_contract_module.graph_identity_snapshot(
         vault_root
     )
+    if (
+        identity_snapshot is None
+        and runtime.on_store_thread(vault_root)
+        and runtime.worker_writes_enabled()
+        and semantic_contract_module.advance_corpus_to_audit_point(vault_root, for_reader=True)
+    ):
+        # An earlier step of the same plan committed: the corpus else moves only after this turn.
+        identity_snapshot = semantic_contract_module.graph_identity_snapshot(vault_root)
     index = epistemic_graph_module.EpistemicGraphIndex(vault_root)
     connection = snapshot if snapshot is not None else index._open_read_snapshot()
     if connection is None:
@@ -1101,11 +1115,11 @@ def _hinted_candidate_refs(
         return None
     if identity_snapshot is None:
         if (
-            semantic_contract_module.current_reference_identity_snapshot(vault_root)
+            semantic_contract_module.graph_identity_snapshot(vault_root)
             is not None
         ):
             return None
-    elif not semantic_contract_module.reference_identity_snapshot_is_current(
+    elif not semantic_contract_module.graph_identity_snapshot_is_current(
         vault_root, identity_snapshot
     ):
         return None
@@ -1339,6 +1353,13 @@ def open_reviews(
         snapshot.close()
 
 
+def _graph_was_built(vault_root: Path) -> bool:
+    """Whether a list can have shown a suggestion before: a graph that no build published gave none."""
+    return epistemic_graph_module.EpistemicGraphIndex(vault_root).path.exists() or bool(
+        graph_sync_module.status(vault_root).get("generation")
+    )
+
+
 def build_queue(
     vault_root: Path,
     *,
@@ -1377,6 +1398,8 @@ def build_queue(
                 status = "unavailable"
             elif status not in {"warming", "pending", "unavailable"}:
                 status = "warming"
+        if epistemic_graph_module.graph_enabled() and _graph_was_built(vault_root):
+            review_lookup.note_unread(review_lookup.Unread("The list of relation suggestions is being rebuilt."))
         return {
             **batch,
             "status": status,
@@ -1390,6 +1413,16 @@ def build_queue(
             "next_action": "retry-relation-queue",
         }
 
+    if (batch.get("coverage") or {}).get("pages_not_reached"):
+        review_lookup.note_unread(review_lookup.Unread(
+            "The time of this call ended before the list of relation suggestions was complete."
+        ))
+    elif batch.get("pages_truncated") or batch.get("items_truncated"):
+        review_lookup.note_unread(review_lookup.Unread(
+            "The list of relation suggestions is longer than one read shows, and this id is not in that part.",
+            "List the review items again and use an id from that list. A retry of this id helps only "
+            "after some of the open relation suggestions are decided.",
+        ))
     groups: list[dict[str, Any]] = []
     for raw_group in batch.get("groups") or []:
         group = dict(raw_group)
@@ -1441,50 +1474,76 @@ def _refresh_required(ref: str) -> ValueError:
     )
 
 
+def refuse_list_on_store_thread(vault_root: Path) -> None:
+    """In store mode the list grows with the vault, and every save waits behind the store thread.
+
+    A file-mode vault that keeps a collection in the store runs only a call that writes the
+    collection there. A refusal would stop such a plan after its earlier steps are committed.
+    """
+    from .collection_store import runtime
+    from .vault_store import mode
+
+    if runtime.on_store_thread(vault_root) and mode.store_mode_active(vault_root):
+        raise OpError(
+            "REVIEW_REFRESH_REQUIRED",
+            "The relation suggestion could not be looked up inside this save. Nothing was written.",
+            "Accept the suggestion in a call of its own, by its id.",
+            details={"committed": False},
+        )
+
+
+def listed_items(vault_root: Path, refs: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """The items of the bounded list that `refs` name, by reference, from one read of it.
+
+    In store mode the read never runs on the store thread.
+    """
+    _refuse_other_audiences(vault_root)
+    wanted = {ref: parse_relation_review_ref(ref) for ref in refs}
+    refuse_list_on_store_thread(vault_root)
+    queue = build_queue(
+        vault_root,
+        limit_pages=_DEFAULT_LIMIT_PAGES,
+        limit_per_page=_DEFAULT_LIMIT_PER_PAGE,
+    )
+    listed: dict[str, dict[str, Any]] = {}
+    if queue.get("status") == "available":
+        for group in queue.get("groups") or []:
+            for item in group.get("items") or []:
+                listed.setdefault(str(item.get("review_id") or ""), item)
+    return {ref: listed[review_id] for ref, review_id in wanted.items() if review_id in listed}
+
+
 def resolve_candidate(
     vault_root: Path,
     ref: str,
     *,
     source_path: str | None = None,
 ) -> ResolvedCandidate:
-    """Resolve one current candidate from a hint or the bounded legacy prefix."""
+    """Resolve one current candidate on its page, or from the bounded list where no page is named.
+
+    With `source_path` it reads the candidate's two pages and their graph rows. In store mode the
+    list is never read on the store thread.
+    """
     _refuse_other_audiences(vault_root)
     vault_root = Path(vault_root)
     wanted = parse_relation_review_ref(ref)
     if source_path is None:
-        queue = build_queue(
-            vault_root,
-            limit_pages=_DEFAULT_LIMIT_PAGES,
-            limit_per_page=_DEFAULT_LIMIT_PER_PAGE,
-        )
-        if queue.get("status") != "available":
+        item = listed_items(vault_root, (ref,)).get(ref)
+        if item is None:
             raise _refresh_required(ref)
-        for group in queue.get("groups") or []:
-            for item in group.get("items") or []:
-                if str(item.get("review_id") or "") != wanted:
-                    continue
-                if "options" in item:
-                    # A generic candidate shows no relation, so its own candidate is generated again
-                    # from its page; the queue item cannot rebuild the generic relation it hides.
-                    return resolve_candidate(vault_root, ref, source_path=str(item.get("from") or ""))
-                candidate = {
-                    key: item.get(key)
-                    for key in (
-                        "from",
-                        "to",
-                        "relation_type",
-                        "method",
-                        "evidence",
-                    )
-                }
-                return ResolvedCandidate(
-                    review_id=str(item["review_id"]),
-                    ref=str(item["ref"]),
-                    fingerprint=str(item["fingerprint"]),
-                    candidate=candidate,
-                    target_ref=str(item["target_ref"]),
-                )
-        raise _refresh_required(ref)
+        if "options" in item:
+            # A generic candidate shows no relation, so its own candidate is generated again
+            # from its page; the queue item cannot rebuild the generic relation it hides.
+            return resolve_candidate(vault_root, ref, source_path=str(item.get("from") or ""))
+        return ResolvedCandidate(
+            review_id=str(item["review_id"]),
+            ref=str(item["ref"]),
+            fingerprint=str(item["fingerprint"]),
+            candidate={
+                key: item.get(key) for key in ("from", "to", "relation_type", "method", "evidence")
+            },
+            target_ref=str(item["target_ref"]),
+        )
 
     rel_path = epistemic_graph_module._page_rel(str(source_path or ""))
     if not epistemic_graph_module.EpistemicGraphIndex(vault_root).available():

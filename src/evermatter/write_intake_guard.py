@@ -349,7 +349,8 @@ def _hold_relation(vault_root: Any, custody: operation_entries.Custody, leaf: Ma
         target = write_intake_relation.resolve(vault_root, leaf, proof)
     except (ValueError, OpError) as error:
         code = cli_ops.leaf_contract_code(error)
-        if code in ("STALE_ITEM", "ITEM_NOT_FOUND", "REVIEW_REFRESH_REQUIRED"):
+        if code in ("STALE_ITEM", "ITEM_NOT_FOUND", "REVIEW_REFRESH_REQUIRED",
+                    "REVIEW_QUEUES_WARMING"):
             raise changed(vault_root, kept, None, unverified=True) from None
         raise
     if target is None:

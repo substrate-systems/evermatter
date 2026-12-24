@@ -187,6 +187,10 @@ class VocabularyState:
     def get(self, ref: str) -> dict[str, Any]:
         return _view(self.store.load()["vocabulary"], ref)
 
+    def refs(self) -> list[str]:
+        """The reference of each observed item."""
+        return list(self.store.load()["vocabulary"]["items"])
+
     def bound_operation(
         self, *, ref: str, fingerprint: str, operation_id: str
     ) -> dict[str, Any] | None:

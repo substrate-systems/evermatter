@@ -33,9 +33,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import context_refs, dreamer_families, dreamer_store, review_state, source_corrections
+from . import (
+    context_refs,
+    dreamer_families,
+    dreamer_store,
+    review_lookup,
+    review_state,
+    source_corrections,
+)
 
 log = logging.getLogger(__name__)
+
+_UNREAD = review_lookup.Unread("The list of upkeep proposals could not be read.")
 
 UPKEEP_NAMESPACE = f"{review_state.REVIEW_NAMESPACE}upkeep/"
 UPKEEP_PREFIX = f"{context_refs.SCHEME}://{UPKEEP_NAMESPACE}"
@@ -375,6 +384,9 @@ def review(
     if state not in _REVIEW_STATES:
         raise ValueError(f"INVALID_REVIEW_STATE: state must be one of {sorted(_REVIEW_STATES)}")
     bound = DEFAULT_REVIEW_LIMIT if limit is None else max(0, min(int(limit), MAX_REVIEW_LIMIT))
+    if review_lookup.current() is not None:
+        # A look-up of one item reads the whole list; only what is shown is bounded.
+        bound = None
     wanted = set(categories or [])
     base: dict[str, Any] = {
         "mode": "upkeep",
@@ -389,9 +401,12 @@ def review(
     view, refusal = dreamer_store.read_view_or_refusal(Path(vault_root))
     if view is None or view.health.get("last_tick_at") is None:
         # A sidecar no tick has written yet holds only the worker's wait.
+        if view is None and refusal != "missing":
+            review_lookup.note_unread(_UNREAD)
         return {**base, "status": "unavailable", **_unavailable(view, refusal)}
     payload = _payload(Path(vault_root))
     if payload is None:
+        review_lookup.note_unread(_UNREAD)
         return {**base, "status": "review_state_unavailable"}
     delivered = _deliveries(view)
     collected: list[tuple[tuple, dict[str, Any]]] = []
@@ -401,6 +416,7 @@ def review(
     with egress.disclosure_boundary(Path(vault_root), "upkeep_review"), contextlib.closing(ctx):
         keep, withheld = _filters(Path(vault_root))
         for stored in view.candidates:
+            review_lookup.checkpoint()
             if stored.get("state") != "open":
                 continue
             family = str(stored.get("family") or "")
@@ -452,7 +468,7 @@ def review(
             if not wanted or family in wanted
         },
         "integrity": integrity,
-        "truncated": len(collected) > bound,
+        "truncated": bound is not None and len(collected) > bound,
     }
 
 
