@@ -255,7 +255,7 @@ cellctl:
   # whole deadline. The schema allows 5 to 120.
   upgradeReadyDeadlineMinutes: 30
   # automate-cloud-releases D10: past upgradeReadyDeadlineMinutes, an attempt keeps waiting while its target's
-  # readiness answer shows a catalogue rebuild in progress, no failed repair and no restart; this caps that
+  # readiness answer shows a catalogue rebuild in progress, no failed repair and at most one restart; this caps that
   # wait, counted from the target's start. 240 covers a rebuild of a vault several times the 20,000-page load
   # target on a node slower than the one it was measured on; task 6.1 of automate-cloud-releases revisits it from
   # a production attempt's step log. The schema allows 30 to 720, and cellctl refuses a value below
@@ -263,19 +263,25 @@ cellctl:
   upgradeRebuildDeadlineMinutes: 240
   # warm-cell-catalogue D2: the rehearsal measured 12,000-note builds at 129 to 223 s, a CPU
   # peak of 1.0 to 1.5 cores and 117 MB of anonymous memory (memory.peak 1.9 GB with page cache).
-  # Requests cover steady progress and non-reclaimable memory with headroom; the limits cover the
-  # peak and larger production vaults. The timeout covers a build several times that long.
+  # The memory request is about twice that anonymous memory: the scheduler counts it against what the
+  # cells already reserve, so a larger one leaves the build unplaced on a nearly full node. The CPU
+  # request covers steady progress and the CPU limit the peak. Keep the memory limit below the memory
+  # that every node has available while its cells serve: a build that needs more is then killed at its
+  # own limit, not a cell by the node's shortage. The kernel reclaims page cache at the limit. Above
+  # the rehearsed size the memory limit is unproven. The timeout is a cell's one-hour window less
+  # upgradeWindow.forceMinutes: from then on the cell's own upgrade ends its build. A test holds the
+  # two together, so change them together.
   cataloguePrewarm: false
   # Empty until verification is explicitly activated for these cells.
   resticVerificationCellIds: []
-  catalogueBuildTimeoutSeconds: 1800
+  catalogueBuildTimeoutSeconds: 3000
   catalogueBuildResources:
     requests:
       cpu: "1"
-      memory: 1Gi
+      memory: 256Mi
     limits:
       cpu: "2"
-      memory: 3Gi
+      memory: 1536Mi
   upgradeConcurrencyPerNode: 1
   upgradePrepareEnabled: true
   # automate-cloud-releases D4: each cell upgrades in its own quiet UTC hour,

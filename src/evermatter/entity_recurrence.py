@@ -62,8 +62,10 @@ from .vault import (
     WikilinkResolver,
     _mask_code_spans,
     find_body_wikilinks,
+    iter_markdown_links,
     kb_folder_pages,
     normalize_wikilink,
+    replace_matches,
     slashed_path_check,
 )
 
@@ -750,6 +752,9 @@ def _cue_snapshot(
     return {cue: tuple(sorted(values)) for cue, values in sorted(cues.items())}
 
 
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\([^\)\n]+\)")
+
+
 def _markdown_text(body: str) -> str:
     """Mask code and expose link display text without exposing link targets."""
     text = _mask_code_spans(body)
@@ -764,7 +769,7 @@ def _markdown_text(body: str) -> str:
 
     text = re.sub(r"\[\[([^\[\]\n]+)\]\]", _wikilink, text)
     # The visible label is ordinary prose; the Markdown target is never a span.
-    text = re.sub(r"\[([^\]\n]+)\]\([^\)\n]+\)", r"\1", text)
+    text = replace_matches(text, iter_markdown_links(_MARKDOWN_LINK, text), lambda link: link.group(1))
     return unicodedata.normalize("NFKC", text)
 
 
