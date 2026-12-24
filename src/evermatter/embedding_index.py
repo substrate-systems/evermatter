@@ -236,6 +236,9 @@ class StoreRenewal(NamedTuple):
 
     #: The version that the walk brings the rows to.
     parser_version: int
+    #: The audit seq of the cursor that this release wrote last. An earlier release moves the cursor
+    #: and not this one, and cuts rows with its own parser: where they differ, the walk starts again.
+    seq: int
     #: The last path walked; None when the walk is over.
     after: str | None = ""
     #: Whether this walk left a page behind whose renewal failed.
@@ -1136,6 +1139,13 @@ def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp])
             )
             for path, stamp in stamps.items()
         ),
+    )
+
+
+def _write_renewal(conn: sqlite3.Connection, renewal: StoreRenewal) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+        (STORE_RENEWAL, json.dumps(renewal._asdict(), ensure_ascii=False)),
     )
 
 
@@ -2375,10 +2385,18 @@ class EmbeddingIndex:
             return record.row_paths()
 
     def set_store_cursor(self, revision: int, seq: int, *, picture_terms: int | None = None) -> None:
-        """Move the cursor; `picture_terms`, when given, records the version its picture stamps were cut with."""
+        """Move the cursor; `picture_terms`, when given, records the version its picture stamps were cut with.
+
+        The renewal walk's `seq` moves along only from the cursor that it names (`StoreRenewal.seq`).
+        """
         conn = self._connect()
         try:
             with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                record = StoreRecord(conn)
+                replaced, walk = record.cursor(), record.renewal()
+                if walk is not None and replaced is not None and walk.seq == replaced[1]:
+                    _write_renewal(conn, walk._replace(seq=seq))
                 conn.executemany(
                     "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                     (
@@ -2393,10 +2411,7 @@ class EmbeddingIndex:
         conn = self._connect()
         try:
             with conn:
-                conn.execute(
-                    "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                    (STORE_RENEWAL, json.dumps(renewal._asdict(), ensure_ascii=False)),
-                )
+                _write_renewal(conn, renewal)
         finally:
             conn.close()
 

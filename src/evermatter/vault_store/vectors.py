@@ -321,8 +321,6 @@ class _Renewal:
 
     #: The walk as the sidecar holds it, before this turn.
     walk: StoreRenewal
-    #: The audit seq that the sidecar is level with: a row past it is a save, which goes first.
-    level_seq: int
     #: Where the walk stands once this turn's pages are handled; None at its end.
     reaches: str | None
     #: The pages of the plan's work that are only renewed.
@@ -438,7 +436,7 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
     version = semantic_index.PARSER_VERSION
     with index.store_record() as record:
         owed = record.owed_paths(OWED_RETRIES_PER_TURN)
-        walk = _walk_due(record.renewal(), version)
+        walk = _walk_due(record.renewal(), version, seq)
         outdated = (
             record.outdated_pages(version, walk.after, PAGES_PER_TURN) if walk is not None else []
         )
@@ -451,7 +449,7 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
             plan.work.append(path)
     if walk is not None:
         reaches = outdated[-1][0] if len(outdated) == PAGES_PER_TURN else None
-        plan.renewal = _Renewal(walk, seq, reaches)
+        plan.renewal = _Renewal(walk, reaches)
         for path, basis in outdated:
             meta = view.page_meta(path)
             if meta is not None and basis == _basis(meta) and embeddable(path):
@@ -460,10 +458,13 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
     return plan
 
 
-def _walk_due(walk: StoreRenewal | None, version: int) -> StoreRenewal | None:
-    """The renewal walk to go on with now, or None when it is over or rests before its second pass."""
-    if walk is None or walk.parser_version != version:
-        return StoreRenewal(version)
+def _walk_due(walk: StoreRenewal | None, version: int, seq: int) -> StoreRenewal | None:
+    """The renewal walk to go on with now, or None when it is over or rests before its second pass.
+
+    `seq` is the sidecar's cursor. A walk that names another one starts again (`StoreRenewal.seq`).
+    """
+    if walk is None or (walk.parser_version, walk.seq) != (version, seq):
+        return StoreRenewal(version, seq)
     if walk.after is None:
         return None
     # A wait longer than the rest means that the clock was set back: go on.
@@ -478,11 +479,12 @@ def _walked(renewal: _Renewal, reached: str | None, failed: bool) -> StoreRenewa
     """
     walk = renewal.walk._replace(after=reached, left_pages=renewal.walk.left_pages or failed)
     if reached is None and walk.left_pages and walk.resume_at is None:
-        return StoreRenewal(walk.parser_version, resume_at=time.time() + RENEWAL_REST_SECONDS)
+        return StoreRenewal(walk.parser_version, walk.seq, resume_at=time.time() + RENEWAL_REST_SECONDS)
     return walk
 
 
 def _save_waits(vault_root: Path, level_seq: int) -> bool:
+    """Whether the audit trail goes past the seq that the sidecar is level with."""
     with read.snapshot(vault_root) as view:
         return _audit_head(view) > level_seq
 
@@ -550,7 +552,7 @@ def _carry_out(
         if handled >= pages or (stop is not None and stop.is_set()):
             break
         if rel in renewing:
-            if _save_waits(vault_root, renewal.level_seq):
+            if _save_waits(vault_root, renewal.walk.seq):
                 break
             reached = rel
         handled += 1
@@ -593,7 +595,8 @@ def _carry_out(
             index.set_store_cursor(*plan.cursor, picture_terms=picture_terms.PICTURE_TERMS_VERSION)
             # Else each save would send the walk to the idle poll, and steady saves would stop it.
             with index.store_record() as record:
-                walk_waits = _walk_due(record.renewal(), semantic_index.PARSER_VERSION) is not None
+                walk = _walk_due(record.renewal(), semantic_index.PARSER_VERSION, plan.cursor[1])
+            walk_waits = walk is not None
     return Drained(
         embedded=embedded,
         purged=purged,

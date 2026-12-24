@@ -1259,8 +1259,38 @@ def test_a_page_that_keeps_failing_does_not_hold_back_the_renewal_of_the_others(
     assert {path for path, held in coverage_versions(stored).items() if held != version} == {BETA}
 
 
-def test_an_idle_poll_after_the_renewal_reads_no_coverage_records(stored, writer, encoder, monkeypatch):
-    """A poll that reads every page's coverage record each time, although nothing changed."""
+def test_pages_that_an_earlier_release_saved_after_a_rollback_are_renewed_after_the_next_update(
+    stored, writer, encoder, monkeypatch
+):
+    """A finished walk that a rollback leaves behind: the pages saved meanwhile stay out of statement search."""
+    earlier = semantic_index.PARSER_VERSION
+    catch_up(stored)
+    version = raise_parser_version(stored, writer, monkeypatch)
+    catch_up(stored)
+    commit(writer, STATEMENTS)
+
+    def move_cursor_only(self, revision, seq, *, picture_terms):
+        for key, value in ((STORE_CURSOR_REVISION, revision), (STORE_CURSOR_SEQ, seq)):
+            sidecar_execute(stored, "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", key, value)
+
+    with monkeypatch.context() as rolled_back:
+        rolled_back.setattr(semantic_index, "PARSER_VERSION", earlier)
+        rolled_back.setattr(EmbeddingIndex, "set_store_cursor", move_cursor_only)
+        assert vectors.drain(stored).embedded == 1
+    assert coverage_versions(stored)[ALPHA] == earlier and statement_hits(stored) == 0
+    encoded = len(encoder.texts)
+
+    catch_up(stored)
+
+    assert set(coverage_versions(stored).values()) == {version}
+    assert encoder.texts[encoded:] == []
+    assert statement_hits(stored) == 2
+
+
+def test_after_the_renewal_neither_an_idle_poll_nor_a_save_reads_the_coverage_records(
+    stored, writer, encoder, monkeypatch
+):
+    """A poll, or each save, that reads every page's coverage record although no parser changed."""
     catch_up(stored)
     raise_parser_version(stored, writer, monkeypatch)
     scans = []
@@ -1276,5 +1306,8 @@ def test_an_idle_poll_after_the_renewal_reads_no_coverage_records(stored, writer
     scans.clear()
 
     vectors.drain(stored)
+    for body in (HARBOUR, STATEMENTS):
+        commit(writer, body)
+        assert catch_up(stored).embedded == 1
 
     assert scans == []
