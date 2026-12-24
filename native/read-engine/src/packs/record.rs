@@ -24,9 +24,8 @@ const STATES: [&str; 4] = ["installing", "installed", "upgrading", "disabled"];
 const UNFINISHED: [&str; 2] = ["installing", "upgrading"];
 const PENDING: [&str; 2] = ["install", "upgrade"];
 const CREATE: &str = "create";
-const ACTIONS: [&str; 11] = [
-    CREATE, "map", "skip", "present", "keep", "apply", "rebase", "hold", "leave_deleted", "resolve", "gone",
-];
+const ACTIONS: [&str; 11] =
+    [CREATE, "map", "skip", "present", "keep", "apply", "rebase", "hold", "leave_deleted", "resolve", "gone"];
 /// The part kinds that the owner gets as a page (`format.KIND_SKILL`, `format.KIND_COLLECTION`).
 const PAGES: [&str; 2] = ["skill", "collection"];
 
@@ -90,7 +89,8 @@ fn visit(packs: &Packs, folder: &str, prefix: &str, start: &str, found: &mut Vec
         Ok(entries) => entries,
         // Only a plain file in the place of a folder is an error that surely is Python's too.
         Err(error) => {
-            let file = error.kind() == io::ErrorKind::NotADirectory && packs.root.look(folder).is_ok_and(|at| at.is_file());
+            let file =
+                error.kind() == io::ErrorKind::NotADirectory && packs.root.look(folder).is_ok_and(|at| at.is_file());
             return if file { Ok(false) } else { Err(UNPORTED) };
         }
     };
@@ -204,7 +204,12 @@ fn pack_document(raw: &J) -> Option<()> {
     let pending = |name: &str| text(raw, name).is_some_and(|word| PENDING.contains(&word));
     holds(matches!(raw.get("dropped"), None | Some(J::Null)) || pending("dropped"))?;
     let taking = mapping(raw, "taking")?;
-    holds(taking.is_empty() || ["id", "after", "base"].iter().all(|name| raw.get("taking").and_then(|taking| text(taking, name)).is_some()))?;
+    holds(
+        taking.is_empty()
+            || ["id", "after", "base"]
+                .iter()
+                .all(|name| raw.get("taking").and_then(|taking| text(taking, name)).is_some()),
+    )?;
     if UNFINISHED.contains(&state) || pending("switch_pending") {
         let reserved = |part: &J| {
             text(part, "action") != Some(CREATE)
@@ -212,7 +217,10 @@ fn pack_document(raw: &J) -> Option<()> {
                 || identities.iter().any(|(id, _)| text(part, "id") == Some(id))
         };
         holds(parts.iter().all(reserved))?;
-        holds(!parts.is_empty() && ["strategy", "source_digest", "observed_digest"].iter().all(|name| text(plan, name).is_some()))?;
+        holds(
+            !parts.is_empty()
+                && ["strategy", "source_digest", "observed_digest"].iter().all(|name| text(plan, name).is_some()),
+        )?;
         plan.get("resolutions")?;
         let one = |value: &J| matches!(value, J::Obj(entries) if entries.len() == 1);
         holds(mapping(plan, "resolutions")?.iter().all(|(_, value)| one(value)))?;
@@ -307,9 +315,12 @@ pub fn known_fields(pack: &J, fields: &[String]) -> bool {
 
 /// Whether `PartRecord.from_dict` takes the part. A field that it does not know is left out, and none is no error.
 pub fn valid_part(part: &J) -> bool {
-    let paths = || mapping(part, "base_skill_paths").is_some_and(|paths| paths.iter().all(|(_, path)| matches!(path, J::Str(_))));
+    let paths = || {
+        mapping(part, "base_skill_paths").is_some_and(|paths| paths.iter().all(|(_, path)| matches!(path, J::Str(_))))
+    };
     let bound = |item: &J| text(item, "id").is_some() && text(item, "page").is_some();
-    let targets = || mapping(part, "base_collections").is_some_and(|targets| targets.iter().all(|(_, item)| bound(item)));
+    let targets =
+        || mapping(part, "base_collections").is_some_and(|targets| targets.iter().all(|(_, item)| bound(item)));
     is_mapping(part)
         && matches!(part.get("held"), None | Some(J::Null | J::Obj(_)))
         && paths()
@@ -349,7 +360,11 @@ fn load(bytes: &[u8]) -> Result<J, Unread> {
     reader.space();
     let value = reader.value(0)?;
     reader.space();
-    if reader.at == text.len() { Ok(value) } else { Err(Unread::Invalid) }
+    if reader.at == text.len() {
+        Ok(value)
+    } else {
+        Err(Unread::Invalid)
+    }
 }
 
 /// The grammar of Python's `json` module.
@@ -580,12 +595,33 @@ mod tests {
 
     #[test]
     fn json_reads_as_python_reads_it() {
-        assert_eq!(read(" {\"b\": 1, \"a\": [ ], \"b\": -0}\r\n"), Ok(J::obj([("b", J::Int(0)), ("a", J::Arr(vec![]))])));
+        assert_eq!(
+            read(" {\"b\": 1, \"a\": [ ], \"b\": -0}\r\n"),
+            Ok(J::obj([("b", J::Int(0)), ("a", J::Arr(vec![]))]))
+        );
         assert_eq!(read(r#""a\u00e9\ud83d\ude00\/""#), Ok(J::str("aé😀/")));
         assert_eq!(read("1.5e3"), Ok(J::Float(1500.0)));
         assert_eq!(read("12345678901234567890"), Ok(J::Big("12345678901234567890".into())));
-        for bad in ["", "{", "{\"a\": 1", "[1,]", "{\"a\":1,}", "{a: 1}", "01", "1.", "-", "'a'", "\"a\nb\"", "\"\\x\"",
-                    "\"\\u12g4\"", "1 2", "nul", "\u{a0}1", "+1", ".5"] {
+        for bad in [
+            "",
+            "{",
+            "{\"a\": 1",
+            "[1,]",
+            "{\"a\":1,}",
+            "{a: 1}",
+            "01",
+            "1.",
+            "-",
+            "'a'",
+            "\"a\nb\"",
+            "\"\\x\"",
+            "\"\\u12g4\"",
+            "1 2",
+            "nul",
+            "\u{a0}1",
+            "+1",
+            ".5",
+        ] {
             assert_eq!(read(bad), Err(Unread::Invalid), "{bad}");
         }
         for unsure in ["NaN", "[Infinity]", "-Infinity", "1e999", r#""\ud800""#, r#""\udc00\ud800""#, "\u{feff}{}"] {
@@ -608,7 +644,8 @@ mod tests {
 
     #[test]
     fn each_rule_of_a_record_is_kept() {
-        const PART: &str = r#"{"id":"hammers","kind":"collection","action":"create","target":null,"page":"Tools/Hammers.md"}"#;
+        const PART: &str =
+            r#"{"id":"hammers","kind":"collection","action":"create","target":null,"page":"Tools/Hammers.md"}"#;
         let plan = format!(
             r#"{{"parts":[{PART}],"strategy":"install","source_digest":"d","observed_digest":"o","resolutions":{{"hammers":{{"map":"x"}}}}}}"#
         );
@@ -673,8 +710,17 @@ mod tests {
     fn a_name_of_a_record_and_a_slug_have_one_form() {
         assert_eq!(path_of("K/_Packs/installed", &key_of("a")).len(), "K/_Packs/installed".len() + 72);
         assert!(is_key(&key_of("a")) && !is_key(&key_of("a").to_uppercase()));
-        for (text, slug) in [("a", true), ("tool-shelf-2", true), ("", false), ("a--b", false), ("-a", false), ("a-", false),
-                             ("A", false), ("a\n", false), ("õ", false)] {
+        for (text, slug) in [
+            ("a", true),
+            ("tool-shelf-2", true),
+            ("", false),
+            ("a--b", false),
+            ("-a", false),
+            ("a-", false),
+            ("A", false),
+            ("a\n", false),
+            ("õ", false),
+        ] {
             assert_eq!(is_slug(text), slug, "{text:?}");
         }
     }

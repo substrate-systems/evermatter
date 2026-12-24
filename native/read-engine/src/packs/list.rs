@@ -43,7 +43,8 @@ pub fn page(packs: &mut Packs, cursor: &str) -> Result<J, Reason> {
 /// `pack_list._summary`.
 fn summary(pack: &J) -> J {
     let field = |name: &str| pack.get(name).cloned().unwrap_or(J::Null);
-    let mut entry = vec![("kind", J::str(DOMAIN)), ("id", field("id")), ("version", field("version")), ("state", field("state"))];
+    let mut entry =
+        vec![("kind", J::str(DOMAIN)), ("id", field("id")), ("version", field("version")), ("state", field("state"))];
     if pack.get("switch_pending").is_some_and(truthy) {
         entry.push(("switch_pending", J::Bool(true)));
     }

@@ -695,7 +695,7 @@ pub(crate) fn plain_segment(segment: &str) -> bool {
 /// and no underscore, as Evermatter's own names do, and no part of it ends with a space or a dot, which Windows drops.
 /// It has no mark that a link, an address or a path reads, and no character without a width. Python compares names in
 /// their NFKC form (`reserved_paths._fold`), so a name with another form refuses.
-fn plain_name(name: &str) -> bool {
+pub(crate) fn plain_name(name: &str) -> bool {
     let shown = |c: char| !c.is_ascii() && !matches!(c.general_category_group(), Group::Other | Group::Separator);
     name.chars().all(|c| name_char(c) || shown(c) || ".'(),;&+!$=@~{}^".contains(c))
         && !name.starts_with([' ', '_', '~'])

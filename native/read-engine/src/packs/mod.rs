@@ -8,9 +8,12 @@
 //! refuses a call that reaches a link, a mount, a second name of a file, or a file that changes while it is read. A pack
 //! or a cursor that Python answers with an error is Python's to answer, because its reply carries the words of the error.
 
+mod archive;
+mod format;
 mod held;
 mod list;
 mod record;
+mod yaml_text;
 
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -39,19 +42,32 @@ struct State {
     operation: String,
     /// `record.directory()`: the folder of the records.
     records: String,
+    /// The folder of the kept archives (`record.source_rel`).
+    sources: String,
     /// The fields of `record.PackRecord`. A record with another one does not load.
     record_fields: Vec<String>,
     /// `held.CATEGORY`.
     category: String,
     /// The start of a review reference to a held part (`held.reference`).
     reference: String,
+    format: format::Rules,
 }
 
 /// What the caller asks.
 #[derive(Debug, PartialEq)]
 enum Asked {
-    List { cursor: String },
-    Held { limit: usize, continuation: Option<String> },
+    List {
+        cursor: String,
+    },
+    Held {
+        limit: usize,
+        continuation: Option<String>,
+    },
+    /// The kept archive of `pack`, at `version` or at the one that is installed.
+    Check {
+        pack: String,
+        version: Option<String>,
+    },
 }
 
 /// A read of packs the engine may serve once its window opens.
@@ -89,12 +105,17 @@ fn asked(args: &Value) -> Option<Asked> {
             let limit = args.get("limit").map_or(Some(0), Value::as_u64)?;
             let continuation = text("continuation")?;
             if let Some(continuation) = continuation {
-                let (key, part) = continuation.split_once('/').map_or((continuation, None), |(key, part)| (key, Some(part)));
+                let (key, part) =
+                    continuation.split_once('/').map_or((continuation, None), |(key, part)| (key, Some(part)));
                 if !record::is_key(key) || !part.is_none_or(record::is_slug) {
                     return None;
                 }
             }
             Some(Asked::Held { limit: usize::try_from(limit).ok()?, continuation: continuation.map(str::to_owned) })
+        }
+        "check" if only(&["pack", "version"]) => {
+            let pack = text("pack")?.filter(|pack| record::is_slug(pack))?.to_owned();
+            Some(Asked::Check { pack, version: text("version")?.map(str::to_owned) })
         }
         _ => None,
     }
@@ -107,6 +128,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let reply = match &admitted.asked {
         Asked::List { cursor } => list::page(&mut packs, cursor)?,
         Asked::Held { limit, continuation } => held::review_page(&mut packs, *limit, continuation.as_deref())?,
+        Asked::Check { pack, version } => check(&mut packs, pack, version.as_deref())?,
     };
     // A policy or a tombstone that landed while the files were read would decide them anew.
     read::governance_inert(&admitted.read.vault)?;
@@ -119,7 +141,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         records: packs.records,
         // The reads of packs write no log.
         intents: Vec::new(),
-        revision: window.revision,
+        revision: window.commit_seq,
         timings: Timings::default(),
     })
 }
@@ -156,6 +178,49 @@ impl Packs<'_> {
     fn file(&self, path: &str, limit: u64) -> Result<Vec<u8>, Reason> {
         read_file(&self.root, path, limit, &mut || self.go_on())
     }
+}
+
+/// `record.read` and `source.read_kept_version`: what the archive that an install kept holds, once it is proven to be the
+/// one that the owner confirmed. A pack that is not there, or is not that one, is Python's to answer.
+fn check(packs: &mut Packs, id: &str, version: Option<&str>) -> Result<J, Reason> {
+    let key = record::key_of(id);
+    let place = packs.root.look(&record::path_of(&packs.state.records, &key));
+    if place.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return Err(Reason::NameUnresolved);
+    }
+    let entry = record::read_document(packs, &key)?.ok_or(UNPORTED)?;
+    let parts = record::part_documents(&entry).ok_or(UNPORTED)?;
+    if !record::known_fields(&entry, &packs.state.record_fields)
+        || !parts.iter().all(|(_, part)| record::valid_part(part))
+    {
+        return Err(UNPORTED);
+    }
+    let installed = record::text(&entry, "version").ok_or(UNPORTED)?;
+    let version = version.unwrap_or(installed);
+    let kept = format!("{}/{}.zip", packs.state.sources, record::key_of(&format!("{id}\0{version}")));
+    let digest = if version == installed {
+        // An install names the archive as the engine does. Another place is a record that something else wrote.
+        if record::text(&entry, "source") != Some(kept.as_str()) {
+            return Err(UNPORTED);
+        }
+        entry.get("plan").and_then(|plan| record::text(plan, "source_digest"))
+    } else {
+        entry.get("earlier_sources").and_then(|sources| record::text(sources, version))
+    };
+    let digest = digest.ok_or(UNPORTED)?;
+    packs.rests_on(&kept, &format!("{id}@{version}"));
+    let bytes = packs.file(&kept, archive::MAX_ZIP_BYTES as u64)?;
+    let files = archive::read(&bytes, &|| packs.go_on())?;
+    let pack = format::parse(&files, &packs.state.format, packs.control)?;
+    if pack.digest != digest {
+        return Err(UNPORTED);
+    }
+    Ok(J::obj([
+        ("id", J::str(&pack.id)),
+        ("version", J::str(&pack.version)),
+        ("digest", J::str(&pack.digest)),
+        ("parts", J::Arr(pack.parts.iter().map(format::Part::shown).collect())),
+    ]))
 }
 
 /// Read a plain file with one name that holds still. `step` runs before each part of it is read.
@@ -226,6 +291,10 @@ mod tests {
             json!([]),
             json!({"what": "preview"}),
             json!({"what": "context"}),
+            json!({"what": "check"}),
+            json!({"what": "check", "pack": "Tool shelf"}),
+            json!({"what": "check", "pack": "tool-shelf", "version": ""}),
+            json!({"what": "check", "pack": "tool-shelf", "source": "a.zip"}),
             json!({"what": "list", "cursor": ""}),
             json!({"what": "list", "cursor": 1}),
             json!({"what": "list", "cursor": key.to_uppercase()}),
@@ -261,9 +330,7 @@ mod tests {
         assert_eq!(read_file(&root, "a.json", 9, &mut || Err(Reason::Deadline)), Err(Reason::Deadline));
         let mut grown = || fs::write(&path, "three").map_err(|_| UNPORTED);
         assert_eq!(read_file(&root, "a.json", 9, &mut grown), Err(UNPORTED), "another text");
-        let mut replaced = || {
-            fs::write(&other, "three").and_then(|()| fs::rename(&other, &path)).map_err(|_| UNPORTED)
-        };
+        let mut replaced = || fs::write(&other, "three").and_then(|()| fs::rename(&other, &path)).map_err(|_| UNPORTED);
         assert_eq!(read_file(&root, "a.json", 9, &mut replaced), Err(UNPORTED), "another file of the same text");
         fs::hard_link(&path, &other).unwrap();
         assert_eq!(read_file(&root, "a.json", 9, &mut still), Err(UNPORTED), "a second name");
