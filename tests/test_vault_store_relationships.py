@@ -1496,21 +1496,52 @@ def test_a_curation_step_that_changes_nothing_is_refused_when_it_is_prepared(own
     """Defect: the plan was sealed, and its run then ended blocked with an uncertain outcome."""
     root, state = owner_tide
     held = state()
-    with pytest.raises(curation.CurationError, match="CURATION_NOTHING_TO_CHANGE"):
+    with pytest.raises(curation.CurationError, match="CURATION_NOTHING_TO_CHANGE") as refused:
         curation.propose(root, _correction(root), allow_records=True)
+    for part in ("step 'correct'", _TIDE, "Nothing of this plan was saved", "Leave this step out"):
+        assert part in str(refused.value), refused.value
     assert state() == held
+
+
+@pytest.mark.parametrize("owner_tide", ["file"], indirect=True)
+def test_a_step_on_a_withheld_page_is_refused_alike_whether_or_not_its_text_is_new(owner_tide):
+    """A restricted caller must not learn from the refusal that a page it cannot see says a text."""
+    from evermatter.governance import egress, membership, policy, principal
+
+    root, _ = owner_tide
+    plans = [_correction(root), _correction(root, content="Read the tide log.")]
+    governance = root / "Knowledge Base" / "_Governance"
+    for folder, text in (
+        ("scopes", f'name: Withheld\npaths: ["{_TIDE}"]\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAE\n'),
+        ("rules", 'id: 01ARZ3NDEKTSV4RRFFQ69G5FAF\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAE"]\naudience: client-a\nceiling: 0\n'),
+    ):
+        (governance / folder).mkdir(parents=True, exist_ok=True)
+        (governance / folder / "withheld.yaml").write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+    egress.clear_decision_memo()
+    membership.clear_memo()
+    policy._CACHE.clear()
+    said = []
+    with principal.request_scope(principal.RequestPrincipal(audience_id="client-a", surface="mcp")):
+        for plan in plans:
+            with pytest.raises(ValueError) as refused:
+                curation.propose(root, plan, allow_records=True)
+            said.append(str(refused.value))
+    assert said[0] == said[1], said
+    assert "Tide" not in said[0] and "NOTHING_TO_CHANGE" not in said[0], said
 
 
 def test_a_sealed_curation_step_with_nothing_left_to_change_fails_and_does_not_block(owner_tide, monkeypatch):
     root, state = owner_tide
     with monkeypatch.context() as earlier:
-        earlier.setattr(curation, "_require_change", lambda _validation: None, raising=False)
+        earlier.setattr(curation, "_require_change", lambda *_: None)
         sealed = curation.propose(root, _correction(root), allow_records=True)
     held = state()
     for attempt in (lambda: _apply(root, sealed),
                     lambda: curation.resume(root, run_id=sealed["run_id"], plan_id=sealed["plan_id"])):
-        with pytest.raises(curation.CurationError, match="CURATION_NOTHING_TO_CHANGE"):
+        with pytest.raises(curation.CurationError, match="CURATION_NOTHING_TO_CHANGE") as refused:
             attempt()
+        said = str(refused.value)
+        assert "step 'correct'" in said and "Nothing of this plan was saved" not in said, said
         now = curation.CurationStore(root).reconstruct(sealed["run_id"])
         assert now["committed_steps"] == [] and now["receipts"][0]["outcome"] == "failed", now
         assert now["receipts"][0]["error_code"] == "CURATION_NOTHING_TO_CHANGE"

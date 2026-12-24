@@ -182,6 +182,9 @@ REMOVE_RELATION_STEP_KIND: Final[str] = "remove-relation"
 #: The receipt outcomes that record a committed leaf; a `failed` receipt records none.
 # nosemgrep: ep-word-set -- the closed receipt outcomes this module writes and reconstructs.
 COMMITTED_OUTCOMES: Final[frozenset[str]] = frozenset({"committed", "recovered-committed"})
+#: The refusal of an observation step whose page already holds its text, verdict and links. In an episode it is also
+#: the proof that the attempt saved nothing.
+NOTHING_TO_CHANGE: Final[str] = "CURATION_NOTHING_TO_CHANGE"
 #: Curation's own recovery-proof reasons for a stopped episode attempt, beside the native
 #: `DefiniteNoEffect.DESTINATION_EXISTS`: a store-sealed step whose store holds no transaction, and a
 #: native preservation step whose publication record never left intent. Curation owns them, so they
@@ -2377,7 +2380,7 @@ def _prepare_step(
             validation = commands.op_observe_memory(
                 vault_root, path=path, operation="validate", reason=args["why"], **observation,
             )
-            _require_change(validation)
+            _require_change(validation, step)
             semantic = dict(validation.get("semantic") or {})
             prepared = {"transition_token": semantic.get("transition_token")}
             after_hash = validation["after_hash"]
@@ -4386,7 +4389,9 @@ def _dispatch_step(
         )
         if result.get("mutated") is False:
             # The writer ended before its commit, so no witness follows: a definite failure, not an uncertain one.
-            raise _nothing_to_change()
+            raise _nothing_to_change(
+                step, "What this plan saved before it stays saved. Send the steps after it in a new plan, without this one."
+            )
         return result
     if kind == "supersede":
         relation = {
@@ -4535,14 +4540,24 @@ def _dispatch_step(
     return commands.op_manage_memory_file(vault_root, operation="recover", **args)
 
 
-def _nothing_to_change() -> CurationError:
-    return _error("CURATION_NOTHING_TO_CHANGE", "the observation already says this, so nothing had to change")
+def _nothing_to_change(step: Mapping[str, Any], outcome: str) -> CurationError:
+    """The refusal of an observation step that changes nothing: which step and page, and what became of the rest.
+
+    Only the leaf's own answer leads here, and the leaf answers a page withheld from this caller as a missing one.
+    """
+    return _error(
+        NOTHING_TO_CHANGE,
+        f"step {step['step_id']!r} would change nothing: the observation on {step['args']['path']!r} already says "
+        f"this. {outcome}",
+    )
 
 
-def _require_change(validation: Mapping[str, Any]) -> None:
+def _require_change(validation: Mapping[str, Any], step: Mapping[str, Any]) -> None:
     """Refuse a step whose write would change neither the page nor a stored link: it could never commit."""
     if validation.get("nothing_to_change"):
-        raise _nothing_to_change()
+        raise _nothing_to_change(
+            step, "Nothing of this plan was saved. Leave this step out and send the rest again."
+        )
 
 
 def _runtime_execution_binding(
@@ -5255,7 +5270,8 @@ def _no_effect_evidence(reason: Any, *, run: str, step: Mapping, binding: Mappin
     """The exact evidence a no-effect terminal of this step carries for `reason`; None when it does not fit.
 
     Each closed reason fits one step family alone: the native destination stop and curation's
-    unstarted-publication proof fit a preservation step, the transaction-absence proof a store-sealed step.
+    unstarted-publication proof fit a preservation step, the transaction-absence proof a store-sealed step,
+    and the unchanged answer of the observation writer, which ends before its commit, an observation step.
     """
     prepared = binding.get("prepared", {})
     if step["kind"] in PRESERVATION_STEP_KINDS:
@@ -5263,6 +5279,8 @@ def _no_effect_evidence(reason: Any, *, run: str, step: Mapping, binding: Mappin
             return DefiniteNoEffect.destination_evidence(prepared["destination"])
         if reason == RECOVERY_PUBLICATION_NOT_STARTED:
             return {"destination": prepared["destination"], "publication_started": False}
+    if step["kind"] == OBSERVE_UNIT_STEP_KIND and reason == NOTHING_TO_CHANGE:
+        return {"path": step["args"]["path"], "publication_started": False}
     if step["kind"] in COLLECTION_STEP_KINDS and prepared.get("store") is not None and reason == RECOVERY_STORE_TRANSACTION_ABSENT:
         return {"request_id": store_request_id(run, operation)}
     return None
@@ -5852,6 +5870,19 @@ def _execute_step(
                 effect=_effect_projection(str(step["kind"]), {}, execution_binding),
                 compensation=compensation,
             )
+        if error.code == NOTHING_TO_CHANGE and invocation is not None:
+            # The writer answered before its commit, so the episode's attempt is proven to have saved nothing.
+            receipt = _no_effect_receipt(
+                store, run_identity, ordinal=ordinal, step=step, operation=operation_identity, invocation=invocation,
+                plan_identity=plan_identity, binding=binding, reason=error.code,
+                evidence=_no_effect_evidence(
+                    error.code, run=run_identity, step=step, binding=binding, operation=operation_identity
+                ),
+            )
+            store.create_receipt(run_identity, ordinal, step["step_id"], receipt)
+            final = store.reconstruct(run_identity)
+            store.write_state(run_identity, final)
+            return {**final, "mutated": True, "step": receipt}
         _void_unrenamed(
             vault_root, store, run_identity, step=step, binding=execution_binding,
             operation_identity=operation_identity,

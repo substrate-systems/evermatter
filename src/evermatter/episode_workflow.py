@@ -502,17 +502,27 @@ def _prepare_seal(vault_root: Path, leaf: Mapping[str, Any]) -> curation.Prepare
     `prepare` seals only once every leaf has passed, and the sealed plan is
     inert until `resume` executes it.
     """
-    prepared = curation.prepare_proposal(
-        vault_root,
-        {
-            "version": 1,
-            "title": f"Episode leaf {leaf['leaf_key']}",
-            "steps": [{"step_id": "leaf", "kind": leaf["kind"], "args": leaf["args"]}],
-        },
-        # The pure model has already held the leaf to its route's kinds, so
-        # only a `records` candidate reaches here with a Records leaf.
-        allow_records=True,
-    )
+    try:
+        prepared = curation.prepare_proposal(
+            vault_root,
+            {
+                "version": 1,
+                "title": f"Episode leaf {leaf['leaf_key']}",
+                "steps": [{"step_id": "leaf", "kind": leaf["kind"], "args": leaf["args"]}],
+            },
+            # The pure model has already held the leaf to its route's kinds, so
+            # only a `records` candidate reaches here with a Records leaf.
+            allow_records=True,
+        )
+    except curation.CurationError as error:
+        if error.code != curation.NOTHING_TO_CHANGE:
+            raise
+        # The caller knows this leaf by its key, and its whole candidate is what was not saved.
+        raise curation.CurationError(
+            error.code,
+            f"leaf {leaf['leaf_key']!r} would change nothing: the observation on {leaf['args']['path']!r} already says "
+            "this. Nothing of this candidate was saved. Leave this leaf out and send the rest again.",
+        ) from error
     if "source_intent" in leaf:
         origin_bindings.resolve_origin_input(vault_root, leaf["source_intent"])
         prepared.binding_manifest[0]["prepared"]["source_intent"] = leaf["source_intent"]
@@ -1045,7 +1055,10 @@ def _execute(session: _Session, candidate_id: str, leaf_id: str) -> tuple[str, d
     # A plan already applied elsewhere (through `maintain_memory` curation
     # apply, say) is reconciled from its receipt; this pass wrote nothing.
     if isinstance(step, Mapping) and step.get("outcome") == "definite-no-effect":
-        return "stale", {"leaf_id": leaf_id, "code": step["native_reason"], "outcome": "proven_uncommitted"}
+        item = {"leaf_id": leaf_id, "code": step["native_reason"], "outcome": "proven_uncommitted"}
+        if step["native_reason"] == curation.NOTHING_TO_CHANGE:
+            item["path"] = step["native_evidence"]["path"]
+        return "stale", item
     kind = "replayed" if curation.valid_replay_result(result) else "executed"
     return kind, {
         "leaf_id": leaf_id,
