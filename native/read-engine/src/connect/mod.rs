@@ -170,7 +170,8 @@ impl Noting<'_> {
         self.decided.borrow_mut().insert(path.to_owned());
     }
 
-    /// The records of the parts that the reply shows, and one without a part for each other page that was noted.
+    /// The records of the parts that the reply shows, and one without a part for each other page that was noted. A page
+    /// beside the store, which can take a bare name from the page that was asked about, has no revision.
     fn records(&self, mut shown: Vec<Record>) -> Result<Vec<Record>, Reason> {
         let mut decided = self.decided.take();
         for record in &shown {
@@ -178,7 +179,8 @@ impl Noting<'_> {
         }
         for path in decided {
             self.control.stop_reason().map_or(Ok(()), Err)?;
-            shown.push(Record { fragment: String::new(), ..record(self, &path, &J::Null)? });
+            let revision = revision(self, &path)?.unwrap_or_default();
+            shown.push(Record { unit: path.clone(), path, revision, fragment: String::new(), whole: false });
         }
         Ok(shown)
     }
@@ -210,18 +212,21 @@ fn overlays_held(reader: &Reader, overlays: &Value) -> Result<(), Reason> {
 /// A part of the reply with the page that it tells of, whose release the door decides. A page that the store does not
 /// hold has no revision to name, so Python answers.
 fn record(reader: &Reader, path: &str, shown: &J) -> Result<Record, Reason> {
-    let revision = reader
-        .conn
-        .prepare_cached("SELECT revision FROM store_pages WHERE path = ?")
-        .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
-        .map_err(reader.fail(Reason::StoreError))?;
     Ok(Record {
         path: path.to_owned(),
         unit: path.to_owned(),
-        revision: revision.ok_or(Reason::PageUnported)?,
+        revision: revision(reader, path)?.ok_or(Reason::PageUnported)?,
         fragment: serde_json::to_string(shown).map_err(|_| Reason::StoreError)?,
         whole: false,
     })
+}
+
+fn revision(reader: &Reader, path: &str) -> Result<Option<i64>, Reason> {
+    reader
+        .conn
+        .prepare_cached("SELECT revision FROM store_pages WHERE path = ?")
+        .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
+        .map_err(reader.fail(Reason::StoreError))
 }
 
 /// The bytes of a page (`vault.served_page_bytes`). A file that the store does not hold refuses.

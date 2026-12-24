@@ -195,8 +195,8 @@ def test_inbound_links_are_pythons_for_each_way_to_name_a_page(side):
         for name in ("No such page", f"{notes}/No such page.md", f"{short}/No such page", "Nowhere/at all.md"):
             assert (await side.same(operation="inbound-links", target=name))["inbound"] == []
         if side.nested:
-            # A page outside the managed root is no page of the store, so the door has nothing to decide its release by.
-            # It takes the bare name from the lamp as any page does.
+            # A page outside the managed root is no page of the store, so a link from it is left to Python.
+            # It still takes the bare name from the lamp, as any page does.
             await side.fill({"Outside/Lone lamp.md": page(7, "Lamp outside")})
             assert (await side.same(operation="inbound-links", target=lamp["target"]))["count"] < lamp["count"]
             await side.fill({"Outside/loose.md": page(8, "Loose", f"[[{notes}/Lone lamp]]")})

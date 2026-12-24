@@ -141,13 +141,17 @@ def test_the_page_whose_links_are_listed_has_a_record(side, named):  # noqa: F81
 
 def test_a_page_that_only_decides_which_links_count_has_a_record(side):  # noqa: F811
     """`Willow plan` links to `Lone lamp`, a name that two pages have, and to `Old lamp`, a place that the asked page left
-    and another page took. So neither link counts, and the reply says 0 because of two pages that it does not name."""
+    and another page took. So neither link counts, and the reply says 0 because of two pages that it does not name. A page
+    outside the managed folder takes a name too, and the store does not hold it."""
     lamp, old, other = f"{side.notes}/Lone lamp.md", f"{side.notes}/Old lamp.md", f"{side.notes}/Old shelf/Lone lamp.md"
+    bell, outside = f"{side.notes}/Quay bell.md", "Outside/Quay bell.md"
     pages = {
         lamp: page(1, "Lamp alone", moved_from=[{"path": old}]),
         old: page(2, "Lamp of old"),
         other: page(3, "Lamp on the shelf"),
-        f"{side.notes}/Willow plan.md": page(4, "Willow plan", "Beside [[Lone lamp]].\n\nBelow [[Old lamp]]."),
+        f"{side.notes}/Willow plan.md": page(4, "Willow plan", "Beside [[Lone lamp]].\n\nBelow [[Old lamp]].\n\nBy [[Quay bell]]."),
+        bell: page(5, "Bell of the quay"),
+        outside: page(6, "Bell of the harbour"),
     }
 
     async def scenario():
@@ -155,6 +159,10 @@ def test_a_page_that_only_decides_which_links_count_has_a_record(side):  # noqa:
         oracle, records = await recorded(side, "connect", {"operation": "inbound-links", "target": lamp})
         assert (oracle["target"], oracle["count"]) == (lamp, 0)
         assert records >= {lamp, old, other}, "a page that decides which links count has no record"
+        oracle, records = await recorded(side, "connect", {"operation": "inbound-links", "target": bell})
+        assert (oracle["target"], oracle["count"]) == (bell, 0)
+        assert records == {bell, outside}
+        assert (outside in stored(side)) is not side.nested
 
     run(side, scenario)
 
@@ -266,7 +274,8 @@ def test_a_dataset_call_that_names_too_much_is_left_to_python(side, args):  # no
 @pytest.mark.parametrize("op", ["browse", "dataset", "connect", "address"])
 def test_a_policy_that_lands_during_the_call_is_noticed(side, op):  # noqa: F811
     """A person withholds a page while a long listing or a long table is read. The reply must not leave as if no policy were
-    there. Each operation looks for a policy when it begins and again when it is done."""
+    there. Each operation looks for a policy when it begins and again when it is done. The vault grows until a call lasts
+    long enough, and only a policy that came in the middle of one counts, so the speed of the machine decides nothing."""
     rel = f"{side.base}Evidence/Harbour/tool shelves.csv"
     lamp = f"{side.notes}/Lone lamp.md"
     args = {
@@ -275,47 +284,68 @@ def test_a_policy_that_lands_during_the_call_is_noticed(side, op):  # noqa: F811
         "connect": {"operation": "inbound-links", "target": lamp},
         "address": {"url": TIDE},
     }[op]
+    receipts, policy = f"{side.base}_Sources/corrections", side.root / f"{side.base}_Governance/policy.yaml"
+
+    def grow(size: int) -> None:
+        """More rows of the table, files of the folder, or receipts. The engine looks for the Source of each receipt, and here
+        no page has the identity of one."""
+        if op == "dataset":
+            rows = f"{'plane,4,' * 20}\n" * size
+            (side.root / rel).write_text(",".join(f"tool {at}" for at in range(40)) + "\n" + rows, encoding="utf-8")
+            return
+        for at in range(size):
+            if op == "browse":
+                (side.root / f"{side.base}Loose/slip {at}.txt").write_text("x", encoding="utf-8")
+            else:
+                (side.root / receipts / f"{uuid.UUID(int=(1 << 100) + at, version=4)}.json").touch()
+
+    def request(frame: dict):
+        started = time.monotonic()
+        return side.engine.request(op, args, **frame), started, time.monotonic()
 
     async def scenario():
-        receipts = f"{side.base}_Sources/corrections"
         for file in (rel, f"{side.base}Loose/none.txt", f"{receipts}/none.json"):
             (side.root / file).parent.mkdir(parents=True, exist_ok=True)
-        if op == "dataset":
-            (side.root / rel).write_text(
-                ",".join(f"tool {at}" for at in range(40)) + "\n" + f"{'plane,4,' * 20}\n" * 4_000, encoding="utf-8")
-        elif op == "browse":
-            for at in range(6_000):
-                (side.root / f"{side.base}Loose/slip {at}.txt").write_text("x", encoding="utf-8")
-        else:
+        if op in ("connect", "address"):
             await side.fill({lamp: page(1, "Lone lamp"), f"{side.notes}/Willow plan.md": page(2, "Willow plan", "See [[Lone lamp]]."),
                              f"{side.base}Sources/Harbour Session/willow tide.md": source_page(TIDE)})
-            # The engine looks for the Source of each receipt, and here none has one.
-            for at in range(40_000):
-                (side.root / receipts / f"{uuid.UUID(int=at, version=4)}.json").touch()
-        oracle, _ = await recorded(side, op, args)
-        assert op in ("browse", "dataset") or oracle["count"] == 1
 
-        def request(frame: dict):
-            started = time.monotonic()
-            return side.engine.request(op, args, **frame), time.monotonic() - started
-
-        for attempt in range(3):
+        async def lasting() -> tuple[dict, float]:
+            """A frame that the engine serves, and how long it takes for it at the least."""
             frame = await asyncio.to_thread(owner_frame, side.root)
             if op == "connect":
                 frame["state"] = await asyncio.to_thread(side.state, frame["state"])
             else:
                 frame["state"][op] = await asyncio.to_thread(state, side.root, op)
-            took = min([(await asyncio.to_thread(request, frame))[1] for _ in range(3)])
-            assert took > 0.03, "too short a call to change the vault in"
+            calls = [await asyncio.to_thread(request, frame) for _ in range(3)]
+            assert {(served.status, served.reason) for served, _, _ in calls} == {("served", None)}
+            return frame, min(ended - started for _, started, ended in calls)
+
+        size = {"dataset": 4_000, "browse": 6_000}.get(op, 40_000)
+        for _ in range(4):
+            await asyncio.to_thread(grow, size)
+            oracle, _ = await recorded(side, op, args)
+            assert op in ("browse", "dataset") or oracle["count"] == 1
+            if (await lasting())[1] > 0.05:
+                break
+            size *= 2
+        landed = 0
+        for attempt in range(12):
+            frame, took = await lasting()
             call = asyncio.create_task(asyncio.to_thread(request, frame))
-            await asyncio.sleep(took * (0.4 + attempt / 10))
-            policy = side.root / f"{side.base}_Governance"
-            policy.mkdir(exist_ok=True)
-            (policy / "policy.yaml").write_text("x: 1\n", encoding="utf-8")
-            assert not call.done()
-            served, _ = await call
-            assert (served.status, served.reason) == ("not_served", "governance")
-            (policy / "policy.yaml").unlink()
+            await asyncio.sleep(took * (0.3 + attempt % 3 / 10))
+            policy.parent.mkdir(exist_ok=True)
+            policy.write_text("x: 1\n", encoding="utf-8")
+            at = time.monotonic()
+            served, started, ended = await call
+            policy.unlink()
+            if (served.status, served.reason) == ("not_served", "governance"):
+                landed += started < at
+            else:
+                assert at > started + 0.7 * (ended - started), f"{op} did not notice the policy: {served.status} {served.reason}"
+            if landed == 3:
+                break
+        assert landed == 3, f"the policy came in the middle of {landed} of 12 calls, of {took:.3f} s"
 
     run(side, scenario)
 
