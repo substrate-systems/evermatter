@@ -391,6 +391,20 @@ class CollectionWriter:
             self._publication = None
             if batch is not None:
                 batch.close()
+                if batch.committed and batch.plans_moved:
+                    self._follow_plans()
+
+    def _follow_plans(self):
+        """Have the request that made a Planning commit ask for the pass that brings recall's index to it.
+
+        This is the store's thread, which asks for no build. The request does, once its own answer is durable. A
+        commit without such a request, as from an import, is found by the next recall (`plans_behind`), which asks.
+        No other collection's commits do this: they come in bursts, and recall has no anchor for a record.
+        """
+        from .. import working_set_runtime, writer_lease
+
+        writer_lease.defer_housekeeping_until_terminal_persisted(
+            lambda: working_set_runtime.schedule_after_write(self.root))
 
     def _preflight_views(self, paths):
         for path in paths:
@@ -1225,6 +1239,8 @@ class CollectionWriter:
         A ``requested`` view move is filename maintenance its caller asked for, so the caller is its actor.
         """
         self._publication.business_started = True
+        if manifest.semantic_profile == "planning":
+            self._publication.plans_moved = True
         seq, previous = chain.recorded_head(self.connection)
         txn_id = self.connection.execute(schema.NEXT_TXN_ID_SQL).fetchone()[0]
         generation = 0 if row is None else row["generation"]
