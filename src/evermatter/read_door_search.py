@@ -21,9 +21,11 @@ COMMAND = "ask_memory"
 
 def known_refusal(arguments: dict[str, Any]) -> str | None:
     """Why the engine refuses this search whatever the vault holds, or None. ``native/test_read_door_search.py`` holds
-    each answer against the engine's own."""
-    from . import read_engine_search_state
+    each answer about the arguments against the engine's own. Of a setting the engine is not told: this door alone passes."""
+    from . import read_engine_search_state, read_engine_settings
 
+    if read_engine_settings.leaves_search():
+        return "surface"
     if arguments.get("deep") and arguments.get("graph_enrich"):
         return "graph_enrich_unported"
     if arguments.get("projects") and (arguments.get("query") or "").strip():
