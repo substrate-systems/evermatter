@@ -458,46 +458,48 @@ def vault_listing(vault_root: Path, directory: str | None = None) -> VaultListin
 class FollowedFiles:
     """The files called `name` under the managed root as of one walk, and each one that a save put there since.
 
-    The walk runs before a write waits for its turn, and other saves commit meanwhile. Each of them names the
-    files that it placed (`note_placed`), so this answers for the turn as a walk at the turn would. Only the
-    request holds it: it ends with the request.
+    The walk runs before a write waits for its turn, and other saves commit meanwhile. A save of this process names
+    the files that it placed (`note_placed`). Another process cannot, but it advances the vault's commit generation,
+    and then this listing is not whole and its holder walks. Only the request holds it: it ends with the request.
     """
 
-    __slots__ = ("key", "name", "whole", "_paths", "_listings", "_placed_in", "__weakref__")
+    __slots__ = ("key", "name", "lost", "_paths", "_folders", "_mark", "__weakref__")
 
-    def __init__(self, key: tuple[str, str], name: str) -> None:
-        self.key = key
+    def __init__(self, vault_root: Path, name: str) -> None:
+        from .. import writer_lease
+
+        self.key = _vault_key(vault_root)
         self.name = os.path.normcase(name)
-        #: False once a note failed: it may lack a file, so its holder walks instead.
-        self.whole = True
+        #: True once a note failed, so a file may be missing.
+        self.lost = False
         self._paths: set[str] = set()
-        self._listings: Mapping[str, _Listing] = MappingProxyType({})
-        #: The folders that hold a file which a save placed.
-        self._placed_in: set[str] = set()
+        #: The listings of the walk, whose keys are the folders that it saw.
+        self._folders: Mapping[str, _Listing] = MappingProxyType({})
+        #: From before the walk, so that a write of another process during the walk counts too.
+        self._mark = writer_lease.commit_mark(vault_root)
 
-    def walked(self, listing: VaultListing) -> None:
-        self._listings = listing.listings
+    def walk(self, vault_root: Path) -> None:
+        listing = vault_listing(vault_root)
+        self._folders = listing.listings
         self.add(listing.files_named(self.name))
 
     def add(self, paths: Iterable[str]) -> None:
-        paths = list(paths)
         found = [path for path in paths if os.path.normcase(path.rpartition("/")[2]) == self.name]
-        folders = {folder for path in paths for folder in _folders_of(path)}
         with _CENSUS_LOCK:
             self._paths.update(found)
-            self._placed_in.update(folders)
 
-    def new_folder(self, vault_root: Path, path: str) -> str | None:
-        """The folder at `path` or above it that the walk did not see and no save made, or None.
+    def is_whole(self, vault_root: Path) -> bool:
+        """Whether it names every such file that Evermatter placed, in whichever process."""
+        from .. import writer_lease
 
-        It reads only the named folders. Another program made such a folder, so it may have added files too.
-        """
-        for folder in (path, *_folders_of(path)):
-            if folder in self._listings:
+        return not self.lost and writer_lease.only_this_process_committed_since(vault_root, self._mark)
+
+    def unseen_folder(self, vault_root: Path, path: str) -> str | None:
+        """The nearest folder at `path` or above it that exists now and that the walk did not see, or None."""
+        for folder in (path, *(parent.as_posix() for parent in PurePosixPath(path).parents if parent.name)):
+            if folder in self._folders:
                 return None  # the walk saw it, and so each folder above it
-            with _CENSUS_LOCK:
-                placed = folder in self._placed_in
-            if not placed and os.path.isdir(os.path.join(vault_root, folder)):
+            if os.path.isdir(os.path.join(vault_root, folder)):
                 return folder
         return None
 
@@ -509,29 +511,22 @@ class FollowedFiles:
             return tuple(self._paths)
 
 
-def _folders_of(path: str) -> tuple[str, ...]:
-    """The folders above a vault-relative path, the nearest first."""
-    return tuple(parent.as_posix() for parent in PurePosixPath(path).parents if parent.name)
-
-
 #: The listings that running requests follow. A request that ends drops its own.
 _FOLLOWED: weakref.WeakSet[FollowedFiles] = weakref.WeakSet()
 
 
 def follow_files(vault_root: Path, name: str) -> FollowedFiles:
     """Walk the managed root for the files called `name`, and keep the answer current while the caller holds it."""
-    files = FollowedFiles(_vault_key(vault_root), name)
+    files = FollowedFiles(vault_root, name)
     # First, so that a file placed behind the walk is named by its save.
     with _CENSUS_LOCK:
         _FOLLOWED.add(files)
-    # A page that the store committed earlier can still wait for its file. Read before the walk, as for the census.
-    files.add(_store_page_paths(vault_root))
-    files.walked(vault_listing(vault_root))
+    files.walk(vault_root)
     return files
 
 
 def note_placed(vault_root: Path, paths: Iterable[os.PathLike[str] | str]) -> None:
-    """Name files that a save placed, or committed for the projector to place, to the requests that follow them.
+    """Name files that this process placed to the requests that follow them.
 
     The writer calls it before it gives up its turn. Never raises: after a note that fails, those requests walk.
     """
@@ -547,7 +542,7 @@ def note_placed(vault_root: Path, paths: Iterable[os.PathLike[str] | str]) -> No
                 files.add(relatives)
     except Exception:  # noqa: BLE001 - a note that fails must not hide a file
         for files in followed:
-            files.whole = False
+            files.lost = True
 
 
 def _joined(first: tuple[str, ...], second: tuple[str, ...]) -> tuple[str, ...]:

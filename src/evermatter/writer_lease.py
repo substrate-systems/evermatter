@@ -40,7 +40,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from functools import cached_property, partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any, NamedTuple, get_args
 
 from filelock import ReadWriteLock, Timeout
 
@@ -11208,6 +11208,40 @@ def read_commit_generation(vault_or_cell: os.PathLike[str] | str) -> int | None:
         return None
 
 
+#: How often this process advanced each commit-generation file. The lock pairs a count with its file.
+_GENERATION_ADVANCES: dict[Path, int] = {}
+_GENERATION_ADVANCES_LOCK = threading.Lock()
+
+
+class CommitMark(NamedTuple):
+    """The commit generation of a vault, and how much of it this process counted, at one moment."""
+
+    path: Path
+    generation: int
+    own: int
+
+
+def commit_mark(vault_or_cell: os.PathLike[str] | str) -> CommitMark | None:
+    """The mark that `only_this_process_committed_since` compares; None where the generation cannot be read."""
+    with _GENERATION_ADVANCES_LOCK:
+        generation = read_commit_generation(vault_or_cell)
+        if generation is None:
+            return None
+        path = _commit_generation_path(active_manager().config.state_dir, vault_or_cell)
+        return CommitMark(path, generation, _GENERATION_ADVANCES.get(path, 0))
+
+
+def only_this_process_committed_since(vault_or_cell: os.PathLike[str] | str, mark: CommitMark | None) -> bool:
+    """Whether no other process ended a governed write of this vault since `mark`.
+
+    Every process advances the same file under the vault boundary. False where either reading failed. A caller that
+    holds the boundary has the answer for its whole hold.
+    """
+    now = commit_mark(vault_or_cell)
+    return (mark is not None and now is not None and now.path == mark.path
+            and now.generation - mark.generation == now.own - mark.own)
+
+
 def _bump_commit_generation(
     state_dir: Path, vault_or_cell: os.PathLike[str] | str, *, operation: str | None = None
 ) -> None:
@@ -11219,21 +11253,23 @@ def _bump_commit_generation(
     try:
         path = _commit_generation_path(state_dir, vault_or_cell)
         path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            current = int(path.read_text(encoding="utf-8").strip() or "0")
-        except Exception:  # noqa: BLE001 - a fresh/corrupt counter restarts
-            current = 0
-        # Replaced atomically but not synced. A power loss may leave the counter older or empty
-        # (read as 0); that is safe because every validity stamp lives within one invocation, and
-        # the boundary serializes this bump with every in-boundary comparison.
-        try:
-            durable_write.replace_text(path, str(current + 1), sync=False)
-        except OSError:
-            # A reader that holds the file past the rename's retry window
-            # (Windows) must not stop the bump: a counter that stays put would
-            # admit a stale stamp. Write in place instead; a torn read of it
-            # differs from the stamp's generation, which disables reuse.
-            path.write_text(str(current + 1), encoding="utf-8")
+        with _GENERATION_ADVANCES_LOCK:
+            try:
+                current = int(path.read_text(encoding="utf-8").strip() or "0")
+            except Exception:  # noqa: BLE001 - a fresh/corrupt counter restarts
+                current = 0
+            # Replaced atomically but not synced. A power loss may leave the counter older or empty
+            # (read as 0); that is safe because every validity stamp lives within one invocation, and
+            # the boundary serializes this bump with every in-boundary comparison.
+            try:
+                durable_write.replace_text(path, str(current + 1), sync=False)
+            except OSError:
+                # A reader that holds the file past the rename's retry window
+                # (Windows) must not stop the bump: a counter that stays put would
+                # admit a stale stamp. Write in place instead; a torn read of it
+                # differs from the stamp's generation, which disables reuse.
+                path.write_text(str(current + 1), encoding="utf-8")
+            _GENERATION_ADVANCES[path] = _GENERATION_ADVANCES.get(path, 0) + 1
     except Exception:  # noqa: BLE001 - the counter must never break a commit
         pass
 
@@ -11504,7 +11540,8 @@ def _busy_write_intake(
         look_up = _command_field(command, "look_up_first")
         if look_up is None or not injected or not _is_receipt_vault_root(Path(injected[0])):
             return _serve_found(command, injected, kwargs, proof)
-        with request_side.before_sending():
+        # Listed as in flight from here: a row that names the collection this save creates must not find it unknown.
+        with request_side.before_sending(), _in_flight_listing(command, injected, kwargs):
             # Before the budget, the queue and the store: the read grows with the vault.
             _look_up_first(look_up, command, injected, kwargs, _leaf_arguments(kwargs))
             return _serve_found(command, injected, kwargs, proof)

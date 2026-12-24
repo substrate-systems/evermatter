@@ -25,6 +25,7 @@ from . import (
     record_currency,
     record_governance,
     request_budget,
+    save_answer,
     vault,
 )
 from . import structured_collections as collections
@@ -190,8 +191,17 @@ def resolve_collection(
     A collection whose create or import has not finished carries its title too, so the call that names
     it goes on as one that names its path, and hears that path's refusal. `unfinished` answers instead
     of the path for such a collection, for a call that must do more first.
+
+    A save that names a collection which another save in flight creates hears that it is busy, and not that the
+    collection is unknown: a create reads the vault's files before its turn, so nothing holds it yet.
     """
-    if selector is None or names_a_manifest(selector.strip()):
+    if selector is None:
+        return selector
+    # Before the look-up, so that a create that ends between the two is found by one of them.
+    awaited = awaits_create(selector)
+    if names_a_manifest(selector.strip()):
+        if awaited and not _is_there(Path(vault_root), selector.strip()):
+            raise create_running()
         return selector
     matches, unread, being_made = _titled(vault_root, selector, profile)
     if len(matches) > 1:
@@ -204,7 +214,28 @@ def resolve_collection(
         return unserved()
     if unfinished is not None and matches and matches[0] in being_made:
         return unfinished(matches[0])
+    if awaited and not matches:
+        raise create_running()
     return matches[0] if matches else selector
+
+
+def awaits_create(selector: str) -> bool:
+    """Whether another save in flight creates the collection that this save names by `selector`."""
+    name = selector.strip()
+    return save_answer.awaits_create(name if names_a_manifest(name) else vault.title_key(name))
+
+
+def create_running() -> OpError:
+    """The refusal of a save into a collection whose create still runs. It names no collection, as every busy answer."""
+    from .collection_store import connection
+
+    return connection.busy("another save is still running; retry shortly")
+
+
+def _is_there(root: Path, manifest_path: str) -> bool:
+    from .collection_store import ownership
+
+    return os.path.lexists(root / manifest_path) or ownership.fresh_proof(root).selected(root, manifest_path) is not None
 
 
 def _titled(vault_root: Path, title: str, profile: str) -> tuple[list[str], int, frozenset[str]]:

@@ -196,40 +196,46 @@ def require_new_file_ownership(root, marker, entry):
     with unbound():
         proof = ownership.current(root)
         # Each check reads again every manifest that the handed listing names. A caller without one walks here.
-        handed = collections.handed_declarations(root)
         manifests, errors = collections.discover_collections_with_errors(
             root, authorize_path=lambda path: marker is None or selected_entry(root, marker, path) is None,
-            listing=handed)
+            listing=_handed_listing(root, marker, entry))
     # An incomplete declaration cannot prove separation; its owner must repair it before creating C.
     if any(proof.selected(root, error.path) is None and
            (marker is None or selected_entry(root, marker, error.path) is None) for error in errors):
         raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "file collection ownership is incomplete")
-    if handed is not None and (marker is None or selected_entry(root, marker, entry["manifest_path"]) is None):
-        _require_own_paths_unchanged(root, marker, entry, handed)
     for manifest in manifests:
         if _overlap(entry, file_ownership(manifest)):
             # Prevent taking a file collection's source or audit namespace; a false refusal costs another destination.
             raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "collection ownership namespaces overlap")
 
 
-def _require_own_paths_unchanged(root, marker, entry, handed):
-    """Refuse a new collection where another program wrote at its own paths after the request's walk.
+def _handed_listing(root, marker, entry):
+    """The listing that the request's sending thread handed over, or None where this check must walk itself.
 
-    Evermatter's own saves name their files to the listing. Another program does not, but a declaration at these
-    paths, or a folder on them that no walk saw, shows on the disk by name.
+    Another program does not name its files to the listing. What it can put at the new collection's own paths shows
+    on the disk by name: a declaration, another spelling, or a folder that the walk did not see, which a file
+    collection elsewhere may take as its source. Any of them means a walk, and the walk decides.
     """
+    from .. import records
+
+    handed = collections.handed_declarations(root)
+    if handed is None or (marker is not None and selected_entry(root, marker, entry["manifest_path"]) is not None):
+        return handed
     own = (entry["manifest_path"], entry["source_path"])
-    if any(os.path.lexists(root / path) for path in (own[0], f"{own[1]}/{collections.MANIFEST_FILENAME}")):
-        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "collection ownership namespaces overlap")
-    # The view of a collection that the store holds can make a folder at any time.
-    stored = [other for each in (marker or {}).get("collections", ()) for other in (each["manifest_path"], each["source_path"])]
-    for path in own:
-        folder = handed.new_folder(root, path)
-        if folder is not None and not any(other.startswith(f"{folder}/") for other in stored):
-            raise CollectionStoreError(
-                "COLLECTION_STORE_MARKER_CONFLICT",
-                f"another program made the folder {folder} during this create, and a file collection may own it; "
-                "send the create again")
+    try:
+        for path in own:
+            records._assert_portable_absent(root, root / path)
+    except collections.CollectionError:
+        return None
+    named = handed.files_named(collections.MANIFEST_FILENAME)
+    if any(path not in named and os.path.lexists(root / path)
+           for path in (own[0], f"{own[1]}/{collections.MANIFEST_FILENAME}")):
+        return None
+    # The view of a collection that the store holds makes its folders at any time.
+    stored = [other for each in (marker or {}).get("collections", ())
+              for other in (each["manifest_path"], each["source_path"])]
+    unseen = {handed.unseen_folder(root, path) for path in own} - {None}
+    return handed if all(any(other.startswith(f"{folder}/") for other in stored) for folder in unseen) else None
 
 
 def _owns(entry, path):

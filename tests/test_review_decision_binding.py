@@ -62,10 +62,9 @@ from evermatter import (
 from evermatter import audit as audit_module
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import capability, runtime
-from evermatter.governance import artifact_census
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import projector, write
 from evermatter.vault_store import read as store_read
-from evermatter.vault_store import write
 from evermatter.vocabulary_state import VocabularyState
 from evermatter.vocabulary_workflow import Evidence, make_item
 from tests.test_due_state_projection import _experiment, _question_page
@@ -1813,7 +1812,7 @@ def test_a_routine_create_in_a_store_mode_vault_walks_once_and_before_its_turn(s
 
 
 def test_a_file_collection_that_a_store_mode_save_adds_after_the_listing_refuses_the_create(stored, monkeypatch):
-    """Its file may not exist yet: the projector places it after the commit."""
+    """The save puts the file on the disk itself, since the store holds no page of the Records layer."""
     monkeypatch.setattr(capability, "RELEASED", store_service.ON)
     worker_writes(monkeypatch)
 
@@ -1827,14 +1826,22 @@ def test_a_file_collection_that_a_store_mode_save_adds_after_the_listing_refuses
         assert done and store_service.DAILY not in store_service._collections(stored)
 
 
-def test_a_page_that_a_store_mode_move_makes_a_declaration_reaches_a_running_create(stored, monkeypatch):
-    """The store commits the move, and the projector places the file later, so no walk at the turn could wait for it."""
+def test_a_declaration_that_the_projector_places_after_the_listing_refuses_the_create(stored, monkeypatch):
+    """The store commits the move and the projector places the file later. No collection may lie outside its layer, so
+    the walk of an earlier release refused the create for a declaration that it could not read."""
+    monkeypatch.setattr(capability, "RELEASED", store_service.ON)
     worker_writes(monkeypatch)
     page, moved = "Knowledge Base/Notes/declares.md", "Knowledge Base/Notes/Walks/_collection.md"
     with store_thread(stored):
         call(stored, "manage_memory_file", operation="create", path=page, content=store_service.OVERLAP_TEXT)
-        files = artifact_census.follow_files(stored, "_collection.md")
-        assert moved not in files.files_named("_collection.md")
+
         call(stored, "manage_memory_file", operation="move", old_path=page, new_path=moved)
-        assert moved in files.files_named("_collection.md")
-        assert moved in artifact_census.follow_files(stored, "_collection.md").files_named("_collection.md")
+        assert not (stored / moved).exists()
+
+        def project():
+            projector.Projector(stored).run_pass()
+            assert (stored / moved).is_file()
+
+        done = store_service.after_the_listing(monkeypatch, stored, project)
+        store_service.refused(lambda: store_service.create_daily(stored), "COLLECTION_STORE_MARKER_CONFLICT")
+        assert done and store_service.DAILY not in store_service._collections(stored)

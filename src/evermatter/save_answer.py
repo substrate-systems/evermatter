@@ -16,7 +16,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Hashable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -90,6 +90,8 @@ class InFlight:
     named: tuple[str, ...] | None = None
     #: The collection titles that it may bring into being (`write_intake.collection_titles_given`); None where any.
     titles: frozenset[str] | None = None
+    #: The title key and the manifest path of the collection that it creates (`note_create`); empty for any other save.
+    creates: frozenset[str] = frozenset()
 
 
 @dataclass(eq=False)
@@ -187,6 +189,23 @@ def others_in_flight() -> tuple[InFlight, ...]:
     return tuple(entry for entry in in_flight() if entry is not own)
 
 
+def note_create(manifest_path: str | None) -> None:
+    """This call creates the collection of its title, or at this path, and first reads the vault's files for it."""
+    own = _ENTRY.get()
+    if own is not None:
+        own.creates = (own.titles or frozenset()) | ({manifest_path.strip()} if manifest_path else set())
+
+
+def awaits_create(name: str) -> bool:
+    """Whether this call is a covered save, and another one in flight in this process creates the collection `name`.
+
+    `name` is a title's key or a manifest path. A create does not wait for another one of the same collection: its
+    own turn decides.
+    """
+    own = _ENTRY.get()
+    return own is not None and name not in own.creates and any(name in entry.creates for entry in others_in_flight())
+
+
 def entry_for(command: Any, leaf: Mapping[str, Any]) -> InFlight | None:
     """The in-flight entry of a call of `command` with the `leaf` arguments; None where it is no
     covered save. Reading the custody and the declaration fields costs no lookup outside the
@@ -232,12 +251,15 @@ def listed(entry: InFlight) -> Iterator[None]:
 
 @contextmanager
 def answering(entry: InFlight, login: Hashable | None) -> Iterator[Budget]:
-    """Bound one interactive covered save by the budget, and list it as in flight until it answers."""
+    """Bound one interactive covered save by the budget, and list it as in flight until it answers.
+
+    A save that looked something up first is listed already, and keeps that one entry.
+    """
     started = time.monotonic()
     budget = Budget(started, started + budget_seconds(), started + ceiling_seconds(), login)
     token = _BUDGET.set(budget)
     try:
-        with listed(entry):
+        with nullcontext() if listed_here() else listed(entry):
             yield budget
     finally:
         budget.end_wait()

@@ -1148,12 +1148,17 @@ A publication pass SHALL leave out a pending view file that can never be written
 
 ### Requirement: The create of a collection walks no files in its turn
 
-When a served vault with an enrolled store creates a collection, also one that a row save starts, the thread that sends the save SHALL list the file declarations before the save's turn. The store thread, and a request that holds the vault boundary, SHALL NOT walk the managed folder for it. A listing SHALL serve only its own request. A caller without a listing SHALL walk. A row save into an existing collection by its path SHALL NOT walk.
+When a served vault with an enrolled store creates a collection, also one that a row save starts, the thread that sends the save SHALL list the file declarations before the save's turn. The store thread, and a request that holds the vault boundary, SHALL NOT walk the managed folder for it. A listing SHALL serve only its own request. A caller without a listing, such as a pack install, SHALL walk in its turn. A row save into an existing collection by its path SHALL NOT walk.
 
 #### Scenario: Another save arrives during the walk
 
 - **WHEN** a create walks a large vault and another save arrives
 - **THEN** the other save commits before the create does
+
+#### Scenario: A row arrives during the walk of its create
+
+- **WHEN** a save names a collection, by title or by path, whose create still walks
+- **THEN** it answers busy with its input kept, and does not say that the collection is unknown
 
 #### Scenario: A create waits in the queue
 
@@ -1167,7 +1172,7 @@ When a served vault with an enrolled store creates a collection, also one that a
 
 ### Requirement: A create refuses a file collection that came after its listing
 
-Each file check of a create SHALL read again every manifest that the listing names, and SHALL look at the new collection's own paths on the disk. A save of Evermatter that places a declaration after the listing SHALL add it, or the create SHALL walk. An overlapping or unreadable declaration, or a folder that another program made on these paths, SHALL refuse the create, or keep a committed one pending.
+Each file check of a create SHALL read again every manifest that the listing names, and SHALL look at the new collection's own paths on the disk. A save of this process that places a declaration after the listing SHALL add it. After a save of another process, or where a folder on these paths is unknown to the listing, the check SHALL walk. An overlapping or unreadable declaration SHALL refuse the create, or keep a committed one pending.
 
 #### Scenario: A save adds an overlapping file collection
 
@@ -1176,13 +1181,18 @@ Each file check of a create SHALL read again every manifest that the listing nam
 
 #### Scenario: Another program writes at the new paths
 
-- **WHEN** another program writes a declaration at the new collection's manifest path after the listing
-- **THEN** the create is refused, or stays pending when it had committed, and the marker does not name it
+- **WHEN** another program writes a declaration at the new collection's manifest path after the listing and before the create commits
+- **THEN** the create is refused and nothing is created
 
 #### Scenario: Another program makes a folder on the new paths
 
-- **WHEN** a folder that the listing does not hold, and that no save made, appears on the new collection's paths
-- **THEN** the create is refused, or stays pending when it had committed, and a new call lists the files again
+- **WHEN** a folder that the listing does not hold, and that is not the view of a stored collection, appears on the new collection's paths
+- **THEN** the check walks, and the folder alone does not refuse the create
+
+#### Scenario: A command line saves during the walk
+
+- **WHEN** a second Evermatter process places an overlapping file collection after the listing and before the create's turn
+- **THEN** the check walks, and the create is refused
 
 ### Requirement: One hold proves the store's chain once
 
