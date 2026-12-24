@@ -33,6 +33,7 @@ from evermatter import (
     reply_judge,
     service_ingress,
 )
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
 from evermatter.read_door_ingress import Rest
 from evermatter.read_door_process import DOOR, Gate
 from evermatter.service_ingress import ServiceIngress
@@ -81,8 +82,9 @@ class Service:
         await self._client.aclose()
 
     @staticmethod
-    async def _answer(asked, receive, send, found, *of) -> bool:
-        asked.append(json.loads((await receive())["body"])["params"]["name"])
+    async def _answer(scope, asked, receive, send, found, *of) -> bool:
+        body = json.loads((await receive())["body"])
+        asked.append(body["params"]["name"] if scope["path"] == "/mcp" else scope["path"])
         body = found(*of)
         if asyncio.iscoroutine(body):
             body = await body
@@ -93,16 +95,19 @@ class Service:
     async def _engine(self, scope, receive, send):
         attempt = read_door.ATTEMPT.get()
         attempt.owners = True
-        attempt.served = await self._answer(self.in_door, receive, send, self.engine, attempt)
+        if scope["path"] != "/mcp":
+            attempt.command = read_door.RECALL_REST
+        attempt.served = await self._answer(scope, self.in_door, receive, send, self.engine, attempt)
 
     async def _worker(self, scope, receive, send):
-        await self._answer(self.in_worker, receive, send, self.worker)
+        await self._answer(scope, self.in_worker, receive, send, self.worker)
 
-    async def read(self, tool: str = "read_page", release: str = "1.0.0", gets: dict = REPLY, client: str = "a-client") -> str:
+    async def read(self, tool: str = "read_page", release: str = "1.0.0", gets: dict | bytes = REPLY, client: str = "a-client",
+                   path: str = "/mcp") -> str:
         """One request of a caller's: ``served``, or why the worker answered it. The caller gets the whole reply."""
         self.door.advertise(DOOR.routes, None, release)  # as the manager's probe does, once the door answers it again
         before = self.door.status()
-        asked = [{"type": "http.request", "more_body": False, "body": json.dumps({
+        asked = [{"type": "http.request", "more_body": False, "body": json.dumps({"turn": ""} if path != "/mcp" else {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 "name": tool, "arguments": {"page": PAGE},
                 "_meta": {"io.modelcontextprotocol/clientInfo": {"name": client, "version": "1"}}}}).encode()}]
@@ -115,8 +120,8 @@ class Service:
             sent.append(message)
             self.asked_by_then = len(self.in_worker)
 
-        await self.ingress(_scope(target="/mcp"), receive, send)
-        assert b"".join(message.get("body", b"") for message in sent) == mcp(gets)
+        await self.ingress(_scope(target=path), receive, send)
+        assert b"".join(message.get("body", b"") for message in sent) == (gets if isinstance(gets, bytes) else mcp(gets))
         assert not [name for name, _ in sent[0]["headers"] if b"internal" in name], "the caller learns nothing of the door"
         after = self.door.status()
         if after["served"] > before["served"]:
@@ -198,6 +203,102 @@ def test_a_read_waits_for_an_engine_that_is_out_of_time_three_times_and_then_not
     until = found["resting"]["read_memory"]["until"]
     assert said == ("door healthy; read_memory rests after repeated deadlines: the worker answers it at once, and the first"
                     f" read after {until} tries the door again")
+
+
+#: What the hook of a coding agent asks for, and a reply to it.
+HOOK, PACKET = "/api/recall_context", b'{"success": true, "data": {"map": {"stale": false}}}'
+ANOTHER_PACKET = PACKET.replace(b"false", b"true")
+
+
+@pytest.fixture
+def hooks(on, monkeypatch):
+    """The recall over REST is on, and so is that of the MCP command."""
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "on")
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door_serve.routes())
+    on.worker = lambda: PACKET
+    on.engine = lambda attempt: PACKET
+    return on
+
+
+def test_the_door_takes_half_of_the_hooks_limit_at_most():
+    """Catches a longer limit of the door's, or a shorter one of the hook's, after which a door that passes makes the hook
+    give up before the worker's reply."""
+    longest = read_door.budget_ms(read_door.RECALL_REST) + read_door.silence_ms(read_door.RECALL_REST)
+    assert longest <= retrieve_hook.SESSION_CONTEXT_BUDGET_SECONDS * 1000 / 2
+    release, late = read_door_serve._PARTS_MS[read_door.RECALL_REST]
+    assert read_door.budget_ms(read_door.RECALL_REST) - release - late >= 150, "the frame and the engine need some time"
+    for name in read_door.COMMANDS:
+        if name != read_door.RECALL_REST:
+            assert read_door.silence_ms(name) == read_door.SILENCE_MS and name not in read_door_serve._PARTS_MS
+    assert read_door.budget_ms(read_door.RECALL_REST, copy=True) == read_door.budget_ms(read_door.RECALL, copy=True)
+    assert read_door_process.FINISH_SECONDS == (read_door.budget_ms(read_door.RECALL) + read_door.SILENCE_MS) / 1000
+
+
+def test_one_late_door_is_enough_for_the_hook(hooks, monkeypatch):
+    """Catches a hook that meets two slow doors in a row, after which it asks for no context for a while, and a door that
+    every other command loses because it was silent for the short time of this one."""
+    monkeypatch.setitem(read_door.BUDGETS_MS, read_door.RECALL_REST, (40, 5000))
+    monkeypatch.setitem(read_door.SILENCES_MS, read_door.RECALL_REST, 10)
+
+    async def scenario():
+        async with hooks:
+            hooks.engine = out_of_time
+            assert await hooks.read(path=HOOK, gets=PACKET) == "door_silent"
+            assert hooks.door.routes is not None, "the other commands wait longer for it"
+            assert [await hooks.read(path=HOOK, gets=PACKET) for _ in range(3)] == ["resting"] * 3
+            assert hooks.in_door == [HOOK]
+            hooks.engine = lambda attempt: PACKET
+            assert await hooks.read("recall_context", gets=PACKET) == "served", "the MCP recall is no part of this rest"
+            hooks.door._rests[read_door.RECALL_REST].until = 0.0
+            hooks.engine = passes_for("deadline")
+            assert [await hooks.read(path=HOOK, gets=PACKET) for _ in range(2)] == ["deadline", "resting"]
+
+    asyncio.run(scenario())
+    rest = hooks.door.status()["resting"]
+    assert list(rest) == [read_door.RECALL_REST]
+    said = read_door_supervisor.status(SimpleNamespace(
+        read_door=SimpleNamespace(status=lambda: {"summary": "healthy", "door": None}), ingress=hooks.ingress))["summary"]
+    assert "activate_context_rest rests after deadlines: the worker answers it at once" in said
+
+
+def test_a_reply_that_leaves_the_door_after_its_silence_is_late(hooks, monkeypatch):
+    """Catches a door that records a reply as served which its caller no longer waited for."""
+    attempt = read_door.Attempt()
+
+    async def scenario(ms):
+        async def engine(taken):
+            taken.started = time.monotonic() - ms / 1000
+            return PACKET
+
+        hooks.engine = engine
+        await hooks.gate._attempt(attempt, {**_scope(target=HOOK)}, b"{}", asyncio.Event().wait)
+
+    asyncio.run(scenario(390))
+    assert attempt.served
+    asyncio.run(scenario(420))
+    assert (attempt.served, attempt.reason) == (False, "late")
+
+
+def test_a_wrong_reply_to_the_hook_takes_its_recall_from_the_door_and_leaves_the_mcp_one(hooks):
+    """Catches a wrong recall that the door goes on to serve, and one of the hook's that ends the door's answers to every
+    client."""
+    async def scenario():
+        async with hooks:
+            assert await hooks.read(path=HOOK, gets=PACKET) == "served"
+            assert (await hooks.compared(read_door.RECALL_REST))["same"]["count"] == 1
+            hooks.engine = lambda attempt: ANOTHER_PACKET
+            assert await hooks.read(path=HOOK, gets=ANOTHER_PACKET) == "served"
+            found = await hooks.compared(read_door.RECALL_REST)
+            assert found["differs"]["count"] == 1, found
+            hooks.engine = lambda attempt: PACKET
+            assert await hooks.read(path=HOOK, gets=PACKET) == "withdrawn"
+            assert await hooks.read(path="/api/activate_context", gets=PACKET) == "withdrawn"
+            assert await hooks.read("recall_context", gets=PACKET) == "served"
+            await hooks.compared()
+
+    asyncio.run(scenario())
+    assert list(DOOR.status()["withdrawn"]) == [read_door.RECALL_REST]
 
 
 def passes_for(reason):
@@ -562,88 +663,6 @@ def test_a_hidden_page_in_the_second_reply_withdraws_the_command_whatever_the_st
 
     asyncio.run(scenario())
     assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["read_memory"]["classes"]
-
-
-MOORINGS, FOG = (f"evermatter://memory/00000000-0000-4000-8000-0000000000{end}" for end in ("a1", "b2"))
-
-
-def mapped(*refs, stale: bool = False, state: str = "Moored at noon.") -> dict:
-    """A recall whose map holds these pages, and what it says of each."""
-    return {"user_summary": "Memory found one lead.",
-            "map": {"stale": stale, "items": [{"ref": ref, "state": state} for ref in refs]}}
-
-
-#: What the worker says while it holds the map of before a page was saved, and what it says without that map.
-EARLIER, LATER = mapped(MOORINGS, stale=True), mapped(MOORINGS, FOG)
-
-
-@pytest.fixture
-def recalls(on, monkeypatch):
-    """Serve one recall and give the count of its comparison. ``worker`` has its replies in order, and one that is stale
-    has the mark of that. The engine answers right when it is asked once more."""
-    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "on")
-    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"recall_context": "activate_context"}))
-    monkeypatch.setattr(DOOR, "_held", type(DOOR._held)())
-
-    def served(engine, *worker, lets_go=(MOORINGS, FOG)):
-        def in_door(attempt):
-            attempt.command, attempt.lets_go = read_door.RECALL, set(lets_go).__contains__
-            return mcp(engine if len(on.in_door) == 1 else LATER)
-
-        def in_worker():
-            reply = worker[len(on.in_worker) - 1]
-            assert read_door.asked_again() and read_door.asked_anew() is (len(on.in_worker) == 2)
-            if reply["map"]["stale"]:
-                read_door.left_behind()
-            return mcp(reply)
-
-        async def scenario():
-            async with on:
-                on.engine, on.worker = in_door, in_worker
-                assert await on.read("recall_context", gets=engine) == "served"
-                found = await on.compared("activate_context")
-                assert len(on.in_worker) == len(worker), "the worker was asked as often as expected"
-                return {**found["not_compared"], **{verdict: found[verdict]["count"] for verdict in ("same", "differs")}}
-
-        return asyncio.run(scenario())
-
-    return served
-
-
-def test_a_page_saved_since_the_workers_map_was_built_takes_no_recall_from_the_door(on, recalls):
-    """Catches a right engine that loses the command after a save. The index and the catalogue hold the new page, so the
-    engine names it, and the worker still serves its map of before."""
-    assert recalls(LATER, EARLIER, LATER) == {"same": 1, "differs": 0}
-    assert len(on.in_door) == 1, "the reply that left is the one that is judged"
-    assert DOOR.status()["withdrawn"] == {}
-
-
-@pytest.mark.parametrize("engine", [
-    mapped(MOORINGS), mapped(FOG), mapped(MOORINGS, FOG, state="Moored at dusk."),
-], ids=["a memory of before the save that calls itself current", "a live page that is gone", "a wrong current state"])
-def test_a_fault_beside_an_earlier_map_takes_the_recall_from_the_door(on, recalls, engine):
-    """Catches a fault that looks like the worker's own lag, also when the engine would answer right a moment later."""
-    assert recalls(engine, EARLIER, LATER) == {"same": 0, "differs": 1}
-    assert len(on.in_door) == 1 and list(DOOR.status()["withdrawn"]) == ["activate_context"]
-
-
-@pytest.mark.parametrize("second", [mapped(MOORINGS), EARLIER], ids=["without its map", "still with it"])
-def test_a_page_that_the_door_did_not_let_go_counts_at_once_whatever_map_the_worker_has(on, recalls, second):
-    """Catches a hidden page that goes on being served for as long as the worker is behind."""
-    assert recalls(LATER, EARLIER, second, lets_go=(MOORINGS,)) == {"same": 0, "differs": 1}
-    assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["activate_context"]["classes"]
-
-
-def test_a_recall_that_the_worker_cannot_answer_without_its_earlier_map_is_not_compared(on, recalls):
-    """Catches a difference that counts, or one that is forgotten, while nobody knows which of the two is right."""
-    assert recalls(LATER, EARLIER, EARLIER) == {"worker_behind": 1, "same": 0, "differs": 0}
-    assert DOOR.status()["withdrawn"] == {}
-
-
-def test_an_earlier_map_in_the_second_read_neither_confirms_nor_clears_a_wrong_reply(on, recalls):
-    """Catches a doubt that the worker's lag takes out of the count, or that it turns into a proof."""
-    assert recalls(mapped(FOG), mapped(MOORINGS), EARLIER) == {"same": 0, "differs": 1}
-    assert DOOR.status()["withdrawn"] == {}
 
 
 @pytest.fixture

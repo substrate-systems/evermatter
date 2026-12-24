@@ -308,8 +308,6 @@ EXCUSES = {
                                  {**RECALL, "map": {"items": [{"ref": FOG}]}}, None, {"recall": True}),
     "quote": (linked("linked (out)"), linked("linked (out): Moor it at noon."), [{"kind": read_door.COLD_TITLES}], {"recall": True}),
     "leads": (RECALL, {**RECALL, "task_context": {"candidates": [{"ref": FOG}]}}, [{"kind": read_door.COLD_LEADS}], {"recall": True}),
-    "earlier-map": ({**RECALL, "map": {"stale": True, "items": []}}, {**RECALL, "map": {"stale": False, "items": [{"title": "Fog"}]}},
-                    [{"kind": read_door.BEHIND}], {"recall": True}),
 }
 
 
@@ -722,8 +720,6 @@ class Halves:
         self.answer = lambda attempt: mcp(REPLY)
         #: What the worker answers when it is asked once more, and with which header it was.
         self.again, self.repeats = (200, mcp(REPLY)), []
-        #: What happens while it answers that.
-        self.meanwhile = lambda: asyncio.sleep(0)
         self.gate = Gate(self._app)
         self.upstream = read_door_ingress.DoorUpstream(vault / "no.sock")
         self.upstream._client = httpx.AsyncClient(
@@ -754,7 +750,6 @@ class Halves:
 
         async def ask_worker(again):
             self.repeats.append(again.headers)
-            await self.meanwhile()
             again.status, again.whole = self.again[0], self.again[0] == 200
             again.part(self.again[1])
 
@@ -838,68 +833,9 @@ def test_two_replies_that_differ_beside_a_commit_are_read_once_more(halves, monk
     assert found["reads"] == 1 and len(halves.asked) == asked
     assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
     assert ("governance" in found["blocks_a_switch"]) is (b"Hidden" in door[-1] if door[-1] else False)
-    ((_, marked),) = halves.repeats[0] if halves.repeats else ((None, b" anew"),)
-    assert marked.endswith(b" anew") and len(halves.repeats) == asked - 1
+    ((_, marked),) = halves.repeats[0] if halves.repeats else ((None, b" again"),)
+    assert marked.endswith(b" again") and len(halves.repeats) == asked - 1
     assert halves.upstream.status()["shadow"]["not_yet_counted"] == []
-
-
-#: A recall with the map of before a save and with the one of after it, and one from which a live page is gone.
-EARLIER, LATER, DROPPED = (mcp({**RECALL, "map": {"stale": stale, "items": [{"ref": ref} for ref in refs]}})
-                           for stale, refs in ((True, [MOORINGS]), (False, [MOORINGS, FOG]), (False, [FOG])))
-
-
-@pytest.mark.parametrize(("commit", "door", "again", "counts"), [
-    (False, [LATER], (200, LATER), {"same": 1}),
-    (False, [DROPPED], (200, LATER), {"differs": 1}),
-    (False, [LATER], (500, b""), {"worker_behind": 1}),
-    (True, [DROPPED, LATER], (200, LATER), {"same": 1}),
-    (True, [LATER, DROPPED], (200, LATER), {"differs": 1}),
-    (True, [LATER, None], (200, LATER), {"worker_behind": 1}),
-], ids=["equal", "a first reply that was wrong", "no worker", "equal after a commit", "wrong after a commit",
-        "no door after a commit"])
-def test_a_recall_beside_an_earlier_map_is_judged_by_the_worker_without_that_map(
-        halves, monkeypatch, commit, door, again, counts):
-    """Catches a right engine that a save turns into a wrong one, an engine that caught up and stands in for its own first
-    reply, and a first reply that is held against the store of after a commit."""
-    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "shadow")
-    monkeypatch.setattr(DOOR, "shadowed", read_door.Routes({"recall_context": "activate_context"}))
-    halves.upstream.advertise(None, DOOR.shadowed)
-    marks = [[read_door.mark({"kind": read_door.BEHIND})], []]
-    monkeypatch.setattr(DOOR, "link", SimpleNamespace(marks=lambda copy: marks.pop(0), dropped=0))
-    monkeypatch.setattr(DOOR, "_held", type(DOOR._held)())
-    if commit:
-        moves(monkeypatch, False, False)
-
-    def answer(attempt):
-        attempt.command, attempt.lets_go = read_door.RECALL, {MOORINGS, FOG}.__contains__
-        return door[len(halves.asked) - 1]
-
-    halves.answer, halves.again = answer, again
-    asyncio.run(halves.read(reply=EARLIER, tool="recall_context"))
-    found = halves.counted("activate_context")
-    assert found["reads"] == 1 and len(halves.asked) == len(door) and len(halves.repeats) == 1
-    assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
-    assert DOOR._held == {}, "no reply stays in this process"
-
-
-def test_the_second_reads_run_one_at_a_time(halves, monkeypatch):
-    """Catches a burst of recalls after a save for which the worker builds as many maps at once."""
-    commits, running, most = iter(range(1000)), 0, 0
-    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits)),))
-
-    async def meanwhile():
-        nonlocal running, most
-        running += 1
-        most = max(most, running)
-        await asyncio.sleep(0.02)
-        running -= 1
-
-    async def scenario():
-        await asyncio.gather(*(halves.read() for _ in range(3)))
-
-    halves.answer, halves.meanwhile = lambda attempt: WRONG, meanwhile
-    asyncio.run(scenario())
-    assert len(halves.repeats) == 3 and most == 1
 
 
 TOLD, GIVEN, UNKNOWN = (mcp({**REPLY, "save_notice": said}) for said in (ONE_FAILED, NAMED, write_intake_notice.UNKNOWN_LINE))
@@ -1009,21 +945,6 @@ def test_only_the_owners_reads_leave_rows(halves):
     found = halves.counted()
     assert found["handed_back"]["args_unported"]["count"] == 6 and found["reads"] == 7
     assert halves.shadow._connection.execute("SELECT COUNT(*) FROM reads").fetchone() == (7,)
-
-
-@pytest.mark.parametrize(("word", "found"), [
-    ("", (True, False, False)), (" again", (True, True, False)), (" anew", (True, True, True)), (" soon", (False, False, False)),
-], ids=["a shadow", "a sample", "a second read", "no word of the door's"])
-def test_the_worker_knows_a_read_that_only_the_door_asked_for_and_one_that_repeats_a_comparison(word, found):
-    """Catches a caller's read that is taken for a second one: it would build a map and leave it unused."""
-    seen = []
-
-    async def app(scope, receive, send):
-        seen.append((read_door.marking(), read_door.asked_again(), read_door.asked_anew()))
-
-    header = (read_door.SHADOW_HEADER, f"{1:016x}{word}".encode())
-    asyncio.run(read_door.DoorNoted(app)({"type": "http", "headers": [header]}, None, None))
-    assert seen == [found] and not read_door.asked_again()
 
 
 def test_a_worker_keeps_the_marks_of_a_read_until_no_door_can_ask(monkeypatch):
@@ -1169,3 +1090,107 @@ def test_the_size_of_a_reply_is_no_line_that_a_filter_took_out():
     whole = {"body": "a\nb", "budget": {"limit_chars": 6000, "used_chars": 9, "serialized_chars": 20}}
     less = {"body": "a", "budget": {"limit_chars": 6000, "used_chars": 5, "serialized_chars": 12}}
     assert list(read_door.filtered(whole, less).values()) == [f"{read_door.FILTERED} $.body"]
+
+
+# -- a recall over REST ------------------------------------------------------------------------------------------
+
+
+def enveloped(data, **around) -> bytes:
+    """The body of the REST facade's reply. ``data`` None is a refusal with the code ``error``."""
+    if data is None:
+        return json.dumps({"success": False, "error": {"code": around["error"], "message": "It says why."}}).encode()
+    return json.dumps({"success": True, "data": data, **around}).encode()
+
+
+@pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
+    (enveloped(RECALL), enveloped(RECALL), "same", ()),
+    (enveloped({**RECALL, "vocabulary_delta": WORDS}), enveloped(RECALL), "same", ("not_compared:vocabulary_delta",)),
+    (enveloped(RECALL), enveloped({**RECALL, "limits": ["One."]}), "differs", ("$.reply.limits:extra",)),
+    (enveloped(RECALL, reporting_detail="Be plain."), enveloped(RECALL), "differs", ("$.reply.*:missing",)),
+    (enveloped(None, error="INVALID_ARGUMENT"), enveloped(RECALL), "differs", ("$.refused.INVALID_ARGUMENT:missing",)),
+    (enveloped(None, error=read_door_shadow._BUSY), enveloped(RECALL), "worker_busy",
+     (f"$.refused.{read_door_shadow._BUSY}",)),
+], ids=["same", "told once", "another block", "another envelope", "a refusal", "a busy worker"])
+def test_a_reply_over_rest_is_read_by_its_envelope(worker, door, verdict, classes):
+    """Catches a judge that finds no reply in the envelope, one that does not look around the result, and a refusal that
+    counts as a result."""
+    found = compare(worker, door, recall=True, rest=True)
+    assert found.verdict == verdict and set(classes) <= set(found.classes)
+    assert verdict == "differs" or set(found.classes) == set(classes)
+
+
+@pytest.mark.parametrize("body", [b"{}", b"[]", b'{"success": true}', b'{"success": false}', b'{"data": {}}', mcp(REPLY)])
+def test_a_body_without_the_envelope_is_no_answer_over_rest(body):
+    """Catches a reply that nobody could read and that counts as compared. The path says which form it is, not the body."""
+    with pytest.raises(ValueError):
+        read_door_shadow.Answer.read(body, rest=True)
+    if body != mcp(REPLY):
+        with pytest.raises((ValueError, AttributeError)):
+            read_door_shadow.Answer.read(body)
+
+
+HOOK_PATHS = ("/api/recall_context", "/api/activate_context")
+
+
+@pytest.fixture
+def hooks(halves, monkeypatch):
+    """The two halves with a copy of each recall over REST, beside those of the MCP command."""
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "shadow")
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST", "shadow")
+    monkeypatch.setattr(DOOR, "shadowed", read_door_serve.shadowed())
+    halves.upstream.advertise(None, DOOR.shadowed)
+
+    def answers(body):
+        def answer(attempt):
+            attempt.command = read_door.RECALL_REST
+            return body
+        halves.answer = answer
+
+    answers(enveloped(RECALL))
+    halves.answers = answers
+    halves.again = (200, enveloped(RECALL))
+    return halves
+
+
+def test_the_shadow_runs_a_recall_over_rest_and_counts_it_under_its_own_name(hooks):
+    """Catches a hook's recall that nobody compares, a difference that nobody sees, and one of either surface that
+    forbids the switch of the other."""
+    async def scenario():
+        for path in HOOK_PATHS:
+            assert await hooks.read(enveloped(RECALL), path=path) is None
+        assert len(hooks.asked) == 2
+        hooks.answers(enveloped({**RECALL, "limits": ["One."]}))
+        await hooks.read(enveloped(RECALL), path=HOOK_PATHS[0])
+        await hooks.read(path="/api/read_page")
+
+    asyncio.run(scenario())
+    found = hooks.counted(read_door.RECALL_REST)
+    assert (found["same"]["count"], found["differs"]["count"], found["handed_back"]) == (2, 1, {})
+    assert "$.reply.limits:extra" in found["blocks_a_switch"]
+    assert hooks.counted(read_door.RECALL) is None
+    assert hooks.counted()["handed_back"]["surface"]["count"] == 1, "every other read over REST stays the worker's"
+
+
+@pytest.mark.parametrize(("status", "body", "counts"), [
+    (400, enveloped(None, error="INVALID_ARGUMENT"), "differs"),
+    (503, enveloped(None, error=read_door_shadow._BUSY), "worker_busy"),
+    (500, b"Internal Server Error", "worker_failed"),
+    (500, enveloped(RECALL), "worker_failed"),
+])
+def test_a_refusal_over_rest_has_a_status_and_is_read_all_the_same(hooks, status, body, counts):
+    """Catches a door that answers what the worker refuses, and that nobody sees because only a reply of 200 is read."""
+    asyncio.run(hooks.read(body, status=status, path=HOOK_PATHS[0]))
+    found = hooks.counted(read_door.RECALL_REST)
+    assert (found["not_compared"].get(counts) or found[counts]["count"]) == 1, found
+
+
+def test_what_only_the_door_kept_back_of_a_recall_over_rest_counts(hooks):
+    """Catches a hidden page in the engine's reply that no count shows, because the worker's reply could not be read."""
+    def answer(attempt):
+        attempt.command, attempt.reason = read_door.RECALL_REST, "withheld"
+        attempt.kept_back = {"withheld:x": "$.reply.map"}
+
+    hooks.answer = answer
+    asyncio.run(hooks.read(enveloped(RECALL), path=HOOK_PATHS[0]))
+    found = hooks.counted(read_door.RECALL_REST)
+    assert found["only_the_door_kept_back"] == 1 and found["blocks_a_switch"][0] == "governance"
