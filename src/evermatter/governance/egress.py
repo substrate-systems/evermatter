@@ -11177,7 +11177,9 @@ class _ArtifactReferenceGate:
         The rows of all links in the prepared texts are decided together, one release decision for each collection.
         """
         from .. import structured_collections as collections
+        from ..cli_ops import OpError
         from ..collection_store import aliases
+        from ..collection_store.connection import STORE_BUSY
 
         if page not in self._rows_named:
             asked = {page, *self._unread_rows} - self._rows_named.keys()
@@ -11185,9 +11187,9 @@ class _ArtifactReferenceGate:
             try:
                 named = aliases.stored_link_targets(
                     self.vault_root, {key for key in keys.values() if key}, reader=(self.who, self.purpose))
-            except ValueError as error:
+            except (ValueError, RuntimeError, OpError) as error:
                 # Only a path that a collection owns asks the store, so an error would say that the row exists.
-                if getattr(error, "code", None) != collections.STORE_UNAVAILABLE:
+                if getattr(error, "code", None) not in {collections.STORE_UNAVAILABLE, STORE_BUSY}:
                     raise
                 named = {}
             self._rows_named.update((text, key in named) for text, key in keys.items())
