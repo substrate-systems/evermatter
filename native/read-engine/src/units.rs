@@ -370,7 +370,7 @@ pub(crate) struct Shown<'a> {
     /// Where they start and end in the page's text, in bytes.
     bytes: (usize, usize),
     pub(crate) content: String,
-    tags: Vec<String>,
+    pub(crate) tags: Vec<String>,
     context: Option<String>,
     /// The key of its heading or of its kind, which its signature binds.
     kind_key: String,
@@ -1191,7 +1191,7 @@ fn moved(reader: &Reader, addresses: &[String]) -> Result<Moved, Reason> {
 }
 
 /// The addresses of this page that belong to a unit which left it, as stored (`unit_anchors.shadowed_refs`).
-fn shadowed(reader: &Reader, path: &str, addresses: &[String]) -> Result<HashSet<String>, Reason> {
+pub fn shadowed(reader: &Reader, path: &str, addresses: &[String]) -> Result<HashSet<String>, Reason> {
     let moved = moved(reader, addresses)?.into_iter().filter(|(address, (page, name, parent))| {
         let parent = parent.clone().unwrap_or_else(|| vault_ref(page));
         page != path || *address != stored(&format!("{parent}#{}", quoted(name)))

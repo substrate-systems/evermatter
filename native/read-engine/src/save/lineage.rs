@@ -9,29 +9,31 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::canonical::exists;
 use super::Refusal;
+use crate::derive::lineage::TEXT_KEY;
 use crate::derive::rows::{Cell, Row};
 use crate::protocol::Reason;
 
 /// `citer`, `target`, `stater` and the lookup key of a claim that holds between two items.
 type Edge = (i64, i64, i64, String);
 
-/// `_name_progress`: how far the names of the store's items follow the rule that `derive::lineage` follows
-/// (`NAME_RULE`), or None when the store does not say. Without its three triggers the store proves nothing, because an
-/// older release could have written rows and left the value.
-pub fn naming(tx: &Connection) -> Result<Option<String>, Refusal> {
-    let proof = "SELECT value FROM store_meta WHERE key = 'sensitivity_name_rule' AND json_extract(value, '$[0]') = 2 \
+/// `vault_store.sensitivity_lineage.NAME_RULE`, the rule by which `derive::lineage` gives the names and claims of a page.
+const NAME_RULE: i64 = 3;
+
+/// `_name_progress`: how far the names of the store's items follow `NAME_RULE`. Without its four triggers the store
+/// proves nothing, because an older release could have written rows and left the value. The save of a store that says
+/// nothing is Python's: these rows would delete what a newer rule states there, and nothing could put it back.
+pub fn naming(tx: &Connection) -> Result<String, Refusal> {
+    let proof = "SELECT value FROM store_meta WHERE key = 'sensitivity_name_rule' AND json_extract(value, '$[0]') = ?1 \
                  AND (SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name IN ('sensitivity_name_rule_item', \
-                 'sensitivity_name_rule_retired', 'sensitivity_name_rule_removal')) = 3";
-    Ok(tx.query_row(proof, [], |row| row.get(0)).optional()?)
+                 'sensitivity_name_rule_retired', 'sensitivity_name_rule_removal', 'sensitivity_name_rule_gone')) = 4";
+    tx.query_row(proof, [NAME_RULE], |row| row.get(0)).optional()?.ok_or(Refusal::NameRule)
 }
 
-/// Write back what the rows of this save deleted by a trigger. A value that the store did not have before is never made
-/// here: it would vouch for the names of every other item, and open a page that cites a private one.
-pub fn keep_naming(tx: &Connection, naming: Option<String>) -> Result<(), Refusal> {
-    if let Some(naming) = naming {
-        let keep = "INSERT OR REPLACE INTO store_meta(key, value) VALUES ('sensitivity_name_rule', ?1)";
-        tx.execute(keep, [naming])?;
-    }
+/// Write back what the rows of this save deleted by a trigger. Otherwise Python would name every item again after each
+/// save, and until then hold back each answer that a class restricts.
+pub fn keep_naming(tx: &Connection, naming: &str) -> Result<(), Refusal> {
+    let keep = "INSERT OR REPLACE INTO store_meta(key, value) VALUES ('sensitivity_name_rule', ?1)";
+    tx.execute(keep, [naming])?;
     Ok(())
 }
 
@@ -134,6 +136,10 @@ fn claims(tx: &Connection, item: i64, claims: &BTreeMap<(&str, bool), &str>) -> 
     let held = held.collect::<rusqlite::Result<BTreeSet<(String, bool)>>>()?;
     let is_held = |key: &str, is_reverse: bool| held.contains(&(key.to_owned(), is_reverse));
     for (key, is_reverse) in held.iter().filter(|(key, is_reverse)| !claims.contains_key(&(key.as_str(), *is_reverse))) {
+        // The page had no graph rows until now, and Python derives the files again that its text named.
+        if key.starts_with(TEXT_KEY) {
+            return Err(Reason::PageUnported.into());
+        }
         let gone = "DELETE FROM sensitivity_claims WHERE stater = ?1 AND lookup_key = ?2 AND reverse = ?3";
         tx.execute(gone, params![item, key, is_reverse])?;
         // The citer may have held a class only by this claim, which Python's next pass checks.
@@ -218,6 +224,45 @@ mod tests {
             ))
             .unwrap();
         store
+    }
+
+    /// A value that a newer rule wrote, or an older release could have left, says nothing of the names that a save writes.
+    #[test]
+    fn the_names_of_a_store_follow_this_rule_or_the_save_is_pythons() {
+        let triggers = |names: &[&str]| -> String {
+            let made = names.iter().map(|name| {
+                let name = format!("sensitivity_name_rule_{name}");
+                format!("CREATE TRIGGER {name} AFTER DELETE ON store_derivation_queue BEGIN SELECT 1; END;")
+            });
+            made.collect()
+        };
+        let all = triggers(&["item", "retired", "removal", "gone"]);
+        let named = |triggers: &str, value: &str| {
+            naming(&store(&format!("{triggers} INSERT INTO store_meta VALUES ('sensitivity_name_rule', '{value}')")))
+        };
+        assert_eq!(named(&all, "[3, 3, null]"), Ok("[3, 3, null]".to_owned()));
+        assert_eq!(named(&all, "[3, 0, 17]"), Ok("[3, 0, 17]".to_owned()));
+        for value in ["[2, 3, null]", "[4, 0, null]"] {
+            assert_eq!(named(&all, value), Err(Refusal::NameRule), "{value}");
+        }
+        assert_eq!(named(&triggers(&["item", "retired", "removal"]), "[3, 3, null]"), Err(Refusal::NameRule));
+        assert_eq!(naming(&store(&all)), Err(Refusal::NameRule));
+    }
+
+    /// Python gives the files that the text of such a page named their classes again, once the graph holds the page.
+    #[test]
+    fn a_page_that_had_no_graph_rows_is_refused_by_name() {
+        let held = |key: &str| {
+            let store = store(&format!(
+                "CREATE TABLE sensitivity_claims(stater, lookup_key, reverse, target);
+                 CREATE TABLE sensitivity_work(kind, item_id, class);
+                 CREATE TABLE sensitivity_retired(lookup_key, reverse, class);
+                 INSERT INTO sensitivity_claims VALUES (1, {key}, 0, 'Story')"
+            ));
+            claims(&store, 1, &BTreeMap::new())
+        };
+        assert_eq!(held("char(0) || 'text:story'"), Err(Reason::PageUnported.into()));
+        assert_eq!(held("char(0) || 'path:story'"), Ok(()));
     }
 
     fn classed(store: &Connection) -> Result<(), Refusal> {

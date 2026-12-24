@@ -89,7 +89,7 @@ def _rows(vault: Path) -> list[dict]:
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute(
-            "SELECT id, state, outcome, arguments FROM intake ORDER BY seq")]
+            "SELECT id, state, outcome, arguments, error FROM intake ORDER BY seq")]
 
 
 def _claims_holding_an_input() -> int:
@@ -178,7 +178,8 @@ def test_a_sweep_cut_short_after_its_row_resumes_with_no_second_row(
 
 @pytest.mark.parametrize("landed", [False, True])
 def test_a_dead_claim_of_the_save_core_ends_as_the_store_decided(vault: Path, monkeypatch, landed: bool) -> None:
-    """Defect: judged by its target alone, a save that can never land read as unknown, so it was not sent again."""
+    """Defect: judged by its target alone, a save that can never land read as unknown, so it was not sent again. Then its
+    refusal said that it had created no page, though it was for one that exists."""
     collection = _ledger_declaring_a_status(vault)
     guards, _row_id = _record_a_draft_entry(vault, collection)
     _save_and_die(vault, "canonical_commit_started", _status_call(collection, "update", "published", **guards))
@@ -192,6 +193,7 @@ def test_a_dead_claim_of_the_save_core_ends_as_the_store_decided(vault: Path, mo
     (row,) = _rows(vault)
     assert (row["state"], json.loads(row["outcome"])) == (
         "applied" if landed else "failed", {"swept": True, "committed": landed})
+    assert landed or json.loads(row["error"])["message"] == "Nothing was saved."
     assert _claims_holding_an_input() == 0
 
 
@@ -271,6 +273,8 @@ def test_a_dead_create_requires_recent_canonical_absence_to_allow_redeeming(vaul
         assert json.loads(outcome) == {"swept": True, "outcome_unknown": True}
     else:
         assert json.loads(outcome) == {"swept": True, "committed": False}
+        (row,) = _rows(vault)
+        assert json.loads(row["error"])["message"] == "The save did not create its destination."
         reply = _mcp_call(_mcp(monkeypatch), "manage_memory", _redeem(write_intake.ref_for(intake_id), {}))
         assert reply["redeemed"]["state"] == "applied"
 

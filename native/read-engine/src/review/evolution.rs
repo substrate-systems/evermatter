@@ -31,7 +31,7 @@ use super::request::{served, Args, State, DOORS};
 #[serde(deny_unknown_fields)]
 pub struct Rules {
     /// How many versions a timeline shows, as the worker's environment sets it. Zero or less shows all.
-    max_versions: i64,
+    pub max_versions: i64,
     /// How many chains and hits a review without a limit asks for, and how many hits it asks for per chain.
     default_chains: i64,
     per_chain: i64,
@@ -201,7 +201,7 @@ fn found(reply: &Reply) -> Result<Vec<Hit>, Reason> {
 }
 
 /// What a timeline reads of a page.
-struct Version {
+pub struct Version {
     path: String,
     title: String,
     page_type: Option<String>,
@@ -213,30 +213,30 @@ struct Version {
     supersedes: Vec<String>,
 }
 
-struct Entry {
-    title: String,
-    date: String,
-    operation: String,
-    summary: String,
+pub struct Entry {
+    pub title: String,
+    pub date: String,
+    pub operation: String,
+    pub summary: String,
 }
 
-struct Chains<'a> {
-    loader: Loader<'a>,
-    links: Links<'a>,
-    pages: &'a Pages<'a>,
-    control: &'a Control,
-    review: &'a State,
-    known: RefCell<HashMap<String, Rc<Version>>>,
+pub struct Chains<'a> {
+    pub loader: Loader<'a>,
+    pub links: Links<'a>,
+    pub pages: &'a Pages<'a>,
+    pub control: &'a Control,
+    pub review: &'a State,
+    pub known: RefCell<HashMap<String, Rc<Version>>>,
     /// The page that each link names, as it is written.
-    named: RefCell<HashMap<String, Option<Rc<Version>>>>,
-    log: OnceCell<Vec<Entry>>,
+    pub named: RefCell<HashMap<String, Option<Rc<Version>>>>,
+    pub log: OnceCell<Vec<Entry>>,
     /// The pages that the reply shows something of, or counts.
-    records: RefCell<BTreeMap<String, i64>>,
+    pub records: RefCell<BTreeMap<String, i64>>,
 }
 
 impl Chains<'_> {
     /// `evolution_for_path`.
-    fn of_page(&self, path: &str) -> Result<J, Reason> {
+    pub fn of_page(&self, path: &str) -> Result<J, Reason> {
         let text = self.loader.named(path)?;
         self.shows(path, text.revision);
         let start = self.version(path, text)?;
@@ -298,7 +298,7 @@ impl Chains<'_> {
         self.version(path, text).map(Some)
     }
 
-    fn shows(&self, path: &str, revision: i64) {
+    pub fn shows(&self, path: &str, revision: i64) {
         self.records.borrow_mut().insert(path.to_owned(), revision);
     }
 
@@ -472,7 +472,7 @@ impl Chains<'_> {
         Ok((timeline, cut))
     }
 
-    fn below<'p>(&self, path: &'p str) -> &'p str {
+    pub fn below<'p>(&self, path: &'p str) -> &'p str {
         path.strip_prefix(self.loader.reader.state.vault.managed_prefix.as_str()).unwrap_or(path)
     }
 
@@ -492,7 +492,7 @@ impl Chains<'_> {
     }
 
     /// `vault.read_log_entries` for every page, in the order of the log.
-    fn log(&self) -> Result<&[Entry], Reason> {
+    pub fn log(&self) -> Result<&[Entry], Reason> {
         if self.log.get().is_none() {
             let path = format!("{}{}", self.loader.reader.state.vault.managed_prefix, self.review.evolution.log);
             let entries = match self.loader.whole(&path)? {

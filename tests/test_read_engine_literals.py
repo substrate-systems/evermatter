@@ -4,7 +4,7 @@ The engine repeats some limits, character sets and word lists instead of asking 
 two needs a built engine, and a change of the Python side alone builds none. This module reads the Rust text instead.
 
 A Rust constant whose doc comment starts with `module.NAME`, in backticks, is that constant of Python's. To hold another
-constant equal, start its doc comment so.
+constant equal, start its doc comment so. A module inside a package stands with it: `package.module.NAME`.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ _CONSTANT = re.compile(
     r"^[ \t]*(?:pub(?:\([^)\n]*\))? )?(?:const|static) (?P<name>\w+): [^=]+?\s=\s*(?P<value>.*?);\n",
     re.MULTILINE | re.DOTALL,
 )
-_NAME = re.compile(r"`(\w+)\.(_?[A-Z][A-Z0-9_]*)((?:\.\w+)*)`")
+_NAME = re.compile(r"`(\w+(?:\.\w+)*?)\.(_?[A-Z][A-Z0-9_]*)((?:\.\w+)*)`")
 _NAMED = re.compile(rf"{_NAME.pattern}(?: and {_NAME.pattern})*")
 _TOKEN = re.compile(
     rf'r(?P<hash>#*)"(?P<raw>.*?)"(?P=hash)|(?P<text>{_TEXT})'
@@ -131,7 +131,12 @@ def _value(path: Path, name: str, written: str) -> Any:
 
 def _pythons(module: str, name: str, attributes: str = "") -> tuple[str, Any]:
     """Where Python assigns a constant, and its value."""
-    found = [(path, one) for path in _modules().get(module, ()) for one in _assigned(path, name)]
+    package, _, stem = module.rpartition(".")
+    paths = [
+        path for path in _modules().get(stem, ())
+        if not package or path.relative_to(PYTHON).with_suffix("").parts == (*package.split("."), stem)
+    ]
+    found = [(path, one) for path in paths for one in _assigned(path, name)]
     places = [_place(path, _source(path), one.start()) for path, one in found]
     assert len(found) == 1, f"{module}.{name} is assigned at {places or 'no place'}"
     [(path, one)] = found
@@ -183,6 +188,17 @@ def test_a_constant_of_the_engine_has_the_value_of_pythons() -> None:
                     wrong.append(f"{constant.place} {constant.name} = {engine!r}\n    {place} = {python!r}")
     assert not wrong, "the engine and Python differ:\n" + "\n".join(wrong)
     assert len(compared) > 40, "this module no longer finds the constants that it compares"
+
+
+def test_a_doc_comment_that_starts_with_a_constant_of_a_package_names_it() -> None:
+    """Catches a name that looks compared and is passed over, because its module stands in a package."""
+    doc = "`vault_store.read.AUDIT_ROWS_PER_READ`: the most changes that are followed one by one."
+    named = _NAMED.match(doc)
+    assert named and _NAME.findall(named[0]) == [("vault_store.read", "AUDIT_ROWS_PER_READ", "")]
+    assert _NAME.findall("`ranking_config.DEFAULT_RANKING.rrf_k`") == [("ranking_config", "DEFAULT_RANKING", ".rrf_k")]
+    # Two packages have a module of this name.
+    place, value = _pythons("query_engine.runtime", "_MAX_DECODE_BYTES")
+    assert place.startswith("src/evermatter/query_engine/runtime.py:") and value == 256 * 1024
 
 
 def test_the_engine_knows_the_letters_of_each_script_or_refuses_them() -> None:

@@ -228,12 +228,15 @@ pub enum Op {
     Read,
     Dataset,
     Records,
+    /// The procedures with approval entries, the one review list that is ported.
+    Reviews,
     Recall,
     Search,
     Suggest,
     Address,
     Review,
     Audit,
+    Curation,
 }
 
 /// A device and inode pair. A file replaced by rename gets a new one, which is what the window checks.

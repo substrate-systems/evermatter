@@ -148,7 +148,9 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
                                      outcome={"swept": True, "inferred": True})
     elif cancelled or target == "absent" and within_window():
         uncommitted = cli_ops.OpError(
-            write_intake_settle.NOT_LANDED_CODE, "The save did not create its destination.",
+            write_intake_settle.NOT_LANDED_CODE,
+            # What the store holds as cancelled may have been for a page that exists.
+            "Nothing was saved." if cancelled else "The save did not create its destination.",
             "Send the save again.", details={"committed": False},
         )
         attempt = captured.attempted(cli_ops.public_refusal(uncommitted) or {}, told=False, claim_key=key,

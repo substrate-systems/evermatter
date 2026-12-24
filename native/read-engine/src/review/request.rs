@@ -12,7 +12,7 @@ use crate::read;
 use crate::resident::Resident;
 use crate::store::Window;
 
-use super::{activation, backlog, claims, evolution, page, provenance, stale, upkeep};
+use super::{activation, backlog, claims, context, dispositions, evolution, item, page, provenance, stale, upkeep};
 
 /// The doors that a review comes in by.
 pub const DOORS: [&str; 1] = ["mcp"];
@@ -39,6 +39,9 @@ pub enum Admitted {
     Backlog(Box<backlog::Admitted>),
     Stale(Box<stale::Admitted>),
     Activation(Box<activation::Admitted>),
+    Dispositions(Box<dispositions::Admitted>),
+    Item(Box<item::Admitted>),
+    Context(Box<context::Admitted>),
 }
 
 /// The decisions that a review takes before its window opens. Each other mode stays with Python.
@@ -51,6 +54,10 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
         Some("unprocessed-sources") => backlog::admit(request, &args).map(|admitted| Admitted::Backlog(Box::new(admitted))),
         Some("stale") => stale::admit(request, &args).map(|admitted| Admitted::Stale(Box::new(admitted))),
         Some("activation") => activation::admit(request, &args).map(|admitted| Admitted::Activation(Box::new(admitted))),
+        Some("dispositions") => dispositions::admit(request, &args).map(|admitted| Admitted::Dispositions(Box::new(admitted))),
+        Some("item") => item::admit(request, &args).map(|admitted| Admitted::Item(Box::new(admitted))),
+        // `op_review_item_context` has no mode, so the frame gives it one.
+        Some("item-context") => context::admit(request, &args).map(|admitted| Admitted::Context(Box::new(admitted))),
         _ => Err(Reason::ArgsUnported),
     }
 }
@@ -63,6 +70,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window, reside
         Admitted::Backlog(admitted) => backlog::serve(request, admitted, window),
         Admitted::Stale(admitted) => stale::serve(request, admitted, window),
         Admitted::Activation(admitted) => activation::serve(request, admitted, window),
+        Admitted::Dispositions(admitted) => dispositions::serve(request, admitted, window),
+        Admitted::Item(admitted) => item::serve(request, admitted, window),
+        Admitted::Context(admitted) => context::serve(request, admitted, window),
     }
 }
 

@@ -370,11 +370,14 @@ impl Draft {
         }
         let queued = "SELECT EXISTS(SELECT 1 FROM projection_state WHERE path>=?1||'/' AND path<?1||'0')";
         let is_queued: bool = conn.query_row(queued, [&self.folder], |row| row.get(0))?;
+        // Python reads the classes of such a page again once the collection is there (`owe_changed_collections`).
+        let known = "SELECT EXISTS(SELECT 1 FROM sensitivity_items WHERE key>=?1||'/' AND key<?1||'0' AND retired=0)";
+        let is_known = has_lineage(conn)? && conn.query_row(known, [&self.folder], |row| row.get(0))?;
         let is_shared = self.facts.files.iter().any(|(manifest, source)| {
             let (manifest, source) = (folded(manifest), folded(source));
             within(&manifest, &ours) || within(&source, &ours) || within(&ours, &source)
         });
-        if is_queued || is_shared { Err(Refusal::PathHeld) } else { Ok(()) }
+        if is_queued || is_known || is_shared { Err(Refusal::PathHeld) } else { Ok(()) }
     }
 
     /// Whether the folder of the collection is still to be made, and no other name on its path differs from it only by
@@ -517,8 +520,7 @@ impl Draft {
         tables::create(tx, &self.id, &kinds, &self.basis)?;
         self.queue(tx, &governance)?;
         // Which links and which page name the rows, for the rules of who may see them (`sensitivity_lineage`).
-        let has_rules = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sensitivity_owed')";
-        if tx.query_row(has_rules, [], |row| row.get(0))? {
+        if has_lineage(tx)? {
             let links = dumps(&J::Arr(vec![none(), J::str(&self.manifest)]), DEFAULT);
             tx.execute(
                 "INSERT INTO store_meta(key,value) VALUES(?,?)",
@@ -689,6 +691,12 @@ fn own_part(natural_key: &[String], fields: &[(String, Kind)]) -> Option<String>
 /// The folder of the rows, from the manifest's own text of `storage.source`.
 fn source(after: &str) -> Option<&str> {
     after.lines().find_map(|line| line.strip_prefix("  source: "))
+}
+
+/// Whether the store keeps the rules of who may see what (`sensitivity_lineage.owner_tables_present`).
+fn has_lineage(conn: &Connection) -> rusqlite::Result<bool> {
+    let owed = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sensitivity_owed')";
+    conn.query_row(owed, [], |row| row.get(0))
 }
 
 fn folded(path: &str) -> String {

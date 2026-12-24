@@ -461,7 +461,7 @@ mod tests {
             for (prefix, _) in KEPT_ROWS {
                 store.execute("INSERT INTO store_meta VALUES (?1, 'saved')", [format!("{prefix}{}", made(at))]).unwrap();
             }
-            super::super::lineage::keep_naming(&store, Some("[2, 3, null]".to_owned())).unwrap();
+            super::super::lineage::keep_naming(&store, "[3, 3, null]").unwrap();
         }
         let is_kept = |prefix: &str, at: u64| -> bool {
             let kept = "SELECT EXISTS(SELECT 1 FROM store_meta WHERE key = ?1)";

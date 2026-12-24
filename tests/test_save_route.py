@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ import pytest
 
 from evermatter import __main__ as cli
 from evermatter import (
+    activation_manifest,
     commands,
     metrics,
     mode,
@@ -19,10 +21,13 @@ from evermatter import (
     resource_status,
     save_protocol,
     save_route,
+    semantic_contract,
     vault,
+    writer_lease,
 )
-from evermatter.collection_store import connection
-from evermatter.governance import policy
+from evermatter.collection_store import connection, runtime
+from evermatter.governance import catalog_publication, policy
+from evermatter.governance import store as governance_store
 from evermatter.governance.principal import owner_principal, request_scope
 
 PORTED = (
@@ -190,6 +195,74 @@ def test_python_saves_where_the_owner_chose_another_size_for_the_log(
     assert str(refused.value) == passed
 
 
+@pytest.fixture
+def before_the_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], str]:
+    """Why the route keeps a save of the named command from the core, in a vault that is sound but for what a test breaks."""
+    monkeypatch.setattr(writer_lease, "active_mutation_trace", lambda: ("request", "remember", "none"))
+    monkeypatch.setattr(save_route, "_route", lambda _root: SimpleNamespace(grant=lambda _manager: {}))
+    monkeypatch.setattr(read_engine_client, "governance_digest", lambda _root: "a policy")
+
+    def state(*_: object, **__: object) -> None:
+        raise save_route._Passed("the core is asked")
+
+    monkeypatch.setattr(save_route, "_state", state)
+    manager = SimpleNamespace(
+        _mutation_coordinator_for=lambda _root: SimpleNamespace(current_thread_holds_boundary=lambda: False))
+
+    def why(command: str) -> str:
+        with request_scope(owner_principal(surface="mcp")), pytest.raises(save_route._Passed) as passed:
+            save_route._request(manager, tmp_path, command, "token", {}, key="key", public_key=None)  # type: ignore[arg-type]
+        return str(passed.value)
+
+    assert [why(command) for command in GATED] == ["the core is asked"] * 3
+    return why
+
+
+#: A save of a page, of a source and of a row.
+GATED = ("add_observation", "save_episode", "add_record")
+
+
+def test_python_refuses_a_page_while_nobody_can_read_the_activation_manifest(
+    before_the_page: Callable[[str], str], tmp_path: Path,
+) -> None:
+    """Catches a page that the core saves while Python's own save would refuse it for the manifest."""
+    path = activation_manifest.manifest_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[an invented list that never ends")
+    with pytest.raises(activation_manifest.ActivationManifestError):
+        activation_manifest.load_manifest(tmp_path)
+    assert [before_the_page(command) for command in GATED] == ["activation_manifest"] + ["the core is asked"] * 2
+
+
+def test_python_refuses_pages_and_sources_while_the_governance_catalog_does_not_open(
+    before_the_page: Callable[[str], str], tmp_path: Path,
+) -> None:
+    """Catches a page or a source that the core saves and that a catalog which must hold it never hears of."""
+    path = governance_store.sidecar_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"An invented text where the catalog should be." * 40)
+    with pytest.raises(catalog_publication.CatalogPublicationError, match="cannot be opened"):
+        catalog_publication.prepare_planned_markdown_batch(tmp_path, writes=())
+    assert [before_the_page(command) for command in GATED] == ["governance_catalog"] * 2 + ["the core is asked"]
+
+
+def test_python_refuses_a_page_while_the_corpus_is_not_read_yet(
+    before_the_page: Callable[[str], str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a page that the core saves after a start, or after a wide change, while Python's own save would have its
+    caller wait. Where Python would build the corpus itself, it refuses nothing and the route builds none."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", True)
+    semantic_contract.reset_corpus_context_cache()
+    built = []
+    build = semantic_contract.build_corpus_context
+    monkeypatch.setattr(semantic_contract, "build_corpus_context", lambda *given, **more: built.append(1) or build(*given, **more))
+    assert before_the_page("add_observation") == "the core is asked" and not built
+    monkeypatch.setattr(runtime, "on_store_thread", lambda _root: True)
+    assert [before_the_page(command) for command in GATED] == ["corpus_warming"] + ["the core is asked"] * 2
+    assert built == [1]
+
+
 def test_the_status_says_what_the_serving_process_counted(
     state_dir: Path, sound_sqlite: None, all_open: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -268,3 +341,18 @@ def test_the_core_is_asked_again_with_the_places_that_it_lacked(pages: int, plac
     assert len(asks) == asked
     assert {(token, asker) for token, _budget, asker in asks} == {("a token", confirm)}
     assert max(budget for _token, budget, _asker in asks) <= save_route.BUDGET_MS
+
+
+def test_a_governance_store_that_another_write_locks_sends_the_save_to_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a save that is refused before Python tried it, and a core that waits in its transaction for an answer
+    that never comes. The store tells of its lock with a cut, which is no `Exception`."""
+    def busy(*_: object, **__: object) -> str:
+        raise governance_store.GovernanceStoreBusy
+
+    route = SimpleNamespace(state=busy, client=SimpleNamespace(save=lambda *_, **__: save_protocol.SaveReply(
+        save_protocol.REFUSED, save_protocol.UNPLACED, unplaced=["Page.md"])))
+    assert save_route._ask(route, "add_observation", {}, "a token", {}, busy).reason == save_protocol.UNPLACED
+    assert save_protocol._confirmed({"op": "confirm", "fencing_token": 1}, busy)["holds"] is False
+    monkeypatch.setattr(save_route, "_request", busy)
+    with pytest.raises(save_route._Passed, match="^error$"):
+        save_route._save(SimpleNamespace(), Path(), "add_observation", {}, "a token", key="key", public_key=None)

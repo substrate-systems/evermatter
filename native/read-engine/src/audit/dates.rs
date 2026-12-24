@@ -3,7 +3,7 @@
 pub(super) mod days;
 mod episodes;
 mod experiments;
-mod statements;
+pub(crate) mod statements;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -39,7 +39,7 @@ pub struct State {
     /// What the backlog of recaps reads. None in a frame that does not ask for it.
     episodes: Option<episodes::Rules>,
     /// What the checks of units read. None while a registry of the vault has a fault, and in a frame of no such check.
-    statements: Option<statements::Rules>,
+    pub statements: Option<statements::Rules>,
 }
 
 /// The access file still bars no write.

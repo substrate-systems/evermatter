@@ -209,20 +209,20 @@ impl Asked {
 }
 
 /// One item before the owner's decisions: where it stands, and which findings made it.
-struct Item<'f> {
-    anchor: (&'f str, &'f str),
+pub struct Item<'f> {
+    pub anchor: (&'f str, &'f str),
     score: f64,
     /// Each finding with its rank in its category and the category's own rank.
-    reasons: Vec<(usize, usize, &'f Finding)>,
+    pub reasons: Vec<(usize, usize, &'f Finding)>,
 }
 
 /// The queue's whole answer, and every page that its text or its numbers rest on.
-struct Listed {
+pub struct Listed {
     pub reply: J,
     pub pages: BTreeSet<String>,
 }
 
-struct Queue<'a> {
+pub struct Queue<'a> {
     pub reader: &'a Reader<'a>,
     pub control: &'a Control,
     pub config: &'a Config,
@@ -314,7 +314,7 @@ impl Queue<'_> {
         Ok(Listed { reply: J::obj(reply), pages })
     }
 
-    fn shown(
+    pub fn shown(
         &self,
         item: &Item,
         named: &Named,
@@ -369,10 +369,10 @@ impl Queue<'_> {
 }
 
 /// The items, best first, and how many findings each category has.
-type Ranked<'f> = (Vec<Item<'f>>, Vec<(String, J)>);
+pub type Ranked<'f> = (Vec<Item<'f>>, Vec<(String, J)>);
 
 /// `_rank`: the items, best first, and how many findings each category has.
-fn ranked<'f>(config: &Config, findings: &[&'f Finding]) -> Result<Ranked<'f>, Reason> {
+pub fn ranked<'f>(config: &Config, findings: &[&'f Finding]) -> Result<Ranked<'f>, Reason> {
     let mut items: BTreeMap<(&str, &str), Item> = BTreeMap::new();
     let mut summary = Vec::new();
     for (preference, category) in config.order.iter().enumerate() {
@@ -402,16 +402,16 @@ fn ranked<'f>(config: &Config, findings: &[&'f Finding]) -> Result<Ranked<'f>, R
 }
 
 /// The names of an item, by which a decision finds it.
-struct Named {
-    categories: Vec<String>,
-    target: String,
-    related: Vec<String>,
-    id: String,
-    fingerprint: String,
+pub struct Named {
+    pub categories: Vec<String>,
+    pub target: String,
+    pub related: Vec<String>,
+    pub id: String,
+    pub fingerprint: String,
 }
 
 impl Named {
-    fn of(queue: &Queue, item: &Item, targets: &HashMap<&str, String>) -> Result<Named, Reason> {
+    pub fn of(queue: &Queue, item: &Item, targets: &HashMap<&str, String>) -> Result<Named, Reason> {
         let target = |path: &str| targets.get(path).cloned().ok_or(Reason::BadFrame);
         let (path, partition) = item.anchor;
         let mut categories: Vec<(usize, &String)> = item.reasons.iter().map(|(_, preference, finding)| (*preference, &finding.category)).collect();

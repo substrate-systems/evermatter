@@ -50,7 +50,7 @@ fn written(text: &str) -> Result<Option<Day>, Reason> {
 }
 
 /// The seconds of `HH`, `HH:MM` or `HH:MM:SS`, with its colons or without, which `is_iso_datetime` has checked.
-fn seconds(clock: &str) -> i64 {
+pub fn seconds(clock: &str) -> i64 {
     let digits: Vec<i64> = clock.bytes().filter(u8::is_ascii_digit).map(|digit| i64::from(digit - b'0')).collect();
     digits.chunks(2).zip([3600, 60, 1]).map(|(pair, unit)| pair.iter().fold(0, |sum, digit| sum * 10 + digit) * unit).sum()
 }

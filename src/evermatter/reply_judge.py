@@ -97,10 +97,10 @@ _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own close
     "args", "candidate_status", "collection_folder", "domain", "excerpt_scope", "full_source_reads", "import_collection",
     "include_raw", "outline_markdown", "outline_scope", "preparation_route", "semantic_compilation", "source_excerpts",
     "source_kind", "suggested_connections", "suggested_note_type", "suggested_sources", "suggested_title", "tool", "warnings",
-    "action", "actions", "choose", "context_route", "delivered_before", "dispose", "disposition",
+    "action", "actions", "arguments", "choose", "context_route", "delivered_before", "dispose", "disposition",
     "evidence_complete", "evidence_count", "families", "family", "field", "fingerprint", "integrity", "item_id", "items",
-    "kind", "label", "mode", "mutated", "operation", "paths", "permission", "requested_relation", "route", "setting",
-    "spelling", "subject",
+    "kind", "label", "mode", "mutated", "operation", "paths", "permission", "requested_relation", "review_item", "route",
+    "setting", "spelling", "subject",
     "aliases", "fields", "store", "vault_id",
 })
 

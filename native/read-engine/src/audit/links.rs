@@ -2,12 +2,12 @@
 
 mod citations;
 mod identities;
-mod lineage;
+pub(crate) mod lineage;
 mod orphans;
 mod pointers;
 pub(super) mod receipts;
 mod relations;
-mod resolver;
+pub(super) mod resolver;
 mod sources;
 mod wikilinks;
 

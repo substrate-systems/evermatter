@@ -298,7 +298,7 @@ impl Spec {
     }
 
     /// Whether the field is a link or a list of them (`structured_collections._link_spec`).
-    fn is_link(&self) -> bool {
+    pub(crate) fn is_link(&self) -> bool {
         self.kind == Kind::Link
             || (self.kind == Kind::Array && self.items.as_deref().is_some_and(Spec::is_link))
     }
@@ -623,12 +623,12 @@ pub(crate) struct Query<'a> {
 
 /// What the store says of a row beside its values.
 pub(crate) struct Head {
-    key: String,
+    pub(crate) key: String,
     row_version: i64,
     payload_hash: String,
     changed: String,
     bounded: bool,
-    file: Option<String>,
+    pub(crate) file: Option<String>,
 }
 
 /// The part of a page that a stored row fills.

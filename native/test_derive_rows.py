@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import sqlite3
 import subprocess
 import sys
@@ -265,6 +266,25 @@ def test_every_row_equals_pythons_where_the_vaults_root_holds_the_pages(engine, 
     that cites a private one."""
     result = compared(engine, *pythons_rows(tmp_path, 120, 1, managed=""))
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_page_whose_names_python_reads_by_another_rule_is_refused_by_name(engine, tmp_path):
+    """A copy of a record page holds more than its text says, and a page without graph rows names others by its text alone.
+    Rows that Rust gave such a page would open it, or the page that it cites."""
+    stamp = "00000000-0000-4000-8000-0000000000a1"
+    named = {
+        "_Schema/Kept rules.md": ("# Kept rules\n\nSee [[Pier-nine]].\n", "a page without graph rows"),
+        "Notes/Row copy.md": (f"# Row copy\n\nHeron\n\n<!-- exomem-record-id: {stamp} -->\n", "the text of a record"),
+        "Notes/View copy.md": ("---\nexomem_view: rows\n---\n# View copy\n", "the text of a record"),
+        "Notes/Kept rows.md": (f"---\ncollection_id: {stamp}\n---\n# Kept rows\n", "the text of a record"),
+        "Notes/Plain page.md": ("---\ntype: insight\n---\n# Plain page\n\nIt has a collection_id and an exomem_view.\n", None),
+    }
+    store, inputs = pythons_rows(tmp_path, 0, 1, {path: text for path, (text, _) in named.items()})
+    asked = [engine, "derive", "--store", store, "--inputs", inputs, "--show"]
+    result = subprocess.run(asked, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    said = dict(re.findall(r"^refused .*?((?:_Schema|Notes)/.+?\.md): (.+)$", result.stdout, re.MULTILINE))
+    assert {path: said.get(path) for path in named} == {path: reason for path, (_, reason) in named.items()}
 
 
 @pytest.mark.parametrize(("marks", "is_derived"), [

@@ -5,14 +5,15 @@
 //! findings in the order in which `audit.audit` runs its stages.
 
 mod contradictions;
-mod corpus;
-mod dates;
+pub(crate) mod corpus;
+pub(crate) mod dates;
 pub(crate) mod dump;
-mod fields;
-mod finding;
+pub(crate) mod fields;
+pub(crate) mod finding;
 mod header;
 mod indexes;
-mod links;
+pub(crate) mod links;
+mod outcomes;
 mod pages;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,18 +41,20 @@ use finding::{Finding, Outcome};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
-    common: Common,
+    pub common: Common,
     /// The part of each group of checks. A frame carries those that its call needs.
     #[serde(default)]
-    dates: Option<dates::State>,
+    pub dates: Option<dates::State>,
     #[serde(default)]
     indexes: Option<indexes::State>,
     #[serde(default)]
     contradictions: Option<contradictions::State>,
     #[serde(default)]
-    links: Option<links::Rules>,
+    pub links: Option<links::Rules>,
     #[serde(default)]
     fields: Option<fields::State>,
+    #[serde(default)]
+    outcomes: Option<outcomes::State>,
     #[serde(default)]
     pages: Option<pages::State>,
 }
@@ -61,7 +64,7 @@ pub struct State {
 #[serde(deny_unknown_fields)]
 pub struct Common {
     /// The worker's day, as `op_audit` takes it.
-    today: String,
+    pub today: String,
     walk: Walk,
     corpus: corpus::Rules,
     /// Whether the call has a time budget, with which Python's report says what it completed.
@@ -86,7 +89,7 @@ const fn stage(names: &'static [&'static str]) -> Stage {
 }
 
 /// The stages in the order in which `audit.audit` runs them.
-const STAGES: [Stage; 46] = [
+const STAGES: [Stage; 48] = [
     stage(&["broken_wikilink", "forward_reference"]),
     stage(&["orphan_entity"]),
     stage(&["uncompiled_episode"]),
@@ -105,6 +108,9 @@ const STAGES: [Stage; 46] = [
     stage(&["unfinished_experiments"]),
     stage(&["prediction_window"]),
     stage(&["question_aging"]),
+    stage(&["unreflected_outcomes"]),
+    stage(&["recurring_outcomes"]),
+    stage(&["unreflected_observations"]),
     stage(&["supersession_integrity"]),
     stage(&[contradictions::CATEGORY]),
     stage(&["entity_facet_unaddressed"]),
@@ -140,11 +146,12 @@ type Check = fn(&Corpus, &State, &BTreeSet<String>) -> Result<Vec<(&'static str,
 
 /// Each group of checks that reads no vector: whether it answers a category, and its answer to those of a
 /// call.
-const GROUPS: [(Serves, Check); 5] = [
+const GROUPS: [(Serves, Check); 6] = [
     (dates::serves, dates::check),
     (indexes::serves, indexes::check),
     (links::serves, links::check),
     (fields::serves, fields::check),
+    (outcomes::serves, outcomes::check),
     (pages::serves, pages::check),
 ];
 
@@ -193,6 +200,9 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     if !(0..=state.common.most_samples).contains(&samples) {
         return Err(Reason::ArgsUnported);
     }
+    if wanted.iter().any(|name| outcomes::serves(name)) {
+        outcomes::admit(request, &state, &wanted)?;
+    }
     let swept = wanted.contains(contradictions::CATEGORY);
     let search = match swept || fields::searches(&wanted) || pages::searches(&wanted) {
         true => Some(search::open(request, &DOORS)?.1),
@@ -234,7 +244,7 @@ pub fn serve(
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state: read };
     let loader = Loader::new(&reader, &control)?;
     let asks = Asks {
-        names: admitted.wanted.iter().any(|name| links::serves(name)),
+        names: admitted.wanted.iter().any(|name| links::serves(name) || outcomes::links(name)),
         faults: admitted.wanted.iter().all(|name| fields::serves(name)),
     };
     let corpus = Corpus::new(&loader, &state.common, window, admitted.search.as_ref(), asks)?;
@@ -278,6 +288,7 @@ pub fn serve(
     if let Some((rules, _)) = swept {
         rules.inert()?;
     }
+    outcomes::stands(state)?;
     read::governance_inert(&read.vault)?;
     Ok(served(request, reply, records, window.commit_seq))
 }

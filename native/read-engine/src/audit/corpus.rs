@@ -82,9 +82,9 @@ pub struct Name {
 }
 
 #[derive(Default)]
-struct Held {
+pub struct Held {
     pages: Vec<Page>,
-    names: Vec<Name>,
+    pub names: Vec<Name>,
     /// The place in `pages` of the page at a path.
     places: HashMap<String, usize>,
     /// The pages in whose text a carriage return stands alone, which Python reads in two ways.
@@ -107,7 +107,7 @@ pub struct Corpus<'a> {
     asks: Asks,
     root: Root,
     patterns: Patterns,
-    held: OnceCell<Held>,
+    pub held: OnceCell<Held>,
     listed: RefCell<HashMap<String, Vec<String>>>,
 }
 
@@ -123,9 +123,9 @@ pub struct Asks {
 
 /// Which of the two walks takes an entry.
 #[derive(Clone, Copy, PartialEq)]
-struct Taken {
-    page: bool,
-    name: bool,
+pub struct Taken {
+    pub page: bool,
+    pub name: bool,
 }
 
 impl Taken {
@@ -428,7 +428,7 @@ impl<'a> Corpus<'a> {
     }
 
     /// Reads one page for the walks that take it. `bytes` is None for a file.
-    fn add(&self, held: &mut Held, path: String, revision: i64, bytes: Option<Vec<u8>>, taken: Taken) -> Result<(), Reason> {
+    pub fn add(&self, held: &mut Held, path: String, revision: i64, bytes: Option<Vec<u8>>, taken: Taken) -> Result<(), Reason> {
         if taken.page {
             self.place(&path)?;
         }

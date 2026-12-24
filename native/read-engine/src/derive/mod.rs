@@ -153,9 +153,17 @@ impl<'a> Derivation<'a> {
     /// `derived` holds the page's rows of the two steps before.
     pub fn lineage(&self, derived: &[rows::Row], catalogue: &land::Catalogue) -> Derived<Vec<rows::Row>> {
         let Source { path, place, source_hash, .. } = self.source;
+        if !place.owned {
+            return Ok(Vec::new());
+        }
+        if !inputs::is_markdown(path) {
+            return Ok(lineage::other(path, source_hash, self.inputs));
+        }
+        let is_graphed = derived.iter().any(|row| row.table == "graph_dependency_coverage");
         match &self.page {
-            Some(page) => lineage::rows(page, derived, catalogue),
-            None => Ok(lineage::unread(path, place, source_hash, inputs::is_markdown(path), self.inputs)),
+            Some(page) if is_graphed => lineage::rows(page, derived, catalogue),
+            // Python reads the names and the claims of such a page from its text alone (`_text_alone`).
+            _ => Err(Refusal("a page without graph rows")),
         }
     }
 

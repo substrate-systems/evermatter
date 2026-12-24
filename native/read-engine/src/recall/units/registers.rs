@@ -129,6 +129,34 @@ fn written(label: &str, keys: &[(String, String)], more: i64) -> String {
         }
     }
     let body: Vec<String> = groups.iter().map(|(registry, keys)| format!("{registry}: {}", keys.join(", "))).collect();
+    let body = if body.is_empty() { "empty".to_owned() } else { body.join("; ") };
     let more = if more > 0 { format!(" (+{more} more)") } else { String::new() };
-    collapsed(&format!("- register {label}: {}{more}", body.join("; ")))
+    collapsed(&format!("- register {label}: {body}{more}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches an emptied register that is charged for less than the line that Python writes for it. Where that line
+    /// has no room, Python leaves the register out and calls the one that the caller holds stale.
+    #[test]
+    fn an_emptied_register_takes_the_room_of_its_line() {
+        let served = [("garden".to_owned(), "Garden".to_owned())];
+        let held = [("garden".to_owned(), "earlier".to_owned())];
+        let line = "- register Garden: empty";
+        assert_eq!(written("Garden", &[], 0), line);
+        for (room, cleared) in [(length(line) + 1, true), (length(line), false)] {
+            let mut kept = Vec::new();
+            let registers = Registers { room, ties: None };
+            let block = registers.block(&served, &HashMap::new(), &held, &mut kept).unwrap();
+            let first = |name: &str| match block.get(name) {
+                Some(J::Arr(found)) => found.first().cloned(),
+                _ => None,
+            };
+            let said = |name: &str, field: &str| first(name).is_some_and(|found| found.get(field) == Some(&J::Bool(true)));
+            assert_eq!((said("registers", "cleared"), said("omitted", "stale")), (cleared, !cleared), "{room}");
+            assert_eq!(kept.len(), usize::from(cleared), "{room}");
+        }
+    }
 }

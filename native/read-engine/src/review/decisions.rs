@@ -25,19 +25,19 @@ use crate::yaml::{self, Y};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    file: String,
+    pub file: String,
     version: i64,
-    most_bytes: u64,
+    pub most_bytes: u64,
     /// The dispositions of the families that have one before the owner decides (`DEFAULT_DISPOSITIONS`).
-    defaults: Vec<(String, String)>,
+    pub defaults: Vec<(String, String)>,
     /// How many dismissals of one family make Python offer to quiet it.
     offer_after: usize,
     /// The start of a review reference, of a page's own reference and of one by path, and the folder of the Sources.
     review: String,
     memory: String,
-    source: String,
+    pub source: String,
     vault: String,
-    sources: String,
+    pub sources: String,
 }
 
 /// What a decision makes of an item. Python spells these four in the reply (`VALID_STATES`).
@@ -66,12 +66,12 @@ impl Decision {
 
 /// The file as one request reads it.
 pub struct Ledger<'a> {
-    config: &'a Config,
-    held: Map<String, Value>,
+    pub config: &'a Config,
+    pub held: Map<String, Value>,
 }
 
 /// Python's truth of a JSON value.
-fn truthy(value: &Value) -> bool {
+pub fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(value) => *value,
@@ -83,7 +83,7 @@ fn truthy(value: &Value) -> bool {
 }
 
 /// `str(value) if value else None`, for a value that is a text. Python spells any other in its own way.
-fn text(value: Option<&Value>) -> Result<Option<&str>, Reason> {
+pub fn text(value: Option<&Value>) -> Result<Option<&str>, Reason> {
     match value {
         Some(Value::String(text)) if !text.is_empty() => Ok(Some(text)),
         Some(value) if truthy(value) => Err(Reason::PageUnported),
@@ -110,7 +110,7 @@ impl<'a> Ledger<'a> {
         Ledger::of(config, &bytes)
     }
 
-    fn of(config: &'a Config, bytes: &[u8]) -> Result<Ledger<'a>, Reason> {
+    pub fn of(config: &'a Config, bytes: &[u8]) -> Result<Ledger<'a>, Reason> {
         let held: Map<String, Value> = serde_json::from_slice(bytes).map_err(|_| Reason::PageUnported)?;
         let object = |value: Option<&Value>| value.is_some_and(Value::is_object);
         let vocabulary = held.get("vocabulary").and_then(Value::as_object).ok_or(Reason::PageUnported)?;
@@ -123,7 +123,7 @@ impl<'a> Ledger<'a> {
     }
 
     /// A section of the file. One that is no object counts as empty, as in `_migrated`.
-    fn section(&self, name: &str) -> Option<&Map<String, Value>> {
+    pub fn section(&self, name: &str) -> Option<&Map<String, Value>> {
         self.held.get(name).and_then(Value::as_object)
     }
 
@@ -197,7 +197,7 @@ impl<'a> Ledger<'a> {
     }
 
     /// `manual_dismissal_events`: how many items of the family a person dismissed since its last reset.
-    fn dismissed(&self, family: &str) -> Result<usize, Reason> {
+    pub fn dismissed(&self, family: &str) -> Result<usize, Reason> {
         let moment = |value: &str| calendar::instant(value).ok_or(Reason::PageUnported);
         let reset = self.section("adaptation_resets").and_then(|resets| resets.get(family)).filter(|reset| !reset.is_null());
         let reset = reset.map(|reset| reset.as_str().ok_or(Reason::PageUnported).and_then(moment)).transpose()?;

@@ -270,9 +270,9 @@ struct Readings {
 
 /// A body that is a part of its page, and the fields that say so.
 #[derive(Debug, PartialEq)]
-struct Cut {
-    body: String,
-    fields: Vec<(String, J)>,
+pub(crate) struct Cut {
+    pub(crate) body: String,
+    pub(crate) fields: Vec<(String, J)>,
 }
 
 /// What ends the text on pages of an older release, by rules that this port leaves to Python.
@@ -408,7 +408,7 @@ impl Sources {
     }
 
     /// `commands._without_readings`: the page of a kept file without the block of its readings.
-    fn without_readings(&self, page: &Page) -> Result<Option<Cut>, Reason> {
+    pub(crate) fn without_readings(&self, page: &Page) -> Result<Option<Cut>, Reason> {
         let held = |key: &str| page.frontmatter.get(key).is_some();
         let counted = held("reading_units");
         if !(counted || held("ocr_confidence") || held("media_type")) {
@@ -548,6 +548,55 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
         _ => None,
     };
     Ok(Admitted { state, name, page, part, loose, deadline })
+}
+
+/// The vault's configuration, for a list of pages that no surface decides: the decisions of `admit` that name no page.
+pub(crate) fn settled(request: &Request) -> Result<State, Reason> {
+    let state = request.state.get("read").cloned().and_then(|value| serde_json::from_value(value).ok());
+    let state: State = state.ok_or(Reason::BadFrame)?;
+    admit_vault(&state.vault)?;
+    governance_inert(&state.vault)?;
+    Ok(state)
+}
+
+/// Who holds an id: how many pages, and the first of them by path as it is stored.
+pub(crate) struct Held {
+    pub holders: usize,
+    pub page: Option<StoredPage>,
+}
+
+pub(crate) struct StoredPage {
+    pub path: String,
+    pub body: Vec<u8>,
+    pub revision: i64,
+}
+
+/// The holders of each id in the window's snapshot (`memory_refs.paths_for_ids_read_only`, then `get_page`). A page that
+/// a read by its path would refuse is refused here too.
+pub(crate) fn held(window: &mut Window, state: &State, ids: &[String]) -> Result<Vec<Held>, Reason> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let control = window.control();
+    custody_known(window, state, &control)?;
+    let reader = Reader { conn: window.read(Path::new(STORE_FILE))?, control: &control, state };
+    reader.parser_current()?;
+    reader.backlog_readable()?;
+    let stored = |path: String| {
+        if !served_path(&path, state) || reader.superseded(&path)? || !reader.stored_frontmatter_lacks(&path, &state.refuse_keys)? {
+            return Err(Reason::PageUnported);
+        }
+        no_symlinks(state, &path)?;
+        let row = "SELECT body, revision FROM store_pages WHERE path = ?";
+        let row = reader.conn.query_row(row, [&path], |row| Ok((row.get(0)?, row.get(1)?)));
+        let (body, revision) = row.map_err(reader.fail(Reason::PageUnported))?;
+        Ok(StoredPage { path, body, revision })
+    };
+    let one = |id: &String| {
+        let (owners, _) = reader.owners(id)?;
+        Ok(Held { holders: owners.len(), page: owners.into_iter().next().map(stored).transpose()? })
+    };
+    ids.iter().map(one).collect()
 }
 
 /// `read_page`'s arguments (`public_tools.ReadPage`): `page` with its text, with its history or its units (`part`), for
@@ -918,17 +967,17 @@ pub(crate) fn identity(frontmatter: &Y, keys: &[String]) -> Result<Identity, Rea
 }
 
 /// One stored page, parsed as `find_corpus.parse_page` parses it.
-struct Page {
+pub(crate) struct Page {
     path: String,
-    sha256: String,
-    mtime: f64,
-    revision: i64,
+    pub(crate) sha256: String,
+    pub(crate) mtime: f64,
+    pub(crate) revision: i64,
     /// Whether the page has a header. One without it reads as an empty mapping.
     headed: bool,
     /// What the file holds before its body.
-    head: String,
-    frontmatter: Y,
-    body: String,
+    pub(crate) head: String,
+    pub(crate) frontmatter: Y,
+    pub(crate) body: String,
 }
 
 /// Characters that Python reads differently from a byte-exact reader: newline translation
@@ -1222,7 +1271,7 @@ impl Reader<'_> {
             .map_err(self.fail(Reason::StoreError))
     }
 
-    fn page(&self, path: &str) -> Result<Option<Page>, Reason> {
+    pub(crate) fn page(&self, path: &str) -> Result<Option<Page>, Reason> {
         let row = self
             .conn
             .query_row(
@@ -1304,8 +1353,16 @@ impl Reader<'_> {
     }
 
     /// The id that a waiting page's stored bytes hold, as the drain will derive it; a page the
-    /// port cannot parse refuses, since Python would count whatever it holds.
+    /// port cannot parse refuses, since Python would count whatever it holds. A page that the reference scan
+    /// skips holds none, whatever its bytes say (`memory_refs.is_scanned_page`).
     fn claimed(&self, path: &str) -> Result<Option<String>, Reason> {
+        // The scan also skips two kinds of scratch folder that the frame does not name; the store holds no page there.
+        let ScanSkip { names, prefixes } = &self.state.scan_skip;
+        let skipped = |part: &str| names.iter().any(|name| name == part) || prefixes.iter().any(|start| part.starts_with(start));
+        let page = path.starts_with(&self.state.vault.managed_prefix) && crate::derive::inputs::is_markdown(path);
+        if !page || path.split('/').any(skipped) {
+            return Ok(None);
+        }
         match self.page(path)? {
             None => Ok(None),
             Some(page) => match identity(&page.frontmatter, &self.state.names.identity_keys)? {

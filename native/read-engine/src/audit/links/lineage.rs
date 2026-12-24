@@ -424,7 +424,7 @@ pub fn derivation(corpus: &Corpus, rules: &Rules) -> Result<Outcome, Reason> {
 }
 
 /// `usage.canon`.
-fn canon(corpus: &Corpus, path: &str) -> Result<String, Reason> {
+pub fn canon(corpus: &Corpus, path: &str) -> Result<String, Reason> {
     let path = py_strip(path).replace('\\', "/");
     let path = if ends_in_md(&path) { &path[..path.len() - 3] } else { &path };
     fold::lower(corpus.below(path)).ok_or(Reason::PageUnported)

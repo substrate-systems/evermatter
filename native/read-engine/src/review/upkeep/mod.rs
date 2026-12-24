@@ -4,11 +4,11 @@
 //! (`read_engine_upkeep_state.upkeep_frame_state`), so no family, kind or reason is spelled here: this code branches on
 //! what the state says of each. A family that Python computes anew by a rule that is not here goes to Python.
 
-mod decided;
+pub(super) mod decided;
 mod duplicates;
-mod names;
-mod serve;
-mod view;
+pub(super) mod names;
+pub(super) mod serve;
+pub(super) mod view;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -31,28 +31,28 @@ use super::request::{admit_vault, served, Args, DOORS};
 /// The `upkeep` part of a request's `state`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct State {
+pub struct State {
     /// The operator's setting, which the reply repeats.
     setting: String,
     /// Whether the asking process hosts the worker, and how it stands there. It words only a list that is not there,
     /// which Python writes itself.
     #[allow(dead_code)]
     worker: Value,
-    sidecar: view::Sidecar,
-    decided: decided::Rules,
+    pub sidecar: view::Sidecar,
+    pub decided: decided::Rules,
     bounds: Bounds,
     /// The states that a caller can ask for.
     states: Vec<String>,
     /// In the order in which the list shows them.
-    families: Vec<Family>,
+    pub families: Vec<Family>,
     kinds: HashMap<String, serve::Kind>,
     /// What a proposal's own reference starts with.
     prefix: String,
     /// The namespace of the references whose item keeps its whole reference as its id.
     held: String,
     calls: serve::Calls,
-    permission: String,
-    names: names::Rules,
+    pub permission: String,
+    pub names: names::Rules,
     /// None from a worker that does not say how it computes them.
     #[serde(default)]
     duplicates: Option<duplicates::Rules>,
@@ -60,7 +60,7 @@ struct State {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Bounds {
+pub struct Bounds {
     default: i64,
     most: i64,
     /// How many pieces of evidence an item shows.
@@ -69,17 +69,17 @@ struct Bounds {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Family {
-    name: String,
+pub struct Family {
+    pub name: String,
     /// Whether the stored time of a row orders it. The time of one that is computed anew says nothing.
     clocked: bool,
-    release: Release,
+    pub release: Release,
 }
 
 /// How Python gives a stored row of a family to the owner (`dreamer_families.release`).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Release {
+pub enum Release {
     Stored,
     Alias,
     Convention,
@@ -223,15 +223,15 @@ fn count(counts: &mut Vec<(String, J)>, name: &str) {
 }
 
 /// The pages that the reply names, counts or is decided by, each with the revision that the store has of it.
-struct Pages<'a> {
-    loader: Loader<'a>,
-    named: BTreeMap<String, i64>,
+pub struct Pages<'a> {
+    pub loader: Loader<'a>,
+    pub named: BTreeMap<String, i64>,
 }
 
 impl Pages<'_> {
     /// Whether the owner sees the page (`upkeep._visible`): each one but a replaced Source. A page that is gone is seen
     /// too. A path that names no page of the store goes to Python.
-    fn visible(&mut self, path: &str) -> Result<bool, Reason> {
+    pub fn visible(&mut self, path: &str) -> Result<bool, Reason> {
         let reader = self.loader.reader;
         if !read::served_path(path, reader.state) {
             return Err(Reason::NameUnresolved);

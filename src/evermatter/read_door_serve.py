@@ -113,7 +113,11 @@ def dispatch(command: Any, *injected: Any, **kwargs: Any) -> Any:
     except Pass as passed:
         attempt.reason = passed.reason
         raise
-    except Exception as error:
+    except request_budget.ReadBudgetExhausted:
+        # It is no ``Exception``. A governance store that stays locked raises a kind of it.
+        attempt.reason = "deadline"
+        raise Pass("deadline") from None
+    except BaseException as error:
         attempt.reason = fault(error)
         raise
     call_ledger.note_implementation("core")
@@ -138,7 +142,7 @@ def _asks(command: str) -> ModuleType | None:
     return {read_door_search.COMMAND: read_door_search, read_door_recall.COMMAND: read_door_recall}.get(command)
 
 
-def fault(error: Exception) -> str:
+def fault(error: BaseException) -> str:
     """What the status calls an error: the lease coordinator's by a name of their own, and any other ``error``."""
     if not isinstance(error, cli_ops.OpError) or error.code != "WRITER_COORDINATOR_UNAVAILABLE":
         return "error"

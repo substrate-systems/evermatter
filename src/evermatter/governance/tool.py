@@ -759,17 +759,47 @@ def _affected_scope_ids(
     return frozenset(affected)
 
 
+@dataclass(frozen=True)
+class _FileMembership:
+    """The scopes that decide a file for the owner under one policy."""
+
+    scope_ids: frozenset[str]
+    #: The policy has a class scope and the store cannot prove the file's classes: only the owner gets a decision.
+    unproven: bool = False
+
+    def within(self, policy: policy_module.Policy) -> frozenset[str]:
+        """Every scope that the file can be in, so that a change of one can move it."""
+        return self.scope_ids | policy.class_scope_ids if self.unproven else self.scope_ids
+
+    def decide(self, *, audience: str, purpose: str | None, policy: policy_module.Policy) -> decisions.Decision:
+        """What a reader of `audience` gets of the file, as `egress` decides it."""
+        if self.unproven and audience != OWNER_AUDIENCE:
+            return decisions.Decision(policy_module.DISCLOSURE_MIN)
+        return decisions.decide(self.scope_ids, audience=audience, purpose=purpose, policy=policy)
+
+
+def _file_membership(
+    candidate: policy_module.Policy, evaluate: Callable[[frozenset[str] | None], frozenset[str]],
+) -> _FileMembership:
+    try:
+        return _FileMembership(evaluate(None))
+    except membership.ClassesUnproven:
+        counted = membership.unproven_class_scopes(candidate, OWNER_AUDIENCE)
+        return _FileMembership(frozenset() if counted is None else evaluate(counted), unproven=True)
+
+
 def _memberships_for_path(
     vault_root: Path, path: Path, candidate: policy_module.Policy
-) -> frozenset[str]:
+) -> _FileMembership:
     rel = path.relative_to(vault_root).as_posix()
     if layout.at_former_place(rel):
-        return frozenset()  # only the unrestricted owner reads it, under every policy, so no change affects it
+        # Only the unrestricted owner reads it, under every policy, so no change affects it.
+        return _FileMembership(frozenset())
     if path.suffix.casefold() != ".md":
         try:
-            return membership.evaluate_path_only(
-                vault_root, rel, candidate
-            ).require_classified()
+            return _file_membership(candidate, lambda unproven: membership.evaluate_path_only(
+                vault_root, rel, candidate, unproven=unproven
+            ).require_classified())
         except membership.MembershipUnresolved as exc:
             raise GovernanceError(
                 "MEMBERSHIP_UNRESOLVED", "cannot resolve exact non-Markdown membership"
@@ -787,7 +817,7 @@ def _memberships_for_path(
             "readable",
         ) from unread
     try:
-        return membership.evaluate(page, candidate)
+        return _file_membership(candidate, lambda unproven: membership.evaluate(page, candidate, unproven=unproven))
     except (OSError, UnicodeError, membership.MembershipUnresolved) as exc:
         raise GovernanceError(
             "MEMBERSHIP_UNRESOLVED", f"cannot resolve exact membership for {rel!r}"
@@ -875,7 +905,7 @@ def _membership_manifest(
                 continue
             union = _memberships_for_path(
                 vault_root, candidate, current
-            ) | _memberships_for_path(vault_root, candidate, prospective)
+            ).within(current) | _memberships_for_path(vault_root, candidate, prospective).within(prospective)
             if union & affected:
                 rows[rel] = _content_hash(candidate)
 
@@ -964,7 +994,7 @@ def _resolved_membership_manifest(
         {
             "path": rel,
             "scope_ids": sorted(
-                _memberships_for_path(vault_root, vault_root / rel, candidate)
+                _memberships_for_path(vault_root, vault_root / rel, candidate).scope_ids
             ),
         }
         for rel in paths
@@ -1023,8 +1053,8 @@ def _proposal_analysis(
     for row in manifest:
         rel = str(row["path"])
         try:
-            current_scopes = _memberships_for_path(vault_root, vault_root / rel, current)
-            prospective_scopes = _memberships_for_path(vault_root, vault_root / rel, prospective)
+            current_file = _memberships_for_path(vault_root, vault_root / rel, current)
+            prospective_file = _memberships_for_path(vault_root, vault_root / rel, prospective)
         except GovernanceError:
             return (
                 {"narrowed": 0, "widened": 0, "unchanged": 0},
@@ -1038,8 +1068,8 @@ def _proposal_analysis(
         for audience in audiences:
             for purpose in purposes:
                 key = f"{audience}:{purpose or '-'}:{rel}"
-                old = decisions.decide(current_scopes, audience=audience, purpose=purpose, policy=current)
-                new = decisions.decide(prospective_scopes, audience=audience, purpose=purpose, policy=prospective)
+                old = current_file.decide(audience=audience, purpose=purpose, policy=current)
+                new = prospective_file.decide(audience=audience, purpose=purpose, policy=prospective)
                 before[key] = _decision_direction_state(old)
                 after[key] = _decision_direction_state(new)
                 if audience != UNNAMED_AUDIENCE_PROBE:
@@ -1052,7 +1082,7 @@ def _proposal_analysis(
                     grant.id
                     for grant in (*current.grants, *prospective.grants)
                     if grant.audience == audience
-                    and bool(set(grant.scope_ids) & (set(current_scopes) | set(prospective_scopes)))
+                    and bool(set(grant.scope_ids) & (current_file.within(current) | prospective_file.within(prospective)))
                 )
                 all_open = (
                     all_open
@@ -1113,13 +1143,9 @@ def _purpose_direction(
                 continue
             if _is_operational_membership_path(vault_root, candidate):
                 continue
-            scopes = _memberships_for_path(vault_root, candidate, policy)
-            before[rel] = decisions.decide(
-                scopes, audience=audience, purpose=before_purpose, policy=policy
-            ).level
-            after[rel] = decisions.decide(
-                scopes, audience=audience, purpose=after_purpose, policy=policy
-            ).level
+            found = _memberships_for_path(vault_root, candidate, policy)
+            before[rel] = found.decide(audience=audience, purpose=before_purpose, policy=policy).level
+            after[rel] = found.decide(audience=audience, purpose=after_purpose, policy=policy).level
     except GovernanceError:
         return "widening"
     return classify_transition_direction(before, after)
@@ -2800,24 +2826,22 @@ def _effective_transition_direction(
         after: dict[str, tuple[int, str]] = {}
         for row in manifest:
             rel = str(row["path"])
-            current_scopes = _memberships_for_path(vault_root, vault_root / rel, current)
-            prospective_scopes = _memberships_for_path(
+            current_file = _memberships_for_path(vault_root, vault_root / rel, current)
+            prospective_file = _memberships_for_path(
                 vault_root, vault_root / rel, prospective
             )
             for audience in audiences:
                 for purpose in purposes:
                     key = f"{audience}:{purpose or '-'}:{rel}"
                     before[key] = _decision_direction_state(
-                        decisions.decide(
-                            current_scopes,
+                        current_file.decide(
                             audience=audience,
                             purpose=purpose,
                             policy=current,
                         )
                     )
                     after[key] = _decision_direction_state(
-                        decisions.decide(
-                            prospective_scopes,
+                        prospective_file.decide(
                             audience=audience,
                             purpose=purpose,
                             policy=prospective,

@@ -26,8 +26,8 @@ use super::Pages;
 #[serde(deny_unknown_fields)]
 pub struct Rules {
     /// The kinds whose rows are computed here.
-    alias: String,
-    tag: String,
+    pub alias: String,
+    pub tag: String,
     /// How many pages one key can have, how many of them beside the subject an item keeps, and how many of its pieces of
     /// evidence its fingerprint covers.
     members: usize,

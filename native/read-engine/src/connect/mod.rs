@@ -190,7 +190,7 @@ impl Noting<'_> {
 
 /// The store holds the overlay files that the vocabularies were read from. `search::current` asks this too, with the
 /// derived rows, which not every read needs.
-fn overlays_held(reader: &Reader, overlays: &Value) -> Result<(), Reason> {
+pub(crate) fn overlays_held(reader: &Reader, overlays: &Value) -> Result<(), Reason> {
     let overlays: Vec<(String, Option<String>)> = overlays
         .as_array()
         .and_then(|overlays| {

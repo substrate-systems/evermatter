@@ -35,9 +35,9 @@ pub struct Resolver<'a> {
     corpus: &'a Corpus<'a>,
     keys: HashMap<&'a str, Vec<&'a str>>,
     stems: HashMap<&'a str, Vec<&'a str>>,
-    titles: Listed<'a>,
+    pub(in crate::audit) titles: Listed<'a>,
     /// The pages whose title this port does not read, each with a text that has it.
-    unsure: Vec<(&'a str, &'a str)>,
+    pub(in crate::audit) unsure: Vec<(&'a str, &'a str)>,
     /// The pages by the last name of their path as Obsidian compares it.
     leaves: OnceCell<Listed<'a>>,
     met: RefCell<HashMap<String, Named>>,

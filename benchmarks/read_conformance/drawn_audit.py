@@ -1,6 +1,6 @@
 """What the drawers of the audit's groups share: how a call's arguments are drawn, and each group's frame.
 
-`native/read-engine/src/audit/` answers `op_audit` for six groups of checks. The state module of each group in
+`native/read-engine/src/audit/` answers `op_audit` for seven groups of checks. The state module of each group in
 `src/evermatter/` lists the categories that the engine answers, and a parity test holds that list to the engine's stages.
 """
 
@@ -18,6 +18,7 @@ from evermatter import (
     read_engine_audit_fields_state,
     read_engine_audit_indexes_state,
     read_engine_audit_links_state,
+    read_engine_audit_outcomes_state,
     read_engine_audit_pages_state,
     read_engine_audit_state,
 )
@@ -58,6 +59,10 @@ def indexes_frame(root: Path) -> dict[str, Any]:
 
 def fields_frame(root: Path) -> dict[str, Any]:
     return read_engine_audit_state.audit_frame_state(root, read_engine_audit_fields_state.CATEGORIES)
+
+
+def outcomes_frame(root: Path) -> dict[str, Any]:
+    return read_engine_audit_state.audit_frame_state(root, read_engine_audit_outcomes_state.CATEGORIES)
 
 
 def pages_frame(root: Path) -> dict[str, Any]:

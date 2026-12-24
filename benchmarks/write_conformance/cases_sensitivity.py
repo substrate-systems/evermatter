@@ -11,6 +11,9 @@ governed one, its policy.
 from __future__ import annotations
 
 import os
+import sqlite3
+import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,7 @@ from .cases import (
     Case,
     Step,
     _create,
+    _edit,
     _episode,
     _read,
     _reply,
@@ -34,6 +38,7 @@ _UNKNOWN = "SENSITIVITY_CLASS_UNKNOWN"
 _PAPERS, _RETIRED = "pilot-papers", "berth-papers"
 _SHELL, _LOGBOOK = "Shell doctor bill", "Keeper logbook rules"
 _ABSENT = object()
+_HULL, _FARES = "Hull scraping hours", "Ferry fare sheet"
 
 
 def _note(
@@ -59,6 +64,28 @@ def _register(why: str, before: Any, **proposal: Any) -> Step:
         "subject": "sensitivity-classes", "why": why, "proposal": proposal,
         "expected_hash": before(replies) if callable(before) else before,
     }}, READ)
+
+
+def _tagged(title: str, tag: str, mark: str | None = None) -> Step:
+    """An edit of the note. ``mark`` says that Python could not read the page when it last derived whom it cites, and has to
+    try again. No public call leaves a page of the store like that."""
+    step = _edit(title, "set_tags", tags=["harbor", tag])
+
+    def arguments(replies: Any) -> dict[str, Any]:
+        from evermatter.collection_store import connection
+
+        with closing(sqlite3.connect(connection.store_path(Path(os.environ["EVERMATTER_VAULT_PATH"])))) as store, store:
+            store.execute("INSERT INTO store_meta(key, value) SELECT ? || path, ? FROM store_pages WHERE '/' || path LIKE ?",
+                          (f"sensitivity_{mark}:", str(time.time_ns()), f"%/{title}.md"))
+        return step.arguments(replies)
+
+    return step if mark is None else step._replace(arguments=arguments)
+
+
+def _removed(of: int) -> Step:
+    """The removal of the page that this earlier step saved, whatever cites it."""
+    return Step("manage_memory", lambda replies: {
+        "operation": "files.delete", "arguments": {"path": replies[of]["path"], "confirm": True, "force_orphan": True}}, SAVED)
 
 
 _CLASS_POLICY = {
@@ -107,6 +134,15 @@ CASES: tuple[Case, ...] = (
         _note("Crane repair story", rests_on="Crane doctor bill"), _note("Crane doctor bill", ["health"]),
         _note("Crane wage story", rests_on="Crane doctor bill", linked=True), _note("Crane rope bill", ["financial"]),
         _read("Crane repair story"), _read("Crane doctor bill"), _read("Crane wage story"),
+    )),
+    Case("sensitivity/page_marked", (  # the save after the one that Python makes finds no mark any more
+        _note(_HULL), _tagged(_HULL, "hull", "unread"), _tagged(_HULL, "paint"), _tagged(_HULL, "tar", "untold"),
+        _tagged(_HULL, "rust"), _read(_HULL),
+    )),
+    Case("sensitivity/page_removed", (  # which a page cites before the removal, after it, and once there is a new page
+        _note(_FARES), _note("Ferry crew sheet", rests_on=_FARES, linked=True), _removed(0),
+        _note("Ferry rope sheet", rests_on=_FARES), _tagged("Ferry crew sheet", "crew"), _note(_FARES),
+        _note("Ferry lamp sheet", rests_on=_FARES, linked=True), _read("Ferry crew sheet"), _read("Ferry rope sheet"),
     )),
     Case("sensitivity/note_unknown", (
         _note("Gull count sheet", ["gull-papers"], _UNKNOWN), _note("Gull count sheet", ["health", ""], _UNKNOWN),

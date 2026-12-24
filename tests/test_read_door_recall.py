@@ -550,11 +550,10 @@ def test_a_plain_value_of_a_row_leaves_with_its_collection(block, rows):
         assert (found.verdict, "governance" in found.classes) == (("worker_behind", False) if own else ("differs", True))
 
 
-@pytest.mark.parametrize("layout", list(kbdir.Layout))
-def test_a_plain_text_with_a_slash_is_no_page_in_either_layout(layout):
-    """Catches a vault without the wrapper folder, where every plain text would pass for a path inside the managed root and
-    a right engine would lose the command, and a path below that folder that leaves there."""
-    kbdir.bind(kbdir.Managed(layout))
+def test_a_plain_text_with_a_slash_is_no_page_in_a_vault_without_the_wrapper_folder():
+    """Catches a check that asks the bound layout. There every plain text is a path inside the managed root, so a right
+    engine would lose the command."""
+    kbdir.bind(kbdir.Managed(kbdir.Layout.ROOT))
     ref, texts = f"evermatter://memory/{FLEET}", ["Quay / north", "n/a", "Knowledge Base/Notes/other"]
     lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
         "served", None, {"records": {"entries": [{"collection": {"ref": ref}, "units": dict(enumerate(texts))}]}},

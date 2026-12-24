@@ -7,7 +7,7 @@ mod advice;
 mod compliance;
 mod entities;
 mod owner;
-pub(super) mod projects;
+pub(crate) mod projects;
 mod relations;
 mod roles;
 mod share;
