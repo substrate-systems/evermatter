@@ -75,8 +75,8 @@ pub fn admit(request: &Request, args: &Args, resident: &Arc<Resident>) -> Result
     Ok(Admitted { read, search, review, asked })
 }
 
-/// The search of `evolution.evolution`. It never reranks, and it asks for more hits than chains, because several hits
-/// can lie on one chain.
+/// The search of `evolution.evolution`. It never reranks, it looks for no values of datasets, and it asks for more hits
+/// than chains, because several hits can lie on one chain.
 fn topic(request: &Request, rules: &Rules, query: String, limit: Option<i64>, resident: &Arc<Resident>) -> Result<Asked, Reason> {
     let chains = limit.unwrap_or(rules.default_chains);
     let hits = if chains <= 0 {
@@ -90,7 +90,8 @@ fn topic(request: &Request, rules: &Rules, query: String, limit: Option<i64>, re
     if let Some(gate) = request.state.get_mut("search").and_then(|search| search.get_mut("release_gate")) {
         *gate = Value::Null;
     }
-    let admitted = Box::new(search::admit(&request, resident)?);
+    let mut admitted = Box::new(search::admit(&request, resident)?);
+    admitted.values = false;
     Ok(Asked::Topic { query, chains, request: Box::new(request), admitted })
 }
 
@@ -176,10 +177,10 @@ struct Hit {
     quotes: bool,
 }
 
-/// The hits of a search. `search_memory` joins datasets to them and moves a recording whose timed words it quotes, and
-/// the search of a review does neither. A dataset has a passage of no numbered part, and a recording that a note lists
-/// shows the time of its words. The log row names the path of each hit: a detailed hit does too, but it also states its
-/// place among the vectors, for which the search refuses where only that place is open.
+/// The hits of a search. `search_memory` moves a recording whose timed words it quotes, and the search of a review does
+/// not. A recording that a note lists shows the time of its words, and only a dataset has a passage of no numbered part.
+/// The log row names the path of each hit: a detailed hit does too, but it also states its place among the vectors, for
+/// which the search refuses where only that place is open.
 fn found(reply: &Reply) -> Result<Vec<Hit>, Reason> {
     let logged = reply.intents.first().and_then(|row| row.get("top_k"));
     let (Some(J::Arr(hits)), Some(J::Arr(rows))) = (reply.reply.get("hits"), logged) else {

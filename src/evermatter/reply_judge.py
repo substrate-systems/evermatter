@@ -129,6 +129,8 @@ _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own close
     "key", "max_comments", "omitted_candidate_count", "reporting_detail", "vault_id",
     "arguments", "authored", "canonical", "category_key", "category_raw", "form", "immediate_replacement", "inverse", "match",
     "object", "occurrence_key", "parent_generation", "predecessors", "requested_relation", "terms",
+    "generation", "schema_version", "no_edge", "prose_link", "op", "resolver_source_kind", "generic", "frontmatter_fields",
+    "evidences", "evidence_paths",
 })
 
 
@@ -145,6 +147,7 @@ def _names() -> frozenset[str]:
         record_formats,
         record_page,
         retrieval_models,
+        traversal_profiles,
     )
     from .vocabulary import registry_specs
 
@@ -154,7 +157,7 @@ def _names() -> frozenset[str]:
               recall_summary.ITEM_KEEP)
     made = (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit, list_directory.ListDirectoryResult,
             list_directory.DirectoryEntry, list_directory.SkippedEntry, query_data.QueryDataResult,
-            query_data.ColumnProfile)
+            query_data.ColumnProfile, traversal_profiles.TraversalProfile)
     return (TRUTH_FIELDS | _FIELDS | _LOOKUP_FIELDS).union(
         *packet,
         # What a registry can say of its entries, as each registry declares it.

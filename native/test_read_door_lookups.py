@@ -292,13 +292,14 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     rules.write_text(f"excluded: {json.dumps(closed)}\n", encoding="utf-8")
     try:
+        named = []
         for name, word in shown.items():
             found, way = pages.in_time(service, ways(service)[name][1])
             assert way != "served", name
             if name in linked:
                 assert way == "governance", name
-            else:
-                assert word not in found.text, name
+            elif word in found.text:
+                named.append(name)
         # Python's own rows of links follow a change of access only later.
         service.until(lambda: not any(shown[name] in ways(service)[name][1]().text for name in linked), 120)
     finally:
@@ -311,3 +312,4 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
     # The rows of links follow a change of access a moment later, and Python answers until then.
     service.until(lambda: not any(map(left, linked)), 120)
     assert not [name for name in shown if left(name)]
+    assert not named, named  # last, so that one of them hides nothing else of this test

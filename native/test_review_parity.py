@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import hashlib
 import json
 import os
 import random
@@ -48,6 +49,7 @@ from evermatter import (  # noqa: E402
     access,
     commands,
     context_pack,
+    dataset_values,
     init,
     read_engine_client,
     read_engine_review_state,
@@ -538,6 +540,29 @@ def test_the_engine_gives_the_chains_of_a_topic_exactly_as_python_does(side):
     assert found["workshop", 0][0] == 3 and found["workshop", 1][0] == 1 and found["workshop", 1][1] >= 1, found
     assert found["broom", None] == (0, 0) and found["vice", None][0] == 1, found
     assert side.told == {"served": len(found)}
+
+
+def test_a_topic_looks_for_no_values_of_a_dataset(side):
+    """`search_memory` ranks the values of small datasets too. The search of a review never does, so a dataset that no
+    search has read yet keeps no topic from the engine."""
+    async def scenario():
+        async with serving() as client:
+            await side.opened(client)
+            data = b"tool,shelf\nworkshop bench,2\n"
+            table = side.path("Sources/Data/tools.csv")
+            await side.write(chain("Bench", 3, lambda at: f"# Bench {at}\n\nThe workshop bench in its form {at}.\n") | {
+                "Sources/Data/tools.csv.md": page(
+                    "Tools", "# Tools\n\nThe tools by shelf.\n", type="dataset", data_file=table,
+                    binary_sha256=hashlib.sha256(data).hexdigest(), binary_size=len(data), inspection_status="ready")})
+            (side.root / table).write_bytes(data)
+            values = dataset_values.store_path(side.root)
+            assert not values.exists(), "control: a search has read the datasets"
+            for query in ("workshop bench", "bench form 2"):
+                assert (await side.same({"mode": "evolution", "query": query}))["timelines"], query
+            assert not values.exists(), "control: Python's own review has read the datasets"
+
+    asyncio.run(scenario())
+    assert side.told == {"served": 2}
 
 
 def test_the_engine_gives_the_chains_of_a_topic_in_a_vault_with_a_collection_too(side):
