@@ -7183,7 +7183,7 @@ def _frontmatter_targets(value: Any) -> tuple[str, ...]:
     if value is None:
         return ()
     if isinstance(value, str):
-        matches = tuple(match.group(1).strip() for match in _WIKILINK_RE.finditer(value))
+        matches = tuple(match.group(1).strip() for match in vault.iter_wikilinks(_WIKILINK_RE, value))
         return matches or ((value.strip(),) if value.strip() else ())
     if isinstance(value, (list, tuple)):
         return tuple(target for child in value for target in _frontmatter_targets(child))
@@ -7193,7 +7193,7 @@ def _frontmatter_targets(value: Any) -> tuple[str, ...]:
 
 
 def _raw_note_target(raw: str, fallback: str) -> str:
-    matches = tuple(_WIKILINK_RE.finditer(raw))
+    matches = tuple(vault.iter_wikilinks(_WIKILINK_RE, raw))
     return matches[-1].group(1).strip() if matches else fallback
 
 

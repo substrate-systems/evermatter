@@ -6,7 +6,9 @@ Run it as the read door's test: ``PYTHONPATH=tests:src:benchmarks pytest -p conf
 from __future__ import annotations
 
 import fcntl
+import itertools
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -22,7 +24,7 @@ from read_door_service import Service
 from test_read_door_service import created, store_mode_service
 from test_read_engine import built_engine  # noqa: F401
 
-from evermatter import save_route
+from evermatter import access, kbdir, save_route
 from evermatter.mutation_lock import VaultMutationCoordinator
 
 pytestmark = pytest.mark.timeout(900)
@@ -34,14 +36,16 @@ ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in sa
 #: A worker of this service fails its core at the next save that finds the file ``fault``, which names the point:
 #: ``gone`` once the save is sent and before the core reads it, ``slow`` at the same point but only stopped, and
 #: ``lost`` between the core's commit and its reply. The worker kills itself ``before`` it sends a save, or ``after``
-#: the core made one. ``policy`` is no failure: the owner adds a scope to the policy while the core holds the store for
-#: the save. A core that asks for the place of a page has not begun the save, so ``lost``, ``after`` and ``policy`` wait
-#: for the question that brings it. A busy machine makes the core take a save back as too long in the store. Python then
-#: makes it, which is no fault that these tests are about, so the worker asks for it again.
+#: the core made one. Three points are no failures, but changes while the core holds the store for the save: with
+#: ``policy`` the owner adds a scope to the policy, with ``title`` another program brings a collection that is kept in
+#: files and has the title of one in the store, and with ``involvement`` the owner turns Evermatter down on this machine.
+#: A core that asks for the place of a page has not begun the save, so ``lost``, ``after`` and the changes wait for the
+#: question that brings it. A busy machine makes the core take a save back as too long in the store. Python then makes
+#: it, which is no fault that these tests are about, so the worker asks for it again.
 FAULTS = """
 import os, signal, threading
 from pathlib import Path
-from evermatter import read_engine_client, save_protocol, save_route
+from evermatter import kbdir, prominence, read_engine_client, save_protocol, save_route
 from evermatter.governance import policy
 
 save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
@@ -54,6 +58,18 @@ def ask(self, *arguments, **options):
             break
     return reply
 
+def change(point):
+    if point == "involvement":
+        prominence.write_prominence("off")
+        return
+    vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
+    page, text = {
+        "policy": (policy.governance_root(vault) / "scopes/boathouse.yaml", '''SCOPE'''),
+        "title": (vault / kbdir.managed_join("Records/Odd shelf/_collection.md"), '''SHELF'''),
+    }[point]
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(text)
+
 def asking(self, *arguments, **options):
     fault = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("fault")
     try:
@@ -64,19 +80,20 @@ def asking(self, *arguments, **options):
     engine = self._engine[0]
     if point == "before":
         os.kill(os.getpid(), signal.SIGKILL)
-    if point == "policy":
+    is_change, changed = point in ("policy", "title", "involvement"), []
+    if is_change:
         confirm = options["confirm"]
         def changing(fencing_token):
-            scope = policy.governance_root(Path(os.environ["EVERMATTER_VAULT_PATH"])) / "scopes/boathouse.yaml"
-            scope.parent.mkdir(parents=True, exist_ok=True)
-            scope.write_text('''SCOPE''')
+            change(point)
+            changed.append(point)
             return confirm(fencing_token)
         options = {**options, "confirm": changing}
-    if point in ("policy", "lost", "after"):
+    if is_change or point in ("lost", "after"):
         reply = ask(self, *arguments, **options)
-        if reply.reason == save_protocol.UNPLACED or point == "after" and reply.status != save_protocol.SAVED:
+        if reply.reason == save_protocol.UNPLACED or is_change and not changed or (
+                point == "after" and reply.status != save_protocol.SAVED):
             fault.write_text(point)
-        if point == "policy" or fault.exists():
+        if is_change or fault.exists():
             return reply
         assert reply.status == save_protocol.SAVED, reply
         os.kill(os.getpid() if point == "after" else engine, signal.SIGKILL)
@@ -93,16 +110,35 @@ save_protocol.SaveClient.save = asking
 id: 01ARZ3NDEKTSV4RRFFQ69G5FC0
 name: The invented boathouse
 paths: ["Boathouse/**"]
+""").replace("SHELF", """---
+type: collection
+exomem_id: 00000000-0000-4000-8000-000000000209
+title: Invented berths
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage: {strategy: markdown-items, source: Items, format_version: 1}
+item_schema:
+  natural_key: [buoy]
+  fields:
+    buoy: {type: string, required: true}
+---
 """)
+
+
+def open_every_command(service: Service) -> None:
+    """Let the next worker send each ported command to the core, and take the faults."""
+    packages = next((service.root / "release").glob("lib/python*/site-packages"))
+    (packages / "save_faults.py").write_text(FAULTS)
+    (packages / "z_save_faults.pth").write_text(  # after the one that finds the package
+        "import os, sys; 'EVERMATTER_LOG_DIR' in os.environ and __import__('save_faults')\n")
 
 
 @pytest.fixture(scope="module")
 def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
     with store_mode_service(tmp_path_factory.mktemp("save"), built_engine) as found:
-        packages = next((found.root / "release").glob("lib/python*/site-packages"))
-        (packages / "save_faults.py").write_text(FAULTS)
-        (packages / "z_save_faults.pth").write_text(  # after the one that finds the package
-            "import os, sys; 'EVERMATTER_LOG_DIR' in os.environ and __import__('save_faults')\n")
+        open_every_command(found)
         found.running(**ON)
         found.owner, found.intake = found.token(), found.run(INTAKE)
         found.pages = [created(found, f"{name} care", f"The invented {name.lower()} is green.")["path"]
@@ -205,6 +241,31 @@ def test_a_policy_that_changes_in_a_save_gives_the_save_to_python(service: Servi
     assert _made(service) - before == {"conflict": 1}
     _on_core(service, page)
     assert _times(service, page, text) == 1
+
+
+def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(service: Service) -> None:
+    """Catches a core that still reads a link by the title of an excluded page: an edit then takes a guessed title for
+    the text of the link, and the caller learns that the guess is right."""
+    def edited(old: str, new: str) -> str:
+        return str(service.mcp("edit_note", {
+            "note": page, "action": "replace_text", "old_text": old, "new_text": new, "why": "An invented change.",
+            "unlinked_reason": "An invented remark stands alone.",
+        }, service.owner))
+
+    hidden = created(service, "Night rota", "The invented rota starts at dusk.")["path"]
+    page = created(service, "Open rota", "Signed as in [[Night rota]].")["path"]
+    _on_core(service, page)
+    before = _made(service, "edit_note")["core"]
+    assert "STRING_NOT_FOUND" not in edited("Signed as in [[Night rota]]", "Sealed as in [[Night rota]]")
+    assert _made(service, "edit_note")["core"] == before + 1, "control: the core reads the link by its title"
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    rules.write_text(f"excluded: [{hidden.removeprefix('Knowledge Base/')!r}]\n", encoding="utf-8")
+    try:
+        _on_core(service, page)
+        assert "STRING_NOT_FOUND" in edited("Sealed as in [[Night rota]]", "Sealed by nobody")
+        assert "STRING_NOT_FOUND" not in edited("Sealed as in", "Stamped as in")
+    finally:
+        rules.unlink()
 
 
 def test_saves_stop_waiting_for_a_core_that_hangs(service: Service) -> None:
@@ -345,7 +406,7 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     assert _made(service, "save_episode") - before == Counter(core=1)
     moor("red", new_collection={"natural_key": ["buoy"]})  # Python's, with the store to itself, so the core closes
     moor("green")
-    assert _made(service, "add_record") == Counter(args_unported=1, core=1)
+    assert _made(service, "add_record") == Counter(collection_shape=1, core=1)
 
     kept, worker, began = _made(service), service.pid("worker"), time.monotonic()
     _switch(service, "off")
@@ -380,3 +441,63 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     assert found.pop("pages") > 4
     assert found == {"integrity": ["ok"], "references": 0, "records": True, "receipts": [True, []], "hashes": [],
                      "files": [], "owed": 0}
+
+
+@pytest.mark.parametrize(("point", "title", "code"), [
+    ("title", "Invented berths", "AMBIGUOUS_COLLECTION"), ("involvement", "Invented slips", "AUTOMATIC_FIELDS_REFUSED")])
+def test_what_changes_beside_the_store_in_a_save_gives_the_row_to_python(
+    service: Service, point: str, title: str, code: str,
+) -> None:
+    """Catches a row that lands in one of two collections of the same title, a field that is added unasked right after
+    the owner has turned that down, and such a change that keeps every later row from the core.
+
+    It is the last test, because its collection of files lies in the vault for a moment, and the drill above wants every
+    file of the vault to be the store's."""
+    fault, numbers, saved, found = service.root / "fault", itertools.count(1), [], {}
+
+    def moor(item: dict | None = None, **more: object) -> dict:
+        buoy = f"buoy {next(numbers)}"
+        reply = service.mcp("add_record", {"collection": title, "why": "An invented round.",
+                                           "item": {"buoy": buoy, "tons": 3, **(item or {})}, **more}, service.owner)
+        if "error" not in reply:
+            saved.append(buoy)
+        return reply
+
+    def by_core() -> bool:
+        before = _made(service, "add_record")["core"]
+        reply = moor()
+        assert "error" not in reply, (reply, service.tail())
+        return _made(service, "add_record")["core"] > before
+
+    def refused() -> bool:
+        """Whether the row met the change. A core that gives it back earlier, for a page of the collection that is not
+        written yet, leaves the fault for the next row.
+
+        The service puts the path of a collection for its title before the save, so a title that is taken later changes
+        nothing for such a row. A row that may start its collection keeps the title until the save."""
+        before, field = _made(service, "add_record"), f"mast_{len(saved)}"
+        fault.write_text(point)
+        reply = moor({field: 2}, options={"new_fields": [field]}) if point == "involvement" else moor(
+            new_collection={"natural_key": ["buoy"]})
+        if "error" not in reply:
+            assert fault.exists(), (f"saved over the change of the {point}", reply, _made(service, "add_record") - before)
+            time.sleep(1)
+            return False
+        found.update(code=reply["error"]["code"], made=_made(service, "add_record") - before)
+        return True
+
+    _on_core(service, service.pages[0])
+    first = moor(new_collection={"natural_key": ["buoy"]})
+    assert "error" not in first, (first, service.tail())
+    service.until(by_core, 60)
+    try:
+        service.until(refused, 60)
+    finally:
+        fault.unlink(missing_ok=True)
+        shutil.rmtree(service.root / "vault/Knowledge Base/Records/Odd shelf", ignore_errors=True)
+        service.run("from evermatter import prominence; prominence.write_prominence('balanced'); print('true')")
+    assert found == {"code": code, "made": {"conflict": 1}}
+
+    service.until(by_core, 60)
+    service.until(lambda: sorted(row["buoy"] for row in service.mcp(
+        "query_records", {"collection": title, "limit": 100}, service.owner)["rows"]) == sorted(saved), 60)

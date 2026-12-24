@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-import os
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -202,8 +201,7 @@ def group_pages(
 ) -> list[_Revision]:
     """The recap pages of episode `key` and filename group `group` in `folder`, oldest first."""
     try:
-        with os.scandir(folder) as entries:
-            names = [entry.name for entry in entries if entry.is_file()]
+        names = episode_coverage.file_names(vault_root, folder)
     except FileNotFoundError:
         if diagnostics is not None:
             diagnostics.update(listed_files=0, matched_files=0, failed_reads=0)

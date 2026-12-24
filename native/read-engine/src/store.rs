@@ -11,7 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -38,21 +38,51 @@ pub struct Control {
     cancelled: AtomicBool,
     /// The request's connection: a peer that hung up reads no reply.
     door: Option<RawFd>,
+    /// A test's own clock: how many looks at it are left before the deadline. A release build never has one.
+    looks: Option<AtomicI64>,
+    /// The gate's state, for a window that no request waits for. Such a window can last for minutes, so it makes
+    /// way as soon as the worker announces a transition.
+    gate: Option<PathBuf>,
 }
 
+/// The number in the file that this variable names is a test's own clock, so the machine's speed decides nothing.
+const LOOKS: &str = "EVERMATTER_READ_ENGINE_LOOKS";
+
 impl Control {
-    pub fn new(deadline: Instant, door: Option<RawFd>) -> Control {
+    fn new(deadline: Instant, door: Option<RawFd>, gate: Option<PathBuf>) -> Control {
+        let given = std::env::var_os(LOOKS).filter(|_| cfg!(debug_assertions));
+        let looks = given.and_then(|file| std::fs::read_to_string(file).ok()?.trim().parse().ok());
         Control {
             deadline,
             cancelled: AtomicBool::new(false),
             door,
+            looks: looks.map(AtomicI64::new),
+            gate,
         }
+    }
+
+    /// A control with a deadline alone.
+    pub fn until(deadline: Instant) -> Control {
+        Control::new(deadline, None, None)
+    }
+
+    /// A control whose time ends after `looks` looks at the clock.
+    #[cfg(test)]
+    pub fn after(looks: i64) -> Control {
+        let looks = Some(AtomicI64::new(looks));
+        Control { looks, ..Control::until(Instant::now() + Duration::from_secs(60)) }
     }
 
     /// Whether the deadline is over: the check between rows, whose short statements end before SQLite calls the
     /// progress handler. Work that stops here refuses, for Python knows no answer from a part.
     pub fn late(&self) -> bool {
-        Instant::now() >= self.deadline
+        let over = |looks: &AtomicI64| looks.fetch_sub(1, Ordering::Relaxed) <= 0;
+        self.looks.as_ref().is_some_and(over) || Instant::now() >= self.deadline
+    }
+
+    /// The reason for a reading that gave no answer: the one to stop now, or `otherwise` while there is time.
+    pub fn refusal(&self, otherwise: Reason) -> Reason {
+        self.stop_reason().unwrap_or(otherwise)
     }
 
     /// The reason to stop now, if any. A cancellation wins: the worker is waiting on it.
@@ -63,6 +93,8 @@ impl Control {
             Some(Reason::Deadline)
         } else if self.door.is_some_and(hung_up) {
             Some(Reason::DoorGone)
+        } else if self.gate.as_deref().is_some_and(|state| gate_state(state).is_none_or(|state| !state.open)) {
+            Some(Reason::StoreClosed)
         } else {
             None
         }
@@ -93,6 +125,10 @@ struct GateState {
     fencing_token: Option<i64>,
 }
 
+fn gate_state(path: &Path) -> Option<GateState> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
 /// The engine's own shared hold on the worker's gate for one window (design D12, D2a point 3). It never waits:
 /// a transition that holds the gate, or has announced itself, leaves the window to Python.
 fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
@@ -110,8 +146,7 @@ pub fn hold_gate_under(store: &StoreRef, fencing_token: Option<i64>) -> Result<F
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
         return Err(Reason::StoreClosed);
     }
-    let raw = std::fs::read(&store.gate.state).map_err(|_| Reason::StoreClosed)?;
-    let state: GateState = serde_json::from_slice(&raw).map_err(|_| Reason::StoreClosed)?;
+    let state = gate_state(&store.gate.state).ok_or(Reason::StoreClosed)?;
     if !state.open {
         return Err(Reason::StoreClosed);
     }
@@ -245,14 +280,26 @@ impl Store {
     }
 
     /// Begin a request's window. Nothing is read when the store or its gate is closed or its identity
-    /// differs. `door` is the connection that asked: the window stops once its peer hangs up.
+    /// differs. `door` is the connection that asked: the window stops once its peer hangs up. Without one, no request
+    /// waits for the window.
     pub fn begin(
         self: &Arc<Store>,
         store: &StoreRef,
         deadline: Instant,
         door: Option<RawFd>,
     ) -> Result<Window, Reason> {
-        let control = Arc::new(Control::new(deadline, door));
+        let gate = door.is_none().then(|| store.gate.state.clone());
+        self.window(store, Control::new(deadline, door, gate))
+    }
+
+    /// Begin the window in which a save is decided. It goes on when its door hangs up, for the store says what came of
+    /// the save. It is as short as a read's, so it does not look at the gate again either.
+    pub fn begin_save(self: &Arc<Store>, store: &StoreRef, deadline: Instant) -> Result<Window, Reason> {
+        self.window(store, Control::until(deadline))
+    }
+
+    fn window(self: &Arc<Store>, store: &StoreRef, control: Control) -> Result<Window, Reason> {
+        let control = Arc::new(control);
         let (key, generation) = {
             let mut state = self.lock();
             if state.open.is_none() {
@@ -434,6 +481,12 @@ impl Window {
             .map_err(fail)
     }
 
+    /// A connection that `read` opened before, for work that needs two of them at once.
+    pub fn opened(&self, name: &Path) -> Result<&Connection, Reason> {
+        let held = self.held.iter().find(|(held, _)| held == name);
+        held.map(|(_, pooled)| &pooled.connection).ok_or(Reason::StoreError)
+    }
+
     /// The connection for one of the request's files, inside this window's read transaction.
     /// A file the request did not name, or whose identity changed, is refused.
     pub fn read(&mut self, name: &Path) -> Result<&Connection, Reason> {
@@ -522,12 +575,12 @@ mod tests {
         store.reopen(1);
         let fixture = Fixture { dir, store };
         std::fs::write(fixture.dir.join("read-gate.lock"), b"").unwrap();
-        gate_state(&fixture, true);
+        write_gate(&fixture, true);
         fixture
     }
 
     /// The gate state the worker would write for the fixture's store.
-    fn gate_state(fixture: &Fixture, open: bool) {
+    fn write_gate(fixture: &Fixture, open: bool) {
         std::fs::write(
             fixture.dir.join("read-gate.json"),
             format!(r#"{{"epoch":1,"store_id":"s-1","instance_id":"i-1","fencing_token":1,"open":{open}}}"#),
@@ -649,13 +702,13 @@ mod tests {
                 .begin(&store_ref(&fixture, "i-1"), soon(), None)
                 .err()
         };
-        gate_state(&fixture, false);
+        write_gate(&fixture, false);
         assert_eq!(
             begin(),
             Some(Reason::StoreClosed),
             "a transition announced itself"
         );
-        gate_state(&fixture, true);
+        write_gate(&fixture, true);
         // A separate open of the lock file, as the worker holds it: flock locks belong to open file descriptions.
         let worker = File::open(fixture.dir.join("read-gate.lock")).unwrap();
         assert_eq!(unsafe { libc::flock(worker.as_raw_fd(), libc::LOCK_EX) }, 0);

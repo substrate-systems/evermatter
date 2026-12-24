@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,8 +26,8 @@ from evermatter.governance import policy
 from evermatter.governance.principal import owner_principal, request_scope
 
 PORTED = (
-    "add_observation", "add_plan_item", "add_record", "create_note", "edit_note", "edit_plan_item", "edit_record", "save_episode",
-    "supersede_note",
+    "add_observation", "add_plan_item", "add_record", "change_records", "create_note", "edit_note", "edit_plan_item", "edit_record",
+    "save_episode", "supersede_note",
 )
 
 
@@ -184,7 +185,7 @@ def test_python_saves_where_the_owner_chose_another_size_for_the_log(
     if size is not None:
         monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", size)
     with request_scope(owner_principal(surface="mcp")), pytest.raises(save_route._Passed) as refused:
-        save_route._request(SimpleNamespace(), tmp_path, "add_observation", "token", key=None, public_key=None)
+        save_route._request(SimpleNamespace(), tmp_path, "add_observation", "token", {}, key=None, public_key=None)
     assert str(refused.value) == passed
 
 
@@ -213,6 +214,26 @@ def test_the_status_says_what_the_serving_process_counted(
         "save_episode": {**on, "core": 3, "python": {"no_lease": 1},
                          "turn_ms": {"saves": 3, "mean": 26.0, "p50_below": 50, "max_below": 50}},
     }
+
+
+@pytest.mark.parametrize(("operation", "more", "asked"), [
+    ("retract", {"item_id": "a.b"}, True), ("discard", {"held": "x"}, False), ("bulk_upsert", {"rows": []}, False)])
+def test_the_core_gets_the_operations_of_the_write_door_that_it_ports(
+    sound_sqlite: None, all_open: None, monkeypatch: pytest.MonkeyPatch, operation: str, more: dict, asked: bool,
+) -> None:
+    """Catches an operation that reaches the core under the name of another one, and a call that the core gets in a
+    spelling that no caller of the door can send."""
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    sent, leaf = [], functools.wraps(command.leaf)(lambda *_, **__: "python")
+    monkeypatch.setenv("EVERMATTER_SAVE_CORE_CHANGE_RECORDS", "on")
+    monkeypatch.setattr(save_route, "_save", lambda _manager, _root, public, wire, *_, **__: sent.append((public, wire)) or {"leaf_result": "core"})
+    given = {"collection": "Harbor works", "why": "An invented reason.", **more}
+
+    made, _ = save_route.run(
+        SimpleNamespace(), SimpleNamespace(name=command.name, leaf=leaf), (Path(),), {"action": operation, **given}, key=None, public_key=None)
+
+    assert (made, sent) == (("core", [("change_records", {"operation": f"records.{operation}", "arguments": given})]) if asked
+                            else ("python", []))
 
 
 @pytest.mark.parametrize(("pages", "placeless", "asked"), [(2, "", 3), (9, "", 1 + save_route._ASKS_AGAIN), (2, "Page 0.md", 2)],

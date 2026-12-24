@@ -8,6 +8,7 @@ use sha1::{Digest, Sha1};
 use crate::calendar::{self, iso_date};
 use crate::fold::Unicode;
 use crate::json::J;
+use crate::links::stored;
 use crate::records::Kind;
 use crate::save::terminal::dashed;
 use crate::sha256;
@@ -24,12 +25,14 @@ pub fn serialized(unicode: Unicode, schema_version: i64, parts: &[Part]) -> Opti
     Some(J::Arr(vec![J::Int(schema_version), pairs]).canonical())
 }
 
-/// `_natural_key_value`. A link would need the stored spelling of its ref, and a day in another spelling Python's own.
+/// `_natural_key_value`. A day in another spelling would need Python's own.
 fn normal(unicode: Unicode, kind: Kind, value: &J) -> Option<J> {
     match (kind, value) {
         (Kind::Date, J::Str(text)) => iso_date(text).filter(|day| day.iso() == *text).map(|_| value.clone()),
         (Kind::Datetime, J::Str(text)) => isoformat(text).map(J::Str),
         (Kind::String | Kind::Enum, J::Str(text)) => unicode.nfc(text).map(J::Str),
+        // A link names one row in either scheme.
+        (Kind::Link, J::Str(text)) => unicode.nfc(text).map(|text| J::Str(stored(&text))),
         (Kind::Integer | Kind::Number, J::Int(_)) | (Kind::Boolean, J::Bool(_)) => Some(value.clone()),
         (Kind::Number, J::Float(number)) if number.is_finite() => Some(value.clone()),
         _ => None,

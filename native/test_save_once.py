@@ -377,17 +377,17 @@ def _request(monkeypatch, manager: Asked, who: RequestPrincipal, policy: list[st
     """The request of one save, with a policy that changes while the state is read."""
     monkeypatch.setattr(writer_lease, "active_mutation_trace", lambda: ("request", "observe_memory", "none"))
     monkeypatch.setattr(save_route, "_route", lambda _root: SimpleNamespace(grant=lambda _manager: {}))
-    monkeypatch.setattr(save_route, "_state", lambda *_a: policy.append("the policy that came later") or {})
+    monkeypatch.setattr(save_route, "_state", lambda *_a, **_k: policy.append("the policy that came later") or {})
     monkeypatch.setattr(read_engine_client, "governance_digest", lambda _root: policy[-1])
     monkeypatch.setattr(read_engine_client, "principal_frame", lambda *_a: {})
     with request_scope(who):
-        return save_route._request(manager, Path("/invented vault"), "add_observation", T, key="key", public_key="key")
+        return save_route._request(manager, Path("/invented vault"), "add_observation", T, {}, key="key", public_key="key")
 
 
 def test_the_core_hears_the_policy_from_before_its_state_was_read(monkeypatch):
     """Catches the policy read after the state. A policy that changes between the two would then be confirmed at the
     commit of a save that was planned under the one before it."""
-    _route, frame = _request(monkeypatch, Asked(), owner_principal(surface="mcp"), ["the first policy"])
+    _route, frame, _stands = _request(monkeypatch, Asked(), owner_principal(surface="mcp"), ["the first policy"])
     assert frame["digests"] == {"governance": "the first policy"}
 
 
@@ -413,7 +413,7 @@ def test_a_save_that_both_writers_refuse_leaves_its_key_to_the_corrected_one(mon
     refused = save_protocol.SaveReply(save_protocol.REFUSED, "invented_reason")
     monkeypatch.setattr(save_route, "is_on", lambda _command: True)
     monkeypatch.setattr(public_surface, "spelled", lambda _command, arguments: ("add_observation", dict(arguments)))
-    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: claims.ask_core("key", T) and (route, {}))
+    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: claims.ask_core("key", T) and (route, {}, None))
     monkeypatch.setattr(save_route, "_ask", lambda *_a: refused)
 
     def leaf(_root: Path, text: str) -> str:
@@ -449,7 +449,7 @@ def test_a_core_that_grants_and_then_hangs_in_each_save_is_left_alone(monkeypatc
         return waiting
 
     replies = [save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_timeout")] * save_route._SILENCES
-    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: (route, {}))
+    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: (route, {}, None))
     monkeypatch.setattr(save_route, "_ask", lambda *_a: replies.pop())
     monkeypatch.setattr(save_settle, "settle", lambda _root, token: save_settle.Settled(token, saved=False))
     manager = SimpleNamespace(idempotency=SimpleNamespace(core_refused=lambda _key: None))
@@ -603,7 +603,7 @@ class Worker:
         put(save_route, "is_on", lambda _command: self.switched)
         put(save_route, "BUDGET_MS", 90)
         put(save_route, "_REST_SECONDS", 0.05)
-        put(save_route, "_state", lambda *_a: {})
+        put(save_route, "_state", lambda *_a, **_k: {})
         put(save_route.Route, "_keep_fresh", lambda _route: None)
         put(save_protocol, "SaveClient", partial(save_protocol.SaveClient, hard_bound_ms=60, retry_after=0.0))
         put(save_settle, "CORE_HOLD_SECONDS", 0.15)

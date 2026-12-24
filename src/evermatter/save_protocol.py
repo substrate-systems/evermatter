@@ -43,6 +43,7 @@ COMMANDS = (  # nosemgrep: ep-word-set -- the wire's closed set of commands
     "edit_record",
     "add_plan_item",
     "edit_plan_item",
+    "change_records",
     "save_source",
     "save_evidence",
     "decide_review_item",
@@ -193,7 +194,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
             self._fail(None, reason)
             return SaveReply(REFUSED, reason)
         try:
-            answer = connection.call(frame, deadline, body)
+            answer = connection.call(frame, deadline, body=body)
             if answer.get("op") == "confirm":
                 answer = connection.call(_confirmed(answer, confirm), deadline)
             reply = _read(answer, token)

@@ -1,7 +1,7 @@
 Parts of this program that are ports of other works, or tables made from them, with their licences.
 
 ================================================================================
-snowballstemmer (src/derive/stem)
+snowballstemmer (src/derive/stem, src/search/stem.rs)
 ================================================================================
 
 Copyright (c) 2001, Dr Martin Porter
@@ -213,7 +213,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-Unicode Character Database (src/derive/unicode_tables.rs)
+Unicode Character Database (src/derive/unicode_tables.rs, src/fold.rs, src/search/words.rs)
 ================================================================================
 
 UNICODE LICENSE V3

@@ -606,6 +606,18 @@ CALLS[EDIT] = {
         reworded("Linked pier", f"Stands beside [[{TIDE}]].", "Stands alone.", "page_unported", unlinked_reason=None),
         reworded("Linked pier", "Stands beside", "Stood beside", unlinked_reason=None),
     ],
+    # No caller reads the title of a source that a correction replaced, so a link to it reads as it is stored.
+    "replaced_source": [
+        letter("First letter"),
+        note("Informed pier", "Seen from the pier, says [[First letter]]."),
+        reworded("Informed pier", "says [[First letter]]", "writes [[First letter]]"),
+        looked_at("First letter"),
+        ("save_source", {"title": "Better letter", "source_kind": "letter", "content": "The lamp is out.\n", "options": {
+            "correction": {"supersedes": shown(3, "ref"), "expected_hash": shown(3, "content_hash"), "reason": "It is out."},
+        }}, None),
+        reworded("Informed pier", "writes [[First letter]]", "writes nobody", "args_unported"),
+        reworded("Informed pier", "Seen from the pier, writes", "Heard on the pier, writes"),
+    ],
     # The reason of a note that stood alone lapses once a connection comes and goes, and holds as long as none comes.
     "lapsed": [
         note("Left pier", "Seen from the pier."),

@@ -301,11 +301,15 @@ class Rows:
         """How the stored history, version and row differ from the receipt and the reply of ``save``."""
         leaf = save.leaf
         stored = self._conn.execute(
-            "SELECT e.row_id, t.collection_id, e.item_key, e.version_after, e.hash_after FROM txns AS t "
-            "JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
-        is_proved = (stored is not None and self._proved(stored[1])
-                     and leaf.get("after_item_hash") == tokens.item_version(*stored[1:]))
-        return self._standing(stored[0]) if is_proved else [stored_rows.UNPROVED]
+            "SELECT e.row_id, t.collection_id, e.item_key, e.version_before, e.hash_before, e.version_after, e.hash_after "
+            "FROM txns AS t JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
+        if stored is None or not self._proved(stored[1]):
+            return [stored_rows.UNPROVED]
+        row, *named, before, hash_before, after, hash_after = stored
+        # A row that was taken back has no version after the save, and the reply names the one that it ended.
+        said, version = ("before", (before, hash_before)) if after is None else ("after", (after, hash_after))
+        is_told = leaf.get(f"{said}_item_hash") == tokens.item_version(*named, *version)
+        return self._standing(row) if is_told else [stored_rows.UNPROVED]
 
     def _standing(self, row: int) -> list[str]:
         """The tables whose entry for the row is not the one that Python makes of its newest version.
@@ -313,16 +317,21 @@ class Rows:
         The counts of a cursor are not judged: nothing in the store says how many writes they counted.
         """
         newest = self._conn.execute(
-            "SELECT i.row_version, c.manifest_path, m.manifest_text FROM item_rows AS i JOIN collections AS c USING (collection_id) "
-            "JOIN collection_manifests AS m USING (collection_id, manifest_version) "
-            "WHERE i.row_id = ? AND i.retracted_txn IS NULL", (row,)).fetchone()
+            "SELECT i.retracted_txn, i.collection_id, i.row_version, c.manifest_path, m.manifest_text FROM item_rows AS i "
+            "JOIN collections AS c USING (collection_id) JOIN collection_manifests AS m USING (collection_id, manifest_version) "
+            "WHERE i.row_id = ?", (row,)).fetchone()
         if newest is None:
+            return ["items"]
+        retracted, collection_id, version, path, text = newest
+        if retracted is not None:
+            tables = {"items": typed_storage.require_layout(self._conn, collection_id).current_relation, "item_dates": "item_dates"}
+            present = {name for name, table in tables.items() if self._conn.execute(  # noqa: S608 - the layout names its own table
+                f"SELECT 1 FROM {table} WHERE row_id = ?", (row,)).fetchone()}
             # A row that was taken back has its own entry in the history. One that only reads so is lost to its owner.
-            taken_back = self._conn.execute(
-                "SELECT 1 FROM item_rows AS i JOIN audit_effects AS e ON e.row_id = i.row_id AND e.txn_id = i.retracted_txn "
-                "WHERE i.row_id = ? AND e.effect = 'retract'", (row,)).fetchone()
-            return [] if taken_back else ["items"]
-        version, path, text = newest
+            if self._conn.execute("SELECT 1 FROM audit_effects WHERE row_id = ? AND txn_id = ? AND effect = 'retract'",
+                                  (row, retracted)).fetchone() is None:
+                present.add("items")
+            return [name for name in tables if name in present]
         # An older version that stands again would be sound in itself: the newest entry of the history names the right one.
         (last,) = self._conn.execute(
             "SELECT version_after FROM audit_effects WHERE row_id = ? AND version_after IS NOT NULL "

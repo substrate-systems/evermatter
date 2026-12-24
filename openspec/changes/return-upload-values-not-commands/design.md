@@ -103,13 +103,25 @@ Reason: a line that an older cell issued up to 900 seconds before it moved still
 
 A cell with sessions off takes a file within one request's limit by the block's first branch, so no cell loses uploads. For a larger file a save-bound ticket tries parts, gets 404 from the create, and sends one request, and a ticket with a lane sends one request at once. The Cloud gateway refuses a file over 101 MiB before the cell sees it, with the sentence of `_CLOUD_TOO_LARGE` and a 413. The ticket stays usable. After refused parts the block exits with the distinct code of D2; for a ticket with a lane it exits 1 with that body. There is no second client path.
 
-### D5. Pinned import commands, and the download gap
+### D5. Pinned import and download commands
 
-The listed Claude edition names no import command and sends the person to their Home page (D8). In every other edition, Cloud imports name a pinned `uvx evermatter@<exomem-release>` command in skill text, with the folder that the person names. The server never returns it. Packaging fills `<exomem-release>` from `package_skills.release_version()`.
+The listed Claude edition names no import or download command (D8). It sends the person to their Home page for an import and gives them the reply's link for a download. In every other edition the skill text names pinned `uvx evermatter@<exomem-release>` commands: `cloud import` with the folder that the person names, and `cloud download`. The server returns neither. Packaging fills `<exomem-release>` from `package_skills.release_version()`.
 
-Downloads leave the agent's hands in this change. A download reply drops `next_step` (`commands.py` near line 11857) and keeps `link` (near line 11863), which a Cloud cell with uploads on already sets. The skill gives the person that link and no command. Where a Cloud cell sets no link (uploads off or no app origin), the reply names the artifact and says that the person can open it in their own client. A personal server keeps its native MCP blob and HTTPS delivery unchanged, because neither carries a command. The image-view error says that images are not shown here and carries the `path` as data. The invariant: no server reply and no plugin text in this change carries a download command, and every value in an upload command is an address or a token.
+A download reply drops `next_step` and keeps `link`, which a Cloud cell with uploads on already sets. An agent uses the download step when its shell has network and `uvx` and there is a browser on the same computer as that shell that the person can sign in to. It runs one command for the whole request, which the skill writes: `cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'`, with `--link` repeated for each file, up to the eight that `download_files` returns. The command refuses more before it signs in. Every other agent gives the person the link. The `download_files` description names the skill's download step. An `outcome` does not: it stays a line that can be repeated to the person.
 
-On Cloud, every agent loses its route to an original until a follow-up change, whether it runs on the person's machine or in a sandbox: no plugin text or reply names the download command any more, and only the person's browser `link` remains. Personal servers keep agent downloads. The gateway has a stateless HMAC ticket on its download route today (`cloud-download-ticket.ts`), for first-party browser logins only. The follow-up extends that ticket to the owner's MCP login and gives it its own two-pass credentials review. The cell does not check a download ticket, because the gateway is the layer that owns it.
+- **One sign-in.** The command signs in once and fetches the files in the order of the links. It prints one JSON result for each. A file that fails does not stop the next one. A sign-in that does not finish does, and so do a sign-in request that fails on the network and a 401 after the sign-in, because each further file would ask the person again. The command opens at most one browser sign-in in a run: the sign-in library would start another by itself on a later 401. The command exits 0 only when every file was kept.
+- **Values from the reply.** Each `LINK` is a reply's `link` as one single-quoted word. The link is percent-encoded, so a saved name cannot break out of the word. The file name never enters the command, and the vault path enters it only percent-encoded inside the link. The client reads only `path` from a link and sends the request and the OAuth bearer to its configured gateway, so a link cannot choose where the sign-in goes. It accepts only an `https` link on the download route with exactly one `path`. The positional argument stays a vault path and is never read as a link.
+- **No overwrite and no dead end.** A file that arrives by link is kept in a folder named by the first 12 characters of its SHA-256, which the response states before the bytes. So two originals of one name both land. The same bytes already there count as kept, and other bytes there are left as they are. A file is kept only when its size and SHA-256 match, and for any other the assistant gives the person the link.
+- **Why an option.** A release from before this change has no `--link`, so its parser exits before any sign-in and the assistant hands over the link. It would have read a positional link as a vault path, and failed only after the sign-in.
+
+A file has no link where a Cloud cell sets none (uploads off or no app origin) or where the output scrubber blanked it. The skill never passes the blanked value on. It tells the person that the file has no link and what works instead: on Cloud, "Export everything" under "Your data" on the Home page, where the account is offered an export, which packs every vault file and every original that the media store holds; on a personal server, the reply's `path` in the memory folder. A Cloud reply's `outcome` names the same export with the same condition. A personal server keeps its native MCP blob and HTTPS delivery unchanged, because neither carries a command. The image-view error says that images are not shown here and carries the `path` as data. The invariant: no server reply carries a command, and every value that reaches a command from the server is an address or a token.
+
+This step has these limits:
+
+- Each request asks the person to sign in, because the client keeps its tokens in memory, and it waits for that sign-in.
+- An agent in a sandbox with no browser cannot use it and gives the person the link.
+- The first run installs the client, so the shell call needs well over the sign-in wait.
+- The output scrubber blanks the `link` of a path that looks like a credential, so nobody gets a link for that file and the `outcome` names the export. The scrubber also reads the `outcome` as prose and can cut an address that the `link` field keeps, as for a file named by its lowercase SHA-256. The `outcome` then leaves the address out and points to the field beside it. The scrubber is unchanged.
 
 Reason: the directory allows a command in the plugin's own text where the server fills only a value. Claude's published checklist holds even a pinned launcher for a reviewer, so the listed Claude edition carries none.
 
@@ -121,13 +133,15 @@ Reason: the directory allows a command in the plugin's own text where the server
 
 An older skill finds no `send.shell` in a new reply. The tool description, which the server serves, says to update the plugin. A new skill that meets an older cell finds a reply without `send.url`, and the skill tells the person that the server needs an update. No step needs both sides to move at once.
 
+The download step runs the version pinned in the skill, not the release installed on the cell. A copy of the skill that tracks `main` pins the last published release until the next one is cut, and that release has no `--link`. It exits on the unknown option before any sign-in, and the assistant gives the person the link. The window ends when the skill copy pins the release that carries this change.
+
 The hooks marketplace and the directory pickup track `main`. From the merge until the fleet deploys, the new skill meets servers that return no `send.url`, and it tells the person that the server needs an update. The window ends when the last cell runs this release.
 
 ### D7. Deferred: a page that sends in parts
 
 A browser page that sends in parts serves clients with no shell. It is the next batch. It spans another repository and would miss the release date. Until it ships, a client with no shell keeps `files` and `page` as today. A connector-only agent on Cloud has no route for a disk file above the one-request limit. That gap is old, and this change does not widen it.
 
-Also deferred: the follow-up change that extends the gateway's download ticket to the owner's MCP login, which closes the download gap of D5.
+Also deferred is a direction for the follow-up to D5, not yet a design: the packaged block would fetch the file with `curl` and a short-lived ticket beside `link`, so that a download needs no install and no browser sign-in. These are open: who mints the ticket, how it is bound to one path and one login, whether the sandboxes that agents run in allow that egress, and whether a file whose `link` the output scrubber blanks today would get a value that it leaves alone. A change to what the gateway's download ticket admits needs its own two-pass credentials review and ships before the cells. Until that follow-up ships, every limit of D5 stays.
 
 ### D8. What the listed Claude edition may take from the server
 
@@ -181,6 +195,8 @@ The contract file is unchanged in this change. The follow-up removes `sender`, o
 ## Proof plan
 
 The workflow this change alters is "an agent keeps a file from its disk". The one highest-level check is task 7.1. It extracts the block from the built package and runs it with a real `sh` and a real `curl` against a loopback server and a gateway double. It cuts the send, waits past the ticket's expiry and resumes. A file of 120 MiB in four parts of 32 MiB, each under the gateway's 101 MiB per request, is enough for this local proof, and each such check reads that a session was created. A reply-shape test (task 7.2) walks keys and text values. A real-model run on a personal server (task 7.3) covers the model-facing text, and the live Cloud proof of task 8.4 covers the Cloud path. The real-model run matters because the agent copies the block and a model can miscopy it.
+
+The download step has its own highest-level check, which needs a real sign-in: after the release, one command on the first upgraded cell fetches two files, and their digests equal the replies' (task 8.6). The local tests stand a double in for the gateway and do not sign in.
 
 ## Field map for the installed end-to-end proof
 

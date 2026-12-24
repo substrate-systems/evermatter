@@ -16,8 +16,8 @@ Checks (all read-only; no writes ever):
   default attention set
 - `source_identity_conflict`: captured PDF Source whose `identity_check` found only DOIs other than the
   one its `url` names, and that no correction has replaced; the fix is the metadata-only correction call
-- `source_correction_unanswered`: a correction receipt that cannot be read, or whose replacement page is gone,
-  so that neither the corrected Source nor a replacement answers; the finding names the receipt
+- `source_correction_unanswered`: a correction receipt that leads from a kept Source to no page, because it cannot
+  be read or the replacement page is gone; the finding names the receipt
 - `uncompiled_episode` (optional): conversation recap whose live revision has a
   Decided line that no recap cited by a live page holds (citation only; items
   unassessed)
@@ -368,7 +368,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RELEVANCE_LOGS_DIR = logging_config.resolve_log_dir()
 _RELEVANCE_GOLDEN = _REPO_ROOT / "tests" / "golden" / "queries.yaml"
 
-# Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths.
+# Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths. Scan with
+# `vault.iter_wikilinks`, never `finditer`.
 WIKILINK_PATTERN = re.compile(r"\[\[([^\]\|\n]+?)(?:\|[^\]\n]*)?\]\]")
 
 # Counts row in index.md. Captures (label, optional-subcategory, count).
@@ -1182,7 +1183,7 @@ def _check_original_fixity(vault_root: Path) -> tuple[list[AuditFinding], str | 
 
 @call_spans.timed("audit.source_correction_unanswered")
 def _check_unanswered_corrections(vault_root: Path) -> list[AuditFinding]:
-    """A corrected Source for which nothing speaks: the receipt is damaged, or the page that replaced it is gone.
+    """A corrected Source that leads to no page: the receipt is damaged, or the page that replaced it is gone.
 
     The finding names the receipt and the Source's ref, never its path, which can hold the very words that the
     correction took out of every reply.
@@ -1192,11 +1193,19 @@ def _check_unanswered_corrections(vault_root: Path) -> list[AuditFinding]:
             category=SOURCE_CORRECTION_UNANSWERED,
             severity="warn",
             path=path,
-            detail=f"{problem}, so neither the corrected Source nor its replacement answers",
-            proposed_fix="Restore the named file or the replacement page from the trash or a backup.",
+            detail=(
+                "the replacement is gone, so neither the corrected Source nor its replacement answers"
+                if readable else
+                "the receipt cannot be read, so nothing leads from the corrected Source to its replacement, which "
+                "still answers by itself"
+            ),
+            proposed_fix=(
+                "Restore the replacement page from the trash or a backup." if readable else
+                "Restore the named file from a backup."
+            ),
             meta={"source_ref": reference},
         )
-        for path, reference, problem in source_corrections.unanswered_receipts(vault_root)
+        for path, reference, readable in source_corrections.unanswered_receipts(vault_root)
     ]
 
 
@@ -3536,7 +3545,7 @@ def _check_wikilinks(
         # `[[:space:]]` and similar regex/bash snippets aren't real links.
         request_budget.checkpoint()
         body_masked = _mask_code_spans(page.body)
-        for match in WIKILINK_PATTERN.finditer(body_masked):
+        for match in vault_module.iter_wikilinks(WIKILINK_PATTERN, body_masked):
             request_budget.checkpoint()
             target = match.group(1).strip()
             if target.endswith("/"):
@@ -3826,7 +3835,7 @@ def _extract_wikilinks_from_value(value) -> list[str]:
     """Pull `[[...]]` strings out of a frontmatter value (string / list / nested)."""
     out: list[str] = []
     if isinstance(value, str):
-        for m in WIKILINK_PATTERN.finditer(value):
+        for m in vault_module.iter_wikilinks(WIKILINK_PATTERN, value):
             out.append(m.group(1).strip())
     elif isinstance(value, list):
         for item in value:
@@ -6647,8 +6656,8 @@ def _link_targets_observation(
             continue
         if context_refs.stored(text) in aliases or _relevance_canon(text) in path_keys:
             return True
-        wikilinks = WIKILINK_PATTERN.findall(text)
-        if any(_relevance_canon(target) in path_keys for target in wikilinks):
+        wikilinks = vault_module.iter_wikilinks(WIKILINK_PATTERN, text)
+        if any(_relevance_canon(link.group(1)) in path_keys for link in wikilinks):
             return True
     return False
 
@@ -8193,7 +8202,7 @@ def _inbound_degree(pages: list[find_module.ParsedPage]) -> dict[str, int]:
             continue
         self_key = _relevance_canon(page.rel_path)
         targets: set[str] = set()
-        for match in WIKILINK_PATTERN.finditer(page.body):
+        for match in vault_module.iter_wikilinks(WIKILINK_PATTERN, page.body):
             target = managed_relative(match.group(1).strip()).lstrip("/")
             if target:
                 targets.add(_relevance_canon(target))

@@ -101,6 +101,30 @@ def _look_at_views(vault: Path) -> None:
         thread._condition.notify_all()
 
 
+def _announce_views(store: Path, vault: Path) -> bool:
+    """Tell the store thread, as the service's watcher does, of each view that has another file than the one that it last
+    looked at. Returns whether there was one.
+
+    A view that the thread published last is without its file's identity until then, or it keeps the one of the file before.
+    """
+    from evermatter.collection_store import edit_back, runtime
+
+    with closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=5)) as conn:
+        held = conn.execute("SELECT path, kind, stat_identity FROM projection_state WHERE state = 'current'").fetchall()
+    found = False
+    for path, kind, identity in held:
+        if kind not in edit_back.OBSERVED_KINDS:
+            continue  # the thread never looks at these
+        try:
+            file = (vault / path).stat()
+        except OSError:
+            continue  # a view without a file has none to look at
+        if identity != f"{file.st_dev}:{file.st_ino}:{file.st_size}:{file.st_mtime_ns}":
+            runtime.notify_view_change(vault, path)
+            found = True
+    return found
+
+
 def _owed(store: Path, vault: Path, order: Order) -> dict[str, int]:
     """What the store still has to do, with the vocabulary recovery, whose turn this harness gives."""
     from read_conformance import coordinator
@@ -386,6 +410,8 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
             seconds = time.perf_counter() - started
             await _quiet(camera, store, vault, order)
             if candidate.settled(at, view.before):
+                await _quiet(camera, store, vault, order)
+            if await asyncio.to_thread(_announce_views, store, vault):
                 await _quiet(camera, store, vault, order)
             moved = view.look()
             if checked and (full := checked.look()) != moved:

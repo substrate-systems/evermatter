@@ -4,23 +4,33 @@
 //! keep, a value that Python would convert, and a call that a rule refuses go back to Python before anything is
 //! written. Python also keeps the refused candidate and words the refusal.
 
+mod accumulator;
 mod append;
 mod chain;
+mod change;
+mod create;
 mod dates;
 mod edit;
+mod fields;
+mod governance;
 mod held;
 mod keys;
+mod linked;
+mod links;
 mod plan;
 #[cfg(test)]
 mod proof;
+mod revise;
 mod row;
+mod spans;
+mod tables;
 mod timeline;
+mod totals;
 mod values;
 mod verify;
 mod views;
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
@@ -32,9 +42,9 @@ use crate::fold::Unicode;
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, BadFrame, CollectionShape, RegistrySkew};
-use crate::records::{header_value, Collection, Kept, State};
+use crate::records::{self, Collection, Kept, State};
 use crate::rows::{Layout, Stored};
-use crate::save::plan::{Plan, Turn};
+use crate::save::plan::{Plan, Stage, Turn};
 use crate::save::{terminal, Decision, Refusal, Request};
 use crate::store::Control;
 use crate::yaml::Y;
@@ -42,6 +52,7 @@ use crate::yaml::Y;
 use dates::Dates;
 use held::Held;
 use row::Before;
+use totals::Moved;
 
 /// `records._MAX_WHY_BYTES` and `_MAX_VALUE_BYTES`.
 const MAX_WHY_BYTES: usize = 512;
@@ -54,6 +65,8 @@ const ADVICE_SKIPPED: [&str; 4] = [
     "recurrence",    // it is read from that count
     "capture_sweep", // the pause between saves is in the memory of the serving process
 ];
+/// The field of an answer that all its warnings are in.
+const WARNINGS: &str = "warnings";
 /// `row_binding.ROW_HEAD_MAX_ROWS`: the most rows of a collection that a save reads.
 const MAX_ROWS: usize = 100_000;
 
@@ -101,7 +114,7 @@ struct Target {
     /// The tables of the worker's Python.
     unicode: Unicode,
     audit_head: String,
-    /// `governance.row_metadata` of a row that has no tag, class or sensitivity of its own.
+    /// What the manifest gives every row (`governance.row_metadata`): its projects and its sensitivity classes.
     governance: String,
     /// The pages that show the rows (`summary.page_paths`).
     pages: Vec<String>,
@@ -112,6 +125,9 @@ struct Target {
 type Decided = fn(&Request, &Connection) -> Result<Save, Refusal>;
 
 pub fn add_record(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    if create::is_asked(request) {
+        return create::record(request, store);
+    }
     decide(append::record, request, store)
 }
 
@@ -127,6 +143,10 @@ pub fn edit_plan_item(request: &Request, store: &Connection) -> Result<Decision,
     decide(edit::plan, request, store)
 }
 
+pub fn change_records(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    change::decide(request, store).map(|plan| Decision::Commit(Box::new(plan)))
+}
+
 fn decide(save: Decided, request: &Request, store: &Connection) -> Result<Decision, Refusal> {
     Ok(Decision::Commit(Box::new(save(request, store)?.plan(request))))
 }
@@ -140,6 +160,7 @@ fn stated<T: DeserializeOwned>(request: &Request, name: &str) -> Result<T, Refus
 /// What a call names, beside its own arguments.
 struct Named {
     rules: Rules,
+    links: links::Links,
     target: Target,
     /// The collection as the writer hears it.
     selector: String,
@@ -152,19 +173,22 @@ impl Named {
         let mut state = State::released(&request.state, &request.digests)?;
         let mut rules: Rules = stated(request, "record")?;
         request.agrees(rules.trail.leaves(store)?, "a registry or a manifest that the state was read from changed since")?;
+        let links: links::Rules = stated(request, "links")?;
         if matches!(profile, Profile::Planning) {
-            let plans: plan::Rules = stated(request, "plans")?;
+            let mut plans: plan::Rules = stated(request, "plans")?;
+            plans.roles.clone_from(&links.roles);
             state.file_titles.clone_from(&plans.file_titles);
             rules.plans = Some(plans);
         }
-        let control = Control::new(Instant::now() + Duration::from_millis(request.budget_ms), None);
+        let control = request.control();
         let (found, selector) = state.named(store, &control, collection, profile.name())?;
         // Python answers a call that was served before.
         let served = "SELECT EXISTS(SELECT 1 FROM txns WHERE request_id=?)";
         let is_served: bool = store.query_row(served, [&request.given.request_id], |row| row.get(0))?;
         require(!is_served, ArgsUnported)?;
         let unicode = Unicode::named(&rules.unicode).ok_or_else(|| back(RegistrySkew))?;
-        Ok(Named { rules, target: Target::load(store, found, profile, unicode)?, selector })
+        let links = links::Links::new(links, rules.vault.clone(), &rules.unicode)?;
+        Ok(Named { rules, links, target: Target::load(store, &control, found, profile, unicode)?, selector })
     }
 
     /// The fields that a call gives, laid over the part `name` of the refused row that it goes on from. No field may
@@ -179,8 +203,15 @@ impl Named {
 
     /// The refused `action` that `id` names, if the call names one.
     fn held(&self, store: &Connection, id: Option<&str>, action: &str) -> Result<Option<Held>, Refusal> {
-        id.map(|id| Held::read(store, &self.rules.vault, &self.target, id, action)).transpose()
+        let held = id.map(|id| Held::read(store, &self.rules.vault, &self.target, id)).transpose()?;
+        require(held.as_ref().is_none_or(|held| held.text("action") == Some(action)), ArgsUnported)?;
+        Ok(held)
     }
+}
+
+/// The value of one top-level key of a manifest's header, if it has one.
+fn header_value(manifest: &str, name: &str, control: &Control) -> Result<Option<Y>, Refusal> {
+    records::header_value(manifest, name, control).ok_or_else(|| back(control.refusal(CollectionShape)))
 }
 
 /// `records._validate_why`, and no space at the ends.
@@ -194,12 +225,12 @@ fn is_plain(body: &str) -> bool {
     body.len() <= MAX_BODY_BYTES && !body.contains("<!--")
 }
 
-/// Whether the collection has indexes or totals over its rows, or a change of their layout under way, which Python
-/// carries on with each row.
+/// Whether the collection has totals of a form that this engine does not know, or a change of the layout of its rows under
+/// way, which Python carries on with each row.
 fn is_kept_by_python(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM rollup_definitions WHERE collection_id=?1) \
-         OR EXISTS(SELECT 1 FROM field_span_state WHERE collection_id=?1) \
+        "SELECT EXISTS(SELECT 1 FROM rollup_definitions WHERE collection_id=?1 \
+                       AND json_extract(definition_json,'$.version') IS NOT 1) \
          OR EXISTS(SELECT 1 FROM typed_encoding_mappings WHERE collection_id=?1 AND state='building') \
          OR EXISTS(SELECT 1 FROM query_projection_mappings WHERE collection_id=?1 AND state='building')",
         [id],
@@ -208,7 +239,9 @@ fn is_kept_by_python(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
 }
 
 impl Target {
-    fn load(store: &Connection, found: Collection, profile: Profile, unicode: Unicode) -> Result<Target, Refusal> {
+    fn load(
+        store: &Connection, control: &Control, found: Collection, profile: Profile, unicode: Unicode,
+    ) -> Result<Target, Refusal> {
         require(found.kept == Kept::Summary && matches!(found.stored, Stored::Native(_)), CollectionShape)?;
         let (manifest_version, audit_head, governance, manifest): (i64, Option<String>, String, String) = store.query_row(
             "SELECT c.manifest_version,c.audit_head,m.governance_json,m.manifest_text FROM collections c \
@@ -218,19 +251,14 @@ impl Target {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
         require(!is_kept_by_python(store, &found.id)?, CollectionShape)?;
-        let Some(Some(Y::Int(schema_version))) = header_value(&manifest, "schema_version") else {
+        let Some(Y::Int(schema_version)) = header_value(&manifest, "schema_version", control)? else {
             return Err(back(CollectionShape));
         };
-        let floor = J::from_canonical(&governance).ok_or_else(|| back(CollectionShape))?;
-        let projects = floor.get("projects").cloned().ok_or_else(|| back(CollectionShape))?;
-        require(floor.get("sensitivity").is_none(), CollectionShape)?;
-        let none = || J::Arr(Vec::new());
         Ok(Target {
-            governance: J::obj([("classes", none()), ("projects", projects), ("tags", none())]).canonical(),
-            pages: views::pages(store, &found.id, &found.source, &manifest)?,
-            dates: Dates::declared(&manifest, &found.fields, profile)?,
+            pages: views::pages(store, control, &found.id, &found.source, &manifest)?,
+            dates: Dates::declared(&manifest, control, &found.fields, profile)?,
             audit_head: audit_head.ok_or_else(|| back(CollectionShape))?,
-            profile, manifest_version, schema_version, unicode, found,
+            governance, profile, manifest_version, schema_version, unicode, found,
         })
     }
 
@@ -285,46 +313,67 @@ struct Save {
     request_hash: String,
     transition: String,
     vault: PathBuf,
+    /// The links of the call, which must still name the same pages when the save is stored.
+    links: links::Links,
     /// What the answer says beside the receipt.
     advice: Vec<(String, J)>,
+    /// What gives the collection the fields that the row has and it lacks.
+    revise: Option<revise::Revision>,
+}
+
+/// Who asks for a save, as the row of its transaction says.
+struct Asker {
+    audience: String,
+    request_id: String,
+}
+
+impl Asker {
+    fn of(request: &Request) -> Asker {
+        Asker { audience: request.given.audience.clone(), request_id: request.given.request_id.clone() }
+    }
+}
+
+/// The plan of a save in the collection at `path`, whose rows and whose result `stage` makes. `is_advised` says that
+/// Python would give advice beside it.
+fn planned(request: &Request, operation: &str, path: &str, is_advised: bool, stage: Stage) -> Plan {
+    let given = request.given.clone();
+    let skipped = || J::obj([("advice_skipped", J::Arr(ADVICE_SKIPPED.iter().map(|name| J::str(*name)).collect()))]);
+    Plan {
+        operation: operation.to_owned(),
+        writes: Vec::new(),
+        reads: Vec::new(),
+        relations: None,
+        landings: Vec::new(),
+        entities: "[]".to_owned(),
+        meta: Vec::new(),
+        records: Some(stage),
+        derived: None,
+        collection_free: false,
+        intents: is_advised.then(skipped).into_iter().chain([J::obj([("row_saved", J::str(path))])]).collect(),
+        finish: Box::new(move |committed| {
+            let leaf = &committed.records;
+            let list = |name| leaf.get(name).cloned().unwrap_or_else(|| J::Arr(Vec::new()));
+            let warnings = if let J::Arr(warnings) = list(WARNINGS) { warnings.len() } else { 0 };
+            let marks: &[_] = if is_advised { &[terminal::ADVICE_SKIPPED] } else { &[] };
+            terminal::committed(&given, ("paths", list("affected_paths")), warnings, leaf.clone(), marks)
+        }),
+    }
 }
 
 impl Save {
     fn plan(self, request: &Request) -> Plan {
-        let given = request.given.clone();
-        let collection = J::str(&self.target.found.path);
-        let (operation, actor, id) =
-            (self.operation.to_owned(), request.given.audience.clone(), request.given.request_id.clone());
-        Plan {
-            operation,
-            writes: Vec::new(),
-            reads: Vec::new(),
-            relations: None,
-            landings: Vec::new(),
-            entities: "[]".to_owned(),
-            meta: Vec::new(),
-            records: Some(Box::new(move |tx, turn| self.commit(tx, turn, &actor, &id))),
-            derived: None,
-            collection_free: false,
-            intents: vec![
-                J::obj([("advice_skipped", J::Arr(ADVICE_SKIPPED.iter().map(|name| J::str(*name)).collect()))]),
-                J::obj([("row_saved", collection)]),
-            ],
-            finish: Box::new(move |committed| {
-                let leaf = &committed.records;
-                let list = |name| leaf.get(name).cloned().unwrap_or_else(|| J::Arr(Vec::new()));
-                let warnings = if let J::Arr(warnings) = list("warnings") { warnings.len() } else { 0 };
-                let marks = [terminal::ADVICE_SKIPPED];
-                terminal::committed(&given, ("paths", list("affected_paths")), warnings, leaf.clone(), &marks)
-            }),
-        }
+        let (asker, operation, path) = (Asker::of(request), self.operation, self.target.found.path.clone());
+        planned(request, operation, &path, true, Box::new(move |tx, turn| self.commit(tx, turn, &asker)))
     }
 
     /// Store the version and its link in the chain, and give the result that the caller of the leaf gets
     /// (`records._result`).
-    fn commit(self, tx: &Connection, turn: &Turn, actor: &str, request_id: &str) -> Result<J, Refusal> {
+    fn commit(mut self, tx: &Connection, turn: &Turn, asker: &Asker) -> Result<J, Refusal> {
+        if let Some(revision) = self.revise.take() {
+            revision.commit(tx, turn.at_ns, asker, &mut self)?;
+        }
         let target = &self.target;
-        if !target.stands(tx)? {
+        if !target.stands(tx)? || !self.links.stand(tx) {
             return Err(Refusal::Conflict);
         }
         let id = &target.found.id;
@@ -345,9 +394,8 @@ impl Save {
             operation: self.operation,
             transition: &self.transition,
             at: &at,
-            actor,
+            asker,
             why: &self.why,
-            request_id,
             request_hash: &self.request_hash,
             effects: J::obj([
                 ("key", J::str(&self.key)), ("payload_hash", J::str(payload)), ("sources", J::Arr(Vec::new())),
@@ -357,43 +405,32 @@ impl Save {
         };
         let link = entry.link(tx)?;
         let row = version.store(tx, link.id)?;
+        let previous = version.replaced().map(|before| before.values.as_slice());
+        totals::maintain(tx, target, Moved { row, key: version.key, values: Some(version.values), previous })?;
+        links::maintain(tx, &self, row)?;
         self.time.store(tx, link.id, row, version.number())?;
         target.dates.as_ref().map_or(Ok(()), |dates| dates.maintain(tx, id, &target.found.fields, row, &self.values))?;
         self.held.as_ref().map_or(Ok(()), |(held, token)| held.release(tx, token))?;
         views::queue(tx, &self.vault, target)?;
         entry.advance(tx, &link)?;
 
-        let item = |version, payload: &str| J::Str(chain::item(id, &self.key, version, payload));
-        let is_plan = target.profile == Profile::Planning;
-        let (mark, name, key) = if is_plan {
-            ("_plan_receipt", "exomem.planning-mutation", "plan_id")
-        } else {
-            ("_record_receipt", "exomem.records-mutation", "item_key")
-        };
-        let mut result = vec![
-            (mark, J::str(name)),
-            ("receipt_version", J::Int(1)),
-            ("operation", J::str(if is_plan { plan::operation(self.operation) } else { self.operation })),
-            ("collection_id", J::str(id)),
-            (key, J::str(&self.key)),
-            ("before_item_hash", self.before.as_ref().map_or(J::Null, |before| item(before.version, &before.payload))),
-            ("after_item_hash", item(version.number(), payload)),
-            ("before_container_hash", J::str(&target.found.snapshot)),
-            ("after_container_hash", J::Str(chain::container(id, target.found.revision + 1, &link.event))),
-            ("affected_paths", J::Arr(target.pages.iter().map(J::str).collect())),
-            // An edit says what it made in the hash of the item alone.
-            ("payload_hash", if self.before.is_none() { J::str(payload) } else { J::Null }),
-            ("outcome", J::str("committed")),
-            ("audit_correlation", J::str(&self.transition)),
-        ];
-        if !is_plan {
+        let replaced = version.replaced().map(|before| (before.version, before.payload.as_str()));
+        let mut result = entry.receipt(&link, &self.key, replaced, Some((version.number(), payload)));
+        if target.profile == Profile::Records {
             result.push(("timeline", self.time.receipt(&self.transition, &at)));
         }
         entry.insert(tx, &link, &object(result.clone()))?;
+        spans::maintain(tx, target, row)?;
         verify::newest(tx, target)?;
         // The pages that show the row are rendered after the save.
-        result.push(("warnings", J::Arr(vec![J::str("projection_pending")])));
-        result.extend(self.advice.iter().map(|(name, advice)| (name.as_str(), advice.clone())));
+        let mut warnings = vec![J::str("projection_pending")];
+        let is_warning = |(name, _): &&(String, J)| name == WARNINGS;
+        for (_, more) in self.advice.iter().filter(is_warning) {
+            if let J::Arr(more) = more { warnings.extend(more.iter().cloned()) }
+        }
+        result.push((WARNINGS, J::Arr(warnings)));
+        let others = self.advice.iter().filter(|advice| !is_warning(advice));
+        result.extend(others.map(|(name, advice)| (name.as_str(), advice.clone())));
         Ok(object(result))
     }
 }

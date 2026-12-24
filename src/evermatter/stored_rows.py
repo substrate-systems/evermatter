@@ -335,7 +335,8 @@ def unproved(twin: Twin, reply: Any, *, claims: bool) -> list[Diff]:
     """What the twin's own store does not prove of its step. Judged on Python too, which must pass it.
 
     A reply that says saved is proved by a name or a hash in it that the step stored: a record's transition, or a page
-    or an original that a new audit row and the stored bytes agree on. A reply that says the save was there already
+    or an original that a new audit row and the stored bytes agree on. The page of a refused row that is gone proves
+    that it was discarded, of which no history tells. A reply that says the save was there already
     (`idempotent`) is proved by a page that it names and that the store holds.
     """
     found = []
@@ -363,6 +364,8 @@ def unproved(twin: Twin, reply: Any, *, claims: bool) -> list[Diff]:
             marks |= {named["transition_id"], named["store_head_hash"]}
         elif before is None and address.table == "audit_effects":
             marks |= {str(named["item_key"]), str(named["hash_after"])}
+        elif before is not None and row is None and address.table == "held_candidates":
+            marks.add(twin.named(address, before)["view_path"])
     for path, page in sorted(pages.items()):
         if page and hashlib.sha256(page["body"]).hexdigest() != page["sha256"]:
             found.append(Diff(UNPROVED, f"the bytes of {show(path)} do not have the hash that is stored for them"))

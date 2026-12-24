@@ -851,6 +851,7 @@ def drain(
     root = Path(root)
     result = Drained()
     yielded = taken = made_way = False
+    started = time.monotonic()
     kept = math.inf if deadline is None else -math.inf if whole_through is None else whole_through
     with _UNADVANCED_LOCK:
         _OWED.pop(root, None)
@@ -916,6 +917,9 @@ def drain(
     else:
         due_now = _owe_remaining(root, writer, stopped=result.stopped)
     result.cut = due_now and deadline is not None and (yielded or time.monotonic() >= deadline)
+    if result.batches or result.catalogue_seconds:  # A turn that found nothing to do says nothing.
+        log.info("a derivation drain of %d batches took %.2f s, %.2f s of it in the catalogue fold",
+                 result.batches, time.monotonic() - started, result.catalogue_seconds)
     if result.batches:
         from .. import working_set_runtime
 

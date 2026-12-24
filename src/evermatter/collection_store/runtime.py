@@ -27,9 +27,10 @@ from contextlib import (
     nullcontext,
     suppress,
 )
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from .. import (
     call_spans,
@@ -1857,6 +1858,11 @@ def _pack_route(root):
     return Routed(server, proof)
 
 
+#: What decides an owned page in a process that serves no store: the read door's own reader of the store's last commit,
+#: with ``read_beside`` and ``missed_read`` of a ``StoreServer`` (``read_door_serve._owned_pages``).
+READER_BESIDE: ContextVar[Any] = ContextVar("reader_beside", default=None)
+
+
 def projection_route(vault_root, path):
     """Route only canonically owned paths; a view never substitutes for an unavailable store."""
     import os
@@ -1883,7 +1889,7 @@ def projection_route(vault_root, path):
     entry = ownership.owned(root, path)
     if entry is None:
         return None
-    server = _server(root)
+    server = _server(root) or READER_BESIDE.get()
     if server is None:
         raise OpError("COLLECTION_STORE_UNAVAILABLE", "canonical projections require the serving collection store")
     return server
@@ -2163,6 +2169,14 @@ def on_store_thread(vault_root) -> bool:
     before it takes a request, one slice at a time (``StoreServer._derive_owed``). A plain dict read."""
     server = _SERVERS.get(Path(vault_root).resolve())
     return server is not None and server.thread is threading.current_thread()
+
+
+def between_turns(vault_root) -> bool:
+    """Whether the store thread of ``vault_root`` runs no request and no tick now, so that each commit of this process
+    that a reader could see before this call has ended its turn, with what the turn does after its commit. Of a save
+    core's commit it says nothing (`foreign_commits.unoffered`). A plain dict read."""
+    server = _SERVERS.get(Path(vault_root).resolve())
+    return server is not None and (server._occupant is None or server._occupant is _IDLE)
 
 
 #: The process's arm of the S1 switch, pinned by its first read (``worker_writes_enabled``).
@@ -4228,11 +4242,14 @@ class StoreServer:
             # The due items first: the look counts its commits as offered, so nothing may fail before they are.
             paths, rows, points = owed
             pages = [path for path in paths if vault_ownership.is_markdown(path)]
-            due_state.refresh_after_writes(self.root, [due_state.PageWrite(path) for path in pages], points=points)
-            semantic_writes.follow_observations(self.root, pages, points=points)
-            # Off the S1 arm the step reads the rows here, where no request has bound the store.
-            with nullcontext() if not rows or worker_writes_enabled() else preview_store(self.root, self.runtime):
-                due_state.refresh_after_rows(self.root, rows, points=points)
+            try:
+                due_state.refresh_after_writes(self.root, [due_state.PageWrite(path) for path in pages], points=points)
+                semantic_writes.follow_observations(self.root, pages, points=points)
+                # Off the S1 arm the step reads the rows here, where no request has bound the store.
+                with nullcontext() if not rows or worker_writes_enabled() else preview_store(self.root, self.runtime):
+                    due_state.refresh_after_rows(self.root, rows, points=points)
+            finally:
+                foreign_commits.offered(self.root)
             if self.runtime._publisher is not None:
                 self.runtime._publisher.note_commit()
             # The audit log owes the embeddings; this only ends the drain's idle wait.

@@ -1,14 +1,14 @@
 //! What Planning rules on beyond the schema of a collection (`planning.normalize_item`, `validate_hierarchy`).
 //!
 //! An item passes here only where Python would store it. A call that a rule refuses goes back, and Python says which
-//! rule it was. So do an area and the parts of an item that link to other pages, which have rules of their own.
+//! rule it was. So does an area, which has rules of its own.
 
 use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::Connection;
 use serde::Deserialize;
 
-use super::{Target, MAX_ROWS};
+use super::{linked, Target, MAX_ROWS};
 use crate::calendar::iso_date;
 use crate::cells::Memo;
 use crate::json::J;
@@ -33,8 +33,6 @@ const AREA: &str = "area";
 /// The lifecycle of an item that is not archived (`planning._LIFECYCLES`).
 const ACTIVE: &str = "active";
 const RESULTS: &str = "results";
-/// The fields that link to other pages or are read as commands. Python checks a new value of one.
-const LINKING: [&str; 5] = ["tags", "progress_evidence", "execution", "motivation", RESULTS];
 /// What the hierarchy reads of an item.
 const PLACE: [&str; 5] = [KIND, LIFECYCLE, COMMITMENT, PARENT, AREA];
 
@@ -67,6 +65,9 @@ pub struct Rules {
     /// The statuses of a finished item, and what the answer says of one that links no result.
     done: Vec<String>,
     no_result: BTreeMap<String, String>,
+    /// `state.links.roles`.
+    #[serde(skip)]
+    pub roles: Vec<String>,
 }
 
 /// The lifecycles, commitments and horizons that go with a status.
@@ -133,7 +134,7 @@ impl Rules {
             // An item keeps a value that the registry has given up.
             require(value(values, name).is_none() || is_kept(name) || is_one_of(allowed, text(values, name)), ArgsUnported)?;
         }
-        require(LINKING.iter().all(|name| value(values, name).is_none() || is_kept(name)), ArgsUnported)?;
+        linked::check(&target.found.fields, &self.roles, before.map(Vec::as_slice), values)?;
 
         let standing = text(values, STATUS).and_then(|status| self.standings.get(status)).ok_or_else(|| back(ArgsUnported))?;
         let stands = is_one_of(&standing.lifecycle, text(values, LIFECYCLE))

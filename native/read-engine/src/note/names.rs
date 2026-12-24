@@ -71,9 +71,14 @@ impl<'a> Resolver<'a> {
     }
 
     fn settled_id(&self, path: &str) -> Result<Option<String>, Refusal> {
-        let id = self.store.query_row("SELECT exomem_id FROM identities WHERE path = ?", [path], |row| row.get(0));
-        Ok(id.optional()?.flatten())
+        id_at(self.store, path)
     }
+}
+
+/// The id of the page at `path`.
+pub fn id_at(store: &Connection, path: &str) -> Result<Option<String>, Refusal> {
+    let id = store.query_row("SELECT exomem_id FROM identities WHERE path = ?", [path], |row| row.get(0));
+    Ok(id.optional()?.flatten())
 }
 
 /// The path and the id of the page that a memory reference names. None for a text that is none.

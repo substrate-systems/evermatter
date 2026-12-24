@@ -1,17 +1,18 @@
-//! The net under a save of a row.
+//! The net under a save of a row, and under the transaction of a manifest that comes before it in the same commit.
 //!
-//! Before the commit, the new transaction and its links to the last one are read again from what is stored, by the rules
-//! of Python's verifier (`collection_store.history.verify`). Only then does the collection's mark move. Nothing here
-//! calls the code that wrote the rows or takes a value from it. A fault there gives two hashes that differ, the save
-//! rolls back, and Python serves it.
+//! Before the commit, each transaction after the mark of the collection and its links are read again from what is stored,
+//! by the rules of Python's verifier (`collection_store.history.verify`). Only then does the mark move. Nothing here calls
+//! the code that wrote the rows or takes a value from it. A fault there gives two hashes that differ, the save rolls back,
+//! and Python serves it.
 //!
 //! Two things are not proven here. Both sides share the decoder of a row with its memo (`cells::Memo`), the JSON text
 //! (`J::canonical`), `sha256` and `fold::Unicode`: a fault in one of these is in both hashes, and only the comparison with
-//! Python finds it (`native/test_record_save_history.py`). And an older transaction is not read again. A Python that has
-//! just started verifies from the first one and refuses a collection with damage there; the daily audit finds it.
+//! Python finds it (`native/test_record_save_history.py`). And what lies before the mark is taken as proven, as by a handle
+//! of Python that is open. A Python that has just started verifies from the first transaction and refuses a collection
+//! with damage there; the daily audit finds it.
 
 use rusqlite::types::ValueRef;
-use rusqlite::{params, Connection, Params};
+use rusqlite::{params, Connection, OptionalExtension, Params};
 
 use super::{row, Target};
 use crate::cells::Memo;
@@ -31,14 +32,15 @@ const SAID: [&str; 12] = [
 const POINT: [&str; 5] = ["field", "placement", "effective_at", "value_json", "corrects"];
 
 /// The one transaction after the mark, with its manifest, the last one before it that moved the collection, the one
-/// before it in the store, and the head that the store records.
+/// before it in the store, and the head that the store records. A new collection has no mark.
 const NEWEST: &str = "SELECT t.*,m.manifest_hash,\
     (SELECT value FROM store_meta WHERE key='store_id') AS store_id,\
     (SELECT value FROM store_meta WHERE key='store_head_hash') AS recorded_head,\
     (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key='commit_seq') AS recorded_seq,\
     (SELECT p.store_head_hash FROM txns p WHERE p.commit_seq=t.commit_seq-1) AS head_before,\
-    l.event_hash AS last_event,l.generation_after AS last_generation \
-    FROM collections c JOIN txns t ON t.collection_id=c.collection_id AND t.txn_id>c.verified_through_txn \
+    l.event_hash AS last_event,COALESCE(l.generation_after,0) AS last_generation \
+    FROM collections c JOIN txns t ON t.collection_id=c.collection_id \
+    AND t.txn_id>COALESCE(c.verified_through_txn,0) \
     LEFT JOIN collection_manifests m ON m.collection_id=t.collection_id AND m.manifest_version=t.manifest_version_after \
     LEFT JOIN txns l ON l.txn_id=(SELECT MAX(b.txn_id) FROM txns b WHERE b.collection_id=t.collection_id \
     AND b.txn_id<t.txn_id AND b.generation_after!=b.generation_before) \
@@ -55,43 +57,39 @@ const EFFECTS: &str = "SELECT e.ordinal,e.row_id,e.item_key,e.version_after,e.ha
     LEFT JOIN version_identity v ON v.row_id=e.row_id AND v.row_version=e.version_after \
     LEFT JOIN version_identity p ON p.row_id=e.row_id AND p.row_version=e.version_before WHERE e.txn_id=?";
 
-/// Prove the transaction that this save added to the collection, and move the collection's mark to it.
+/// The row that a transaction took back, the version that it ended, and whether the effect is bound to both
+/// (`history._retract_material`).
+const RETRACTED: &str = "SELECT e.item_key AS key,e.version_before AS retracted_version,e.hash_before AS payload_hash,\
+    e.effect IS 'retract' AND e.version_after IS NULL AND e.hash_after IS NULL AND i.collection_id IS t.collection_id \
+    AND i.item_key IS e.item_key AND i.row_version IS e.version_before AND i.retracted_txn IS e.txn_id \
+    AND i.natural_key IS NULL AND p.payload_hash IS e.hash_before AS is_bound \
+    FROM audit_effects e JOIN txns t ON t.txn_id=e.txn_id LEFT JOIN item_rows i ON i.row_id=e.row_id \
+    LEFT JOIN version_identity p ON p.row_id=e.row_id AND p.row_version=e.version_before WHERE e.txn_id=?";
+
+/// Prove the transaction of a row that this save added to the collection, and move the collection's mark to it.
 pub fn newest(tx: &Connection, target: &Target) -> Result<(), Refusal> {
-    let id = &target.found.id;
+    prove(tx, &target.found.id, Some(target))
+}
+
+/// The same for the transaction that stored a manifest of the collection `id`: its first one, or a revision.
+pub fn manifest(tx: &Connection, id: &str) -> Result<(), Refusal> {
+    prove(tx, id, None)
+}
+
+fn prove(tx: &Connection, id: &str, target: Option<&Target>) -> Result<(), Refusal> {
     let found = rows(tx, NEWEST, [id])?;
     let [txn] = found.as_slice() else { return Err(back(StoreError)) };
     let number = whole(txn, "txn_id")?;
-    require(txn.get("event_version") == Some(&J::Int(2)), StoreError)?;
-
-    let found = rows(tx, EFFECTS, [number])?;
-    let [effect] = found.as_slice() else { return Err(back(StoreError)) };
-    let (row, version) = (whole(effect, "row_id")?, whole(effect, "version_after")?);
-    let payload = payload(tx, target, effect, row, version)?;
-    require(effect.get("is_bound") == Some(&J::Int(1)) && effect.get("hash_after") == Some(&payload), StoreError)?;
-    let cites = "SELECT EXISTS(SELECT 1 FROM version_source_bindings WHERE auth_txn_id=?)";
-    require(!tx.query_row(cites, [number], |row| row.get::<_, bool>(0))?, StoreError)?;
-    let sources = rows(tx, "SELECT source_ref FROM item_sources WHERE row_id=? AND row_version=? ORDER BY ordinal", [row, version])?;
-
+    let is_retraction = txn.get("operation") == Some(&J::str("retract"));
     let mut event = picked(txn, &SAID);
-    event.extend([
-        ("effects".to_owned(), J::obj([
-            ("key", part(effect, "item_key")),
-            ("payload_hash", payload),
-            ("sources", J::Arr(sources.iter().map(|source| part(source, "source_ref")).collect())),
-        ])),
-        ("store_id".to_owned(), part(txn, "store_id")),
-        ("source_bindings".to_owned(), J::Arr(Vec::new())),
-        ("source_completeness".to_owned(), J::Arr(vec![J::obj([
-            ("effect_ordinal", part(effect, "ordinal")), ("current", flag(effect, "current")), ("prior", flag(effect, "prior")),
-        ])])),
-    ]);
-    let timeline = timeline(tx, number, effect, row, version)?;
-    if part(txn, "timeline_version") != J::Null {
-        event.push(("timeline".to_owned(), J::Arr(timeline)));
-    } else {
-        require(timeline.is_empty(), StoreError)?;
-    }
-    let event = digest("exomem-collection-event:v2", &J::Obj(event).canonical());
+    let (form, more) = match target {
+        None => (1, revised(tx, id, txn, number)?),
+        Some(_) if is_retraction => (1, retracted(tx, txn, number)?),
+        Some(target) => (2, written(tx, target, txn, number)?),
+    };
+    event.extend(more);
+    require(txn.get("event_version") == Some(&J::Int(form)), StoreError)?;
+    let event = digest(&format!("exomem-collection-event:v{form}"), &J::Obj(event).canonical());
     require(txn.get("event_hash") == Some(&J::str(&event)), StoreError)?;
 
     let (seq, generation) = (whole(txn, "commit_seq")?, whole(txn, "generation_before")?);
@@ -109,6 +107,61 @@ pub fn newest(tx: &Connection, target: &Target) -> Result<(), Refusal> {
         params![number, id, event, generation + 1, whole(txn, "manifest_version_after")?],
     )?;
     require(moved == 1, StoreError)
+}
+
+/// What the event of a transaction says that stored a manifest. Its hash must be that of the stored text.
+fn revised(tx: &Connection, id: &str, txn: &J, number: i64) -> Result<Vec<(String, J)>, Refusal> {
+    let version = whole(txn, "manifest_version_after")?;
+    let before = match part(txn, "manifest_version_before") {
+        J::Null => 0,
+        _ => whole(txn, "manifest_version_before")?,
+    };
+    let stored = "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=? AND txn_id=?";
+    let text: Option<String> = tx.query_row(stored, params![id, version, number], |row| row.get(0)).optional()?;
+    let hash = text.map(|text| J::Str(hex_digest(text.as_bytes())));
+    require(hash.is_some() && hash.as_ref() == txn.get("manifest_hash") && version == before + 1, StoreError)?;
+    require(part(txn, "timeline_version") == J::Null, StoreError)?;
+    Ok(vec![("effects".to_owned(), J::Null)])
+}
+
+/// What the event of a transaction says that took a row back. It wrote no version and says nothing of its time.
+fn retracted(tx: &Connection, txn: &J, number: i64) -> Result<Vec<(String, J)>, Refusal> {
+    let found = rows(tx, RETRACTED, [number])?;
+    let [effect] = found.as_slice() else { return Err(back(StoreError)) };
+    require(effect.get("is_bound") == Some(&J::Int(1)) && part(txn, "timeline_version") == J::Null, StoreError)?;
+    Ok(vec![("effects".to_owned(), J::Obj(picked(effect, &["key", "retracted_version", "payload_hash"])))])
+}
+
+/// What the event of a transaction says that wrote the version of a row.
+fn written(tx: &Connection, target: &Target, txn: &J, number: i64) -> Result<Vec<(String, J)>, Refusal> {
+    let found = rows(tx, EFFECTS, [number])?;
+    let [effect] = found.as_slice() else { return Err(back(StoreError)) };
+    let (row, version) = (whole(effect, "row_id")?, whole(effect, "version_after")?);
+    let payload = payload(tx, target, effect, row, version)?;
+    require(effect.get("is_bound") == Some(&J::Int(1)) && effect.get("hash_after") == Some(&payload), StoreError)?;
+    let cites = "SELECT EXISTS(SELECT 1 FROM version_source_bindings WHERE auth_txn_id=?)";
+    require(!tx.query_row(cites, [number], |row| row.get::<_, bool>(0))?, StoreError)?;
+    let sources = rows(tx, "SELECT source_ref FROM item_sources WHERE row_id=? AND row_version=? ORDER BY ordinal", [row, version])?;
+
+    let mut said = vec![
+        ("effects".to_owned(), J::obj([
+            ("key", part(effect, "item_key")),
+            ("payload_hash", payload),
+            ("sources", J::Arr(sources.iter().map(|source| part(source, "source_ref")).collect())),
+        ])),
+        ("store_id".to_owned(), part(txn, "store_id")),
+        ("source_bindings".to_owned(), J::Arr(Vec::new())),
+        ("source_completeness".to_owned(), J::Arr(vec![J::obj([
+            ("effect_ordinal", part(effect, "ordinal")), ("current", flag(effect, "current")), ("prior", flag(effect, "prior")),
+        ])])),
+    ];
+    let timeline = timeline(tx, number, effect, row, version)?;
+    if part(txn, "timeline_version") != J::Null {
+        said.push(("timeline".to_owned(), J::Arr(timeline)));
+    } else {
+        require(timeline.is_empty(), StoreError)?;
+    }
+    Ok(said)
 }
 
 /// The hash of the stored version that an effect names (`tokens.payload_hash`).

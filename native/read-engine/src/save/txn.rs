@@ -41,6 +41,9 @@ const KEPT_ROWS: [(&str, i64); 2] = [(rows::OUTCOME, 6_000), (rows::RESULT, 600)
 /// `schema.SCHEMA_VERSION`: the store whose rows this engine writes. A test compares the two.
 pub const STORE_SCHEMA: &str = "25";
 
+/// The operation of the frame that asks the worker, and of the one that answers.
+pub const CONFIRM: &str = "confirm";
+
 /// Ask the worker one question inside the transaction. None when it does not answer until then, or is gone.
 pub type Ask<'a> = dyn Fn(&Value, Instant) -> Option<Map<String, Value>> + 'a;
 
@@ -344,7 +347,7 @@ fn confirmed(order: &Order, grant: &Grant, until: Instant) -> Result<(), Refusal
         return Ok(());
     }
     let question = json!({
-        "id": order.id, "op": "confirm", "token": order.token.as_str(), "fencing_token": grant.fencing_token,
+        "id": order.id, "op": CONFIRM, "token": order.token.as_str(), "fencing_token": grant.fencing_token,
     });
     let answer = (order.ask)(&question, until).ok_or(Reason::Deadline)?;
     let is_same = ["id", "op", "token"].iter().all(|field| answer.get(*field) == question.get(*field));

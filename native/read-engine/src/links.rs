@@ -11,8 +11,8 @@ use crate::fold::is_space;
 use crate::json::J;
 use crate::read;
 
-/// `context_refs.SCHEMES`. A row shows the last one.
-const SCHEMES: [&str; 2] = ["exomem://", "evermatter://"];
+/// `context_refs.SCHEMES`. A store keeps a reference in the first one, and a row shows the last one.
+pub(crate) const SCHEMES: [&str; 2] = ["exomem://", "evermatter://"];
 /// `memory_refs.NAMESPACE`.
 const PAGE: &str = "memory/";
 /// `structured_collections.parse_row_ref`: the namespace of a row's reference, and the collection type of its row.
@@ -72,13 +72,26 @@ impl Links {
     }
 }
 
-/// `context_refs.emitted`.
-fn emitted(text: &str) -> String {
-    let rest = SCHEMES.iter().find_map(|scheme| {
+/// What follows the scheme of a reference, whose letters may have any case (`context_refs.parse_ref`).
+pub(crate) fn unschemed(text: &str) -> Option<&str> {
+    SCHEMES.iter().find_map(|scheme| {
         let (head, rest) = text.split_at_checked(scheme.len())?;
         head.eq_ignore_ascii_case(scheme).then_some(rest)
-    });
-    rest.map_or_else(|| text.to_owned(), |rest| format!("{}{rest}", SCHEMES[1]))
+    })
+}
+
+/// `context_refs.emitted`.
+pub(crate) fn emitted(text: &str) -> String {
+    spelled(text, SCHEMES[1])
+}
+
+/// `context_refs.stored`: a reference as the store keeps it, and any other text as it is.
+pub(crate) fn stored(text: &str) -> String {
+    spelled(text, SCHEMES[0])
+}
+
+fn spelled(text: &str, scheme: &str) -> String {
+    unschemed(text).map_or_else(|| text.to_owned(), |rest| format!("{scheme}{rest}"))
 }
 
 impl Targets<'_> {
@@ -220,8 +233,8 @@ pub(crate) fn row_ref(profile: &str, collection: &str, key: &str) -> Option<Stri
     read::canonical_uuid(collection).then(|| format!("{}{namespace}{collection}/{}", SCHEMES[1], quoted(key)))
 }
 
-/// A row's key as its reference spells it (`urllib.parse.quote(key, safe="")`).
-fn quoted(key: &str) -> String {
+/// A row's key or a unit's name as its reference spells it (`urllib.parse.quote(key, safe="")`).
+pub(crate) fn quoted(key: &str) -> String {
     key.bytes()
         .map(|byte| match byte {
             b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'.' | b'-' | b'~' => char::from(byte).to_string(),

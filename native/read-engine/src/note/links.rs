@@ -75,7 +75,7 @@ pub fn shown_as(path: &str, names: &Names, layout: &Layout, editor: &Editor) -> 
 }
 
 /// Python's `repr` of a text. A character that it may escape gives the call back.
-pub(super) fn repr(text: &str) -> Result<String, Refusal> {
+pub(crate) fn repr(text: &str) -> Result<String, Refusal> {
     let quote = if text.contains('\'') && !text.contains('"') { '"' } else { '\'' };
     let mut out = String::from(quote);
     for c in text.chars() {

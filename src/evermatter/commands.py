@@ -2922,6 +2922,65 @@ def _reads_one_store_snapshot(operation: _Tool) -> _Tool:
     return cast(_Tool, run)
 
 
+def _search_pack(
+    vault_root: Path,
+    hits: list[Any],
+    *,
+    graph_enrich: bool = False,
+    purpose: str | None = None,
+    timings: find_types.FindTimings | None = None,
+    release: egress_module.AnnotatedHits | None = None,
+    dimension_groups: list[dict] | None = None,
+) -> dict | None:
+    """The context pack of a search's released hits, or None when the request's budget cannot pay for it."""
+    active_budget = request_budget_module.current()
+    # Two decisions, one point. `graph_enrich` runs only inside the pack, so
+    # what has to be left on the clock to start it is the pack's reserve
+    # plus its own — checking it against its reserve alone would admit an
+    # enrichment the pack it rides in cannot pay for.
+    if active_budget is not None and not active_budget.can_afford(
+        request_budget_module.PACK_RESERVE_SECONDS
+    ):
+        active_budget.note_skipped("pack")
+        if graph_enrich:
+            # It cannot run without the pack it rides in, so reporting it
+            # as having run would be a lie the caller cannot check.
+            active_budget.note_skipped("graph_enrich")
+        return None
+    if (
+        graph_enrich
+        and active_budget is not None
+        and not active_budget.can_afford(
+            request_budget_module.PACK_RESERVE_SECONDS
+            + request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS
+        )
+    ):
+        active_budget.note_skipped("graph_enrich")
+        graph_enrich = False
+    # One resolver for the assembler and the release gate, so a page is decided once.
+    strip_for = egress_module.release_strip_resolver(vault_root, purpose=purpose)
+    with find_module._span(timings, "pack"):
+        pack_obj = context_pack_module.assemble_pack(
+            vault_root,
+            hits,
+            graph_enrich=graph_enrich,
+            deadline=None if active_budget is None else active_budget.deadline,
+            graph_enrich_reserve_seconds=request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS,
+            timings=timings,
+            purpose=purpose,
+            strip_for=strip_for,
+            dimension_groups=dimension_groups,
+        )
+        truncation = pack_obj.get("truncation") or []
+        if active_budget is not None and context_pack_module.DEADLINE_TRUNCATION in truncation:
+            active_budget.note_truncated("pack")
+        if active_budget is not None and context_pack_module.GRAPH_ENRICH_BUDGET_SKIP in truncation:
+            active_budget.note_skipped("graph_enrich")
+        if release is not None and release.active:
+            pack_obj = egress_module.annotate_pack(pack_obj, release, strip_for=strip_for)
+    return pack_obj
+
+
 @_reads_one_store_snapshot
 @companions.request_byte_proofs()
 def op_find(
@@ -3447,6 +3506,8 @@ def op_find(
         with find_module._span(timings, "release_gate"):
             release = egress_module.annotate_hits(vault_root, hits, limit=limit, purpose=purpose)
             hits = release.hits
+            for withheld_path in release.withheld_paths:
+                read_door_module.left_to_record(read_door_module.WITHHELD, path=withheld_path)
             # Per reader, on the released copies only, never on a cached candidate. Each pointer passes
             # its own release check, so a refused picture drops alone and the hit keeps its content.
             try:
@@ -3488,58 +3549,11 @@ def op_find(
                     )
                 except Exception:  # noqa: BLE001 - optional enrichment soft-fails
                     referents = None
-    pack_obj: dict | None = None
     active_budget = request_budget_module.current()
-    if pack:
-        # Two decisions, one point. `graph_enrich` runs only inside the pack, so
-        # what has to be left on the clock to start it is the pack's reserve
-        # plus its own — checking it against its reserve alone would admit an
-        # enrichment the pack it rides in cannot pay for.
-        if active_budget is not None and not active_budget.can_afford(
-            request_budget_module.PACK_RESERVE_SECONDS
-        ):
-            active_budget.note_skipped("pack")
-            if graph_enrich:
-                # It cannot run without the pack it rides in, so reporting it
-                # as having run would be a lie the caller cannot check.
-                active_budget.note_skipped("graph_enrich")
-        else:
-            if (
-                graph_enrich
-                and active_budget is not None
-                and not active_budget.can_afford(
-                    request_budget_module.PACK_RESERVE_SECONDS
-                    + request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS
-                )
-            ):
-                active_budget.note_skipped("graph_enrich")
-                graph_enrich = False
-            # One resolver for the assembler and the release gate, so a page is decided once.
-            strip_for = egress_module.release_strip_resolver(vault_root, purpose=purpose)
-            with find_module._span(timings, "pack"):
-                pack_obj = context_pack_module.assemble_pack(
-                    vault_root,
-                    hits,
-                    graph_enrich=graph_enrich,
-                    deadline=None if active_budget is None else active_budget.deadline,
-                    graph_enrich_reserve_seconds=request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS,
-                    timings=timings,
-                    purpose=purpose,
-                    strip_for=strip_for,
-                    dimension_groups=group_blocks,
-                )
-                if active_budget is not None and context_pack_module.DEADLINE_TRUNCATION in (
-                    pack_obj.get("truncation") or []
-                ):
-                    active_budget.note_truncated("pack")
-                if active_budget is not None and context_pack_module.GRAPH_ENRICH_BUDGET_SKIP in (
-                    pack_obj.get("truncation") or []
-                ):
-                    active_budget.note_skipped("graph_enrich")
-                if release.active:
-                    pack_obj = egress_module.annotate_pack(
-                        pack_obj, release, strip_for=strip_for
-                    )
+    pack_obj = _search_pack(
+        vault_root, hits, graph_enrich=graph_enrich, purpose=purpose, timings=timings, release=release,
+        dimension_groups=group_blocks,
+    ) if pack else None
     with find_module._span(timings, "serialize"):
         # `project` is the ONLY serializer to a wire dict (design D3): the raw
         # `Hit.as_dict`/`as_compact_dict` calls that used to sit here are gone
@@ -7907,10 +7921,11 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         else hit
         for hit in envelope.pop("hits", ())
     ]
+    partial = _search_notice(envelope)
+    if partial:
+        read_door_module.left_to_record(read_door_module.CUT_SEARCH)
     # A store-mode vault's registry notice (``op_find``) says another thing: both sentences stay.
-    notice = " ".join(
-        sentence for sentence in (_search_notice(envelope), envelope.pop("notice", None)) if sentence
-    ) or None
+    notice = " ".join(sentence for sentence in (partial, envelope.pop("notice", None)) if sentence) or None
     dimension_check = envelope.get("dimension_check")
     # Read before the internals leave the envelope: stored pages are still being re-read during a parser pass.
     during_parser_pass = PARSER_PASS_LANE in (envelope.get("degraded") or ())
@@ -7949,6 +7964,27 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     if notice is not None:
         reply["notice"] = notice
     return reply
+
+
+@_reads_one_store_snapshot
+def deep_engine_reply(
+    vault_root: Path, reply: Mapping[str, Any], paths: Sequence[str], *, purpose: str | None = None
+) -> dict:
+    """The read engine's reply to a search, with the pack that `deep` adds to it.
+
+    The engine finds the same hits without `deep`, and the worker builds their pack as it does for its own search.
+    `paths` are the pages of the hits that the door released, in their order: a compact hit does not say its own.
+    """
+    hits = [
+        find_types.Hit(path=path, type=None, scope=None, title="", updated="", excerpt="") for path in paths
+    ]
+    envelope = {"hits": reply["hits"], "pack": _search_pack(vault_root, hits, purpose=purpose)}
+    active_budget = request_budget_module.current()
+    envelope |= {name: reply[name] for name in ("referents", "notice") if name in reply}
+    if block := None if active_budget is None else active_budget.as_response_block():
+        envelope["budget"] = block
+    shaped = _agent_search_reply(envelope, internals=False)
+    return {**shaped, **({"next_action": reply["next_action"]} if "next_action" in reply else {})}
 
 
 #: Bounded own-page FTS corroborators; governed overfetch precedes release.
@@ -8085,11 +8121,9 @@ def op_activate_context(
     # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
-    from . import read_next_action
-    from .vault_store import read as store_read_module
-
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
-    from . import project_binding
+    from . import project_binding, read_next_action
+    from .vault_store import read as store_read_module
 
     if workspace and (folder := project_binding.recall_folder(workspace)):
         workspace, found_repository = folder
@@ -8272,7 +8306,9 @@ def op_activate_context(
 
                             # An empty turn is the hook's session-context fetch, which it may abandon at its deadline, so it
                             # must not consume this once-only delivery: the agent's first recall with a turn receives it.
-                            carry_notices = bool(str(turn or "").strip()) and _abstention_reason(packet) != activation_result_module.WITHHELD
+                            # Nor does a recall that only the read door's shadow asks for once more.
+                            carry_notices = (bool(str(turn or "").strip()) and not read_door_module.asked_again()
+                                             and _abstention_reason(packet) != activation_result_module.WITHHELD)
                             deliveries = egress_module.profile_fit_deliveries(vault_root)
                             if carry_notices:
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
@@ -8449,6 +8485,9 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
     # its conversation, not material about the vault, and it names no page.
     # Both packet modes carry it, so a mode switch never silences the nudge.
     def attach(released: dict[str, Any]) -> None:
+        if read_door_module.asked_again():
+            # Nobody but the read door's shadow gets this reply, so it is no recall of the caller's.
+            return
         episode_due = episode_nudge_module.on_activation(vault_root)
         if episode_due is not None:
             released["episode_due"] = episode_due
@@ -11725,6 +11764,20 @@ del _titled
 _DOWNLOAD_BATCH_MAX = public_tools_module.DOWNLOAD_BATCH_MAX
 
 
+#: What a Cloud person can do about a file without a link; the skill's "Recover a stored original" says the same.
+_CLOUD_WITHOUT_LINK = ('"Export everything" under "Your data" on your Home page holds every stored original, '
+                       "when Home offers it.")
+#: What the person does with a download link, wherever it stands.
+_CLOUD_LINK_STEPS = "If it asks you to sign in, sign in; if the download does not start, open the link again."
+
+
+def _passes_egress(text: str) -> bool:
+    """Whether the output scrubber hands `text` on as it is written."""
+    from .governance import scrubber
+
+    return not scrubber.scrub_text(text)[1]
+
+
 def _download_outcome(handoffs: list[dict]) -> str:
     """One line the agent can repeat to the person: how each file opens, its proof, and every refused page."""
     ready = [h for h in handoffs if "error" not in h]
@@ -11734,23 +11787,32 @@ def _download_outcome(handoffs: list[dict]) -> str:
         f"; {len(refused)} could not be found or opened ({', '.join(refused)})." if refused else ".")]
     if later:
         lines.append(f"{len(later)} not tried yet for lack of time; ask for {', '.join(later)} again.")
+    without_link = False
     for h in ready:
         found = h.get("artifact") or {}
+        name = found.get("file_name") or h["page"]
         if h.get("link"):
-            # The link is the one way to the bytes on Cloud: it carries no command for the agent to run.
-            lines.append(
-                f"Open this link while signed in to Evermatter to download "
-                f"{found.get('file_name') or h['page']} ({found.get('size')} bytes): {h['link']} "
-                "If it asks you to sign in, sign in; if the download does not start, open the link again.")
-            continue
+            # The link carries no command: the skill's own text writes the one that fetches it.
+            line = (f"Open this link while signed in to Evermatter to download {name} ({found.get('size')} bytes): "
+                    f"{h['link']} {_CLOUD_LINK_STEPS}")
+            if _passes_egress(line):
+                lines.append(line)
+                continue
+            # The scrubber reads this line as prose and would cut the address, which the field beside it may keep.
+            if _passes_egress(h["link"]):
+                lines.append(f"The download link for {name} ({found.get('size')} bytes) is beside this line. "
+                             f"Open it while signed in to Evermatter. {_CLOUD_LINK_STEPS}")
+                continue
         if "https" in (h.get("deliveries") or {}):
             how = "opens from its link on your own device"
         elif "deliveries" in h:
             how = "is readable here"
         else:
-            how = "can be opened in the person's own client; this server offers no link for it"
-        lines.append(f"{found.get('file_name') or h['page']} {how} ({found.get('size')} bytes, "
-                     f"SHA-256 {found.get('sha256')}).")
+            how = "has no download link here"
+            without_link = True
+        lines.append(f"{name} {how} ({found.get('size')} bytes, SHA-256 {found.get('sha256')}).")
+    if without_link:
+        lines.append(_CLOUD_WITHOUT_LINK)
     return " ".join(lines)
 
 
@@ -11963,9 +12025,9 @@ def op_transfer_artifact(
 
         from . import artifact_recovery, cloud_origin, command_surface
 
-        # A person gets the signed-in route's link, which grants nothing without their own session. The reply
-        # names no command: the agent has no route to the bytes on Cloud, and no bearer link or native
-        # resource ever leaves the cell.
+        # The signed-in route's link grants nothing without the person's own session. The reply names no
+        # command: the skill's own text writes the one that fetches the link under that sign-in, and no bearer
+        # link or native resource ever leaves the cell.
         found = artifact_recovery.describe(vault_root, artifact, expected_sha256=expected_sha256)
         reply = {
             "handoff_status": "handoff_prepared",
@@ -11974,14 +12036,17 @@ def op_transfer_artifact(
         }
         app_origin = command_surface.gateway_app_origin()
         # A cell registers its gateway-proved /download only with uploads on; without it the link would be dead.
+        link = None
         if app_origin is not None and cloud_origin.upload_enabled():
-            reply["link"] = (f"{app_origin}/api/evermatter/cloud/download"
-                             f"?path={quote(found['path'], safe='')}")
+            link = f"{app_origin}/api/evermatter/cloud/download?path={quote(found['path'], safe='')}"
+            reply["link"] = link
+        # A link that the output scrubber blanks reaches nobody, so it counts as none.
+        if link is not None and _passes_egress(link):
             reply["outcome"] = (f"The original {found['path']} is kept. The person downloads it through `link` "
                                 "while signed in.")
         else:
-            reply["outcome"] = (f"The original {found['path']} is kept. The person can open it in their own client; "
-                                "this server offers no download link for it.")
+            reply["outcome"] = (f"The original {found['path']} is kept. It has no download link here. "
+                                f"{_CLOUD_WITHOUT_LINK}")
         return reply
     if hold:
         if operation != "upload" or artifact is not None or expected_sha256 is None:
@@ -12822,7 +12887,7 @@ def op_read_media(
             # The refusal names no command: the paths ride as data, and the person opens the original themselves.
             raise OpError(
                 "IMAGE_VIEW_UNAVAILABLE",
-                "images are not shown here yet. The person can open the original in their own client, "
+                "images are not shown here yet. The person can take the original from the export of their memory, "
                 "or the operator can turn images on.",
                 details={"path": asked[0]} if len(asked) == 1 else {"paths": asked},
             )

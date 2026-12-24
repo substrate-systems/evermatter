@@ -217,14 +217,15 @@ def serve(cases: Sequence[Case], layout: str, built: dict[str, Path], monkeypatc
     """Serve the cases by Python and by the core, as `write_conformance --candidate served` does with its own."""
     out, kept = built[layout] / "out", built[layout] / "kept"
 
-    def child(arguments: list[str], log: Path, seed: str) -> None:
+    def child(arguments: list[str], log: Path, seed: str, seconds: int = cli.CHILD_SECONDS) -> None:
         is_build = "--build" in arguments
         if is_build and kept.exists():
             shutil.copytree(kept, out / "run", symlinks=True)
             return
         with log.open("w", encoding="utf-8") as told:
             ended = subprocess.run(  # noqa: S603 - this file, with the oracle's own arguments
-                [sys.executable, __file__, *arguments], env={**os.environ, "PYTHONHASHSEED": seed}, stdout=told, stderr=told, check=False)
+                [sys.executable, __file__, *arguments], env={**os.environ, "PYTHONHASHSEED": seed}, stdout=told, stderr=told,
+                timeout=seconds, check=False)
         assert ended.returncode == 0, "\n".join(log.read_text(encoding="utf-8").splitlines()[-25:])
         if is_build:
             shutil.copytree(out / "run", kept, symlinks=True)
@@ -364,7 +365,7 @@ def test_two_time_outs_in_a_row_end_the_waiting_and_a_save_forgets_one(route, mo
     """Catches a route that never hears of the time-out of a save, only of one of the grant before it, and one that a save
     of the core does not reassure. No test noticed either."""
     replies = iter(["engine_timeout", None, "engine_timeout", "engine_timeout"])
-    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (route, {}))
+    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (route, {}, None))
     monkeypatch.setattr(save_route.save_door, "follow_saved", lambda _root, reply: reply.terminal)
 
     def answered(*_: Any) -> save_protocol.SaveReply:
@@ -387,7 +388,7 @@ def test_a_core_that_answers_half_a_save_makes_no_second_one(monkeypatch, tmp_pa
     it holds is the answer. Python would else save the remark twice."""
     asked: list[str] = []
     settled = SimpleNamespace(saved=True, result={"leaf_result": {"title": "Willow bank"}}, intents=[{"wrote": []}])
-    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}))
+    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}, None))
     monkeypatch.setattr(save_route, "_ask", lambda *_: save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_protocol"))
     monkeypatch.setattr(save_settle, "settle", lambda _root, token: asked.append(token) or settled)
     monkeypatch.setattr(save_route.save_door, "follow_saved", lambda _root, reply: reply.terminal)
@@ -402,7 +403,7 @@ def test_a_core_that_denies_a_save_which_stands_is_not_believed(stored, writer, 
     token = core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the tide."))
     asked: list[str] = []
     settled = SimpleNamespace(saved=True, result={"leaf_result": {"title": "Alpha"}}, intents=[{"wrote": [ALPHA]}])
-    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}))
+    monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}, None))
     monkeypatch.setattr(save_route, "_ask", lambda *_: save_protocol.SaveReply(status, "stale_version"))
     monkeypatch.setattr(save_settle, "settle", lambda _root, token: asked.append(token) or settled)
     monkeypatch.setattr(save_route.save_door, "follow_saved", lambda _root, reply: reply.terminal)

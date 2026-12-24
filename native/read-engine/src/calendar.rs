@@ -14,7 +14,7 @@ pub struct Day {
     pub day: i64,
 }
 
-fn leap(year: i64) -> bool {
+pub fn leap(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
 
@@ -204,36 +204,42 @@ pub fn instant(text: &str) -> Option<i64> {
         .then_some(coordinate)
 }
 
-/// Whether `datetime.fromisoformat` accepts the text after Python writes `Z` as `+00:00`. None where this
-/// port does not decide it: only the extended spellings that a client writes are ported.
+/// Whether `datetime.fromisoformat` accepts the text after Python writes `Z` as `+00:00`. None where this port does not
+/// decide it: a spelling that not every supported Python takes, such as hour 24 or another separator than `T` or a space.
 pub fn is_iso_datetime(text: &str) -> Option<bool> {
-    if text.len() < 10 {
-        return None;
-    }
-    let bytes = text.as_bytes();
-    extended_date(&bytes[..10])?;
-    if bytes.len() == 10 {
+    let (day, time) = text.split_at(text.find(['T', ' ']).unwrap_or(text.len()));
+    iso_date(day)?;
+    let Some(time) = time.get(1..) else {
         return Some(true);
-    }
-    if !matches!(bytes[10], b'T' | b' ') || bytes.len() < 16 {
-        return None;
-    }
-    let mut at = 16;
-    let seconds = if bytes.get(16) == Some(&b':') {
-        at = 19;
-        bytes.get(11..19)?.to_vec()
-    } else {
-        [&bytes[11..16], b":00"].concat()
     };
-    clock(&seconds)?;
-    if at == 19 && matches!(bytes.get(at), Some(b'.' | b',')) {
-        let run = digit_run(&bytes[at + 1..]);
-        if run == 0 {
-            return None;
-        }
-        at += 1 + run;
-    }
-    (at == bytes.len() || offset_minutes(text.get(at..)?).is_some()).then_some(true)
+    let (time, zone) = time.split_at(time.find(['Z', '+', '-']).unwrap_or(time.len()));
+    let (clock, fraction) = match time.split_once(['.', ',']) {
+        Some((clock, fraction)) => (clock, Some(fraction.as_bytes())),
+        None => (time, None),
+    };
+    let numbers = clock_numbers(clock)?;
+    let counted = fraction.is_none_or(|part| numbers == 3 && !part.is_empty() && digit_run(part) == part.len());
+    let placed = match zone {
+        "" | "Z" => true,
+        // An offset with seconds is left out: no client writes one.
+        _ => zone.strip_prefix(['+', '-']).and_then(clock_numbers).is_some_and(|numbers| numbers < 3),
+    };
+    (counted && placed).then_some(true)
+}
+
+/// How many numbers the clock `HH`, `HH:MM` or `HH:MM:SS` has, with its colons or without. None for any other text.
+fn clock_numbers(text: &str) -> Option<usize> {
+    let text = text.as_bytes();
+    let places: &[usize] = match (text.len(), text.get(2)) {
+        (2, _) => &[0],
+        (5, Some(b':')) => &[0, 3],
+        (8, Some(b':')) if text[5] == b':' => &[0, 3, 6],
+        (4, _) => &[0, 2],
+        (6, _) => &[0, 2, 4],
+        _ => return None,
+    };
+    let holds = |(at, limit): (&usize, i64)| digits(text, *at, 2).is_some_and(|number| number < limit);
+    places.iter().zip([24, 60, 60]).all(holds).then_some(places.len())
 }
 
 #[cfg(test)]
@@ -256,5 +262,31 @@ mod tests {
         assert_eq!(expected, LAST_ORDINAL + 1);
         assert_eq!(Day::from_ordinal(0), None);
         assert_eq!(Day::from_ordinal(LAST_ORDINAL + 1), None);
+    }
+
+    /// Catches a stored datetime that Python reads and the engine leaves to it, and one that Python refuses. Python
+    /// 3.11 to 3.15 take each of the first and refuse each of the last but the four that the comment names.
+    #[test]
+    fn a_datetime_is_read_in_each_spelling_that_python_takes() {
+        let days = ["2030-02-16", "20300216", "2030W07", "2030W071", "2030-W07", "2030-W07-1"];
+        let clocks = ["10", "10:30", "1030", "10:30:15", "103015", "10:30:15.5", "103015,1234567"];
+        let zones = ["", "Z", "+02", "-0330", "+03:30", "-00:00", "+23:59"];
+        for day in days {
+            assert_eq!(is_iso_datetime(day), Some(true), "{day}");
+            for (clock, zone) in clocks.iter().flat_map(|clock| zones.map(|zone| (clock, zone))) {
+                for text in [format!("{day}T{clock}{zone}"), format!("{day} {clock}{zone}")] {
+                    assert_eq!(is_iso_datetime(&text), Some(true), "{text}");
+                }
+            }
+        }
+        for text in [
+            "", "2030", "2030-02", "2030-02-30", "2030W54", "2030-02-16T", "2030-02-16T1", "2030-02-16T10:3",
+            "2030-02-16T10:60", "2030-02-16T1030:15", "2030-02-16T10:3015", "2030-02-16T10:30:15.", "2030-02-16T10:30:15.5x",
+            "2030-02-16T10:30+", "2030-02-16T10:30+24:00", "2030-02-16T10:30ZZ", "2030-02-16T10:30Z02", "2030-02-16T\u{661}\u{660}",
+            // Some Pythons take the first and the second, and all take the others.
+            "2030-02-16T24:00", "2030-02-16T10:30.5", "2030-02-16t10:30", "2030-02-16T10:30+02:00:15",
+        ] {
+            assert_eq!(is_iso_datetime(text), None, "{text}");
+        }
     }
 }

@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import partial
+from itertools import count, islice
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -51,8 +52,9 @@ _OUTSIDE = ("command_surface.", "write_advice.")
 #: Where the draws of another writer and of no save start.
 _OTHERS = (ANOTHER, "projector.store_thread_runner")
 #: Ids beyond those that Python stored. A plan may take one that its commit then needs not, and a call that Python refused
-#: has none at all. A row that holds one of these differs from Python's.
-_SPARE = [f"{number:032x}" for number in range(1, 9)]
+#: has none at all. A row that holds one of these differs from Python's. Each call gets its own, because a second save of
+#: the engine that Python refused would else fail on the ids of the first, and hide.
+_SPARE = 8
 
 
 def stored_ids(step: Mapping[str, Any]) -> list[str]:
@@ -258,6 +260,7 @@ class Served(Python):
         self.timings: list[dict[str, float]] = []
         #: Who made each step's save, as `made` counts it. A step that asks for none is not in here.
         self._by: dict[At, str] = {}
+        self._spare = map("{:032x}".format, count(1))
         self._ids = {tuple(step["at"]): stored_ids(step) for step in reference}
         self._at: At | None = None
         self._derives = False
@@ -331,7 +334,7 @@ class Served(Python):
 
         def replayed(**named: Any) -> Any:
             assert self._at is not None
-            return dataclasses.replace(given(**named), ids=[*self._ids[tuple(self._at)], *_SPARE], turn_ns=time.time_ns())
+            return dataclasses.replace(given(**named), ids=[*self._ids[tuple(self._at)], *islice(self._spare, _SPARE)], turn_ns=time.time_ns())
 
         serving = save_settle.serving
 
