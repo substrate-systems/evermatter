@@ -1276,7 +1276,8 @@ def test_a_waiting_source_names_no_page_that_the_caller_cannot_see(tmp_path: Pat
         ("propose_compilation", {"sources": [source]}),
     ]
     answers = {
-        name: [_text(_call(vault, _principal(audience), command, **arguments)) for command, arguments in asked]
+        name: [re.sub(r'"first_surfaced_at": "[^"]*"', "", _text(_call(vault, _principal(audience), command, **arguments)))
+               for command, arguments in asked]
         for name, vault in vaults.items()}
     assert any(source in answer for answer in answers["A"]), answers["A"]
     for (command, _arguments), withheld, absent in zip(asked, answers["A"], answers["B"], strict=True):
