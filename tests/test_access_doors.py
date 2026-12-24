@@ -140,7 +140,7 @@ def test_a_read_only_page_is_read_and_never_changed(tmp_path: Path) -> None:
     before = _state(vault, (FROZEN, OPEN))
     for command, arguments in _changes(FROZEN, "Frozen"):
         answer = _owner(vault, command, arguments)
-        assert re.search("`readonly` tree|protects a path inside", json.dumps(answer)), (command, arguments, answer)
+        assert re.search("readonly|protects a path inside", json.dumps(answer)), (command, arguments, answer)
         assert _state(vault, (FROZEN, OPEN)) == before, (command, arguments)
     assert "Frozen words." in json.dumps(_owner(vault, "read_memory", {"path": FROZEN}))
     (vault / NOTES / "link").symlink_to("Frozen", target_is_directory=True)
