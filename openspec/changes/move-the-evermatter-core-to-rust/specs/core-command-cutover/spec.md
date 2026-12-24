@@ -160,9 +160,9 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 - **WHEN** the served reply and the core's second reply both hold a page that Python's hide from the caller, and the store moves during both reads
 - **THEN** Python answers every later read of that command
 
-### Requirement: Only another release or the owner brings a withdrawn command back
+### Requirement: Only clean comparisons of another release or the owner bring a withdrawn command back
 
-A command that went back to Python because of a confirmed difference SHALL stay there for the rest of the release, or until the service's owner clears it. The owner SHALL be able to give a command back to Python in the same way, without a restart of the service, and SHALL be told when a restart of the core's door would undo that. A restart of the core's door SHALL NOT bring it back. When the door cannot read which commands these are, Python SHALL answer every command.
+A command that went back to Python because of a confirmed difference SHALL stay there for the rest of the release, or until the service's owner clears it. In the next release Python SHALL go on to answer that command, although its switch says `on`, and the core SHALL answer copies of its reads for a comparison only. The core SHALL serve the command again once that release's own comparisons hold no reason that forbids a switch, or once the owner clears it. A command that the owner gave back SHALL be held in the same way. The status SHALL name the command, the release that gave it back and what still forbids it. The owner SHALL be able to give a command back to Python in the same way, without a restart of the service, and SHALL be told when a restart of the core's door would undo that. A restart of the core's door SHALL NOT bring it back. When the door cannot read which commands these are, Python SHALL answer every command.
 
 #### Scenario: The door starts again
 
@@ -175,10 +175,26 @@ A command that went back to Python because of a confirmed difference SHALL stay 
 - **THEN** Python answers every later read of that command without a restart of the service, also after the core's door starts again
 - **AND** the status says that the owner asked for it, and since when
 
-#### Scenario: Another release or the owner brings the command back
+#### Scenario: The next release starts
 
-- **WHEN** Python answers a command because of a confirmed difference, and another release starts or the service's owner clears it
-- **THEN** the core serves the command again, and its replies are compared as before
+- **WHEN** Python answers a command because of a confirmed difference, and another release starts whose switch for that command says `on`
+- **THEN** Python still answers that command, and the core's replies to copies of its reads are compared
+- **AND** the status names the release that gave the command back, and each reason that still forbids a switch
+
+#### Scenario: The next release proves itself
+
+- **WHEN** the comparisons of the next release hold no reason that forbids a switch any more
+- **THEN** the core serves the command again, also after the core's door starts again, and its replies are compared as before
+
+#### Scenario: The owner brings the command back
+
+- **WHEN** Python answers a command because of a confirmed difference, in this release or in an earlier one, and the service's owner clears it
+- **THEN** the core serves the command again at once, and its replies are compared as before
+
+#### Scenario: The service goes back to the release that was wrong
+
+- **WHEN** a command was served again in a later release, and the service goes back to the release that gave it back
+- **THEN** Python answers that command there
 
 #### Scenario: Nobody can tell what was proven wrong
 

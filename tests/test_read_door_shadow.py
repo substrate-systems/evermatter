@@ -569,7 +569,7 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "on")
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(read_door_serve, "prime", lambda: None)
-    monkeypatch.setattr(read_door_serve, "routes", lambda: read_door.Routes({"read_page": "read_memory"}))
+    monkeypatch.setattr(read_door_serve, "routes", lambda _held_over: read_door.Routes({"read_page": "read_memory"}))
     door = Door()
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
         door.warm()
@@ -581,7 +581,8 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     manager = SimpleNamespace(
         read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": door.status()}),
         ingress=SimpleNamespace(door=SimpleNamespace(status=dict, handed_back=list)))
-    said = f"; read_memory is on, and its comparisons in this release forbid that: {'; '.join(forbids)}" if forbids else ""
+    said = (f"; read_memory is on, and its comparisons in this release forbid that: {'; '.join(forbids)}. This is a warning:"
+            " the door serves the command without that evidence" if forbids else "")
     assert read_door_supervisor.status(manager)["summary"] == f"door healthy{said}"
 
     # The replies that it serves are compared too, so a fault that shows later is named without a restart.
@@ -621,7 +622,7 @@ def test_a_door_that_cannot_warm_names_the_fault_in_the_status_and_once_in_the_l
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(read_door_process, "WAIT_SECONDS", 0)
     monkeypatch.setattr(read_door_serve, "prime", prime)
-    monkeypatch.setattr(read_door_serve, "routes", lambda: read_door.Routes({}))
+    monkeypatch.setattr(read_door_serve, "routes", lambda _held_over: read_door.Routes({}))
     door = Door()
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
         door.warm()

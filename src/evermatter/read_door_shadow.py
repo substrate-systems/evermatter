@@ -13,7 +13,8 @@ and names every reason that still forbids a switch.
 For a command that is ``on``, the door keeps some of the replies that it served, and the worker answers the same request
 after the caller has the reply (``DoorUpstream.compare_served``). These pairs are judged, kept and counted here as well.
 Once a second read confirms that such a reply was wrong, the store also keeps that the worker answers the command for the
-rest of this release (``Shadow.withdrawn``), so that a door that starts again still knows it.
+rest of this release (``Shadow.withdrawn``), so that a door that starts again still knows it, and that of the next release,
+which begins with the command in the shadow.
 
 A change of the store between the two reads explains a difference as well as a fault does, and so does a save that failed
 between them, which each process tells the caller of. Both then read once more, and the result of that takes the first
@@ -167,7 +168,8 @@ _SCHEMA = (
   release TEXT NOT NULL, command TEXT NOT NULL, canary INTEGER NOT NULL, reason TEXT NOT NULL, verdict TEXT NOT NULL,
   class TEXT NOT NULL, since REAL NOT NULL, count INTEGER NOT NULL,
   PRIMARY KEY (release, command, canary, reason, verdict, class))""",
-    # The commands that the door of a release gave back to the worker for good. Only the owner takes a row out.
+    # What was last decided of a command in a release: the classes that gave it back to the worker, or 'null' once it was
+    # served again there. The rows stand in the order of the decisions.
     """CREATE TABLE IF NOT EXISTS withdrawn (
   release TEXT NOT NULL, command TEXT NOT NULL, since TEXT NOT NULL, classes TEXT NOT NULL,
   PRIMARY KEY (release, command))""",
@@ -829,19 +831,31 @@ class Shadow:
         return None if row is None or row[0] is None else Compared(row[0], tuple(json.loads(row[1] or "[]")))
 
     def withdrawn(self) -> dict[str, dict[str, Any]]:
-        """The commands that a door of this release gave back to the worker: where a served reply was wrong, and since
-        when. Whoever cannot read this knows of no command that the engine may answer."""
+        """The commands that a door gave back to the worker: where a served reply was wrong, and since when. One that
+        another ``release`` gave back names it, as long as no release served that command again since. Whoever cannot
+        read this knows of no command that the engine may answer."""
         with self._lock:
-            return {command: {"classes": json.loads(classes), "since": since} for command, since, classes in
-                    self._connection.execute(
-                        "SELECT command, since, classes FROM withdrawn WHERE release = ? ORDER BY command", (__version__,))}
+            rows = self._connection.execute(
+                "SELECT release, command, since, classes FROM withdrawn ORDER BY rowid").fetchall()
+        own: dict[str, dict[str, Any] | None] = {}
+        last: dict[str, dict[str, Any] | None] = {}
+        for release, command, since, classes in rows:
+            classes = json.loads(classes)
+            gone = None if classes is None else {"classes": classes, "since": since}
+            last[command] = gone if gone is None or release == __version__ else {**gone, "release": release}
+            if release == __version__:
+                own[command] = gone
+        found = {command: own.get(command) or gone for command, gone in sorted(last.items())}
+        return {command: gone for command, gone in found.items() if gone is not None}
 
     def withdraw(self, command: str, since: str, classes: list[str]) -> None:
         self._decide("INSERT OR REPLACE INTO withdrawn (release, command, since, classes) VALUES (?, ?, ?, ?)",
                      (__version__, command, since, json.dumps(classes)))
 
     def serve_again(self, command: str) -> None:
-        self._decide("DELETE FROM withdrawn WHERE release = ? AND command = ?", (__version__, command))
+        """Also for the releases to come. The release that gave the command back keeps its own row: it is wrong still."""
+        self._decide("INSERT OR REPLACE INTO withdrawn (release, command, since, classes) VALUES (?, ?, ?, 'null')",
+                     (__version__, command, datetime.now(UTC).isoformat(timespec="seconds")))
 
     def _decide(self, statement: str, values: tuple[str, ...]) -> None:
         """Write what the next door has to know. A power cut must not take this one, so it waits for the disk."""

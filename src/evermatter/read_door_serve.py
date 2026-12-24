@@ -26,7 +26,7 @@ import logging
 import threading
 import time
 import urllib.error
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -674,16 +674,17 @@ def _list_folders(read: Callable[[], str]) -> str | None:
     return "warmed" if listing == "kept" else listing
 
 
-def routes() -> read_door.Routes:
+def routes(held_over: Collection[str] = ()) -> read_door.Routes:
     """The public tools whose calls the engine serves. No REST path is among them: the engine answers as the MCP
-    surface does, and refuses every other one."""
-    return read_door.Routes({_tool(command): command for command in read_door.commands_in("on")})
+    surface does, and refuses every other one. The commands ``held_over`` from an earlier release run in the shadow."""
+    return read_door.Routes(
+        {_tool(command): command for command in read_door.commands_in("on") if command not in held_over})
 
 
-def shadowed() -> read_door.Routes:
+def shadowed(held_over: Collection[str] = ()) -> read_door.Routes:
     """The requests this door wants copies of. The REST paths are among them, so that the shadow counts the reads that
     the engine does not answer there."""
-    commands = read_door.commands_in("shadow")
+    commands = [*read_door.commands_in("shadow"), *held_over]
     return read_door.Routes(
         {_tool(command): command for command in commands},
         {f"/api/{name}": command for command in commands for name in (command, _tool(command))})

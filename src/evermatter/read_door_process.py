@@ -97,7 +97,8 @@ class Door:
         #: one that the worker answered from an earlier map until it was asked without that map.
         self._held: OrderedDict[str, Served] = OrderedDict()
         #: The commands that this release's door leaves to the worker: where a served reply was wrong, and since when.
-        #: The shadow's store keeps them for the next door, once it is there and takes them.
+        #: The shadow's store keeps them for the next door, once it is there and takes them. One that an earlier
+        #: ``release`` left to the worker runs in the shadow here, although its switch says on (``_held_over``).
         self.withdrawn: dict[str, dict[str, Any]] = {}
         self._unkept: set[str] = set()
         #: Held while one of them is written or taken out, so that both places say the same.
@@ -130,19 +131,23 @@ class Door:
                 listing = read_door_serve.prime()
                 from . import read_door_shadow, vault
 
-                routes = read_door_serve.routes()
-                shadowed = read_door_serve.shadowed() if read_door.commands_in("shadow") else None
                 shadow = None
                 try:
                     shadow = read_door_shadow.Shadow(vault.resolve_vault())
-                    withdrawn = shadow.withdrawn()
+                    on = read_door.commands_in("on")
+                    # The switch of any other command keeps the engine from its callers already.
+                    withdrawn = {command: gone for command, gone in shadow.withdrawn().items()
+                                 if command in on or "release" not in gone}
                 except Exception as error:
                     if shadow is not None:  # each try opens it anew
                         shadow.close()
                     if self.waiting != UNREADABLE:
                         log.warning("the read door cannot read what it gave back to the worker: %s", error)
                     raise read_door_serve.Pass(UNREADABLE) from error
-                unproven = _unproven(shadow)
+                held_over = _held_over(withdrawn)
+                routes = read_door_serve.routes(held_over)
+                shadowed = read_door_serve.shadowed(held_over) if held_over or read_door.commands_in("shadow") else None
+                unproven = {command: why for command, why in _unproven(shadow).items() if command not in held_over}
                 break
             except read_door_serve.Pass as reason:
                 self.waiting = reason.reason
@@ -180,16 +185,19 @@ class Door:
         return taken
 
     def withdraw(self, command: str, classes: list[str]) -> bool:
-        """Leave every read of the command to the worker for the rest of this release, or until ``serve_again``. A door
-        starts again without anybody's doing, so its end changes nothing here. No read tries whether the engine is right
-        again: what it says about one page says nothing about the others. The result says whether the next door will know
-        it: this one stops at once either way."""
+        """Leave every read of the command to the worker for the rest of this release, or until ``serve_again``. The next
+        release begins with it in the shadow. A door starts again without anybody's doing, so its end changes nothing
+        here. No read tries whether the engine is right again: what it says about one page says nothing about the others.
+        The result says whether the next door will know it: this one stops at once either way."""
         since = datetime.now(UTC).isoformat(timespec="seconds")
         with self._lock:
-            new = command not in self.withdrawn
+            held_over = command in _held_over(self.withdrawn)
+            new = held_over or command not in self.withdrawn
             if new:
                 self.withdrawn[command] = {"classes": classes, "since": since}
                 self._unkept.add(command)
+            if held_over:
+                self._route()
         if new:
             log.warning("event=read_door_withdrew command=%s classes=%s since=%s", command, json.dumps(classes), since)
         try:
@@ -197,6 +205,23 @@ class Door:
         except Exception:  # noqa: BLE001 - this door knows it all the same, and each status tries to keep it again
             log.warning("the read door could not keep that it gave %s back", command, exc_info=True)
         return command not in self._unkept
+
+    def _route(self) -> None:
+        """Ask for the requests anew, once a command is held over no longer. The caller holds the lock."""
+        from . import read_door_serve
+
+        if self.routes is not None:
+            held_over = _held_over(self.withdrawn)
+            self.routes, self.shadowed = read_door_serve.routes(held_over), read_door_serve.shadowed(held_over)
+
+    def _prove(self) -> None:
+        """Serve a command that an earlier release gave back, once nothing in this release's own comparisons forbids that:
+        the same bar as for a switch, and its reads run in the shadow until then."""
+        with self._lock:
+            held_over = _held_over(self.withdrawn)
+        for command in held_over:
+            if not self.shadow.against(command):
+                self.serve_again(command, because="its_own_comparisons")
 
     def _keep_withdrawn(self) -> None:
         """Write what the store does not have yet, for the next door."""
@@ -222,23 +247,30 @@ class Door:
                 return self.serve_again(command)
         return 404
 
-    def serve_again(self, command: str) -> int:
-        """Serve a withdrawn command again, as only its owner asks. The HTTP status for that: 404 when it is not
-        withdrawn, and 503 when nothing changed, because the store is not open yet or does not take it."""
+    def serve_again(self, command: str, because: str = read_door.OWNER) -> int:
+        """Serve a withdrawn command again, as its owner asks, or as ``_prove`` found for one of an earlier release. The
+        HTTP status for that: 404 when it is not withdrawn, and 503 when nothing changed, because the store is not open
+        yet or does not take it."""
         if self.shadow is None:
             return 503
         with self._deciding:
-            if command not in self.withdrawn:
+            gone = self.withdrawn.get(command)
+            if gone is None or because != read_door.OWNER and "release" not in gone:
                 return 404
             try:
                 self.shadow.serve_again(command)
             except Exception:  # noqa: BLE001 - the next door would leave it to the worker, so this one does too
-                log.warning("the read door could not take back that it gave %s back", command, exc_info=True)
+                if because == read_door.OWNER:  # each status tries the other, so the log would never end
+                    log.warning("the read door could not take back that it gave %s back", command, exc_info=True)
                 return 503
             with self._lock:
+                if self.withdrawn.get(command) is not gone:
+                    return 503  # given back anew meanwhile, which the store hears of next
                 self._unkept.discard(command)
                 del self.withdrawn[command]
-        log.warning("event=read_door_serves_again command=%s", command)
+                if "release" in gone:
+                    self._route()
+        log.warning("event=read_door_serves_again command=%s because=%s", command, because)
         return 200
 
     def close(self) -> None:
@@ -290,10 +322,15 @@ class Door:
         if self._unkept:
             with contextlib.suppress(Exception):  # the log has the first failure
                 self._keep_withdrawn()
+        if self.shadow is not None:
+            self._prove()
         counted = {} if self.shadow is None else self.shadow.summary()
         handed_back = [] if self.shadow is None else self.shadow.handed_back()
         unproven = {} if self.shadow is None else _unproven(self.shadow)
         with self._lock:
+            # The reasons of a command that runs in the shadow until they are gone stand beside what gave it back.
+            withdrawn = {command: {**gone, "blocks_a_switch": unproven.pop(command, [])} if "release" in gone else gone
+                         for command, gone in self.withdrawn.items()}
             if not self._compares:
                 # Under the one name that an older launcher prints in the service's status, too.
                 unproven = {command: [REFRESH, *unproven.get(command, ())] for command in read_door.commands_in("on")}
@@ -308,7 +345,7 @@ class Door:
                 # The ingress of a newer launcher offers nothing to a door that does not say this.
                 "keeps_samples": True,
                 # None while the store has not said it yet: no command is served then either.
-                "withdrawn": None if self.shadow is None else dict(self.withdrawn),
+                "withdrawn": None if self.shadow is None else withdrawn,
                 # Those of them that the store has not taken: a door that starts again would serve them.
                 "withdrawn_unkept": sorted(self._unkept),
                 "ready_after_seconds": None if self._ready_after is None else round(self._ready_after, 2),
@@ -321,6 +358,11 @@ class Door:
                     for phase, values in sorted(self._timings.items())
                 },
             }
+
+
+def _held_over(withdrawn: dict[str, dict[str, Any]]) -> list[str]:
+    """Those that an earlier release gave back to the worker."""
+    return [command for command, gone in withdrawn.items() if "release" in gone]
 
 
 def _unproven(shadow: Shadow) -> dict[str, list[str]]:
