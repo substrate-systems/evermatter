@@ -70,7 +70,7 @@ The block SHALL be built before the terminal filter, and the filter SHALL decide
 
 ### Requirement: Lines come after the cut and push out no rule, row or limit
 
-The connector's compact reply with lines SHALL be the reply with the setting off with `page_lines` put into it, at most `max_chars` long. `page_lines` SHALL take at most two fifths of `max_chars`. Only the leads, the slice and the agenda SHALL give room. Every other field except `next_action` and the continuity token SHALL be equal in both replies.
+The connector's compact reply with lines SHALL be the reply with the setting off with `page_lines` put into it, at most `max_chars` long. `page_lines` SHALL take at most two fifths of `max_chars`. Only the leads, the slice and the agenda SHALL give room. Every other field SHALL be equal in both replies, except `next_action`, the continuity token, and the agenda's own sentences in `user_summary` and `limits`.
 
 #### Scenario: A default reply
 
