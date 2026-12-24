@@ -39,7 +39,8 @@ _WRITERS: dict[str, list[str | None]] = {
     # The class of the second page also goes to the first one, whose link has waited for it, and to the third one.
     "sensitivity/note_cited": [None, "class_scope", "class_scope", None],
     "sensitivity/page_marked": [None, "lineage_owed", None, "lineage_owed", None],
-    "sensitivity/page_removed": [None] * 6,
+    # A removal leaves the counts of the index pages to the next save, which is Python's.
+    "sensitivity/page_removed": [None, None, "vault_layout", None, None, None],
     "sensitivity/note_unknown": ["args_unported", "args_unported", None],
     # A turn that declares other classes than the page has, or one that nobody knows, is Python's to refuse.
     "sensitivity/recap_classes": [*[None] * 4, *["args_unported"] * 2, *[None] * 3, *["args_unported"] * 2],

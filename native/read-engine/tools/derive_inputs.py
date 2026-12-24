@@ -35,6 +35,8 @@ def _store_from_files(vault_root: Path, store: Path) -> None:
         conn.executemany("INSERT INTO store_pages VALUES (?, ?, ?)", pages)
         conn.execute("CREATE TABLE store_binaries (path TEXT PRIMARY KEY, sha256 TEXT NOT NULL)")
         conn.execute("CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT)")
+        # Python asks it whose rows a page shows. A vault without a store has its rows in files, so none is there.
+        conn.execute("CREATE TABLE collections (collection_id, manifest_path, source_path, layout, view_mode)")
         sensitivity_lineage.create_outside_tables(conn)
         sensitivity_lineage.create_schema(conn)
         owned = sorted(path for path in markdown | schema if ownership.classify(path) is ownership.Ownership.PAGE)
