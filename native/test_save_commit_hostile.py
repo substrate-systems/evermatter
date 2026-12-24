@@ -41,6 +41,7 @@ sys.path[:0] = [str(ROOT / folder) for folder in ("tests", "benchmarks", "native
 
 from test_read_door_service import created, store_mode_service  # noqa: E402
 from test_read_engine import built_engine  # noqa: E402, F401
+from test_save_chain import CALLS, EARLIER  # noqa: E402
 from test_save_commit import (  # noqa: E402, F401
     NOTE,
     OBSERVE,
@@ -50,7 +51,7 @@ from test_save_commit import (  # noqa: E402, F401
     save_binary,
 )
 from test_save_commit import ROSTER as TIDE  # noqa: E402
-from test_store_second_writer import coordinator  # noqa: E402
+from test_store_second_writer import coordinator, refusal, serve  # noqa: E402
 
 from evermatter import save_protocol, save_route, save_settle, state_paths  # noqa: E402
 from evermatter.collection_store import connection  # noqa: E402
@@ -72,6 +73,9 @@ class Planned:
 
     def __init__(self, root: Path, url: str, call: tuple, binary: str) -> None:
         self.binary, self.token = binary, save_protocol.new_token()
+        self.store = root / "state" / state_paths.vault_state_key(root / "vault") / connection.STORE_FILENAME
+        with closing(sqlite3.connect(self.store)) as before:  # `kept` has to hold a save that is still in the log
+            before.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         process = Process("core", root, url)
         assert process.ask("core", "late", self.token, None, *call) == "late"
         process.child.kill()
@@ -80,7 +84,6 @@ class Planned:
         self.frame = json.loads((self.private / "plan.json").read_text(encoding="utf-8"))
         self.gate, self.journal = self.private / "gate.json", self.private / "journal"
         self.generation = Path(self.frame["grant"]["boundary"]["generation"])
-        self.store = root / "state" / state_paths.vault_state_key(root / "vault") / connection.STORE_FILENAME
         self.log = Path(f"{self.store}-wal")
         self._forget_log()
         self.kept = self.store.read_bytes()
@@ -152,10 +155,23 @@ class Planned:
 
 @pytest.fixture(scope="module")
 def saves(tmp_path_factory, save_binary) -> Iterator[dict[str, Planned]]:  # noqa: F811
-    """The save of a new note, and of an observation that links another page."""
-    with pytest.MonkeyPatch.context() as patch, arranged(_built(tmp_path_factory)) as (root, url):
+    """The save of a new note, of an observation that links another page, of an edit and of a recap. The recap has a vault
+    of its own, because the first one of a vault makes more than a plan of this proof can say."""
+    with (pytest.MonkeyPatch.context() as patch, arranged(_built(tmp_path_factory)) as (root, url),
+          arranged(_built(tmp_path_factory)) as (second, its_url)):
+        with serve(second, its_url) as running:
+            assert refusal(reply := running.ask("call", *EARLIER)) is None, reply
+            assert running.ask("settle")
         patch.setenv(planned.BINARY, save_binary)
-        yield {name: Planned(root, url, call, save_binary) for name, call in (("note", NOTE), ("unit", OBSERVE))}
+        yield {
+            **{name: Planned(root, url, call, save_binary) for name, call in (
+                ("note", NOTE), ("unit", OBSERVE), ("edit", CALLS["edit"]))},
+            "recap": Planned(second, its_url, CALLS["recap"], save_binary),
+        }
+
+
+#: Each of the four saves of a note.
+EACH = pytest.mark.parametrize("name", ["unit", "note", "edit", "recap"])
 
 
 def _built(folders: pytest.TempPathFactory) -> tuple[Path, Path]:
@@ -294,9 +310,10 @@ def test_a_save_whose_store_moved_before_its_turn_is_not_committed_from_the_old_
         assert save.sql("SELECT 1 FROM store_audit WHERE at > '2030'") == []
 
 
-def test_a_turn_that_loses_its_right_or_its_time_leaves_no_row(saves: dict[str, Planned]) -> None:
+@EACH
+def test_a_turn_that_loses_its_right_or_its_time_leaves_no_row(saves: dict[str, Planned], name: str) -> None:
     """A person would find a save in a store that was closed for a restore, or every other save would wait for this one."""
-    save = saves["note"]
+    save = saves[name]
     before, stood = save.fresh(), save.gate.read_text()
     try:
         closed = json.dumps({**json.loads(stood), "open": False})
@@ -305,6 +322,21 @@ def test_a_turn_that_loses_its_right_or_its_time_leaves_no_row(saves: dict[str, 
         save.gate.write_text(stood)
     assert save.save("held", lambda: time.sleep(0.4)) == {"refused": "deadline"}
     assert save.tables() == before
+
+
+@EACH
+@pytest.mark.parametrize("held", ["turn_busy", "boundary_busy"])
+def test_a_save_gives_way_to_another_writer_and_can_come_again(saves: dict[str, Planned], name: str, held: str) -> None:
+    """A person would wait for as long as another program writes, or lose the save for good, because the try that met the
+    other writer used up its token. The other writer holds the store itself, or the lock that each writer takes before it."""
+    save, token = saves[name], save_protocol.new_token()
+    before, lock = save.fresh(), Path(save.frame["grant"]["boundary"]["lock"])
+    with closing(sqlite3.connect(save.store, isolation_level=None)) as store, lock.open("rb+") as boundary:
+        other = {"turn_busy": lambda: store.execute("BEGIN IMMEDIATE"),
+                 "boundary_busy": lambda: fcntl.flock(boundary, fcntl.LOCK_EX)}[held]
+        assert save.save("late", other, token=token) == {"refused": held}
+    assert save.tables() == before
+    assert "revision" in save.save(token=token)
 
 
 def test_a_save_leaves_the_marks_that_other_processes_follow(saves: dict[str, Planned]) -> None:
@@ -414,7 +446,7 @@ def test_the_journal_keeps_the_text_that_the_turn_replaced(saves: dict[str, Plan
     assert "Kept append-only" in journal.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("name", ["unit", "note"])
+@EACH
 def test_a_save_that_ends_at_any_moment_is_whole_or_not_there(saves: dict[str, Planned], name: str) -> None:
     """A person would find half a save, or a save that is there while its token says that it is not. The engine is killed at
     random moments of its life, and its disk is full at each stage of the commit. Every table is as before the save, or as
@@ -443,7 +475,7 @@ def test_a_save_that_ends_at_any_moment_is_whole_or_not_there(saves: dict[str, P
         engine.wait()
         engine.answers.close()
         judged("killed")
-    for room in range(40_000, 1_000_000, 40_000):
+    for room in range(40_000, 1_000_000, 20_000):
         save.fresh()
         said = save.save(token=token, room=room)
         judged(said.get("refused", "saved"))
