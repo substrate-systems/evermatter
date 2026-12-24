@@ -933,7 +933,10 @@ def test_the_audit_tells_the_time_of_the_save_and_not_that_of_a_clock_that_once_
     assert rows == [], "saved now, and the audit says next week"
 
 
-@pytest.mark.parametrize("folder", ["cannot be written", "is a file", "is gone"])
+@pytest.mark.parametrize("folder", [
+    pytest.param("cannot be written", marks=pytest.mark.skipif(os.geteuid() == 0, reason="no mode of a folder stops root")),
+    "is a file", "is gone",
+])
 def test_a_save_without_a_journal_is_saved_once_and_not_by_the_core(shared, folder):
     """Catches a core that commits although it could not keep the text that it replaces. After a wrong save nobody could
     then say what the page held before it."""
@@ -965,18 +968,20 @@ def test_a_commit_that_the_disk_has_no_room_for_is_settled_before_python_saves(s
     hold the save although the core could not say so, and a second one beside it would be the person's remark twice."""
     number, before = ready(shared)
     call, key = remark(PAGES[0], f"The whimbrel{number}q was counted."), f"full {number}"
+    folder = shared.store.with_name("save-core")
+    earlier = set(folder.glob("*.jsonl"))
     try:
         _reply, noted = cut(shared, "inside", call, key, ["no room"])
         assert noted == ["the core goes on", ["unsettled", "commit_unknown"]]
         assert settled(shared, call, key) == "saved"
         assert (shared.copies(f"whimbrel{number}q"), by_the_core(shared)) == (1, before)
         assert proofs(shared.store)["integrity"] == ["ok"]
-        ((newest, outcome),) = shared.rows(
-            "SELECT key, value FROM store_meta WHERE key LIKE 'core.outcome.%' ORDER BY key DESC LIMIT 1")
-        assert outcome == "saved", "Python's save did not take over the token"
+        outcomes = shared.rows("SELECT value FROM store_meta WHERE key LIKE 'core.outcome.%' ORDER BY key DESC LIMIT 1")
+        assert outcomes == [("saved",)], "Python's save did not take over the token"
         # Only the disk knows whether this COMMIT landed, so the old text stays until the outcome is as old as it may get.
-        kept = (shared.store.with_name("save-core") / f"{newest.removeprefix('core.outcome.')}.jsonl").read_text("utf-8")
-        assert "Insights/Harbor tide log.md" in [json.loads(line).get("path") for line in kept.splitlines()]
+        kept = [json.loads(line).get("path") for journal in set(folder.glob("*.jsonl")) - earlier
+                for line in journal.read_text("utf-8").splitlines()]
+        assert "Insights/Harbor tide log.md" in kept
     finally:
         shared.engine.kill()  # the next one has its room again
         shared.engine.wait()

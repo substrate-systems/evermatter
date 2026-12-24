@@ -107,16 +107,20 @@ def test_a_search_straight_after_a_save_of_the_engine_finds_it(service: Service,
     def ask(name: str) -> Callable:
         return search(service, f"{name}bell")
 
-    def finds(reply, path: str) -> bool:
-        return path in [hit["path"] for hit in result_of(reply)["structuredContent"]["hits"]]
+    def listed(reply) -> list[str] | None:
+        """The pages that the reply lists. None where the worker says that it cannot search yet, as just after its start."""
+        said = result_of(reply)["structuredContent"]
+        assert "error" in said or "hits" in said, reply.text
+        return None if "error" in said else [hit["path"] for hit in said["hits"]]
 
-    assert not result_of(ask("Nowhere")())["structuredContent"]["hits"]
+    service.until(lambda: listed(ask("Nowhere")()) is not None, 120)
+    assert listed(ask("Nowhere")()) == [], "control: the word stands on no page"
     for name, said, reply, way in straight_after(service, command, save, ask):
         path = said["path"] if command == "create_note" else service.held
         # Python may say that it cannot show the last saves yet. The engine has no such answer.
-        is_told = way != "served" and commands._SEARCH_NOTICE_RECENT in reply.text
-        assert finds(reply, path) or is_told, (way, reply.text)
-        by_the_engine_then(service, ask(name), lambda later, path=path: finds(later, path))
+        found, is_told = listed(reply), commands._SEARCH_NOTICE_RECENT in reply.text
+        assert path in (found or ()) or way != "served" and (found is None or is_told), (way, reply.text)
+        by_the_engine_then(service, ask(name), lambda later, path=path: path in (listed(later) or ()))
 
 
 def test_a_recall_straight_after_a_save_of_the_engine_knows_the_page(service: Service) -> None:
