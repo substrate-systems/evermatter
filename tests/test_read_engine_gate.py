@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import os
 import socket
@@ -15,12 +16,14 @@ import tomllib
 import uuid
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from evermatter import (
     __version__,
     read_door,
+    read_door_supervisor,
     read_engine_client,
     read_engine_supervisor,
     runtime_resources,
@@ -82,12 +85,78 @@ def test_a_granted_engine_gets_its_memory_from_the_resource_policy(tmp_path, rel
     assert (policy["read_engine_memory_bytes"], policy["read_engine_memory_source"]) == (256 << 20, "env")
 
 
-def test_a_release_without_the_engine_reports_it_absent(tmp_path, monkeypatch):
-    monkeypatch.setenv(read_engine_client.SWITCH_ENV, "on")
-    monkeypatch.setenv(GRANT_ENV, "256")
+@pytest.mark.parametrize(("switch", "grant"), [("off", "256"), ("on", None)])
+def test_a_release_without_the_engine_reports_it_absent(tmp_path, monkeypatch, switch, grant):
+    """Also when no engine may run: nobody waits for one then."""
+    _set(monkeypatch, read_engine_client.SWITCH_ENV, switch)
+    _set(monkeypatch, GRANT_ENV, grant)
     pure = str(tmp_path / "pure" / "bin" / "python")
     assert read_engine_supervisor.ReadEngineSupervisor.for_service(tmp_path, release=lambda: (pure, None)) is None
     assert read_engine_supervisor.unsupervised_status(pure)["summary"] == "engine absent: not_installed"
+
+
+def test_an_engine_that_comes_later_starts_without_a_restart_of_the_service(tmp_path, monkeypatch):
+    """Catches an owner who has to restart the service by hand after the upgrade that brings the first engine, and a
+    door that runs while there is no engine to ask."""
+    monkeypatch.setenv(read_engine_client.SWITCH_ENV, "on")
+    monkeypatch.setenv(GRANT_ENV, "256")
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "on")
+    serving = [str(tmp_path / "without" / "bin" / "python")]
+    door = tmp_path / "door"
+    door.write_text(f"#!/bin/sh\ntouch {tmp_path / 'door-started'}\nexit 99\n")
+    door.chmod(0o755)
+    manager = SimpleNamespace(
+        serving_python=lambda: serving[0], ingress=SimpleNamespace(door=None), read_door=None,
+        read_engine=read_engine_supervisor.ReadEngineSupervisor.for_service(
+            tmp_path, release=lambda: (serving[0], None), probe_seconds=0.01),
+        runtime=SimpleNamespace(
+            _child_entrypoint=lambda _release, _module: [str(door)], _owned_child_environment=lambda _: dict(os.environ),
+            outside_worker=SimpleNamespace(register=lambda _: None)))
+    read_door_supervisor.attach(manager, tmp_path, host="127.0.0.1", port=1)
+    manager.read_door.probe_seconds = 0.01
+    started = lambda: [(tmp_path / name).exists() for name in ("started", "door-started")]  # noqa: E731
+
+    async def scenario():
+        manager.read_engine.start()
+        manager.read_door.start()
+        try:
+            await asyncio.sleep(0.2)
+            assert manager.read_engine.status()["summary"] == "engine absent: not_installed"
+            assert read_door_supervisor.status(manager)["summary"] == "door absent: no_read_engine"
+            assert started() == [False, False]
+            upgraded = str(tmp_path / "with" / "bin" / "python")
+            engine = read_engine_client.engine_binary(upgraded)
+            engine.parent.mkdir(parents=True)
+            engine.write_text(f"#!/bin/sh\ntouch {tmp_path / 'started'}\nexit 99\n")
+            engine.chmod(0o755)
+            serving[0] = upgraded
+            while started() != [True, True]:
+                await asyncio.sleep(0.01)
+        finally:
+            await manager.read_door.stop()
+            await manager.read_engine.stop()
+            await manager.ingress.door.aclose()
+
+    asyncio.run(asyncio.wait_for(scenario(), 60))
+
+
+@pytest.mark.parametrize(("noted", "reason"), [("no_wheel\n", "no_wheel"), ("", "not_installed"), ("no wheel, see /tmp\n", "not_installed")])
+def test_the_status_names_why_the_installer_left_the_engine_out(tmp_path, release, monkeypatch, noted, reason):
+    """Both for a manager that starts without an engine and for one whose next release has none."""
+    monkeypatch.setenv(read_engine_client.SWITCH_ENV, "shadow")
+    monkeypatch.setenv(GRANT_ENV, "256")
+    upgraded = str(tmp_path / "upgraded" / "bin" / "python")
+    folder = read_engine_client.engine_binary(upgraded).parents[1]
+    folder.mkdir(parents=True)
+    (folder / read_engine_client.ABSENCE_NOTE).write_text(noted)
+    assert read_engine_supervisor.unsupervised_status(upgraded)["summary"] == f"engine absent: {reason}"
+
+    serving = [release]
+    supervisor = read_engine_supervisor.ReadEngineSupervisor.for_service(tmp_path, release=lambda: (serving[0], None))
+    serving[0] = upgraded
+    with pytest.raises(TimeoutError):
+        asyncio.run(asyncio.wait_for(supervisor.run(), 0.2))
+    assert supervisor.status()["summary"] == f"engine absent: {reason}" and not (tmp_path / "started").exists()
 
 
 def test_a_release_upgraded_in_place_does_not_find_the_engine_of_the_one_before(release):

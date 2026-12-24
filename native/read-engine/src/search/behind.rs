@@ -105,7 +105,8 @@ impl Behind {
                 .prepare_cached("SELECT body FROM store_pages WHERE path = ?")
                 .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
                 .map_err(reader.fail(Reason::StoreError))?;
-            match body.map_or(Title::None, |body| loose::title_of_bytes(path, &body)) {
+            let live = || !reader.control.late();
+            match body.map_or(Ok(Title::None), |body| loose::title_of_bytes(path, &body, &live))? {
                 Title::Key(title) => names.titles.extend([title]),
                 Title::None => {}
                 Title::Unread => return Ok(None),

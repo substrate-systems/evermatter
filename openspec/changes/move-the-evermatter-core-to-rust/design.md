@@ -128,7 +128,7 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 
 | What fails | The worker starts | What the status says |
 |---|---|---|
-| The engine is not installed, or has no build for the platform | at once: no door runs | `not_installed` or `platform` |
+| The engine is not installed, or has no build for the platform | at once: no door runs | `platform`, or why the installer left it out, such as `no_wheel` |
 | The engine is dead | at once | `engine_unavailable`, or `engine_exit` for a read that it had begun. The manager starts it again |
 | The engine hangs | after 0.75 seconds at most | `engine_timeout`. The manager ends it after three probes without an answer |
 | The engine has another release | at once: the door asks for no request | `engine_version` |
@@ -136,7 +136,8 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 | The door is dead | at once | `door_unreachable`. The manager starts another |
 | The door hangs | after 1.2 seconds | `door_silent`. The manager ends it after three probes without an answer |
 | Three reads of a command in a row are late | at once, for ten minutes | `resting`, with the reason and the end of the rest |
-| A second read confirms that a served reply was wrong | at once, until the door starts again or its owner clears it | `withdrawn`, with the classes and the time |
+| A second read confirms that a served reply was wrong | at once, for the rest of the release or until its owner clears it | `withdrawn`, with the classes and the time |
+| The door cannot read which commands were withdrawn | at once: the door asks for no request | `withdrawals_unreadable` |
 | The store has a schema that this release does not know | at once: a worker that cannot open the store gives no lease | The worker's own error, as without a door |
 | The writer changes or the store is replaced during the read | after 1.2 seconds at most, and the door writes no receipt | `gate_moved`, `gate_closed` or `store_closed` |
 | The service stops or upgrades | at once, while there is a worker | The new release starts its own engine and door |
@@ -153,13 +154,13 @@ Alternative rejected: a door that forwards the request to the worker. Every live
 - One comparison runs at a time, and each read of the worker for it gets ten seconds. The next one of its command waits fifty times as long as the last one took. So for each command they take at most a fiftieth of one worker thread.
 - It rests when the shadow rests, by the same rule: under memory pressure, and after three comparisons of its command in a row without an answer of the door in time. The canary's reads are not compared.
 - A sampled reply counts as a comparison and in no share of the answered reads, because the door has counted it as served. `sampled` gives the number. The door logs a recall in a row of its own, so it compares the engine's note of that row with the worker's. `samples` in the ingress's status says how many replies the door kept for a comparison, and why others were lost.
-- A served reply that was wrong is with its caller already. The door logs a warning with the classes, and both processes read once more. When the two replies differ again while nothing moved, in a class that forbids a switch, the difference is confirmed. The door then hands back every read of that command (`withdrawn`), and the other command goes on. The status and the log name the command, the classes and the time, and nothing of a reply.
-- A withdrawn command stays with the worker until the door starts again. The service's owner can clear it earlier: a POST to `/internal/read-door` on the door's private socket, with the command's name as its body. No later read tries the engine, as one does after a rest, because a right reply about one page says nothing about the page that was wrong. A withdrawal without cause costs what a door that is `off` costs: the worker answers that command's reads.
-- Nothing is withdrawn for a difference that the second read does not confirm, for a store that moves both times, for a worker that does not answer in time, or for a class in `EXPLAINED`. A wrong reply that was found once still counts.
+- A served reply that was wrong is with its caller already. The door logs a warning with the classes, and both processes read once more. When the two replies differ again while nothing moved, in a class that forbids a switch, the difference is confirmed. A move explains no `governance` difference. So one in the second pair confirms a first difference that no move explained, also when the store moved: a withdrawal without cause costs time, and a missed one shows a page. The door then hands back every read of that command (`withdrawn`), and the other command goes on. The status and the log name the command, the classes and the time, and nothing of a reply.
+- A withdrawn command stays with the worker until another release runs. A door also ends without anybody's decision (a slow worker, a memory limit, probes without an answer), so its restart brings nothing back. The door therefore keeps the withdrawal in the shadow's store, under its release, and reads it before it asks for a request. When it cannot read it, it asks for none. The service's owner can clear a command earlier: a POST to `/internal/read-door` on the door's private socket, with the command's name as its body. No later read tries the engine, as one does after a rest, because a right reply about one page says nothing about the page that was wrong. A withdrawal without cause costs what a door that is `off` costs: the worker answers that command's reads.
+- Nothing is withdrawn for a difference that the second read does not confirm, for a store that moves both times unless the first pair counted as wrong and the second one differs in `governance`, for a worker that does not answer in time, or for a class in `EXPLAINED`. A wrong reply that was found once still counts.
 
 Alternative rejected: to compare only a second read by the engine, as in the shadow. It would judge another reply than the caller got.
 
-**What the shadow counts.** One row for each read of the owner's that it compared or handed back stays in a private store beside the vault's other state, and one for each sampled reply. It holds the verdict and the places that differ, and never a value from a reply nor a name that the owner gave a field. For two replies that differ it also holds the request, with the words and paths that the caller sent. A service that logs no private content keeps no request. Any other request adds only to a count, and one that the worker did not let in counts nowhere. The store keeps the newest 20,000 rows, and beside them the newest 5,000 that forbid a switch. An older read stays in every count, by its reason, its verdict and its classes. With both switches off nothing opens the store, so its owner can then delete `.read-door-shadow.sqlite`, with its `-wal` and `-shm` files, from the vault's state folder. The service status sums all of it up for each command:
+**What the shadow counts.** One row for each read of the owner's that it compared or handed back stays in a private store beside the vault's other state, and one for each sampled reply. It holds the verdict and the places that differ, and never a value from a reply nor a name that the owner gave a field. For two replies that differ it also holds the request, with the words and paths that the caller sent. A service that logs no private content keeps no request. Any other request adds only to a count, and one that the worker did not let in counts nowhere. The store keeps the newest 20,000 rows, and beside them the newest 5,000 that forbid a switch. An older read stays in every count, by its reason, its verdict and its classes. With both switches off nothing opens the store, so its owner can then delete `.read-door-shadow.sqlite`, with its `-wal` and `-shm` files, from the vault's state folder. That also clears every withdrawn command. The service status sums all of it up for each command:
 - the share of the owner's reads that the engine answered, and the reason for each other read;
 - the replies that are the same, and those that differ, by the class of the conformance scoreboard;
 - what only the door kept back. The door's release check or filter can take out a part of the engine's reply that Python's reply still shows, or that Python would never have put there. The engine then sent too much, although the caller would not have seen it. This is a `governance` difference, also for a read that the door handed back. A read counts as merely handed back only when the worker's reply lost the same part;
@@ -190,7 +191,7 @@ The one sentence for each command also says how many answers were not compared, 
 - *A worker that cannot say yet what cites the page* explains its missing list. The rest of the two replies is compared. An equal rest makes the read one that was not compared (`worker_warming`), and any other difference counts as one.
 - *A worker that could not read then* gives nothing to compare with (`worker_unavailable`). When its store has an unfinished change, such as the create of a collection, the read counts apart (`worker_busy`), because an engine that answers in the middle of that change may be wrong.
 
-Before a switch, somebody reads the classes of the reads under `not_compared`.
+Before a switch, somebody reads the classes of the reads under `not_compared` and explains each `worker_busy` read.
 
 A `governance` difference counts at once and is never excused. The worker's second read is a real one, so its release writes a second receipt. It leaves no other record of use: no query-log row and no heat, and the call ledger names it as the service's own probe.
 
@@ -236,13 +237,21 @@ Alternatives rejected: a new file that both processes write, and a question to t
 
 ### D11. The engine is an optional package of its own
 
-The engine ships as `evermatter-core`, a separate distribution with wheels only, at the version of the main package. The installers do not ask for the engine yet. For a service that runs the shadow, an operator adds it by hand (`docs/release.md`). Neither the main package's metadata nor `uv.lock` names it, so every install succeeds without it, and reads stay on Python.
+The engine ships as `evermatter-core`, a separate distribution with wheels only, at the version of the main package. Neither the main package's metadata nor `uv.lock` names it, so every install succeeds without it, and reads stay on Python.
 
 The engine lives in a folder of its own in the directory of its release, and the folder's name holds the version. The service runs the binary there and imports nothing from the folder. An upgrade never finds the engine of another release there.
 
+**Every install and upgrade on Linux fetches the engine.** The release that was just installed does it itself (`evermatter.read_engine_install`), so the version, the folder and the platform are its own. It asks PyPI for its wheel and for the publisher of that wheel, and takes it only from this repository's release workflow. uv fetches the wheel by its hash. The program must then name the same release. The folder gets its name last, because the launcher starts an engine as soon as it finds one.
+
+An engine that is there stays when it does not say its version in time and no other one can be had: it may be a good one on a busy machine. One that names another release goes. A lock in the environment lets one step run at a time, so that no step deletes what another one is about to use. The kernel gives the lock back when a step ends in any way.
+
+**An engine may come later.** Its wheels reach PyPI after the main package, so an upgrade right after a release finds none. When the switch is on and the memory is granted, the launcher keeps looking for the engine of the serving release and starts it when it is there. The worker of such a launcher runs the step again four times within a day. The worker does it because the launcher proves at every start of a worker that it has no unknown child, and uv would be one.
+
+Whatever fails leaves the install as it is: the folder then holds the reason, and the status shows it. A managed upgrade fetches while the old worker serves. An operator that predates this step hands the staging to the one of the checkout. The publisher is PyPI's statement, which the step does not verify against the signature log: whoever could forge it could also replace the main package.
+
 The release publishes the package in jobs that no other job needs. A wheel on the GitHub release is the original of its platform, and a retry publishes it and never builds it again. When PyPI holds a file that is not the release's copy, the run fails and the main package still goes out.
 
-Alternatives considered: a dependency of the main package, which would make every install fail where no wheel exists; a hash of the engine in the main wheel, which would make the main package wait for the engine's builds; the engine among the service's own packages, which would put its files on the service's import path.
+Alternatives considered: a dependency of the main package, which would make every install fail where no wheel exists; a hash of the engine in the main wheel, or the wheels on PyPI before the main package, which would both make the main package wait for the engine's builds, and a build that waits for a runner has no time limit; the engine among the service's own packages, which would put its files on the service's import path.
 
 The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. Hosted images need a build step that installs the wheel.
 

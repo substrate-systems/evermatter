@@ -4,10 +4,12 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use crate::json::J;
+use crate::store::Control;
 
 use super::super::manifest::Manifest;
 use super::block::{counts_line, fitted};
@@ -99,12 +101,13 @@ impl Stored {
 fn every_block_is_the_one_that_python_makes() {
     let fixture: Fixture = serde_json::from_str(include_str!("cases.json")).unwrap();
     let rules = &fixture.rules;
+    let control = Control::until(Instant::now() + Duration::from_secs(60));
     let manifests: Vec<Arc<Manifest>> = fixture
         .manifests
         .iter()
         .map(|Declared { id, text }| {
             let schema = text.lines().find_map(|line| line.strip_prefix("item_schema: ")).unwrap();
-            Manifest::held(id, || Ok((text.clone(), schema.to_owned()))).unwrap()
+            Manifest::held(id, &control, || Ok((text.clone(), schema.to_owned()))).unwrap()
         })
         .collect();
     for (at, case) in fixture.cases.iter().enumerate() {

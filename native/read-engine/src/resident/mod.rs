@@ -489,7 +489,7 @@ mod tests {
         let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
         let which: Which<Place, Mutex<Corpora>> = WORDS;
         which(&mut resident.lock()).key = Some(place(1));
-        which(&mut resident.lock()).state = State::Failed(Reason::VectorLane);
+        which(&mut resident.lock()).state = State::Paused(Reason::VectorLane, Instant::now());
         assert_eq!(resident.known(which, &place(1)).err(), Some(Reason::VectorLane), "control: the same file");
         assert!(resident.known(which, &place(2)).is_ok_and(|found| found.is_none()));
     }

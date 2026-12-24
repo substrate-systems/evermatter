@@ -77,7 +77,8 @@ from evermatter import (  # noqa: E402
     sidecar_store,
     source_corrections,
 )
-from evermatter.vault_store import connection, derive, vectors  # noqa: E402
+from evermatter.collection_store import connection  # noqa: E402
+from evermatter.vault_store import derive, vectors  # noqa: E402
 from evermatter.vault_store import read as store_read  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
