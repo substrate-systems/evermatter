@@ -14,4 +14,4 @@ Merge after 1 January, when the `search_memory` reply freeze for Rust parity end
 
 - [x] 2.1 Tests: the total and the first page of a cut list; paging past 100, each unit once, in order; a keyword query's exact total; hybrid and vector searches give no total; a page after a save continues after the last unit shown and says so; a value from another search, a nested, an oversized and a garbage value are refused; a guest and the `find` tool keep their reply; the value passes the credential scrubber.
 - [x] 2.2 Measure page 1 and page 2 against the plain search on synthetic vaults of two sizes; keep the numbers out of the repository.
-- [ ] 2.3 After merge, sync this change into the canonical specs and archive it.
+- [x] 2.3 After merge, sync this change into the canonical specs and archive it.
