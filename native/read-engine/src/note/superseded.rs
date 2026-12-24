@@ -14,7 +14,7 @@ use super::links::shown_as;
 use super::logged::Record;
 use super::names::{settled, Resolver};
 use super::page::{check, note_type, stored, with, Side, Stored};
-use super::relations::{stored_edges, told, Fact, Reached, CORE, FILE};
+use super::relations::{loosely, stored_edges, told, Fact, Reached, CORE, FILE};
 use super::review::{QUALIFYING, TYPED, UNREVIEWED};
 use super::rules::Rules;
 use super::stated::rows;
@@ -102,6 +102,7 @@ fn replaceable(store: &Connection, page: &Page, rules: &Rules) -> Result<Side, R
     require(page.field(lineage::FIELD).is_none(), PageUnported)?;
     let side = Side::of(page, rules)?;
     require(!is_shared(store, &side.id, page.path)?, PageUnported)?;
+    require(loosely(store, page.path, &page.title, page.inputs)?.is_empty(), PageUnported)?;
     Ok(side)
 }
 
@@ -165,7 +166,7 @@ impl Save<'_> {
         };
         let answer = saved.terminal(&Route::Known(draft.route.as_ref()))?;
         let moved = if draft.basis.is_empty() { J::Null } else { saved.terminal(&Route::Moved)? };
-        let mut intents = intents(&ADVICE_SKIPPED, draft.named_before);
+        let mut intents = intents(&ADVICE_SKIPPED, &draft.side, draft.named_before);
         let logged = J::obj([("tool", J::str(LOGGED)), ("cited_sources", texts(&draft.call.cited))]);
         intents.push(J::obj([("logged", logged)]));
         let basis = draft.basis;

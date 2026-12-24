@@ -135,8 +135,20 @@ pub fn waiting(store: &Connection, rules: &Rules) -> Result<Vec<String>, Refusal
     Ok(waiting.into_iter().filter(|path| is_markdown(path) && *path != rules.log).collect())
 }
 
-/// The most pages with an unreadable header or class that a save reads before it leaves the call to Python.
+/// The most pages with an unreadable header that a save reads before it leaves the call to Python.
 const MAX_UNCLEAR: usize = 64;
+
+/// The pages whose header has no strict reading, up to one more than `MAX_UNCLEAR`. Nothing else marks them but the
+/// unknown class. A page whose class alone is unknown says so in `label`, and the rows of Records, which can have the
+/// class too, have keys that start with a slash, as no page has.
+fn unclear(store: &Connection) -> Result<Vec<String>, Refusal> {
+    let unclear = "SELECT i.key FROM sensitivity_support s JOIN sensitivity_items i USING (item_id) \
+                   WHERE s.class = ?1 AND s.basis = 'own' AND i.retired = 0 AND i.label IS NULL \
+                   AND i.key NOT GLOB '/*' LIMIT ?2";
+    let mut unclear = store.prepare(unclear)?;
+    let unclear = unclear.query_map(params![UNKNOWN_CLASS, MAX_UNCLEAR as i64 + 1], |row| row.get(0))?;
+    Ok(unclear.collect::<Result<_, _>>()?)
+}
 
 /// Whether the page may have an id that Python's strict reading does not find, as when its header names a key twice.
 /// Python then saves no note at all and names the page (`semantic_contract._strict_page_identity`).
@@ -147,7 +159,7 @@ fn is_torn(text: &str) -> Result<bool, Refusal> {
 
 /// Refuses while a waiting page could change what a name means or how two pages relate: the rows still show its old
 /// text. A page whose title stands and that relates to nothing by itself changes neither. Refuses also while a page is
-/// torn, one in the trash too: nothing else marks a header without a strict reading but the unknown class of the page.
+/// torn, one in the trash too: Python then saves no note either.
 pub fn settled(store: &Connection, inputs: &Inputs, rules: &Rules) -> Result<(), Refusal> {
     let waiting = waiting(store, rules)?;
     require(waiting.len() <= MAX_WAITING, DerivationBehind)?;
@@ -161,15 +173,36 @@ pub fn settled(store: &Connection, inputs: &Inputs, rules: &Rules) -> Result<(),
         });
         require(is_same?, DerivationBehind)?;
     }
-    let unclear = "SELECT i.key FROM sensitivity_support s JOIN sensitivity_items i USING (item_id) \
-                   WHERE s.class = ?1 AND s.basis = 'own' AND i.retired = 0 LIMIT ?2";
-    let mut unclear = store.prepare(unclear)?;
-    let unclear = unclear.query_map(params![UNKNOWN_CLASS, MAX_UNCLEAR as i64 + 1], |row| row.get(0))?;
-    let unclear = unclear.collect::<Result<Vec<String>, _>>()?;
+    let unclear = unclear(store)?;
     require(unclear.len() <= MAX_UNCLEAR, PageUnported)?;
     for path in unclear {
         let page = stored(store, &path)?.ok_or_else(|| back(DerivationBehind))?;
         require(!is_torn(&page.text)?, PageUnported)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches a vault in which no note is ever saved here, because a row of its Records or a page with a class that
+    /// the vault does not have counts as a page whose header nobody can read.
+    #[test]
+    fn only_a_page_without_a_strict_header_is_unclear() {
+        let store = Connection::open_in_memory().unwrap();
+        store
+            .execute_batch(
+                "CREATE TABLE sensitivity_items(item_id INTEGER PRIMARY KEY, key TEXT, retired INTEGER, label TEXT);
+                 CREATE TABLE sensitivity_support(item_id, class, basis);
+                 INSERT INTO sensitivity_items VALUES (1, '/row/7', 0, NULL), (2, '/history/7', 0, NULL),
+                     (3, 'Notes/Labelled.md', 0, '\"tidal\"'), (4, 'Notes/Torn.md', 0, NULL),
+                     (5, 'Notes/Gone.md', 1, NULL), (6, 'Notes/Cites.md', 0, NULL), (7, 'Notes/Health.md', 0, NULL);
+                 INSERT INTO sensitivity_support
+                     SELECT item_id, '?unknown', 'own' FROM sensitivity_items WHERE item_id < 6;
+                 INSERT INTO sensitivity_support VALUES (6, '?unknown', 'cited'), (7, 'health', 'own');",
+            )
+            .unwrap();
+        assert_eq!(unclear(&store).unwrap(), ["Notes/Torn.md"]);
+    }
 }

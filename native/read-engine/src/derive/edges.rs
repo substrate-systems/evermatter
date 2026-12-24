@@ -19,6 +19,10 @@ pub const SEMANTIC_UNIT: &str = "semantic_unit";
 pub const NAME_MENTION: &str = "name_mention";
 /// How the key of a stored relationship's edge starts.
 pub const STORED: &str = "stored:";
+/// The relation of a unit to the page that holds it.
+pub const OF_PAGE: &str = "derived_from";
+/// The status of an edge whose meaning the page does not settle.
+pub const CANDIDATE: &str = "candidate";
 
 /// How much of an edge's meaning the page settles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +96,7 @@ impl Edge {
         metadata.push(("registry_findings".to_owned(), J::Arr(findings.collect())));
         let settled = meaning.filter(|_| self.standing == Standing::Settled);
         let status = match self.standing {
-            Standing::Candidate => "candidate",
+            Standing::Candidate => CANDIDATE,
             Standing::Settled => meaning.map_or("unregistered", |meaning| &meaning.status),
         };
         Row {

@@ -281,7 +281,7 @@ fn unit_edges(links: &Links, found: &Semantics) -> Derived<Vec<Edge>> {
             metadata: base.clone(),
             standing: Standing::Candidate,
             project: project.clone(),
-            ..Edge::new(&node, &file, "derived_from", origin)
+            ..Edge::new(&node, &file, edges::OF_PAGE, origin)
         });
         for relation in &unit.relations {
             let Some(landed) = links.land(&relation.target)? else { continue };

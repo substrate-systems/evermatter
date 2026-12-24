@@ -6,16 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{params, Connection, OptionalExtension, Row, Rows};
 
 use super::entity;
-use super::page::{stored, with, Named, Side};
+use super::page::{links_in, stored, with, Named, Side};
 use super::review::{CONNECTIVITY, TYPED};
 use super::rules::Rules;
 use super::{back, is_reserved, require};
-use crate::derive::edges::{NAME_MENTION, SEMANTIC_RELATION, STORED, WIKILINK};
+use crate::derive::edges::{CANDIDATE, FRONTMATTER, NAME_MENTION, OF_PAGE, SEMANTIC_RELATION, STORED, WIKILINK};
 use crate::derive::graph::path_keys;
 use crate::derive::inputs::Inputs;
 use crate::derive::pyjson::{dumps, Style};
-use crate::derive::resolve::title_key;
-use crate::derive::unicode::casefold;
+use crate::derive::resolve::{name_key, title_key, without_suffix};
+use crate::derive::unicode::{casefold, strip};
 use crate::json::J;
 use crate::model::{End, PageRef, Placement, Relation, RelationChange, RelationId, Unit, UnitId};
 use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported};
@@ -68,17 +68,15 @@ pub fn stored_edges(store: &Connection, path: &str) -> Result<Vec<Edge>, Refusal
 }
 
 /// The pages whose own text may state a relation with the page at `path`, by the rows of the store: an edge between
-/// the two, or a header field with a plain value that may name the page. A field of a header may state its relation
-/// from the other end, so the page can be either end of the edge.
+/// the two, or a name of the page that no edge follows. A field of a header may state its relation from the other end,
+/// so the page can be either end of the edge.
 pub fn relating(store: &Connection, path: &str, title: &str, inputs: &Inputs) -> Result<BTreeSet<String>, Refusal> {
-    let mut found = BTreeSet::new();
+    let mut found = loosely(store, path, title, inputs)?;
     let mut rows = store.prepare(&format!(
         "SELECT source_path FROM graph_edges WHERE (dst_page_key = ?1 OR src_key = ?1) AND source_path != ?2 \
          AND origin NOT IN ('{WIKILINK}', '{NAME_MENTION}') AND edge_key NOT LIKE '{STORED}%'"
     ))?;
-    for key in ends(path, title, inputs) {
-        add(&mut found, rows.query([key.as_str(), path])?)?;
-    }
+    add(&mut found, rows.query([inputs.layout.file_key(path).as_str(), path])?)?;
     Ok(found)
 }
 
@@ -92,11 +90,79 @@ fn add(found: &mut BTreeSet<String>, mut rows: Rows) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The ends of an edge to the page: the page itself, and the paths that a name of it without brackets writes.
-fn ends(path: &str, title: &str, inputs: &Inputs) -> BTreeSet<String> {
-    let (layout, bare, key) = (&inputs.layout, path.strip_suffix(".md").unwrap_or(path), title_key(title));
-    let names = bare.match_indices('/').map(|(at, _)| &bare[at + 1..]).chain([bare, title, &key]);
-    names.map(|name| layout.file_key(&layout.page_path(name))).chain([layout.file_key(path)]).collect()
+/// The pages whose text states a relation with the page at `path` by a name that no edge follows. A header may name it
+/// without brackets, in any case and form, and the edge then ends at the path that the name spells. A relation line
+/// means its last link, also one in backticks, and its edge ends at the first. No index has either form, so this reads
+/// the ends of all edges that a header can give, and all such lines.
+pub fn loosely(store: &Connection, path: &str, title: &str, inputs: &Inputs) -> Result<BTreeSet<String>, Refusal> {
+    let layout = &inputs.layout;
+    let place = |words: &str| {
+        let page = layout.page_path(&words.split(['|', '#']).next().unwrap_or(words).replace("[[", ""));
+        name_key(strip(without_suffix(&page)))
+    };
+    let mut prior = store.prepare("SELECT prior_path FROM prior_paths WHERE path = ?")?;
+    let mut paths = prior.query_map([path], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    paths.push(path.to_owned());
+    let mut names = BTreeSet::from([place(title)]);
+    for path in &paths {
+        let bare = without_suffix(path);
+        let ends = bare.match_indices('/').map(|(at, _)| &bare[at + 1..]);
+        names.extend(ends.chain([bare, layout.join(bare).as_str()]).map(place));
+    }
+    names.remove("");
+
+    let mut found = BTreeSet::new();
+    let own = layout.file_key(path);
+    let is_name = |end: &str| {
+        if !end.is_ascii() || end.contains(['|', '#', '[']) {
+            return names.contains(&place(end));
+        }
+        let end = strip(without_suffix(end));
+        names.iter().any(|name| name.eq_ignore_ascii_case(end))
+    };
+    let relations = &inputs.relations;
+    let canonical = |label| relations.meaning(label, FRONTMATTER).map_or(label, |meaning| meaning.canonical.as_str());
+    let in_header: BTreeSet<&str> = relations.fields.iter().map(|(_, label, _)| canonical(label.as_str())).collect();
+    let mut ends = store.prepare("SELECT src_key, dst_key FROM graph_edges WHERE relation_type = ?")?;
+    for relation in in_header {
+        let mut rows = ends.query([relation])?;
+        while let Some(row) = rows.next()? {
+            let key = |at: usize| Ok::<_, rusqlite::Error>(row.get_ref(at)?.as_str()?);
+            let (from, to) = (key(0)?, key(1)?);
+            for (end, by) in [(from, to), (to, from)] {
+                if let (Some(name), Some(by)) = (end.strip_prefix("file:"), by.strip_prefix("file:")) {
+                    if end != own && is_name(name) {
+                        found.insert(by.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    // Nearly every edge leads from a unit to its page. A relation line with the same label has another status.
+    for others in [
+        format!("registry_status < '{CANDIDATE}'"),
+        format!("registry_status > '{CANDIDATE}'"),
+        format!("registry_status = '{CANDIDATE}' AND raw_relation < '{OF_PAGE}'"),
+        format!("registry_status = '{CANDIDATE}' AND raw_relation > '{OF_PAGE}'"),
+    ] {
+        let mut lines = store.prepare(&format!(
+            "SELECT source_path, CAST(json_extract(metadata, '$.line') AS TEXT) FROM graph_edges \
+             WHERE {others} AND source_anchor > 'line-' AND source_anchor < 'line.' AND origin = '{SEMANTIC_RELATION}'"
+        ))?;
+        let mut rows = lines.query([])?;
+        while let Some(row) = rows.next()? {
+            let line: Option<String> = row.get(1)?;
+            let last = line.as_deref().and_then(|line| links_in(line).pop());
+            if last.is_some_and(|name| names.contains(&place(name))) {
+                found.insert(row.get(0)?);
+            }
+        }
+    }
+    found.remove(path);
+    if found.len() > DEPENDENTS {
+        return Err(Refusal::Dependents);
+    }
+    Ok(found)
 }
 
 /// The pages at the other ends of a note's relations, each read once.

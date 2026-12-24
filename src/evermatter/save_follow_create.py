@@ -27,9 +27,9 @@ def follow(root: Path, terminal: dict[str, Any], manifest_path: str, collection_
         terminal = _finished(root, terminal, manifest_path, collection_id)
     runtime.wake_store_thread(root)
     leaf = terminal["leaf_result"]
-    save_door._leave_advice_out(  # noqa: SLF001
+    advice = save_door._Advice(  # noqa: SLF001
         root, structured_collections.record_ref(leaf["collection_id"], leaf["item_key"]))
-    return terminal
+    return {**terminal, "leaf_result": {**leaf, **save_door._defer(root, advice)}}  # noqa: SLF001
 
 
 def _finished(root: Path, terminal: dict[str, Any], manifest_path: str, collection_id: str) -> dict[str, Any]:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import fcntl
 import itertools
+import json
 import os
 import shutil
 import signal
@@ -26,6 +27,7 @@ from test_read_engine import built_engine  # noqa: F401
 
 from evermatter import access, kbdir, save_route
 from evermatter.mutation_lock import VaultMutationCoordinator
+from evermatter.mutation_terminal import CAPTURE_SWEEP_NEXT
 
 pytestmark = pytest.mark.timeout(900)
 
@@ -41,11 +43,12 @@ ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in sa
 #: files and has the title of one in the store, and with ``involvement`` the owner turns Evermatter down on this machine.
 #: A core that asks for the place of a page has not begun the save, so ``lost``, ``after`` and the changes wait for the
 #: question that brings it. A busy machine makes the core take a save back as too long in the store. Python then makes
-#: it, which is no fault that these tests are about, so the worker asks for it again.
+#: it, which is no fault that these tests are about, so the worker asks for it again. The file ``pauses`` holds how many
+#: pauses without saves have passed for the worker, each just long enough for the reminder after one.
 FAULTS = """
 import os, signal, threading
 from pathlib import Path
-from evermatter import kbdir, prominence, read_engine_client, save_protocol, save_route
+from evermatter import capture_sweep, kbdir, prominence, read_engine_client, save_protocol, save_route
 from evermatter.governance import policy
 
 save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
@@ -105,6 +108,11 @@ def asking(self, *arguments, **options):
         threading.Timer(0.3, os.kill, (engine, signal.SIGKILL)).start()
     return ask(self, *arguments, **options)
 
+def later():
+    pauses = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("pauses")
+    return clock() + capture_sweep.QUIET_SECONDS * (int(pauses.read_text()) if pauses.exists() else 0)
+
+clock, capture_sweep._clock = capture_sweep._clock, later
 save_protocol.SaveClient.save = asking
 """.replace("SCOPE", """governance_version: 1
 id: 01ARZ3NDEKTSV4RRFFQ69G5FC0
@@ -180,13 +188,23 @@ def _queue(service: Service) -> list[tuple[str, int]]:
         return store.execute("SELECT state, attempts FROM intake ORDER BY seq").fetchall()
 
 
+def _queued_for(service: Service) -> list[str]:
+    """Why each save was queued that got a receipt in place of an answer, in the order of the service's journal."""
+    journal = (service.root / "logs" / "mutations.jsonl").read_text(encoding="utf-8").splitlines()
+    return [row.get("error_code") for row in map(json.loads, journal) if row.get("outcome") == "queued"]
+
+
+def _until_none_waits(service: Service, seconds: float = 60) -> None:
+    service.until(lambda: not {"queued", "applying"} & {state for state, _ in _queue(service)}, seconds)
+
+
 def _on_core(service: Service, page: str, **settings: str) -> None:
     """Save until the core makes a save: the first after a start of the worker or of the engine may be Python's. Leaves
     no save in the queue, because every later one would then have to wait behind it."""
     def core_saved() -> bool:
         before = _made(service)["core"]
         if _observe(service, page, f"The invented core was asked at {time.monotonic():.0f}.").get("state") == "queued":
-            service.until(lambda: not {"queued", "applying"} & {state for state, _ in _queue(service)}, 60)
+            _until_none_waits(service)
         return _made(service)["core"] > before
 
     service.running(**{**ON, **settings})
@@ -278,26 +296,27 @@ def test_saves_stop_waiting_for_a_core_that_hangs(service: Service) -> None:
     back to the core afterwards."""
     page = service.pages[0]
     _on_core(service, page)
-    engine, before, took = service.pid("engine"), _made(service), []
+    engine, before, queued, took = service.pid("engine"), _made(service), len(_queued_for(service)), []
     os.kill(engine, signal.SIGSTOP)
     for number in range(4):
         began = time.monotonic()
         _observe(service, page, f"The invented pump waited {number} times for a core that hangs.")
         took.append(f"{time.monotonic() - began:.2f}")
     now = _made(service) - before
-    print(f"while the core hangs: answered after {took} s, {dict(now)}")
-    # On a busy machine the manager may have replaced the core before the fourth save.
-    assert now["engine_timeout"] <= 2 and now["core_silent"] and sum(now.values()) == 4, now
+    print(f"while the core hangs: answered after {took} s, {dict(now)}, queued for {_queued_for(service)[queued:]}")
     _on_core(service, page)
     assert service.pid("engine") != engine
+    _until_none_waits(service)
     assert _times(service, page, "for a core that hangs.") == 4
+    # On a busy machine the manager may have replaced the core before the fourth save.
+    assert now["engine_timeout"] <= 2 and now["core_silent"] and sum(now.values()) == 4, now
 
 
 def test_saves_while_the_core_is_restarted_are_each_made_once(service: Service) -> None:
     """Catches a save that a restart of the core loses, doubles or leaves without an answer at any other point."""
     _on_core(service, service.pages[1])
     texts = {f"The invented winch turned {number:02d} times.": service.pages[number % 3] for number in range(24)}
-    before = _made(service)
+    before, queued = _made(service), len(_queued_for(service))
     with ThreadPoolExecutor(4) as callers:
         waiting = [callers.submit(_observe, service, page, text, f"winch-{index}")
                    for index, (text, page) in enumerate(texts.items())]
@@ -307,9 +326,10 @@ def test_saves_while_the_core_is_restarted_are_each_made_once(service: Service) 
                 service.until(lambda: service.pid("engine") is not None, 60)
                 os.kill(service.pid("engine"), signal.SIGKILL)
     now = _made(service) - before
-    print(f"while the core was restarted: {dict(now)}")
-    assert now["core"] and sum(now.values()) > now["core"], now
+    print(f"while the core was restarted: {dict(now)}, queued for {_queued_for(service)[queued:]}")
+    _until_none_waits(service, 120)  # a save with a receipt is late, and only one that never comes is lost
     assert {text: _times(service, page, text) for text, page in texts.items()} == dict.fromkeys(texts, 1)
+    assert now["core"] and sum(now.values()) > now["core"], now
 
 
 def test_the_core_answers_a_repeated_call_with_its_own_save(service: Service) -> None:
@@ -398,7 +418,7 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
             }, service.owner, key=summary.lower().replace(" ", "-"))
 
         if (reply := sent()).get("state") == "queued":
-            service.until(lambda: not {"queued", "applying"} & {state for state, _ in _queue(service)}, 60)
+            _until_none_waits(service)
             reply = sent()
         assert "episode" in reply, (reply, service.tail())
         return reply["episode"]
@@ -446,6 +466,48 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     assert found.pop("pages") > 4
     assert found == {"integrity": ["ok"], "references": 0, "records": True, "receipts": [True, []], "hashes": [],
                      "files": [], "owed": 0}
+
+
+def test_the_reminder_after_a_pause_comes_once_whoever_makes_the_saves(service: Service) -> None:
+    """Catches a reminder that is lost with the pause because the core made the first save after it, and one that comes
+    again because the save before was the other writer's."""
+    page, numbers, pauses = service.pages[1], itertools.count(1), itertools.count(1)
+
+    def saved(command: str, **more: object) -> tuple[str, bool]:
+        """Who made one save of this command, and whether its answer has the reminder."""
+        before, number = _made(service, command)["core"], next(numbers)
+        if command == "add_record":
+            reply = service.mcp("add_record", {"collection": "Invented floats", "why": "An invented round.",
+                                               "item": {"float": f"number {number}"}, **more}, service.owner)
+            assert "error" not in reply, (reply, service.tail())
+        else:
+            reply = _observe(service, page, f"The invented winch turned {number} times.")
+        said = f"{reply.get('next_action')} {reply.get('capture_next')}"
+        return "core" if _made(service, command)["core"] > before else "Python", CAPTURE_SWEEP_NEXT in said
+
+    def told(command: str, by: str, *, paused: bool) -> None:
+        """Save until this writer makes a save. A save that goes back to the other one has the same reminder or none."""
+        def made() -> bool:
+            if paused:
+                (service.root / "pauses").write_text(str(next(pauses)))
+            writer, is_reminded = saved(command)
+            assert is_reminded == paused, (command, writer, service.tail())
+            return writer == by
+
+        service.until(made, 60)
+
+    _on_core(service, page)
+    saved("add_record", new_collection={"natural_key": ["float"]})
+    for command in ("add_observation", "add_record"):
+        told(command, "core", paused=True)
+        told(command, "core", paused=False)
+    _switch(service, "off")
+    told("add_observation", "Python", paused=False)
+    told("add_observation", "Python", paused=True)
+    told("add_record", "Python", paused=False)
+    _switch(service, "on", "add_observation", "add_record")
+    told("add_observation", "core", paused=False)
+    told("add_record", "core", paused=True)
 
 
 @pytest.mark.parametrize(("point", "title", "code"), [

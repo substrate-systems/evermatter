@@ -46,6 +46,9 @@ _LOOKED_AT: Collection[str] | None = None
 #: A drawn run ends after this many saves in a row that Python made for one reason, and after its first few when none of
 #: them was the engine's: it would compare nothing.
 _IN_A_ROW, _FIRST = 10, 5
+#: A case begins after a pause without saves, for which Python has a reminder (`capture_sweep`), and so does each step of
+#: it after that many others.
+PAUSE_EVERY = 5
 
 
 def _allow_for_a_real_store() -> None:
@@ -449,12 +452,18 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
         spent = _Spent()
         steps: list[dict[str, Any]] = []
         missed, unasked, left, ended, cut = [], [], None, None, False
+        from evermatter import capture_sweep, save_door
+
+        paused = 0
+        capture_sweep._clock = lambda: float(paused * capture_sweep.QUIET_SECONDS)
+        save_door.NAMES_SECONDS = OPENING_SECONDS  # a busy machine must not leave names out of a reply that is compared
 
         async def turn(case: Case, number: int, step: Step, replies: list[Any]) -> bool:
             """Serve one step and record what it stored. False when an earlier reply lacks what it asks for."""
-            nonlocal left
+            nonlocal left, paused
             at = candidates.At(case.id, number)
             spent("other")
+            paused += number % PAUSE_EVERY == 0
             titles_behind, left = await asyncio.to_thread(_titles_at_hand, vault, step.tool not in cores, left)
             spent("title index")
             view.ready()

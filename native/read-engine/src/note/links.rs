@@ -147,6 +147,17 @@ pub fn named_before(
     Ok(None)
 }
 
+/// Whether the prose of a page links to the page itself.
+pub fn names_itself(page: &Page, rules: &Rules, names: &Names) -> Result<bool, Refusal> {
+    for target in named(page, rules)? {
+        let to = names.resolve(target, &page.inputs.layout)?;
+        if to.is_page && page.path.strip_suffix(".md") == Some(to.key.as_str()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// How many pages the links in the prose of `page` connect it to, without saying how
 /// (`semantic_contract._qualifying_body_wikilink_targets`). Two spellings of one page count twice.
 pub fn connecting(store: &Connection, page: &Page, rules: &Rules, names: &Names) -> Result<usize, Refusal> {

@@ -59,11 +59,10 @@ const MAX_WHY_BYTES: usize = 512;
 const MAX_BODY_BYTES: usize = 32 * 1024;
 /// What Python may add to the answer of this save after its commit, and this engine does not work out. The save names
 /// each one, so that an answer without it cannot pass for one that had nothing to say.
-const ADVICE_SKIPPED: [&str; 4] = [
+const ADVICE_SKIPPED: [&str; 3] = [
     "related_pages", // the index of pages is a file beside the store
     "due_state",     // no field of this answer alone, but a count beside the store that follows the save
     "recurrence",    // it is read from that count
-    "capture_sweep", // the pause between saves is in the memory of the serving process
 ];
 /// The field of an answer that all its warnings are in.
 const WARNINGS: &str = "warnings";

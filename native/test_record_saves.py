@@ -550,7 +550,7 @@ def compared(kept: dict[str, Any], case: Case, held: Path) -> str:
     *advice, saved = made["intents"]
     # Python gives no advice about a row that is taken back.
     is_advised = kept["terminal"]["leaf_result"]["operation"] != "retract"
-    assert advice == [{"advice_skipped": ["related_pages", "due_state", "recurrence", "capture_sweep"]}] * is_advised
+    assert advice == [{"advice_skipped": ["related_pages", "due_state", "recurrence"]}] * is_advised
     assert saved["row_saved"].endswith("/_collection.md")
     python, ours = kept["terminal"], made["terminal"]
     assert ours.pop("_worker_advice_unavailable", None) == ("advice_skipped" if is_advised else None)
