@@ -52,8 +52,10 @@ REFRESH = ("the launcher is older than this door and compares no served reply, s
            " launcher")
 #: What a door waits for that cannot read which commands those are. It serves none of them meanwhile.
 UNREADABLE = "withdrawals_unreadable"
-#: How long the reads that run may go on once the door is told to end: the ingress waits no longer for any of them.
-FINISH_SECONDS = (max(map(read_door.budget_ms, read_door.COMMANDS)) + read_door.SILENCE_MS) / 1000
+#: How long the reads that run may go on once the door is told to end. The ingress waits no longer for one with the
+#: ordinary budget. A search or a recall that takes longer is cut off, as by a door that died, and the worker answers it:
+#: the manager does not wait for their whole budget.
+FINISH_SECONDS = (read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000
 #: How long the whole end may take, which is less than the manager waits before it kills the door.
 LEAVE_SECONDS = STOP_SECONDS - 0.3
 #: What the end keeps of that time for the receipt lock.
@@ -441,8 +443,9 @@ class Gate:
             for message in reply:
                 await send(message)
             if DOOR.link is not None:
-                # A sampled read also noted its receipt, which it has written itself. An end waits for this read, so it
-                # finds these in the queue.
+                # A sampled read also noted its receipt, which it has written itself. An end waits ``FINISH_SECONDS`` for
+                # this read, so it finds these in the queue. A search or a recall that sends its reply just after that
+                # loses them, and its receipt stands.
                 DOOR.link.record([intent for intent in attempt.intents if intent["kind"] != "receipt"])
         finally:
             DOOR.finished(attempt, taken=taken)

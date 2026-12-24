@@ -42,7 +42,7 @@ Under one name, the service SHALL judge three kinds of calls apart: those of Pyt
 
 ### Requirement: A state says only what the calls show
 
-The service SHALL give each name one state, with its calls and its slow calls: `slow`, `slow in bursts`, `just under the mark`, `met` or `not known yet`. `met` SHALL need a full block of 60 calls with at most 3 slow ones, so that the p95 of the block is within the bar. A count that is unknown SHALL NOT read as zero, and a command without enough calls SHALL NOT read as `met`.
+The service SHALL give each name one state, with its calls and its slow calls: `slow`, `slow in bursts`, `just under the mark`, `met` or `not known yet`. The fetches of the hook can also read `late at the hook` or `recovering`. `met` SHALL need a full block of 60 calls with at most 3 slow ones, so that the p95 of the block is within the bar. A count that is unknown SHALL NOT read as zero, and a command without enough calls SHALL NOT read as `met`.
 
 #### Scenario: One call short of a full block
 

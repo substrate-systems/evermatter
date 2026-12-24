@@ -868,10 +868,10 @@ fits is shown:
 |---|---|
 | `slow` | One kind has a confirmed miss that nothing has closed. |
 | `slow in bursts` | The running block of one kind, or its last ended one, has the slow calls of a miss, but they came within ten minutes. |
-| `met` | The last ended block passed, outside the time just after a start. It is a block of the kind that served most of the name's last 60 calls. |
 | `just under the mark` | The last ended block of one kind is full and has 4 to 7 slow calls, so its p95 is over the limit. |
 | `late at the hook` | Only for the hook's fetches: the service was fast enough, and too many chats or prompts got no context before the hook gave up. |
 | `recovering` | Only for the hook's fetches: the last ended block passed, and the share of the last 14 days is still under the mark. |
+| `met` | The last ended block passed, outside the time just after a start. It is a block of the kind that served most of the name's last 60 calls. |
 | `not known yet` | Anything else, so also a name with few calls or none. |
 
 An open item holds the state until it closes. A burst, a block just under the mark, or a

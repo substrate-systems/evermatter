@@ -1180,7 +1180,8 @@ impl Run<'_> {
         let (Some(at), Some(file)) = (at, file.filter(|_| page.media_type.as_ref() == Some(&search.frames.kind))) else {
             return Ok(None);
         };
-        let scene = search.frames.nearest(Path::new(&reader.state.vault.root), file, at)?;
+        let silence = pages.silence()?;
+        let scene = search.frames.nearest(Path::new(&reader.state.vault.root), file, at, |page| silence.covers(page))?;
         // Python leaves the hit out when the picture has no page.
         scene.as_ref().map_or(Ok(()), |scene| pages.page(&scene.page).map(|_| ()))?;
         Ok(scene)

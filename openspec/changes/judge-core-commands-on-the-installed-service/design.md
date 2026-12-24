@@ -22,7 +22,7 @@
 - **Name.** The internal command, the public name, and whether the search is deep. The internal command gives the latency class. One internal command can serve a read and a write, one public name can cover a fast and a slow command, and a deep search has its own bar. None of these may share a state, a line in a text, or a target of `close-item`. So a text shows the command too, unless the public name stands for that command alone.
 - **Side.** Under one name, the calls of `python`, `core` and `fallback` are three sides. Each side has its own blocks, misses and item. Rows of the sides mix while the core serves a name, so the calls of one side neither reset nor cover the evidence of another. A refused call waited at the core first, and that time counts in its total.
 - **Bar.** The contract gains two live bars at the dispatch boundary: 1000 ms at p95 for all sub-second commands, and 5000 ms for a deep search.
-- **Blocks.** The calls of one side form blocks of 60. A miss is confirmed at 5 slow calls among the first 20 of a block, or at 8 among 60, when the slow calls span at least ten minutes. A block ends there, at its 60th call, or when it is 14 days old. A block passed when it is full and has at most 3 slow calls, because with a fourth its p95 is over the bar. A full block with 4 to 7 slow calls is neither a miss nor a pass. It reads `not known yet`, closes nothing and arms nothing.
+- **Blocks.** The calls of one side form blocks of 60. A miss is confirmed at 5 slow calls among the first 20 of a block, or at 8 among 60, when the slow calls span at least ten minutes. A block ends there, at its 60th call, or when it is 14 days old. A block passed when it is full and has at most 3 slow calls, because with a fourth its p95 is over the bar. A full block with 4 to 7 slow calls is neither a miss nor a pass. It reads `just under the mark`, closes nothing and arms nothing.
 - **Start-up.** Calls in the ten minutes after a start form their own blocks. They can open an item, and they never read `met`.
 - **Left out.** A call that failed or was refused within the bar does not count, because it did not do the work. Probe clients stay out.
 
@@ -30,10 +30,10 @@
 |---|---|---|
 | `slow` | A side has a confirmed miss that nothing has closed. | The block that missed, for each such side. |
 | `slow in bursts` | The running block of a side, or its last ended one, has the slow calls of a miss, but they came within ten minutes. | That block. |
-| `met` | The last ended block passed, outside the start-up time. It is a block of the side that served most of the name's last 60 calls. | That block. |
 | `just under the mark` | The last ended block of a side is full and has 4 to 7 slow calls: its p95 is over the bar, and these are too few for a miss. | That block. |
 | `late at the hook` | Only for the time of the hook's fetches in the service (D3). That time is within the bar, and the mark on what the hook saw is not. | The block of the time in the service. |
 | `recovering` | Only for a mark on what the hook saw, and for the time in the service beside it. The last ended block passed, and the share of the last 14 days is still under the mark. | That block. |
+| `met` | The last ended block passed, outside the start-up time. It is a block of the side that served most of the name's last 60 calls. | That block. |
 | `not known yet` | Anything else. | The calls and the slow calls of the last 14 days. |
 
 The first state that fits is shown. So `met` also needs that no other side has an open item, a miss, a burst or a block just under the mark. An open item holds the state until it closes. Each of the others holds it only while its side still serves the name, as D2 defines that. Otherwise a slow Python would keep a name at `slow` after the core took it over. The doctor check warns about every state except `met`, `recovering` and `not known yet`.
@@ -106,7 +106,7 @@ Alternatives rejected:
 ### D4. Limits of the judge
 
 - **A save of files includes their transfer.** `preserve_artifacts` and `capture_source` can fetch a file's bytes inside the call, and the judge reads the time of the whole call. `move-the-evermatter-core-to-rust` counts only the commit of `preserve_artifacts`. So an item for these commands can mean a slow transfer, and its longest stage does not name the transfer yet.
-- **An abandoned call is not seen.** A call that the client cancels before it ends leaves no ledger row. A command that is so slow that clients give up therefore shows fewer slow calls than people had.
+- **An abandoned call is not seen.** An MCP call that the client cancels before it ends leaves no ledger row. A command that is so slow that clients give up therefore shows fewer slow calls than people had.
 - **Only MCP calls and the hook's fetches are judged.** Another recall over REST has a row and no state. Every other call over REST, and each one of the command line, has no row.
 - **The last fetch of a client profile that goes quiet stays unknown.** The hook has no next fetch that could tell of it. The same holds for a hook that was stopped before it wrote the end, and for one of an older release.
 - **A hook that sends the turn itself names no fetch.** Its recall has a row, and no state shows how often it came too late.
@@ -128,7 +128,7 @@ The judge may leave something out only where the reader can tell. This table lis
 | Place | What goes | What the reader sees |
 |---|---|---|
 | **Calls** | | |
-| No ledger row: the client cancelled the call, or it came over the command line, or over REST for another command than the recall | The call | Nothing. D4 names this limit. |
+| No ledger row: the client cancelled the MCP call, or it came over the command line, or over REST for another command than the recall | The call | Nothing. D4 names this limit. |
 | A recall over REST without the name of a fetch that is judged | Its state | Nothing. It has a row. |
 | A recall over REST that its key, its query or its credential kept out | The call | Nothing. The counters of the latency watch have it. |
 | More rows wait than the queue takes, because the disk stopped | The row | The same as for a failed write, once the next row is written. |

@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, read_door, reply_judge, sidecar_store, state_paths
-from .write_intake_notice import NOTICE_KEY, agree
+from .write_intake_notice import NOTICE_KEY
 
 log = logging.getLogger(__name__)
 
@@ -63,8 +63,9 @@ KEPT_ROWS = 20_000
 KEPT_BLOCKING = 5000
 #: How many of the last answered reads the times in the status come from.
 _TIMED_ROWS = 1000
-#: The budgets for which the status says what a caller would wait (``read_door.budget_ms``).
-_BUDGETS_MS = (250, 500, 1000, 2000, 4000)
+#: The budgets for which the status says what a caller would wait (``read_door.budget_ms``). Each leaves the engine some
+#: time beside what the door keeps for itself.
+_BUDGETS_MS = (500, 1000, 2000, 4000)
 
 #: What a switch needs: this many comparisons, of this many different requests, and so many equal replies among a
 #: thousand of them.
@@ -141,6 +142,8 @@ _NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
 _FILES = ("files", "files_omitted", "files_omitted_exact", "files_unchecked")  # nosemgrep: ep-word-set -- the block's own fields
 #: Stands in the place of a reason in the row of a reply that the door served. No share of the answered reads counts it.
 SAMPLED = read_door.SERVED.decode("ascii")
+#: The block of a recall that tells of its caller's own saves, beside the notice.
+_SAVES = "unsettled_writes"
 #: The class of two replies that tell of failed saves differently, also when both are asked twice.
 NOTICE = "notice"
 #: The parts of a recall that its caller is told once. The worker told them itself, so this door's copy cannot say the
@@ -418,7 +421,7 @@ def _differences(mine: Any, its: Any, left: list[str] | None = None, kept: list[
 class Compared:
     verdict: str
     classes: tuple[str, ...] = ()
-    #: How the two notices of failed saves differ, if they do: ``NOTICE_DIFFERED`` or ``NOTICE_UNKNOWN``.
+    #: How the two replies tell of failed saves differently, if they do: ``NOTICE_DIFFERED`` or ``NOTICE_UNKNOWN``.
     notice: str | None = None
 
 
@@ -468,11 +471,29 @@ def handed_back(worker: bytes, left: list[str] | None, kept_back: dict[str, str]
 
 
 def notices(mine: Any, its: Any) -> str | None:
-    """How two replies tell of failed saves differently, if they do. Each process looks them up for itself, at its own
-    moment and within its own time."""
-    if not (isinstance(mine, dict) and isinstance(its, dict)) or mine.get(NOTICE_KEY) == its.get(NOTICE_KEY):
+    """How two replies tell of failed saves differently, if they do, in the notice or in the block of a recall. Each
+    process looks them up for itself, at its own moment and within its own time."""
+    from .write_intake_recall import agree
+
+    if not (isinstance(mine, dict) and isinstance(its, dict)) or (alike := agree(mine, its)):
         return None
-    return NOTICE_UNKNOWN if agree(mine.get(NOTICE_KEY), its.get(NOTICE_KEY)) is None else NOTICE_DIFFERED
+    return NOTICE_UNKNOWN if alike is None else NOTICE_DIFFERED
+
+
+def _lists_saves(reply: dict[str, Any]) -> tuple[Any, bool]:
+    """Whether a recall could read its caller's saves, and whether it had room for their names."""
+    block = reply.get(_SAVES) or {}
+    return block.get("state"), bool(block.get("saves"))
+
+
+def _names_a_save(name: str) -> bool:
+    """Whether a name is the reference of a save, or stands for one, so no page. Each process tells a
+    caller of their own saves alone."""
+    from .context_refs import parse_ref
+    from .write_intake import NAMESPACE
+    from .write_intake_recall import ANY_REF
+
+    return name == ANY_REF or parse_ref(name, NAMESPACE) is not None
 
 
 def told_of_saves(worker: bytes, door: bytes | None) -> str | None:
@@ -509,8 +530,12 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     cold, led, short, behind = (both and read_door.mark({"kind": kind}) in left for kind in _REASONS)
     cut, short = short and recall, short and not recall
     left = [mark for mark in left if not mark.startswith(tuple(f"{kind}:" for kind in _REASONS))]
+    saves = None
     if (notice := notices(mine, its)) is not None:
-        mine, its = ({name: value for name, value in reply.items() if name != NOTICE_KEY} for reply in (mine, its))
+        saves = its.get(_SAVES)
+        # The summary for the person names the saves that the block lists, and only counts them beside a block with none.
+        told = (NOTICE_KEY, _SAVES) if _lists_saves(mine) == _lists_saves(its) else (NOTICE_KEY, _SAVES, "user_summary")
+        mine, its = ({name: value for name, value in reply.items() if name not in told} for reply in (mine, its))
     apart, uneven, more = [], False, []
     if both and recall:
         mine, its, apart, uneven, more = _once(mine, its)
@@ -531,7 +556,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         # A worker that lost its marks cannot say which pages its cut took out, only from which blocks.
         beside = (*beside, *_omitted(mine))
     alone = _alone(kept_back or {}, known)
-    beyond = _beyond([its, *more], [ours.result, *(its[name] for name in beside if name in its)], known)
+    beyond = [name for name in _beyond([its, *more, saves], [ours.result, *(its[name] for name in beside if name in its)],
+                                       known) if not _names_a_save(name)]
 
     excused: dict[str, list[str]] = {WORKER_WARMING: warming} if warming else {}
     quotes: list[str] = []
@@ -550,6 +576,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         if titles:
             excused[read_door.COLD_TITLES] = titles
     if uneven or quotes:
+        # nosemgrep: ep-lexical-intent -- a key of the machine's own reply, not a word in a text
         mine, its = ({**reply, "diagnostics": _unsized(reply["diagnostics"])} if "diagnostics" in reply else reply
                      for reply in (mine, its))
     found = _differences(mine, its, left, kept)
@@ -949,6 +976,9 @@ class Shadow:
         kinds = [cls for cls in (*reply_judge.BLOCKING, NOTICE) if cls in found]
         others = sorted(found.difference(kinds))
         why = ", ".join(f"{verdict} {count}" for verdict, count in uncompared.most_common())
+        # A page too many beside a change waits for a second read. Where none decided, nothing here forbids a switch, so
+        # a person has to look at those reads first.
+        undecided = sum(seen[reply_judge.GOVERNANCE] for verdict, seen in classes.items() if verdict not in JUDGED)
         more = []
         if verdicts["same"] * 1000 < judged * EQUAL_IN_A_THOUSAND:
             more.append(f"equal replies: {verdicts['same']} of {judged}, and a switch needs {EQUAL_IN_A_THOUSAND / 10}%")
@@ -970,6 +1000,9 @@ class Shadow:
                 f"{verdicts['same']} of {judged} compared replies are the same"
                 + (f", and {cold} more but for link titles that the worker did not have yet" if cold else "")
                 + f"; {uncompared.total()} were not compared" + (f" ({why})" if why else "")
+                + (f"; in {undecided} of them the engine may have sent what the caller may not see"
+                   f" ({reply_judge.GOVERNANCE}), and no second read decided it: look at them before a switch"
+                   if undecided else "")
                 + (f"; what forbids a switch: {'; '.join(said)}" if said else "; nothing here forbids a switch")),
             "since": None if since is None else datetime.fromtimestamp(since, UTC).isoformat(timespec="seconds"),
             "reads": reads,
@@ -998,8 +1031,8 @@ class Shadow:
                 "worker_ms, door_ms, timings",
                 f"AND (reason IS NULL OR reason = '{SAMPLED}') ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
             # A sample holds only replies that the door served, so its reads would show the waits too short.
-            "if_on_ms": self._waits(rows(
-                "reason IS NULL, worker_ms, door_ms",
+            "if_on_ms": self._waits(values[0], rows(
+                "reason IS NULL, worker_ms, door_ms, timings",
                 f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
                 f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
         }
@@ -1015,16 +1048,34 @@ class Shadow:
         return {phase: _shares(values) for phase, values in found.items()}
 
     @staticmethod
-    def _waits(rows: list[tuple[Any, ...]]) -> dict[str, dict[str, float]]:
-        """What a caller waits now, and would wait for the last reads if the door were asked first, for each budget that it
-        could get. A read that the door hands back, or for which the budget is too short, takes the wait for the door and
-        then the worker's whole time."""
+    def _waits(command: str, rows: list[tuple[Any, ...]]) -> dict[str, Any]:
+        """What a caller waits now, and would wait at most for the last reads if the door were asked first, for each budget
+        that it could get. A copy has a longer budget than a caller. So it counts as served only if its engine answered in
+        what the caller's budget leaves the engine, and the door ended within the whole. Any other read takes the longest
+        wait for the door that it can cost, and then the worker's whole time. A copy writes no receipt, so no number holds
+        that time."""
+        from .read_door_serve import RELEASE_MS
+
         if not rows:
             return {}
-        return {"worker": _shares([worker_ms for _, worker_ms, _ in rows])} | {
+        kept = RELEASE_MS + read_door.ENGINE_LATE_MS
+        reads = [(worker_ms, door_ms, _least(door_ms, json.loads(timings or "{}"), kept) if served else None)
+                 for served, worker_ms, door_ms, timings in rows]
+        means = ("the most that a caller would wait with the command on, for each time limit, but for the time to write the "
+                 "receipt, because a copy writes none. The limit of this command in "
+                 f"this release is {read_door.budget_ms(command)} ms. The engine gets {kept} ms less than the limit, and a "
+                 "read that is late for it also waits for the worker")
+        return {"means": means, "worker": _shares([worker_ms for worker_ms, _, _ in reads])} | {
             f"budget_{budget}": _shares([
-                door_ms if served and door_ms <= budget else min(door_ms, budget + read_door.SILENCE_MS) + worker_ms
-                for served, worker_ms, door_ms in rows]) for budget in _BUDGETS_MS}
+                door_ms if least is not None and least <= budget
+                else min(door_ms, budget + read_door.SILENCE_MS) + worker_ms
+                for worker_ms, door_ms, least in reads]) for budget in _BUDGETS_MS}
+
+
+def _least(door_ms: float, timings: dict[str, float], kept_ms: float) -> float:
+    """The smallest budget under which the door would have served this read, when it keeps ``kept_ms`` of each budget from
+    the engine (``read_door_serve._ask``)."""
+    return max(door_ms, timings.get("frame", 0) + timings.get("engine", 0) + kept_ms)
 
 
 def _shares(values: list[float]) -> dict[str, float]:

@@ -38,6 +38,10 @@ HEADERS = {"accept": "application/json, text/event-stream", "content-type": "app
 #: In the door's process alone, the keys of ``engine-fault.json`` replace the ones of each engine reply, while that file
 #: is there. A test writes it to see what the door makes of an engine that is wrong.
 FAULT_FILE = "engine-fault.json"
+#: The pages that the door's release decision keeps back while this file is there, as if a rule closed them. A real rule
+#: never leaves that to the decision alone: the engine answers no recall of a vault that hides a page, and the door looks
+#: once more whether the rules moved while it decided.
+CLOSED_FILE = "closed-pages.json"
 #: Settings that the door's process alone starts with, while this file is there.
 DOOR_SETTINGS_FILE = "door-settings.json"
 FAULT = f"""
@@ -48,7 +52,14 @@ if "evermatter.read_door_process" in sys.orig_argv:
         os.environ.update(json.loads(settings.read_text()))
     from evermatter import read_engine_client
     ask, fault = read_engine_client.ReadEngineClient.request, pathlib.Path(__file__).with_name({FAULT_FILE!r})
+    closed, release = fault.with_name({CLOSED_FILE!r}), []
+    def released(*args, **how):
+        return release[0](*args, **how) - {{*(json.loads(closed.read_text()) if closed.exists() else ())}}
     def request(*args, **frame):
+        from evermatter.governance import egress
+        if not release:
+            release.append(egress.release_among)
+            egress.release_among = released
         answer = ask(*args, **frame)
         if answer.reply is None or not fault.exists():
             return answer
@@ -225,11 +236,15 @@ class Service:
         """Make the engine wrong in these keys of every reply, or right again."""
         self._plant(FAULT_FILE, keys)
 
+    def closed(self, pages: list[str] | None) -> None:
+        """Have the door's release decision keep back these pages, or none that it lets go by itself."""
+        self._plant(CLOSED_FILE, pages)
+
     def door_settings(self, settings: dict[str, str] | None) -> None:
         """Give the next door that starts settings that its worker does not have, or the worker's again."""
         self._plant(DOOR_SETTINGS_FILE, settings)
 
-    def _plant(self, name: str, content: dict[str, Any] | None) -> None:
+    def _plant(self, name: str, content: dict[str, Any] | list[str] | None) -> None:
         file = next(self.python.parents[1].glob("lib/python*/site-packages")) / name
         file.unlink(missing_ok=True) if content is None else file.write_text(json.dumps(content))
 

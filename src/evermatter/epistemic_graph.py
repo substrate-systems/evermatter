@@ -3898,7 +3898,8 @@ class EpistemicGraphIndex:
         return store_mode.store_mode_for_reads(self.vault_root) or self.path.exists()
 
     def available(self, *, reader: Callable[[str], bool] | None = None) -> bool:
-        """Whether the graph can answer; `reader` is a restricted caller's view (`_open_read_snapshot`)."""
+        """Whether the graph can answer; `reader` is a restricted caller's view
+        (`_open_read_snapshot`)."""
         conn = self._open_read_snapshot(reader=reader)
         if conn is None:
             return False
@@ -13989,8 +13990,8 @@ def graph_context(
     `governed` reads owned rows through the caller's bound store views, so a page the caller is not
     released
     spends no limit or count (`graph_released.governed_reads` binds them and says when to).
-    `reader` is a restricted caller's release decision (`egress.visible_page_filter`), `None` for the
-    owner: a graph that trails only by pages it withholds is current for that caller
+    `reader` is a restricted caller's release decision (`egress.visible_page_filter`), `None` for
+    the owner: a graph that trails only by pages it withholds is current for that caller
     (`EpistemicGraphIndex._open_read_snapshot`). It filters no row; `keep` does.
 
     A replaced Source is left out in the same way for every caller, and leaves the owner the owner.

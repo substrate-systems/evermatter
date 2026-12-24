@@ -40,11 +40,15 @@ def _compiled(root: Path) -> dict[str, Any]:
     }
 
 
-def _recordings() -> dict[str, list[str]]:
-    """Which pages are recordings, and which fields cite one (``recall_recording``)."""
-    from . import epistemic_graph, media_engines
+def _recordings(root: Path) -> dict[str, list[str]]:
+    """Which pages are recordings, which pages may carry a line of one, and which fields cite one (``recall_recording``)."""
+    from . import epistemic_graph, media_engines, note_types
 
-    return {"speech": sorted(media_engines.SPEECH_KINDS), "sources": list(epistemic_graph.source_fields())}
+    return {
+        "speech": sorted(media_engines.SPEECH_KINDS),
+        "carriers": sorted(note_types.Basis(root).keys(note_types.ranks_as_compiled)),
+        "sources": list(epistemic_graph.source_fields()),
+    }
 
 
 def _links(root: Path) -> dict[str, Any]:
@@ -151,7 +155,7 @@ def _leads(root: Path) -> dict[str, Any]:
         "most_units": budget.max_units,
         "most_stems": budget.max_stems,
         "notes": _compiled(root),
-        "recordings": _recordings(),
+        "recordings": _recordings(root),
         "links": _links(root),
         "methods": _methods(root),
         "skills": {"kind": vault_skills.KIND_SKILL, "modes": _skill_modes()},

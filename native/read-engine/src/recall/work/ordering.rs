@@ -30,11 +30,16 @@ pub struct Rules {
 impl Rules {
     /// `Basis.selects(value, compiled)`.
     pub fn compiled(&self, page_type: Option<&str>) -> Result<bool, Reason> {
-        let Some(page_type) = page_type else { return Ok(false) };
-        // Only a type that is written in ASCII is folded alike for sure.
-        let key = page_type.is_ascii().then(|| page_type.trim_matches(space).to_ascii_lowercase());
-        Ok(self.compiled.contains(&key.ok_or(Reason::PageUnported)?))
+        selects(&self.compiled, page_type)
     }
+}
+
+/// `Basis.selects` for the note types with these `keys`.
+pub fn selects(keys: &HashSet<String>, page_type: Option<&str>) -> Result<bool, Reason> {
+    let Some(page_type) = page_type else { return Ok(false) };
+    // Only a type that is written in ASCII is folded alike for sure.
+    let key = page_type.is_ascii().then(|| page_type.trim_matches(space).to_ascii_lowercase());
+    Ok(keys.contains(&key.ok_or(Reason::PageUnported)?))
 }
 
 type Properties = Map<String, Value>;

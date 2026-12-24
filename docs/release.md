@@ -596,6 +596,16 @@ The engine runs only once the service's owner has switched it on. That takes two
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
   `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.
 
+  For page reads and records queries alone a small grant is enough. For searches and recalls it has to hold the query
+  encoder for text, the one for pictures if the service searches pictures, the vectors of all pages and pictures, the
+  words of the pages, and 128 MiB for the requests themselves. The encoders take about the size of their model files.
+  The vectors and the words grow with the vault. Leave room above that sum, because the service ends an engine that
+  uses more than its grant (`memory`). `rss_bytes` in the engine's status says what it uses. The status names two
+  reasons for searches and recalls that go back to Python:
+
+  - `memory_grant`: a part that they need does not fit. Give the engine more memory and restart the service.
+  - `warming`: that part is still loading. This ends by itself, normally soon after a start.
+
 The launcher reads the settings only when it starts, so restart the service afterwards. Until then the status says
 `decided_at_service_start`. After that, no restart is needed: the launcher starts an engine that comes later, and
 changes to the one of the next release. A launcher of 0.259.x still looks for an engine only when it starts.
@@ -604,7 +614,12 @@ The service runs only the program in that folder and imports nothing from it. A 
 with the next try or upgrade.
 
 **On, and back.** In `shadow` the engine answers nobody, and the status counts how its replies compare with Python's.
-`blocks_a_switch` under `this_release` names what still forbids a switch.
+`blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
+waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
+to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
+searches and recalls, and 1,000 ms (`budget_1000`) for page reads and records queries. `means` names the limit of the
+command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
+limit is under one second and not above that of `worker`.
 
 1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
    `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status

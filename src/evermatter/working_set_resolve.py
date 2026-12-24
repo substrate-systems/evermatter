@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
-from . import activation_result, entity_types, request_budget, working_set_anaphora
+from . import activation_result, context_refs, entity_types, request_budget, working_set_anaphora
 from .chance_band import semantic_band
 from .kbdir import managed_split
 from .ranking_config import DEFAULT_RANKING, RankingConfig
@@ -2492,16 +2492,16 @@ def anchor_visible(row: AnchorFacts, visible: Callable[[str], bool]) -> bool:
         return True
     if not visible(row.path):
         return False
-    plan_rows = getattr(visible, "plan_rows", None) if row.kind == "plan" else None
-    if plan_rows is not None and (decided := plan_rows.released(row.anchor_id)) is not None:
-        return decided
+    if row.kind != "plan":
+        return True
     ref = anchor_ref(row)
-    return (
-        row.kind != "plan"
-        or ref == row.path
-        or managed_split(ref) is None
-        or bool(visible(ref))
-    )
+    is_path = ref != row.path and managed_split(ref) is not None
+    # In a vault without the wrapper folder a reference counts as a path too, and it names no page of the item's own.
+    has_page = is_path and context_refs.parse_ref(ref) is None
+    plan_rows = getattr(visible, "plan_rows", None)
+    if plan_rows is not None and (decided := plan_rows.released(row.anchor_id, has_page=has_page)) is not None:
+        return decided
+    return not is_path or bool(visible(ref))
 
 
 def names_row(refs: frozenset[str] | set[str], row: Any) -> bool:
