@@ -706,13 +706,14 @@ def start_exact_observation_worker() -> None:
             _exact_observation_worker = worker
 
 
-def submit_exact_observation(observation: Callable[[], None]) -> None:
-    """Queue receipt diagnostics without keeping the transport or a request worker busy."""
+def submit_exact_observation(observation: Callable[[], None]) -> bool:
+    """Queue diagnostics without keeping the transport or a request worker busy; whether there was room."""
     try:
         _EXACT_OBSERVATIONS.put_nowait(observation)
     except Full:
         # A stalled sink may lose samples, but must never hold a receipt or the event loop.
-        pass
+        return False
+    return True
 
 
 def connector_release_view(

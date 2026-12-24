@@ -245,16 +245,12 @@ def _current_successor(root: Path, path: str, caller: Any, *, basis: lifecycle_s
     while page is not None and (links := getattr(page, "superseded_by", None)):
         if len(seen) > SUCCESSOR_HOPS:
             return None  # a chain longer than the bound names no successor
-        target = next(
-            (written for written in find.successor_link_paths(root, str(links[0]), resolver=resolver,
-                                                              visible=caller.visible)
-             if (root / written).is_file()),
-            None,
-        )
-        if target is None or target in seen:
+        written = find.successor_link_paths(root, str(links[0]), resolver=resolver, visible=caller.visible)
+        # Read, not looked for on the disk: a served store holds a page before its file is written.
+        page = next((found for target in written if (found := _source(root, target, caller)) is not None), None)
+        if page is None or page.rel_path in seen:
             return None
-        page = _source(root, target, caller)
-        seen.add(target)
+        seen.add(page.rel_path)
     if page is None or page.rel_path == path:
         return None
     frontmatter = page.frontmatter if isinstance(page.frontmatter, Mapping) else {}

@@ -7,7 +7,8 @@ the request whole or *passes*: it writes nothing, and the ingress sends the same
 it as if no door existed. So a door that is off, warming, busy or gone costs the caller time at most, never an answer.
 
 A command in ``shadow`` is answered by the worker alone, at once. The ingress sends the door a copy, which the door
-answers as if it served it, and compares its reply with the worker's (``read_door_shadow``).
+answers as if it served it, and compares its reply with the worker's (``read_door_shadow``). Of the replies that a door
+serves, the ingress has a sample compared in the same way, each one after it left.
 
 This module imports nothing heavy: the manager and the ingress load it too. The process is ``read_door_process``, the
 served flow ``read_door_serve`` and the link to the worker ``read_door_control``.
@@ -21,7 +22,7 @@ import os
 import re
 import time
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -47,8 +48,19 @@ OUTCOME_HEADER = b"x-evermatter-internal-door"
 SERVED = b"served"
 #: Marks both ends of one shadowed read. To the worker it is the copy's id; to the door, the id and how many bytes of
 #: the body are the request's own. What follows them is the worker's reply (``read_door_shadow.received``). When both
-#: read once more, the worker also gets the word ``again``, and the door the id of the first copy.
+#: read once more, the worker also gets the word ``again``, and the door the id of the first copy. For a reply that the
+#: door has served (``SAMPLE_HEADER``) the worker gets ``again`` at once, and the door the word ``served``.
 SHADOW_HEADER = b"x-evermatter-internal-shadow"
+#: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
+#: same id when the door keeps it, or ``memory`` when this machine is too short of that.
+SAMPLE_HEADER = b"x-evermatter-internal-sample"
+#: On every request that the ingress offers: it compares some of the replies that the door serves. The ingress runs in the
+#: launcher, and an upgrade replaces only the worker and the door. So an ingress without this may be an older one, under
+#: which a wrong reply would go on unseen, and the door serves nothing for it.
+COMPARES_HEADER = b"x-evermatter-internal-compares"
+
+#: The one class of a command that its owner withdrew. One that the door withdrew has the classes of the wrong reply.
+OWNER = "owner"
 
 #: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting.
 BUDGET_MS = 1000
@@ -62,7 +74,8 @@ SLOTS = 2
 #: The largest reply of the worker's that the ingress copies for a comparison, and so the largest one that a door serves:
 #: it never sends what no shadow could judge.
 REPLY_BYTES = 2 * 1024 * 1024
-#: The pass of a shadowed read whose two replies differ beside a change that may explain it: both read once more.
+#: The pass of a shadowed read whose two replies differ beside a change that may explain it, and of a served reply that
+#: was wrong: both read once more.
 AGAIN = "again"
 #: How long the door may take to compare a shadowed read and to keep the result, once the worker's reply ended.
 SETTLE_SECONDS = 10.0
@@ -138,9 +151,11 @@ class Attempt:
     rehearsal: bool = False
     #: A copy of a request that the worker answers: the whole flow runs, and nothing it makes leaves this process.
     shadow: bool = False
+    #: The reply is compared with the worker's after it left, so the read also notes what a shadow notes.
+    sampled: bool = False
     #: True once the caller proved to be the owner and the request one of the reads that this door answers.
     owners: bool = False
-    #: In a shadow, what the release check and the filter kept back of the engine's reply: the place of each part by
+    #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by
     #: its mark, which the worker makes of the same part when it keeps it back too.
     kept_back: dict[str, str] = field(default_factory=dict)
     #: What the worker records for this request, handed over only after its reply left.
@@ -154,7 +169,7 @@ class Attempt:
         return BUDGET_MS - self.elapsed_ms()
 
     def note_receipt(self, _root: Any, *, event_type: str, payload: Mapping[str, Any], **_how: Any) -> None:
-        """Note what a receipt of a shadowed read would say, as ``left_to_record`` marks the worker's own."""
+        """Note what the receipt of a compared read says, as ``left_to_record`` marks the worker's own."""
         self.intents.append({"kind": "receipt", "event": event_type, "payload": payload})
 
 
@@ -163,6 +178,18 @@ ATTEMPT: ContextVar[Attempt | None] = ContextVar("evermatter_read_door_attempt",
 
 #: The pass of a call that no core answers, such as a save. Python then serves its own work and stands in for nobody.
 NOT_A_READ = "not_a_read"
+
+#: Ends that say nothing about the engine: the request was not an owner's read. No share and no list of the reads that
+#: were handed back counts them.
+OUTSIDE = ("not_dispatched", "not_owner", NOT_A_READ)  # nosemgrep: ep-word-set -- the door's own reasons
+
+
+def most_costly_first(lines: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The reads that were handed back, by what they cost: the count times the worker's mean time for the ``timed``
+    ones. A line without a time stands last, because nobody knows its cost."""
+    return sorted(lines, key=lambda line: (
+        line["timed"] == 0, -line["count"] * (line["mean_worker_ms"] or 1), line["command"], line["reason"]))
+
 
 #: Why the door passed the request this context serves in the worker, as the span its ledger row carries.
 PASSED: ContextVar[dict[str, Any] | None] = ContextVar("evermatter_read_door_passed", default=None)

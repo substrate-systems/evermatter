@@ -9,6 +9,7 @@ and a write whose rebuild waits for a recall, which is then answered from before
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -531,3 +532,23 @@ def _built_from(root: Path) -> tuple:
     finally:
         index.close()
         catalogue.close()
+
+
+def test_each_background_build_logs_its_wait_its_run_and_its_end(
+    tmp_path: Path, builds, caplog: pytest.LogCaptureFixture,
+) -> None:
+    builds(WINDOW, tmp_path)
+    caplog.set_level(logging.INFO, logger=working_set_runtime.log.name)
+
+    def fails() -> None:
+        raise RuntimeError("the build failed")
+
+    for job in (lambda: time.sleep(0.2), fails):  # the second waits out the first one's window
+        working_set_runtime._schedule_build(tmp_path, job=job, label="probe")
+        working_set_runtime.join_builds(tmp_path)
+
+    lines = [record for record in caplog.records if record.msg.startswith("background build of the")]
+    assert [(line.args[0], line.args[3]) for line in lines] == [("probe", "done"), ("probe", "failed")]
+    assert lines[0].args[2] >= 0.2 > lines[0].args[1]
+    assert lines[1].args[1] >= 0.8 * WINDOW
+    assert str(tmp_path) not in "".join(line.getMessage() for line in lines)

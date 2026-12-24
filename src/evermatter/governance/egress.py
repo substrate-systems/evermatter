@@ -6914,6 +6914,7 @@ def _attach_raw_content(
     _cleaned, blocked = scrubber.scrub_text(raw_text)
     if blocked:
         _record_credential_block()
+        read_door.left_to_record(read_door.WITHHELD, path=page.get("path"))
         raise ValueError("SECRET_BLOCKED: raw content contains protected material")
     out = dict(page)
     out["content"] = raw_text
