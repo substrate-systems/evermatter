@@ -125,7 +125,6 @@ DECIDERS = {
                 "scope_set_level",
             )
         ),
-        "governance/connector_boundary.py:_membership_sets",
         "governance/connector_boundary.py:_writable",
         "governance/lifecycle.py:_scope_ids",
         "governance/membership.py:_container_membership",
@@ -139,6 +138,9 @@ DECIDERS = {
         "source_capture.py:require_authority",
         "vocabulary/contract.py:RegistryAdmission._recheck",
         "vocabulary/contract.py:_capture_admission",
+    },
+    "it asks for the parents that `_access.yaml` withholds from the caller, and the page's own place is asked before": {
+        "governance/connector_boundary.py:_membership_sets",
     },
     "it guards a write or a restore, or shows the owner a change of the policy": {
         "governance/connector_boundary.py:require_write",
@@ -188,6 +190,75 @@ DECIDERS = {
         "vault_store/store_guard.py:",
     },
 }
+
+
+#: The kernel's reads of a page's scopes, which take in the scopes of its parent. `resolve_bytes=False` reads no parent.
+_SCOPES = {
+    "evaluate_path_only", "evaluate_snapshot", "file_scopes", "held_scope_basis", "live_inherited_scopes", "page_scopes",
+    "_markdown_scopes",
+}
+#: What reads them for one caller, from whom `_access.yaml` can withhold the parent: a function here is under one of these.
+_FOR_A_CALLER = {"deciding_scopes", "excluded_parents"}
+#: Every other function that reads them. A new function that decides for one caller is not added here: it asks
+#: `egress.excluded_parents`, or a restricted caller could tell an excluded parent from a missing one.
+CALLER_INDEPENDENT = {
+    "part of a read that its caller puts under one": {
+        f"{_EGRESS}:_markdown_scopes",
+        f"{_EGRESS}:file_scopes",
+        f"{_EGRESS}:page_scopes",
+        "governance/membership.py:ParentSubjects.scopes",
+        "governance/membership.py:_container_membership",
+        "governance/membership.py:_path_only_outcome",
+        "governance/membership.py:_split_scope_basis",
+        "governance/membership.py:held_scope_basis",
+        "governance/membership.py:live_inherited_scopes",
+    },
+    "it keeps or records scopes that are the same for every caller, and a later read decides": {
+        "governance/bridges.py:_dependency_snapshot",
+        "governance/catalog_publication.py:catalog_item",
+        "governance/lifecycle.py:_is_governed_for_restore",
+        "governance/lifecycle.py:_scope_ids",
+        "governance/scope_sets.py:_inheriting_row",
+        "reclassify_source.py:_record_held_row",
+    },
+    "it compares the readers of two pages, and names the access tier of each beside the scopes": {
+        "transcript_links.py:disclosure_of",
+    },
+    "it shows the owner a change of the policy": {
+        "governance/tool.py:_memberships_for_path",
+    },
+    "a collection's row or a registry's file has no parent page": {
+        "collection_store/governance.py:OperationAuthorization._projection_decision",
+        "vocabulary/contract.py:RegistryAdmission._recheck",
+        "vocabulary/contract.py:_capture_admission",
+    },
+}
+
+
+def _reading_scopes(tree: ast.Module) -> Iterator[str]:
+    """The functions of a module that read a page's scopes with its parent's, and not for one caller."""
+    def called(node: ast.AST) -> str:
+        if not isinstance(node, ast.Call):
+            return ""
+        name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+        if name == "evaluate" and getattr(getattr(node.func, "value", None), "id", "").startswith("membership"):
+            return "evaluate_snapshot"
+        bytes_unread = any(
+            word.arg == "resolve_bytes" and isinstance(word.value, ast.Constant) and word.value.value is False
+            for word in node.keywords
+        )
+        return "" if bytes_unread else name
+
+    def visit(node: ast.AST, inside: tuple[str, ...], asked: bool) -> Iterator[str]:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            asked = asked or any(called(item) in _FOR_A_CALLER for item in ast.walk(node))
+        for child in ast.iter_child_nodes(node):
+            if called(child) in _SCOPES and not asked:
+                yield ".".join(inside)
+            named = isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+            yield from visit(child, (*inside, child.name) if named else inside, asked)
+
+    return visit(tree, (), False)
 
 
 def _decision_names(tree: ast.Module) -> set[str]:
@@ -275,3 +346,28 @@ def neither(released_pages): return released_pages
     assert set(_deciding(ast.parse(source))) == {
         *("Reader.rows", "alone", "by_module", "level", "many", "one.inner", "scoped")
     }
+
+
+def test_each_function_that_reads_scopes_asks_for_the_parents_of_its_caller_or_says_why_not() -> None:
+    found = set()
+    for path in SOURCE.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "membership" in text or any(name in text for name in _SCOPES):
+            found |= {f"{path.relative_to(SOURCE).as_posix()}:{name}" for name in _reading_scopes(ast.parse(text))}
+    listed = set().union(*CALLER_INDEPENDENT.values())
+    assert (found - listed, listed - found) == (set(), set())
+
+
+def test_a_new_read_of_scopes_is_found_unless_it_asks_for_its_caller() -> None:
+    source = '''
+def bare(page): return membership.evaluate_snapshot(page)
+def short(page): return membership_module.evaluate(page)
+def path_alone(path): return membership.evaluate_path_only(path, resolve_bytes=False)
+def under(page):
+    with egress.excluded_parents(root, who):
+        return membership.evaluate_snapshot(page)
+def handed(page): return deciding_scopes(root, who, lambda unproven: file_scopes(page))
+class Reader:
+    def by_path(self, path): return membership.evaluate_path_only(path)
+'''
+    assert set(_reading_scopes(ast.parse(source))) == {"bare", "short", "Reader.by_path"}

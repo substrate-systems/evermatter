@@ -6,6 +6,8 @@ excluded parent must lend none either: `_access.yaml` names only the parent, and
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 import pytest
@@ -21,9 +23,12 @@ from test_derived_identifier_egress import (
     _page,
     _principal,
     _text,
+    _writer,
 )
+from test_derived_identifier_egress import granted_writer as granted_writer
 
 from evermatter.extraction_parts import part_path
+from evermatter.governance.connector_boundary import CONFIG_ENV
 from evermatter.governance.principal import owner_principal
 
 VIDEO, SOURCE = f"{NOTES}/Reef/clip.mp4.md", f"{NOTES}/Reef/long.md"
@@ -88,3 +93,42 @@ def test_a_child_of_an_excluded_parent_answers_as_one_of_a_missing_parent(tmp_pa
     opened = _answers(excluded)
     assert "marmalade on" in opened["find {'query': 'marmalade'}"], "the removal counts from the next request"
     assert not late or opened == before
+
+
+def _edit(old: str, **more: object) -> dict:
+    return {"kind": "replace_string", "old_string": old, "new_string": "plain", **more}
+
+
+CLAIM = {"type": "source", "parent_media": VIDEO[:-3]}
+WRITES = [
+    ("edit_memory", {"path": SCENE, "why": "w", "operation": _edit("marmalade", validate_only=True)}),
+    ("edit_memory", {"path": SCENE, "why": "w", "operation": _edit("marmalade", expected_hash="0" * 64)}),
+    *(("manage_memory_file", {"operation": operation, **asked}) for operation, asked in (
+        ("move", {"old_path": SCENE, "new_path": f"{NOTES}/Reef/moved.md"}),
+        ("append", {"path": SCENE, "content": "More."}),
+        ("delete", {"path": PART, "confirm": True}),
+        ("create", {"path": PART, "content": "# New", "overwrite": True}),
+        # The writer's own page in the folder of the scenes guesses that the video exists.
+        ("create", {"path": f"{Path(SCENE).parent.as_posix()}/scene-0009.jpg.md", "content": "# Mine", "frontmatter": CLAIM}),
+    )),
+]
+
+
+@pytest.mark.usefixtures("granted_writer")
+@pytest.mark.parametrize("late", [False, True], ids=["from-the-start", "after-the-build"])
+def test_a_restricted_writer_learns_of_an_excluded_parent_from_no_write(tmp_path: Path, late: bool) -> None:
+    config = Path(os.environ[CONFIG_ENV])  # An inbox takes no page that inherits its scopes, so it is a folder of its own.
+    config.write_text(json.dumps({**json.loads(config.read_text()), "capture_paths": [f"{KB}/Inbox"]}), encoding="utf-8")
+    vaults = [
+        _vault(tmp_path / name, parents=name == "excluded", rules="" if late else RULES, scope="Notes/Sealed/**")
+        for name in ("excluded", "missing")
+    ]
+    if late:
+        before = _call(vaults[0], _writer("external"), *WRITES[0][:1], **WRITES[0][1])
+        assert "__error__" not in before, f"the control: the writer may edit the scene: {before}"
+        for vault in vaults:
+            (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+    for command, asked in WRITES:
+        one, two = (_scrubbed(_text(_call(vault, _writer("external"), command, **asked))) for vault in vaults)
+        assert one == two, (command, asked, one[:600], two[:600])
+        assert "__error__" in one, (command, asked, one[:600])

@@ -19,7 +19,7 @@ from ..cli_ops import target_unavailable
 from ..kbdir import managed_join, managed_split
 from . import companions, membership, policy
 from .decisions import Decision, decide
-from .principal import OWNER_AUDIENCE, ClientBinding, RequestPrincipal
+from .principal import OWNER_AUDIENCE, ClientBinding, RequestPrincipal, effective_principal
 
 CONFIG_ENV = "EVERMATTER_CONNECTOR_BOUNDARY_CONFIG"
 COMPATIBILITY_ID = state_migration.CONNECTOR_BOUNDARY_COMPATIBILITY_ID
@@ -597,8 +597,12 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
                      proposed_companion: companions.BoundCompanion | None = None,
                      artifact_copy: reserved_paths.GenericFileCopy | None = None,
                      authored: bool = False) -> tuple[frozenset[str], ...]:
-    """The scope set of each subject that `path` names; raises when membership cannot be decided."""
+    """The scope set of each subject that `path` names for `who`; raises when membership cannot be decided.
+
+    A parent that `_access.yaml` withholds from `who` lends none, as in a read (`egress.excluded_parents`).
+    """
     from ..collection_store.preview import bound_writer
+    from . import egress
 
     writer = bound_writer(root)
     if writer is not None and content is None and proposed_companion is None and artifact_copy is None:
@@ -614,20 +618,21 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
                 return ()
             if targets is not None:
                 return tuple(membership.evaluate_metadata(target.basis.subject, compiled) for target in targets)
-    if path.lower().endswith(".md") and artifact_copy is None:
-        if content is None and _unwritten_capture_slot(root, path, who):
-            # The capture invariant gives every page there the membership of its path, so a name no page holds yet has it too.
-            return (membership.evaluate_path_selectors(root, path, compiled),)
-        raw = (content if content is not None
-               else reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES).data)
-        page = find_corpus.parse_page(root / path, 0, root, content=raw)
-        if page is None:
-            raise BoundaryUnavailable()
-        return (membership.evaluate_snapshot(
-            page, compiled, content_hash=hashlib.sha256(raw).hexdigest(), authored=authored,
-        ),)
-    return (membership.evaluate_path_only(root, path, compiled, proposed_companion=proposed_companion,
-                                          artifact_copy=artifact_copy).require_classified(),)
+    with egress.excluded_parents(root, who or effective_principal()):
+        if path.lower().endswith(".md") and artifact_copy is None:
+            if content is None and _unwritten_capture_slot(root, path, who):
+                # The capture invariant gives every page there the membership of its path, so a name no page holds yet has it too.
+                return (membership.evaluate_path_selectors(root, path, compiled),)
+            raw = (content if content is not None
+                   else reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES).data)
+            page = find_corpus.parse_page(root / path, 0, root, content=raw)
+            if page is None:
+                raise BoundaryUnavailable()
+            return (membership.evaluate_snapshot(
+                page, compiled, content_hash=hashlib.sha256(raw).hexdigest(), authored=authored,
+            ),)
+        return (membership.evaluate_path_only(root, path, compiled, proposed_companion=proposed_companion,
+                                              artifact_copy=artifact_copy).require_classified(),)
 
 
 def _permits_membership(root: Path, path: str, bound: Ceiling, compiled: policy.Policy,
@@ -1070,7 +1075,8 @@ def require_write(
     companion = None
     try:
         if not path.lower().endswith(".md"):
-            outcome = membership.evaluate_path_only(root, path, compiled)
+            with egress.excluded_parents(Path(root), who):
+                outcome = membership.evaluate_path_only(root, path, compiled)
             if outcome.state != "classified" or f"{path}.md" in proposed:
                 companion = _proposed_companion(root, path, proposed)
         elif content is not None:

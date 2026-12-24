@@ -719,7 +719,7 @@ def _path_authority_allows(vault_root: Path, rel_path: str) -> bool:
     except Exception:  # noqa: BLE001 - an undecidable session refuses
         return False
     try:
-        with egress._excluded_parents(root, who):
+        with egress.excluded_parents(root, who):
             scope_ids = membership.evaluate_path_only(
                 root, rel_path, policy
             ).require_classified()
