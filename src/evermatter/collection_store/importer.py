@@ -4449,7 +4449,14 @@ def dispatch(vault_root: Path, writer, collection: str | None, raw: Any) -> dict
     """Serve one validated ``record_memory`` import request on the bound store writer."""
     from .preview import _mutate
 
-    request = _parse_request(raw)
+    try:
+        request = _parse_request(raw)
+    except collections.CollectionError:
+        if collection is not None:
+            # The collection answers first, so no correction of a request tells that a withheld one exists.
+            with writer.read_snapshot():
+                writer._collection(collection, facade_profile="records")
+        raise
     root = Path(vault_root)
     if collection is None:
         if request.mode != "preview":
@@ -4472,9 +4479,13 @@ def dispatch(vault_root: Path, writer, collection: str | None, raw: Any) -> dict
 
 
 def _visible(writer, collection: str, job_id: str) -> _Job:
-    """Job ownership, target and source access; every refusal is the same not-found."""
+    """Job ownership, target and source access; every refusal of the caller's own job is the same not-found.
+
+    A job that is not the caller's says nothing of the collection, which answers as an absent one when it is withheld.
+    """
     job = _load(writer.connection, job_id)
     if job is None or not _owns(principal_module.effective_principal(), job):
+        writer._collection(collection, facade_profile="records")
         _job_not_found()
     try:
         row = writer._collection(collection, facade_profile="records")[0]

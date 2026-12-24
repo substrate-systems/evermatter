@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import tracemalloc
+import uuid
 from pathlib import Path
 
 import pytest
@@ -691,6 +692,23 @@ def test_grant_expiry_pauses_as_time_cap_and_is_never_extended(store, tmp_path, 
     assert count(store.connection) == len(valid(iter_exercises()))
     receipts = " ".join(row[0] for row in store.connection.execute("SELECT receipt_json FROM txns"))
     assert who.verified_authorization_session.session_id not in receipts
+
+
+def test_an_import_tells_nothing_about_a_collection_in_a_closed_folder(store):
+    """Defect: the refusal of a wrong request told that a collection of an excluded folder exists."""
+    setup(store)
+    job = start(store)
+    asked = (
+        ({"mode": "status"}, "IMPORT_REQUEST_INVALID"),
+        ({"mode": "status", "continuation": job["continuation"]}, "IMPORT_JOB_NOT_FOUND"),
+        ({"mode": "cancel", "continuation": job["continuation"]}, "IMPORT_JOB_NOT_FOUND"),
+    )
+    for request, code in asked:
+        assert refused(call, store, OTHER, **request).code == code
+    absent = refused(call, store, OTHER, cid=str(uuid.uuid4()), mode="status").code
+    (store.root / "Knowledge Base/_access.yaml").write_text("excluded: [Records]\n")
+    for request, _code in asked:
+        assert refused(call, store, OTHER, **request).code == absent == "COLLECTION_NOT_FOUND"
 
 
 def test_explicit_continuation_resumes_only_for_the_same_principal(store, monkeypatch):

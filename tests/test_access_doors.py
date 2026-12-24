@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
 from collections.abc import Iterable, Iterator
 from contextlib import nullcontext
 from pathlib import Path
@@ -52,6 +53,7 @@ from evermatter import (
     delete_directory,
     epistemic_graph,
     find,
+    graph_sync,
     lexstore,
     originals,
     page_ids,
@@ -92,7 +94,7 @@ LINKED = f"{NOTES}/link/hidden.md"
 #: A link that lies in the excluded folder of twin A and leads to an open page.
 ALIAS = f"{NOTES}/Closed/alias.md"
 SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", LINKED)
-_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\badr-\d{8}-[0-9a-f]{8}\b")
+_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\b\d{10}\.\d+|\badr-\d{8}-[0-9a-f]{8}\b")
 #: The short id of a page. Two vaults give a new page two ids, so an answer is searched for a closed page's own id first.
 _SHORT_ID = re.compile(r"\b[a-z2-7]{7}\.[a-z2-7]{4}\b")
 
@@ -122,9 +124,16 @@ def _build(root: Path, pages: dict[str, str], rules: str = "") -> Path:
 def _regraph(vault: Path) -> None:
     """The graph under the rules that hold now. A store derives it by itself."""
     find.clear_cache()
-    if not mode.store_mode_for_reads(vault):
-        with library_scope():
-            epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    if mode.store_mode_for_reads(vault):
+        return
+    for _ in range(300):  # The write of a collection starts a rebuild of its own.
+        try:
+            with library_scope():
+                epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+            return
+        except graph_sync.GraphRebuildInProgress:
+            time.sleep(0.1)
+    raise AssertionError("the graph rebuild of the set-up never ended")
 
 
 def _make(vault: Path, calls: Iterable[tuple[str, dict[str, Any]]]) -> None:
@@ -410,6 +419,7 @@ def test_every_path_argument_of_a_command_answers_a_closed_place_as_an_absent_on
         keep = {rel: text for rel, text in keep.items() if "Closed" in rel} | {LOG: "# Activity\n"}
         _materialize(vault, _filler() | keep, "external")
         _make(vault, creations(vault, held | {SHELF: _SHELF_TEXT}))
+        _regraph(vault)
     doors = {call: Door(with_pages, call.name, _owner) for call in calls}
     arguments = {call: call.arguments(door) for call, door in doors.items()}
     _make(without, [("process_media", {"operation": "process", "paths": [doors[call].seen]}) for call in calls if "seen" in call.needs])
@@ -700,7 +710,9 @@ def test_an_import_run_tells_nothing_about_a_closed_folder(tmp_path: Path) -> No
         assert "__error__" not in applied, applied
         ask("work-item", **run, sources=[source])
         told.append(answers)
-    assert told[0] == told[1]
+    parted = [(step, _from_the_difference(*pair), _from_the_difference(*reversed(pair)))
+              for step, pair in enumerate(zip(*told, strict=True)) if pair[0] != pair[1]]
+    assert not parted, "\n\n".join(map(str, parted))
     assert SECRET not in json.dumps(told) and _state(vaults[0], tuple(closed)) == before
 
 
@@ -733,4 +745,6 @@ def test_the_transfer_routes_tell_nothing_about_a_closed_file(tmp_path: Path, mo
     assert _state(vaults[0], tuple(closed)) == before and not [*(vaults[1] / KB / "Evidence/Closed/Check").glob("rows*")]
     (vaults[0] / KB / "_access.yaml").unlink()
     opened = ask(vaults[0])
-    assert opened[0][0] == 200 and all(was != now for was, now in zip(present, opened, strict=True)), opened
+    same = [number for number, (was, now) in enumerate(zip(present, opened, strict=True)) if was == now]
+    # The route refuses the upload of a companion page by its name, wherever it is to go.
+    assert opened[0][0] == 200 and set(same) <= {len(closed) + 1}, (same, [opened[number] for number in same])
