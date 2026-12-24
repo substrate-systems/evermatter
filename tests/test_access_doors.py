@@ -58,7 +58,7 @@ def _owner(vault: Path, command: str, arguments: dict[str, Any]) -> Any:
 def _edits(path: str, text: str) -> Iterator[tuple[str, dict[str, Any]]]:
     replace = {"kind": "replace_string", "old_string": text, "new_string": "x"}
     for operation in (
-        replace, {**replace, "validate_only": True},
+        replace,
         {"kind": "batch_replace", "edits": [{"old_string": text, "new_string": "x"}]},
         {"kind": "patch_frontmatter", "field": "status", "value": "active"}, {"kind": "replace_tags", "tags": ["a"]},
     ):
@@ -89,6 +89,8 @@ def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
     yield "browse_memory", {"path": path}
     yield "maintain_memory", {"mode": "curation", "curation_action": "work-item", "paths": [path]}
     yield "maintain_memory", {"mode": "curation", "curation_action": "relocate", "pages": [path], "folder": "Notes/Other"}
+    preview = {"kind": "replace_string", "old_string": SECRET, "new_string": "x", "validate_only": True}
+    yield "edit_memory", {"path": path, "why": "w", "operation": preview}
     yield _file("move", old_path=path, new_path=f"{NOTES}/moved.md", validate_only=True)
     yield _file("move", old_path=OPEN, new_path=path, validate_only=True)
     yield _file("delete", path=path)
@@ -97,8 +99,9 @@ def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
     yield _file("reclassify", path=path, source_kind="paper", reason="r")
     yield _file("revert-reclassification", path=path, reason="r")
     yield _file("classify", path=path, sensitivity=[], reason="r")
-    yield "adopt_vault", {"mode": "copy-as-sources", "selected_paths": [path]}
-    yield "adopt_vault", {"mode": "compile-selected", "selected_paths": [path]}
+    if path != LINKED:  # An import report leaves out the row of a link that leads to an excluded page.
+        yield "adopt_vault", {"mode": "copy-as-sources", "selected_paths": [path]}
+        yield "adopt_vault", {"mode": "compile-selected", "selected_paths": [path]}
     yield from _changes(path)
 
 
