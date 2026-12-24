@@ -50,7 +50,7 @@ def _install() -> None:
     derivation._next_batch = one_save
 
 
-def _held(name: str, content: bytes, mark: str, content_type: str | None) -> dict[str, Any]:
+def _held(name: str, content: bytes, mark: str, content_type: str | None, *, lane: str = "source") -> dict[str, Any]:
     """The handle of a held upload of these bytes, which this process then takes for its caller's. An upload that is held
     already is not sent again."""
     from evermatter import held_uploads
@@ -59,7 +59,7 @@ def _held(name: str, content: bytes, mark: str, content_type: str | None) -> dic
     secret = base64.urlsafe_b64encode(hashlib.sha256(f"{mark}{name}".encode() + content).digest()).decode().rstrip("=")
     vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
     held = held_uploads.existing(vault, secret) or held_uploads.hold(
-        vault, io.BytesIO(content), lane="source", filename=name, content_type=content_type, max_bytes=64 << 20, secret=secret)
+        vault, io.BytesIO(content), lane=lane, filename=name, content_type=content_type, max_bytes=64 << 20, secret=secret)
     return held["file"]
 
 
