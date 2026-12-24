@@ -662,7 +662,7 @@ def test_stale_planning_binding_to_a_summary_collection_never_loads_its_rows(sto
 
 def test_a_row_of_the_save_core_moves_the_due_projection_as_the_leaf_does(store, monkeypatch):
     """A row that the core saved and that reaches the projection with other values, under another path, as a record
-    although it is a plan, or without what it held before."""
+    although it is a plan, or without what it held before, and a row that is gone but still counts."""
     create(store)
     planning = summary_text(manifest_text("planning").replace(CID, OTHER))
     store.create_collection(manifest_path("planning"), planning, why="create", scaffold=False)
@@ -670,11 +670,14 @@ def test_a_row_of_the_save_core_moves_the_due_projection_as_the_leaf_does(store,
     moved = []
     for name in ("apply_record_write_delta", "apply_plan_write_delta"):
         monkeypatch.setattr(due_state, name, lambda _root, manifest, *, path, key, values, previous, _name=name, **_: (
-            moved.append((_name, manifest.path, path, key, dict(values), previous))))
+            moved.append((_name, manifest.path, path, key, values and dict(values), previous))))
     added = store.append_record(CID, item={"title": "Batch", "count": 1}, item_key=KEY, why="observe")
-    store.update_record(CID, item_key=KEY, changes={"count": 2}, why="recount",
-                        expected_container_hash=added["after_container_hash"], expected_item_version=added["after_item_hash"])
+    recounted = store.update_record(
+        CID, item_key=KEY, changes={"count": 2}, why="recount", expected_container_hash=added["after_container_hash"],
+        expected_item_version=added["after_item_hash"])
     store.append_record(OTHER, item={"title": "Batch", "kind": "outcome"}, item_key=KEY, why="plan")
+    store.retract_record(CID, item_key=KEY, why="mistake", expected_container_hash=recounted["after_container_hash"],
+                         expected_item_version=recounted["after_item_hash"])
     by_the_leaf, saved = moved[:], store.connection.execute(
         "SELECT c.manifest_path,t.transition_id FROM txns t JOIN collections c ON c.collection_id=t.collection_id "
         "WHERE EXISTS(SELECT 1 FROM audit_effects e WHERE e.txn_id=t.txn_id) ORDER BY t.txn_id").fetchall()
@@ -682,4 +685,4 @@ def test_a_row_of_the_save_core_moves_the_due_projection_as_the_leaf_does(store,
     with preview_store(store.root, store.handle):
         for collection, transition in saved:
             due_state.apply_saved_row(store.root, collection, transition)
-    assert len(by_the_leaf) == 3 and moved == by_the_leaf
+    assert [values is None for *_, values, _ in by_the_leaf] == [False, False, False, True] and moved == by_the_leaf

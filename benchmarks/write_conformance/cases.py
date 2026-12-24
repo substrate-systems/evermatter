@@ -580,8 +580,9 @@ CASES: tuple[Case, ...] = (
     ), python=_PYTHONS),
     Case("save_episode/outside_page", (  # in the nested vault a page outside the knowledge folder has the recap's title
         _episode("Boat shed inventory", "Counted the oars", worked_on=["Set [[Harbor budget]] beside the shed"]),
-        _observe(_TIDE, "The oars stand in [[Boat shed inventory]]"), _read(_TIDE),
-    ), python=_PYTHONS, python_in=(NESTED,)),
+        _create("Boat shed key", "It hangs by the door.\n\n## Observations\n- [finding] The key turns #harbor"),
+        _observe("Boat shed key", "The oars stand in [[Boat shed inventory]]"), _read("Boat shed key"),
+    )),
     Case("save_episode/blank_summary", (_episode("Bell repair", " ", expect="EPISODE_INVALID"),), python=_REFUSED),
     # create_note
     Case("create_note/plain", (
@@ -617,7 +618,10 @@ CASES: tuple[Case, ...] = (
         _create("A page nobody saved", "Only a look.\n\n## Observations\n- [finding] Nothing here", preview=True, expect=READ),
     ), python=_REFUSED),
     Case("create_note/blank_title", (_create(" ", "A page without a name.", expect="MISSING_ARGUMENT"),), python=_REFUSED),
-    Case("create_note/taken_title", (_create(_TIDE, "The same name again.\n\n## Observations\n- [finding] Twice"),)),
+    Case("create_note/taken_title", (  # a page of its own, because no page may take the name of one that a later case saves to
+        _create("Lantern log", "The first of that name.\n\n## Observations\n- [finding] Once"),
+        _create("Lantern log", "The same name again.\n\n## Observations\n- [finding] Twice"),
+    )),
     # Another writer left three pages that name one which nobody has written: a field and a text by the end of its path, and
     # a field by its file name alone. The save that writes the page has to lead all three to it, though it changes no byte
     # of them. A fourth names another such page in a field that states its relation from the other end.

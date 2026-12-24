@@ -280,6 +280,18 @@ def test_what_the_core_need_not_write_is_still_asked_of_a_save_that_it_handed_ba
     assert classes == {None: set(), "args_unported": {"state:.deferred-index.sqlite/full_upserts:missing"}}
 
 
+@pytest.mark.parametrize(("signature", "found"), [
+    ("a1|8:588", set()), ("b2|8:588", {"source_signature.manifest:value"}), ("a1|8:589", {"source_signature.size:value"}),
+])
+def test_only_the_time_of_a_collection_page_may_differ_in_the_catalogue(signature: str, found: set[str]) -> None:
+    # A catalogue that keeps an older manifest serves the collection as it was before the save.
+    entry = Address("state:.context-catalogue.sqlite", "entries", ("Records/Log/_collection.md",))
+    columns = {**COLUMNS, (entry.sink, entry.table): ("entry_id", "source_signature", "entry_digest")}
+    python, candidate = ({"changed": {**SAVE, entry: (*entry.key, signed, digest)}}
+                         for signed, digest in (("a1|7:588", "c3"), (signature, "d4")))
+    assert set(_board(python, candidate, columns)["classes"]) == {f"{entry.sink}/{entry.table}.{name}" for name in found}
+
+
 def test_the_same_save_has_no_difference_though_the_revision_token_is_random() -> None:
     assert _judged({**SAVE, TOKEN: ("revision_token", "c")}) == {}
 
