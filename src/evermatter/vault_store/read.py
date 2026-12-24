@@ -2038,11 +2038,22 @@ def page_source(reader: Connection, vault_root: Path, rel: str) -> tuple[bytes, 
         ).fetchone()
         if row is not None:
             return bytes(row[0]), row[1]
+    try:
+        return file_source(vault_root, rel)
+    except OSError:
+        return None
+
+
+def file_source(vault_root: Path, rel: str) -> tuple[bytes, int] | None:
+    """The bytes and modification time of the file at ``rel``, or None when no file is there.
+
+    It raises the ``OSError`` of a file that is there and cannot be read, which ``page_source`` takes for no page.
+    """
     path = _as_path(vault_root) / rel
     try:
         raw = vault.read_disk_bytes_without_pinning(path)
         return raw, os.stat(path).st_mtime_ns
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return None
 
 

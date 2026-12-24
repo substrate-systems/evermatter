@@ -196,6 +196,38 @@ def read_allowance_spent(message: str):
                    details={"status": "retryable", "committed": False})
 
 
+def stopped_read(stopped: request_budget.ReadBudgetExhausted):
+    """The refusal of a read that `stopped` ended, for the boundary of a call that no caller's allowance bounds.
+
+    `ReadBudgetExhausted` is no `Exception`, so that no fallback scan starts in its place. Past the last boundary it
+    would end the connection that every caller shares."""
+    from ..governance import store as governance_store
+
+    if isinstance(stopped, governance_store.LineageUnsettled):
+        refusal = readers_busy("Evermatter is still checking which pages it may show; send the same read again in a moment")
+        refusal.details["diagnostics"] = {"sensitivity_lineage": stopped.reason}
+        return refusal
+    if isinstance(stopped, governance_store.GovernanceStoreBusy):
+        return governance_store_busy()
+    return read_allowance_spent("this read ran out of time")
+
+
+def stopped_save(stopped: request_budget.ReadBudgetExhausted):
+    """The refusal of a save that `stopped` ended before it committed: retryable, nothing committed."""
+    from ..governance import store as governance_store
+
+    if isinstance(stopped, governance_store.LineageUnsettled):
+        lead = "Evermatter is still checking which pages it may use for this save"
+    elif isinstance(stopped, governance_store.GovernanceStoreBusy):
+        lead = "Evermatter was busy with another save"
+    else:
+        lead = "A check that this save needs ran out of time"
+    refusal = busy("a check before the commit was stopped; send the same save again", lead=lead)
+    if isinstance(stopped, governance_store.LineageUnsettled):
+        refusal.details["diagnostics"] = {"sensitivity_lineage": stopped.reason}
+    return refusal
+
+
 def basis_moved(message: str):
     """Another write or a native edit moved what this call prepared: retryable, nothing committed.
 

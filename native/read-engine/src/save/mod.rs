@@ -141,6 +141,10 @@ pub enum Refusal {
     Engine(Reason),
     /// The save would move a class of the access policy from one page to another.
     ClassScope,
+    /// Python has still to derive the names or the classes of a page that the save writes, or could not read its file.
+    LineageOwed,
+    /// The store does not say that its items have their names by the rule that this engine follows.
+    NameRule,
     /// The save writes in a reserved tree.
     #[allow(dead_code)] // no ported command writes there
     ReservedTree,
@@ -201,6 +205,8 @@ impl Refusal {
         match self {
             Refusal::Engine(reason) => reason.as_str(),
             Refusal::ClassScope => "class_scope",
+            Refusal::LineageOwed => "lineage_owed",
+            Refusal::NameRule => "name_rule",
             Refusal::ReservedTree => "reserved_tree",
             Refusal::PathHeld => "path_held",
             Refusal::PathFailed => "path_failed",

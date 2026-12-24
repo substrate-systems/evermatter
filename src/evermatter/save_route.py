@@ -432,6 +432,44 @@ def _unless_moved(confirm: Callable[[int], str | None], stands: Callable[[], boo
     return confirm(fencing_token) if stands() else None
 
 
+def _python_refuses(root: Path, owners: tuple[str, ...]) -> str | None:
+    """Why Python refuses every such save as things stand, whatever its page is, or None. The core knows none of these
+    reasons, so each one is asked of the function by which Python's own save refuses."""
+    from . import (
+        activation_manifest,
+        relation_registry,
+        semantic_contract,
+        semantic_language_registry,
+    )
+    from .governance import catalog_publication
+
+    is_page = "note" in owners
+    if not is_page and "source" not in owners:
+        return None
+    try:
+        # A vault without an enrolled catalog publishes nothing. In every other one a batch of no pages is refused, and
+        # the core would leave the catalog behind its pages.
+        catalog_publication.prepare_planned_markdown_batch(root, writes=())
+    except catalog_publication.CatalogPublicationError:
+        return "governance_catalog"
+    if not is_page:
+        return None
+    try:
+        activation_manifest.load_manifest(root)
+    except activation_manifest.ActivationManifestError:
+        return "activation_manifest"
+    if semantic_contract.refuses_build(root):  # elsewhere Python builds a corpus that is missing, and refuses nothing
+        registry, language = semantic_contract.corpus_registry_overrides(
+            root, relation_registry.load_registry(root), semantic_language_registry.load_registry(root))
+        try:
+            semantic_contract.build_corpus_context(root, registry=registry, language_registry=language)
+        except OpError as error:
+            if error.code != "MUTATION_WARMING":
+                raise
+            return "corpus_warming"
+    return None
+
+
 def _request(
     manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
     key: str | None, public_key: str | None,
@@ -454,6 +492,8 @@ def _request(
         raise _Passed("wide_boundary")
     route = _route(root)
     store = route.grant(manager)
+    if refusal := _python_refuses(root, _PORTED[public]):
+        raise _Passed(refusal)
     # Read before the state, so that a policy that changes while the state is read is another one at the commit.
     digests = {"governance": read_engine_client.governance_digest(root)}
     try:

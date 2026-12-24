@@ -244,10 +244,16 @@ fn free(tx: &Connection, page: &PageRef) -> Result<(), Refusal> {
     still(tx, page)
 }
 
-/// Refuse a page whose file waits for its rename.
+/// Refuse a page whose file waits for its rename, or whose lineage waits for Python: this save would derive it too, and
+/// take away the mark by which Python comes back to it.
 fn still(tx: &Connection, page: &PageRef) -> Result<(), Refusal> {
     let moving = "SELECT 1 FROM store_projection_queue WHERE operation = 'move' AND (path = ?1 OR from_path = ?1)";
-    if exists(tx, moving, [page.as_str()])? { Err(Refusal::MovePending) } else { Ok(()) }
+    if exists(tx, moving, [page.as_str()])? {
+        return Err(Refusal::MovePending);
+    }
+    let owed = "SELECT 1 FROM sensitivity_owed WHERE key = ?1 UNION ALL \
+                SELECT 1 FROM store_meta WHERE key IN ('sensitivity_unread:' || ?1, 'sensitivity_untold:' || ?1)";
+    if exists(tx, owed, [page.as_str()])? { Err(Refusal::LineageOwed) } else { Ok(()) }
 }
 
 /// The last part of a page's name after its last dot, which custody records (`canonicity.custody_for_page`).

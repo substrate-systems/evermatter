@@ -3,7 +3,9 @@ invalidation, caller-mutation safety, and the clear_cache() test hook."""
 
 from __future__ import annotations
 
+import contextlib
 import os
+import sqlite3
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +13,7 @@ import pytest
 
 from evermatter.governance.principal import library_scope
 
-from evermatter import commands, embeddings
+from evermatter import commands, embedding_index, embeddings, sidecar_store
 from evermatter import find as find_module
 
 
@@ -134,6 +136,29 @@ def test_sidecar_generation_invalidates(vault: Path, monkeypatch, sidecar_name: 
 
     find_module.find(vault, query="metabolism")
     assert calls["n"] == 2  # the generation bump invalidated the cache
+
+
+@library_scope()
+def test_a_publication_of_statement_rows_alone_invalidates(vault: Path, monkeypatch) -> None:
+    """Such a publication leaves the chunk generation: a cached answer would keep missing the statements."""
+    index = embeddings.get_embedding_index(vault)
+    vec = np.zeros((1, embeddings.VECTOR_DIM), dtype=np.float32)
+    vec[0, 0] = 1.0
+    index.upsert_file("Knowledge Base/Notes/gen-probe.md", ["x"], vec, 1.0)
+    calls = _count_semantic(monkeypatch)
+    find_module.find(vault, query="metabolism")
+    find_module.find(vault, query="metabolism")
+    assert calls["n"] == 1
+
+    chunks = embeddings.EmbeddingIndex.cache_token(vault)
+    with contextlib.closing(sqlite3.connect(index.path)) as database, database:
+        sidecar_store.bump_generation_for_paths(
+            database, embedding_index.UNIT_PATH_LOG, ["Knowledge Base/Notes/gen-probe.md"]
+        )
+    assert embeddings.EmbeddingIndex.cache_token(vault) == chunks
+
+    find_module.find(vault, query="metabolism")
+    assert calls["n"] == 2
 
 
 def test_cache_disabled_by_env(vault: Path, monkeypatch) -> None:

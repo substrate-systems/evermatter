@@ -1450,6 +1450,7 @@ def _freshness_key(
         from . import embeddings, recall_migration
 
         parts.append((".embeddings.sqlite", embeddings.EmbeddingIndex.cache_token(vault_root)))
+        parts.append(("statement_vectors", embeddings.EmbeddingIndex.unit_cache_token(vault_root)))
         parts.append((".clip.sqlite", embeddings.ClipIndex.cache_token(vault_root)))
         # A build the vector lane reads changes the answer without a write to
         # the serving sidecar; its answers are never cached, so naming it is

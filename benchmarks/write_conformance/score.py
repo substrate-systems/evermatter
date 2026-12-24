@@ -24,9 +24,9 @@ READS = "no save that it is asked for"
 #: reason is a fault of the run (its engine, lease, gate or time), which then says nothing about a save that it could make.
 _ABOUT_THE_SAVE = frozenset({
     "approval", "args_unported", "case_twin", "citations", "class_scope", "collection_shape", "dependents",
-    "derivation_behind", "edge_check", "governance", "log_rotation", "move_pending", "name_unresolved", "not_owner",
-    "page_unported", "path_failed", "path_held", "policy_change", "projected_links", "registry_skew", "replaced",
-    "reserved_tree", "vault_layout",
+    "derivation_behind", "edge_check", "governance", "lineage_owed", "log_rotation", "move_pending", "name_rule",
+    "name_unresolved", "not_owner", "page_unported", "path_failed", "path_held", "policy_change", "projected_links",
+    "registry_skew", "replaced", "reserved_tree", "vault_layout",
 })
 
 OPENING = At("opening", 0)

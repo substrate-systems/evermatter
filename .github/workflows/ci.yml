@@ -259,7 +259,7 @@ jobs:
       - name: Verify lockfile is current
         run: uv lock --check
       - name: Install the pinned older readers for the collection-store gate
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_OLDER_READER_VERSION" \
             "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EVERMATTER_TEST_OLDER_READER_PYTHON
@@ -746,7 +746,7 @@ jobs:
         with: *setup-uv-inputs
       - name: Install the pinned older reader for the installed launcher proof
         if: steps.scope.outputs.docs_only != 'true'
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_OLDER_READER_VERSION" \
             "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EVERMATTER_TEST_OLDER_READER_PYTHON
@@ -756,7 +756,7 @@ jobs:
         if: >-
           steps.scope.outputs.docs_only != 'true' && needs.scope.outputs.full == 'true'
           && env.EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION != ''
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION" \
             "$RUNNER_TEMP/compatible-application" "$EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256" EVERMATTER_TEST_COMPATIBLE_PYTHON

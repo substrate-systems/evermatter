@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::edges::{normalized, FRONTMATTER};
 use super::graph::{field_links, lookup_keys};
-use super::inputs::{Inputs, Place};
+use super::inputs::Inputs;
 use super::land::Catalogue;
 use super::media;
 use super::names::unquoted;
@@ -20,11 +20,17 @@ use super::rows::Row;
 use super::scopes::UNKNOWN_CLASS;
 use super::unicode::{casefold, is_space, strip};
 use super::value::V;
-use super::Derived;
+use super::{Derived, Refusal};
 
 /// The keys that a canonical reference and an exact path are looked up by, which no title or path spells.
 const REF_KEY: &str = "\0ref:";
 const PATH_KEY: &str = "\0path:";
+/// `vault_store.sensitivity_lineage.TEXT_KEY`: the lead of the claims that say what the text of a page without graph
+/// rows names.
+pub(crate) const TEXT_KEY: &str = "\0text:";
+/// What a writer of record pages leaves in a page, in its text and as a field of its header (`record_formats.record_text`).
+const RECORD_MARKER: &str = "exomem-record-id:";
+const RECORD_FIELDS: [&str; 2] = ["exomem_view", "collection_id"];
 pub(crate) const FIELD: &str = "sensitivity";
 const SCHEMES: [&str; 2] = ["exomem", "evermatter"];
 const LONGEST_ROW_KEY: usize = 512;
@@ -61,9 +67,13 @@ pub struct Stated {
 /// Each lookup key with the side that claims, and the target that gave it as its author wrote it.
 type Claims = BTreeMap<(String, bool), String>;
 
+/// The rows of a page that the graph holds.
 pub fn rows(page: &Page, derived: &[Row], catalogue: &Catalogue) -> Derived<Vec<Row>> {
-    if !page.place.owned {
-        return Ok(Vec::new());
+    let fields = page.reading.is_strict.then_some(&page.reading.fields);
+    // A copy of such a page holds more than its text says, and only Python knows which page is a copy.
+    let is_field = |name: &&str| fields.is_some_and(|fields| fields.has(name));
+    if page.reading.stored.contains(RECORD_MARKER) || RECORD_FIELDS.iter().any(is_field) {
+        return Err(Refusal("the text of a record"));
     }
     let rules = &page.inputs.lineage;
     let mut names = path_names(page.path, page.inputs);
@@ -74,7 +84,6 @@ pub fn rows(page: &Page, derived: &[Row], catalogue: &Catalogue) -> Derived<Vec<
     for row in derived.iter().filter(|row| row.table == "prior_paths") {
         names.extend(row.text("prior_path").map(|prior| link_names(prior, page.inputs)).unwrap_or_default());
     }
-    let fields = page.reading.is_strict.then_some(&page.reading.fields);
     let mut claims = Claims::new();
     if let Some(fields) = fields {
         for bound in &rules.fields {
@@ -107,13 +116,9 @@ pub fn rows(page: &Page, derived: &[Row], catalogue: &Catalogue) -> Derived<Vec<
     Ok(rows)
 }
 
-/// A file without a header to read: no classes, or for Markdown that does not decode, unknown ones.
-pub fn unread(path: &str, place: &Place, source_hash: &str, is_markdown: bool, inputs: &Inputs) -> Vec<Row> {
-    if !place.owned {
-        return Vec::new();
-    }
-    let own = is_markdown.then(|| UNKNOWN_CLASS.to_owned()).into_iter().collect();
-    item(path, source_hash, None, path_names(path, inputs), &own)
+/// A page of another kind than Markdown, which has no header to read.
+pub fn other(path: &str, source_hash: &str, inputs: &Inputs) -> Vec<Row> {
+    item(path, source_hash, None, path_names(path, inputs), &BTreeSet::new())
 }
 
 fn item(

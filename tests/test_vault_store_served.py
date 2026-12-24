@@ -809,6 +809,9 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
         server = runtime._SERVERS[stored.resolve()]
         terminal = server.read_write_terminal
 
+        # A taken read must first reach its filter, which a busy host can need seconds for; the filter then holds it.
+        wait = 5.0 if taken else 0.5
+
         def after_leaf(work):
             blocker = None
             try:
@@ -825,7 +828,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
                     queue.setattr(
                         server,
                         "_deadlines",
-                        lambda entry, *_a, **_k: (False, entry + 0.5, entry + 0.5),
+                        lambda entry, *_a, **_k: (False, entry + wait, entry + wait),
                     )
                     return terminal(work)
             finally:
@@ -1257,6 +1260,14 @@ def declare_work(root, **declared):
     return path
 
 
+def lineage_is_current(root):
+    """Whether the lineage tick has nothing left to derive. Until then a restricted caller gets the retry outcome."""
+    from evermatter.vault_store import sensitivity_lineage
+
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
+        return sensitivity_lineage.pending(reader, root) == rederive.IDLE
+
+
 def claimed_work(root, match=None, method=None):
     """The store's Work collection, revised to declare the pages that hold a finding, so the
     QUOKKA save routes to it, and `method` as its capture method. The due-state projection is
@@ -1451,6 +1462,7 @@ def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
     stored, tmp_path, monkeypatch, restricted, neutral_scope,
 ):
     from granted_writer import grant_writer
+    from test_collection_store_s1_gate import _until
     from test_governance_egress import write_neutral_class_scope
 
     from evermatter.vocabulary import instances
@@ -1476,6 +1488,7 @@ def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
     read_command = next(c for c in commands.product_commands_for("mcp") if c.name == "read_memory")
     with store_thread(stored):
         work = claimed_work(stored)
+        _until(lambda: lineage_is_current(stored), seconds=20)
         with request_scope(principal):
             saved = writer_lease.invoke_command(command, stored, **arguments)
             replay = writer_lease.invoke_command(command, stored, **arguments)
@@ -3104,7 +3117,6 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
     from evermatter.collection_store.preview import bound_writer
     from evermatter.governance import egress
     from evermatter.governance.principal import effective_principal
-    from evermatter.vault_store import sensitivity_lineage
 
     worker_writes(monkeypatch, False)
     write_scope(stored, paths=f"Records/Work/Items/{LATER}.md", name="Dispatch")
@@ -3139,17 +3151,13 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
             filters.append(runtime.on_store_thread(root))
         return postfilter(name, result, root, **kwargs)
 
-    def lineage_is_current():
-        with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
-            return sensitivity_lineage.pending(reader, stored) == rederive.IDLE
-
     monkeypatch.setattr(egress, "postfilter", filter_reply)
     with store_thread(stored), capabilities.active_surface(descriptor):
-        _until(lineage_is_current, seconds=20)
+        _until(lambda: lineage_is_current(stored), seconds=20)
         guards = call(stored, "record_memory", action="inspect", collection=CID)["lifecycle_guards"]
         call(stored, "record_memory", action="revise", collection=CID, why="declare the dispatch class",
              manifest_text=manifest_text().replace("title: Work", "title: Work\nsensitivity: [health]"), **guards)
-        _until(lineage_is_current, seconds=20)
+        _until(lambda: lineage_is_current(stored), seconds=20)
         with request_scope(writer):
             saved = writer_lease.invoke_command(command, stored, **arguments)
             assert saved["outcome"] == "committed"

@@ -251,18 +251,21 @@ def test_python_asks_for_no_row_that_the_core_does_not_know(template, call):  # 
 
 
 def test_a_save_leaves_what_the_store_says_about_its_names_as_pythons_save_does(template):  # noqa: F811
-    """Catches a store that names every item again after each save, and one that vouches for names which nobody gave,
-    where a page that cites a private one by part of its path opens. A trigger deletes the statement with each save."""
-    stated = {"the pass ended": "[2, 3, null]", "the pass is at work": "[2, 0, 17]", "an earlier rule": "[1, 3, null]",
-              "nothing": None, "a trigger is gone": "[2, 3, null]"}
+    """Catches a store that names every item again after each save, and holds back each answer that a class restricts until
+    then. Catches one that vouches for names which nobody gave, where a page that cites a private one by part of its path
+    opens. A trigger deletes the statement with each save, and the second save here finds what the first one left."""
+    stated = {"the pass ended": "[3, 3, null]", "a second save": None, "the pass is at work": "[3, 0, 17]",
+              "an earlier rule": "[2, 3, null]", "a newer rule": "[4, 3, null]", "nothing": "", "a trigger is gone": "[3, 3, null]"}
     left: dict[str, dict[str, str | None]] = {"core": {}, "derive": {}}
+    by_name = set()
     for writer, said in left.items():
         with arranged(template) as (root, url):
             read = "SELECT value FROM store_meta WHERE key = 'sensitivity_name_rule'"
-            assert in_store(root, read) == [("[2, 3, null]",)], "the vault of these tests does not say that its names are whole"
+            assert in_store(root, read) == [("[3, 3, null]",)], "the vault of these tests does not say that its names are whole"
             for number, (case, value) in enumerate(stated.items()):
-                in_store(root, "DELETE FROM store_meta WHERE key = 'sensitivity_name_rule'")
                 if value is not None:
+                    in_store(root, "DELETE FROM store_meta WHERE key = 'sensitivity_name_rule'")
+                if value:
                     in_store(root, "INSERT INTO store_meta(key, value) VALUES ('sensitivity_name_rule', ?)", value)
                 if case == "a trigger is gone":
                     in_store(root, "DROP TRIGGER sensitivity_name_rule_retired")
@@ -271,11 +274,16 @@ def test_a_save_leaves_what_the_store_says_about_its_names_as_pythons_save_does(
                 with Process(writer, root, url) as process:
                     answer = process.ask(*asked)
                 saved = in_store(root, "SELECT count(*) FROM store_pages WHERE path = ?", f"Insights/Kelp survey {number}.md")
+                if writer == "core" and answer == {"refused": "name_rule"}:
+                    assert saved == [(0,)], case
+                    by_name.add(case)
+                    continue
                 assert saved == [(1,)], (writer, case, answer)
                 said[case] = next((held for (held,) in in_store(root, read)), None)
-    assert left["core"] == left["derive"] == {
-        **stated, "an earlier rule": None, "a trigger is gone": None,
-    }
+    kept = {"the pass ended": "[3, 3, null]", "a second save": "[3, 3, null]", "the pass is at work": "[3, 0, 17]"}
+    assert left["core"] == kept
+    assert left["derive"] == {**dict.fromkeys(stated), **kept}
+    assert by_name == stated.keys() - kept.keys()
 
 
 def test_a_store_whose_rows_follow_another_category_limit_is_pythons_to_save(template):  # noqa: F811

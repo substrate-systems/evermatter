@@ -353,6 +353,10 @@ MOVED = {
     "a_kept_row": "INSERT INTO held_candidates(held_id,collection_id,kind) "
                   "SELECT 'refused '||collection_id,collection_id,'write-refusal' FROM collections",
     "other_links": "UPDATE store_meta SET value='0:'||value WHERE key LIKE 'sensitivity_links:%'",
+    # Python reads the classes of such a page again after a new field.
+    "a_page_without_a_known_class": "INSERT OR IGNORE INTO sensitivity_items(key) SELECT manifest_path FROM collections; "
+                                    "INSERT INTO sensitivity_support(item_id,class,basis) SELECT item_id,'?unknown','own' "
+                                    "FROM sensitivity_items WHERE key IN (SELECT manifest_path FROM collections)",
     "another_head": "UPDATE store_meta SET value='0' WHERE key='store_head_hash'",
     "unproven": "UPDATE collections SET verified_through_txn=created_txn",
 }

@@ -609,6 +609,21 @@ def test_the_status_counts_every_owners_read_and_says_why_each_was_handed_back(s
     assert (pages["canary"]["reads"], pages["canary"]["same"]["count"]) == (1, 1)
 
 
+def test_the_status_names_a_page_too_many_that_no_second_read_decided(shadow):
+    """Beside a change it forbids no switch. Catches a status that then says nothing of it, so that nobody looks."""
+    def moved(name, *classes):
+        return Read("read_memory", compared=Compared("store_moved", classes), input=name, moved=True)
+
+    shadow.keep([moved("a", "$.reply.body:value")], [])
+    assert "may not see" not in shadow.summary()["read_memory"]["summary"], "control"
+    shadow.keep([moved("b", "governance", "$.reply.body:value")], [])
+    found = shadow.summary()["read_memory"]
+    assert "governance" not in found["blocks_a_switch"]
+    assert found["classes"]["store_moved"] == {"governance": 1, "$.reply.body:value": 2}
+    assert ("; 2 were not compared (store_moved 2); in 1 of them the engine may have sent what the caller may not see "
+            "(governance), and no second read decided it: look at them before a switch; ") in found["summary"]
+
+
 def test_the_reads_handed_back_stand_by_reason_and_command_with_the_most_costly_first(shadow, monkeypatch) -> None:
     """Catches a list by count alone, where ten cheap refusals hide the one that costs the worker most of its time."""
     def refused(command, reason, count, ms, **more):

@@ -190,6 +190,10 @@ def _moving(path: str) -> Statement:
     return "INSERT OR REPLACE INTO store_projection_queue VALUES (?, 1, 'move', 'Insights/Older name.md', ?)", path, LONG_AGO
 
 
+def _named_by(value: str) -> Statement:
+    return _meta("sensitivity_name_rule", value)
+
+
 def _private(path: str) -> Statement:
     return "INSERT INTO sensitivity_support SELECT item_id, 'health', 'own' FROM sensitivity_items WHERE key = ?", path
 
@@ -226,7 +230,16 @@ STANDS_IN_THE_WAY: dict[str, tuple[str, list[Statement], str]] = {
         LINKED)], "class_scope"),
     "the new page's name carries the class of a page that is gone": ("note", [(
         "INSERT INTO sensitivity_retired(lookup_key, class, reverse) VALUES ('kelp survey', 'health', 1)",
-    )], "class_scope"),
+    ), _named_by("[3, 3, null]")], "class_scope"),
+    "the classes of the page are still to be derived": (
+        "unit", [("INSERT INTO sensitivity_owed(key, cited) VALUES (?, 0)", TIDE)], "lineage_owed"),
+    "nobody could read the page's file": ("unit", [_meta(f"sensitivity_unread:{TIDE}", "1")], "lineage_owed"),
+    "nobody read the page's file yet": ("unit", [_meta(f"sensitivity_untold:{TIDE}", "1")], "lineage_owed"),
+    "nobody could read the new page's file": ("note", [_meta(f"sensitivity_unread:{KELP}", "1")], "lineage_owed"),
+    "an older release named the items": ("unit", [_named_by("[2, 3, null]")], "name_rule"),
+    "a newer release named them": ("unit", [_named_by("[4, 3, null]")], "name_rule"),
+    "nothing says how the items are named": ("note", [("DELETE FROM store_meta WHERE key = 'sensitivity_name_rule'",)], "name_rule"),
+    "a release without the statement wrote here": ("note", [("DROP TRIGGER sensitivity_name_rule_gone",)], "name_rule"),
 }
 
 
@@ -326,7 +339,6 @@ def test_a_save_keeps_what_the_rows_of_its_pages_said_before(saves: dict[str, Pl
          "transform = 'invented' WHERE path = ?", "0" * 64, TIDE),
         ("INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at) SELECT revision, path, operation, "
          "origin, sha256, reason, ? FROM store_audit ORDER BY seq DESC LIMIT 1", late),
-        ("INSERT INTO sensitivity_owed VALUES (?, 0)", TIDE),
         ("INSERT INTO store_unit_referrer_reviews VALUES (?, 'Kelp survey#older', 'detached', 'Insights/Older name.md', 'older')", TIDE),
         ("INSERT INTO store_unit_anchor_requests(unit_ref, principal_key, principal_json, requested_at, next_attempt_at) "
          "VALUES ('an older reference', 'a', '{}', 1, 1)",),
@@ -341,6 +353,16 @@ def test_a_save_keeps_what_the_rows_of_its_pages_said_before(saves: dict[str, Pl
     for table in ("sensitivity_owed", "store_unit_referrer_reviews", "store_unit_anchor_requests"):
         assert unit.sql(f"SELECT * FROM {table}") == [], table  # noqa: S608
     assert len(unit.sql("SELECT DISTINCT value FROM graph_meta WHERE key IN ('generation', 'unit_links_generation')")) == 1
+
+
+def test_a_save_beside_a_page_that_python_still_owes_is_made(saves: dict[str, Planned]) -> None:
+    """Every save of a vault would go back to Python for as long as one page waits, whose rows no save here touches."""
+    note = saves["note"]
+    note.fresh(("INSERT INTO sensitivity_owed(key, cited) VALUES (?, 0)", COOPERATIVE), _meta(f"sensitivity_unread:{COOPERATIVE}", "1"))
+    assert "revision" in note.save()
+    assert note.sql("SELECT key FROM sensitivity_owed") == [(COOPERATIVE,)]
+    assert note.meta(f"sensitivity_unread:{COOPERATIVE}") == "1"
+    assert note.meta("sensitivity_name_rule") == "[3, 3, null]"
 
 
 def test_a_save_keeps_the_outcomes_that_a_claim_can_still_ask_for(saves: dict[str, Planned]) -> None:

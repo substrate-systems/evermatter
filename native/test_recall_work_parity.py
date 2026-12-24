@@ -43,6 +43,7 @@ from test_working_set_carry import _ORDINARY_NOTES, _ORDINARY_PROSE  # noqa: E40
 from evermatter import (  # noqa: E402
     bm25,
     collection_claims,
+    context_task,
     due_state,
     extraction_parts,
     page_citations,
@@ -368,6 +369,21 @@ SPOKEN = {
         sources=f'["[[{TALKS}/pilots.wav]]"]',
     ),
 }
+#: An Entity that leads for the turn about the chandler, and lists a recording as its Source. With `COPIES`, as many pages
+#: as may lead are nearer to that turn than the recording is, so the recording comes with the Entity or not at all.
+LENSES = f"Knowledge Base/{TALKS}/lenses.wav.md"
+LED = {
+    LENSES: talk("lenses.wav", "Asked for oil, the chandler sold a square lens before our winter began."),
+    "Knowledge Base/Entities/People/wren-tallow.md": page(
+        "Wren Tallow",
+        # The first paragraph shares no word with the turn, or the slice of the turn would serve the Entity.
+        "Rows out at dusk.\n\n## Log\n\nThe chandler was asked for oil, a wick and a square lens before the winter.\n",
+        type="entity", entity_type="person", sources=f'["[[{TALKS}/lenses.wav]]"]',
+    ),
+    **{f"{NOTES}/chandler-{thing}.md": page(
+        f"Chandler {thing}", f"The chandler was asked for oil, a wick, a square lens and a {thing} before the winter.\n",
+    ) for thing in ("bucket", "funnel", "sieve")},
+}
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
@@ -399,6 +415,32 @@ def test_a_recording_is_reported_as_the_worker_reports_it(
     assert dict(zip(outcomes, told, strict=True)) == outcomes
     # Each recording is near its turn, so none of them is passed over for its score alone.
     assert near >= {path for path in SPOKEN if TALKS in path}, near
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_recording_comes_with_the_entity_that_leads_as_the_worker_brings_it(
+    vault_root, engine, tmp_path, monkeypatch, packets,  # noqa: F811
+):
+    """Catches an engine that looks for the recordings of the notes that lead, and not of an Entity: the line is lost, and
+    nobody is told. This vault stands alone, because each word of a page changes what the test's encoder finds near."""
+    pages, choose, nearer = LAMP | STORES | COPIES | LED, recall_recording.choose, [0]
+
+    def watched(*args, reading, **kwargs):
+        if reading:
+            nearer.extend(
+                sum(score > best for score in reading.ranked.values())
+                for best, *_ in reading.best_rows({LENSES}).values()
+            )
+        return choose(*args, reading=reading, **kwargs)
+
+    monkeypatch.setattr(recall_recording, "choose", watched)
+    install_knowing(tmp_path, monkeypatch, pages, (COPY_TURN,))
+    [packet] = same_parts(
+        vault_root, engine, tmp_path, packets, pages, (COPY_TURN,), carried=(COPY_TURN,), meaning=True,
+    )
+    assert packet["task_context"]["cited_recording"]["outcome"] == "attached"
+    # As many pages as may lead are nearer to the turn, so the recording does not lead by itself.
+    assert max(nearer) >= context_task.MAX_CANDIDATES, nearer
 
 
 EPISODES = "Knowledge Base/Sources/Episodes"

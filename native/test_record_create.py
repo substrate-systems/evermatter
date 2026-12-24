@@ -99,6 +99,8 @@ OVERTAKEN = {
     "a_pending_create": "INSERT INTO store_meta(key,value) VALUES('pending_collection_create','{}')",
     "a_shipped_type": "UPDATE collection_types SET builtin=0",
     "the_same_title": "DROP TRIGGER collection_manifests_append_only_update; UPDATE collection_manifests SET manifest_text=replace(manifest_text,'title: Harbor works','title: buoy checks')",
+    # A page that was in the folder, and whose removal the store thread has not read yet.
+    "a_known_page": f"INSERT INTO sensitivity_items(key,content) VALUES('{RECORDS}/Buoy checks/Notes.md','x')",
     # The service had room for one more collection in this day, and another call has just started one.
     "a_full_day": "DROP TRIGGER txns_append_only_update; UPDATE txns SET committed_at='2999-01-01T00:00:00Z',"
                   "receipt_json=json_set(receipt_json,'$.automatic',json('true')) WHERE txn_id=(SELECT min(created_txn) FROM collections)",

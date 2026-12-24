@@ -30,7 +30,7 @@ pytestmark = [
     pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine"),
 ]
 
-_SAVES = ("create_note", "save_episode")
+_SAVES = ("create_note", "edit_note", "save_episode")
 #: Why the engine left the saves of each case to Python, in their order, and None for a save of its own.
 _WRITERS: dict[str, list[str | None]] = {
     "sensitivity/note_none": [None] * 3,
@@ -38,6 +38,8 @@ _WRITERS: dict[str, list[str | None]] = {
     "sensitivity/note_classes": [None] * 5,
     # The class of the second page also goes to the first one, whose link has waited for it, and to the third one.
     "sensitivity/note_cited": [None, "class_scope", "class_scope", None],
+    "sensitivity/page_marked": [None, "lineage_owed", None, "lineage_owed", None],
+    "sensitivity/page_removed": [None] * 6,
     "sensitivity/note_unknown": ["args_unported", "args_unported", None],
     # A turn that declares other classes than the page has, or one that nobody knows, is Python's to refuse.
     "sensitivity/recap_classes": [*[None] * 4, *["args_unported"] * 2, *[None] * 3, *["args_unported"] * 2],

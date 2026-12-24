@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use super::fields::{self, Added};
 use super::{chain, governance, object, plan, timeline, transition, verify, views, Asker, Dates, Named, Profile, Save, Target};
 use crate::derive::pyjson::{dumps, COMPACT};
+use crate::derive::scopes::UNKNOWN_CLASS;
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape, StoreError};
@@ -220,8 +221,15 @@ fn is_simple(store: &Connection, target: &Target) -> Result<(), Refusal> {
          AND EXISTS(SELECT 1 FROM query_projection_mappings q JOIN collections c USING(collection_id) \
          WHERE c.collection_id=?1 AND q.state='ready' AND q.plan_hash=c.query_plan_hash) \
          AND EXISTS(SELECT 1 FROM query_cursor_state WHERE collection_id=?1) \
-         AND EXISTS(SELECT 1 FROM store_meta WHERE key='sensitivity_links:'||?1 AND value LIKE ?3||':%')",
-        params![target.found.id, unmarked, target.manifest_version],
+         AND EXISTS(SELECT 1 FROM store_meta WHERE key='sensitivity_links:'||?1 AND value LIKE ?3||':%') \
+         AND NOT EXISTS(SELECT 1 FROM sensitivity_items i JOIN sensitivity_support s ON s.item_id=i.item_id \
+         WHERE s.basis='own' AND s.class=?4 AND i.key IN (\
+         SELECT path FROM projection_state WHERE collection_id=?1 AND kind!='held' \
+         UNION SELECT view_path FROM items WHERE collection_id=?1 AND view_path IS NOT NULL \
+         UNION SELECT manifest_path FROM collections WHERE collection_id=?1 \
+         UNION SELECT source_path FROM collections WHERE collection_id=?1))",
+        // Python reads a page again that had no known class of its own (`owe_changed_collections`).
+        params![target.found.id, unmarked, target.manifest_version, UNKNOWN_CLASS],
         |row| row.get(0),
     )?;
     require(is_simple && !keeps_refused(store, &target.found.id)?, CollectionShape)

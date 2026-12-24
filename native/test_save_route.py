@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from read_door_service import Service
+from read_door_service import Service, result_of
 from test_read_door_service import created, store_mode_service
 from test_read_engine import built_engine  # noqa: F401
 
@@ -49,8 +49,9 @@ ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in sa
 FAULTS = """
 import os, signal, threading
 from pathlib import Path
-from evermatter import capture_sweep, kbdir, prominence, read_engine_client, save_protocol, save_route
-from evermatter.governance import policy
+from evermatter import activation_manifest, capture_sweep, kbdir, prominence, read_engine_client, save_protocol, save_route
+from evermatter import semantic_contract
+from evermatter.governance import catalog_publication, policy
 
 save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
 sent = save_protocol.SaveClient.save
@@ -108,6 +109,28 @@ def asking(self, *arguments, **options):
     if point == "gone":
         threading.Timer(0.3, os.kill, (engine, signal.SIGKILL)).start()
     return ask(self, *arguments, **options)
+
+def refusing(gate, asked, refuse):
+    # What Python's save asks, refused as Python refuses it while the file names the gate.
+    def asking(vault, *arguments, **options):
+        try:
+            is_shut = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("refuses").read_text() == gate
+        except OSError:
+            is_shut = False
+        # A reader's thread may build the corpus, so only the thread that saves is refused one.
+        if is_shut and (gate != "corpus" or semantic_contract.refuses_build(vault)):
+            raise refuse(vault)
+        return asked(vault, *arguments, **options)
+    return asking
+
+activation_manifest.load_manifest = refusing(
+    "manifest", activation_manifest.load_manifest,
+    lambda _: activation_manifest.ActivationManifestError("ACTIVATION_MANIFEST_INVALID", "an invented fault"))
+catalog_publication._prepare_markdown_batch = refusing(
+    "catalog", catalog_publication._prepare_markdown_batch,
+    lambda _: catalog_publication.CatalogPublicationError("an invented fault"))
+semantic_contract._build_corpus_context_with_census = refusing(
+    "corpus", semantic_contract._build_corpus_context_with_census, semantic_contract._store_corpus_warming)
 
 def later():
     pauses = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("pauses")
@@ -289,6 +312,39 @@ def test_a_policy_that_changes_in_a_save_gives_the_save_to_python(service: Servi
     assert _made(service) - before == {"conflict": 1}
     _on_core(service, page)
     assert _times(service, page, text) == 1
+
+
+@pytest.mark.parametrize(("gate", "reason"), [
+    ("manifest", "activation_manifest"), ("catalog", "governance_catalog"), ("corpus", "corpus_warming")])
+def test_a_save_that_python_refuses_whatever_its_page_is_not_the_cores(service: Service, gate: str, reason: str) -> None:
+    """Catches a page that the core saves while Python would refuse it, another answer than Python's own for it, and a
+    refusal that keeps every later save from the core."""
+    page, text = service.pages[1], f"The invented winch met a shut {gate}"
+    _on_core(service, page)
+
+    def asked(end: str) -> tuple[str, Counter[str]]:
+        before = _made(service)
+        result = result_of(service.post_mcp("add_observation", {
+            "note": page, "category": "finding", "text": f"{text} {end}.",
+            "unlinked_reason": "An invented remark stands alone."}, service.owner))
+        # Python's save stops at the manifest with an error of the tool, which has a text and no fields.
+        reply = result.get("structuredContent") or {"state": result["content"][0]["text"]}
+        return (reply.get("error") or {}).get("code") or reply["state"], _made(service) - before
+
+    refuses = service.root / "refuses"
+    refuses.write_text(gate)
+    try:
+        said, made = asked("once")
+        assert {*made} == {reason}, (said, made, service.tail())
+        assert _times(service, page, text) == 0
+        _switch(service, "off", "add_observation")
+        assert asked("twice")[0] == said
+    finally:
+        refuses.unlink()
+        _switch(service, "on", "add_observation")
+    _until_none_waits(service)
+    assert _times(service, page, text) == (2 if said == "queued" else 0)
+    _on_core(service, page)
 
 
 def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(service: Service) -> None:

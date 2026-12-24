@@ -102,7 +102,7 @@ pub fn write(tx: &Connection, known: Known, revision: i64) -> Result<(), Refusal
     for (page, derived) in pages.iter().zip(&derived) {
         lineage::write(tx, page.path(), &page.lineage(derived, &catalogue)?)?;
     }
-    lineage::keep_naming(tx, naming)?;
+    lineage::keep_naming(tx, &naming)?;
     for page in &pages {
         tx.execute("DELETE FROM sensitivity_owed WHERE key = ?1", [page.path()])?;
     }
