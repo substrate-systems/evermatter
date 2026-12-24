@@ -637,7 +637,7 @@ def _list_titles(session, found: record_word_recall.Found) -> dict[str, str]:
     """The titles of lists whose rows hold words of the turn, by id: enough of them for each word that may be named.
 
     Each list passes the admission that also decides whether its rows are read, so a list that this caller may not see
-    gets no title, and nothing says that there is such a list.
+    gets no title and is not counted among further lists.
     """
     titles: dict[str, str] = {}
     refused: set[str] = set()

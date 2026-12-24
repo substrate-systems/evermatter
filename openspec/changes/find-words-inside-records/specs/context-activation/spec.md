@@ -286,7 +286,7 @@ This covers the values that the word index holds: names, and values of a few wor
 
 ### Requirement: A word that is not shown is named with its lists
 
-For each word that `limits` names, it SHALL name at most two lists whose rows hold it, and say when more do or may. It SHALL say how to read the rows: the Records query on the list, with a filter on a text field. Two words SHALL share a list only when it holds both. A list that the caller may not see SHALL never be named or hinted at. When no list can be named, `limits` SHALL still name the word.
+For each word that `limits` names, it SHALL name at most two lists whose rows hold it, and say when more do or may. It SHALL say how to read the rows: the Records query on the list, with a filter on a text field. Two words SHALL share a list only when it holds both. A list that the caller may not see SHALL never be named or counted. When no list can be named, `limits` SHALL still name the word.
 
 #### Scenario: One list holds the word
 
