@@ -995,7 +995,8 @@ def observe_memory(
     relationship_plan = None
     replace_stored = proposal_mode == "update" and relations is not None
     old_unit = resolved.unit if op == "assess" else current_unit
-    # The links this call names for one existing unit: an assess adds them, an update states the full list.
+    # The links this call names for one existing unit: an assess adds them,
+    # an update states the full list.
     requested_links = (
         len(set(_canonical_relations(relations or [])))
         if op == "assess" or proposal_mode == "update" else 0
@@ -1029,7 +1030,10 @@ def observe_memory(
         except OpError as error:
             raise ObserveMemoryError(error.code, error.message, error.remediation) from error
     kept_links = relationship_plan.kept if replace_stored and relationship_plan is not None else ()
-    link_warnings.extend(f"The link {kind} -> {target} stays: an edit does not remove it." for kind, target in kept_links)
+    link_warnings.extend(
+        f"The link {kind} -> {target} stays: an edit does not remove it."
+        for kind, target in kept_links
+    )
     after_source = (
         editable.raw_text
         if (relationship_plan is not None or unchanged_unit) and after_body == body
@@ -1168,10 +1172,10 @@ def observe_memory(
                 )
             preflight = replace(preflight, read_dependency_guards=tuple(guards))
 
-        # A write that changes neither the page nor a stored link has no transition to commit: its before and
-        # after state are equal, which the lifecycle slot refuses. Everything else a call can ask for shows in
-        # the page or the plan, except a review decision, which the reply names as not recorded. The preflight
-        # above still refused a token of other bytes.
+        # A write that changes neither the page nor a stored link has no transition to commit: its
+        # before and after state are equal, which the lifecycle slot refuses. Everything else a call
+        # can ask for shows in the page or the plan, except a review decision, which the reply names
+        # as not recorded. The preflight above still refused a token of other bytes.
         nothing_changed = preflight.after_source == editable.raw_text and (
             relationship_plan is None
             or (relationship_plan.change is None and not relationship_plan.writes)
@@ -1201,8 +1205,8 @@ def observe_memory(
             )
             if previewing:
                 return {**unchanged, "nothing_to_change": True} if nothing_changed else unchanged
-            # No commit wraps a write that changed nothing, so the reply states that itself and keeps the
-            # write's own record apart.
+            # No commit wraps a write that changed nothing, so the reply states that itself and
+            # keeps the write's own record apart.
             return _nothing_changed_reply(unchanged, links=requested_links, kept=bool(kept_links))
 
         if stored_page is not None:
@@ -3663,22 +3667,25 @@ def _dropped_relations_outcome(dropped: tuple[tuple[str, str], ...], *, compact:
 
 #: The fields of an unchanged link reply that the agent's next call may take.
 #: The rest are diagnostics.
-#: The release gate binds `unit_ref` to its page by `path` and `after_hash`, so all three stay together.
+#: The release gate binds `unit_ref` to its page by `path` and `after_hash`, so all three stay
+#: together.
 _NOTHING_CHANGED_FIELDS = ("path", "mutated", "after_hash", "unit_ref", "unit_id", "warnings")
 
 
 def _unrecorded_review_warnings(preflight: semantic_writes.ExistingPreflight) -> list[str]:
-    """What the reply to a call that changed nothing owes for the link review the caller sent with it."""
+    """What the reply to a call that changed nothing owes for the link review sent with it."""
     warnings = relation_review.review_field_warnings(preflight.ignored_review_fields)
     # Equal reviews before and after: the page's own record already holds this decision.
-    if preflight.requested_decision is not None and preflight.after_review != preflight.before_review:
-        sent = "unlinked reason" if semantic_contract.spells_unlinked_reason() else "relation review"
+    decided = preflight.requested_decision is not None
+    if decided and preflight.after_review != preflight.before_review:
+        spelled = semantic_contract.spells_unlinked_reason()
+        sent = "unlinked reason" if spelled else "relation review"
         warnings.append(f"Nothing was written, so the {sent} was not recorded.")
     return warnings
 
 
 def _nothing_changed_reply(result: dict[str, Any], *, links: int, kept: bool) -> dict[str, Any]:
-    """The reply to a call that changed nothing, naming the `links` it asked for: one outcome line first.
+    """The reply to a call that changed nothing, naming the `links` it asked for: outcome first.
 
     With `kept`, a stored link is no part of what the call asked for; the reply's warnings name it.
     """
