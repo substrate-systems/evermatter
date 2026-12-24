@@ -63,7 +63,7 @@ A switch SHALL belong to one service and rest on that service's own evidence. Ev
 
 ### Requirement: A sample of what the core serves is compared
 
-While a read command is `on`, the service SHALL compare a sample of the replies that the core has served with Python's, so that every release is judged on live requests. The rules and counts of the shadow SHALL decide. A comparison SHALL begin after the reply has left, and its number and time SHALL be bounded. It SHALL rest as the shadow does. A difference that forbids a switch SHALL show in the status and in the log. The core SHALL serve no reply while the part of the service that takes the sample, or the part that keeps the served reply for it, is missing.
+While a read command is `on`, the service SHALL compare a sample of the replies that the core served with Python's. The rules and counts of the shadow SHALL decide, and the sample SHALL rest as the shadow does. A comparison SHALL begin after the reply left, and its number and time SHALL be bounded. A difference that forbids a switch SHALL show in the status and the log. The core SHALL serve no reply while the part of the service that takes the sample, or keeps the reply for it, is missing.
 
 #### Scenario: The core goes wrong while it serves
 
