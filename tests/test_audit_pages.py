@@ -16,6 +16,7 @@ from evermatter import (
     attention,
     audit_pages,
     find_types,
+    lexstore,
     request_budget,
     semantic_contract,
 )
@@ -80,6 +81,8 @@ def test_an_audit_of_held_pages_finds_what_an_audit_of_page_objects_finds(
             semantic_contract.build_corpus_context(vault)
         assert semantic_contract.resident_pages(vault)
     _run(vault)  # The first audit writes a sidecar that the later ones report on.
+    # The audit reports whether the catalogue can answer, and a catalogue that is still being built cannot.
+    assert lexstore.ensure_fresh(vault) and lexstore.duplicate_groups(vault) is not None
     held = _run(vault)
     parse = audit_module._parse_all
     monkeypatch.setattr(audit_module, "_parse_all", lambda *args, **kwargs: list(parse(*args, **kwargs)))
