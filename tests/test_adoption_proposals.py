@@ -792,6 +792,55 @@ def test_a_page_withheld_after_its_proposal_is_applied_like_a_page_that_is_gone(
         assert withheld == _applied_answer(vault, row)
 
 
+def test_the_owners_proposal_on_a_withheld_page_is_not_found_whatever_its_state(tmp_path: Path) -> None:
+    """Its reference can be made from a guess, and its state tells whether the page was there when it was submitted."""
+    vault = _legacy_vault(tmp_path)
+    applied = _applied_run(vault)
+    run_id, visible = applied["run_id"], _imported_paths(applied)
+    store = adoption_run.AdoptionRunStore(vault)
+    hidden = "Knowledge Base/Notes/Insights/Private/guess.md"
+    _withhold_from_external(vault, "Notes/Insights/Private/**")
+
+    def relation(to: str) -> dict:
+        return {"kind": "relation", "why": "w", "payload": {"from": visible[0], "to": to, "relation_type": "relates_to"}}
+
+    def seen(state: str | None) -> tuple[list[str], dict, dict, str]:
+        """What a restricted caller learns of the proposals that the owner submits now."""
+        find.clear_cache()
+        with library_scope():
+            guessed, _open = adoption_proposals.propose(vault, run_id=run_id, proposals=[relation(hidden), relation(visible[1])])[
+                "proposals"]
+            if state is not None:
+                saved = store.load_proposals(run_id)
+                saved["proposals"][0]["status"] = state
+                store.save_proposals(run_id, saved)
+        answers = []
+        with request_scope(RESTRICTED):
+            for ask in (
+                lambda: adoption_proposals.apply_proposal(vault, ref=guessed["ref"], expected_fingerprint="guess", why="w"),
+                lambda: adoption_proposals.assemble_context(vault, ref=guessed["ref"]),
+                lambda: adoption_proposals.triage(vault, ref=guessed["ref"], action="dismiss", why="w"),
+            ):
+                with pytest.raises(adoption_proposals.AdoptionProposalError) as refused:
+                    ask()
+                answers.append(refused.value.code)
+            queue = adoption_proposals.build_queue(vault, run_id=run_id)
+            summary = adoption_run._proposals_summary(vault, store, run_id)
+        (store.run_dir(run_id) / "proposals.json").unlink()
+        return answers, {key: queue[key] for key in ("shown", "total", "filtered")}, summary, guessed["status"]
+
+    _write_page(vault, hidden, title="Guess")
+    withheld = {state: seen(state) for state in (None, "applied", "applying")}
+    (vault / hidden).unlink()
+    gone = seen(None)
+
+    assert [answer[:3] for answer in withheld.values()] == [gone[:3]] * 3
+    assert (withheld[None][3], gone[3]) == ("proposed", "invalid")
+    assert gone[0] == ["REVIEW_ITEM_NOT_FOUND"] * 3
+    # The proposal on two pages that the caller sees stays.
+    assert gone[1] == {"shown": 1, "total": 1, "filtered": {"decided": 0, "invalid": 0, "applied": 0}}
+
+
 def test_apply_proposal_interrupted_apply_refuses_silent_retry(tmp_path: Path) -> None:
     """A proposal caught mid-apply (crash window) must refuse a blind re-apply."""
     vault = _legacy_vault(tmp_path)

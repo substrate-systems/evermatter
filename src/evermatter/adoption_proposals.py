@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -311,6 +312,35 @@ def _read_page(root: Path, path: str) -> get_page_module.GetResult | None:
 
 def _page_exists(root: Path, path: str) -> bool:
     return _read_page(root, path) is not None
+
+
+def for_caller(root: Path, proposals: Iterable[dict]) -> list[dict]:
+    """The stored `proposals` that the caller may know of: each one, for a caller from whom nothing is withheld.
+
+    A stored status tells what its submitter could read, since a proposal on a page that is not there is invalid. So a
+    restricted caller learns of no proposal that names a page they cannot see, whether it is withheld or gone. The ones
+    that were judged by the caller's own view stay.
+    """
+    from .governance import egress
+
+    root, stored = Path(root), list(proposals)
+    if not egress.caller_restricted(root):
+        return stored
+    reader = _reader(root)
+
+    def told(proposal: dict) -> bool:
+        payload = proposal.get("payload") or {}
+        if _proposal_id(proposal.get("kind") or "", payload, reader) == proposal.get("proposal_id"):
+            return True
+        worked_on = (
+            payload.get("from"), payload.get("to"), payload.get("old_path"), payload.get("subject_path"),
+            payload.get("duplicate_of"),
+        )
+        # A page to replace is given by its path. A source can be a link too.
+        sources = "\n".join(str(source) for source in payload.get("sources") or ())
+        return all(_page_exists(root, page) for page in worked_on if page) and egress.text_by_view(root, sources) == sources
+
+    return [proposal for proposal in stored if told(proposal)]
 
 
 def _page_frontmatter(root: Path, path: str) -> dict | None:
@@ -918,6 +948,7 @@ def build_queue(
 ) -> dict:
     """Per-run grouped adoption proposal queue with effective review state.
 
+    No count includes a proposal that the caller may not know of (`for_caller`).
     Applied/invalid proposals are filtered (counted, never shown); dismissed and
     snoozed decisions are honored via ``ReviewStateStore.effective_state`` keyed on
     the live-recomputed fingerprint, so a bound-source edit resurfaces the item.
@@ -939,7 +970,7 @@ def build_queue(
             run = store.load(rid)
         except Exception:  # noqa: BLE001 - a corrupt run is simply skipped
             continue
-        proposals = (store.load_proposals(rid).get("proposals")) or []
+        proposals = for_caller(root, (store.load_proposals(rid).get("proposals")) or [])
         items: list[dict] = []
         for proposal in proposals:
             status = proposal.get("status")
@@ -996,7 +1027,10 @@ def build_queue(
 
 
 def _resolve(root: Path, ref: str) -> tuple[dict, dict, AdoptionRunStore]:
-    """Locate the (run, proposal) a review ref points at across all runs."""
+    """Locate the (run, proposal) a review ref points at across all runs.
+
+    The ref can be made from a guess at the proposal, so one that the caller may not know of is not found.
+    """
     root = Path(root)
     wanted = parse_adoption_review_ref(ref)
     store = AdoptionRunStore(root)
@@ -1005,9 +1039,9 @@ def _resolve(root: Path, ref: str) -> tuple[dict, dict, AdoptionRunStore]:
             run = store.load(rid)
         except Exception:  # noqa: BLE001
             continue
-        for proposal in (store.load_proposals(rid).get("proposals")) or []:
-            if proposal.get("review_id") == wanted:
-                return run, proposal, store
+        stored = (store.load_proposals(rid).get("proposals")) or []
+        for proposal in for_caller(root, [row for row in stored if row.get("review_id") == wanted]):
+            return run, proposal, store
     raise AdoptionProposalError(
         "REVIEW_ITEM_NOT_FOUND", f"no adoption proposal for {ref}"
     )

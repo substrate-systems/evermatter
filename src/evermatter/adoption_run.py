@@ -1515,9 +1515,10 @@ def _handoff(run: dict) -> dict:
     }
 
 
-def _proposals_summary(store: AdoptionRunStore, run_id: str) -> dict:
-    payload = store.load_proposals(run_id)
-    proposals = payload.get("proposals") or []
+def _proposals_summary(root: Path, store: AdoptionRunStore, run_id: str) -> dict:
+    from .adoption_proposals import for_caller
+
+    proposals = for_caller(root, store.load_proposals(run_id).get("proposals") or [])
     summary = {"proposed": 0, "applied": 0, "invalid": 0, "dismissed": 0}
     for p in proposals:
         status = p.get("status")
@@ -2064,7 +2065,7 @@ def status(root: Path, *, run_id: str | None = None, path: str = "", view: Statu
         run,
         staleness={"stale_paths": stale},
         stale_paths=stale,
-        proposals_summary=_proposals_summary(store, run_id),
+        proposals_summary=_proposals_summary(root, store, run_id),
         handoff=_handoff(run),
         **extra,
     )
