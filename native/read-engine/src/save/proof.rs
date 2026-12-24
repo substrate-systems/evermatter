@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::FromRawFd;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use rusqlite::Connection;
@@ -11,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::lease::{Grant, Leases};
-use super::plan::{Base, Plan, Write};
+use super::plan::{Base, Bytes, Place, Plan, Write};
 use super::token::Token;
 use super::txn::{self, Order, Point};
 use super::{Command, Refusal, Timings};
@@ -47,6 +48,9 @@ struct Proof {
     meta: Vec<(String, String)>,
     inputs: Inputs,
     terminal: Value,
+    /// The same save as another plan, which the turn makes because the store moved after the first one.
+    #[serde(default)]
+    anew: Option<Value>,
 }
 
 /// A change of one page as Python planned it, its text as Python wrote it.
@@ -61,6 +65,8 @@ enum Written {
     Anchors { page: String, base: (i64, String), gains: Vec<(usize, String)> },
     Superseded { page: String, base: (i64, String), by: String, link: String, second: String },
     History(Kept),
+    /// A file, with its text or with the path where it is staged.
+    Original { page: String, vault: PathBuf, stage: PathBuf, text: Option<String>, staged: Option<PathBuf>, sha256: String, size: u64 },
 }
 
 #[derive(Deserialize)]
@@ -183,6 +189,14 @@ fn write(written: Written) -> Write {
             let record = Prepared::new(fields, covers.into_iter().map(page).collect());
             Write::Prepared { page: page(path), base: read.map(base), record }
         }
+        Written::Original { page: path, vault, stage, text, staged, sha256, size } => {
+            let bytes = match (text, staged) {
+                (Some(text), None) => Bytes::Here(Body::whole(text)),
+                (None, Some(path)) => Bytes::Staged(path),
+                _ => panic!("a file has its text or its path"),
+            };
+            Write::Original { page: page(path), place: Place { vault, stage }, bytes, sha256, size }
+        }
         Written::Shared { page: path, edits } => {
             let edits = edits.into_iter().map(|edit| match edit {
                 // Python's text names the dropped lines already.
@@ -223,24 +237,9 @@ fn write(written: Written) -> Write {
     }
 }
 
-/// Commit the plan in the file that `EVERMATTER_SAVE_PLAN` names, and say how it ended.
-#[test]
-#[ignore = "write_conformance.planned runs it with a plan"]
-fn commit_a_plan() {
-    let file = std::env::var("EVERMATTER_SAVE_PLAN").expect("the plan's file");
-    let descriptor = std::env::var("EVERMATTER_SAVE_ANSWERS").expect("a descriptor").parse().expect("a number");
-    // SAFETY: the parent opened this descriptor for this process, and nothing else here uses it.
-    let _ = ANSWERS.set(unsafe { File::from_raw_fd(descriptor) });
-    let mut frame: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-    let grant: Grant = serde_json::from_value(frame["grant"].take()).unwrap();
-    let store: StoreRef = serde_json::from_value(frame["store"].take()).unwrap();
-    let proof: Proof = serde_json::from_value(frame["save"].take()).unwrap();
-    let _ = POINT.set(proof.point);
-    let leases = Leases::default();
-    leases.take(0, grant).expect("the stand-in grant");
-
+fn plan(proof: Proof) -> Plan {
     let terminal = j(&proof.terminal);
-    let plan = Plan {
+    Plan {
         operation: proof.operation,
         writes: proof.writes.into_iter().map(write).collect(),
         reads: proof.reads.into_iter().map(|(path, revision, sha256)| (page(path), base((revision, sha256)))).collect(),
@@ -253,23 +252,51 @@ fn commit_a_plan() {
         collection_free: proof.collection_free,
         intents: Vec::new(),
         finish: Box::new(move |_| terminal),
-    };
+    }
+}
+
+/// Commit the plan in the file that `EVERMATTER_SAVE_PLAN` names, and say how it ended.
+#[test]
+#[ignore = "write_conformance.planned runs it with a plan"]
+fn commit_a_plan() {
+    let file = std::env::var("EVERMATTER_SAVE_PLAN").expect("the plan's file");
+    let descriptor = std::env::var("EVERMATTER_SAVE_ANSWERS").expect("a descriptor").parse().expect("a number");
+    // SAFETY: the parent opened this descriptor for this process, and nothing else here uses it.
+    let _ = ANSWERS.set(unsafe { File::from_raw_fd(descriptor) });
+    let mut frame: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let grant: Grant = serde_json::from_value(frame["grant"].take()).unwrap();
+    let store: StoreRef = serde_json::from_value(frame["store"].take()).unwrap();
+    let mut proof: Proof = serde_json::from_value(frame["save"].take()).unwrap();
+    let _ = POINT.set(proof.point.clone());
+    let leases = Leases::default();
+    leases.take(0, grant).expect("the stand-in grant");
+
+    let (token, command, args, turn_ns) = (proof.token.clone(), proof.command, proof.args.clone(), proof.turn_ns);
+    let (anew, held) = (proof.anew.take(), Connection::open(store.root.join(STORE_FILE)).expect("the store"));
+    if anew.is_some() {
+        // A plan of an older store, as another writer's commit leaves it.
+        held.execute_batch("CREATE TEMP TABLE store_mode AS SELECT id, revision - 1 AS revision FROM main.store_mode")
+            .expect("an older point");
+    }
     let order = Order {
         id: "proof",
-        token: &proof.token,
-        command: proof.command,
-        args: &proof.args,
+        token: &token,
+        command,
+        args: &args,
         store: &store,
         leases: &leases,
-        turn_ns: proof.turn_ns,
+        turn_ns,
         // The plan is Python's, and it holds as long as no page that it read has changed.
-        planned_at: Point::of(&Connection::open(store.root.join(STORE_FILE)).expect("the store")).expect("its point"),
-        again: &|_| Err(Refusal::Conflict),
+        planned_at: Point::of(&held).expect("its point"),
+        again: &|_| match &anew {
+            Some(anew) => Ok(plan(serde_json::from_value(anew.clone()).expect("a plan"))),
+            None => Err(Refusal::Conflict),
+        },
         governance: None,
         ask: &|_, _| None,
     };
     let mut timings = Timings::default();
-    match txn::commit(&order, plan, &mut timings) {
+    match txn::commit(&order, plan(proof), &mut timings) {
         Ok(saved) => answer(&json!({"revision": saved.revision, "timings": timings})),
         Err(refusal) => answer(&json!({"refused": refusal.as_str()})),
     }

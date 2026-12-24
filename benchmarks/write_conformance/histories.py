@@ -51,7 +51,7 @@ _DECK: dict[str, int] = {
     "appended_text": 1,
     "row": 2, "corrected_row": 1, "row_again": 1, "retracted_row": 1,
     "plan": 1, "replan": 1,
-    "source": 1, "removal_or_move": 1,
+    "source": 1, "evidence": 1, "removal_or_move": 1,
     "refusal": 2,
 }
 #: The command that a kind counts for where its call goes through the write door. Every other kind counts for the tool it calls.
@@ -775,13 +775,21 @@ class _Writer:
                                   plan_item=cases._reply(plan.version, "id"), why="An invented turn of the weather.", **change)
         return True
 
-    # -- saves that only Python makes
+    # -- sources and evidence
 
     def _source(self) -> bool:
         title = f"{self.vault.title()} letter"
-        self._call("save_source", title=title, source_kind="letter", content=f"Dear harbor,\n\n{self.vault.sentence()}.\n")
+        self._call("save_source", title=title, source_kind="correspondence", content=f"Dear harbor,\n\n{self.vault.sentence()}.\n")
         self.vault.sources.append(title)
         return True
+
+    def _evidence(self) -> bool:
+        more = {"description": f"{self.vault.sentence()}."} if self.draw.random() < 0.5 else {}
+        self._call("save_evidence", scope=self.draw.choice(("Harbor watch", "Pier office")), category="Lamp logs",
+                   name=f"{self.draw.choice(_SECOND)}-{self.vault.number()}.txt", text=f"{self.vault.sentence()}\n", **more)
+        return True
+
+    # -- saves that only Python makes
 
     def _removal_or_move(self) -> bool:
         vault = self.vault

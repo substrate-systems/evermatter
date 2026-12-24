@@ -278,7 +278,9 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         if logged is not None:
             query_log.log_write_call(written_path=_page_of(terminal), **logged)
             working_set_heat.note_citations(root, logged["cited_sources"])
-        terminal["leaf_result"] = _advised(root, terminal, said)
+        # Only a save that says which advice it went without has a place for it: evidence has none in its answer.
+        if "advice_skipped" in said:
+            terminal["leaf_result"] = _advised(root, terminal, said)
     if wrote:
         # The rows of the pages are in the commit, and the report says so of each path that has them.
         writer_lease.defer_until_terminal_persisted(lambda: batch._derived_report(root, wrote))

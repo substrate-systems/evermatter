@@ -266,6 +266,98 @@ def test_a_page_that_the_core_changed_without_naming_it_is_reported(stored, writ
     assert (made["state"], made["commands"]["create_note"]["text"]["classes"]) == (save_audit.DIFFERENT, {"unnamed": 1})
 
 
+FILE, BESIDE = GAMMA.removesuffix(".md") + ".csv", GAMMA.removesuffix(".md") + ".csv.md"
+
+
+def _filed(stored, writer, *others: str, journal: str | None = None) -> str:  # noqa: F811
+    """One save of the core that places ``FILE`` with its page, and ``others`` with none."""
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "save_source",
+        puts=(write.PagePut(BESIDE, body("A log", "The tide table.").replace(b"---\n", f"---\nevidence_file: {FILE}\n".encode(), 1)),),
+        binaries=(write.BinaryRecord(FILE, "a" * 64, 9), *(write.BinaryRecord(other, "b" * 64, 9) for other in others))))
+    (revision,), = rows(stored, "SELECT max(revision) FROM store_audit")
+    token = save_protocol.new_token()
+    result = {"terminal": {"path": None}, "intents": [{"wrote": [BESIDE], "created": [BESIDE]}], "revision": revision}
+    spoil(writer, ("INSERT INTO store_meta(key, value) VALUES (?, ?), (?, ?)", (
+        save_settle.OUTCOME + token, save_settle.SAVED, save_settle.RESULT + token, json.dumps(result))))
+    if journal is not None:
+        journals(stored).mkdir(exist_ok=True)
+        lines = ({"token": token, "command": "save_source", "args": {}}, {"original": FILE, "sha256": journal})
+        (journals(stored) / f"{token}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    derivation.drain(stored, writer)
+    return token
+
+
+def test_a_file_is_named_by_the_page_beside_it(stored, writer, clock):  # noqa: F811
+    """Catches an audit that takes each file of a save for an unnamed page, and one that lets every file pass."""
+    other = DELTA.removesuffix(".md") + ".csv"
+    _filed(stored, writer, other)
+    assert [example["page"] for example in night(stored)["examples"] if "unnamed" in example["classes"]] == [other]
+
+
+@pytest.mark.parametrize(("journal", "found"), [("a" * 64, []), (None, []), ("c" * 64, [FILE])], ids=["sound", "no journal", "other"])
+def test_a_file_is_judged_by_the_hash_that_its_save_states(stored, writer, clock, journal, found):  # noqa: F811
+    """Catches an audit that calls a sound file wrong where the journal is lost, and one that passes another file."""
+    _filed(stored, writer, journal=journal)
+    # A lost journal is an example of its own, which names no page.
+    assert [example["page"] for example in night(stored)["examples"] if example["page"]] == found
+
+
+@pytest.mark.parametrize(("statement", "found"), [
+    ("DELETE FROM store_binaries WHERE path = ?", "store_binaries:missing"),
+    (f"UPDATE store_binaries SET sha256 = '{'d' * 64}' WHERE path = ?", "store_binaries.sha256:value"),
+])
+def test_a_file_that_is_lost_after_its_first_audit_is_reported(stored, writer, clock, statement, found):  # noqa: F811
+    """Catches a nightly look that follows a save by its pages alone and never misses the file beside one."""
+    _filed(stored, writer, journal="a" * 64)
+    assert night(stored)["examples"] == []
+    spoil(writer, (statement, (FILE,)))
+    clock.ahead += 86_400
+    assert [(example["page"], example["classes"]) for example in night(stored)["examples"]] == [(FILE, [found])]
+
+
+def test_a_file_that_the_trail_lost_too_is_reported(stored, writer, clock):  # noqa: F811
+    """Catches a nightly look that finds a file only by the rows whose loss it is there to see, and one that blames a save
+    which edited the page beside a file for a file that it did not place."""
+    token = _filed(stored, writer, journal="a" * 64)
+    assert night(stored)["examples"] == []
+    spoil(writer, ("DELETE FROM store_binaries WHERE path = ?", (FILE,)))
+    # The store lets no one take a row from its trail, so the guard goes and comes back.
+    ((guard, made),) = rows(stored, "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'store_audit' "
+                                    "AND sql LIKE '%BEFORE DELETE%'")
+    spoil(writer, (f"DROP TRIGGER {guard}", ()), ("DELETE FROM store_audit WHERE path = ?", (FILE,)), (made, ()))
+    clock.ahead += 86_400
+    assert [(example["page"], example["classes"]) for example in night(stored)["examples"]] == [(FILE, ["store_audit:missing"])]
+    (raw,), = rows(stored, "SELECT CAST(value AS TEXT) FROM store_meta WHERE key = ?", save_settle.RESULT + token)
+    result = json.loads(raw)
+    set_result(writer, token, json.dumps({**result, "intents": [{"wrote": [BESIDE], "created": []}]}))
+    assert night(stored)["examples"] == []
+
+
+@pytest.mark.parametrize("header", ["{", "[]", "[" * 100_000, b"\xff"], ids=["cut", "a list", "deep", "no text"])
+def test_a_spoiled_header_does_not_end_the_audit(stored, writer, clock, header):  # noqa: F811
+    """Catches a nightly look that one damaged row of the store stops before it judged anything, each night of a week."""
+    _filed(stored, writer, journal="a" * 64)
+    assert night(stored)["examples"] == []
+    spoil(writer, ("UPDATE store_pages SET frontmatter_json = CAST(? AS TEXT) WHERE path = ?", (header, BESIDE)))
+    spoil(writer, ("DELETE FROM store_binaries WHERE path = ?", (FILE,)))
+    clock.ahead += 86_400
+    made = night(stored)
+    assert [(example["page"], example["classes"]) for example in made["examples"]] == [(FILE, ["store_binaries:missing"])]
+    assert made["stopped"] is None
+
+
+@pytest.mark.parametrize("change", [
+    {"binary_moves": (write.BinaryMove(FILE, FILE.removesuffix(".csv") + " moved.csv", "a" * 64, 9),)},
+    {"binary_deletes": (write.BinaryDelete(FILE, on_disk=True),)},
+], ids=["moved", "removed"])
+def test_a_file_that_was_moved_or_removed_since_is_no_fault(stored, writer, clock, change):  # noqa: F811
+    """Catches a nightly look that takes a person's own later change of a file for a loss."""
+    _filed(stored, writer, journal="a" * 64)
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "tidy", **change))
+    assert night(stored)["examples"] == []
+
+
 # --- 3: what an audit did not reach -------------------------------------------------------------
 
 

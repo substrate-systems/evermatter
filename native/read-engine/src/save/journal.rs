@@ -1,7 +1,7 @@
 //! The private journal: each save's request and the bytes that it replaces, written before the save starts.
 //!
 //! One file per save, named by its token, with one JSON object on each line: the request first, then every page that
-//! the save changes, as it was. A save that begins anew, or whose plan is made anew, writes its request again, so what
+//! the save changes, as it was, and the path and the hash of every file that is no page. A save that begins anew, or whose plan is made anew, writes its request again, so what
 //! counts is the last request and the pages after it. It lies outside the vault and is kept as long as the save's
 //! outcome.
 
@@ -70,6 +70,13 @@ impl Journal {
         self.file.write_all(format!("{line}\n").as_bytes()).map_err(failed)?;
         self.kept.insert(page.clone(), stored.revision);
         Ok(true)
+    }
+
+    /// Say which file the save is about to place, so that Python can remove it when the core dies before its commit
+    /// (`save_settle`). The line has no `path`, which the line of a page has.
+    pub fn note(&mut self, page: &PageRef, sha256: &str) -> Result<(), Refusal> {
+        let line = json!({"original": page.as_str(), "sha256": sha256});
+        self.file.write_all(format!("{line}\n").as_bytes()).map_err(failed)
     }
 
     pub fn sync(&self) -> Result<(), Refusal> {
