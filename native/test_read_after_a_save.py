@@ -108,23 +108,23 @@ def test_a_search_straight_after_a_save_of_the_engine_finds_it(service: Service,
         return search(service, f"{name}bell")
 
     def listed(reply) -> list[str] | None:
-        """The pages that the reply lists, by the part of an id that no edit changes. None where the worker says that it
-        cannot search yet, as just after its start."""
+        """The pages that the reply lists, by the part of an id that no edit changes. Python lists a page by its path
+        until the page's file is written. None where the worker says that it cannot search yet, as just after its start."""
         said = result_of(reply)["structuredContent"]
         # The MCP library wraps this tool's reply, the engine's as Python's: its schema names no object.
         said = said.get("result", said)
         assert "error" in said or "hits" in said, reply.text
-        return None if "error" in said else [hit["id"].partition(".")[0] for hit in said["hits"]]
+        return None if "error" in said else [hit["id"].partition(".")[0] if "id" in hit else hit["path"] for hit in said["hits"]]
 
     service.until(lambda: listed(ask("Nowhere")()) is not None, 120)
     assert listed(ask("Nowhere")()) == [], "control: the word stands on no page"
     for name, said, reply, way in straight_after(service, command, save, ask):
         path = said["path"] if command == "create_note" else service.held
-        page = service.mcp("read_page", {"page": path}, service.owner)["id"].partition(".")[0]
+        names = {path, service.mcp("read_page", {"page": path}, service.owner)["id"].partition(".")[0]}
         # Python may say that it cannot show the last saves yet. The engine has no such answer.
         found, is_told = listed(reply), commands._SEARCH_NOTICE_RECENT in reply.text
-        assert page in (found or ()) or way != "served" and (found is None or is_told), (way, reply.text)
-        by_the_engine_then(service, ask(name), lambda later, page=page: page in (listed(later) or ()))
+        assert names & set(found or ()) or way != "served" and (found is None or is_told), (way, reply.text)
+        by_the_engine_then(service, ask(name), lambda later, names=names: names & set(listed(later) or ()))
 
 
 def test_a_recall_straight_after_a_save_of_the_engine_knows_the_page(service: Service) -> None:
