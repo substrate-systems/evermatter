@@ -30,7 +30,6 @@ from . import (
     preserve,
     save_state_evidence,
     source_inspection,
-    source_taxonomy,
     write_intake_inputs,
     write_intake_pins,
 )
@@ -204,14 +203,10 @@ def evidence_state(root: Path, artifact: client_artifacts.StagedArtifact) -> dic
         return None
     with artifact.path.open("rb") as stream:
         inspection = source_inspection.inspect_source(stream, filename=name, size=artifact.size)
-    kind = preserve._sidecar_kind(inspection)
-    # The core gives the page no class of its own.
-    if (held := source_taxonomy.load_taxonomy(root).kinds.get(kind)) is None or held.sensitivity:
-        return None
     return {
         "path": str(artifact.path), "size": artifact.size, "sha256": artifact.sha256,
         "content_type": (artifact.content_type or "").strip() or mimetypes.guess_type(name)[0],
-        "file_id": artifact.file_id, "name": name, "media": media, "kind": kind,
+        "file_id": artifact.file_id, "name": name, "media": media, "kind": preserve._sidecar_kind(inspection),
         "inspected": None if inspection is None else {
             "status": inspection.status, "format": inspection.dataset_format, "rows": inspection.rows, "body": inspection.body},
     }

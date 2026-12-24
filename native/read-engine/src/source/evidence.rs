@@ -80,8 +80,9 @@ pub(super) struct Tree {
     tree_name: String,
     label: String,
     tag: String,
-    /// The kind of source of a page that nobody gave one.
+    /// The kind of source of a page that nobody gave one, and the kinds that give their pages no class.
     kind: String,
+    pub(super) plain_kinds: BTreeSet<String>,
     title_mark: (String, String),
     /// The endings that the engine takes, each with its media kind and its content type.
     endings: BTreeMap<String, (Option<String>, Option<String>)>,
@@ -566,7 +567,7 @@ mod tests {
             "is_sound": true, "vault": vault, "stage": vault, "floor": null, "credits": vault.join("none"),
             "tree": "Kept", "tree_name": "Kept", "label": "Kept", "tag": "kept", "kind": "other",
             "title_mark": ["a", "b"], "endings": {".txt": ["text", "text/plain"]}, "domains": ["tides"],
-            "devices": ["con"], "basis": "none", "disclosure": [],
+            "plain_kinds": [], "devices": ["con"], "basis": "none", "disclosure": [],
         }))
         .unwrap()
     }
