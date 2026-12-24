@@ -213,7 +213,7 @@ def test_the_spelled_keep_whole_call_reads_only_its_own_page(vault: Path) -> Non
 
 
 def _decide(vault: Path, review_item: str) -> dict:
-    """The decision as the public tool translates it, so its one identifier field is what is tested."""
+    """The decision as the public tool translates it, so its one identifier field is tested."""
     name, arguments = public_tools._decide_review_item(
         {"review_item": review_item, "decision": "dismiss",
          "why": "intentional: the page answers one question, the fare timing rules"},
