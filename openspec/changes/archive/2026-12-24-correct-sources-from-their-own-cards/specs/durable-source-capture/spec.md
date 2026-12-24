@@ -15,7 +15,7 @@ A page at such a name SHALL count as an ordinary page only when it declares no M
 
 When a card of the predecessor is damaged, is a link or does not match its original, the correction SHALL refuse with `SOURCE_CARD_OUTDATED` and name the card.
 It SHALL advise a new path only when the original stands there with the recorded bytes and the caller may read it.
-An unrestricted caller SHALL get this answer under every policy, also when nothing is stored at a name.
+An unrestricted caller SHALL get this answer under every policy, also when nothing is stored at a name, except about a name that `_access.yaml` excludes.
 
 #### Scenario: The Source's own card names an earlier folder
 
@@ -39,7 +39,7 @@ An unrestricted caller SHALL get this answer under every policy, also when nothi
 
 ### Requirement: A refusal about a card tells a restricted caller nothing withheld
 
-A restricted caller SHALL hear about a card only when the card and the path that it records each hold a file that is released to them.
+A restricted caller SHALL hear about the card of a Markdown original only when the card and the path that it records each hold a file that is released to them.
 Otherwise the correction SHALL answer as for an unknown Source.
 
 #### Scenario: The original is withheld
@@ -92,7 +92,7 @@ The audit SHALL look the same way, once for all receipts, before it reports that
 ### Requirement: The look into archives tells nothing of a withheld page
 
 An unrestricted caller SHALL cause no look into archive folders when the index names a holder.
-For a restricted caller the look SHALL always run, once for each lookup by identity, and its result SHALL be dropped when the index named a holder.
+For a restricted caller the look SHALL always run, once for each lookup of a successor, and its result SHALL be dropped when the index named a holder.
 
 #### Scenario: The successor is withheld
 

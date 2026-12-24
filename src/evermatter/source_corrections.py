@@ -216,7 +216,8 @@ def card_outdated(
         remedy = "repairs the fields at the top of that card, or puts the page itself there if it is a link"
     elif belongs is not None:
         problem = f"is not at the name where the card of its original {recorded!r} belongs"
-        remedy = f"moves that card to {belongs!r}"
+        # A copy of the card is told the name of the real one, which a replace by hand would lose.
+        remedy = f"moves that card to {belongs!r} if no other file has that name, or else removes this copy"
     elif place is None:
         problem = f"does not describe its original {recorded!r} as it is now"
         remedy = "puts the original back as it was, or repairs the fields at the top of that card"
@@ -320,8 +321,9 @@ def _identity_owners(root: Path, identity: str, *, besides: str | None = None) -
 
     The index has no row for a page in a folder that the scan rule excludes, such as `_archive`, where a person may
     have moved a Source. An unrestricted caller looks through those folders only when the index names no owner.
-    A restricted one always does, and the find is dropped when the index named an owner: otherwise the work would
-    tell whether a page that they may not read is in the index.
+    A restricted one who asks for a successor always does, and the find is dropped when the index named an owner:
+    otherwise the work would tell whether a page that they may not read is in the index. With `besides`, the caller
+    reads the page that holds the identity, so there is nothing to hide.
     """
     from .collection_store import connection
     from .governance import egress
@@ -331,7 +333,8 @@ def _identity_owners(root: Path, identity: str, *, besides: str | None = None) -
     except (sqlite3.Error, connection.CollectionStoreError) as error:
         raise source_capture.SourceCaptureError(source_capture.LOOKUP_INCOMPLETE) from error
     # Before any page is judged, so that no answer about one can end the call without the look.
-    looked = source_capture.excluded_raw_pages_holding(root, {identity}) if egress.caller_restricted(root) else None
+    looked = (source_capture.excluded_raw_pages_holding(root, {identity})
+              if besides is None and egress.caller_restricted(root) else None)
     owners = [path for path in named if path != besides and _owns(root, path, identity)]
     if owners or besides in named:
         return owners
