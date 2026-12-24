@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -34,6 +35,7 @@ from access_door_calls import (
 )
 from conftest import initialize_vault_state_offline
 from test_derived_identifier_egress import (
+    _COMMANDS,
     KB,
     NOTES,
     _call,
@@ -45,6 +47,7 @@ from test_derived_identifier_egress import (
 from test_upload_endpoint import _client
 
 from evermatter import (
+    commands,
     delete_directory,
     epistemic_graph,
     find,
@@ -54,6 +57,7 @@ from evermatter import (
     records,
     writer_lease,
 )
+from evermatter.collection_store import preview
 from evermatter.domain_packs import source as pack_source
 from evermatter.domain_packs.errors import PackError
 from evermatter.governance.principal import (
@@ -105,12 +109,21 @@ def _build(root: Path, pages: dict[str, str], rules: str = "") -> Path:
     if made:
         (root / KB / "_access.yaml").unlink()
         _make(root, creations(root, made))
+        find.clear_cache()
+        if not mode.store_mode_for_reads(root):  # A store derives the graph itself.
+            epistemic_graph.EpistemicGraphIndex(root).rebuild_all()
         (root / KB / "_access.yaml").write_text(files[f"{KB}/_access.yaml"], encoding="utf-8")
     return root
 
 
 def _make(vault: Path, calls: Iterable[tuple[str, dict[str, Any]]]) -> None:
     for command, arguments in calls:
+        if arguments.get("action") == "create" and mode.store_mode_for_reads(vault):
+            # No service runs here, so the store's own writer makes the collection.
+            with backend_writer(vault), library_scope():
+                preview.bound_writer(vault).create_collection(
+                    arguments["manifest_path"], arguments["manifest_text"], why=arguments["why"], scaffold=False)
+            continue
         assert "__error__" not in (answer := _owner(vault, command, arguments)), (command, arguments, answer)
 
 
@@ -125,7 +138,9 @@ def _ask(vault: Path, principal: RequestPrincipal, command: str, arguments: dict
             refused.append(error.as_dict() if hasattr(error, "as_dict") else "")
             raise
 
-    with pytest.MonkeyPatch.context() as patch:
+    # `_call` binds the writer for a write alone, and a collection of the store is read through it too.
+    unbound = commands.invocation_is_read_only(_COMMANDS[command], arguments)
+    with pytest.MonkeyPatch.context() as patch, backend_writer(vault) if unbound else nullcontext():
         invoke_command = writer_lease.invoke_command
         patch.setattr(writer_lease, "invoke_command", invoke)
         answer = _call(vault, principal, command, **arguments)
@@ -487,6 +502,13 @@ def _scrubbed(answer: str) -> str:
     return _SHORT_ID.sub("#", _RUN_VALUES.sub("#", answer))
 
 
+def _from_the_difference(answer: str, other: str) -> str:
+    """A part of `answer` that starts shortly before the first place where the two answers part."""
+    answer, other = _scrubbed(answer), _scrubbed(other)
+    first = next((at for at, (one, two) in enumerate(zip(answer, other, strict=False)) if one != two), min(len(answer), len(other)))
+    return answer[max(0, first - 150):first + 450]
+
+
 def _told(vaults: tuple[Path, Path], calls: Iterable[tuple[str, dict[str, Any]]], caller: str = "") -> list[str]:
     """The calls that tell the two vaults apart, or that show a closed page in the first. `caller` is an audience, else the owner."""
     faults = []
@@ -496,7 +518,7 @@ def _told(vaults: tuple[Path, Path], calls: Iterable[tuple[str, dict[str, Any]]]
         told, sent = present.replace(json.dumps(arguments), ""), json.dumps(arguments)
         named = any(ident in told and ident not in sent for ident in (ID, page_ids.id_head(ID, "")))
         if _scrubbed(present) != _scrubbed(absent) or SECRET in told or named:
-            faults.append(f"{command} {arguments}\n  present: {present[:600]}\n  absent: {absent[:600]}")
+            faults.append(f"{command} {arguments}\n  present: {_from_the_difference(present, absent)}\n  absent: {_from_the_difference(absent, present)}")
     return faults
 
 
@@ -578,7 +600,7 @@ def test_a_protected_folder_does_not_tell_whether_it_holds_a_name(tmp_path: Path
 
 def test_a_web_address_does_not_lead_to_a_closed_source(tmp_path: Path) -> None:
     address = {"url": "https://example.org/tide"}
-    vaults = _twins(tmp_path, "readonly: []\n", {}, {f"{KB}/Sources/Articles/.keep": "", f"{KB}/Sources/index.md": "# Sources\n", LOG: "# Activity\n"})
+    vaults = _twins(tmp_path, "readonly: []\n", {}, {f"{KB}/Sources/Articles/.keep": "", f"{KB}/index.md": "# Knowledge Base\n", f"{KB}/Sources/index.md": "# Sources\n", LOG: "# Activity\n"})
     _make(vaults[0], [("capture_source", {
         "title": f"{TITLE} Tide", "slug": "tide", "content": SECRET, "source_kind": "article", "source_schema": None, **address})])
     for vault in vaults:
@@ -618,19 +640,15 @@ def test_a_source_is_not_pointed_at_a_closed_file(tmp_path: Path) -> None:
 def test_a_relation_of_a_closed_page_is_not_accepted(tmp_path: Path) -> None:
     """The pages have no id, so the queue answers without a running service."""
     closed = {f"{NOTES}/Closed/tide.md": _page("Tide", f"{SECRET}\n\n## Relations\n\nSee [[filler-orchard]].", type="insight")}
-    vaults = _twins(tmp_path, RULES, closed)
-    (vaults[0] / KB / "_access.yaml").unlink()
-    find.clear_cache()
-    for vault in vaults:
-        if not mode.store_mode_for_reads(vault):  # A store derives the graph itself.
-            epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    vaults = _twins(tmp_path, "readonly: []\n", closed)  # The rules come after the queue has read the page.
     queue = _owner(vaults[0], "review_memory", {"mode": "relation-queue", "limit": 100})
     group = next(group for group in queue["groups"] if group["path"] in closed)
     item = group["items"][0]
     guards = {"operation": "accept-relation", "expected_hash": group["content_hash"], "expected_fingerprint": item["fingerprint"],
               "requested_relation": item["options"][0]["key"], "why": "w", "ref": item["ref"]}
     calls = [("connect_memory", guards), ("connect_memory", {**guards, "path": group["path"]})]
-    (vaults[0] / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+    for vault in vaults:
+        (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
     before = _state(vaults[0], tuple(closed))
     assert not (faults := _told(vaults, calls)), "\n\n".join(faults)
     assert _state(vaults[0], tuple(closed)) == before
@@ -674,13 +692,13 @@ def test_an_import_run_tells_nothing_about_a_closed_folder(tmp_path: Path) -> No
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The routes ask the same functions on both.
 def test_the_transfer_routes_tell_nothing_about_a_closed_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     closed = {rel: data.decode() for rel, data in pages("rows", "Check").items()} | {HIDDEN: EXCLUDED[HIDDEN]}
+    for name in ("A", "B"):  # The routes start a server, which takes a vault only when its state is ready.
+        (tmp_path / name / "vault").mkdir(parents=True)
+        initialize_vault_state_offline(tmp_path / name / "vault", source="folder rules fixture")
     vaults = _twins(tmp_path, RULES.replace("readonly:", "  - Evidence/Closed\nreadonly:"), closed, {f"{KB}/_Schema/SKILL.md": "# Skill\n"})
     key = {"Authorization": "Bearer sekret"}
     settings = {
         "EVERMATTER_UPLOAD_TOKEN": "sekret", "EVERMATTER_JWT_SIGNING_KEY": "signing", "EVERMATTER_BASE_URL": "https://archive.example"}
-
-    for vault in vaults:
-        initialize_vault_state_offline(vault, source="folder rules fixture")
 
     def ask(vault: Path) -> list[Any]:
         monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
