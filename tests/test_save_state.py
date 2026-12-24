@@ -6,6 +6,7 @@ one change through Python's own commands, on a store that a service serves.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from contextlib import closing
@@ -25,6 +26,7 @@ from evermatter import (
     due_state,
     due_state_queue,
     indexes,
+    relation_registry,
     review_state,
     save_route,
     save_state,
@@ -255,6 +257,47 @@ def test_a_kind_that_the_vault_adds_sends_its_next_save_to_python(door):
         write.Origin.GOVERNED, WHY, puts=(write.PagePut(overlay, text),))))
 
     assert not door.now()["is_sound"]
+
+
+LEANS_ON = {"parent": "supports", "description": "What a thing leans on"}
+
+
+@pytest.mark.parametrize(("extension", "more", "lets", "found"), [
+    ({**LEANS_ON}, {}, True, []),
+    ({**LEANS_ON, "aliases": ["depends_on"]}, {}, True, ["core_shadowed"]),
+    ({**LEANS_ON, "aliases": ["depends_on"], "hue": "red"}, {"season": "spring"}, True,
+     ["core_shadowed", "unknown_field", "unknown_field"]),
+    # The engine counts plain links, and reads which note replaces which, without a look at the registry.
+    ({**LEANS_ON, "aliases": ["links_to"]}, {}, False, ["core_shadowed"]),
+    ({**LEANS_ON, "aliases": ["supersedes"]}, {}, False, ["core_shadowed"]),
+    ({"parent": "supports", "aliases": ["depends_on"]}, {}, False, ["core_shadowed", "missing_description"]),
+    ({**LEANS_ON, "parent": "no_such_relation"}, {}, False, ["invalid_parent"]),
+])
+def test_a_warning_about_the_vaults_relations_leaves_its_saves_with_the_engine(tmp_path, extension, more, lets, found):
+    """Catches a vault that sends each save to Python for good over a warning, which stops no save there either, and one
+    whose saves go to the engine beside an error, for which Python refuses a new note."""
+    overlay = relation_registry.extension_registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(json.dumps({"schema_version": 1, "extensions": {"vault.leans_on": extension}, **more}), encoding="utf-8")
+
+    relations = relation_registry.load_registry(tmp_path)
+
+    assert sorted(finding["code"] for finding in relations.findings) == found
+    assert save_state_notes._lets_the_engine_relate(relations, save_state_notes._own_relations(relations)) is lets
+
+
+def test_a_warning_about_the_vaults_relations_is_stated_with_the_next_save(door):
+    """Catches an answer of the engine that says nothing of a relation of the vault that hides a shipped one."""
+    assert door.settled()["registry_findings"] == []
+    overlay = relation_registry.extension_registry_path(door.root).relative_to(door.root).as_posix()
+    text = json.dumps({"schema_version": 1, "extensions": {"vault.leans_on": {**LEANS_ON, "aliases": ["depends_on"]}}})
+
+    projector.store_thread_runner(door.root, operation="test")(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, WHY, puts=(write.PagePut(overlay, text.encode()),))))
+
+    after = door.now()
+    assert (after["is_sound"], [finding["code"] for finding in after["registry_findings"]]) == (True, ["core_shadowed"])
+    assert "depends_on" in after["own_relations"] and "depends_on" not in after["relations"]
 
 
 def test_a_type_of_entities_that_the_vault_adds_is_known_to_the_next_save(door):
