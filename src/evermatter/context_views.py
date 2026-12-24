@@ -1193,7 +1193,7 @@ class _OwnerMap:
     states: Mapping[str, dict[str, Any] | None]
     #: How far the membership graph was built when this was made. A stale serve reports it as it was.
     graph: str | None
-    #: What the build was made from: the activation index generation and the freshness key of its request.
+    #: What the build was made from: the activation index generation and the vault's freshness key (`_built_at`).
     index_generation: Any
     freshness_key: str
     #: What each held state quotes, by entry id: its page, whether a Records row said it, and the signature read before it.
@@ -1406,6 +1406,30 @@ def _exact_key(prepared: _Prepared, freshness_key: str, index_generation: Any, c
     )
 
 
+def _built_at(prepared: _Prepared, freshness_key: str, index_generation: Any) -> tuple[Any, str]:
+    """The index generation and the vault's state that a map built from the sidecars now is made of.
+
+    They are the request's own, unless the sidecars trail the vault. Then the older state that one of them recorded
+    counts, because a fold can stamp the catalogue with a newer state than the index had that it mirrors.
+    """
+    if not prepared.unlisted:
+        return index_generation, freshness_key
+    from .vault_store import read as store_read
+
+    catalogue = prepared.catalogue
+    assert catalogue is not None
+    mirrored, folded = catalogue.mirrored_activation_token(), catalogue.freshness_stamp()
+    index = working_set_index.WorkingSetIndex(prepared.root)
+    try:
+        indexed = index.freshness_stamp()
+    finally:
+        index.close()
+    index_at, fold_at = store_read.recorded_revision(indexed), store_read.recorded_revision(folded)
+    # The states of a vault in files have no order. There the index counts when the catalogue has the request's state.
+    index_older = folded == freshness_key or (index_at is not None and fold_at is not None and index_at < fold_at)
+    return json.loads(mirrored)[1] if mirrored else 0, indexed if index_older else folded
+
+
 def _publish(family: tuple[Any, ...], exact: tuple[Any, ...], owner: _OwnerMap) -> None:
     with _OWNER_MAPS_LOCK:
         _OWNER_MAPS[family] = (exact, owner)
@@ -1417,8 +1441,8 @@ def _publish(family: tuple[Any, ...], exact: tuple[Any, ...], owner: _OwnerMap) 
 def _served_map(
     prepared: _Prepared, family: tuple[Any, ...] | None, deferring: bool, freshness_key: str,
     metadata: Mapping[str, Any], map_chars: int, purpose: str | None, timings: find_types.FindTimings | None,
-) -> tuple[_ActivationMap, _OwnerMap | None]:
-    """The map this request is served, and the earlier build it came from when that build is stale.
+) -> tuple[_ActivationMap, tuple[Any, str] | None]:
+    """The map this request is served, and what it was built from (`_built_at`) when that is behind the vault.
 
     An owner's request serves the map built for its exact key. When the key differs and a background pass is
     to rebuild it (`deferring`), the earlier build is served `stale` and that pass is scheduled.
@@ -1444,6 +1468,8 @@ def _served_map(
                     _ASKERS.popitem(last=False)
     hit = held is not None and held[0] == exact
     stale = held is not None and not hit and deferring and not anew
+    # Read before the rows, so that a fold in between makes the map newer than it says, and never older.
+    built_at = (index_generation, freshness_key) if stale else _built_at(prepared, freshness_key, index_generation)
     with find_types.timing_span(timings, "working_set.map", source="cache" if held and (hit or stale) else "computed"):
         if held is not None and (hit or stale):
             owner = held[1].speaking(source_corrections.silence(prepared.root))
@@ -1462,9 +1488,7 @@ def _served_map(
                 stale = True
                 owner = held[1].speaking(source_corrections.silence(prepared.root))
             else:
-                owner = _owner_map(
-                    prepared, world, timings, index_generation=index_generation, freshness_key=freshness_key
-                )
+                owner = _owner_map(prepared, world, timings, index_generation=built_at[0], freshness_key=built_at[1])
         select = _select_standing if stale or _lagging(prepared) else functools.partial(_select, stale=False)
         graph = owner.graph if stale else (None if caller.restricted else catalogue.graph_state())
         with find_types.timing_span(timings, "working_set.map_stale" if stale else "working_set.map_select"):
@@ -1484,7 +1508,10 @@ def _served_map(
             _publish(family, exact, owner)
     if deferring and not hit and not anew:
         _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family)
-    return compiled, owner if stale else None
+    if stale:
+        read_door.left_behind()
+        return compiled, (owner.index_generation, owner.freshness_key)
+    return compiled, built_at if prepared.unlisted else None
 
 
 def _schedule_refresh(
@@ -1640,10 +1667,11 @@ def _refresh_owner_map(
             held = _OWNER_MAPS.get(family)
         if held is not None and held[0] == exact:
             return False  # an earlier pass already built the map for this key
+        built_at = _built_at(prepared, freshness_key, index_generation)
         world = _world(catalogue, caller, yielding=True)
         foreground_priority.yield_in_bulk()  # the build holds no lock a request waits on; `_owner_map` sorts every row next
         foreground_priority.check_cancelled()
-        owner = _owner_map(prepared, world, None, index_generation=index_generation, freshness_key=freshness_key)
+        owner = _owner_map(prepared, world, None, index_generation=built_at[0], freshness_key=built_at[1])
         # Selecting at the budget that asked reads its states here, so the request that follows reads none.
         compiled, owner = _select(
             owner, prepared, map_chars, stale=False, graph=owner.graph, timings=None, source="computed"
@@ -2009,12 +2037,8 @@ def _activation_packet(
                 prepared, family, deferring, freshness_key, metadata, map_chars, purpose, timings
             )
             if built_from is not None:
-                # A stale serve says what it was built from, and that the index has moved since.
-                metadata.update(
-                    index_generation=built_from.index_generation, freshness_key=built_from.freshness_key,
-                    index_stale=True,
-                )
-                read_door.left_behind()
+                # A map from older rows says which state they are of, and that the vault has moved since.
+                metadata.update(index_generation=built_from[0], freshness_key=built_from[1], index_stale=True)
             view = compiled.view
         metadata["map_generation"] = view.generation
         # Bind terminal restoration to the public limit; material space already excludes reserved prose.
