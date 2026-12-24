@@ -218,7 +218,7 @@ struct Revision {
 
 pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Result<Reply, Reason> {
     let control = window.control();
-    let revision = window.revision;
+    let revision = window.commit_seq;
     let reads = Reads::new(window.read(Path::new(STORE_FILE))?, &control);
     let page = Page { reads, admitted };
     let store = proof::Identity {

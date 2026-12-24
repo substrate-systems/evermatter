@@ -177,7 +177,7 @@ fn plain_path(path: &str) -> bool {
 /// Serve the admitted call inside its window.
 pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Result<Reply, Reason> {
     let control = window.control();
-    let revision = window.revision;
+    let revision = window.commit_seq;
     let (reply, records) = match &admitted.asked {
         Asked::Describe(text) => (text.clone(), Vec::new()),
         Asked::Inspect(named) => {

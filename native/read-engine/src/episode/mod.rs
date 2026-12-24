@@ -152,7 +152,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         .map_err(|fault| control.refusal(refused(fault)))?;
 
     read::custody_known(window, &admitted.read, &control)?;
-    let revision = window.revision;
+    let revision = window.commit_seq;
     let conn = window.read(Path::new(STORE_FILE))?;
     let reader = Reader { conn, control: &control, state: &admitted.read };
     let pages = Pages { reader, prefixes: &rules.ref_prefixes, decided: RefCell::default() };
