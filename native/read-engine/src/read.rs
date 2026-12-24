@@ -249,7 +249,10 @@ pub(crate) struct Sources {
     /// `source_corrections.receipt_root`: a replaced Source has a receipt here, named by its id.
     pub(crate) corrections: String,
     /// The ends of the names of the folders that hold further pages of one original: its parts and its frames.
-    pub(crate) beside: Vec<String>,
+    pub(crate) parts: String,
+    pub(crate) frames: String,
+    /// `raw_protection.PREFIX`: the start of the name of a file or a folder that raw protection marks.
+    pub(crate) protected_prefix: String,
     /// `preserve._EXTRACTED_HEADING`, the start of the text that a read cuts into windows.
     extracted: String,
     /// `extraction_parts.WINDOW_CHARS`.
@@ -2141,7 +2144,8 @@ mod tests {
                 "ref_prefix": "evermatter://memory/",
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
-            "sources": {"corrections": "/none", "beside": [".parts"], "extracted": "## Extracted text", "window": 5, "passage": 3,
+            "sources": {"corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
+                        "extracted": "## Extracted text", "window": 5, "passage": 3,
                         "ends": ["<!-- notes -->", "<!-- artifact -->"], "withheld": "<!-- low -->",
                         "readings": {"open": "## Readings\n\n```json\n", "close": "\n```\n", "note": "Left out."},
                         "ocr_text": "ocr-v1:"},

@@ -750,7 +750,7 @@ def read_frame_state(
         vault_skills,
     )
     from .collection_store import ownership
-    from .governance import authorization_custody, policy
+    from .governance import authorization_custody, policy, raw_protection
     from .vault_store import derivation, mode, rederive
 
     root = Path(vault_root)
@@ -809,7 +809,9 @@ def read_frame_state(
         },
         "sources": {
             "corrections": str(source_corrections.receipt_root(root)),
-            "beside": [extraction_parts.FOLDER_SUFFIX, scene_frames.FRAMES_DIR_SUFFIX],
+            "parts": extraction_parts.FOLDER_SUFFIX,
+            "frames": scene_frames.FRAMES_DIR_SUFFIX,
+            "protected_prefix": raw_protection.PREFIX,
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
             "window": extraction_parts.WINDOW_CHARS,
             "passage": find_parts.MAX_PASSAGE_CHARS,
