@@ -12,6 +12,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::ask::{self, Asked, Asks, Client};
+use crate::browse;
+use crate::connect;
+use crate::dataset;
 use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
@@ -20,6 +23,7 @@ use crate::records;
 use crate::resident::Resident;
 use crate::search;
 use crate::store::{Store, Window};
+use crate::suggest;
 
 /// The engine stops its own work this long before the client's budget runs out, so its reply arrives in time.
 pub const REPLY_GRACE_MS: u64 = 500;
@@ -246,20 +250,28 @@ impl Engine {
 
 /// An operation whose decisions before any store work are taken.
 enum Admitted {
+    Browse(Box<browse::Admitted>),
+    Connect(Box<connect::Admitted>),
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
     Search(search::Admitted),
     Recall(recall::Admitted),
+    Dataset(Box<dataset::Admitted>),
+    Suggest(Box<suggest::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
 /// shape the port renders, refuses here.
 fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
     match request.op {
+        Op::Browse => browse::admit(request).map(|admitted| Admitted::Browse(Box::new(admitted))),
+        Op::Connect => connect::admit(request, deadline).map(|admitted| Admitted::Connect(Box::new(admitted))),
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
         Op::Search => search::admit(request, resident).map(Admitted::Search),
         Op::Recall => recall::admit(request).map(Admitted::Recall),
+        Op::Dataset => dataset::admit(request).map(|admitted| Admitted::Dataset(Box::new(admitted))),
+        Op::Suggest => suggest::admit(request).map(|admitted| Admitted::Suggest(Box::new(admitted))),
     }
 }
 
@@ -273,10 +285,14 @@ fn run(
 ) -> Result<Reply, Reason> {
     window.check()?;
     match admitted {
+        Admitted::Browse(admitted) => browse::serve(request, admitted, window),
+        Admitted::Connect(admitted) => connect::serve(request, admitted, window),
         Admitted::Read(admitted) => read::serve(request, admitted, window),
         Admitted::Records(admitted) => records::serve(request, admitted, window),
         Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
         Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident, client),
+        Admitted::Dataset(admitted) => dataset::serve(request, admitted, window),
+        Admitted::Suggest(admitted) => suggest::serve(request, admitted, window, resident),
     }
 }
 

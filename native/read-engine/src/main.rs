@@ -5,9 +5,12 @@
 compile_error!("the read engine serves over a Unix domain socket; Windows has no engine yet");
 
 mod ask;
+mod browse;
 mod calendar;
 mod cells;
 mod citations;
+mod connect;
+mod dataset;
 mod encoder;
 mod engine;
 mod evidence;
@@ -35,6 +38,7 @@ mod silence;
 mod skill;
 mod skill_files;
 mod store;
+mod suggest;
 mod units;
 mod yaml;
 

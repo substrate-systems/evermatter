@@ -144,7 +144,7 @@ pub(crate) struct Vault {
 /// `access.access_config_path`, the file that gives folders their tiers.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Access {
+pub(crate) struct Access {
     file: String,
     /// `access.policy_file_stamp` when the worker's own load says that the file hides no page: its other tiers bound
     /// writes alone. Null when there is no file, or when it may hide a page; one that is there then refuses.
@@ -153,7 +153,7 @@ struct Access {
 
 impl Access {
     /// The file is still the one that the worker loaded, or still absent.
-    fn inert(&self) -> Result<(), Reason> {
+    pub(crate) fn inert(&self) -> Result<(), Reason> {
         let now = match fs::metadata(&self.file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(_) => return Err(Reason::Governance),
@@ -404,7 +404,7 @@ impl State {
         self.store.parser_version
     }
 
-    fn loose_rule(&self) -> loose::Rule<'_> {
+    pub(crate) fn loose_rule(&self) -> loose::Rule<'_> {
         loose::Rule {
             root: Path::new(&self.vault.root),
             managed: self.vault.managed_prefix.trim_end_matches('/'),
@@ -680,7 +680,7 @@ pub(crate) fn canonical_uuid(value: &str) -> bool {
 }
 
 /// `page_ids.is_page_id`.
-fn is_short_id(value: &str) -> bool {
+pub(crate) fn is_short_id(value: &str) -> bool {
     let base32 = |c: char| c.is_ascii_lowercase() || ('2'..='7').contains(&c);
     value.len() == HEAD_CHARS + 1 + VERSION_CHARS
         && value.char_indices().all(|(at, c)| {
@@ -704,7 +704,7 @@ fn spellings(raw: &str, state: &State) -> Vec<String> {
 /// A path this port reads: a Markdown page below the managed root whose every name is plain, which
 /// no reserved name, scan skip or collection layer touches. Python answers such a path
 /// from the store row as written (page_names.py:153 `resolve_reference`, reserved_paths.classify_logical).
-fn served_path(path: &str, state: &State) -> bool {
+pub(crate) fn served_path(path: &str, state: &State) -> bool {
     !path.ends_with(MANIFEST_FILE) && plain_path(path, state) && layered(path, state) == Some(false)
 }
 
@@ -781,7 +781,7 @@ fn plain_file(name: &str, state: &State) -> bool {
 }
 
 /// No folder on the way to the page is a symlink (the resolver refuses one as an unsafe path).
-fn no_symlinks(state: &State, path: &str) -> Result<(), Reason> {
+pub(crate) fn no_symlinks(state: &State, path: &str) -> Result<(), Reason> {
     let mut at = PathBuf::from(&state.vault.root);
     for segment in path.split('/') {
         at.push(segment);
@@ -878,7 +878,7 @@ struct Page {
 
 /// Characters that Python reads differently from a byte-exact reader: newline translation
 /// (`markdown_lf`), a byte-order mark, line separators that `str.splitlines` breaks on, and controls.
-fn plain_text(text: &str) -> bool {
+pub(crate) fn plain_text(text: &str) -> bool {
     !text.chars().any(|c| {
         matches!(c, '\r' | '\u{feff}' | '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}')
             || (c.is_control() && c != '\t' && c != '\n')
@@ -1012,7 +1012,7 @@ fn uuid_bytes(id: &str) -> Vec<u8> {
 }
 
 /// `page_ids.id_head` (page_ids.py:46).
-fn id_head(id: Option<&str>, path: &str) -> String {
+pub(crate) fn id_head(id: Option<&str>, path: &str) -> String {
     match id {
         Some(id) => base32(&uuid_bytes(id)[..5], HEAD_CHARS),
         None => base32(&sha256::digest(path.as_bytes())[..5], HEAD_CHARS),
@@ -1036,7 +1036,7 @@ pub(crate) fn part_id(identity: &str, version: &str) -> String {
 
 /// The first 8 hex digits an id with this head starts with, and the first string after them
 /// (`page_names._owners_for_head`, page_names.py:297, and `memory_refs.store_owners_by_prefix`).
-fn head_range(head: &str) -> (String, String) {
+pub(crate) fn head_range(head: &str) -> (String, String) {
     let mut value = 0u64;
     for c in format!("{head}a").chars() {
         let digit = match c {
@@ -1242,7 +1242,7 @@ impl Reader<'_> {
     /// The pages that hold `id` (`memory_refs._owners_at`, memory_refs.py:2151): each settled row,
     /// and each waiting page whose bytes hold it, whether it has a stale row or a recorded claim.
     /// It also says whether any row or claim named the id at all.
-    fn owners(&self, id: &str) -> Result<(BTreeSet<String>, bool), Reason> {
+    pub(crate) fn owners(&self, id: &str) -> Result<(BTreeSet<String>, bool), Reason> {
         let mut rows = self
             .conn
             .prepare(
@@ -1406,7 +1406,7 @@ impl Reader<'_> {
     }
 
     /// The ids that start with `leading` (`memory_refs.store_owners_by_prefix`, memory_refs.py:2248).
-    fn ids_in(&self, leading: &str, end: &str) -> Result<BTreeSet<String>, Reason> {
+    pub(crate) fn ids_in(&self, leading: &str, end: &str) -> Result<BTreeSet<String>, Reason> {
         let mut statement = self
             .conn
             .prepare(
@@ -1507,7 +1507,7 @@ impl Reader<'_> {
 ///
 /// A write that waits changes no page read. Python takes the id of its page from the bytes that the page holds now
 /// (`memory_refs._settled_projection`), and the reader does the same for each page whose derivation has not run.
-fn custody_known(window: &mut Window, state: &State, control: &Control) -> Result<(), Reason> {
+pub(crate) fn custody_known(window: &mut Window, state: &State, control: &Control) -> Result<(), Reason> {
     let name = Path::new(&state.store.deferred_index);
     let generation = match window.granted(name) {
         false => Some("0".to_owned()),

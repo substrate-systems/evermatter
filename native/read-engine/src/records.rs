@@ -29,6 +29,8 @@ use crate::yaml::{self, Mode, Y};
 mod aggregates;
 mod titles;
 
+pub(crate) use aggregates::reduce;
+
 /// `state.records` of the frame (`read_engine_client.records_frame_state`): what the reply depends on beside
 /// the store, each value from the function or constant that Python's own query reads.
 #[derive(Debug, Deserialize)]
@@ -338,7 +340,7 @@ impl Spec {
 }
 
 /// A request value as Python holds it, or none for a number whose digits JSON parsing may have lost.
-fn from_value(value: &Value) -> Option<J> {
+pub(crate) fn from_value(value: &Value) -> Option<J> {
     Some(match value {
         Value::Null => J::Null,
         Value::Bool(value) => J::Bool(*value),

@@ -595,7 +595,7 @@ pub(crate) fn origins(body: &str) -> Vec<Span> {
 }
 
 /// `vault.find_body_wikilinks`: each `[[target]]` or `[[target|alias]]` on one line, outside fenced and inline code.
-fn links_outside_code(text: &str) -> Vec<Span> {
+pub(crate) fn links_outside_code(text: &str) -> Vec<Span> {
     let masked = without_code(text);
     let mut spans = Vec::new();
     let mut at = 0;
