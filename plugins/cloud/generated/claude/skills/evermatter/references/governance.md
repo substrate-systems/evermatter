@@ -16,10 +16,7 @@ principal, session, scope, token and policy before it changes or releases anythi
 | Commit it after the user confirms | `manage_memory(operation="governance.commit", arguments={"proposal_id": ...})` |
 | Suspend, resume or undo a policy change | `governance.suspend`, `governance.resume`, `governance.undo` |
 | Inspect without changing policy | `inspect_memory(operation="governance.list")`, `governance.explain`, `governance.simulate` |
-| Grant bounded access with a token that Evermatter issued | `manage_memory(operation="access.grant", arguments={...})` |
 | Grant a durable standing access, or withdraw it | `governance.grant_standing`, `governance.revoke_standing` |
-| Withdraw a session grant | `access.revoke` |
-| Declare a purpose | `access.declare` |
 | Preview or commit a governance backfill | `governance.backfill_preview`, `governance.backfill_commit` |
 
 With `propose`, explain the interpretation, scope, consequences, duration and reversal path. Use `commit` only
@@ -79,29 +76,10 @@ state under the governance tree. A skipped back-reference shows as one warning w
 
 ## Authorization sessions
 
-An authorization session is an opaque, policy-bound capability for one verified principal. It is separate from a
-connector login or a transport session. Create it with
-`manage_memory(operation="session.open", arguments={'ttl_seconds': ...})` only when no authorization-session
-credential is already present. A successful open returns `issued_credential.bearer` exactly once. Keep that
-bearer in protected client memory. Never save it in the vault, a note, a prompt, logs, shell history or an
-environment variable.
-
-A session operation is `session.<action>`, and the closed set of actions is `open`, `status`, `rotate` and `close`.
-
-Present the bearer only through the protected carrier for the active surface:
-
-- MCP: the consumed `authorization_session_credential` tool placeholder;
-- REST or Hosted: the `X-Evermatter-Authorization-Session` header, separate from the service `Authorization`;
-- CLI: `--authorization-session-fd`, pointing to an already-open protected descriptor.
-
-Body, query, literal command-line and environment alternatives are not valid carriers. A transport session id, a
-connection id or a caller-chosen session handle is not authority.
-
-Call `session.status` and `session.close` with the current verified credential and no TTL. Call `session.rotate`
-with a new bounded `ttl_seconds`: it returns one replacement bearer and invalidates the predecessor. Closing the
-session also revokes its purpose, its session grants and its unconsumed tokens. If Evermatter reports that session
-authority is unavailable, repair or retry the authority service. Reconnecting or inventing a handle cannot
-restore it.
+An authorization session gives one verified principal more access for a limited time. The client must keep the
+session's key outside the conversation, and this plugin has no place for one. So call no `session.<action>`
+operation, and never ask the user for such a key. `access.grant`, `access.revoke` and `access.declare` need a
+session: tell the owner that this plugin cannot use them, and change nothing.
 
 ## Reserved administration paths
 

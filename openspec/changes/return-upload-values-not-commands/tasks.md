@@ -33,7 +33,7 @@
 
 - [x] 6.1 Run the mutable-install lint and the scaffold leak test on the Claude editions as well as the OpenAI edition (`cloud_plugins.py`). Verify: a Claude edition with an unpinned `uvx evermatter` fails the build, and the pinned spelling passes, in `tests/test_cloud_plugins.py`.
 - [x] 6.2 Add a check that every generated copy of the block equals the build's output. Verify: a hand-edited copy fails the check and names the file.
-- [x] 6.3 Regenerate the editions and the plugin copies with `scripts/cloud-plugin.py build` and `sync_plugin`. Only a release writes the zips. Verify: `scripts/cloud-plugin.py check` passes on the edition contents, the listed Claude edition holds only `.md`, `.txt`, `.json`, `.yaml`, `.yml` and image files beside its one upload script, and its non-image text stays within its `max_text_bytes` in `tests/test_cloud_plugins.py`.
+- [x] 6.3 Regenerate the editions and the plugin copies with `scripts/cloud-plugin.py build` and `sync_plugin`. Only a release writes the zips. Verify: `scripts/cloud-plugin.py check` passes on the edition contents, the listed Claude edition holds only `.md`, `.txt`, `.json`, `.yaml`, `.yml` and image files and no script, and its non-image text stays within its `max_text_bytes` in `tests/test_cloud_plugins.py`.
 - [x] 6.4 Decide the user note. Verify: the pull request adds one file under `user-notes/`, or its body says `User note: none` with a reason.
 
 ## 7. Proof
