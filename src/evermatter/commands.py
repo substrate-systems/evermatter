@@ -2898,6 +2898,34 @@ def _store_registry_lag(vault_root: Path, restricted: bool | None = None, *, par
     return store_read.notice_for_caller(found, restricted=restricted)
 
 
+#: The stored relationships an exact unit read lists without `relationship_limit`; that option pages through more.
+_UNASKED_RELATIONSHIPS = 10
+#: What an exact unit read says when it could not tell which stored links its unit has, so none is never taken for known.
+STORED_RELATIONSHIPS_UNCHECKED = "stored links could not be checked, so this unit may have links that are not shown"
+
+
+def _unasked_stored_relationships(vault_root: Path, path: str, anchor: str | None) -> dict[str, Any]:
+    """The fields that show an exact unit read's stored relationships when it did not ask for them.
+
+    `stored_relationships` holds the first page of the links the caller may see, as `relationship_limit` serves it;
+    a unit with none adds nothing, and a link whose far end the caller may not see counts nowhere. A store that
+    cannot answer adds `stored_relationships_unchecked` instead. The listing never fails the read.
+    """
+    from . import unit_edges
+    from .vault_store import mode as store_mode
+
+    if not store_mode.store_mode_for_reads(vault_root):
+        return {}
+    try:
+        page = unit_edges.relationship_page(vault_root, path, anchor, limit=_UNASKED_RELATIONSHIPS)
+    except Exception:  # noqa: BLE001 - optional enrichment soft-fails; the read says its stored links are unknown
+        log.warning("stored relationships unavailable on a unit read", exc_info=True)
+        page = unit_edges.RelationshipPage()
+    if page.total is None:
+        return {"stored_relationships_unchecked": STORED_RELATIONSHIPS_UNCHECKED}
+    return {"stored_relationships": page.as_dict()} if page.total else {}
+
+
 def _read_with_parser_notice(vault_root: Path, result: dict[str, Any]) -> dict[str, Any]:
     notice = _store_registry_lag(vault_root, parser_only=True)
     if notice is None:
@@ -9874,6 +9902,8 @@ def read_memory_stored(
                 after=after,
             )
             out["stored_relationships"] = relationship_page.as_dict()
+        elif unit.status == "found" and unit.unit is not None:
+            out.update(_unasked_stored_relationships(vault_root, page.path, unit.unit.anchor))
         if (
             unit.status == "found"
             and unit.unit is not None

@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::journal::Position;
 use crate::protocol::Reason;
-use crate::read::Reader;
+use crate::read::{steady_file, Reader};
 use crate::sha256;
 
 use super::dataset::{self, Shape};
@@ -144,9 +144,9 @@ fn found(
     let fail = reader.fail(Reason::DatasetValues);
     let root = Path::new(&reader.state.vault.root);
     let file = root.join(&card.original);
-    // Python reads no file that stands behind a link.
+    // Python reads no file that stands behind a link or a mount, and none that has another hard link.
     let direct = std::fs::canonicalize(root).is_ok_and(|root| std::fs::canonicalize(&file).ok() == Some(root.join(&card.original)));
-    let bytes = std::fs::read(&file).map_err(|_| Reason::DatasetValues)?;
+    let (bytes, _) = steady_file(root, &card.original).ok_or(Reason::DatasetValues)?;
     if !direct || !card.original.to_ascii_lowercase().ends_with(".json") || sha256::hex_digest(&bytes) != card.bytes {
         return Err(Reason::DatasetValues);
     }
