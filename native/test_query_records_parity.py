@@ -32,9 +32,11 @@ from test_read_page_parity import (  # noqa: F401
 )
 
 from evermatter import (
+    access,
     capabilities,
     context_refs,
     due_state,
+    kbdir,
     measurement_units,
     query_data,
     read_engine_client,
@@ -813,6 +815,21 @@ def test_a_withheld_row_leaves_no_trace(ask, vault_root, monkeypatch):  # noqa: 
         assert await asker.agree({"collection": CID}) is None, "a rule for another audience"
         write_rule(vault_root, ceiling=0, audience="owner")
         assert await asker.agree({"collection": CID}) == "governance"
+
+    ask(scenario)
+
+
+def test_a_query_is_pythons_while_the_access_file_cannot_be_used(ask, vault_root):  # noqa: F811
+    """Python puts a warning to the owner on each reply then, and a reply of the engine has none."""
+    async def scenario(client, asker):
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        await published(vault_root)
+        rules = kbdir.managed_root(vault_root) / access.ACCESS_FILENAME
+        for text, reason in (("readonly: [Notes]", None), ("readonly: [Notes]\nmine: 1", "governance"), (": [", "governance")):
+            rules.write_text(f"{text}\n", encoding="utf-8")
+            for args in ({}, {"collection": "Pilots", "columns": ["pilot"]}):
+                assert ("access_warning" in await python_query(client, args)) == (reason is not None), (text, args)
+                assert await asker.agree(args) == reason, (text, args)
 
     ask(scenario)
 

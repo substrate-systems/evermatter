@@ -1112,11 +1112,13 @@ def test_pending_view_publication_serves_the_query_before_the_next_view(served, 
         try:
             publish.set()
             assert first_render.wait(10), "pending item publication did not start"
+            asking = worker.submit(threading.get_ident).result()
             reader = worker.submit(owner, root, "record_memory", action="query", collection=CID,
                                    include_agent_history=include_agent_history)
             if include_agent_history:
                 # A query with agent history keeps the ordinary store route: it waits for the tick.
-                until(lambda: server._requests, seconds=5)
+                # The replica's own publication step may wait there too, so only the reader's request tells.
+                until(lambda: server.waits_for_thread({asking}), seconds=5)
                 continue_first.set()
             # Without it, an item collection is read beside the store thread while the publication
             # still holds that thread, so it answers before the tick is released.

@@ -2189,6 +2189,133 @@ def test_a_record_committed_after_a_saves_observation_logs_it(stored, monkeypatc
     assert after == {"complete": True, "unreflected": [], "pending": []}
 
 
+@pytest.mark.parametrize("arm", ["the store worker", "the leaf"])
+def test_a_retracted_record_leaves_the_due_state_with_its_own_commit(stored, monkeypatch, arm):
+    """Defect: a retraction sent no due-state delta, so an item that was due only because of the retracted row stayed
+    listed until the next rebuild."""
+    from test_collection_store_s1_gate import _until
+    from test_recurring_outcomes import FAMILY, INCIDENTS_PATH, incident_manifest
+
+    from evermatter import due_state, due_state_queue
+    from evermatter.collection_store import capability
+
+    worker_writes(monkeypatch, enabled=arm == "the store worker")
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1}
+    )
+    manifest = incident_manifest().replace(
+        "strategy: markdown-items\n  source: Incidents\n", "strategy: sqlite\n  source: Summary\n"
+    ).replace("target: {type: [failure]}", "target: {type: [insight]}")
+    recompute, rebuilds = due_state.recompute, []
+
+    def counted(*args, **kwargs):
+        rebuilds.append(True)
+        return recompute(*args, **kwargs)
+
+    def held():
+        projection = due_state.load(stored)
+        return (projection["categories"].get(FAMILY, {}), projection["claims"][INCIDENTS_PATH]["items"],
+                projection["recurrence"][INCIDENTS_PATH]["rows"])
+
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        call(stored, "record_memory", action="create", why="log incidents",
+             manifest_path=INCIDENTS_PATH, manifest_text=manifest)
+        page = call(stored, "remember", **{**QUOKKA, "status": "active"})["path"]
+        # No projector runs here, and the group reads its page's file.
+        (stored / page).parent.mkdir(parents=True, exist_ok=True)
+        (stored / page).write_bytes(read.owned_bytes(stored, page))
+        rows = [call(stored, "record_memory", action="append", collection=INCIDENTS_PATH, why="record an incident",
+                     item={"occurred_on": f"2026-09-0{day}", "summary": f"incident {day}", "status": "open",
+                           "related_notes": [page]}) for day in (1, 2, 3)]
+        with request_scope(owner_principal(surface="mcp")):
+            server.call(lambda: due_state.reconcile(stored))
+        _until(lambda: INCIDENTS_PATH in (due_state.load(stored) or {}).get("recurrence", {}))
+        due_before = set(held()[0])
+        monkeypatch.setattr(due_state, "recompute", counted)
+        shown = call(stored, "record_memory", action="query", collection=INCIDENTS_PATH, columns=["summary"])
+        gone = next(row["id"] for row in shown["rows"] if row["summary"] == "incident 3")
+        retracted = call(stored, "record_memory", action="retract", collection=INCIDENTS_PATH, item_id=gone,
+                         why="entered in error")
+        after = held()
+        if arm == "the store worker":
+            assert due_state_queue._held(stored).covered == due_state_queue._snapshot_points(stored.resolve())
+            published = due_state_queue._held(stored).publishes
+        assert rebuilds == []
+        with request_scope(owner_principal(surface="mcp")):
+            server.call(lambda: due_state.reconcile(stored))
+        _until(lambda: arm == "the leaf" or due_state_queue._held(stored).publishes > published)
+        whole = held()
+
+    assert retracted["outcome"] == "committed"
+    assert due_before == {page} and after[0] == {}
+    assert {item["key"] for item in after[1]} == {row["item_key"] for row in rows[:2]}
+    assert after == whole
+
+
+@pytest.mark.parametrize("arm", ["the store worker", "the leaf"])
+def test_a_log_row_that_came_in_bulk_leaves_the_due_state_with_its_retraction(stored, monkeypatch, arm):
+    """Defect: a bulk write named a log's row by another path than its retraction, so the row stayed due until the
+    next rebuild."""
+    from test_collection_store_s1_gate import _until
+    from test_recurring_outcomes import FAMILY, INCIDENTS_PATH, incident_manifest
+
+    from evermatter import due_state
+
+    worker_writes(monkeypatch, enabled=arm == "the store worker")
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    manifest = incident_manifest().replace(
+        "  strategy: markdown-items\n  source: Incidents\n  format_version: 1\n",
+        "  strategy: markdown-log\n  source: Log.md\n  format_version: 1\n"
+        "  section: {title: Entries, level: 2}\n"
+        "  item_heading: {level: 3, fields: [{name: occurred_on, type: date, format: '%Y-%m-%d'}, {name: summary, type: string}],"
+        " separator: ' · '}\n  insertion: newest-first\n"
+        "  child_rows: {prefix: '- ', delimiter: '|', fields: [field, value], container_field: details}\n"
+        "  fields:\n    status: {kind: bullet, label: Status}\n    related_notes: {kind: bullet, label: Notes}\n",
+    ).replace("target: {type: [failure]}", "target: {type: [insight]}").replace(
+        "        type: link\n", "        type: link\n    details: {type: array, items: {type: object}}\n")
+    log = INCIDENTS_PATH.rpartition("/")[0] + "/Log.md"
+
+    def held():
+        projection = due_state.load(stored)
+        return (projection["categories"].get(FAMILY, {}), projection["claims"][INCIDENTS_PATH]["items"],
+                projection["recurrence"][INCIDENTS_PATH]["rows"])
+
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        # A log comes in by migration alone, so the writer creates it.
+        projector.store_thread_runner(stored)(
+            lambda writer: writer.create_collection(INCIDENTS_PATH, manifest, why="log incidents"))
+        page = call(stored, "remember", **{**QUOKKA, "status": "active"})["path"]
+        # No projector runs here, and the group reads its page's file.
+        (stored / page).parent.mkdir(parents=True, exist_ok=True)
+        (stored / page).write_bytes(read.owned_bytes(stored, page))
+        with request_scope(owner_principal(surface="mcp")):
+            server.call(lambda: due_state.reconcile(stored))
+        _until(lambda: INCIDENTS_PATH in (due_state.load(stored) or {}).get("recurrence", {}))
+        source = "Knowledge Base/Sources/Articles/incident-week.md"
+        commit(stored, puts=(write.PagePut(source, b"---\ntitle: Incident week\ntype: source\n---\n\nThe week.\n"),))
+        guards = call(stored, "record_memory", action="inspect", collection=INCIDENTS_PATH)["lifecycle_guards"]
+        call(stored, "record_memory", action="bulk_upsert", collection=INCIDENTS_PATH, why="log the week",
+             source=source, expected_container_hash=guards["expected_container_hash"],
+             rows=[{"item": {"occurred_on": f"2026-09-0{day}", "summary": f"incident {day}", "status": "open",
+                             "related_notes": [page]}} for day in (1, 2, 3)])
+        before = held()
+        shown = call(stored, "record_memory", action="query", collection=INCIDENTS_PATH, columns=["summary"])
+        gone = next(row["id"] for row in shown["rows"] if row["summary"] == "incident 3")
+        call(stored, "record_memory", action="retract", collection=INCIDENTS_PATH, item_id=gone,
+             why="entered in error")
+        after = held()
+
+    assert len(before[1]) == 3 and set(before[0]) == {page}
+    assert after[0] == {}, "the retracted row left the due state"
+    assert len(after[1]) == len(after[2]) == 2
+    assert {item["path"] for rows in (before[1], before[2], after[1], after[2]) for item in rows} == {log}
+
+
 @pytest.mark.parametrize("projection", ["applied", "behind", "failed", "missing", "unserved"])
 def test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it(
     stored, monkeypatch, projection

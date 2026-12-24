@@ -435,9 +435,10 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             reply = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})
             assert (reply.status, reply.reason) == ("not_served", "governance")
             tombstones.rmdir()
-            # So may an access file that hides a folder. One that only keeps folders from writes decides no read.
+            # So may an access file that hides a folder, and one that cannot be used owes the owner a warning. One that
+            # only keeps folders from writes decides no read.
             rules = kbdir.managed_root(vault_root) / access.ACCESS_FILENAME
-            for text, reason in (("excluded: [Archive]", "governance"), ("readonly: [Notes]", None), (": [", None)):
+            for text, reason in (("excluded: [Archive]", "governance"), ("readonly: [Notes]", None), (": [", "governance")):
                 rules.write_text(f"{text}\n", encoding="utf-8")
                 oracle = await python_read(client, {"page": path}, current=vault_root)
                 reply = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})

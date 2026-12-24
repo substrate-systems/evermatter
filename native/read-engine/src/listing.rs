@@ -98,6 +98,8 @@ pub struct Listing {
 
 struct Held {
     tree: Option<Tree>,
+    /// The last request with the tree walked to the end.
+    whole: bool,
     /// A request has the tree.
     busy: bool,
     /// Nothing is kept until then.
@@ -108,12 +110,14 @@ struct Held {
 struct Turn<'a> {
     listing: &'a Listing,
     tree: Option<Tree>,
+    whole: bool,
     refused: bool,
 }
 
 impl Listing {
     const fn new() -> Self {
-        Listing { held: Mutex::new(Held { tree: None, busy: false, refused: None }), free: Condvar::new(), most: None }
+        let held = Held { tree: None, whole: false, busy: false, refused: None };
+        Listing { held: Mutex::new(held), free: Condvar::new(), most: None }
     }
 
     /// What `walk` finds in the vault as it is now, or later.
@@ -138,6 +142,7 @@ impl Listing {
             if let Some(tree) = &mut turn.tree {
                 let found = walk(&mut |folder: &str| tree.folder(&held, folder, deadline));
                 if !tree.is_refused() {
+                    turn.whole = found.is_ok();
                     return found;
                 }
             }
@@ -147,14 +152,15 @@ impl Listing {
         fresh(root, deadline, walk)
     }
 
-    /// What the engine's status says: `kept`, also where the walk has not ended yet, `walks` while nothing is kept, `busy`
-    /// while a request has the tree, and `none` before the first one.
+    /// What the engine's status says: `kept` after a walk that came to its end, `unfinished` after one that the time or a
+    /// folder ended, `walks` while nothing is kept, `busy` while a request has the tree, and `none` before the first one.
     pub fn state(&self) -> &'static str {
         let held = self.lock();
         match held.refused {
             Some(until) if Instant::now() < until => "walks",
             _ if held.busy => "busy",
-            _ if held.tree.is_some() => "kept",
+            _ if held.tree.is_some() && held.whole => "kept",
+            _ if held.tree.is_some() => "unfinished",
             _ => "none",
         }
     }
@@ -169,7 +175,7 @@ impl Listing {
             }
             if !held.busy {
                 held.busy = true;
-                return Ok(Some(Turn { listing: self, tree: held.tree.take(), refused: false }));
+                return Ok(Some(Turn { listing: self, tree: held.tree.take(), whole: false, refused: false }));
             }
             if now >= deadline {
                 return Err(Reason::Deadline);
@@ -187,6 +193,7 @@ impl Drop for Turn<'_> {
     fn drop(&mut self) {
         let mut held = self.listing.lock();
         held.tree = self.tree.take();
+        held.whole = self.whole;
         held.busy = false;
         held.refused = self.refused.then(|| Instant::now() + REFUSED);
         drop(held);

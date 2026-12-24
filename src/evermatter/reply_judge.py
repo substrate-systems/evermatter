@@ -15,7 +15,9 @@ Each blocks the switch whatever else matches, so a case carries it beside its pa
 A class that is neither says that two replies differ and not whether a caller is misled. It blocks the
 switch as well, until somebody has explained it (`EXPLAINED`).
 
-Objects are compared as JSON compares them, without regard to key order; arrays are ordered.
+Objects are compared as JSON compares them, without regard to key order; arrays are ordered. A value is the same only
+when it is written the same: ``100`` is not ``100.0``, and ``1`` is not ``true``, although Python calls them equal
+(``same``).
 
 A page's own properties and a collection's own columns are keys of a reply too, and what their owner calls them is
 content. The scoreboard's cases are public, and it shows every key. A path that is kept from an owner's reply shows
@@ -193,6 +195,11 @@ def _key(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
 
 
+def same(one: Any, other: Any) -> bool:
+    """Whether a caller reads the same in both, whatever the order of an object's keys."""
+    return _key(one) == _key(other)
+
+
 def _compare(python: Any, engine: Any, path: str, name: Callable[[Any], str]) -> Iterator[Diff]:
     py_type, en_type = _type(python), _type(engine)
     if py_type != en_type:
@@ -206,8 +213,8 @@ def _compare(python: Any, engine: Any, path: str, name: Callable[[Any], str]) ->
             yield from _compare(python[key], engine[key], f"{path}.{name(key)}", name)
     elif py_type == "array":
         yield from _compare_arrays(python, engine, f"{path}[]", name)
-    elif python != engine:
-        rounded = (py_type == "number" and path.rpartition(".")[2] in COMPUTED_SCORES
+    elif not same(python, engine):
+        rounded = (py_type == "number" and type(python) is type(engine) and path.rpartition(".")[2] in COMPUTED_SCORES
                    and abs(python - engine) < 1.5 * SCORE_PLACE)
         yield Diff(f"{path}:{'last_place' if rounded else 'value'}", f"python {_show(python)} / engine {_show(engine)}")
 
@@ -225,7 +232,7 @@ def _unmatched(items: list[Any], others: list[Any]) -> list[Any]:
 
 
 def _compare_arrays(python: list[Any], engine: list[Any], path: str, name: Callable[[Any], str]) -> Iterator[Diff]:
-    if python == engine:
+    if same(python, engine):
         return
     only_python, only_engine = _unmatched(python, engine), _unmatched(engine, python)
     if not only_python and not only_engine:
@@ -258,12 +265,15 @@ _STATE_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed
 })
 
 
-def names_a_page(key: Any) -> bool:
-    """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, or the
-    reference by which a recall names each of its leads."""
+def names_a_page(key: Any, value: Any) -> bool:
+    """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, the reference
+    by which a recall names each of its leads, or the one of a profile, which holds the page that it is about. A
+    collection says under that key which kind it is."""
+    from .context_refs import parse_ref
     from .governance import egress  # the one definition of a path-bearing key
 
-    return key == "ref" or egress._is_identifier_key(key)
+    return (key == "ref" or egress._is_identifier_key(key)
+            or key == "profile" and isinstance(value, str) and parse_ref(value) is not None)
 
 
 def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
@@ -272,7 +282,7 @@ def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
     if isinstance(value, dict):
         state = _STATE_FIELDS if path.endswith(".generation") else ()
         for key, item in value.items():
-            if key not in state and names_a_page(key):
+            if key not in state and names_a_page(key, item):
                 yield from ((f"{path}.{key}", text) for text in _strings(item) if text)
             else:
                 yield from _identifiers(item, f"{path}.{key}")

@@ -1426,7 +1426,7 @@ def pinned_read(path: Path, holder: str) -> Iterator[None]:
 
     A reader on an older snapshot keeps the commits made after it in the WAL, and the store thread's
     bound on the WAL (``runtime.StoreServer._checkpoint``) names the oldest such reader. ``holder``
-    is a fixed label such as a tool's name, never caller data.
+    is a fixed label such as a tool's name, or a code location, never caller data.
     """
     key = object()
     with _PINS_GUARD:

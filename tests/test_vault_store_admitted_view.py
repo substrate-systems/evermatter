@@ -27,7 +27,7 @@ from test_vault_store_scope_sets import OPEN, SECRET, commit, page, stored_rows
 from test_vault_store_write_path import planned, revision, served  # noqa: F401
 
 import evermatter
-from evermatter import access, commands
+from evermatter import access, commands, state_paths
 from evermatter import vault as vault_paths
 from evermatter.collection_store import connection
 from evermatter.governance import (
@@ -181,6 +181,7 @@ def test_a_fail_closed_access_file_excludes_every_path_from_recall_and_changes_n
 
     # The file stats but never reads: the loader has no good load to fall back on, so it excludes everything.
     access._CACHE.clear()
+    (state_paths.vault_state_dir(stored) / access.KEPT_RULES_FILENAME).unlink()
     real_read = type(access_file).read_bytes
     monkeypatch.setattr(
         type(access_file), "read_bytes",

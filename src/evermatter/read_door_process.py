@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from collections import Counter, OrderedDict, deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -55,6 +55,11 @@ UNREADABLE = "withdrawals_unreadable"
 FINISH_SECONDS = (max(map(read_door.budget_ms, read_door.COMMANDS)) + read_door.SILENCE_MS) / 1000
 #: How long the whole end may take, which is less than the manager waits before it kills the door.
 LEAVE_SECONDS = STOP_SECONDS - 0.3
+#: What the end keeps of that time for the receipt lock.
+LOCK_SECONDS = 0.2
+#: How long a door that ends because its worker is busy waits for the worker to take the records of its replies. Nobody
+#: waits for that end, and no door serves beside such a worker.
+BUSY_SECONDS = 30.0
 
 
 #: How many replies wait for the worker's answer at most: the copies of recalls that the ingress sends at a time, and one
@@ -371,7 +376,7 @@ class Gate:
             await self._shadow(scope, receive, send, *copy.decode("ascii").split())
             return
         sample = read_door.header(scope, read_door.SAMPLE_HEADER)
-        attempt = read_door.Attempt(sampled=sample is not None)
+        attempt = read_door.Attempt(sampled=sample is not None, until=read_door.waits_until(scope))
         reply: list[dict[str, Any]] = []
         body = await _body(receive)
         # Only a request the routes name reaches the application, so no write and no other route ever runs here.
@@ -390,11 +395,12 @@ class Gate:
                 start["headers"].append((read_door.SAMPLE_HEADER, self._hold(sample, attempt, reply, before)))
             for message in reply:
                 await send(message)
+            if DOOR.link is not None:
+                # A sampled read also noted its receipt, which it has written itself. An end waits for this read, so it
+                # finds these in the queue.
+                DOOR.link.record([intent for intent in attempt.intents if intent["kind"] != "receipt"])
         finally:
             DOOR.finished(attempt, taken=taken)
-        if DOOR.link is not None:
-            # A sampled read also noted its receipt, which it has written itself.
-            DOOR.link.record([intent for intent in attempt.intents if intent["kind"] != "receipt"])
 
     @staticmethod
     def _moment() -> tuple[Any, ...]:
@@ -416,6 +422,10 @@ class Gate:
         self, attempt: read_door.Attempt, scope: Any, body: bytes, receive: Any,
     ) -> list[dict[str, Any]]:
         reply: list[dict[str, Any]] = []
+        if attempt.late():
+            # This process stood still, and the worker has the request by now.
+            attempt.reason = "late"
+            return reply
         pending = [{"type": "http.request", "body": body, "more_body": False}]
 
         async def replay() -> dict[str, Any]:
@@ -437,7 +447,7 @@ class Gate:
         if attempt.served and sum(len(message.get("body", b"")) for message in reply) > read_door.REPLY_BYTES:
             # Close to the limit only, so with a receipt that over-reports: `read_door_serve` passes before it writes one.
             attempt.served, attempt.reason = False, "reply_too_large"
-        if attempt.served and attempt.remaining_ms() < -read_door.SILENCE_MS:
+        if attempt.served and attempt.late(read_door.SEND_MS):
             # The ingress stopped waiting and the worker answers; the receipt over-reports, which is safe.
             attempt.served, attempt.reason = False, "late"
         if not attempt.served:
@@ -459,8 +469,12 @@ class Gate:
         any store. Beside an earlier map that is a page which this door's own release step did not let go. One that it
         let go may be newer than the map, so there a commit leaves the pair not compared.
 
-        A first difference of a lookup is no wrong reply yet either: a file beside the store may have changed, which no
-        moment of the store shows. The second pair decides that one, also for a reply that this door has served.
+        A first difference of a lookup may be the work of a file beside the store, which no moment of the store shows. The
+        second pair decides that one. For a reply that this door has served the difference counts until two equal replies
+        explain it, so a second pair that never came leaves it counted. What the caller may not see withdraws the command
+        as it does for a page read. Of a dataset both replies name the bytes that they were read from. So replies from
+        other bytes are not compared, however often, and a difference between two from the same bytes needs no store that
+        rests.
 
         A recall that the worker answered from an earlier map is no wrong reply yet. The worker answers that one again,
         without the map, and the engine's first reply is judged by it: an engine that has caught up meanwhile cannot
@@ -475,7 +489,7 @@ class Gate:
 
         sampled = read_door_shadow.SAMPLED in more
         first = next((word for word in more if word != read_door_shadow.SAMPLED), None)
-        attempt = read_door.Attempt(shadow=True)
+        attempt = read_door.Attempt(shadow=True, repeat=first is not None)
         body, rest = await read_door_shadow.received(receive, int(length))
         routes = DOOR.routes if sampled else DOOR.shadowed
         command = None if routes is None else routes.command(scope, body)
@@ -511,8 +525,9 @@ class Gate:
             reads: list[read_door_shadow.Read] = []
             tallies = [read_door_shadow.Tally(told, why, count)
                        for told, why, count in (() if worker is None else worker.unasked)]
+            earlier = None if first is None else DOOR.shadow.compared(first)
             if attempt.served or attempt.kept_back and let_in:
-                compared, marks = self._compare(attempt, reply, worker, copy, again=first is not None)
+                compared, marks = self._compare(attempt, reply, worker, copy, again=first is not None, earlier=earlier)
                 if compared is not None:
                     behind = compared.verdict == read_door_shadow.WORKER_BEHIND
                     uneven, again = compared.notice is not None, first is not None
@@ -525,10 +540,10 @@ class Gate:
                     compared = read_door_shadow.settled(compared, moved=moved, marked=marks is not None, again=again)
             wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
                 compared.verdict, compared.classes)
-            confirmed = first is not None and attempt.served and bool(wrong) and not moved
+            # The bytes that both read decide about a dataset, and no commit does.
+            confirmed = first is not None and attempt.served and bool(wrong) and (not moved or compared.read is not None)
             if confirmed:  # before anything that can fail here
                 DOOR.withdraw(command, wrong)
-            earlier = None if first is None else DOOR.shadow.compared(first)
             doubted = sampled and earlier is not None and bool(
                 read_door_shadow.forbidding(earlier.verdict, earlier.classes))
             if doubted and not confirmed and attempt.served and reply_judge.GOVERNANCE in wrong:
@@ -539,8 +554,11 @@ class Gate:
             if gone:
                 compared = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
             # When the first copy's row stands, it says that the read was not compared, or that the served reply was wrong.
+            # Of a lookup, two replies that agree now say that a file explained the first difference.
+            explained = earlier is not None and read_door_shadow.FILES_MOVED in earlier.classes and not wrong
             stands = first is not None and not gone and (
-                compared is None or compared.verdict not in read_door_shadow.JUDGED or doubted and not confirmed)
+                compared is None or compared.verdict not in read_door_shadow.JUDGED
+                or doubted and not confirmed and not explained)
             if stands:
                 pass
             elif attempt.served or attempt.owners and (let_in or worker is None):
@@ -584,9 +602,10 @@ class Gate:
 
     @staticmethod
     def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str, *,
-                 again: bool = False) -> tuple[Any, Any]:
+                 again: bool = False, earlier: Any = None) -> tuple[Any, Any]:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
-        was nothing to compare with. And the marks of what both reads leave to record."""
+        was nothing to compare with. And the marks of what both reads leave to record. ``earlier`` is what the first pair
+        counted as, when both read ``again``."""
         from . import reply_judge
         from .read_door_shadow import Compared, compare, handed_back
 
@@ -608,7 +627,8 @@ class Gate:
                 return handed_back(worker.body, left, attempt.kept_back), marks
             return compare(worker.body, Gate._body(reply), marks, attempt.kept_back,
                            recall=attempt.command == read_door.RECALL, lets_go=attempt.lets_go,
-                           lookup=attempt.command in read_door.LOOKUPS and not again), marks
+                           lookup=attempt.command in read_door.LOOKUPS and not again, served=attempt.sampled,
+                           dataset=attempt.command == read_door.DATASET, first=None if earlier is None else earlier.read), marks
         except ValueError:
             return Compared("unreadable"), marks
 
@@ -621,6 +641,8 @@ def _exit_with_the_manager() -> None:
 
 
 _ENDING = threading.Lock()
+#: Set once somebody waits for the end of this process: its manager, or a worker that is gone.
+_AWAITED = threading.Event()
 
 
 def _end(status: int = 0) -> None:
@@ -629,14 +651,27 @@ def _end(status: int = 0) -> None:
     ``status`` is what the manager reads: ``read_door.WORKER_SLOW`` for a worker that is only busy.
 
     A process that ends inside an append leaves a receipt that is written and not counted, and every later receipt of
-    the vault is refused. So nothing else ends a door that serves.
+    the vault is refused. So nothing else ends a door that serves. The callers of the replies that have left were
+    answered, so the worker gets their records first.
     """
+    if status != read_door.WORKER_SLOW:
+        _AWAITED.set()
     with _ENDING:  # The first caller ends the process while any other waits.
         started = time.monotonic()
         DOOR.close()
         while not DOOR.idle() and time.monotonic() - started < FINISH_SECONDS:
             time.sleep(0.01)
+        if status == read_door.WORKER_SLOW:
+            _hand_over(started + BUSY_SECONDS, unless=_AWAITED.is_set)
+            started = time.monotonic() - FINISH_SECONDS
+        _hand_over(started + LEAVE_SECONDS - LOCK_SECONDS)
         _leave(started + LEAVE_SECONDS, status)
+
+
+def _hand_over(until: float, *, unless: Callable[[], bool] = lambda: False) -> None:
+    """Wait until the worker has the record of each reply that left."""
+    while DOOR.link is not None and not DOOR.link.handed_over() and time.monotonic() < until and not unless():
+        time.sleep(0.01)
 
 
 def _leave(deadline: float, status: int) -> None:

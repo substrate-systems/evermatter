@@ -12,7 +12,7 @@ import hashlib
 import re
 from collections.abc import Container, Iterable, Mapping
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from pathlib import Path
 from types import MappingProxyType
@@ -252,6 +252,12 @@ class RelationRegistry:
     findings: tuple[dict[str, str], ...] = ()
     terminal_replacements: dict[str, str] = field(default_factory=dict)
     predecessor_closure: dict[str, frozenset[str]] = field(default_factory=dict)
+
+    @cached_property
+    def adds_nothing(self) -> bool:
+        """Whether this registry means what the core one means, whatever its `extension_hash`."""
+        core = core_registry()
+        return replace(self, extension_hash=core.extension_hash) == core
 
     @property
     def keys(self) -> frozenset[str]:
