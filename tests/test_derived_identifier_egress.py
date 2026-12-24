@@ -2280,13 +2280,17 @@ def test_relation_queue_totals_are_the_owners_under_a_governed_policy(
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_inbound_link_counts_follow_the_listed_links(tmp_path: Path, audience: str) -> None:
     base, withheld = _inbound_linker()
+    # A hidden page with the file name of a visible one must not take that page's links by bare name.
+    base |= {f"{NOTES}/orchard.md": _page("Orchard", "Apple rows.", type="insight"),
+             f"{NOTES}/gardener.md": _page("Gardener", "Prunes the [[orchard]].", type="insight")}
+    withheld[f"{WITHHELD_DIR}/orchard.md"] = _page("Orchard sale", "Sells the rows.", type="insight")
     vaults = _twins(tmp_path, base, withheld, audience)
     principal = _principal(audience)
 
     answers = {
         variant: {
             target: _call(vault, principal, "connect_memory", operation="inbound-links", target=target)
-            for target in (f"{NOTES}/lonely.md", f"{NOTES}/beta.md")
+            for target in (f"{NOTES}/lonely.md", f"{NOTES}/beta.md", f"{NOTES}/orchard.md")
         }
         for variant, vault in vaults.items()
     }
@@ -2295,6 +2299,7 @@ def test_inbound_link_counts_follow_the_listed_links(tmp_path: Path, audience: s
     assert _text(answers["C"]) == _text(answers["B"])
     for answer in answers["A"].values():
         assert answer["count"] == len(answer["inbound"])
+    assert answers["A"][f"{NOTES}/orchard.md"]["count"] == 1
     owner = _call(
         vaults["A"], None, "connect_memory", operation="inbound-links", target=f"{NOTES}/lonely.md"
     )

@@ -88,6 +88,27 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **WHEN** `_access.yaml` excludes a page that no rule withholds, and a restricted caller reads a page that links it, or names it by path, bare name, title or id
 - **THEN** the answer equals the answer for a page that does not exist, also in a vault whose rules were removed
 
+#### Scenario: An excluded page that links a visible one
+
+- **WHEN** `_access.yaml` excludes a page that links a visible page, and a restricted caller asks for the inbound links, the graph, the counts or the context of the visible page
+- **THEN** the answer holds no row, no count and no text of the excluded page
+- **AND** a link by bare name counts for the visible page, also when an excluded page has the same file name
+
+#### Scenario: An excluded file is downloaded
+
+- **WHEN** a restricted caller asks for a download of an excluded page or an excluded original, also through a link that was made before the exclusion
+- **THEN** the refusal equals the one for a file that does not exist
+
+#### Scenario: The access file changes
+
+- **WHEN** `_access.yaml` starts or stops excluding a page that a restricted caller already read
+- **THEN** the caller's next request follows the file as it is now, also where an earlier answer, verdict or set of pages was kept
+
+#### Scenario: The unrestricted owner and an excluded page
+
+- **WHEN** the unrestricted owner reads a page that links an excluded page
+- **THEN** the answer is the one that the owner had before this change
+
 #### Scenario: What may differ
 
 - **WHEN** a restricted caller's answer is compared with the one from a vault without the withheld pages
