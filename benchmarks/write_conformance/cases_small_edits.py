@@ -30,6 +30,8 @@ _LINES = """- [finding] Two planks were rotten #slipway ^planks
 - [finding] Teer schützt das Holz — 港口 #slipway (im Frühjahr) ^tar
 - [decision] Oak goes in before the frost #slipway
 """
+#: Lines of the same words, of which the first has a name.
+_TWINS = "- [finding] The bell hangs loose #slipway ^belled\n" + "- [finding] The bell hangs loose #slipway\n" * 2
 
 
 def _with_lines(note: str) -> Step:
@@ -76,6 +78,11 @@ CASES: Sequence[Case] = (
     Case("edit_note/remove_line", (  # twice in a row: a line that is not ASCII, and one without a name
         _with_lines(_CHECKLIST), _read(_CHECKLIST, "units"), _remove(_CHECKLIST, "schützt das Holz"),
         _read(_CHECKLIST, "units"), _remove(_CHECKLIST, "Oak goes in"), _read(_CHECKLIST), _read(_CHECKLIST, "history"),
+    )),
+    Case("edit_note/remove_twin", (  # the lines of the same words without a name are counted without the one that goes
+        _edit(_CHECKLIST, "replace_text", old_text=_OBSERVATIONS, new_text=_OBSERVATIONS + _TWINS),
+        _read(_CHECKLIST, "units"), _remove(_CHECKLIST, "#belled"), _read(_CHECKLIST, "units"), _read(_CHECKLIST),
+        _read(_CHECKLIST, "history"),
     )),
     Case("edit_note/fill_row", (  # twice in a row, on a page that others link to, and one row is not ASCII
         _with_rows(_TIDE, "- Smoked eel (2019) [take: ]\n- Größe Krabbe — 港口 [take:]\n- Old net [take: worn]"),

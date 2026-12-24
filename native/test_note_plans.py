@@ -733,11 +733,11 @@ CALLS[EDIT] = {
         reworded("Belled pier", "Seen from", "Heard from"),
     ],
     "broken_rows": [
-        note("Rowed pier", "Seen from the pier.", "\n\n## Decision\n- category: requirement\n"
+        note("Racked pier", "Seen from the pier.", "\n\n## Decision\n- category: requirement\n"
              f"- relations: supports: [[{TIDE}]]\n\nKeep the quay lit"),
-        reworded("Rowed pier", "supports:", "supports", "page_unported"),
-        reworded("Rowed pier", f" supports: [[{TIDE}]]", "", "page_unported"),
-        reworded("Rowed pier", "Seen", "Heard"),
+        reworded("Racked pier", "supports:", "supports", "page_unported"),
+        reworded("Racked pier", f" supports: [[{TIDE}]]", "", "page_unported"),
+        reworded("Racked pier", "Seen", "Heard"),
     ],
     # Of equal lines only those without a name are counted, to tell one from another. The place of the last one changes
     # when the one before it gets a name.
