@@ -11203,6 +11203,17 @@ def _busy_write_intake(
         The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
         input once (`save_answer.busy_answer`). A committed covered save closes a kept row of the same call.
         """
+        look_up = _command_field(command, "look_up_first")
+        if look_up is None or not injected or not _is_receipt_vault_root(Path(injected[0])):
+            return _serve_found(command, injected, kwargs, proof)
+        with request_side.before_sending():
+            # Before the budget, the queue and the store: the read grows with the vault.
+            _look_up_first(look_up, command, injected, kwargs, _leaf_arguments(kwargs))
+            return _serve_found(command, injected, kwargs, proof)
+
+    def _serve_found(
+        command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], proof: _ResendCommit
+    ) -> Any:
         from . import save_answer, supersession_candidates
 
         admission = _answer_admission(command, injected, kwargs)
@@ -11582,6 +11593,58 @@ def _record_store_queue_refusal(command, kwargs, root, error, waited_seconds):
         targets=[str(root)],
         duration_ms=round(waited_seconds * 1000, 2),
     )
+
+
+def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
+    """Run the read that this write declares (`Command.look_up_first`) on the thread that sends it.
+
+    A refusal ends the write here, before it is timed, queued or sent, unless an earlier attempt of
+    the same write may have committed: the write then has a stored outcome to replay, and its leaf
+    gets the refusal only where it has none.
+    """
+    from . import write_intake
+    from .collection_store import runtime as store_runtime
+    from .commands import refusal_before_waiting
+    from .foreground_activity import foreground_scope
+    from .reserved_paths import reserved_preflight
+    from .vault_store import read
+
+    root = Path(injected[0])
+    if store_runtime.on_store_thread(root) or mutation_lock.current_thread_holds_boundary():
+        return
+    owed = look_up(root, arguments)
+    # The dispatcher answers what the arguments alone refuse.
+    if owed is None or reserved_preflight(command, arguments) or refusal_before_waiting(
+        command, root, arguments
+    ):
+        return
+    key, work = owed
+    earlier: bool | None = False
+    if (origin := replay_origin(command, injected, kwargs)) is not None:
+        store = get_manager().idempotency
+        if store.completed_terminal(origin.key, origin.digest) is not None:
+            return
+        earlier = store.earlier_attempt_committed(origin.key, origin.digest)
+    # A replay or a redeem of the intake keeps its claim under an identity of its own.
+    again = (earlier is not False or write_intake._REPLAY.get() is not None  # noqa: SLF001
+             or write_intake._REDEEM.get() is not None)  # noqa: SLF001
+    started = time.monotonic()
+    try:
+        # The snapshot that a list of the review queues reads.
+        with foreground_scope(root), read.request_snapshot(
+            root, catch_up=True, holder="review_decision"
+        ):
+            request_side.keep_sent(key, work())
+    except Exception as error:
+        if again:
+            request_side.keep_sent(key, error)
+            return
+        request_id = kwargs.get("mutation_request_id") or str(uuid.uuid4())
+        if isinstance(error, OpError):
+            error.details.setdefault("request_id", request_id)
+        _record_read_refusal(command, {**kwargs, "mutation_request_id": request_id}, root, error,
+                             time.monotonic() - started)
+        raise
 
 
 def _record_read_refusal(command, kwargs, root, error, waited_seconds):

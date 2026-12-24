@@ -1457,50 +1457,66 @@ def _refresh_required(ref: str) -> ValueError:
     )
 
 
+def refuse_list_on_store_thread(vault_root: Path) -> None:
+    """The list grows with the vault, and every save waits behind the store thread."""
+    from .collection_store import runtime
+
+    if runtime.on_store_thread(vault_root):
+        raise OpError(
+            "REVIEW_REFRESH_REQUIRED",
+            "The relation suggestion could not be looked up inside this save. Nothing was written.",
+            "Accept the suggestion in a call of its own, by its id. A plan step cannot look it up.",
+            details={"committed": False},
+        )
+
+
+def listed_item(vault_root: Path, ref: str) -> dict[str, Any]:
+    """The item of the bounded list that `ref` names. The read never runs on the store thread."""
+    _refuse_other_audiences(vault_root)
+    wanted = parse_relation_review_ref(ref)
+    refuse_list_on_store_thread(vault_root)
+    queue = build_queue(
+        vault_root,
+        limit_pages=_DEFAULT_LIMIT_PAGES,
+        limit_per_page=_DEFAULT_LIMIT_PER_PAGE,
+    )
+    if queue.get("status") == "available":
+        for group in queue.get("groups") or []:
+            for item in group.get("items") or []:
+                if str(item.get("review_id") or "") == wanted:
+                    return item
+    raise _refresh_required(ref)
+
+
 def resolve_candidate(
     vault_root: Path,
     ref: str,
     *,
     source_path: str | None = None,
 ) -> ResolvedCandidate:
-    """Resolve one current candidate from a hint or the bounded legacy prefix."""
+    """Resolve one current candidate on its page, or from the bounded list where no page is named.
+
+    With `source_path` it reads the candidate's two pages and their graph rows. The list is never
+    read on the store thread.
+    """
     _refuse_other_audiences(vault_root)
     vault_root = Path(vault_root)
     wanted = parse_relation_review_ref(ref)
     if source_path is None:
-        queue = build_queue(
-            vault_root,
-            limit_pages=_DEFAULT_LIMIT_PAGES,
-            limit_per_page=_DEFAULT_LIMIT_PER_PAGE,
+        item = listed_item(vault_root, ref)
+        if "options" in item:
+            # A generic candidate shows no relation, so its own candidate is generated again
+            # from its page; the queue item cannot rebuild the generic relation it hides.
+            return resolve_candidate(vault_root, ref, source_path=str(item.get("from") or ""))
+        return ResolvedCandidate(
+            review_id=str(item["review_id"]),
+            ref=str(item["ref"]),
+            fingerprint=str(item["fingerprint"]),
+            candidate={
+                key: item.get(key) for key in ("from", "to", "relation_type", "method", "evidence")
+            },
+            target_ref=str(item["target_ref"]),
         )
-        if queue.get("status") != "available":
-            raise _refresh_required(ref)
-        for group in queue.get("groups") or []:
-            for item in group.get("items") or []:
-                if str(item.get("review_id") or "") != wanted:
-                    continue
-                if "options" in item:
-                    # A generic candidate shows no relation, so its own candidate is generated again
-                    # from its page; the queue item cannot rebuild the generic relation it hides.
-                    return resolve_candidate(vault_root, ref, source_path=str(item.get("from") or ""))
-                candidate = {
-                    key: item.get(key)
-                    for key in (
-                        "from",
-                        "to",
-                        "relation_type",
-                        "method",
-                        "evidence",
-                    )
-                }
-                return ResolvedCandidate(
-                    review_id=str(item["review_id"]),
-                    ref=str(item["ref"]),
-                    fingerprint=str(item["fingerprint"]),
-                    candidate=candidate,
-                    target_ref=str(item["target_ref"]),
-                )
-        raise _refresh_required(ref)
 
     rel_path = epistemic_graph_module._page_rel(str(source_path or ""))
     if not epistemic_graph_module.EpistemicGraphIndex(vault_root).available():

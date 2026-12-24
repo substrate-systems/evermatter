@@ -10,6 +10,10 @@ own page. Any other id takes one look-up on the request thread, within the reque
 (`request_side`): the pages that were committed a moment ago (`due_state.check_newer_pages`), then a
 complete read of the review queues. The leaf checks the item's pages again before it records anything
 (`item_to_decide`).
+
+Accepting a relation suggestion is a save that the intake can queue, so its look-up cannot come back
+to the request thread. The thread that sends the save finds the suggestion's page first
+(`suggestion_look_up`), and the leaf checks that one suggestion on its page (`bind_suggestion`).
 """
 
 from __future__ import annotations
@@ -130,7 +134,7 @@ def _stale(item: str, current: str | None) -> OpError:
 
 
 def bind(
-    read: Callable[..., Any], *, item: str, modes: tuple[str, ...]
+    read: Callable[..., Any], *, vault_root: Path, item: str, modes: tuple[str, ...]
 ) -> dict[str, str]:
     """The `ref`, `expected_fingerprint` and `source_path` (a relation suggestion's page) that `item` stands for.
 
@@ -139,11 +143,12 @@ def bind(
     the id's head decides; a held head with another version is stale.
     """
     head = item.partition(".")[0]
+    unread: review_lookup.Unread | None = None
     for mode in modes:
         try:
             # `state="all"` lets a dismissed or snoozed item be found to reopen; a queue without
             # states ignores it.
-            with review_lookup.lookup():
+            with review_lookup.lookup() as seen:
                 reply = read(mode=mode, limit=_WHOLE, state="all")
         except (ValueError, OpError):
             # A queue this principal or vault cannot read holds no item to bind; the next one may.
@@ -155,11 +160,20 @@ def bind(
             )
         held = [row for row in _items(reply) if page_ids.part_head(str(row["ref"])) == head]
         if not held:
+            unread = unread or seen.unread
             continue
         if item_id(held[0]) != item:
             raise _stale(item, item_id(held[0]))
         return _bound(held[0])
+    if unread is not None:
+        raise _warming(vault_root, unread)
     raise _not_found(item)
+
+
+def _warming(vault_root: Path, unread: review_lookup.Unread | None) -> OpError:
+    refusal = attention.queues_warming(vault_root, unread)
+    refusal.details.setdefault("committed", False)
+    return refusal
 
 
 def _bound(row: Mapping[str, Any]) -> dict[str, str]:
@@ -318,10 +332,87 @@ def _by_reference(
 
 
 def _relation_candidate(vault_root: Path, ref: str) -> _Found:
-    found = relation_queue.resolve_candidate(vault_root, ref)
+    with review_lookup.lookup() as seen:
+        try:
+            # The leaf checks the suggestion on its page; a second read here could miss a page that
+            # another save changed since the list was read.
+            found = relation_queue.listed_item(vault_root, ref)
+        except ValueError:
+            if seen.unread is not None:
+                # A list that is cut or not ready proves no suggestion missing.
+                raise _warming(vault_root, seen.unread) from None
+            raise
     return _Found({
-        "ref": ref, "expected_fingerprint": found.fingerprint, "source_path": str(found.candidate["from"]),
+        "ref": ref,
+        "expected_fingerprint": str(found["fingerprint"]),
+        "source_path": str(found["from"]),
     })
+
+
+def _suggestion_key(vault_root: Path, named: str) -> tuple[str, str, str]:
+    return ("suggestion", str(vault_root), named)
+
+
+def suggestion_look_up(
+    vault_root: Path, read: Callable[..., Any], arguments: Mapping[str, Any]
+) -> tuple[Any, Callable[[], dict[str, str]]] | None:
+    """The key and the read that finds the suggestion an acceptance names without its page.
+
+    None where the call names the page, or where its leaf refuses it before any suggestion is found:
+    another audience learns nothing here, not even by the time that a read takes.
+    """
+    from .governance import egress
+
+    if arguments.get("operation") != "accept-relation":
+        return None
+    item, ref = arguments.get("item_id"), arguments.get("ref")
+    if item is not None:
+        guards = ("ref", "expected_hash", "expected_fingerprint")
+        if any(arguments.get(name) is not None for name in guards):
+            return None
+    elif arguments.get("path") or not relation_queue.is_relation_ref(ref or ""):
+        return None
+    named = ref if item is None else item
+    if not isinstance(named, str) or egress.owner_only_aggregate(vault_root) is not None:
+        return None
+
+    def work() -> dict[str, str]:
+        try:
+            with attention.whole_lookup(vault_root):
+                if item is None:
+                    return _relation_candidate(vault_root, named).bound
+                return bind(read, vault_root=vault_root, item=named, modes=RELATION_QUEUE_MODES)
+        except OpError as error:
+            error.details.setdefault("committed", False)
+            raise
+
+    return _suggestion_key(vault_root, named), work
+
+
+def suggestion_page(vault_root: Path, ref: Any) -> str | None:
+    """The page of the suggestion `ref`, where the thread that sent this save looked it up."""
+    held = request_side.sent(_suggestion_key(vault_root, ref)) if isinstance(ref, str) else None
+    return held["source_path"] if held is not None else None
+
+
+def bind_suggestion(vault_root: Path, read: Callable[..., Any], item: str) -> dict[str, str]:
+    """What an acceptance's `item` stands for, checked again now on the suggestion's own page.
+
+    A direct caller, which no thread looked up for, reads the list here.
+    """
+    from .governance import egress
+
+    if egress.owner_only_aggregate(vault_root) is not None:
+        raise _not_found(item)
+    held = request_side.sent(_suggestion_key(vault_root, item))
+    if held is None:
+        relation_queue.refuse_list_on_store_thread(vault_root)
+        return bind(read, vault_root=vault_root, item=item, modes=RELATION_QUEUE_MODES)
+    now = relation_queue.resolve_candidate(vault_root, held["ref"], source_path=held["source_path"])
+    current = item_id({"ref": now.ref, "fingerprint": now.fingerprint})
+    if current != item:
+        raise _stale(item, current)
+    return {**held, "expected_fingerprint": now.fingerprint}
 
 
 def bind_reference(vault_root: Path, arguments: dict[str, Any]) -> dict[str, Any]:

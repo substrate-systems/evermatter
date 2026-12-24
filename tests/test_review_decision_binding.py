@@ -35,6 +35,7 @@ from evermatter import (
     review_pass,
     review_state,
     upkeep,
+    vocabulary_application,
     vocabulary_review,
     writer_lease,
 )
@@ -545,6 +546,249 @@ def test_a_served_relation_suggestion_binds_by_its_listed_id(corpus, served) -> 
     with _budget(50):
         assert _dismiss(served.root, item["id"])["ref"] == item["ref"]
     assert not [group for group in _suggestions(served.root)["groups"] if group["path"] == source]
+
+
+# --- accepting a relation suggestion -------------------------------------------------------------
+
+
+def _suggested(root: Path, name: str = "5d1") -> dict:
+    """One listed suggestion between two pages, with a relation that it offers."""
+    source = f"{FOLDER}/linked-{name}.md"
+    text = _page(2).replace("5a1", name) + "\nSee [[seasonal-fare-scouting]] for the fares.\n"
+    _commit(root, source, text)
+    _until(lambda: source in {group["path"] for group in _suggestions(root)["groups"]})
+    group = next(group for group in _suggestions(root)["groups"] if group["path"] == source)
+    return {**group["items"][0], "content_hash": group["content_hash"]}
+
+
+def _accept(root: Path, item: dict, *, by: str = "id", **arguments) -> dict:
+    named = {"item_id": item["id"]} if by == "id" else {
+        "ref": item["ref"], "expected_fingerprint": item["fingerprint"], "expected_hash": item["content_hash"],
+    }
+    return call(
+        root, "connect_memory", operation="accept-relation", requested_relation=item["options"][0]["key"],
+        why="the page states the connection", **named, **arguments,
+    )
+
+
+def _text(root: Path, page: str) -> str:
+    with store_read.snapshot(root):
+        return bytes(store_read.owned_page(root, page).body).decode()
+
+
+def _filler(root: Path, count: int, name: str) -> None:
+    commit(root, puts=tuple(
+        write.PagePut(
+            f"{FOLDER}/{name}-{number}.md",
+            _page(1).replace("5a1", f"{name}{number:03x}").encode(),
+        ) for number in range(count)
+    ))
+
+
+@pytest.fixture
+def lists(monkeypatch) -> list[bool]:
+    """Whether each read of the relation list ran on the store thread."""
+    index, reads = relation_queue.epistemic_graph_module.EpistemicGraphIndex, []
+    real = index.relation_review_batch
+
+    def recorded(self, **kwargs):
+        reads.append(runtime.on_store_thread(self.vault_root))
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(index, "relation_review_batch", recorded)
+    return reads
+
+
+@pytest.mark.parametrize("by", ["id", "ref"])
+def test_another_save_finishes_while_an_acceptance_reads_the_list(corpus, served, lists, monkeypatch, by: str) -> None:
+    """The acceptance read the whole list on the store thread, and every other save waited behind it."""
+    item = _suggested(served.root)
+    lists.clear()
+    index = relation_queue.epistemic_graph_module.EpistemicGraphIndex
+    real, reading, go_on = index.relation_review_batch, threading.Event(), threading.Event()
+
+    def held(self, **kwargs):
+        listed = real(self, **kwargs)
+        reading.set()
+        assert go_on.wait(60)
+        return listed
+
+    monkeypatch.setattr(index, "relation_review_batch", held)
+    answers: list = []
+
+    def accept() -> None:
+        try:
+            answers.append(_accept(served.root, item, by=by))
+        except Exception as error:  # noqa: BLE001 - the test's own thread asserts on it
+            answers.append(error)
+
+    accepting = threading.Thread(target=accept)
+    accepting.start()
+    try:
+        assert reading.wait(30)
+        _commit(served.root, f"{FOLDER}/other.md", _page(2).replace("5a1", "5e1"))
+        # The leaf takes no suggestion while the graph trails a commit, with a page named or without.
+        _until(index(served.root).available)
+    finally:
+        go_on.set()
+        accepting.join(60)
+
+    assert isinstance(answers[0], dict), answers
+    assert lists and not any(lists)
+    assert "## Relations" in _text(served.root, item["from"])
+
+
+def test_the_pages_an_acceptance_reads_on_the_store_thread_do_not_grow(corpus, served, lists, monkeypatch) -> None:
+    """A read that grows with the vault on the store thread holds up each save longer every month."""
+    from evermatter import find
+
+    pages: list[str] = []
+    real = find._parse_page
+
+    def counted(path, *args, **kwargs):
+        if runtime.on_store_thread(served.root):
+            pages.append(str(path))
+        return real(path, *args, **kwargs)
+
+    counts = []
+    for size, name in ((20, "a"), (400, "b")):
+        _filler(served.root, size, name)
+        item = _suggested(served.root, f"5d{name}")
+        lists.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(find, "_parse_page", counted)
+            pages.clear()
+            _accept(served.root, item)
+            counts.append(len(pages))
+        assert lists and not any(lists)
+        assert "## Relations" in _text(served.root, item["from"])
+    assert counts[0] == counts[1] > 0
+
+
+@pytest.mark.parametrize("by", ["id", "ref"])
+def test_a_suggestion_that_changes_after_the_look_up_is_refused(corpus, served, monkeypatch, by: str) -> None:
+    """The look-up runs before the save's turn, so the leaf checks that one suggestion again."""
+    item = _suggested(served.root)
+    changed = _page(3).replace("5a1", "5d1") + "\nSee [[seasonal-fare-scouting]] for the new fares.\n"
+    keep = request_side.keep_sent
+
+    def keep_then_change(key, found):
+        keep(key, found)
+        _commit(served.root, item["from"], changed)
+
+    monkeypatch.setattr(request_side, "keep_sent", keep_then_change)
+    with pytest.raises((OpError, ValueError)) as refused:
+        _accept(served.root, item, by=by)
+
+    code = getattr(refused.value, "code", None) or str(refused.value).partition(":")[0]
+    assert code in {"STALE_ITEM", "REVIEW_ITEM_CHANGED"}
+    assert "## Relations" not in _text(served.root, item["from"])
+
+
+def test_an_id_on_no_list_is_refused_before_the_save_is_sent(corpus, served, monkeypatch, tmp_path) -> None:
+    """A wrong id took a turn on the store thread to learn what a read had already shown."""
+    _suggestions(served.root)
+    journal = tmp_path / "mutations.jsonl"
+    monkeypatch.setattr(mutation_journal, "journal_path", lambda: journal)
+    monkeypatch.setattr(
+        runtime.StoreServer, "call", lambda *_a, **_k: pytest.fail("the save was sent to the store thread")
+    )
+    with pytest.raises(OpError) as refused:
+        call(served.root, "connect_memory", operation="accept-relation", item_id="aaaaaaa.bbbb", why=WHY)
+    assert refused.value.code == "ITEM_NOT_FOUND"
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert [(row["error_code"], row["request_id"]) for row in rows] == [
+        ("ITEM_NOT_FOUND", refused.value.details["request_id"])
+    ]
+
+
+def test_a_repeated_acceptance_replays_without_a_read_of_the_list(corpus, served, lists) -> None:
+    """The accepted suggestion is on no list any more, so a look-up refuses the repeat."""
+    item = _suggested(served.root)
+    first = _accept(served.root, item, idempotency_key="one-acceptance")
+    lists.clear()
+    again = _accept(served.root, item, idempotency_key="one-acceptance")
+    assert again == {**first, "replayed": True}
+    assert lists == []
+
+
+def test_the_read_for_an_acceptance_is_not_part_of_its_answer_time(corpus, served, monkeypatch) -> None:
+    """A list that takes longer than a save may answer made each acceptance end busy."""
+    item = _suggested(served.root)
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "1000")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "3000")
+    index = relation_queue.epistemic_graph_module.EpistemicGraphIndex
+    real = index.relation_review_batch
+
+    def slow(self, **kwargs):
+        time.sleep(4)
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(index, "relation_review_batch", slow)
+    _accept(served.root, item)
+    assert "## Relations" in _text(served.root, item["from"])
+
+
+def test_the_list_is_never_read_on_the_store_thread(corpus, served, lists) -> None:
+    """A plan step names no page, and a save inside another save has no thread that reads for it."""
+    item = _suggested(served.root)
+    lists.clear()
+    server = runtime._SERVERS[served.root.resolve()]
+    for ask in (
+        lambda: relation_queue.resolve_candidate(served.root, item["ref"]),
+        lambda: commands._bind_connect_arguments(served.root, operation="accept-relation", item_id=item["id"]),
+    ):
+        with pytest.raises(OpError) as refused:
+            server.call(ask)
+        assert (refused.value.code, refused.value.details["committed"]) == ("REVIEW_REFRESH_REQUIRED", False)
+        assert "in a call of its own, by its id" in refused.value.remediation
+    assert lists == []
+
+
+def test_a_reviewed_vocabulary_choice_takes_the_same_look_up(corpus, served, lists) -> None:
+    """The binding of the reviewed choice read the whole list on the store thread a second time."""
+    item = _suggested(served.root)
+    arguments = {"operation": "accept-relation", "item_id": item["id"]}
+    lists.clear()
+    with request_side.before_sending():
+        key, work = commands._look_up_suggestion(served.root, arguments)
+        request_side.keep_sent(key, work())
+        bound = runtime._SERVERS[served.root.resolve()].call(
+            lambda: vocabulary_application._by_item_id(served.root, "connect_memory", arguments)
+        )
+    assert (bound["ref"], bound["expected_fingerprint"], bound["path"]) == (
+        item["ref"], item["fingerprint"], item["from"]
+    )
+    assert lists == [False]
+
+
+def test_an_acceptance_of_another_audience_answers_as_for_no_item(notes, monkeypatch) -> None:
+    """A look-up for another audience tells by its answer or its time that the suggestion exists."""
+    _withhold_notes_from(notes, "client-a")
+    monkeypatch.setattr(commands, "op_review_memory", lambda *_a, **_k: pytest.fail("a list was read"))
+    connect = next(c for c in commands.product_commands_for("mcp") if c.name == "connect_memory")
+    with request_scope(_audience("client-a")), pytest.raises(OpError) as refused:
+        writer_lease.invoke_command(
+            connect, notes, operation="accept-relation", item_id="aaaaaaa.bbbb", why=WHY
+        )
+    assert refused.value.code == "ITEM_NOT_FOUND"
+
+
+@pytest.mark.parametrize("by", ["id", "ref"])
+def test_an_acceptance_from_a_list_that_is_cut_is_not_called_missing(notes, monkeypatch, by: str) -> None:
+    """The suggestion can stand past the end of the list."""
+    cut = {"status": "available", "groups": [], "pages_truncated": True, "items_truncated": False}
+    monkeypatch.setattr(
+        relation_queue.epistemic_graph_module.EpistemicGraphIndex, "relation_review_batch", lambda *_a, **_k: dict(cut)
+    )
+    ref = relation_queue.relation_review_ref("a" * 24)
+    named = {"item_id": "aaaaaaa.bbbb"} if by == "id" else {
+        "ref": ref, "expected_hash": "b" * 64, "expected_fingerprint": "c" * 24,
+    }
+    with pytest.raises(OpError) as refused:
+        call(notes, "connect_memory", operation="accept-relation", why=WHY, **named)
+    assert (refused.value.code, refused.value.details["committed"]) == ("REVIEW_QUEUES_WARMING", False)
 
 
 def test_a_look_up_by_reference_has_the_time_of_one_by_id(notes, monkeypatch) -> None:

@@ -13,7 +13,9 @@ A result stays with its request, so the leaf can check it again before it commit
 that refuses ends the write on the request thread.
 
 A command that the save intake queues or receipts must not hand back: a caller that left during the first
-attempt has no request thread that runs the read.
+attempt has no request thread that runs the read. Such a command declares its read
+(`Command.look_up_first`), and the thread that sends the save runs it before the save is timed or
+queued (`before_sending`). For a queued save that is the worker that applies it.
 """
 
 from __future__ import annotations
@@ -57,6 +59,35 @@ class _Side:
 
 
 _SIDE: ContextVar[_Side | None] = ContextVar("evermatter_request_side", default=None)
+
+
+#: What the sending thread read for its write, by key. The store thread runs in a copy of its
+#: context.
+_SENT: ContextVar[dict[Any, Any] | None] = ContextVar("evermatter_request_sent", default=None)
+
+
+@contextmanager
+def before_sending() -> Iterator[None]:
+    """Hold what this thread reads for the write it sends next, until that write has answered."""
+    token = _SENT.set({})
+    try:
+        yield
+    finally:
+        _SENT.reset(token)
+
+
+def keep_sent(key: Any, result: Any) -> None:
+    """Hold `result` for the write. A refusal in its place is raised where the write asks for it."""
+    if (held := _SENT.get()) is not None:
+        held[key] = result
+
+
+def sent(key: Any) -> Any:
+    """What the sending thread read under `key`, or None where it read nothing."""
+    result = (_SENT.get() or {}).get(key)
+    if isinstance(result, Exception):
+        raise result
+    return result
 
 
 def off_store_thread(vault_root: Path, key: Any, work: Callable[[], Any]) -> Any:
