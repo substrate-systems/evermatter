@@ -1,7 +1,7 @@
 //! The Markdown files that the store does not own: a page outside the managed root, a file with a dot-named part,
 //! and every file of a collection layer. Python's title lookup counts them beside the stored pages, and proves them
-//! by a walk of the vault for each lookup (`semantic_contract._disk_page_census`). So does this one. The walk lists
-//! names only, and a file is read again only when its signature changed.
+//! by a walk of the vault for each lookup (`semantic_contract._disk_page_census`). So does this one, but it reads a
+//! folder again only after a change in it (`listing`), and a file only when its signature changed.
 //!
 //! The walk may list a file that Python leaves out, never the reverse: a file found here only stops the engine from
 //! answering, so one file too many costs a refusal and one too few would name the wrong page.
@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::fold;
+use crate::listing::{self, Read};
 use crate::protocol::Reason;
 use crate::read::{display_title, split_frontmatter};
 use crate::skill;
@@ -73,9 +74,12 @@ const TICK: Duration = Duration::from_secs(2);
 
 impl Rule<'_> {
     /// Whether a folder is the root of a collection layer (`structured_collections._portable_path_key`), or may be one.
-    fn layered(&self, folder: &str) -> bool {
-        let folder = fold::label_key(folder);
-        folder.is_none() || self.layers.iter().any(|layer| fold::label_key(layer) == folder)
+    fn layered(&self) -> impl Fn(&str) -> bool {
+        let layers: Vec<_> = self.layers.iter().map(|layer| fold::label_key(layer)).collect();
+        move |folder| {
+            let folder = fold::label_key(folder);
+            folder.is_none() || layers.contains(&folder)
+        }
     }
 
     /// Whether a file is certainly no captured text (`vault.in_append_only_tree` finds no tree).
@@ -97,10 +101,16 @@ pub struct Files {
 
 impl Files {
     pub fn list(rule: &Rule, deadline: Instant) -> Result<Files, Reason> {
+        let paths = listing::KEPT.walk(rule.root, deadline, |read| walk(rule, deadline, read))?;
         let before = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().unwrap_or_default();
         let mut found = Titles::new();
-        let walked = walk(rule, deadline, &before, &mut found);
-        if walked.is_err() {
+        let titled: Result<(), Reason> = paths.into_iter().try_for_each(|path| {
+            if let Some(kept) = title_of(rule, &path, before.get(&path), deadline)? {
+                found.insert(path, kept);
+            }
+            Ok(())
+        });
+        if titled.is_err() {
             // The next lookup goes on from what this one read before it had to stop.
             for (path, kept) in before.iter() {
                 found.entry(path.clone()).or_insert_with(|| kept.clone());
@@ -108,7 +118,7 @@ impl Files {
         }
         let kept = Arc::new(found);
         *KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(kept.clone());
-        walked.map(|()| Files { root: rule.root.to_owned(), kept })
+        titled.map(|()| Files { root: rule.root.to_owned(), kept })
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &str> {
@@ -170,38 +180,27 @@ pub fn stem_of(path: &str) -> &str {
     key_of(path).rsplit('/').next().unwrap_or_default()
 }
 
-fn walk(rule: &Rule, deadline: Instant, before: &Titles, found: &mut Titles) -> Result<(), Reason> {
+/// The path of each loose file. `read` gives the names in a folder.
+pub fn walk(rule: &Rule, deadline: Instant, read: Read) -> Result<Vec<String>, Reason> {
+    let layered = rule.layered();
+    let mut found = Vec::new();
     // Each folder to list, and whether every Markdown file in it is loose.
     let mut folders = vec![(String::new(), true)];
     while let Some((folder, loose)) = folders.pop() {
-        for entry in fs::read_dir(rule.root.join(&folder)).map_err(|_| Reason::NameUnresolved)? {
-            // At each name, for a vault can hold far more pictures than pages.
-            if Instant::now() >= deadline {
-                return Err(Reason::Deadline);
-            }
-            let entry = entry.map_err(|_| Reason::NameUnresolved)?;
-            let name = entry.file_name();
-            let name = name.to_str().ok_or(Reason::NameUnresolved)?;
-            let path = if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
-            let kind = entry.file_type().map_err(|_| Reason::NameUnresolved)?;
-            let outside = loose && !(folder.is_empty() && name == rule.managed);
-            if kind.is_dir() {
-                if !rule.skipped.iter().any(|skipped| skipped == name) {
-                    let loose = outside || name.starts_with('.') || rule.layered(&path);
-                    folders.push((path, loose));
-                }
-                continue;
-            }
-            // No walk of Python's follows a link.
-            if !kind.is_file() || !name.to_lowercase().ends_with(".md") || !(outside || name.starts_with('.')) {
-                continue;
-            }
-            if let Some(kept) = title_of(rule, &path, before.get(&path), deadline)? {
-                found.insert(path, kept);
-            }
+        if Instant::now() >= deadline {
+            return Err(Reason::Deadline);
         }
+        let names = read(&folder)?;
+        let path = |name: &str| if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
+        let outside = |name: &str| loose && !(folder.is_empty() && name == rule.managed);
+        for name in names.folders.iter().filter(|name| !rule.skipped.iter().any(|skipped| **skipped == ***name)) {
+            let path = path(name);
+            let loose = outside(name) || name.starts_with('.') || layered(&path);
+            folders.push((path, loose));
+        }
+        found.extend(names.pages.iter().filter(|name| outside(name) || name.starts_with('.')).map(|name| path(name)));
     }
-    Ok(())
+    Ok(found)
 }
 
 /// The file's title, read again only when its signature changed. None for a file that is gone.
@@ -413,12 +412,13 @@ mod tests {
         ] {
             assert_eq!(rule.authored(path), authored, "{path}");
         }
+        let is_layered = rule.layered();
         for (folder, layered) in [
             ("GROSSE Ablage/\u{fc}bersicht", true),
             ("Gro\u{df}e Ablage/U\u{308}bersicht", true),
             ("Gro\u{df}e Ablage/Notes", false),
         ] {
-            assert_eq!(rule.layered(folder), layered, "{folder}");
+            assert_eq!(is_layered(folder), layered, "{folder}");
         }
     }
 
