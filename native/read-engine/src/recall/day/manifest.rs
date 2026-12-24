@@ -23,7 +23,9 @@ const RECORDS: &str = "records";
 const DATES: &[&str] = &["date", "datetime"];
 const STATES: &[&str] = &["enum", "string"];
 const NOTES: &[&str] = &["string"];
-/// `_SUBJECT_MEASURE_TYPES`, `_SUBJECT_STATE_TYPES` and `NON_LINK_SCALAR_TYPES`.
+/// `_SUBJECT_MEASURE_TYPES`, `_SUBJECT_STATE_TYPES` and `NON_LINK_SCALAR_TYPES`. A recall serves no other value of a
+/// row, so the door takes each for a text of the collection's own (`read_door_recall.let_go`). A link would need the
+/// record of its page.
 const MEASURES: &[&str] = &["integer", "number"];
 const GROUPS: &[&str] = &["enum", "string", "boolean", "integer"];
 pub const SCALARS: &[&str] = &["string", "integer", "number", "boolean", "date", "datetime", "enum"];

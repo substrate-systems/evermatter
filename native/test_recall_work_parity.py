@@ -595,7 +595,9 @@ def test_a_page_that_is_served_brings_what_keeps_going_wrong_with_it(
         group("never-served", "Never served", 9, "2026-09-05"),
         group("not-served-either", "The ledger's own", 1, "2026-08-30", collection=path),
     ])
-    served = same_parts(vault_root, engine, tmp_path, packets, LAMP, (
+    # The ledger is served, and with it the group that is told of another page.
+    pages = LAMP | {f"{NOTES}/not-served-either.md": page("Not served either", "Nobody looked at it since.\n")}
+    served = same_parts(vault_root, engine, tmp_path, packets, pages, (
         "lantern oil mix",
         "How much beacon fuel did the night watch burn?",
         "What are the Cargo Sled constraints?",

@@ -261,7 +261,7 @@ The notice of failed saves SHALL be judged apart from the rest. When the first t
 
 Until Python has answered, the difference SHALL neither confirm nor clear a wrong reply. When Python cannot answer without the earlier map, the pair SHALL count as not compared, by a reason of its own. A page that the core's reply names, that Python's reply does not name, and that the release step did not let go SHALL count at once as a difference in what a caller may see. A name in the reply is of no page only when the reply itself shows that: the map and its parts by topic, and an entry for a project without the path of a page. Any other name SHALL count as a page.
 
-The second reads SHALL run after the caller has its reply, and one at a time. Between two of them for recalls that the core did not serve there SHALL be a pause that grows with the time that Python took. A recall that comes within the pause SHALL count as not compared. The second reads SHALL leave the maps that Python holds and builds for its callers as they were.
+The second reads SHALL run after the caller has its reply, and one at a time. Between two of them for recalls that the core did not serve there SHALL be a pause that grows with the time that Python took. A recall that comes within the pause SHALL wait for its turn and SHALL then be compared, and SHALL NOT hold up the second read of another command. The second reads SHALL leave the maps that Python holds and builds for its callers as they were.
 
 #### Scenario: A page was saved after the map was built
 
@@ -285,7 +285,7 @@ The second reads SHALL run after the caller has its reply, and one at a time. Be
 
 - **GIVEN** Python still serves an earlier map, and answered one recall of the comparison without it a moment ago
 - **WHEN** the next recall that the core did not serve differs from Python's
-- **THEN** Python is not asked again, and the read counts as not compared
+- **THEN** Python is asked again only after the pause, and the core's first reply is compared with that answer
 
 #### Scenario: The reply names a project without a page
 

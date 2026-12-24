@@ -542,9 +542,9 @@ def same_parts(
                     refused[turn] = served.reason
                     continue
                 assert served.records or not turn.strip(), (turn, "the reply names no page that the door could decide")
-                # The two blocks that the worker makes of its map, which can be an earlier one.
-                lets_go, mapped = read_door_recall.let_go(served), [served.reply.get(name) for name in ("map", "turn_slice")]
-                unplaced = [name for name in reply_judge.only_named(mapped, {}) if not lets_go(name)]
+                # Every name of the packet: one whose page the engine did not record is hidden for all that the door knows.
+                lets_go = read_door_recall.let_go(served)
+                unplaced = [name for name in reply_judge.only_named(served.reply, {}) if not lets_go(name)]
                 assert not unplaced, (turn, unplaced, "beside an earlier map of the worker's, these would count as hidden pages")
                 # The number by which a page read and a search name the store's state as well.
                 assert served.revision == committed(vault_root)

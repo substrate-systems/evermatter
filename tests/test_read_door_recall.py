@@ -419,10 +419,31 @@ def test_a_name_of_no_page_is_let_go_and_any_other_one_needs_the_record_of_its_p
     entries = [*map(anchor, ["project:harbour", *hidden]), anchor("project:quay", path="Knowledge Base/Notes/quay.md"),
                {"ref": "project:pier"}, {**anchor("project:dock"), "kind": "skill"}]
     lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
-        "served", {block: {"items": entries}}, records=[{"path": "Knowledge Base/Notes/new.md", "unit": NEW}]))
+        "served", None, {block: {"items": entries}}, records=[{"path": "Knowledge Base/Notes/new.md", "unit": NEW}]))
     others = [*hidden, "project:quay", "project:pier", "project:dock", "project:nowhere", "Harbour",
               *map(context_views.anchor_profile_ref, (HIDDEN, "project:quay"))]
     assert [name for name in (*no_page, *others) if lets_go(name)] == no_page
+
+
+@pytest.mark.parametrize(("block", "rows"), [("records", "rows"), ("subject_records", "newest")])
+def test_a_plain_value_of_a_row_leaves_with_its_collection(block, rows):
+    """Catches a right engine that loses the command after a save, because the owner of a collection named a field of
+    plain texts ``to``, and a page that leaves because a row spells it."""
+    ref, spelled = f"evermatter://memory/{FLEET}", ["Knowledge Base/Notes/other.md", HIDDEN, "[[Other]]"]
+    values = [{"to": text} for text in ("The far quay", *spelled)]
+    entry = {"collection": {"ref": ref}, "units": {"from": "nmi"}, rows: [{"ref": ref, "values": row} for row in values]}
+    named = ["The far quay", "nmi", *spelled, "The near quay"]
+    for path, unit, own in (("Knowledge Base/Records/fleet.md", FLEET, named[:2]), ("Knowledge Base/Notes/new.md", NEW, [])):
+        lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
+            "served", None, {block: {"entries": [entry]}}, records=[{"path": path, "unit": unit}]))
+        assert [name for name in named if lets_go(name)] == own
+
+
+def test_the_key_of_the_vaults_state_names_no_page():
+    """Catches a right engine that loses the command after each save, because the key of the newer state is in its reply
+    alone."""
+    generation = {"freshness_key": "pages 7", "shared_key": "Knowledge Base/Notes/other.md"}
+    assert reply_judge.only_named({"generation": generation}, {}) == ["Knowledge Base/Notes/other.md"]
 
 
 def test_a_project_without_a_page_waits_for_the_worker_without_its_earlier_map():
@@ -431,7 +452,7 @@ def test_a_project_without_a_page_waits_for_the_worker_without_its_earlier_map()
     engine["map"]["items"].append(anchor("project:harbour"))
     for reply, verdict in ((engine, "worker_behind"), (mapped(NEW), "differs")):
         lets_go = read_door_recall.let_go(read_engine_client.EngineReply(
-            "served", reply, records=[{"path": "Knowledge Base/Notes/new.md", "unit": NEW}]))
+            "served", None, reply, records=[{"path": "Knowledge Base/Notes/new.md", "unit": NEW}]))
         found = compare(mcp(packet()), mcp(engine), ([EARLIER], []), recall=True, lets_go=lets_go)
         assert (found.verdict, "governance" in found.classes) == (verdict, verdict == "differs")
 

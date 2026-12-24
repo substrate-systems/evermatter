@@ -59,9 +59,6 @@ LEAVE_SECONDS = STOP_SECONDS - 0.3
 
 #: How many replies wait for the worker's answer at most: the copies that the ingress sends at a time, and one sample.
 HELD_REPLIES = 9
-#: How long the worker may take over a map that it builds for a comparison before the next recall may ask for one, when
-#: nothing says that it is done.
-MAP_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -90,8 +87,6 @@ class Door:
         #: The replies that wait for their comparison, by the id of their copy: a served one until the worker was asked, and
         #: one that the worker answered from an earlier map until it was asked without that map.
         self._held: OrderedDict[str, Served] = OrderedDict()
-        #: From when on a shadowed recall may have the worker build a map again.
-        self._next_map = 0.0
         #: The copy of the last served reply that was wrong, until both sides have read once more.
         self.doubted: str | None = None
         #: The commands that this release's door leaves to the worker: where a served reply was wrong, and since when.
@@ -271,21 +266,6 @@ class Door:
         """The reply that is kept under this id, which leaves this door with it."""
         with self._lock:
             return self._held.pop(copy, None)
-
-    def may_have_a_map(self) -> bool:
-        """Whether the worker may build a map now for the comparison of a shadowed recall. After a save every recall could
-        ask for one, so they are made one at a time and with a pause between them (``read_door.SAMPLE_PAUSE``)."""
-        with self._lock:
-            now = time.monotonic()
-            if now < self._next_map:
-                return False
-            self._next_map = now + MAP_SECONDS
-            return True
-
-    def had_a_map(self, ms: float) -> None:
-        """Take how long the worker's answer without its earlier map took."""
-        with self._lock:
-            self._next_map = time.monotonic() + read_door.SAMPLE_PAUSE * ms / 1000
 
     def finished(self, attempt: read_door.Attempt, *, taken: bool) -> None:
         with self._lock:
@@ -480,8 +460,8 @@ class Gate:
         without the map, and the engine's first reply is judged by it: an engine that has caught up meanwhile cannot
         stand in for the one that answered. The notice of failed saves is judged apart. When the first two differed in
         it, the engine answers once more for that alone, so that both were asked twice. Only a commit since then puts a
-        new reply of the engine's in the place of the first. A shadowed recall that comes too soon after the last such
-        map stays not compared (``Door.may_have_a_map``).
+        new reply of the engine's in the place of the first. The ingress makes such a second read wait for its turn
+        (``read_door_ingress.MAP_PAUSE``), and the first reply waits here.
         """
         from . import media_brakes, read_door_serve, read_door_shadow, reply_judge, vault
 
@@ -513,8 +493,6 @@ class Gate:
         if held is not None:
             attempt, reply, before, took = held.attempt, held.reply, held.before, held.took
         worker = await rest()
-        if without_a_map and worker is not None:
-            DOOR.had_a_map(worker.ms)
         # What decides a release may move as well as the store does.
         moved = read_door_shadow.moved(before, read_door_shadow.moment(root), worker) or attempt.reason.endswith("_moved")
 
@@ -572,8 +550,6 @@ class Gate:
             if sampled:
                 DOOR.doubted = copy if wrong else None
             if behind:  # whatever else explains the difference as well
-                if not sampled and not DOOR.may_have_a_map():
-                    return False
                 DOOR.hold(copy, Served(attempt, reply, before, took, uneven))
             return bool(wrong) or compared is not None and read_door_shadow.asks_again(compared)
 

@@ -85,9 +85,6 @@ REPLY_BYTES = 2 * 1024 * 1024
 AGAIN = "again"
 #: How long the door may take to compare a shadowed read and to keep the result, once the worker's reply ended.
 SETTLE_SECONDS = 10.0
-#: How many times longer than the last one took the next read waits that the worker answers only for a comparison: a
-#: served one of its command, or one that needs a whole map. So they take at most a fiftieth of one worker thread.
-SAMPLE_PAUSE = 50
 
 #: The worker's status for a caller that proved no identity. Its request says nothing of any reader's use.
 NOT_LET_IN = (401, 403)

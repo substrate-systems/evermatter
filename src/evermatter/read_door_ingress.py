@@ -28,6 +28,10 @@ from . import read_door
 
 #: How many copies the door may hold at a time. A copy lasts as long as the worker takes to answer its request.
 COPIES = 8
+#: How many times longer than the last one took the next read waits that the worker answers only for a comparison: a
+#: served one of its command, or a shadowed recall, for which it may build a whole map. So the first take at most a
+#: fiftieth of one worker thread, and the second a tenth of it, only after a save.
+SAMPLE_PAUSE, MAP_PAUSE = 50, 10
 #: What a door does after so many deadlines in a row, or under memory pressure: it rests, and then it tries again.
 DEADLINES = 3
 REST_SECONDS = 600.0
@@ -221,6 +225,8 @@ class DoorUpstream:
         self._samples: Counter[str] = Counter()
         #: Held by the one second read that runs. The worker may build a map for it.
         self._repeating = asyncio.Lock()
+        #: Held by the shadowed recall whose second read is the next one, and from when on the worker may be asked for it.
+        self._recalling, self._next_recall = asyncio.Lock(), 0.0
 
     def advertise(
         self, routes: read_door.Routes | None, shadowed: read_door.Routes | None = None, release: str | None = None,
@@ -335,7 +341,7 @@ class DoorUpstream:
 
         def ended(_task: asyncio.Task[None]) -> None:
             now = time.monotonic()
-            self._sampling, self._next_sample[sample.command] = False, now + read_door.SAMPLE_PAUSE * (now - began)
+            self._sampling, self._next_sample[sample.command] = False, now + SAMPLE_PAUSE * (now - began)
 
         self._start(sample, scope, target, headers, ask_worker).add_done_callback(ended)
 
@@ -401,11 +407,23 @@ class DoorUpstream:
             said, _ = await asyncio.gather(self._carry(copy, request, headers), worker(), return_exceptions=True)
             return said
 
-        said = await (with_the_worker(copy) if copy.sampled else self._carry(copy, request, headers))
-        if said == read_door.AGAIN:
+        async def once_more() -> Copy:
             async with self._repeating:
-                await with_the_worker(
-                    Copy(copy.body, copy.command, None, self._missed, first=copy.id, sampled=copy.sampled))
+                repeat = Copy(copy.body, copy.command, None, self._missed, first=copy.id, sampled=copy.sampled)
+                await with_the_worker(repeat)
+                return repeat
+
+        said = await (with_the_worker(copy) if copy.sampled else self._carry(copy, request, headers))
+        if said != read_door.AGAIN:
+            return
+        if copy.sampled or copy.command != read_door.RECALL:
+            await once_more()
+            return
+        async with self._recalling:
+            await asyncio.sleep(self._next_recall - time.monotonic())
+            if self._shadows and not self._shadow_rests[copy.command].lasts():
+                took = (await once_more()).ms / 1000
+                self._next_recall = time.monotonic() + MAP_PAUSE * took
 
     async def _carry(
         self, copy: Copy, request: Callable[..., httpx.Request], headers: list[tuple[bytes, bytes]],
