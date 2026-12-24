@@ -81,7 +81,7 @@ A preview of a profile page SHALL return that proof beside the resulting lines a
 The preview SHALL also return a `next_action`: commit with the proof only after the owner confirms the resulting lines, or when the owner's latest message asked for that change.
 A page supersession whose predecessor or successor is a profile SHALL be refused at its first call, preview included, with the code `PROFILE_SUPERSESSION_REFUSED`. The refusal SHALL name `edit_note` for a change in place and `create_note` for a new profile.
 A commit with no proof, or with a proof that does not match the content it would write, SHALL be refused and change nothing. The refusal for missing proof SHALL carry the code `PROFILE_PREVIEW_REQUIRED` and name the preview as the remedy.
-A removal of a profile line has no preview of its own, so it SHALL be refused with the same code and name the `edit_note` preview as the route.
+A removal of a profile line SHALL preview and commit in the same way, through `remove_observation` with `preview=true` and then with `review`.
 Writes to other page types SHALL be unaffected.
 Editing a profile file directly in the vault SHALL need no preview. The next activation serves the edited lines.
 
@@ -109,3 +109,8 @@ Editing a profile file directly in the vault SHALL need no preview. The next act
 
 - **WHEN** an agent previews one change to the games profile and commits different content with that preview's proof
 - **THEN** the write is refused and the page is unchanged
+
+#### Scenario: A profile line is removed from its preview
+
+- **WHEN** an agent previews `remove_observation` on a line of the games profile and commits it with the returned proof after the owner confirms
+- **THEN** the preview changes nothing, and the commit removes that line only

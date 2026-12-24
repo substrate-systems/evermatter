@@ -2121,8 +2121,7 @@ def _is_profile(vault_root: Path, *page_types: object, basis: note_types.Basis |
 _PROFILE_PREVIEW_STEPS = {
     ("public", "edit"): (
         "preview this exact change first (preview=true), show the owner the resulting lines, then send the same "
-        "call with `review` set to the preview's `review_token`. To remove a line, preview an edit_note change "
-        "that deletes it."
+        "call with `review` set to the preview's `review_token`."
     ),
     ("grouped", "edit"): (
         "preview this exact change first (validate_only=true), show the owner the resulting lines, then send the "
@@ -2133,7 +2132,7 @@ _PROFILE_PREVIEW_STEPS = {
         'preview this exact observation first (operation="validate"), show the owner the resulting lines, '
         "then send the same call with `transition_token` set to the preview's `transition_token`."
     ),
-    # A supersede or an assess previews with `validate_only`; `operation="validate"` would preview another change.
+    # A supersede, an assess or a remove previews with `validate_only`; `operation="validate"` would preview another change.
     ("grouped", "observe_claim"): (
         "preview this exact observation first (validate_only=true), show the owner the resulting lines, "
         "then send the same call with `transition_token` set to the preview's `transition_token`."
@@ -2146,7 +2145,7 @@ _PROFILE_PREVIEW_STEPS = {
         "preview it first by sending the same operation and arguments to inspect_memory. "
         "Follow the preview's `next_action` for when to commit."
     ),
-    # An insert or a remove has no preview of its own.
+    # An insert has no preview of its own.
     ("grouped", "observe_other"): (
         "this observation has no preview of its own: preview the same change as an edit_memory change "
         "(validate_only=true), show the owner the resulting lines, then send that edit_memory call with "

@@ -278,3 +278,18 @@ def test_an_edit_spelled_back_for_the_agent_keeps_the_review_it_carried() -> Non
     })
 
     assert spelled is not None and spelled["review"] == "token-from-the-preview"
+
+
+def test_a_connected_agent_removes_a_profile_line_with_the_review_its_preview_returned(pages: Path, mcp) -> None:
+    """Defect: a removal was refused for want of a preview, and its preview was refused as one that does not exist."""
+    (line,) = _public(mcp, "read_page", page=PROFILE, part="units")["units"]
+    removal = {"note": PROFILE, "why": "the owner dropped it", "action": "remove_observation", "observation": line["id"]}
+    before = _bytes(pages, PROFILE)
+    assert _public(mcp, "edit_note", **removal)["error"]["code"] == "PROFILE_PREVIEW_REQUIRED"
+    preview = _public(mcp, "edit_note", **removal, preview=True)["semantic"]
+    assert preview["next_action"] == semantic_writes.PROFILE_PREVIEW_NEXT_ACTION
+    assert _bytes(pages, PROFILE) == before
+
+    _public(mcp, "edit_note", **removal, review=preview["review_token"])
+
+    assert b"Tactical cooperative play only." not in _bytes(pages, PROFILE)
