@@ -91,21 +91,26 @@ pub fn gather(
     let mut read: BTreeMap<&str, (&Source, Arc<Tally>)> = BTreeMap::new();
     for source in all.iter().filter(|source| !source.manifest.derived) {
         let manifest = &source.manifest;
+        // Whether the block can name the collection or count a row of it, so that the door decides its release.
+        let mut told = manifest.planning || manifest.follow_up.is_some();
         if !manifest.planning && manifest.follow_up.is_some() {
             reading.in_records.insert(manifest.title.clone());
         }
         // `date_index.effective`: a plan always has an index of dates, and another collection when it declares one.
-        if !manifest.planning && manifest.dated.is_none() {
-            continue;
-        }
-        if source.index.as_ref().is_some_and(|(ready, _)| *ready) {
+        let dated = manifest.planning || manifest.dated.is_some();
+        if dated && source.index.as_ref().is_some_and(|(ready, _)| *ready) {
             let tally = tally(source)?;
+            told |= tally.closed > 0 || tally.counts.iter().any(|count| *count > 0);
             add(&mut reading, source, &tally, rules);
             read.insert(&source.id, (source, tally));
-        } else {
+        } else if dated {
+            told = true;
             let causes = &rules.texts.causes;
             let cause = source.index.as_ref().and_then(|(_, cause)| causes.get(cause)).or_else(|| causes.get(UPGRADE));
             reading.warming.insert(format!("{} ({})", manifest.title, cause.ok_or(Reason::BadFrame)?));
+        }
+        if told {
+            reading.from.push((source.path.clone(), source.id.clone(), source.stamp.generation));
         }
     }
     let chosen = choose(read.iter().map(|(id, (_, tally))| (*id, &**tally)), rules.kept);
@@ -115,9 +120,7 @@ pub fn gather(
     }
     let mut names = HashMap::new();
     for (id, rows) in wanted {
-        let source = read[id].0;
-        name(source, &rows, &mut names)?;
-        reading.from.push((source.path.clone(), source.id.clone(), source.stamp.generation));
+        name(read[id].0, &rows, &mut names)?;
     }
     let shown = |(id, placed): &(&str, &Placed)| shown(read[id].0, placed, &names, day);
     reading.live = chosen.live.iter().map(shown).collect::<Result<_, _>>()?;
@@ -294,7 +297,7 @@ fn statuses(reader: &Reader, id: &str) -> Result<Vec<String>, Reason> {
     found
 }
 
-/// `agenda._RECORDS_UPCOMING` for one collection: the rows that a date in the days ahead can name, each by a seek.
+/// The rows of one collection that a date in the days ahead can name, each by a seek (`agenda._RECORDS_UPCOMING`).
 static UPCOMING: LazyLock<String> = LazyLock::new(|| {
     let kinds = [("date", "d"), ("datetime", "t")];
     let mut seeks = Vec::new();

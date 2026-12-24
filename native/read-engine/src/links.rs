@@ -11,7 +11,8 @@ use crate::fold::is_space;
 use crate::json::J;
 use crate::read;
 
-/// `context_refs.SCHEMES`. A store keeps a reference in the first one, and a row shows the last one.
+/// Each of `context_refs.SCHEMES` as it stands before a reference. A store keeps a reference with the first one, and a
+/// row shows the last one.
 pub(crate) const SCHEMES: [&str; 2] = ["exomem://", "evermatter://"];
 /// `memory_refs.NAMESPACE`.
 const PAGE: &str = "memory/";

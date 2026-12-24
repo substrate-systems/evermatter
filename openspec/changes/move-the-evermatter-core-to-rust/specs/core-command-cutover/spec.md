@@ -43,9 +43,9 @@ A command SHALL switch to the core only after its results match Python's. The co
 ### Requirement: A read command needs three results to switch
 
 A read command SHALL have three results with the core that will serve:
-- Every case of the conformance corpus that the core answers is equal. The baseline names every other case, and that list may only shrink.
-- At least 1,000 comparisons, from the shadow and a replay on a copy of the service's store, are 99.9% equal and hold no blocking difference.
-- The shadow ran on the service over one night and one restart and names nothing against the switch but too few comparisons. The latency row is met.
+- Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
+- At least 1,000 comparisons of at least 100 different requests, from the shadow and a replay on a copy of the store, are 99.9% equal with no blocking difference.
+- The shadow ran on the service over one night and one restart and names no reason but too few comparisons or different requests. The latency row is met.
 
 #### Scenario: The corpus alone is equal
 
@@ -54,17 +54,89 @@ A read command SHALL have three results with the core that will serve:
 
 ### Requirement: A service switches on its own evidence
 
-A switch SHALL belong to one service and rest on that service's own evidence. Every release SHALL ship it `off`. Before the first switch, the service SHALL also compare a sample of the replies that the core has served with Python's, so that every later release is judged on live requests.
+A switch SHALL belong to one service and rest on that service's own evidence. Every release SHALL ship it `off`.
 
 #### Scenario: The evidence comes from another service
 
 - **WHEN** one service has all three results for a command, and another service has none
 - **THEN** only the first may switch, and the default of the next release stays `off`
 
+### Requirement: A sample of what the core serves is compared
+
+While a read command is `on`, the service SHALL compare a sample of the replies that the core served with Python's. The rules and counts of the shadow SHALL decide, and the sample SHALL rest as the shadow does. A comparison SHALL begin after the reply left, and its number and time SHALL be bounded. A difference that forbids a switch SHALL show in the status and the log. The core SHALL serve no reply while the part of the service that takes the sample, or keeps the reply for it, is missing.
+
+#### Scenario: The core goes wrong while it serves
+
+- **WHEN** a release of the core serves replies with another body than Python's, and the command is `on`
+- **THEN** a sampled reply counts as a difference, and the status names the command and the class of the difference
+- **AND** no caller has waited for that
+
+#### Scenario: One part of the service is of an earlier release
+
+- **WHEN** a command is `on`, and an upgrade or a rollback leaves either the service's launcher or the core's door at a release that takes no sample
+- **THEN** Python answers every read, and the core serves none
+- **AND** the status gives that reason, and says to refresh the launcher when it is the older part
+
+#### Scenario: A save comes between the two replies
+
+- **WHEN** the store changes after the core has served a reply and before Python has read, and again while both read once more
+- **THEN** the pair counts as not compared and not as a difference
+
+#### Scenario: The machine is short of memory
+
+- **WHEN** the service has too little memory for a comparison
+- **THEN** the core goes on to serve, and no comparison runs until the rest is over
+
+### Requirement: A command goes back to Python once a served reply is proven wrong
+
+When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if the first pair differed without a move to explain it and the second one differs in what a caller may see. A move explains no difference in what a caller may see. No other result SHALL do so.
+
+#### Scenario: A second read confirms the difference
+
+- **WHEN** a served reply differs in a class that forbids a switch, and both sides read once more at an unmoved store and differ again
+- **THEN** Python answers every later read of that command, and no read tries the core
+- **AND** the status and the log name the command, the class and the time, and nothing of a reply
+- **AND** the core still serves the other command
+
+#### Scenario: A second read does not confirm the difference
+
+- **WHEN** the second replies are equal, Python does not answer in time, or the store moves again and the replies do not differ in what a caller may see
+- **THEN** the core goes on to serve the command, and a difference that was found once still counts
+
+#### Scenario: The core shows twice what a caller may not see
+
+- **WHEN** the served reply and the core's second reply both hold a page that Python's hide from the caller, and the store moves during both reads
+- **THEN** Python answers every later read of that command
+
+### Requirement: Only another release or the owner brings a withdrawn command back
+
+A command that went back to Python because of a confirmed difference SHALL stay there for the rest of the release, or until the service's owner clears it. The owner SHALL be able to give a command back to Python in the same way, without a restart of the service, and SHALL be told when a restart of the core's door would undo that. A restart of the core's door SHALL NOT bring it back. When the door cannot read which commands these are, Python SHALL answer every command.
+
+#### Scenario: The door starts again
+
+- **WHEN** Python answers a command because of a confirmed difference, and the core's door ends and starts again in the same release
+- **THEN** Python still answers that command, and the status still names the class and the time
+
+#### Scenario: The owner sees a wrong reply first
+
+- **WHEN** a command is `on` and the service's owner gives it back to Python
+- **THEN** Python answers every later read of that command without a restart of the service, also after the core's door starts again
+- **AND** the status says that the owner asked for it, and since when
+
+#### Scenario: Another release or the owner brings the command back
+
+- **WHEN** Python answers a command because of a confirmed difference, and another release starts or the service's owner clears it
+- **THEN** the core serves the command again, and its replies are compared as before
+
+#### Scenario: Nobody can tell what was proven wrong
+
+- **WHEN** the core's door starts and cannot read the store that keeps the confirmed differences
+- **THEN** Python answers every command, and the status gives that reason
+
 ### Requirement: The status names every reason that forbids a switch
 
 The shadow's status SHALL name every reason that forbids a command's switch, and SHALL do so for the running release apart, which decides:
-- a difference in what a caller may see or in what a reply says, a failed save that only one reply tells of, and any other class of difference that the repository does not explain;
+- a difference in what a caller may see or in what a reply says, a failed save that the two replies tell of differently, and any other class of difference that the repository does not explain;
 - fewer than 1,000 comparisons or 100 different requests, or less than 99.9% equal;
 - more than one in ten of the reads that the core answered without a comparison.
 
@@ -91,7 +163,7 @@ The shadow's status SHALL name every reason that forbids a command's switch, and
 
 ### Requirement: A commit between two reads is no difference
 
-When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same holds when only one of them tells of a failed save. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
+When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same holds when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
 
 #### Scenario: The store changes between the two reads
 
@@ -123,7 +195,7 @@ While a read command is `on`, the core's reply SHALL leave only after the gate s
 
 - **WHEN** the owner reads a page while page reads are `on`
 - **THEN** the receipt commits before the reply leaves
-- **AND** Python never receives the request
+- **AND** Python receives the request at most later, for a comparison that no caller waits for
 
 #### Scenario: The writer changes during a read
 
@@ -132,7 +204,7 @@ While a read command is `on`, the core's reply SHALL leave only after the gate s
 
 ### Requirement: Python answers when the core does not
 
-While a read command is `on`, Python SHALL answer each request that the core cannot answer, answers late, or gets while it is gone or of another release than the service. The wait before Python starts SHALL have a fixed bound. A request that Python has received SHALL NOT be sent again. A restart with the switch at `off` SHALL bring every request back to Python.
+While a read command is `on`, Python SHALL answer each request that the core cannot answer, answers late, or gets while it is gone or of another release than the service. The wait before Python starts SHALL have a fixed bound. A request that Python has received for its caller SHALL NOT be sent again. A restart with the switch at `off` SHALL bring every request back to Python.
 
 #### Scenario: The core hangs
 
@@ -150,6 +222,21 @@ While a read command is `on`, Python SHALL answer each request that the core can
 
 - **WHEN** the switch goes from `on` to `off` and the service restarts
 - **THEN** Python answers every request, and the store needs no step for it
+
+### Requirement: A core that is late again and again rests
+
+While a read command is `on`, repeated deadlines SHALL begin a rest of that command, by the same rule as in shadow. During the rest Python SHALL answer the command's reads without a wait for the core, and the status SHALL name the rest and its end. After the rest one read SHALL try the core while Python answers all others. That read's end SHALL decide whether the next rest begins.
+
+#### Scenario: An engine is out of time
+
+- **WHEN** three reads of a command in a row get no answer of the core in time
+- **THEN** Python answers the next reads of that command at once, and the status counts them and names the end of the rest
+- **AND** the reads of another command still go to the core
+
+#### Scenario: The engine is quick again
+
+- **WHEN** the rest is over and the read that tries the core gets its answer in time
+- **THEN** the core serves the command's reads again, without a restart or a setting
 
 ### Requirement: A shadowed read costs its caller nothing
 
@@ -200,14 +287,58 @@ Until Python's core paths retire, a setting SHALL bring back Python's implementa
 - **WHEN** the core is the listener, retirement has no approval, and the setting goes back to Python
 - **THEN** Python's listener takes the requests after a restart, and its filter checks every reply
 
+### Requirement: Each release fetches the core of its own version
+
+On a platform that has a build, every install and every upgrade SHALL put the core of exactly its own release into that release's folder, without a build. It SHALL take only a package that the index names as published by this repository's release workflow, with the hash that the index gives. The core SHALL name the same release before the service can find it. The step SHALL start nothing and SHALL change no setting.
+
+#### Scenario: The core cannot be fetched
+
+- **WHEN** the index does not answer, or has no core of this release for this processor
+- **THEN** the install or the upgrade ends as it would without this step
+- **AND** Python serves every command, and the status names the reason
+
+#### Scenario: Somebody else published the package
+
+- **WHEN** the index names another publisher for the core of this release, or none
+- **THEN** the release gets no core, and the status names that reason
+
+#### Scenario: The core names another release
+
+- **WHEN** the fetched program does not start, or names another release than the service
+- **THEN** the service never finds it, and the status names that reason
+
+### Requirement: A failed fetch costs no core that works
+
+A core that is there SHALL stay until another one can take its place, unless it names another release. In one environment one fetch SHALL run at a time, and it SHALL delete no file of another one.
+
+#### Scenario: A core that is there does not say its version
+
+- **WHEN** the step runs again, the core that is there does not answer in time, and the index does not answer either
+- **THEN** that core stays in its place
+
+#### Scenario: Two fetches at once
+
+- **WHEN** an upgrade and a run by hand fetch the core of the same release at the same time
+- **THEN** the second one waits for the first and keeps what it brought
+
+### Requirement: A core that comes after the upgrade starts by itself
+
+While the owner's settings let a core run and the release has none, the service SHALL try to fetch it again, a bounded number of times. It SHALL start the core as soon as it is there, without a restart.
+
+#### Scenario: The core's package comes after the upgrade
+
+- **WHEN** a release is installed before the index has its core, and the owner's settings let a core run
+- **THEN** Python serves every command until the service has fetched the core, and then the core starts
+- **AND** nobody restarts the service or runs a command for that
+
 ### Requirement: No release and no install depends on the core's package
 
 The core's program SHALL ship in a package of its own, at the version of the main package. A build or a publication of that package that fails SHALL NOT delay or fail the main package, the images or the registry entry. No install or upgrade SHALL need it. The service SHALL run only the program in the folder of its own release, and SHALL import nothing from that folder. A later publication for the same release SHALL use the wheels that the first one built.
 
 #### Scenario: A release has no core beside it
 
-- **WHEN** an install or an upgrade finishes, and nobody has put the core of that release into its folder
-- **THEN** Python serves every command, and the status says that the core is not installed
+- **WHEN** an install or an upgrade finishes without the core of its release
+- **THEN** Python serves every command, and the status says that the core is absent and why
 - **AND** the service does not use the core of an earlier release
 
 #### Scenario: The index refuses the first upload

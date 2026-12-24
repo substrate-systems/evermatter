@@ -269,6 +269,43 @@ def test_a_queued_create_note_answer_names_the_note_by_the_title_the_caller_gave
     _wait_for_state(vault, second["queued_write"]["ref"], "applied")
 
 
+def test_a_queued_note_that_needs_a_vocabulary_decision_fails_with_its_text_and_the_question(
+    vault: Path, managers, drainer
+) -> None:
+    """Defect: the queue settled such a note as applied, dropped its text and never told anybody."""
+    registry = vault / "Knowledge Base" / "_Schema" / "source-taxonomy.yaml"
+    registry.parent.mkdir(exist_ok=True)
+    registry.write_text(
+        "domains:\n  development:\n    description: Software engineering practice and delivery work\n", encoding="utf-8")
+    kwargs = {
+        "note_type": "experiment", "title": "Queued kiln trial", "domain": "software-engineering",
+        "started": "2026-01-02", "duration": "1 day", "hypothesis": "A slower ramp cracks fewer mugs.",
+        "content": "# Queued kiln trial\n\n## Observations\n\n- [result] A slower ramp cracked fewer mugs #kiln\n",
+        "relation_review_reason": "No honest relation exists in the isolated fixture.", "suggestions": False,
+    }
+    _writer, holder = managers
+    with _Hold(holder, vault):
+        # A save behind an earlier one is queued before the note is read, so the question comes up in the replay.
+        _send(_command("remember"), vault, _remember_kwargs(vault, 1))
+        ref = _send(_command("remember"), vault, kwargs)["queued_write"]["ref"]
+    failed = _wait_for_state(vault, ref, "failed")
+    assert failed["error"]["code"] == "VOCABULARY_DECISION_REQUIRED"
+    assert failed["error"]["vocabulary_preparation"]["candidates"][0]["canonical"] == "development"
+    assert failed["error"]["vocabulary_preparation"]["evidence_fingerprint"]
+    assert failed["arguments"]["content"] == kwargs["content"]
+    assert _pages_titled(vault, "Queued kiln trial") == []
+    assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
+
+
+def test_a_save_whose_new_term_was_put_off_is_not_told_to_use_choices_that_its_answer_lacks() -> None:
+    refusal = write_intake._awaits_vocabulary_decision({
+        "mutated": False, "vocabulary_decision": "deferred",
+        "vocabulary_preparation": {"family": "domain", "requested": "kilns"},
+    })
+    assert "was put off" in refusal["message"]
+    assert "candidates" not in refusal["remediation"] and "evidence_fingerprint" not in refusal["remediation"]
+
+
 def test_a_stop_during_a_replay_that_waits_on_a_busy_boundary_ends_promptly_and_loses_nothing(
     vault: Path, managers, drainer
 ) -> None:

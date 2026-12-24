@@ -68,6 +68,8 @@ _HOOK_SPECS = (
     ("evermatter_capture_nudge.py", "evermatter-capture-nudge.sh", "Stop"),
     ("evermatter_retrieve_nudge.py", "evermatter-retrieve-nudge.sh", "UserPromptSubmit"),
 )
+# The Claude wrappers of the nudge and continuation hooks start this file, which loads the hook from compiled code.
+_START_SCRIPT = "evermatter_hook_start.py"
 _CONTINUATION_SCRIPT = "evermatter_continuation_checkpoint.py"
 _LOCAL_CREDENTIAL_SCRIPT = "evermatter_local_credentials.py"
 _CONTINUATION_WRAPPER = "evermatter-continuation-checkpoint.sh"
@@ -922,6 +924,8 @@ def _script_status(hook_dir: Path, script: str, wrapper: str) -> dict:
     names = (script, wrapper)
     if any(script == spec[0] for spec in _HOOK_SPECS):
         names += (_LOCAL_CREDENTIAL_SCRIPT,)
+    if script != _TOOL_RESULT_SCRIPT:
+        names += (_START_SCRIPT,)
     for name in names:
         src = _HOOK_DIR_SRC / name
         dst = hook_dir / name
@@ -2187,6 +2191,7 @@ def install_hook(
     if specs is _HOOK_SPECS:
         bundled.update(
             {
+                _START_SCRIPT,
                 _CONTINUATION_SCRIPT,
                 _CONTINUATION_WRAPPER,
                 _LOCAL_CREDENTIAL_SCRIPT,
@@ -2265,6 +2270,8 @@ def install_hook(
         os.close(hook_fd)
 
     installed: list[dict] = []
+    if specs is _HOOK_SPECS:
+        _deploy_file(_HOOK_DIR_SRC / _START_SCRIPT, hook_dir / _START_SCRIPT)  # before the wrappers that start it
     for py_name, sh_name, event in source_specs:
         _deploy_file(_HOOK_DIR_SRC / py_name, hook_dir / py_name)
         _deploy_file(_HOOK_DIR_SRC / sh_name, hook_dir / sh_name)
@@ -2777,6 +2784,7 @@ def read_last_upgrade_refresh(home: Path | None = None) -> dict | None:
 # The file names this build deploys under `specs is _HOOK_SPECS`.
 _CURRENT_DEPLOYED_NAMES = (
     *(name for py_name, sh_name, _event in _HOOK_SPECS for name in (py_name, sh_name)),
+    _START_SCRIPT,
     _CONTINUATION_SCRIPT,
     _CONTINUATION_WRAPPER,
     _LOCAL_CREDENTIAL_SCRIPT,

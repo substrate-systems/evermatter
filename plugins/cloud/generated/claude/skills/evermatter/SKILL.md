@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s memory and knowledge (Evermatter). Use it when a turn touches the user''s own life or work: people they know, health, home, equipment, purchases, accounts, money, travel, plans, projects and past decisions, even mid-chat or in general terms. Before you recommend, ask the user for a fact, or write about one of these, load memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. Recall before drafting anything the user will send as themselves, even a one-line text (a message, reply, email or post in their name, any language): their voice and the people involved live in memory. The engagement level a tool reports wins: at off, search memory only when asked. Also for KB, vault, Obsidian or notes (save, log, compile, "interesting, save it", "what did I conclude"), capture as allowed. A general question about nothing of the user''s own needs no recall; a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 0.259.0
+  skill_contract: 0.259.2
   version: "0.32.0"
 ---
 
@@ -14,8 +14,8 @@ MCP calls use the typed tools shown by discovery; each takes its own fields.
 for the arguments and one example. REST and CLI calls keep their grouped command
 selectors. Keep file attachments in the top-level `files` field. Keep a proof file the user
 shares (a label, receipt, invoice or warranty) as Evidence in the turn it arrives: the file
-itself, never only a transcription. With no file handle, call
-`upload_files(lane="evidence", scope=..., category=...)` and give the user its `page` link.
+itself, never only a transcription. With no file handle, this
+plugin cannot send the file: [upload block](references/upload-block.md) says how it is kept.
 
 Evermatter is the connector/MCP; the managed root is the governed layer of a
 markdown vault (Obsidian optional). Paths in this skill and its references are relative
@@ -85,7 +85,7 @@ If a required reference cannot be read, do not improvise a mutation whose rules 
 | Ordinary recall | `recall_context` for a turn with no prior context, then `search_memory` and `read_page`; `inspect_memory` for structure | The short recall loop below suffices |
 | Filtered/unit/media recall, unresolved identities, dataset rows, or retrieval diagnostics | `search_memory`, `read_page` (`part="units"` lists unit ids), `inspect_memory` (`connections.*`, `media.*`, `dataset.query`) | [recall](references/recall.md) |
 | Capture/compile/edit a conclusion or entity, connect or supersede knowledge | `create_note`, `add_observation`, `edit_note`, `supersede_note`, `save_source`, `inspect_memory` and `manage_memory` (`connections.*`) | [writing](references/writing.md); [mutation results](references/mutation-results.md) before any mutation |
-| Preserve or retrieve original files, process media | `save_source`, `save_evidence`, `upload_files`, `cancel_uploads`, `download_files`, `inspect_memory` and `manage_memory` (`media.*`) | [tools](references/tools.md); [upload block](references/upload-block.md) to send a file; [mutation results](references/mutation-results.md) before any mutation |
+| Preserve or retrieve original files, process media | `save_source`, `save_evidence`, `observe_transfer`, `download_files`, `inspect_memory` and `manage_memory` (`media.*`) | [tools](references/tools.md); [upload block](references/upload-block.md) for a file with no file handle; [mutation results](references/mutation-results.md) before any mutation |
 | Save intent or observed events; interpret an ambiguous action | `query_plan_items`, `add_plan_item`, `edit_plan_item`, `query_records`, `add_record`, `edit_record`, `inspect_memory` | [Planning and Records](references/planning-records.md); [mutation results](references/mutation-results.md) before any mutation |
 | Record what a conversation worked on, decided and left open | `save_episode`, `inspect_memory` (`episodes.*`) | [engagement](references/engagement.md); [mutation results](references/mutation-results.md) before any mutation |
 | Learn from a context miss or source-backed feedback | Existing recall and governed write tools | [context learning](references/context-learning.md) |
@@ -296,12 +296,6 @@ and put the current task in `conversation.focus`. Reuse relevant held material;
 memory replies alone do not justify another refresh. A `next_action` that says recall
 ran out of time asks for one refresh: make the call it gives, then use `search_memory`
 if that is cut too. Refresh grants no write authority. See [recall](references/recall.md) for qualification and client limits.
-
-When a configured native hook reports a checkpoint controller, associate a bounded
-refresh through its content-free declaration, then end that association after the
-read group. New declarations keep the scope's cumulative totals. Ordinary reads
-after end and governed writes remain available. Native correlation does not prove
-human origin; honor the reported coverage and unavailable states.
 
 Only when needed to resolve the current subject in a long thread or attachments, also pass `conversation`: relevant `focus` (including attachment names) and `refs`; keep `turn` to the current request and never send full history.
 

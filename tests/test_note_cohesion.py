@@ -21,6 +21,8 @@ from evermatter import (
     mutation_terminal,
     note_cohesion,
     operation_entries,
+    public_tools,
+    request_budget,
     review_ids,
     review_state,
     writer_lease,
@@ -210,11 +212,75 @@ def test_the_spelled_keep_whole_call_reads_only_its_own_page(vault: Path) -> Non
     assert opened <= {PAGE}
 
 
+def _decide(vault: Path, review_item: str) -> dict:
+    """The decision as the public tool translates it, so its one identifier field is tested."""
+    name, arguments = public_tools._decide_review_item(
+        {"review_item": review_item, "decision": "dismiss",
+         "why": "intentional: the page answers one question, the fare timing rules"},
+        None,
+    )
+    return writer_lease.invoke_command(_command(name), vault, **arguments)
+
+
+@pytest.mark.parametrize("handed_out", ["id", "ref"])
+@pytest.mark.parametrize("projected", [False, True])
+def test_every_handle_of_the_question_takes_the_answer(
+    vault: Path, handed_out: str, projected: bool
+) -> None:
+    """A new vault holds no due-state projection until a read builds it, and no listing shows this
+    family. A binder that knows only those two refuses each handle that the save just gave out."""
+    _put(vault, PAGE, _page(13))
+    if projected:
+        due_state.reconcile(vault, today=TODAY)
+    asked = _grow_by_one(vault, 14)["structure_suggestion"]
+
+    _decide(vault, asked[handed_out])
+
+    assert "structure_suggestion" not in _grow_by_one(vault, 15)
+
+
+def test_an_id_from_an_earlier_step_names_the_current_one(vault: Path) -> None:
+    """The page grew into the next step after the question. Without the current id the refusal
+    sends the agent to a listing that never shows this family."""
+    _put(vault, PAGE, _page(8))
+    asked = _grow_by_one(vault, 9)["structure_suggestion"]
+    _put(vault, PAGE, _page(13))
+    now = _grow_by_one(vault, 14)["structure_suggestion"]
+
+    with pytest.raises(OpError) as stale:
+        _decide(vault, asked["id"])
+
+    assert stale.value.code == "STALE_ITEM"
+    assert stale.value.details["current_id"] == now["id"]
+
+
+def test_an_answer_whose_search_the_deadline_cut_asks_for_a_retry(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search that ran out of time has not seen every item. Calling the item missing is untrue,
+    and the agent then drops an answer that a second try records."""
+    _put(vault, PAGE, _page(13))
+    asked = _grow_by_one(vault, 14)["structure_suggestion"]
+    check = audit_module._check_note_cohesion
+
+    def cut_the_audit(*args, **kwargs):
+        request_budget.current().deadline = 0.0
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr(audit_module, "_check_note_cohesion", cut_the_audit)
+    with request_budget.window(50), pytest.raises(OpError) as refused:
+        _decide(vault, asked["id"])
+    assert refused.value.code == "REVIEW_QUEUES_WARMING"
+
+    monkeypatch.setattr(audit_module, "_check_note_cohesion", check)
+    _decide(vault, asked["id"])
+
+
 def test_a_restricted_caller_cannot_tell_a_withheld_page_id_from_no_id(vault: Path) -> None:
     """The stored entries are the owner's. A binder that answers every caller from them refuses
     the id of a withheld page differently from an id that does not exist. That difference tells
     a restricted caller that the page holds an open question."""
-    withheld = "Knowledge Base/Notes/Insights/withheld-fare-rules.md"
+    withheld = "Knowledge Base/Notes/Insights/Withheld fare rules.md"
     _put(vault, withheld, _page(13, page_type="insight"))
     due_state.reconcile(vault, today=TODAY)
     asked = _grow_by_one(vault, 14, page=withheld)["structure_suggestion"]
@@ -226,7 +292,7 @@ def test_a_restricted_caller_cannot_tell_a_withheld_page_id_from_no_id(vault: Pa
         with pytest.raises(OpError) as no_such_id:
             _keep_whole(vault, {"id": "aaaaaaa.bbbb"})
 
-    assert withheld_id.value.code == no_such_id.value.code
+    assert withheld_id.value.code == no_such_id.value.code == "ITEM_NOT_FOUND"
 
 
 @pytest.mark.parametrize("status", ["superseded", "dropped"])

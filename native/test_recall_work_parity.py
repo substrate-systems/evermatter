@@ -34,6 +34,7 @@ from test_recall_parity import (  # noqa: E402, F401
     engine_recall,
     ledger,
     packets,
+    places,
     register,
     same_parts,
 )
@@ -282,6 +283,53 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
     assert {tuple(lead["origins"]) for lead in leads} == {("turn",), ("focus",), ("turn", "focus")}
 
 
+#: A lead with five typed relations, all that a lead lists. The first of their lines names one page more, and so does the
+#: first paragraph that stands in for the bare second line.
+YARD = {
+    f"{NOTES}/rope-walk.md": page(
+        "Rope walk",
+        "## Summary\n\nTarred rope is laid in the long shed.\n\n## Relations\n\n"
+        "- supports [[Hemp store]] after the [[Quarry gate]]\n- derived_from [[Yarn count]]\n- contradicts [[Wet lay]]\n"
+        "- part_of [[Yard year]]\n- supports [[Bollard wear]]\n",
+    ),
+    f"{NOTES}/hemp-store.md": page("Hemp store", "Bales stand on battens.\n"),
+    f"{NOTES}/quarry-gate.md": page("Quarry gate", "The hinge was greased twice.\n"),
+    f"{NOTES}/yarn-count.md": page("Yarn count", "Counted by hand below the [[Loft hatch]].\n"),
+    f"{NOTES}/loft-hatch.md": page("Loft hatch", "It opens to the north.\n"),
+    f"{NOTES}/wet-lay.md": page("Wet lay", "Strands swell and part.\n"),
+    f"{NOTES}/yard-year.md": page("Yard year", "Each season in one table.\n"),
+    f"{NOTES}/bollard-wear.md": page("Bollard wear", "Grooves show where lines ran.\n"),
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_each_page_that_the_reason_of_a_link_names_has_a_record(
+    vault_root, engine, tmp_path, monkeypatch, packets,  # noqa: F811
+):
+    """The door decides the release of the pages that the engine records, and of no others. A title inside the reason of
+    another page's link is no reference that the door could look for, so that page could leave although it is closed."""
+    replies = []
+
+    def recall(client, root, args):
+        replies.append(engine_recall(client, root, args))
+        return replies[-1]
+
+    monkeypatch.setattr(test_recall_parity, "engine_recall", recall)
+    served = same_parts(vault_root, engine, tmp_path, packets, LAMP | YARD, (
+        "rope walk", "Where is tarred rope laid, in the long shed of the rope walk?",
+    ))
+    beside = {"Quarry gate": f"{NOTES}/quarry-gate.md", "Loft hatch": f"{NOTES}/loft-hatch.md"}
+    for packet in served:
+        assert places(packet, "Hemp store after the Quarry gate") and places(packet, "below the Loft hatch"), packet
+        shown = [place for title in beside for place in places(packet, title)]
+        assert all(place.endswith(".why") for place in shown), f"control: only reasons of links name these pages: {shown}"
+    told = [reply for reply in replies if reply.status == "served"]
+    assert told
+    for reply in told:
+        shown = {path for title, path in beside.items() if places(reply.reply, title)}
+        assert shown <= {record["path"] for record in reply.records}, reply.records
+
+
 TALKS = "Evidence/Talks/audio"
 
 
@@ -294,23 +342,30 @@ def talk(name, line, kind="audio", status="active"):
     )
 
 
-#: What was said in recordings that no page cites, of which one is out of date, and in two that one page cites each.
+#: What was said in recordings that no page cites, of which one is out of date, and in three that one page cites each.
 SAID = {
     "gulls": "Gulls nested under the northern gutter and nobody chased them away.",
     "ferry": "Ferry tickets went up twice before anyone complained loudly.",
     "anchor": "Anchor chains rusted because salted puddles stayed on deck.",
     "divers": "Divers found copper nails beneath the sunken jetty.",
+    "pilots": "Pilots lashed spare oars inside our chartroom doorway.",
 }
 SPOKEN = {
     f"Knowledge Base/{TALKS}/gulls.wav.md": talk("gulls.wav", SAID["gulls"]),
     f"Knowledge Base/{TALKS}/ferry.wav.md": talk("ferry.wav", SAID["ferry"], status="superseded"),
     f"Knowledge Base/{TALKS}/anchor.wav.md": talk("anchor.wav", SAID["anchor"]),
     f"Knowledge Base/{TALKS}/divers.mp4.md": talk("divers.mp4", SAID["divers"], kind="video"),
+    f"Knowledge Base/{TALKS}/pilots.wav.md": talk("pilots.wav", SAID["pilots"]),
     f"{NOTES}/anchor-chains.md": page(
         "Anchor chains", "Double seams hold in a gale.\n", sources=f'["[[{TALKS}/anchor.wav]]"]',
     ),
     f"{NOTES}/varnish-drying.md": page(
         "Varnish drying", "Thin coats harden overnight.\n", sources=f'["[[{TALKS}/divers.mp4]]"]',
+    ),
+    # An Entity carries a recording's line as a note does.
+    "Knowledge Base/Entities/People/orla-finch.md": page(
+        "Orla Finch", "Keeps tower keys on Sundays.\n", type="entity", entity_type="person",
+        sources=f'["[[{TALKS}/pilots.wav]]"]',
     ),
 }
 
@@ -328,6 +383,7 @@ def test_a_recording_is_reported_as_the_worker_reports_it(
         SAID["anchor"]: "left_out",
         "lantern oil mix": "none_qualified",
         SAID["divers"]: "brought_in",
+        SAID["pilots"]: "brought_in",
     }
     pages, choose, near = LAMP | STORES | SPOKEN, recall_recording.choose, set()
 
@@ -337,9 +393,8 @@ def test_a_recording_is_reported_as_the_worker_reports_it(
 
     monkeypatch.setattr(recall_recording, "choose", watched)
     install_knowing(tmp_path, monkeypatch, pages, outcomes)
-    served = same_parts(
-        vault_root, engine, tmp_path, packets, pages, tuple(outcomes), carried=(SAID["divers"],), meaning=True,
-    )
+    carried = tuple(turn for turn, outcome in outcomes.items() if outcome == "brought_in")
+    served = same_parts(vault_root, engine, tmp_path, packets, pages, tuple(outcomes), carried=carried, meaning=True)
     told = [packet["task_context"].get("cited_recording", {}).get("outcome") for packet in served]
     assert dict(zip(outcomes, told, strict=True)) == outcomes
     # Each recording is near its turn, so none of them is passed over for its score alone.
@@ -549,13 +604,19 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
     pages = LAMP | ALONE
     pages |= {path: pages[path].replace("---\n", f"---\nexomem_id: {identity}\n", 1) for path, identity in CITED.items()}
     asked = ("Who trims the wick of the lantern, and on which night is the beacon lit?", "How is a lantern wick cut?")
+    [collection] = re.findall("^exomem_id: (.+)$", manifest, flags=re.M)
     # Without a published corpus Python says for each lead that it could not look, so that recall is Python's.
     alone = "How is lantern oil mixed without a corpus?"
 
     def recall(client, root, args):
         if args["turn"] == alone:
             semantic_contract.evict_corpus_context(root)
-        return engine_recall(client, root, args)
+        reply = engine_recall(client, root, args)
+        if reply.served:
+            counts = [lead for lead in reply.reply["turn_slice"]["items"] if lead.get("cited_by_count")]
+            decided = [record for record in reply.records if record["unit"] == collection]
+            assert len(decided) >= len(counts), (args, "each count leaves with a record of the collection that it counts")
+        return reply
 
     monkeypatch.setattr(test_recall_parity, "engine_recall", recall)
     served = same_parts(vault_root, engine, tmp_path, packets, pages, (

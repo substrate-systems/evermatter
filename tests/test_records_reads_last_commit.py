@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import itertools
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -36,7 +37,7 @@ from test_collection_store_service import (
 )
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
-from evermatter import call_spans, commands, writer_lease
+from evermatter import call_spans, commands, due_state_queue, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import local_owner_principal, request_scope
 
@@ -3818,7 +3819,7 @@ def test_a_fresh_snapshot_that_cannot_be_served_names_its_cause(service, monkeyp
 @pytest.mark.parametrize("route", ["a Records query", "another read"])
 def test_the_stores_wal_record_can_name_a_read_beside_the_store_thread(service, monkeypatch, route):
     """Defect: a long read beside the store thread kept the WAL from being copied back, while the store's own record
-    of the oldest snapshot named a younger one."""
+    of the oldest snapshot named a younger one, or named every such read alike."""
     from evermatter.collection_store import connection
 
     root, holders, eligible = service.root, [], connection.records_snapshot_eligible
@@ -3830,10 +3831,15 @@ def test_the_stores_wal_record_can_name_a_read_beside_the_store_thread(service, 
     monkeypatch.setattr(connection, "records_snapshot_eligible", look)
     if route == "a Records query":
         assert call(root, "record_memory", **QUERY)["rows"]
+        site = r"[a-z_.]+:[a-z_]+:\d+"
     else:
-        runtime.read_served(root, look, queue=True)
+        # A background pass, which no MCP call binds.
+        monkeypatch.setattr(due_state_queue, "_served_points", lambda _root: look())
+        due_state_queue._Projection(root)._build_served(dict)
+        site = r"due_state_queue:_build_served:\d+"
 
-    assert runtime.READ_BESIDE_HOLDER in holders
+    named = [holder for holder in holders if holder.startswith(runtime.READ_BESIDE_HOLDER)]
+    assert named and all(re.fullmatch(f"{runtime.READ_BESIDE_HOLDER}@{site}", holder) for holder in named), holders
     _until(lambda: connection.oldest_pin(connection.store_path(root)) is None)
 
 

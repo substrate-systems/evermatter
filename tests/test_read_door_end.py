@@ -21,7 +21,7 @@ import pytest
 
 from evermatter import __version__, read_door, read_door_control, read_door_process
 from evermatter.governance import receipts, store
-from evermatter.read_door_process import FINISH_SECONDS, LEAVE_SECONDS, Door
+from evermatter.read_door_process import FINISH_SECONDS, LEAVE_SECONDS, LOCK_SECONDS, Door
 from evermatter.read_door_supervisor import ReadDoorSupervisor
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -199,7 +199,7 @@ def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs()
     assert not door.takes(read_door.Attempt(), {}, b"", compares=True) and not door.idle()
     door.finished(SimpleNamespace(served=False, reason="late"), taken=True)
     assert door.idle()
-    assert FINISH_SECONDS < LEAVE_SECONDS
+    assert (read_door.budget_ms("read_memory") + read_door.SILENCE_MS) / 1000 <= FINISH_SECONDS < LEAVE_SECONDS - LOCK_SECONDS
 
 
 class _Left(BaseException):
