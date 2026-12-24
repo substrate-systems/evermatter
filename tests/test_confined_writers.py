@@ -48,6 +48,8 @@ from evermatter import (
 from evermatter import schema as schema_module
 from evermatter.governance import connector_boundary, egress, membership, policy, principal
 from evermatter.preserve import _sidecar_paths
+from evermatter.vault_store import ownership
+from evermatter.vault_store import read as store_read
 
 RESIDUAL = "01ARZ3NDEKTSV4RRFFQ69G5FAY"
 OWN = "01ARZ3NDEKTSV4RRFFQ69G5FAZ"
@@ -735,6 +737,24 @@ def test_a_restricted_writer_puts_nothing_where_the_link_of_the_access_file_lead
 
     assert "rules.yaml" not in [name.casefold() for name in os.listdir(vault / "Knowledge Base/Notes")]
     assert _refused(answer), answer
+
+
+def test_a_page_that_the_store_serves_is_not_looked_for_on_the_disk(ruled, vault, monkeypatch):
+    """A request reads such a page from the store alone. Any other path is still compared on the disk."""
+    looked, samefile = [], Path.samefile
+    monkeypatch.setattr(store_read, "serves", lambda _root, rel: ownership.classify(rel) is ownership.Ownership.PAGE)
+    monkeypatch.setattr(Path, "samefile", lambda one, other: looked.append(one.name) or samefile(one, other))
+    os.link(vault / ACCESS_FILE, vault / "Knowledge Base/_ACCES~1.YAM")
+
+    assert not access.holds_access_rules(vault, "Knowledge Base/Notes/page.md")
+    assert looked == []
+    assert access.holds_access_rules(vault, "Knowledge Base/_ACCES~1.YAM")
+
+    (vault / ACCESS_FILE).rename(vault / "Knowledge Base/Notes/rules.md")
+    (vault / ACCESS_FILE).symlink_to(vault / "Knowledge Base/Notes/rules.md")
+    assert access.holds_access_rules(vault, "Knowledge Base/Notes/rules.md")
+    assert not access.holds_access_rules(vault, "Knowledge Base/Notes/page.md")
+    assert "rules.md" not in looked and "page.md" not in looked
 
 
 def test_an_access_file_that_links_to_itself_stops_no_other_path(vault):

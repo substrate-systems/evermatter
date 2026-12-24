@@ -19,6 +19,8 @@ The list of jobs comes from a search for every place that opens, moves, replaces
 
 A file can have names that its text does not show: a short name on Windows, a link, another case. When the access file and the path both exist, the disk says whether they are one file (`Path.samefile`). A list of spellings is never complete there, and it does not have to be.
 
+A page that the store serves is not looked for on the disk, because a request reads it from the store alone. Such a path ends in `.md`, and no other name that a disk gives the access file does. The owner can still link the access file to such a page, which D4 covers.
+
 ### D3. An empty place is a folder and a name
 
 In a vault without an access file, the disk has no file to compare. A folder in the empty place closes every page, and a file there sets rules.
@@ -28,9 +30,9 @@ In a vault without an access file, the disk has no file to compare. A folder in 
 
 A short name of the file needs no rule here. It exists only once the file does, and then D2 holds. A short name of the managed folder is a question about a folder, so the disk answers it.
 
-### D4. A link whose target is gone leaves another empty place
+### D4. A link leads to a second place
 
-The access file can be a link. While its target exists, D2 covers every name of it. When the target is gone, whatever fills the target's place is read as the rules. So D3 is asked for that place too, with the target's folder and name.
+The access file can be a link. What is in the target's place is read as the rules, whether it is there already or fills the place later. So D3 is asked for that place too, with the target's folder and name.
 
 A link that leads to itself has no such place. The rule then protects only the link.
 
@@ -40,17 +42,17 @@ D3 looks at each step of the path. A path through the place is refused, also whe
 
 ## What a wrong answer costs
 
-- **A wrong yes** refuses a restricted writer a path, or treats a page as having no original. It takes a name with the same letters as the access file in the managed folder, such as `access.yaml`. Such a name has no other use there, and the owner can still write any path. While a link has no target, the same holds for the target's name in its folder. A target name without Latin letters then covers more names, until the link is repaired.
+- **A wrong yes** refuses a restricted writer a path, or treats a page as having no original. It takes a file or a folder with the same letters as the access file in the managed folder, such as `access.yaml`, or a path in such a folder. Such a name has no other use there, and the owner can still write any path. While the access file is a link, the same holds for the target's name in its folder. A target name without Latin letters then covers more names.
 - **A wrong no** opens the pages that the owner closed. So the text comparison is meant to be broader than any disk.
 
-For most paths the rule reads three file records at most: the path, the access file, and the access file's own entry. It follows a link of the access file only when the path or the target is not there.
+For most paths the rule reads three file records at most: the path, the access file, and the access file's own entry. It reads the path's own record only when the store does not serve it, and it follows a link only when the access file is one.
 
 ## Proof
 
-- `tests/test_confined_writers.py` asks the rule for each kind of spelling, creates files and folders at and through the empty place and the missing target of a link, and gives the file a second name on the disk. It runs the check of the originals and the conversion with a page that names the file.
+- `tests/test_confined_writers.py` asks the rule for each kind of spelling, creates files and folders at and through the empty place and the missing target of a link, and gives the file a second name on the disk. It also checks that a page of the store is not looked for on the disk, which `tests/test_vault_store_read_surface.py` proves for every read of a store vault. It runs the check of the originals and the conversion with a page that names the file.
 - `tests/test_media_store.py` covers both loops of the export.
 - `tests/test_windows_path_alias_guard.py` asks a real NTFS disk for the short names of the file and of the managed folder. The native Windows job runs it.
-- These parts of the rule were taken out one at a time, and a test failed each time: each step, the disk's answer for the file, the comparison by letters, the folder, both ways to compare the folder, and the missing target of a link.
+- These parts of the rule were taken out one at a time, and a test failed each time: each step, the disk's answer for the file, the comparison by letters, the folder, both ways to compare the folder, the place that a link leads to, and the question whether the store serves the path.
 
 ## Limits
 

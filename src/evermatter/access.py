@@ -148,20 +148,25 @@ def holds_access_rules(vault_root: Path, rel_path: str) -> bool:
 
     While the file is there, the disk says whether both are one file, whatever they are called. An empty place has
     nothing to compare, and a file or a folder in it would set rules or close every page, so `_leads_to` asks for
-    the folder and the name. A link whose target is gone leaves its target's place as empty.
+    the folder and the name. When the file is a link, it asks the same about the place that the link leads to.
+
+    A page that the store serves is not looked for on the disk, since a request reads such a page from the store alone.
     """
+    from .vault_store import read as store_read  # It imports modules that import this one.
+
     root, rules = Path(vault_root), access_config_path(vault_root)
     if _leads_to(root, rel_path, rules):
         return True
-    try:
-        return (root / rel_path).samefile(rules)
-    except (OSError, ValueError):  # One of the two is not there.
-        pass
+    if not store_read.serves(root, rel_path):
+        try:
+            if (root / rel_path).samefile(rules):
+                return True
+        except (OSError, ValueError):  # One of the two is not there.
+            pass
     if not rules.is_symlink():
         return False
     try:
-        target = rules.resolve()
-        return not target.exists() and _leads_to(root.resolve(), rel_path, target)
+        return _leads_to(root.resolve(), rel_path, rules.resolve())
     except (OSError, RuntimeError, ValueError):  # The link leads to itself or to another drive.
         return False
 

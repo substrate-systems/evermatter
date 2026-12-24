@@ -940,7 +940,7 @@ def inbox_destination(root: Path, folder: str, leaf: str) -> str | None:
 def require_target(root: Path, path: str) -> None:
     """Decide an existing target before a write door resolves or reads it."""
     # A folder can hold registry storage, so the check treats every path as one a move carries
-    # along. It is lexical, with no stat of the target, so it also matches the table and its history files.
+    # along. That check is lexical, so it also matches the table and its history files.
     _require_target(root, path, existing=True, moving_tree=True)
 
 
