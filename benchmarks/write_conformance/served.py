@@ -271,6 +271,8 @@ class Served(Python):
         self._derives = self._prunes = False
         #: What another writer commits inside this step's save, until it did.
         self._edits: Sequence[Edit | Row] = ()
+        #: Why that commit failed. The route tells its caller only that the save's outcome is not known.
+        self._broken: Exception | None = None
 
     def install(self) -> None:
         """Switch the commands on, and put this twin's grant, clock and ids where the route asks for its own."""
@@ -322,7 +324,11 @@ class Served(Python):
 
             def now() -> None:
                 self._edits = ()
-                commit()
+                try:
+                    commit()
+                except Exception as error:
+                    self._broken = error
+                    raise
 
             return now
 
@@ -371,6 +377,8 @@ class Served(Python):
     async def call(self, at: At, step: Step, arguments: Mapping[str, Any]) -> Outcome:
         made, self._at, self._edits = self.made, at, step.meanwhile
         outcome = await super().call(at, step, arguments)
+        if self._broken is not None:
+            raise RuntimeError(f"the other writer's commit in {at.case}#{at.step} failed, so nothing came between") from self._broken
         if self._edits:
             raise RuntimeError(f"{at.case}#{at.step} never reached the engine, so no other writer came between")
         for by in self.made - made:

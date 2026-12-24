@@ -27,6 +27,8 @@ LINE = "line"
 NOTED = "stored_rows_noted"
 #: A pickle by its first two bytes and its last one. A random identity in raw bytes can begin with the first of them too.
 _PICKLED = re.compile(rb"\x80[\x02-\x05].*\.", re.DOTALL)
+#: The signature of a collection in the context catalogue (`context_catalogue`, `working_set_index._source_signature`).
+_SIGNED = re.compile(r"(?P<manifest>[^|]+)\|(?P<mtime_ns>\d+):(?P<size>\d+)")
 _SQLITE = b"SQLite format 3\x00"
 _SQLITE_SIDES = ("-wal", "-shm", "-journal")
 
@@ -220,6 +222,18 @@ def fields(columns: tuple[str, ...], row: Row) -> dict[str, Any]:
     if columns != (LINE,):
         return dict(zip(columns, row, strict=True))
     return dict(_leaves(json.loads(row[0]), ""))
+
+
+def signed_apart(values: dict[str, Any]) -> dict[str, Any]:
+    """The values with a collection's signature in the context catalogue taken apart: the hash of its manifest, and the time
+    and the size of its file."""
+    found: dict[str, Any] = {}
+    for name, value in values.items():
+        if name == "source_signature" and isinstance(value, str) and (parts := _SIGNED.fullmatch(value)):
+            found |= {f"{name}.{part}": held for part, held in parts.groupdict().items()}
+        else:
+            found[name] = value
+    return found
 
 
 def taken_apart(values: dict[str, Any], *, is_file: bool) -> dict[str, Any]:

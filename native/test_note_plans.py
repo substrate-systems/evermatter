@@ -62,7 +62,7 @@ STEPS[CREATE] = {
     "pattern": {0: None},
     "preview": {0: "args_unported"},  # nothing is saved
     "blank_title": {0: "args_unported"},
-    "taken_title": {0: None},
+    "taken_title": {0: None, 1: None},
 }
 STEPS[EDIT] = {
     "replace_text": {0: None},

@@ -8,6 +8,7 @@ stores after it, or the core must hand the save back.
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -106,12 +107,19 @@ def on_store_thread(vault: Path, edits: Sequence[Edit | Row]) -> Callable[[], No
     """The same commit for a caller that is the store thread already, in the middle of a request."""
     from evermatter.collection_store import preview
     from evermatter.governance import principal
-    from evermatter.vault_store import projector
+    from evermatter.vault_store import media, projector
 
     writer = preview.bound_writer(vault)
 
     def commit() -> None:
-        with principal.library_scope(), projector._holding_boundary(vault, _OPERATION):
-            _commit(writer, edits)
+        # Background work holds the boundary for one unit at a time. The service waits as long for its own commits.
+        for left in reversed(range(round(media.BUSY_WAIT_SECONDS / media.BUSY_POLL_SECONDS))):
+            try:
+                with principal.library_scope(), projector._holding_boundary(vault, _OPERATION):
+                    return _commit(writer, edits)
+            except projector.BoundaryBusy:
+                if not left:
+                    raise
+                time.sleep(media.BUSY_POLL_SECONDS)
 
     return commit

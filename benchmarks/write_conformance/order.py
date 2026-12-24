@@ -19,7 +19,9 @@ not kept. Whether that happens depends on the machine's load, so these limits ar
 
 Python derives a save's pages in as many commits as it expects to fit in a moment, from what the last page took. Each commit
 moves the store's revision, which later rows keep, so here one commit derives the whole save. The pass that derives every page
-again, after a save that adds a project, is cut by the clock too: here each of its commits takes a full batch.
+again, after a save that adds a project, is cut by the clock too: here each of its commits takes a full batch. A turn of
+the store thread also ends after a second, and what it leaves goes into one commit with the pages of the next save. So here
+a turn has the time to derive all that is owed.
 
 A save's report on its indexes is made before that commit, and says that the rows wait. The core commits them with the
 page and says that they are there. Both twins say the second here; the comparison of the rows shows that it is true.
@@ -110,6 +112,12 @@ class Order:
         if not hasattr(derivation, "_estimated_pages"):
             raise AttributeError("find where derivation sizes its commits now")
         derivation._estimated_pages = lambda _writer, _seconds: derivation.BATCH_PAGES
+        drain = derivation.drain
+
+        def whole_drain(*queue: Any, deadline: float | None = None, **more: Any) -> Any:
+            return drain(*queue, deadline=deadline and time.monotonic() + ADVICE_WAIT_SECONDS, **more)
+
+        derivation.drain = whole_drain
         if not hasattr(rederive, "_derive_pieces"):
             raise AttributeError("find where a pass over every page sizes its commits now")
         pieces = rederive._derive_pieces

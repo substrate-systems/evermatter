@@ -287,20 +287,28 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
     assert not [name for name in shown if left(name)]
 
 
-def proposals(service) -> int:
-    """How many proposals the background worker has written, or none while no pass of it has ended."""
-    file = service.state() / dreamer_store.SIDECAR_NAME
-    if not file.exists():
-        return 0
-    try:
-        with closing(sqlite3.connect(f"file:{file}?mode=ro", uri=True, timeout=5)) as conn:
-            return conn.execute("SELECT count(*) FROM candidates WHERE state = 'open'").fetchone()[0]
-    except sqlite3.OperationalError:
-        return 0  # the worker is making the file
+#: One round of the proposer over the vault, and the number of its open proposals. The service's own proposer needs the file
+#: watcher's map of a vault of files, which a vault with a store has none of, so the test gives a proposer that map.
+PROPOSE = """
+import json, os
+from contextlib import closing
+from pathlib import Path
+from evermatter import dreamer, dreamer_store, freshness
+from evermatter.governance.principal import library_scope
+vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
+with library_scope():
+    freshness.seed(vault, "vault", [(str(path), freshness.stat_signature(path)) for path in sorted(vault.rglob("*.md"))
+                                    if not any(part.startswith(".") for part in path.relative_to(vault).parts)])
+    for _ in range(60):  # a round can queue pages for the next one
+        if not dreamer.run_once(vault).processed:
+            break
+with closing(dreamer_store.DreamerStore(vault).connect()) as conn:
+    print(json.dumps(conn.execute("SELECT count(*) FROM candidates WHERE state = 'open'").fetchone()[0]))
+"""
 
 
 def proposer(service) -> dict:
-    """What the background worker says of itself, and how many rows it has of each kind."""
+    """What the proposer says of itself, and how many rows it has of each kind."""
     file = service.state() / dreamer_store.SIDECAR_NAME
     if not file.exists():
         return {}
@@ -312,16 +320,14 @@ def proposer(service) -> dict:
 def test_what_the_worker_proposes_through_the_door_is_the_workers_reply(service):
     """Catches an upkeep list that the real door never gets served: a file that it does not grant, a page without a record,
     or a call that it spells for another set of tools than the caller has."""
-    worker = {"EVERMATTER_DREAMER": "on"}
-    service.running(**worker, **SHADOW)
+    service.running(**SHADOW)
     for title, words in (("Water gauge", "Read it at the lower edge."), ("Morning round", "Clean the [[Water gauges]] first."),
                          ("Evening round", "Cover the [[Water gauges]] last.")):
         pages.created(service, title, words)
-    # The worker waits until the vault is quiet, so nothing asks the service meanwhile.
     try:
-        service.until(lambda: proposals(service), 300)
-    except AssertionError:
-        raise AssertionError(f"no proposal came: {proposer(service)}") from None
+        service.until(lambda: service.run(PROPOSE), 300)
+    except AssertionError as error:
+        raise AssertionError(f"no proposal came: {proposer(service)}") from error
 
     def call():
         return service.post_mcp("list_review_items", {"queue": "upkeep"}, service.owner)
@@ -331,6 +337,6 @@ def test_what_the_worker_proposes_through_the_door_is_the_workers_reply(service)
     assert [key for key in keys({**listed, "families": 0, "evidence_complete": 0, "integrity": 0}) if reply_judge.name(key) == "*"] == []
     found = compared(service, "review_memory", call, "same", "differs")
     assert found["differs"]["count"] == 0, found
-    service.running(**worker, **ON)
+    service.running(**ON)
     reply, way = pages.in_time(service, call)
     assert way == "served" and said(reply)["items"] == listed["items"]

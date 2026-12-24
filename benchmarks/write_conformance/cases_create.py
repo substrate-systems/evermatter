@@ -31,20 +31,20 @@ CASES: tuple[Case, ...] = (
         }, body="Seen from the pier.\n", effective_at="2026-01-02"),
         _rows("Étude: 港口 log"),
     )),
-    # Python lets a vault get ten collections a day from rows, so `cases_fields` goes on with the second one of these.
+    # Python lets a vault get ten collections a day from rows. The fixture makes two, and one is left for `cases_fields`,
+    # which also goes on with the second one of these.
     Case("add_record/new_collection_twice", (
         _first("2026", ["day"], {"tons": 1, "day": "2026-03-06"}),
         _first("Tool loans", ["tool"], {"tool": "maul", "keeper": "Ines"}), _rows("2026"), _rows("Tool loans"),
-    )),
-    Case("add_record/new_collection_same_folder", (
-        _first("Net store", ["net"], {"net": "a"}),
-        _first("Net store?", ["net"], {"net": "b"}, expect="COLLECTION_STORE_MARKER_CONFLICT"), _rows("Net store"),
     )),
     Case("add_record/new_collection_meanwhile_row", (
         _first("Sail lofts", ["loft"], {"sails": 2, "loft": "east"}, meanwhile=(
             Row(_DELIVERIES, {"item": "canvas", "date": "2026-03-16", "quantity": 1}),)),
         _rows("Sail lofts"), _rows(_DELIVERIES),
     )),
+    Case("add_record/new_collection_same_folder", (  # of the collection above
+        _first("Sail lofts?", ["loft"], {"loft": "west"}, expect="COLLECTION_STORE_MARKER_CONFLICT"), _rows("Sail lofts"),
+    ), python=_REFUSED),
     # Python keeps these names for itself, so a collection that had one would take no row that names it.
     Case("add_record/new_collection_reserved_names", (
         _first("Pier types", ["buoy"], {"buoy": "north", "type": "wooden"}, expect="RESERVED_RECORD_FIELD"),

@@ -38,6 +38,11 @@ NORMALISED: dict[Field, Declared] = {
         "contains store_meta.revision_token", True),
     Field("state:.working-set.sqlite", "index_meta", "freshness_key", "value"): Declared(
         "contains store_meta.revision_token", True),
+    Field("state:.context-catalogue.sqlite", "entries", "*/_collection.md", "source_signature.mtime_ns"): Declared(
+        "the kernel stamps the page of a collection when the view writer makes it; the hash of the manifest and the size of "
+        "the page beside it are held equal", True),
+    Field("state:.context-catalogue.sqlite", "entries", "*/_collection.md", "entry_digest"): Declared(
+        "a hash of the entry with that time in it; every other field of the entry is held equal", True),
     Field("state:.deferred-index.sqlite", "vocabulary_review_meta", "*", "source_ino"): Declared("the file's inode number", True),
     Field("state:.deferred-index.sqlite", "vocabulary_review_meta", "*", "source_ctime_ns"): Declared(
         "the kernel stamps a file's change time; source_mtime_ns beside it is held equal", True),
@@ -63,6 +68,10 @@ SERVED: dict[Field, Declared] = {
     Field(*_OUTCOME, "result._derived_diagnostics.*"): Declared("the same report, component by component", False),
     Field("state:.deferred-index.sqlite", "full_upserts", "*", "*"): Declared(
         "the queue of pages whose derived rows Python's recap owes", False),
+    Field("state:.working-set.sqlite", "meta", "semantic_language_*", "value"): Declared(
+        "the version of the registry that the index has read. Python looks for related pages in a save of a row, and so opens "
+        "the index, which reads a changed registry. A save of the core leaves that look out, and the next call that opens "
+        "the index reads the registry", False),
     Field(*_RECEIPT, "bytes.terminal_projection_sha256"): Declared("a hash of the stored outcome, which is compared by field", True),
     Field(*_RECEIPT, "bytes.terminal_projection.result_sha256"): Declared("the same", True),
     Field(*_RECEIPT, "bytes.receipt_hmac_sha256"): Declared("signs those hashes", True),
