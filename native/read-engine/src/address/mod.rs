@@ -105,7 +105,7 @@ fn arguments(args: &Value) -> Result<(String, Option<String>), Reason> {
 }
 
 /// The vault answers from its store, in one of the two layouts, and the worker can hold its files.
-fn admit_vault(state: &read::State) -> Result<(), Reason> {
+pub(crate) fn admit_vault(state: &read::State) -> Result<(), Reason> {
     let vault = &state.vault;
     let root = Path::new(&vault.root);
     let prefix = vault.managed_prefix.strip_suffix('/').unwrap_or(&vault.managed_prefix);
