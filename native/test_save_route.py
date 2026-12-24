@@ -238,13 +238,14 @@ def _switch(service: Service, *said: str) -> None:
 
 def _by_the_core(service: Service, command: str, save: Callable[[str], Any]) -> tuple[str, Any]:
     """The first of some saves that the core made: its number, in words for its text, and its answer. Python makes a save
-    that the core gives back because the store is busy, so a busy machine gets another one."""
+    that the core gives back because the store is busy, or whose time ends before the core has the place of each page,
+    so a busy machine gets another one."""
     for number in ("once", "twice", "three times", "four times", "five times", "six times"):
         before, answer = _made(service, command), save(number)
         _until_none_waits(service)
         if (now := _made(service, command) - before)["core"]:
             return number, answer
-        assert {*now} <= {"boundary_busy", "turn_busy", "deadline"}, (now, service.tail())
+        assert {*now} <= {"boundary_busy", "turn_busy", "deadline", "unplaced"}, (now, service.tail())
     raise AssertionError(f"the core made no {command}: {service.tail()}")
 
 

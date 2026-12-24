@@ -4561,6 +4561,9 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
     control = {key: kwargs[key] for key in control_names if key in kwargs}
     try:
         origin = writer_lease.replay_origin(command, injected, {**jsonable, **control})
+        # The claim covers the arguments as they came. A typed one reads otherwise there than its JSON, so the claim
+        # is named by the call itself, and only the queue's own rows by the JSON that they keep.
+        identity = writer_lease.replay_origin(command, injected, {**arguments, **control})
     except Exception:  # noqa: BLE001 - a call whose identity cannot be derived runs as before
         if eligible:
             raise _scoped_retry_unavailable() from None
@@ -4587,8 +4590,8 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         ),
         arguments=jsonable,
         claim_only=claim_only,
-        early_origin=origin if eligible else None,
-        identity=origin,
+        early_origin=identity if eligible else None,
+        identity=identity,
         receipt_only=not queues,
         source_schema=injected[1] if source_mode != "off" and eligible else None,
         source_mode=source_mode if eligible else "off",
