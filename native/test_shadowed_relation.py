@@ -1,8 +1,8 @@
 """Saves of notes in a vault whose own relation takes the name of a shipped one, with the engine and without it.
 
 Python warns of such a relation at each save and saves. The engine has to make these saves too, with the same warning in
-its answer, and leaves to Python each save that says anything with the hidden relation. A fault for which Python refuses
-a new note sends every save back.
+its answer, and leaves to Python each save that says anything with the hidden relation. An error in the registry sends
+every save back, and Python refuses it.
 
 Each save is served twice from copies of one small vault, by Python and by Python's door with the engine behind it
 (`write_conformance`, candidate `served`), in both layouts.
@@ -33,6 +33,8 @@ OVERLAY = "_Schema/relation-registry.yaml"
 SAYS = "    description: What a thing leans on\n"
 #: The vault's `vault.leans_on` answers to the name of a shipped relation, which Python lets stand and warns of.
 REGISTRY = f"schema_version: 1\nextensions:\n  vault.leans_on:\n    parent: supports\n{SAYS}    aliases: [depends_on]\n"
+#: What Python answers to a save beside a registry whose relation has no description.
+FAULT = "missing_description"
 UNITS = "\n\n## Observations\n- [finding] The {} is dry ^one\n"
 
 
@@ -60,9 +62,9 @@ def served_cases() -> list[Any]:
     from write_conformance.cases import READ, SAVED, Case, Edit, Step
     from write_conformance.histories import ANOTHER
 
-    def remark(note: str, text: str, **more: Any) -> Step:
+    def remark(note: str, text: str, expect: str = SAVED, **more: Any) -> Step:
         given = {"note": note, "category": "finding", "text": text, "unlinked_reason": WHY, "detail": "full", **more}
-        return Step("add_observation", {name: value for name, value in given.items() if value is not None}, SAVED)
+        return Step("add_observation", {name: value for name, value in given.items() if value is not None}, expect)
 
     def note(title: str, content: str, tool: str = "create_note", expect: str = SAVED, **more: Any) -> Step:
         return Step(tool, {"title": title, "content": content + UNITS.format("oar"), "detail": "full", **more}, expect)
@@ -86,8 +88,9 @@ def served_cases() -> list[Any]:
         Case("error", (
             Step(ANOTHER, {}, READ, meanwhile=(Edit(OVERLAY, SAYS, ""),)),
             Step("read_page", {"page": TIDE}, READ),
-            note("Oar in the loft", "The oar hangs in the loft.", expect="missing_description", type="insight", unlinked_reason=WHY),
-            remark(TIDE, "The tide was high"),
+            # The note has a link: without one Python's refusal names the missing link, also when the call gives the reason.
+            note("Oar in the loft", f"The oar hangs above the [[{TIDE}]].", expect=FAULT, type="insight"),
+            remark(TIDE, "The tide was high", FAULT),
         )),
     ]
 
@@ -115,7 +118,7 @@ def twins(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFacto
         for case in chosen:
             patch.setitem(BY_ID, case.id, case)
         found = cli.run_fixture("open", request.param, [case.id for case in chosen], cli.SERVED, out)
-    assert found.broken == []
+    assert found.broken == [], "\n".join(found.broken)
     steps = {role: {tuple(step["at"]): step for step in pickle.loads((out / f"{role}.pickle").read_bytes())["steps"]}  # noqa: S301
              for role in ("reference", "candidate")}
     told = {tuple(step.at): [f"{diff.cls} | {diff.example}" for diff in step.diffs] for step in found.steps}
@@ -151,8 +154,9 @@ def test_a_save_that_uses_the_hidden_relation_is_the_one_that_python_makes(twins
 
 
 def test_a_registry_with_an_error_sends_the_save_back(twins) -> None:
-    """The vault's relation loses its description, for which Python refuses a new note. Catches an engine that saves it."""
-    assert of(twins, "error", "says", "python")[2] != "saved"
+    """The vault's relation loses its description, for which Python refuses a new note and a remark on a page that it saved
+    before. Catches an engine that saves one of them."""
+    assert of(twins, "error", "says", "python")[2:] == [FAULT] * 2
     assert of(twins, "error", "python_made")[2:] == ["registry_skew"] * 2
     assert differences(twins, "error") == {}
 
