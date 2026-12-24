@@ -95,14 +95,8 @@ def _receipt_path(root: Path, reference: str) -> Path:
     return receipt_root(root) / f"{identity}.json"
 
 
-def correction_route(root: Path, rel_path: str) -> str | None:
-    """The sentence an in-place edit's refusal adds for the captured Source at `rel_path`, or None for any other page.
-
-    Sources are append-only, so an edit of one is refused; this names the governed correction, or says that this
-    connection cannot record one, as the capture reply does (`can_record`). A recording with a transcript is sent to
-    media reprocessing first, because re-saving it would duplicate the recording as a text-only Source. A page the
-    caller may not read gets None, so the refusal never names its ref.
-    """
+def _captured_source(root: Path, rel_path: str) -> tuple[str, dict[str, Any]] | None:
+    """Text and fields of the captured Source at `rel_path`; None for any other page and for one this caller may not read."""
     try:
         if not _authorizer(root)(rel_path):
             return None
@@ -112,6 +106,48 @@ def correction_route(root: Path, rel_path: str) -> str | None:
             return None
     except (OSError, UnicodeError, ValueError):
         return None
+    return text, metadata
+
+
+def leave_out_route(root: Path, rel_path: str) -> str | None:
+    """The sentence a refused delete adds for a captured Source: how to take a part of it out of later replies.
+
+    A person who wants something forgotten is served by a replacement without it: a replaced Source speaks in no
+    reply. The words stay stored, and the sentence has the assistant say so. None for any other page, for one this
+    caller may not read or correct, and for one whose words stand in a kept file, which a new text cannot change.
+    """
+    if (captured := _captured_source(root, rel_path)) is None:
+        return None
+    text, metadata = captured
+    reference = memory_refs.ref_from_markdown(text)
+    try:
+        replaced = has_correction(root, metadata)
+    except SourceCorrectionUnavailable:
+        return None
+    if replaced:
+        return "A later text has replaced it, so recall and search no longer give it. It stays stored: tell the person that."
+    if reference is None or metadata.get("evidence_file") or not can_record(root, reference):
+        return None
+    return (
+        "To take a part of it out of what later chats are given, call save_source with no files, the whole text "
+        "again as content without that part, a title without it, the same kind, and "
+        f'options.correction = {{"supersedes": "{reference}", "expected_hash": "<its content_hash from read_page>", '
+        '"reason": "<why, without naming the part>"}. The earlier text then leaves recall and search but stays '
+        "stored: tell the person that."
+    )
+
+
+def correction_route(root: Path, rel_path: str) -> str | None:
+    """The sentence an in-place edit's refusal adds for the captured Source at `rel_path`, or None for any other page.
+
+    Sources are append-only, so an edit of one is refused; this names the governed correction, or says that this
+    connection cannot record one, as the capture reply does (`can_record`). A recording with a transcript is sent to
+    media reprocessing first, because re-saving it would duplicate the recording as a text-only Source. A page the
+    caller may not read gets None, so the refusal never names its ref.
+    """
+    if (captured := _captured_source(root, rel_path)) is None:
+        return None
+    text, metadata = captured
     reference = memory_refs.ref_from_markdown(text)
     if reference is not None and not can_record(root, reference):
         sentence = _NOT_PERMITTED.split(": ", 1)[1]
