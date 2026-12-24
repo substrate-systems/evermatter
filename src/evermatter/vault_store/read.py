@@ -1298,6 +1298,30 @@ def recorded_revision(key: str) -> int | None:
     return int(revision) if revision.isdecimal() else None
 
 
+#: One entry of the store's change log as a text. The read engine makes the same one (`recall/trail.rs`).
+_LOG_ENTRY = "seq || ' ' || at || ' ' || operation || ' ' || COALESCE(sha256, '') || ' ' || COALESCE(path, '')"
+
+
+def log_entry_at(vault_root: Path, key: str | None) -> str:
+    """The newest entry of the change log at the revision that a freshness key names; "" for a vault in files.
+
+    A revision is a count. A store that was put back from a copy counts on from that copy, so one number can name two
+    states. The entry tells them apart: a build records it beside its key, and a store that went another way has
+    another entry there.
+    """
+    revision = recorded_revision(key or "")
+    if revision is None:
+        return ""
+    try:
+        with snapshot(vault_root) as view:
+            row = view.connection.execute(
+                f"SELECT {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1", (revision,)
+            ).fetchone()
+    except (connection.CollectionStoreError, sqlite3.Error):
+        return ""  # the rows are served to a reader that compares pages, and to none that trusts the log alone
+    return row[0] if row is not None else ""
+
+
 #: The page rows of each scope, counted through the scope's own index (``pages_kb``,
 #: ``pages_vault``), with the revision that the catalogue's triggers give its rows.
 _FREQUENCY_REVISION = "SELECT value FROM meta WHERE key = 'frequency_revision'"

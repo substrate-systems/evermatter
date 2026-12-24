@@ -28,6 +28,8 @@ use super::turn::Language;
 
 /// How many entries of the change log may be newer than the rows.
 const CHANGES: usize = 256;
+/// One entry of the change log as a text: `vault_store.read._LOG_ENTRY`.
+const ENTRY: &str = "seq || ' ' || at || ' ' || operation || ' ' || COALESCE(sha256, '') || ' ' || COALESCE(path, '')";
 /// The kind of an anchor that is an item of a plan. Its page is the plan's.
 const PLAN: &str = "plan";
 
@@ -77,8 +79,9 @@ pub struct Trail {
 }
 
 impl Trail {
-    /// None when the rows are current. `live` is the state that the store has now.
-    pub fn of(lag: Lag, rules: &Rules, live: &str, files: &Files) -> Result<Option<Trail>, Reason> {
+    /// None when the rows are current. `live` is the state that the store has now, and `projects` the hash of the
+    /// project registry.
+    pub fn of(lag: Lag, rules: &Rules, live: &str, projects: &str, files: &Files) -> Result<Option<Trail>, Reason> {
         let Some(reason) = lag.reason() else { return Ok(None) };
         if !rules.serves || !lag.trails() {
             return Err(reason);
@@ -90,6 +93,10 @@ impl Trail {
         else {
             return Err(reason);
         };
+        // The projects are no page, so the change log does not name one that was renamed or removed.
+        if read("project_registry_hash")?.as_deref() != Some(projects) {
+            return Err(reason);
+        }
         let mirrored = read("activation_token")?.and_then(|token| serde_json::from_str::<(i64, i64, i64)>(&token).ok());
         let (Some(index_at), Some(fold_at), Some((_, index_generation, _))) =
             (revision(&indexed, live), revision(&folded, live), mirrored)
@@ -98,8 +105,12 @@ impl Trail {
         };
         // A fold can stamp the catalogue with a newer state than the index had that it mirrors.
         let freshness_key = if folded == live || index_at < fold_at { indexed } else { folded };
-        let changed = changed(reader.conn, index_at.min(fold_at)).map_err(reader.fail(Reason::StoreError))?;
-        let changed = changed.ok_or(reason)?;
+        let changed = changed(reader.conn, [index_at, fold_at]).map_err(reader.fail(Reason::StoreError))?;
+        let (changed, entries) = changed.ok_or(reason)?;
+        // A store that was put back from a copy counts on from it, so a revision alone can name two states.
+        if entries != [anchors::meta(activation, "freshness_entry")?, read("freshness_entry")?] {
+            return Err(reason);
+        }
         let (gone, names) = Default::default();
         let mut trail = Trail { reason, freshness_key, index_generation, changed, gone, names, related: false };
         trail.read(rules, files)?;
@@ -157,6 +168,11 @@ impl Trail {
         if self.changed.contains(path) { Err(self.reason) } else { Ok(()) }
     }
 
+    /// Refuse a row whose date is from a page that is gone. A page that only changed keeps its date in the older rows.
+    pub fn dated(&self, row: &Row) -> Result<(), Reason> {
+        if self.gone.contains(&row.lender) { Err(self.reason) } else { Ok(()) }
+    }
+
     /// Refuse an anchor with a link to a page that is gone. Python says how the words of a turn resolve only while the
     /// page of every such link is there (`egress.guard_working_set`).
     pub fn linked(&self, anchor: &Anchor) -> Result<(), Reason> {
@@ -167,6 +183,7 @@ impl Trail {
     /// anchor is as the store has it (`manifests::unmoved`), and the catalogue may have the item of before.
     pub fn stands(&self, row: &Row, catalogue: &Connection, anchors: &Anchors) -> Result<(), Reason> {
         self.unmoved(&row.path)?;
+        self.dated(row)?;
         if row.anchor_kind != PLAN {
             return Ok(());
         }
@@ -217,16 +234,23 @@ fn revision(recorded: &str, live: &str) -> Option<i64> {
     (made_by(recorded) == made_by(live) && then <= at(live)?).then_some(then)
 }
 
-/// The pages that changed after this revision. None when the log does not name them all: more changes than are read, a
-/// rewrite of the whole store, or a log that does not reach back to the revision.
-fn changed(store: &Connection, since: i64) -> rusqlite::Result<Option<BTreeSet<String>>> {
-    let mut statement =
-        store.prepare_cached("SELECT revision, path, from_path FROM store_audit ORDER BY seq DESC LIMIT ?")?;
+/// The pages that changed after the older of two revisions, and the entry that the log has at each of the two. None
+/// when the log does not name them all: more changes than are read, a rewrite of the whole store, or a log that does
+/// not reach back to the revision.
+fn changed(store: &Connection, since: [i64; 2]) -> rusqlite::Result<Option<(BTreeSet<String>, [Option<String>; 2])>> {
+    let entries = format!("SELECT revision, path, from_path, {ENTRY} FROM store_audit ORDER BY seq DESC LIMIT ?");
+    let mut statement = store.prepare_cached(&entries)?;
     let mut entries = statement.query([CHANGES as i64 + 1])?;
-    let mut paths = BTreeSet::new();
+    let (mut paths, mut reached) = (BTreeSet::new(), [None, None]);
     while let Some(entry) = entries.next()? {
-        if entry.get::<_, i64>(0)? <= since {
-            return Ok(Some(paths));
+        let revision: i64 = entry.get(0)?;
+        for (since, reached) in since.iter().zip(&mut reached) {
+            if reached.is_none() && revision <= *since {
+                *reached = Some(entry.get(3)?);
+            }
+        }
+        if reached.iter().all(Option::is_some) {
+            return Ok(Some((paths, reached)));
         }
         let Some(path) = entry.get::<_, Option<String>>(1)? else { return Ok(None) };
         // The rows are of notes and of manifests alone.
@@ -303,7 +327,11 @@ mod tests {
     fn log(entries: &[(i64, Option<&str>, Option<&str>)]) -> Connection {
         let store = Connection::open_in_memory().unwrap();
         store
-            .execute_batch("CREATE TABLE store_audit(seq INTEGER PRIMARY KEY, revision INT, path TEXT, from_path TEXT)")
+            .execute_batch(
+                "CREATE TABLE store_audit(
+                    seq INTEGER PRIMARY KEY, revision INT, path TEXT, from_path TEXT, at TEXT DEFAULT 'noon',
+                    operation TEXT DEFAULT 'edit', sha256 TEXT)",
+            )
             .unwrap();
         for entry in entries {
             store.execute("INSERT INTO store_audit(revision, path, from_path) VALUES (?, ?, ?)", *entry).unwrap();
@@ -321,21 +349,32 @@ mod tests {
             (3, Some("chart.png"), None),
             (4, Some("tide table.md"), None),
         ]);
-        let since =
-            |revision| changed(&store, revision).unwrap().map(|paths| paths.into_iter().collect::<Vec<_>>().join(", "));
+        let since = |revision| {
+            let named = changed(&store, [revision, 4]).unwrap();
+            named.map(|(paths, _)| paths.into_iter().collect::<Vec<_>>().join(", "))
+        };
         assert_eq!(since(4).as_deref(), Some(""));
         assert_eq!(since(3).as_deref(), Some("tide table.md"));
         assert_eq!(since(2).as_deref(), Some("draft table.md, tide table.md"));
         assert_eq!(since(1).as_deref(), Some("draft table.md, old barge.md, tide table.md"));
         assert_eq!(since(0), None, "the whole store was written since");
-        assert_eq!(changed(&log(&[(2, Some("old barge.md"), None)]), 1).unwrap(), None, "the log begins later");
+        assert_eq!(changed(&log(&[(2, Some("old barge.md"), None)]), [1, 1]).unwrap(), None, "the log begins later");
 
         let many = |newer: usize| {
             let mut entries = vec![(1, Some("first.md"), None)];
             entries.extend(vec![(2, Some("tide table.md"), None); newer]);
-            changed(&log(&entries), 1).unwrap().map(|paths| paths.len())
+            changed(&log(&entries), [1, 2]).unwrap().map(|(paths, _)| paths.len())
         };
         assert_eq!((many(CHANGES), many(CHANGES + 1)), (Some(1), None));
+    }
+
+    /// Two states with one revision differ in the entry that the log has there.
+    #[test]
+    fn the_log_says_which_state_a_revision_names() {
+        let store = log(&[(1, None, None), (2, Some("old barge.md"), None), (4, Some("tide table.md"), None)]);
+        let at = |since| changed(&store, since).unwrap().unwrap().1.map(Option::unwrap);
+        assert_eq!(at([2, 4]), ["2 noon edit  old barge.md", "3 noon edit  tide table.md"]);
+        assert_eq!(at([3, 1]), ["2 noon edit  old barge.md", "1 noon edit  "], "between two revisions, the older");
     }
 
     /// A name that the turn says without a match here would be one that Python answers to and this reply does not.

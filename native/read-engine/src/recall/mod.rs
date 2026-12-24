@@ -296,13 +296,22 @@ impl Recall<'_> {
             .map_err(self.reader.fail(Reason::StoreError))
     }
 
+    /// Refuse a line that is not as the store has it, in its row or in the page that its state quotes.
+    fn holds(&self, row: &Row, state: Option<&State>) -> Result<(), Reason> {
+        self.stands(row)?;
+        match (&self.trail, state.and_then(|state| state.path.as_ref())) {
+            (Some(trail), Some(quoted)) => trail.unmoved(quoted),
+            _ => Ok(()),
+        }
+    }
+
     /// Record a served line, and the page that its state names, so that the door decides the release of both.
     fn serves(&self, draft: &mut Draft, row: &Row, state: Option<&State>, line: String) -> Result<(), Reason> {
+        self.stands(row)?;
         // A topic is a name of the vault's vocabulary, not a page.
         if row.path.is_empty() {
             return Ok(());
         }
-        self.stands(row)?;
         if let Some(path) = state.and_then(|state| state.path.as_ref()).filter(|path| **path != row.path) {
             draft.records.push(Record {
                 path: path.clone(),
@@ -431,7 +440,7 @@ pub fn serve(
     };
     let lag = catalogue::lag(catalogue, activation, &frame.placement, &current)?;
     let read = trail::Files { reader: &reader, pages: &pages, activation, catalogue, anchors: &anchors };
-    let trail = Trail::of(lag, &frame.behind, &stamp, &read)?;
+    let trail = Trail::of(lag, &frame.behind, &stamp, &frame.stamp.projects, &read)?;
     manifests::unmoved(&reader, activation, catalogue)?;
     let world = catalogue::world(catalogue, &catalogue_place, &frame.placement, pages.silence()?)?;
     let recall = Recall {
