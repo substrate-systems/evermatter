@@ -856,3 +856,52 @@ def test_a_search_under_the_view_returns_the_statements_of_inside_pages_only(vau
     assert "outside" not in json.dumps(viewed) and "22222222" not in json.dumps(viewed)
     assert outside in {hit["parent_path"] for hit in elsewhere["hits"]}
     assert (nothing["hits"], nothing["user_summary"]) == ([], "Found no matches.")
+
+
+@pytest.mark.parametrize("identity", ["no-id", "shared-id"])
+def test_a_statement_hit_stays_whether_or_not_a_withheld_page_shares_its_address(vault, warm_managed_cell, identity):
+    """The address of a statement on a page with no id is a path, and one id can stand in two pages. The release check
+    dropped both hits after the search had counted them, and the second only while the outside page was there."""
+    _declare(vault)
+    scope = vault / SCOPES / "memory.yaml"
+    scope.write_text(scope.read_text(encoding="utf-8").replace(
+        'paths: ["Notes/Insights/**"]', "tags: [harbour]"), encoding="utf-8")
+    held = "" if identity == "no-id" else "exomem_id: 33333333-3333-4333-8333-333333333333\n"
+    inside = "Knowledge Base/Notes/Insights/harbour-tides.md"
+    outside = "Knowledge Base/Notes/Patterns/harbour-tides-outside.md"
+    for path, kind, tag in ((inside, "insight", "harbour"), (outside, "pattern", "quarry")):
+        (vault / path).write_text(
+            f"---\ntype: {kind}\ntitle: {Path(path).stem}\nstatus: active\ntags: [{tag}]\n{held}---\n\n"
+            f"# {Path(path).stem}\n\n{TEXT}", encoding="utf-8")
+    find = {"query": "harbour tide table shifts", "detail": "full", "options": {"categories": ["finding"]}}
+
+    def viewed() -> dict:
+        warm_managed_cell(vault)
+
+        async def scenario(call):
+            return (await call("search_memory", find))[0]
+
+        return _serve(scenario)
+
+    beside = viewed()
+    (vault / outside).unlink()
+    alone = viewed()
+    assert [hit["parent_path"] for hit in beside["hits"]] == [inside]
+    assert beside["user_summary"] == "Found 1 match."
+    # A score can still differ, because the index counts every page; the answer names nothing of the outside page.
+    for reply in (beside, alone):
+        for hit in reply["hits"]:
+            hit.pop("signals", None)
+    assert beside == alone
+
+
+def test_the_first_line_of_a_search_counts_the_hits_that_the_release_check_leaves(vault):
+    """The count was taken first, so a hit that the check then dropped told the caller that something is withheld."""
+    _declare(vault)
+    found = {"hits": [{"path": INSIDE}, {"path": OUTSIDE}]}
+    owner = principal.owner_principal(surface="mcp")
+    for who, count in ((owner, "2 matches"), (owner.with_read_view(VIEW), "1 match")):
+        with principal.request_scope(who):
+            reply = egress.postfilter(
+                "ask_memory", commands._agent_search_reply(found, internals=False, vault_root=vault), vault)
+        assert (len(reply["hits"]), reply["user_summary"]) == (int(count[0]), f"Found {count}.")

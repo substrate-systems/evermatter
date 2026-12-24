@@ -7757,7 +7757,8 @@ def op_ask_memory(
 
         # Inside the measured call, so the whole-call timing covers the shaping too.
         if isinstance(result, (list, dict)):
-            result = _agent_search_reply(result, internals=bool(include_timings or explain))
+            result = _agent_search_reply(
+                result, internals=bool(include_timings or explain), vault_root=vault_root)
             # The citations are decided under the purpose the search declared, as its hits were.
             with principal_module.declared_purpose_scope(purpose):
                 _cite_search_hits(vault_root, result["hits"])
@@ -7926,13 +7927,16 @@ def _cite_search_hits(vault_root: Path, hits: list) -> None:
         hit.update(found.get(hit.get("ref"), {}))
 
 
-def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
+def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Path) -> dict:
     """Shape a search result for the agent: a summary, the hits, and one notice when partial.
 
     Index, warming, budget, dimension-check and partial-coverage state become a `notice` sentence; a
     dimension check that dropped hits after the limit also leads the summary with its count. A caller that asked
     for timings or an explanation asked to see retrieval internals, so those raw blocks stay
     beside them.
+
+    The release check of the whole answer comes later and can still drop a hit. A restricted caller's count
+    leaves such a hit out, because a count above the hits would tell them that something is withheld.
     """
     from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
 
@@ -7943,6 +7947,9 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         else hit
         for hit in envelope.pop("hits", ())
     ]
+    shown = len(hits)
+    if hits and egress_module.caller_restricted(vault_root):
+        shown = len(egress_module.filter_assembled(vault_root, {"hits": hits})["hits"])
     # A store-mode vault's registry notice (``op_find``) says another thing: both sentences stay.
     notice = " ".join(
         sentence for sentence in (_search_notice(envelope), envelope.pop("notice", None)) if sentence
@@ -7957,20 +7964,20 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     if dimension_check:
         # The limit applied before the dimension check. `checked` is the pool the server fetched,
         # which can exceed the caller's limit, so the sentence names only what the check kept.
-        kept = dimension_check["kept"]
+        kept = dimension_check["kept"] - (len(hits) - shown)
         summary = (
             "The dimension filter ran only on the best matches and kept "
             f"{kept} {'match' if kept == 1 else 'matches'}; more may exist."
         )
-    elif hits:
-        summary = f"Found {len(hits)} {'match' if len(hits) == 1 else 'matches'}."
+    elif shown:
+        summary = f"Found {shown} {'match' if shown == 1 else 'matches'}."
     elif during_parser_pass:
         # An empty list is no proof that nothing matches while pages are still being re-read.
         summary = "Found no matches so far."
     else:
         summary = "Found no matches."
     groups = envelope.get("dimension_groups")
-    if groups and hits:
+    if groups and shown:
         # Each requested group leads with its label and counts, which the hit count repeats.
         grouped = dimension_display_module.outcome(groups)
         summary = f"{summary} {grouped}" if dimension_check else grouped

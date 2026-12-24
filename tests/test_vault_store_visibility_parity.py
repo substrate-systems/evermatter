@@ -796,3 +796,38 @@ def test_each_operation_under_the_view_answers_as_if_the_outside_pages_were_abse
     twin = view_answers(vault, samples)
     differ = {key: (answer, twin[key]) for key, answer in full.items() if answer != twin[key]}
     assert not differ, json.dumps({f"{key}": value for key, value in differ.items()})[:6000]
+
+
+@pytest.mark.parametrize("layout", ["file", "store"])
+def test_a_statement_hit_of_a_page_with_no_id_stays_under_a_view_that_selects_by_tag(vault, monkeypatch, layout):  # noqa: F811
+    """The path of a page with no id is the address of its statements. The release check looked up the tags of that
+    address, found no page there, and dropped the hit that the first line had counted."""
+    from evermatter import server
+
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    scopes = vault / "Knowledge Base/_Governance/scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "owner-memory.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC0\ntags: [slipway]\nserves_view: owner_memory\n",
+        encoding="utf-8")
+    inside, outside = f"{MEMORY}/Slipway Rules.md", f"{MEMORY}/Quarry Rules.md"
+    write_pages(vault, {
+        path: (f"---\ntitle: {name.title()} Rules\ntype: insight\ntags: [{name}]\n---\n# {name.title()} Rules\n\n"
+               "## Observations\n\n- [finding] The slipway floods at dawn.\n")
+        for path, name in ((inside, "slipway"), (outside, "quarry"))
+    })
+    build_indexes(vault)
+    if layout == "store":
+        assert migrate_apply(vault) == 0
+    samples = {"ask_memory": [("search_memory", {
+        "query": "slipway floods dawn", "detail": "full", "limit": 20, "options": {"categories": ["finding"]}}, None)]}
+
+    beside = view_answers(vault, samples)
+    if layout == "store":
+        delete_pages(vault, {outside})
+    else:
+        (vault / outside).unlink()
+        build_indexes(vault, join_active=False)
+    reply = beside["ask_memory", 0][0]
+    assert ([hit["parent_path"] for hit in reply["hits"]], reply["user_summary"]) == ([inside], "Found 1 match."), reply
+    assert beside == view_answers(vault, samples)

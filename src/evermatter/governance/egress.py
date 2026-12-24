@@ -14285,7 +14285,8 @@ def _entry_candidate_paths(
             # page it names, not only the literal (which names no file).
             if not full.lower().endswith(".md"):
                 target = full.split("#", 1)[0].split("|", 1)[0].rstrip()
-                if target and context_refs.parse_ref(target) is None:  # An address names no file.
+                # An address names no file, and a target that already has the ending needs no second one.
+                if target and context_refs.parse_ref(target) is None and not target.lower().endswith(".md"):
                     found.append(f"{target}.md")
             return
         bare = _bare_name(value)
@@ -14901,13 +14902,16 @@ def filter_withheld_entries(
     def _permits_address(value: str) -> bool:
         """Whether `value` is the memory address of a page, or of a statement on it, that this caller may see.
 
-        A view or a connector ceiling holds files. It holds no address, so the page behind the address decides.
+        A view or a connector ceiling holds files. It holds no address, so the page behind the address decides. One
+        page that the caller may see is enough: a refusal would tell them that a withheld page holds the same id.
         """
         page = value.split("#", 1)[0]
         if page not in addressed:
-            memory_id = memory_refs.parse_memory_ref(page)
-            pages = memory_refs.paths_for_ids_read_only(vault_root, [memory_id]).get(memory_id, ()) if memory_id else ()
-            addressed[page] = bool(pages) and all(
+            if memory_id := memory_refs.parse_memory_ref(page):
+                pages = memory_refs.paths_for_ids_read_only(vault_root, [memory_id]).get(memory_id, ())
+            else:  # A page with no id has its path for an address, and a statement on it that path and a fragment.
+                pages = _resolve_vault_item(page) if page != value else ()
+            addressed[page] = any(
                 _independent_content_permits(vault_root, path, who) and _permitted(path) for path in pages)
         return addressed[page]
 
