@@ -196,19 +196,12 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-# What a recall's `generation` says of the vault's state under a key that looks like one for a path: the state's own key,
-# which moves with each save, and whether the roles and the conventions in force are shipped or the vault's own.
-_STATE_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
-    "conventions_source", "freshness_key", "roles_source",
-})
-
-
 def names_a_page(key: Any) -> bool:
     """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, or the
-    reference by which a recall names each of its leads. The state of the vault is none."""
+    reference by which a recall names each of its leads."""
     from .governance import egress  # the one definition of a path-bearing key
 
-    return key == "ref" or key not in _STATE_FIELDS and egress._is_identifier_key(key)
+    return key == "ref" or egress._is_identifier_key(key)
 
 
 def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
