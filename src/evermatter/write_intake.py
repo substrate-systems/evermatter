@@ -316,9 +316,18 @@ def connect(
                 return _open(root, path, retained, mode, deadline=deadline)
 
 
+#: SQLite steps between two checks of a query's deadline. A bounded read runs many short statements,
+#: and a check inside each cut a read that was late only because other threads kept the interpreter.
+#: No short statement reaches this count, so such a read ends late instead: the deadline then bounds
+#: the waits for locks and each long query, not the read's total time. A long query on an idle host
+#: still ends within a millisecond of its deadline.
+_DEADLINE_CHECK_STEPS = 1000
+
+
 def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None:
     if deadline is not None:
-        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
+        conn.set_progress_handler(
+            lambda: int(time.monotonic() >= deadline), _DEADLINE_CHECK_STEPS)
 
 
 def _store_contention(error: BaseException) -> bool:
@@ -4630,6 +4639,8 @@ class ReceiptDelivery:
     unsettled: tuple[Path, tuple[str, ...]] | None = None
     #: That block rides on a committed save's reply, so its login check gets a save's allowance.
     committed_save: bool = False
+    #: When that check must have ended. `release_receipt` checks twice, and both share it.
+    save_release_deadline: float | None = None
     reference_started: float | None = None
     reference_found: bool = False
     stored_details: bool = False
@@ -4693,9 +4704,11 @@ class ReceiptDelivery:
         else:
             # A reply whose only reason to check is its save notice draws on the notice's own pool of checks.
             notice = self.notice_without_names is not None and not self.receipt and self.read_reservation is None
+            if self.committed_save and self.save_release_deadline is None:
+                self.save_release_deadline = write_intake_access.save_release_deadline()
             with write_intake_access.receipt_issuer_binding(self.read_reservation):
                 state = write_intake_access.release_state(
-                    principal, notice=notice, patient=self.committed_save)
+                    principal, notice=notice, save_deadline=self.save_release_deadline)
             if self.counts and state is auth_sessions.OriginLogin.UNREADABLE:
                 raise _ReceiptCountsUnavailable
             if self.lists_receipts and state is auth_sessions.OriginLogin.UNREADABLE:
@@ -4778,7 +4791,7 @@ _SPOKEN = "spoken_summary"
 _UNKNOWN_UNSETTLED: dict[str, Any] = {
     "state": "unknown",
     "summary": ("Evermatter could not check your earlier saves just now. "
-                "This says nothing about the save in this reply."),
+                "If this reply reports a save, that save is not in doubt."),
     _SPOKEN: "",
 }
 

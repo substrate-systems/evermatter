@@ -164,6 +164,40 @@ def test_a_committed_save_waits_for_a_slow_valid_login_check(
     assert _released(vault, sender)["unsettled_writes"]["state"] == "ready"
 
 
+def test_the_two_login_checks_of_a_committed_save_share_one_deadline(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: each of the two final checks had the whole allowance, so a slow issuer held the reply for both."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    # Together the checks get twice this: the first one fits, and the rest is too short for the second.
+    monkeypatch.setattr(write_intake_access, "_ISSUER_ADMISSION_SECONDS", 0.5)
+    _slow_valid_login(monkeypatch, 0.7)
+
+    assert _released(vault, sender)["unsettled_writes"]["state"] == "unknown"
+
+
+def test_a_deadline_check_stays_rare_within_one_query(monkeypatch) -> None:
+    """Defect: the check ran so often that a short read past its deadline was cut just before its end. It still runs
+    within a long query, which nothing else would end."""
+    runs = [0]
+
+    def monotonic() -> float:
+        runs[0] += 1
+        return 0.0
+
+    conn = sqlite3.connect(":memory:")
+    monkeypatch.setattr(write_intake, "time", types.SimpleNamespace(monotonic=monotonic))
+    write_intake._limit_sqlite_work(conn, 1.0)  # noqa: SLF001
+    count = conn.execute("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 10000) "
+                         "SELECT COUNT(*) FROM c").fetchone()[0]
+    conn.close()
+
+    assert count == 10000
+    assert 1 <= runs[0] <= 300
+
+
 def test_a_recall_reply_does_not_wait_for_a_slow_login_check(vault: Path, managers, drainer, monkeypatch) -> None:
     """A recall reports no save of its own, so it keeps the short allowance and marks the list unknown."""
     sender = _login("login-a")
@@ -198,7 +232,7 @@ def test_an_unknown_block_adds_no_doubt_to_a_committed_save() -> None:
     assert reply["unsettled_writes"] == {
         "state": "unknown",
         "summary": "Evermatter could not check your earlier saves just now. "
-                   "This says nothing about the save in this reply.",
+                   "If this reply reports a save, that save is not in doubt.",
     }
     assert reply["user_summary"] == "Saved the note."
 

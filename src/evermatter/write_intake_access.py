@@ -215,14 +215,24 @@ class StatusUnavailable(Exception):
     """The service could not check the login or the store in time, so the outcome is unknown."""
 
 
+def save_release_deadline() -> float:
+    """When the final login checks of a committed save's reply must have ended, all together.
+
+    The time is one check's: `_ISSUER_ADMISSION_SECONDS` for its slot and the same for its work.
+    """
+    return time.monotonic() + 2 * _ISSUER_ADMISSION_SECONDS
+
+
 def release_state(principal: RequestPrincipal, *, exact: bool = False, notice: bool = False,
-                  patient: bool = False) -> auth_sessions.OriginLogin:
+                  save_deadline: float | None = None) -> auth_sessions.OriginLogin:
     """Recheck a signed login without accepting stale personal connector evidence.
 
     `notice` draws the check from the pool of a reply's save notice, which no exact receipt lookup holds.
-    `patient` gives the check and its wait for a slot `_ISSUER_ADMISSION_SECONDS` each.
+    `save_deadline` (`save_release_deadline`) gives the check and its wait for a slot
+    `_ISSUER_ADMISSION_SECONDS` each, but never past that moment.
     """
-    return _issuer_state(principal, admission=False, exact=exact, notice=notice, patient=patient)
+    return _issuer_state(principal, admission=False, exact=exact, notice=notice,
+                         save_deadline=save_deadline)
 
 
 def can_release(principal: RequestPrincipal, *, exact: bool = False) -> bool:
@@ -234,7 +244,8 @@ def admission_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogi
 
 
 def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool = False,
-                  notice: bool = False, patient: bool = False) -> auth_sessions.OriginLogin:
+                  notice: bool = False,
+                  save_deadline: float | None = None) -> auth_sessions.OriginLogin:
     if cloud_cell.is_cloud_issuer_family(principal.issuer_family):
         # The cell relies on the gateway's request proof. Personal issuer checks cannot verify it.
         return auth_sessions.OriginLogin.VALID
@@ -248,7 +259,7 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
     slot = (reservation if reservation is not None
             else _IssuerReleaseSlot(login, admission=admission, exact=exact, notice=notice))
     # A save's check waits as long for its slot as the check may take.
-    save = admission or patient
+    save = admission or save_deadline is not None
     # A read that names saves, exact or a list, gets `_ISSUER_ADMISSION_SECONDS` for each of its checks.
     named_read = exact or reservation is not None and reservation.patient
     check = _ISSUER_ADMISSION_SECONDS if save or named_read else _ISSUER_RELEASE_SECONDS
@@ -259,6 +270,8 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
     if (budget := request_budget.current()) is not None:
         seconds = min(seconds, budget.remaining())
     started = time.monotonic()
+    if save_deadline is not None:
+        seconds = min(seconds, save_deadline - started)
     deadline = started + seconds
     unavailable_at = "issuer"
     try:
