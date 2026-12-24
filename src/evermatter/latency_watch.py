@@ -609,7 +609,7 @@ def _row_sample(
         deep=_row_deep(row, deep_digests),
         total_ms=row.get("duration_ms") if activation else row.get("total_ms"),
         spans=row.get("spans"),
-        surface="activation" if activation else "mcp",
+        surface="activation" if activation else "rest" if row.get("transport") == "rest" else "mcp",
         outcome=row.get("outcome", "unknown"),
         source="activation-log" if activation else "call-ledger",
         correlated=bool(row.get("request_id") and row.get("request_id") != "unknown"),
@@ -760,7 +760,7 @@ def holds() -> Watch:
 # public name and the deep flag. Under one name, each implementation that served calls keeps evidence of its
 # own (a "side"), so the calls of one neither reset nor cover those of another. A side's calls form blocks. A
 # block that confirms a miss opens the side's one item, and `_clean` says which block closes it. All state is
-# a replay of ledger rows, so a restart loses nothing. Design D4 lists each place that leaves a count out.
+# a replay of ledger rows, so a restart loses nothing. Design D5 lists each place that leaves a count out.
 
 JUDGE_BAR_ID = "core-live"
 JUDGE_DEEP_BAR_ID = "core-live-deep"
@@ -770,16 +770,22 @@ _CORE_LIVE = _bar(JUDGE_BAR_ID)
 #: D1's block rule. The judge's bar gives the limit, the calls of a full block, and how long a block
 #: and its evidence last.
 BLOCK_CALLS = _CORE_LIVE.min_samples if _CORE_LIVE else None
+#: The slow calls that a full block may hold. With one more, its p95 is not below the limit.
+CLEAN_SLOW = BLOCK_CALLS - math.ceil(BLOCK_CALLS * _CORE_LIVE.percentile / 100) if _CORE_LIVE else None
 EARLY_CALLS = 20
 EARLY_SLOW = 5
 BLOCK_SLOW = 8
 SLOW_SPREAD_SECONDS = 600.0
 #: Clean blocks without a miss between them before the alert of a command that Python serves arms (D2).
 ARM_BLOCKS = 3
-#: The states of a judged name (D1). Only `_clean` evidence reads `met`.
-VERDICTS = ("slow", "slow in bursts", "met", "not known yet")  # nosemgrep: ep-word-set -- the judge's closed states.
+#: The states of a judged name (D1). Only `_clean` evidence reads `met`. The last two before `not known yet` are for
+#: the hook's fetches alone: the service was fast enough and the hook still gave up, or a clean block follows a
+#: fortnight that held too many fetches without an answer in time.
+VERDICTS = (  # nosemgrep: ep-word-set -- the judge's closed states.
+    "slow", "slow in bursts", "met", "just under the mark", "late at the hook", "recovering", "not known yet",
+)
 CLOSING_RULE = (
-    f"An item closes by itself after a full block of {BLOCK_CALLS} calls with fewer than {BLOCK_SLOW} slow ones, "
+    f"An item closes by itself after a full block of {BLOCK_CALLS} calls with at most {CLEAN_SLOW} slow ones, "
     "all served as the slow calls were. "
     "Calls just after a start are judged apart, so a miss there needs such a block of them. "
     "An item for calls that the core handed to Python also closes after such a block of the core's own "
@@ -789,6 +795,8 @@ JUDGE_INTERVAL_SECONDS = 60.0
 JUDGE_STATE_FILENAME = "latency-judge.json"
 #: The items that the owner closed by name, with the time of each closing.
 JUDGE_CLOSED_FILENAME = "latency-judge-closed.json"
+#: The states that ask nobody to act. `doctor` warns about each other one.
+QUIET_VERDICTS = ("met", "recovering", "not known yet")  # nosemgrep: ep-word-set -- three of the judge's closed states.
 _STATE_VERSION = 3
 _DAY_SECONDS = 86_400
 #: Spans that hold the whole call, its whole body or an unnamed remainder, so none names a stage of it.
@@ -810,6 +818,32 @@ _ITEM_FIELDS = (
 )
 
 
+class _Fetch(NamedTuple):
+    """A judged kind of the retrieve hook's fetches. Its names stand beside no agent's calls."""
+
+    #: The name of its time in the service.
+    served: str
+    #: The name of the mark on what the hook saw: the share whose context arrived before it gave up. The share is the
+    #: percentile of the judge's bar, and a chat or prompt without its context counts as a slow call does.
+    arrival: str
+    when: str
+    #: Whether a miss of that mark opens an item.
+    opens_item: bool
+
+
+_FETCH_COMMAND = "activate_context"
+#: By the kind that the row's `hook_fetch` states. A call that names no such fetch has a row and no verdict.
+_FETCHES = {  # nosemgrep: ep-word-dict -- two of the closed kinds of `hook_cadence_carrier.FETCHES`.
+    "start": _Fetch("chat start fetch", "chat start arrival", "at the start of a chat", True),
+    "prompt": _Fetch("prompt fetch", "prompt arrival", "at a prompt", False),
+}
+_ARRIVALS = {fetch.arrival: fetch for fetch in _FETCHES.values()}
+_HOOK_NAMES = (*(fetch.served for fetch in _FETCHES.values()), *_ARRIVALS)
+#: How long the judge waits for word of a fetch. The hook tells it for a day (`hook_cadence_carrier.TOLD_SECONDS`).
+_UNTOLD_SECONDS = 2 * _DAY_SECONDS
+#: How long an end can still come again once the hook knows that a service has it: from another chat's request that
+#: carried it too and whose row is written later.
+_HEARD_SECONDS = 3600
 #: The slow commands that the compact advisory names after the one it says.
 NAMED_ITEMS = 4
 
@@ -827,8 +861,28 @@ class _Call(NamedTuple):
     release: str | None
     startup: bool
     total_ms: float
-    cpu_ms: float | None
-    stages: tuple[tuple[str, float], ...]
+    slow: bool
+    cpu_ms: float | None = None
+    stages: tuple[tuple[str, float], ...] = ()
+    #: Whether nobody knows how the call ended. Only a fetch of the hook can say so.
+    unknown: bool = False
+
+
+class _Told(NamedTuple):
+    """What one row of the hook says of its judged fetches. A row that says nothing of one still tells the time,
+    and with it which fetches nobody will tell of any more."""
+
+    at: float
+    implementation: str
+    release: str | None
+    startup: bool
+    #: The kind and the id of the row's own fetch, when that is one.
+    own: tuple[str, str] | None
+    #: The ends of earlier ones: the kind, the id, whether it arrived, the time the hook waited, and when it was made.
+    told: tuple[tuple[str, str, bool, float, float], ...]
+    #: The id of the request that tells them, and the earlier requests, of any kind, that were answered in time.
+    by: str | None
+    answered: tuple[str, ...]
 
 
 @lru_cache(maxsize=1)
@@ -855,13 +909,20 @@ def _judged_call(row: dict, at: float, deep_digests: frozenset[str]) -> _Call | 
         or row.get("client_name") == CANARY_CLIENT_NAME
     ):
         return None
+    public = str(row.get("rendering") or PASSTHROUGH_COMMANDS.get(command, command))
+    if row.get("transport") == "rest":
+        fetch = _FETCHES.get((row.get("hook_fetch") or {}).get("for"))
+        if fetch is None:
+            return None
+        public = fetch.served
     deep = _row_deep(row, deep_digests)
     spans = [span for span in row.get("spans") or () if isinstance(span, dict)]
     total += sum(
         _timing(span.get("ms")) or 0 for span in spans if str(span.get("name")).startswith(_REFUSED_SPAN)
     )
+    slow = total >= _limit_ms(command, deep)
     # nosemgrep: ep-word-set -- two of the ledger's closed outcomes.
-    if row["outcome"] in ("error", "refused") and total < _limit_ms(command, deep):
+    if row["outcome"] in ("error", "refused") and not slow:
         return None
     cpu = {
         span.get("name"): _timing(span["fields"].get("thread_cpu_us"))
@@ -871,18 +932,37 @@ def _judged_call(row: dict, at: float, deep_digests: frozenset[str]) -> _Call | 
     return _Call(
         at=at,
         command=command,
-        public=str(row.get("rendering") or PASSTHROUGH_COMMANDS.get(command, command)),
+        public=public,
         deep=deep,
         implementation=str(row.get("implementation") or "python"),
         release=row.get("release"),
         startup=row.get("startup") is True,
         total_ms=total,
+        slow=slow,
         cpu_ms=(
             sum(cpu.get(name) or 0 for name in _WORK_SPANS) / 1000
             if cpu.get("command.leaf") is not None
             else None
         ),
         stages=_top_spans(span for span in spans if span.get("name") not in _NOT_STAGES),
+    )
+
+
+def _told_fetches(row: dict, at: float) -> _Told | None:
+    """What a row says of the hook's judged fetches; None for a row that no hook wrote."""
+    from .hook_cadence_carrier import ANSWERED
+
+    note = row.get("hook_fetch")
+    if not isinstance(note, dict):
+        return None
+    own = (note["for"], note["id"]) if note.get("for") in _FETCHES and note.get("id") else None
+    told = tuple(
+        (end["for"], end["id"], end["outcome"] == "arrived", end["ms"], at - end["ago_s"])
+        for end in note.get("told") or () if end["for"] in _FETCHES
+    )
+    return _Told(
+        at, str(row.get("implementation") or "python"), row.get("release"), row.get("startup") is True, own, told,
+        note.get("id"), tuple(end["id"] for end in note.get("told") or () if end["outcome"] in ANSWERED),
     )
 
 
@@ -931,8 +1011,8 @@ def _ledger_from_end(path: Path, archive_dir: Path) -> Iterator[tuple[int, float
 
 def _calls_after(
     path: Path, archive_dir: Path, after: int, oldest: float, *, look_back: bool
-) -> tuple[int, list[_Call], bool]:
-    """The newest sequence, the judged calls of the rows past sequence `after`, oldest first, and with
+) -> tuple[int, list[_Call | _Told], bool]:
+    """The newest sequence, what the judge counts of the rows past sequence `after`, oldest first, and with
     `look_back` whether a service's judge can have counted calls from before `oldest`."""
     digests = _deep_argument_digests()
     top, calls, rows = 0, [], _ledger_from_end(path, archive_dir)
@@ -942,8 +1022,7 @@ def _calls_after(
             break
         if at < oldest:
             return top, calls[::-1], look_back and _judged_before((at, row), rows, digests)
-        if (call := _judged_call(row, at, digests)) is not None:
-            calls.append(call)
+        calls += (found for found in (_judged_call(row, at, digests), _told_fetches(row, at)) if found)
     return top, calls[::-1], False
 
 
@@ -967,7 +1046,7 @@ def _still_served(command: str, public: str) -> bool:
     """Whether a call can still come under this name, so that its calls can close its item."""
     from .public_surface import public_surface
 
-    return command in sub_second_commands() and public in public_surface().tools_for(command)
+    return command in sub_second_commands() and (public in _HOOK_NAMES or public in public_surface().tools_for(command))
 
 
 def _enough_slow(block: dict) -> bool:
@@ -976,17 +1055,28 @@ def _enough_slow(block: dict) -> bool:
 
 
 def _clean(block: dict) -> bool:
-    """A full block with few slow calls: only this reads `met`, ends a miss or counts towards arming."""
-    return block["calls"] >= BLOCK_CALLS and block["slow"] < BLOCK_SLOW
+    """A full block whose p95 is below the limit: only this reads `met`, ends a miss or counts towards arming.
+
+    A call whose end nobody knows can have been slow, so it counts against the block."""
+    return block["calls"] >= BLOCK_CALLS and block["slow"] + block.get("unknown", 0) <= CLEAN_SLOW
+
+
+def _just_under(block: dict) -> bool:
+    """A full block whose p95 is not below the limit, with too few slow calls for a miss."""
+    return block["calls"] >= BLOCK_CALLS and CLEAN_SLOW < block["slow"] and not _enough_slow(block)
 
 
 def _ended(block: dict) -> dict:
     """What a block without a confirmed miss leaves for the verdict."""
-    return {name: block[name] for name in ("calls", "slow", "early", "until")}
+    return {name: block.get(name, 0) for name in ("calls", "slow", "early", "until", "unknown")}
 
 
-def _is_open(implementation: str, side: dict) -> bool:
-    """Whether a side's miss is an item: the core's and a refused call's at once, Python's once it held its bar."""
+def _is_open(name: dict, implementation: str) -> bool:
+    """Whether a side's miss is an item: the core's and a refused call's at once, Python's once it held its bar.
+    The mark on the fetches at a prompt opens none yet."""
+    side, fetch = name["sides"][implementation], _ARRIVALS.get(name["public"])
+    if fetch and not fetch.opens_item:
+        return False
     return bool(side["misses"]) and (implementation != "python" or side["held"])
 
 
@@ -1003,6 +1093,7 @@ def _miss(block: dict, standing: dict | None, at: float) -> dict:
     return (standing or {"at": at, "since_calls": 0, "since_slow": 0}) | {
         "calls": block["calls"],
         "slow": block["slow"],
+        "unknown": block.get("unknown", 0),
         "longest_stage": max(stages, key=stages.get) if stages else None,
         "work_ms": round(block["cpu_ms"] / timed) if timed else None,
         "waiting_ms": round(block["wait_ms"] / timed) if timed else None,
@@ -1018,6 +1109,11 @@ def _counted(side: dict, now: float) -> dict[str, int]:
     """A side's calls in the evidence window, whatever became of their blocks."""
     days = [counts for day, counts in side["days"].items() if int(day) >= _first_day(now)]
     return {"calls": sum(calls for calls, _ in days), "slow": sum(slow for _, slow in days)}
+
+
+def _unknown(side: dict, now: float) -> int:
+    """Those of a side's calls in the evidence window whose end nobody knows."""
+    return sum(count for day, count in side.get("unknown", {}).items() if int(day) >= _first_day(now))
 
 
 def _unjudged(name: dict, implementation: str, now: float, since: float | None) -> str | None:
@@ -1049,7 +1145,7 @@ def _served_by(implementation: str) -> str:
 
 def _says(row: dict) -> str:
     """An open item in words, for the doctor and for an agent that talks to a person."""
-    name = _label(row)
+    name, arrival = _label(row), row["public"] in _ARRIVALS
     when = " just after a start" if row["startup"] else ""
     detail = [_served_by(row["implementation"])]
     if row["longest_stage"]:
@@ -1059,12 +1155,18 @@ def _says(row: dict) -> str:
             f"average {row['work_ms'] / 1000:.1f} s work and "
             f"{row['waiting_ms'] / 1000:.1f} s waiting"
         )
+    if row.get("unknown"):
+        detail.append(f"the end of {row['unknown']} is unknown")
     parts = [
+        f"The context {_ARRIVALS[row['public']].when} is missing here{when}: {row['slow']} of {row['calls']} times it "
+        f"did not arrive before the hook gave up ({', '.join(detail)})."
+        if arrival else
         f"{name} is slow here{when}: {row['slow']} of {row['calls']} calls took "
         f"{row['limit_ms'] / 1000:g} s or more ({', '.join(detail)}).",
         f"Found on {row['since'][:10]}; "
         + (
-            f"{row['since_slow']} of {row['since_calls']} such calls counted since were slow."
+            f"{row['since_slow']} of {row['since_calls']} such calls counted since "
+            + ("did not arrive." if arrival else "were slow.")
             if row["since_calls"] else "no such call was counted since."
         ),
     ]
@@ -1101,6 +1203,8 @@ def _name(row: dict) -> str:
     share carries it, such as that of a door, and so does a name that is gone. So no two names read the same."""
     from .public_surface import public_surface
 
+    if row["public"] in _HOOK_NAMES:
+        return row["public"]
     alone = _only_command(public_surface()).get(row["public"]) == row["command"]
     return row["public"] if alone else f"{row['public']} ({row['command']})"
 
@@ -1124,11 +1228,14 @@ def _rows(name: dict, now: float, since: float | None) -> list[dict[str, Any]]:
     )
     row = {
         "command": name["command"], "public": name["public"], "deep": name["deep"], "open": False,
-        "limit_ms": _limit_ms(name["command"], name["deep"]), "counting": reading,
+        "limit_ms": None if name["public"] in _ARRIVALS else _limit_ms(name["command"], name["deep"]),
+        "counting": reading,
         # Every call of the last 14 days, so that no block hides a slow one.
         "recent_calls": calls, "recent_slow": slow,
         "served": {served_by: counts for served_by, counts in served.items() if counts["calls"]},
     }
+    if name["public"] in _ARRIVALS:
+        row["recent_unknown"] = sum(_unknown(side, now) for side in sides.values()) if reading else None
     # What serves most of the name's last calls comes first; on a tie, what served the newest one.
     order = sorted(sides, key=lambda by: (recent.count(by), sides[by]["called_at"]), reverse=True)
 
@@ -1139,7 +1246,7 @@ def _rows(name: dict, now: float, since: float | None) -> list[dict[str, Any]]:
         by for by in order
         if reading and now - sides[by]["called_at"] <= window and _replaced(name, by, now, since) is None
     ]
-    missed = [by for by in order if _is_open(by, sides[by]) or sides[by]["misses"] and by in serving]
+    missed = [by for by in order if _is_open(name, by) or sides[by]["misses"] and by in serving]
     if missed:
         return [_miss_row(row, name, served_by, now, since) for served_by in missed]
 
@@ -1150,20 +1257,28 @@ def _rows(name: dict, now: float, since: float | None) -> list[dict[str, Any]]:
         for block in (sides[served_by]["blocks"].get(phase), sides[served_by]["last"].get(phase))
         if block and now - block["until"] <= window
     ]
-    for served_by, phase, block in blocks:
-        if _enough_slow(block) and not _clean(block):
-            return [row | {
-                "verdict": "slow in bursts", "implementation": served_by, "startup": phase == "start",
-                "calls": block["calls"], "slow": block["slow"],
-            }]
+    for verdict, shows in (("slow in bursts", _enough_slow), ("just under the mark", _just_under)):
+        for served_by, phase, block in blocks:
+            if shows(block):
+                return [row | {
+                    "verdict": verdict, "implementation": served_by, "startup": phase == "start",
+                    "calls": block["calls"], "slow": block["slow"],
+                }]
     steady = sides[order[0]]["last"].get("steady")
     if steady and _clean(steady) and (order[0], "steady", steady) in blocks:
         return [row | {
-            "verdict": "met", "implementation": order[0], "calls": steady["calls"], "slow": steady["slow"],
+            "verdict": "recovering" if name["public"] in _ARRIVALS and not _share_held(row) else "met",
+            "implementation": order[0], "calls": steady["calls"], "slow": steady["slow"],
         }]
     if not calls and not _still_served(name["command"], name["public"]):
         return []
     return [row | {"verdict": "not known yet", "calls": calls, "slow": slow}]
+
+
+def _share_held(row: dict) -> bool:
+    """Whether the share of an arrival mark over the last 14 days, which a reader sees beside its state, holds it."""
+    known = row["recent_calls"] - row["recent_unknown"]
+    return (known - row["recent_slow"]) * 100 >= known * _CORE_LIVE.percentile
 
 
 def _miss_row(row: dict, name: dict, implementation: str, now: float, since: float | None) -> dict[str, Any]:
@@ -1174,7 +1289,7 @@ def _miss_row(row: dict, name: dict, implementation: str, now: float, since: flo
     good = next((by for by in (implementation, *sides) if sides[by]["good"]), None)
     row = row | {key: value for key, value in miss.items() if key != "at"} | {
         "verdict": "slow", "implementation": implementation, "startup": phase == "start",
-        "open": _is_open(implementation, sides[implementation]),
+        "open": _is_open(name, implementation),
         "since": datetime.fromtimestamp(miss["at"], UTC).isoformat(timespec="seconds"),
         "last_good_release": sides[good]["good"] if good else None, "last_good_implementation": good,
         "unjudged": _unjudged(name, implementation, now, since),
@@ -1189,6 +1304,11 @@ class Judge:
         state = state or {"lost": lost}
         self.sequence: int = state.get("sequence", 0)
         self.names: dict[str, dict] = state.get("names", {})
+        #: The hook's judged fetches by id whose end is not told yet, until no word of them can come any more.
+        self.fetches: dict[str, dict] = state.get("fetches", {})
+        #: The counted ones by id whose end can be told again: when they were made, which request told of them last,
+        #: and when the hook was known to have its answer.
+        self.told: dict[str, dict] = state.get("told", {})
         #: When the service's judge began this state, and what was wrong with the one before it.
         #: Without a time, no service keeps it (`serve`).
         self.began: float | None = state.get("began")
@@ -1220,6 +1340,7 @@ class Judge:
             state = {
                 "version": _STATE_VERSION, "sequence": self.sequence, "began": self.began, "lost": self.lost,
                 "counting": self.counting, "counted_since": self.counted_since, "names": self.names,
+                "fetches": self.fetches, "told": self.told,
             }
             data = json.dumps(state).encode()
         write_whole(path, data)
@@ -1264,8 +1385,9 @@ class Judge:
         top, calls, older = _calls_after(path, call_ledger.archive_dir(), after, oldest, look_back=look_back)
         closed = _closed_by_owner()
         with self._lock:
-            for call in calls:
-                self._count(call, closed)
+            for found in calls:
+                for call in self._arrivals(found) if isinstance(found, _Told) else (found,):
+                    self._count(call, closed)
             self.sequence, self.unsaved = top, True
         return older
 
@@ -1320,6 +1442,41 @@ class Judge:
             "Whether the call ledger was off before that day is no longer known."
         )
 
+    def _arrivals(self, row: _Told) -> list[_Call]:
+        """The judged fetches whose end this row tells, each once, and those whose end is not told in time, which
+        stay unknown.
+
+        A fetch without a row of its own never reached a service, so it counts for what served the row that tells of
+        it. The word can also come before the row, when the hook gave up and the service still worked. A told end is
+        kept only while it can come again: the hook tells it until a request that carried it was answered in time."""
+        calls = []
+
+        def ended(fetch: dict, **end: Any) -> None:
+            calls.append(_Call(
+                at=fetch["at"], command=_FETCH_COMMAND, public=_FETCHES[fetch["for"]].arrival, deep=False,
+                implementation=fetch["implementation"], release=fetch["release"], startup=fetch["startup"], **end,
+            ))
+
+        seen = {"implementation": row.implementation, "release": row.release, "startup": row.startup}
+        for kind, name, arrived, waited_ms, at in row.told:
+            if name not in self.told:
+                ended(self.fetches.pop(name, None) or {"for": kind, "at": at, **seen},
+                      total_ms=waited_ms, slow=not arrived)
+            self.told[name] = {"at": at, "by": row.by, "heard": None}
+        if row.own and row.own[1] not in self.told:
+            self.fetches.setdefault(row.own[1], {"for": row.own[0], "at": row.at, **seen})
+        for name, fetch in list(self.fetches.items()):
+            fetch["at"] = min(fetch["at"], row.at)  # a clock that ran ahead wrote a later time
+            if row.at - fetch["at"] > _UNTOLD_SECONDS:
+                ended(self.fetches.pop(name), total_ms=0.0, slow=False, unknown=True)
+        for name, told in list(self.told.items()):
+            if told["by"] in row.answered:
+                told["heard"] = row.at
+            told.update(at=min(told["at"], row.at), heard=told["heard"] and min(told["heard"], row.at))
+            if row.at - told["at"] > _UNTOLD_SECONDS or told["heard"] and row.at - told["heard"] > _HEARD_SECONDS:
+                del self.told[name]
+        return calls
+
     def _count(self, call: _Call, closed: dict[str, float] | None = None) -> None:
         window, served_by = _bar(JUDGE_BAR_ID).window_seconds, call.implementation
         name = self.names.setdefault(json.dumps([call.command, call.public, call.deep]), {
@@ -1334,17 +1491,21 @@ class Judge:
         closed_at = closed.get(_judged_key(call.command, call.public, call.deep, served_by)) if closed else None
         if closed_at is not None and closed_at < call.at:
             _end_closed(side, closed_at)
-        is_slow = call.total_ms >= _limit_ms(call.command, call.deep)
-        side["called_at"] = call.at
+        is_slow = call.slow
+        # The end of a fetch can be told after that of a later one.
+        side["called_at"] = max(side["called_at"], call.at)
         today, first = str(int(call.at // _DAY_SECONDS)), _first_day(call.at)
         side["days"] = {day: counts for day, counts in side["days"].items() if int(day) >= first}
         counts = side["days"].setdefault(today, [0, 0])
         counts[0] += 1
         counts[1] += is_slow
+        if call.unknown:
+            unknown = {day: count for day, count in side.get("unknown", {}).items() if int(day) >= first}
+            side["unknown"] = unknown | {today: unknown.get(today, 0) + 1}
 
         phase = "start" if call.startup else "steady"
         miss = side["misses"].get(phase)
-        if miss:
+        if miss and not call.unknown:
             miss["since_calls"] += 1
             miss["since_slow"] += is_slow
         block = side["blocks"].pop(phase, None)
@@ -1356,7 +1517,9 @@ class Judge:
             "since": call.at, "calls": 0, "slow": 0, "early": 0, "first_slow": None, "release": call.release,
             "cpu_ms": 0.0, "wait_ms": 0.0, "timed": 0, "stages": {},
         }
-        block.update(calls=block["calls"] + 1, until=call.at)
+        block.update(calls=block["calls"] + 1, until=max(block.get("until", call.at), call.at))
+        if call.unknown:
+            block["unknown"] = block.get("unknown", 0) + 1
         if block["release"] != call.release:
             block["release"] = None  # calls of two releases say of neither that it met the limit
         confirmed = False
@@ -1434,15 +1597,27 @@ class Judge:
         rows, none = self.called(now=now), 0 if counting else None
         named, surface = {_name_key(row) for row in rows}, public_surface()
         for command in sorted(sub_second_commands() & {command.name for command in PRODUCT_COMMANDS}):
-            for public in surface.tools_for(command):
+            for public in (*surface.tools_for(command), *(_HOOK_NAMES if command == _FETCH_COMMAND else ())):
                 for deep in (False, True) if deep_bar and deep_bar.covers(command, True) else (False,):
                     row = {
                         "command": command, "public": public, "deep": deep, "open": False,
                         "verdict": "not known yet", "counting": counting, "calls": none, "slow": none,
                         "recent_calls": none, "recent_slow": none, "served": {},
                     }
+                    if public in _ARRIVALS:
+                        row["recent_unknown"] = none
                     if _name_key(row) not in named:
                         rows.append(row)
+        with self._lock:
+            untold = collections.Counter(_FETCHES[fetch["for"]].arrival for fetch in self.fetches.values())
+        arrivals = {row["public"]: row["verdict"] for row in rows if row["public"] in _ARRIVALS}
+        for row in rows:
+            if row["public"] in _ARRIVALS:
+                row["not_told_yet"] = untold[row["public"]]
+            fetch = next((fetch for fetch in _FETCHES.values() if fetch.served == row["public"]), None)
+            # The service's own time does not show that a fetch was in time. Only its arrival does.
+            if fetch and row["verdict"] == "met" and (arrival := arrivals[fetch.arrival]) != "met":
+                row["verdict"] = arrival if arrival in QUIET_VERDICTS else "late at the hook"
         return rows
 
 
@@ -1504,10 +1679,14 @@ def judged(*, now: float) -> Judge:
 
 
 def core_summary(rows: list[dict[str, Any]]) -> str:
-    """The rows in words: each open item, each other name that is slow, every slow call of the names whose state
-    does not show it, the calls that the core refused, and the totals."""
+    """The rows in words: each open item, each other name that is slow or just under the mark, every slow call of
+    the names whose state does not show it, the calls that the core refused, the totals, and the marks on what the
+    hook saw."""
     parts = [] if all(row["counting"] for row in rows) else ["The call ledger is off, so no new call is judged."]
     parts += [row["says"] for row in rows if row["open"]]
+    # The first row of a mark is that of what serves most of its fetches.
+    arrivals = {row["public"]: row for row in reversed(rows) if row["public"] in _ARRIVALS}
+    rows = [row for row in rows if row["public"] not in _ARRIVALS]
 
     def listed(head: str, chosen: dict[tuple[str, str, bool], tuple[str, int, int]]) -> None:
         if chosen:
@@ -1517,6 +1696,7 @@ def core_summary(rows: list[dict[str, Any]]) -> str:
     for verdict, head in (
         ("slow", f"Slow, without an item because Python has not met the limit in {ARM_BLOCKS} full blocks yet"),
         ("slow in bursts", "Slow in bursts"),
+        ("just under the mark", "Just under the mark"),
         ("not known yet", "Not known yet, with slow calls so far"),
     ):
         listed(head, {
@@ -1535,7 +1715,24 @@ def core_summary(rows: list[dict[str, Any]]) -> str:
     # One name, one state, also when two implementations missed. No name is folded into another, so none hides.
     states = collections.Counter({_name_key(row): row["verdict"] for row in rows}.values())
     parts.append(f"Names of sub-second commands: {', '.join(f'{states[verdict]} {verdict}' for verdict in VERDICTS)}.")
+    parts += [_arrival_line(arrivals[name], fetch) for name, fetch in _ARRIVALS.items() if name in arrivals]
     return " ".join(parts)
+
+
+def _arrival_line(row: dict[str, Any], fetch: _Fetch) -> str:
+    """The mark on one kind of the hook's fetches, with its counts. A fetch whose end is unknown stands apart: it is
+    neither one that arrived nor one that did not."""
+    said = (
+        f"The context {fetch.when} must arrive before the hook gives up in at least {_CORE_LIVE.percentile:g}% of the "
+        f"cases: {row['verdict'].replace('slow', 'missed')}"
+        + (", which opens no item yet" if row["verdict"] == "slow" and not fetch.opens_item else "")
+    )
+    if row["recent_calls"] is None:
+        return f"{said}."
+    known, unknown = row["recent_calls"] - row["recent_unknown"], row["recent_unknown"] + row["not_told_yet"]
+    counted = f"{known - row['recent_slow']} of {known} known ones arrived in the last 14 days" if known else (
+        "no end of such a fetch is known in the last 14 days")
+    return f"{said}; {counted}" + (f", and the end of {unknown} more is unknown." if unknown else ".")
 
 
 #: The serving process's judge, once its thread has read the stored state.
