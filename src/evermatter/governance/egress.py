@@ -3151,7 +3151,7 @@ def _decide_path(
         # decision on the way. Path/ref selectors decide a binary with no
         # parse at all; semantic selectors remain explicitly unresolved until
         # companion descriptors are implemented.
-        found = _deciding_scopes(vault_root, who, policy, lambda unproven: membership_module.evaluate_path_only(
+        found = deciding_scopes(vault_root, who, policy, lambda unproven: membership_module.evaluate_path_only(
             vault_root, rel_path, policy, artifact_copy=artifact_copy, unproven=unproven,
         ).require_classified())
         if found is None:
@@ -3165,7 +3165,7 @@ def _decide_path(
         if held is not None:
             scope_ids = held.scopes[0]
         else:
-            found = _deciding_scopes(vault_root, who, policy, lambda unproven: _markdown_scopes(
+            found = deciding_scopes(vault_root, who, policy, lambda unproven: _markdown_scopes(
                 vault_root, rel_path, policy, raw=raw, content_hash=live_content_hash or "", mtime=mtime,
                 unproven=unproven,
             ))
@@ -7014,7 +7014,7 @@ def _decide_markdown_snapshot(
         content=raw,
     )
     if decision is None:
-        scope_ids = _deciding_scopes(vault_root, principal, policy, lambda unproven: membership_module.evaluate_snapshot(
+        scope_ids = deciding_scopes(vault_root, principal, policy, lambda unproven: membership_module.evaluate_snapshot(
             parsed, policy, content_hash=content_hash, unproven=unproven,
         ))
         if scope_ids is None:
@@ -10880,20 +10880,22 @@ def _unproven_scopes(
     """The scopes that decide an item whose membership is `unresolved`, or None to withhold it.
 
     A caller from whom anything can be withheld gets no decision, so every consumer withholds the item. For any other
-    caller, `evaluate` places an item with unproven classes again, and it counts under the class scopes that this
-    passes. An item at a former place of the vault is in no scope for that caller, as in file mode.
+    caller without a rule of its own, an item with unproven classes is in no scope. With such a rule, `evaluate` places
+    the item again, and it counts under the class scopes that this passes. An item at a former place of the vault is in
+    no scope for that caller, as in file mode.
     """
     if not isinstance(unresolved, membership_module.ClassesUnproven) or caller_restricted(vault_root, principal=who):
         return None
-    if isinstance(unresolved, membership_module.PlaceUnproven):
+    counted = membership_module.unproven_class_scopes(policy, who.audience_id)
+    if counted is None or isinstance(unresolved, membership_module.PlaceUnproven):
         return frozenset()
     try:
-        return evaluate(membership_module.unproven_class_scopes(policy, who.audience_id))
+        return evaluate(counted)
     except membership_module.MembershipUnresolved:
         return None
 
 
-def _deciding_scopes(
+def deciding_scopes(
     vault_root: Path, who: RequestPrincipal, policy: Policy,
     evaluate: Callable[[frozenset[str] | None], frozenset[str] | None],
 ) -> frozenset[str] | None:

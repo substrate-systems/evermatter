@@ -784,7 +784,8 @@ def _file_membership(
     try:
         return _FileMembership(evaluate(None))
     except membership.ClassesUnproven:
-        return _FileMembership(evaluate(membership.unproven_class_scopes(candidate, OWNER_AUDIENCE)), unproven=True)
+        counted = membership.unproven_class_scopes(candidate, OWNER_AUDIENCE)
+        return _FileMembership(frozenset() if counted is None else evaluate(counted), unproven=True)
 
 
 def _memberships_for_path(

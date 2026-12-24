@@ -197,16 +197,19 @@ def class_scopes(policy: Policy, classes: tuple[str, ...] | None) -> frozenset[s
     return frozenset(key for key in policy.class_scope_ids if not held.isdisjoint(policy.scopes[key].sensitivity))
 
 
-def unproven_class_scopes(policy: Policy, audience: str) -> frozenset[str]:
+def unproven_class_scopes(policy: Policy, audience: str) -> frozenset[str] | None:
     """The class scopes that an item with unproven classes counts under for the unrestricted caller of `audience`.
 
-    The item could hold any class, so it counts under each class scope that a rule for the audience names, whatever
-    the purpose of the rule. No other class scope can restrict that caller, but its options could lower the level.
+    A scope restricts that caller only through a rule that names the audience. Without such a rule the result is
+    None: the item is in no scope at all, whatever else its bytes leave undecided. With one, the item keeps its own
+    scopes. It could hold any class, so it also counts under each class scope that such a rule names, whatever the
+    purpose of the rule. No other class scope can restrict that caller, but its options could lower the level.
     """
-    return policy.class_scope_ids & {
-        scope_id for rule in policy.rules
-        if rule.audience == audience and rule.options.get("suspended") is not True for scope_id in rule.scope_ids
-    }
+    rules = [rule for rule in policy.rules
+             if rule.audience == audience and rule.options.get("suspended") is not True]
+    if not rules:
+        return None
+    return policy.class_scope_ids & {scope_id for rule in rules for scope_id in rule.scope_ids}
 
 
 def effective_classes(
@@ -670,8 +673,8 @@ def evaluate_path_only(
 
     The class scopes are read from the store, not from the item's bytes, so `resolve_bytes=False` reads them too.
     Unproven classes make the outcome unresolved and retain every class scope: a caller that narrows by the
-    retained scopes then withholds the item, as it would withhold one that holds each class. An outcome that is
-    unresolved for another reason keeps that reason. With `unproven`, such classes add those class scopes instead.
+    retained scopes then withholds the item, as it would withhold one that holds each class. With `unproven`, such
+    classes add those class scopes instead, and an outcome that is unresolved for another reason keeps that reason.
     """
     outcome = _path_only_outcome(
         vault_root, rel_path, policy, proposed_companion=proposed_companion, artifact_copy=artifact_copy,
@@ -686,11 +689,11 @@ def evaluate_path_only(
     possible = outcome.scope_ids if outcome.state == "classified" else outcome.possible_scope_ids
     try:
         lineage = class_scopes(policy, sensitivity_lineage.file_classes(Path(vault_root), rel_path))
-    except ClassesUnproven:
+    except MembershipUnresolved:
         lineage = unproven
     if lineage is None:
         return MembershipOutcome(
-            "unresolved", outcome.scope_ids | policy.class_scope_ids, outcome.reason or _LINEAGE_UNPROVEN,
+            "unresolved", outcome.scope_ids | policy.class_scope_ids, _LINEAGE_UNPROVEN,
             possible_scope_ids=(
                 possible | policy.class_scope_ids if include_possible_scopes and possible is not None else None
             ),
@@ -751,13 +754,11 @@ def _path_only_outcome(
             inherited = frozenset() if dependency is None else _current_parent_scopes(
                 vault_root, dependency[1], policy, unproven
             ) | evaluate_path_only(vault_root, dependency[0], policy, unproven=unproven).require_classified()
-        except PlaceUnproven:
-            return MembershipOutcome("unresolved", frozenset(), "companion_unsafe")
-        except ClassesUnproven:
-            # The caller can evaluate the item again with `unproven`, which the parent then takes too.
-            return MembershipOutcome("unresolved", policy.class_scope_ids, _LINEAGE_UNPROVEN)
-        except (ValueError, OSError, reserved_paths.ReservedPathLeafError, MembershipUnresolved):
-            return MembershipOutcome("unresolved", frozenset(), "companion_unsafe")
+        except (ValueError, OSError, reserved_paths.ReservedPathLeafError, MembershipUnresolved) as error:
+            # A parent with unproven classes keeps that reason, so that a caller can evaluate both with `unproven`.
+            unproven_parent = isinstance(error, ClassesUnproven) and not isinstance(error, PlaceUnproven)
+            return MembershipOutcome(
+                "unresolved", frozenset(), _LINEAGE_UNPROVEN if unproven_parent else "companion_unsafe")
 
     from ..vocabulary import instances
 

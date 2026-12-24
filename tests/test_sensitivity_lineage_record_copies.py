@@ -45,6 +45,7 @@ from test_vault_store_write_path import served  # noqa: F401
 
 from evermatter import commands, memory_refs, preserve, record_formats, reserved_paths, sensitivity_classes
 from evermatter.collection_store import connection, preview, views
+from evermatter.collection_store.governance import OperationAuthorization
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import egress, policy, tool
 from evermatter.governance.principal import request_scope
@@ -427,7 +428,7 @@ def test_an_update_serves_nothing_that_the_release_before_withheld(vault, monkey
         reads_as_fresh(vault)
 
 
-CLASS_SCOPE, SECOND, PLACE, OWN_RULE = (f"01ARZ3NDEKTSV4RRFFQ69G5F{end}" for end in ("AV", "AZ", "AW", "B1"))
+CLASS_SCOPE, SECOND, PLACE, OTHER, OWN_RULE = (f"01ARZ3NDEKTSV4RRFFQ69G5F{end}" for end in ("AV", "AZ", "AW", "AX", "B1"))
 SAYS = "constraint: Leave out every figure.\n"
 CLASS_FILE = {"scopes/secret.yaml": f"governance_version: 1\nid: {CLASS_SCOPE}\nname: Secret\n{HEALTH}\n{SAYS}"}
 
@@ -491,6 +492,57 @@ def test_a_rule_for_the_owner_holds_a_file_whose_classes_are_unproven(served, wr
     write_policy(served, {"scopes/place.yaml": scope_text(PLACE, "tags: [harbour]"), "rules/own.yaml": rule(PLACE)})
     found, _ = refused()
     assert {path for path, names in found.items() if names == every} == set(copies)
+
+
+def test_a_file_whose_classes_are_unproven_stays_with_an_owner_whom_no_rule_names(served, writer):  # noqa: F811
+    """Defect: a page with a broken header under a tag scope, and a page under two scopes of which one has a constraint,
+    left the owner although no rule names the owner. A rule for the owner, on any scope, closes what cannot be placed."""
+    elsewhere = f"{PLACES[1]}/Elsewhere.md"
+    write_policy(served, {**CLASS_FILE, "scopes/tag.yaml": scope_text(SECOND, "tags: [harbour]"),
+                          "scopes/place.yaml": scope_text(PLACE, 'paths: ["Notes/**"]', SAYS)})
+    copies = unproven_files(served, writer)
+    broken = f"{PLACES[2]}/Header.md"
+    put(served, writer, {broken: b"---\ntitle: [Header\ntype: note\n---\n\nWords.\n"})
+    (served / broken).write_bytes(b"---\ntitle: [Header\ntype: note\n---\n\nWords.\n")
+    settled(served, writer)
+
+    def binds():
+        """The files that the owner can bind as a Source of a row."""
+        with request_scope(OWNER):
+            operation = OperationAuthorization(served, writer.connection, mutation=False)
+            return {path for path in copies if operation.allows_file(path)}
+
+    assert refused_to_the_owner(served, copies) == {}
+    assert "page" not in refused_to_the_owner(served, [broken]).get(broken, set())
+    assert binds() == set(copies)
+    write_policy(served, {"scopes/other.yaml": scope_text(OTHER, f'paths: ["{elsewhere}"]'), "rules/own.yaml": rule(OTHER)})
+    assert "page" in refused_to_the_owner(served, [broken])[broken]
+    policy.governance_root(served).joinpath("scopes/tag.yaml").unlink()
+    assert (refused_to_the_owner(served, copies), binds()) == ({}, set(copies))
+    write_policy(served, {"rules/own.yaml": rule(PLACE)})
+    assert binds() == {path for path in copies if not path.startswith(PLACES[2])}
+    write_policy(served, {"rules/own.yaml": rule(CLASS_SCOPE)})
+    assert binds() == set()
+
+
+def test_a_rule_for_the_owner_holds_a_row_of_a_labelled_copy_of_record_text(served, writer):  # noqa: F811
+    """Defect: the copy counts as unknown beside its label, and the owner's read of a row from it then dropped the label too,
+    so the owner's rule on that class lost its hold on the row."""
+    source, title = "Knowledge Base/Sources/Walk copy.md", "Clinic follow-up"
+    write_policy(served, CLASS_FILE)
+    commit(writer, {source: note(f"title: Walk copy\ntype: source\nexomem_id: {memory_refs.new_id()}\n{HEALTH}\n", f"## Walk\n{MARK}\n")})
+    settled(served, writer)
+
+    def read():
+        with request_scope(OWNER):
+            return title in str(commands.op_record_memory(served, action="query", collection=CID))
+
+    with request_scope(OWNER):
+        writer.append_record(CID, item={"title": title}, item_key=ROW_ID, sources=(source,), why="fixture")
+    settled(served, writer)
+    assert read()
+    write_policy(served, {"rules/own.yaml": rule(CLASS_SCOPE)})
+    assert not read()
 
 
 def test_a_change_of_the_policy_counts_a_file_whose_classes_are_unproven(served, writer):  # noqa: F811
