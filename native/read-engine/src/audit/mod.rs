@@ -13,6 +13,7 @@ mod finding;
 mod header;
 mod indexes;
 mod links;
+mod pages;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -51,6 +52,8 @@ pub struct State {
     links: Option<links::Rules>,
     #[serde(default)]
     fields: Option<fields::State>,
+    #[serde(default)]
+    pages: Option<pages::State>,
 }
 
 /// What every group of checks reads.
@@ -83,7 +86,7 @@ const fn stage(names: &'static [&'static str]) -> Stage {
 }
 
 /// The stages in the order in which `audit.audit` runs them.
-const STAGES: [Stage; 42] = [
+const STAGES: [Stage; 46] = [
     stage(&["broken_wikilink", "forward_reference"]),
     stage(&["orphan_entity"]),
     stage(&["uncompiled_episode"]),
@@ -104,6 +107,10 @@ const STAGES: [Stage; 42] = [
     stage(&["question_aging"]),
     stage(&["supersession_integrity"]),
     stage(&[contradictions::CATEGORY]),
+    stage(&["entity_facet_unaddressed"]),
+    stage(&["note_cohesion"]),
+    stage(&["ownership_review"]),
+    stage(&["name_drift"]),
     stage(&["owner_relation_missing"]),
     stage(&["relation_registry"]),
     stage(&["relationship_orphan"]),
@@ -133,11 +140,12 @@ type Check = fn(&Corpus, &State, &BTreeSet<String>) -> Result<Vec<(&'static str,
 
 /// Each group of checks that reads no vector: whether it answers a category, and its answer to those of a
 /// call.
-const GROUPS: [(Serves, Check); 4] = [
+const GROUPS: [(Serves, Check); 5] = [
     (dates::serves, dates::check),
     (indexes::serves, indexes::check),
     (links::serves, links::check),
     (fields::serves, fields::check),
+    (pages::serves, pages::check),
 ];
 
 pub struct Admitted {
@@ -153,7 +161,7 @@ pub struct Admitted {
 /// The decisions that read no store: who asks, for which categories, and in which form.
 pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     let read = read::admit_owner(request, &DOORS)?;
-    let state = request.state.get("audit").and_then(|sent| State::deserialize(sent).ok()).ok_or(Reason::BadFrame)?;
+    let mut state = request.state.get("audit").and_then(|sent| State::deserialize(sent).ok()).ok_or(Reason::BadFrame)?;
     admit_vault(&read)?;
     let args = request.args.as_object().ok_or(Reason::ArgsUnported)?;
     if args.keys().any(|key| !["categories", "detail", "legacy_sample_limit"].contains(&key.as_str())) {
@@ -169,6 +177,9 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     if wanted.is_empty() {
         return Err(Reason::ArgsUnported);
     }
+    if pages::searches(&wanted) {
+        pages::admit(state.pages.as_mut(), &read.vault, request.state.get("search").is_some())?;
+    }
     let full = match args.get("detail") {
         None => false,
         Some(Value::String(detail)) if detail == "actionable" => false,
@@ -183,7 +194,7 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         return Err(Reason::ArgsUnported);
     }
     let swept = wanted.contains(contradictions::CATEGORY);
-    let search = match swept || fields::searches(&wanted) {
+    let search = match swept || fields::searches(&wanted) || pages::searches(&wanted) {
         true => Some(search::open(request, &DOORS)?.1),
         false => None,
     };
@@ -199,6 +210,7 @@ pub fn serve(
     let (read, state) = (&admitted.read, &admitted.state);
     let control = window.control();
     read::custody_known(window, read, &control)?;
+    pages::open(window, read, &admitted.wanted, &control)?;
     let swept = state.contradictions.as_ref().filter(|_| admitted.wanted.contains(contradictions::CATEGORY));
     let swept = swept.zip(admitted.search.as_ref());
     if let Some((rules, search)) = swept {
@@ -259,6 +271,9 @@ pub fn serve(
     // A rule that came while the checks read can hide one of their pages, or bar a write to it.
     if let Some(dates) = state.dates.as_ref().filter(|_| admitted.wanted.iter().any(|name| dates::serves(name))) {
         dates::inert(dates)?;
+    }
+    if let Some(pages) = state.pages.as_ref().filter(|_| admitted.wanted.iter().any(|name| pages::serves(name))) {
+        pages::inert(pages, &admitted.wanted)?;
     }
     if let Some((rules, _)) = swept {
         rules.inert()?;

@@ -5,9 +5,9 @@
 //! (`read_engine_drift_state.drift_frame_state`): vocabulary, rules and remembered refusals, never a verdict. The rename
 //! itself is Python's.
 
-mod listing;
+pub(crate) mod listing;
 mod names;
-mod scan;
+pub(crate) mod scan;
 
 use std::path::{Path, PathBuf};
 
@@ -25,26 +25,26 @@ use crate::store::{Window, STORE_FILE};
 /// The `drift` part of a request's `state`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct State {
+pub(crate) struct State {
     /// How the vault names a page. None where Python cannot read the vault's own choice, and then refuses each page.
-    rules: Option<names::Rules>,
-    corpus: Corpus,
+    pub(crate) rules: Option<names::Rules>,
+    pub(crate) corpus: Corpus,
     /// The refusals that are remembered for this caller, by page.
-    remembered: Remembered,
+    pub(crate) remembered: Remembered,
     refs: Refs,
-    item: Item,
+    pub(crate) item: Item,
     limits: Limits,
 }
 
 /// The review item that stands for all the pages (`name_drift.item_ref`).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Item {
+pub(crate) struct Item {
     /// The page that holds it.
-    anchor: String,
+    pub(crate) anchor: String,
     /// The item's reference, and the call that renames its next pages. None while the vault has no such page.
-    reference: Option<String>,
-    call: Option<String>,
+    pub(crate) reference: Option<String>,
+    pub(crate) call: Option<String>,
 }
 
 #[derive(Deserialize)]

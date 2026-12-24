@@ -238,7 +238,7 @@ pub(crate) struct Unit {
     /// Which one of those it is. None for a unit with a name.
     occurrence: Option<usize>,
     /// Its first and last character in the page's text.
-    span: (usize, usize),
+    pub(crate) span: (usize, usize),
     source_hash: String,
     signature: String,
 }
@@ -369,7 +369,7 @@ pub(crate) struct Shown<'a> {
     text: &'a str,
     /// Where they start and end in the page's text, in bytes.
     bytes: (usize, usize),
-    content: String,
+    pub(crate) content: String,
     tags: Vec<String>,
     context: Option<String>,
     /// The key of its heading or of its kind, which its signature binds.
@@ -379,7 +379,7 @@ pub(crate) struct Shown<'a> {
     /// What the vault makes of each category.
     pub(crate) categories: Vec<String>,
     /// Its address. None when another unit of the page has its name, or a unit of an earlier page had it.
-    reference: Option<String>,
+    pub(crate) reference: Option<String>,
 }
 
 /// What the derivation stored of a unit's words (`semantic_units`).

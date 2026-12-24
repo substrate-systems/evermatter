@@ -62,9 +62,9 @@ pub struct Names<'a> {
 type Members = BTreeMap<String, Vec<(String, String)>>;
 
 /// A page's reference and title. Both stand without the page.
-struct Known {
-    reference: String,
-    title: J,
+pub(super) struct Known {
+    pub(super) reference: String,
+    pub(super) title: J,
 }
 
 const NAMES: &str = "SELECT path, source, spelling FROM name_keys WHERE fold_key = ? ORDER BY path, source, spelling";
@@ -309,7 +309,7 @@ impl Names<'_> {
     }
 
     /// `_member_entry`.
-    fn known(&self, path: &str, pages: &Pages) -> Result<Known, Reason> {
+    pub(super) fn known(&self, path: &str, pages: &Pages) -> Result<Known, Reason> {
         let Some((front, body)) = parsed(path, pages)? else {
             return Ok(Known { reference: self.fallback(path), title: J::Null });
         };
@@ -400,7 +400,7 @@ fn call(path: &str, operation: Vec<(&str, J)>) -> J {
 }
 
 /// The front matter and the body of a stored page. None for one that is gone.
-fn parsed(path: &str, pages: &Pages) -> Result<Option<(Y, String)>, Reason> {
+pub(super) fn parsed(path: &str, pages: &Pages) -> Result<Option<(Y, String)>, Reason> {
     let Some(text) = pages.loader.stored(path)? else { return Ok(None) };
     let front = match text.front.as_deref() {
         None => Y::Map(Vec::new()),
@@ -422,7 +422,7 @@ fn digest(parts: Vec<J>) -> String {
 }
 
 /// `review_state.fingerprint` for the one reason of a proposal.
-fn fingerprint(family: &str, target: &str, version: &str, mut related: Vec<String>) -> String {
+pub(super) fn fingerprint(family: &str, target: &str, version: &str, mut related: Vec<String>) -> String {
     related.sort();
     let reason = J::obj([("category", J::str(family)), ("related_paths", J::Arr(Vec::new())), ("version", J::str(version))]);
     let payload = J::obj([

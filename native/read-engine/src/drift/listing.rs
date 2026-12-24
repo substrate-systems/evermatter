@@ -89,7 +89,7 @@ fn row(page: &Page, reference: String) -> J {
 }
 
 /// `name_drift._summary`.
-fn summary(drifted: usize, untitled: usize, refused: usize, codes: &BTreeMap<&str, i64>) -> String {
+pub fn summary(drifted: usize, untitled: usize, refused: usize, codes: &BTreeMap<&str, i64>) -> String {
     let mut text = match drifted {
         1 => "1 page has a file name that no longer follows its title.".to_owned(),
         _ => format!("{drifted} pages have file names that no longer follow their titles."),

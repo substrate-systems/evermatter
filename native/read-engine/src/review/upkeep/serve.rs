@@ -47,6 +47,8 @@ enum Why {
     Names { code: String, coded: [String; 2], otherwise: [String; 2] },
     Spellings(String),
     Labels { code: String, coded: String, otherwise: String },
+    /// The text of a row with its values, what it adds where not all rows were compared, and the text without values.
+    Facts { valued: String, bounded: String, otherwise: String },
 }
 
 /// The calls of an item as JSON, with a mark for the item's id and for the relation that the stored route asks for.
@@ -321,6 +323,24 @@ fn why(why: &Why, row: &Proposal, origins: usize) -> Result<String, Reason> {
         Why::Labels { code, coded, otherwise } => {
             let held = if row.reason_code == *code { coded } else { otherwise };
             worded(held, &[("{label}", text(measures, "label")?), ("{target}", text(measures, "target")?)])
+        }
+        Why::Facts { valued, bounded, otherwise } => {
+            let value = match measures.get("row_value") {
+                None => return Ok(otherwise.clone()),
+                Some(J::Str(value)) => value,
+                Some(_) => return Err(Reason::PageUnported),
+            };
+            let mut marks = vec![("{row_value}", value.as_str())];
+            for (mark, name) in [("{row_ref}", "row_ref"), ("{label}", "label"), ("{field}", "field"), ("{unit_ref}", "unit_ref"),
+                                 ("{unit_text}", "unit_text"), ("{relation}", "relation")] {
+                marks.push((mark, text(measures, name)?));
+            }
+            let mut why = worded(valued, &marks);
+            if measures.get("rows_complete") == Some(&J::Bool(false)) {
+                let Some(J::Int(compared)) = measures.get("rows_compared") else { return Err(Reason::PageUnported) };
+                why.push_str(&worded(bounded, &[("{count}", &compared.to_string())]));
+            }
+            why
         }
     })
 }

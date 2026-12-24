@@ -5,6 +5,7 @@
 //! what the state says of each. A family that Python computes anew by a rule that is not here goes to Python.
 
 mod decided;
+mod duplicates;
 mod names;
 mod serve;
 mod view;
@@ -21,6 +22,7 @@ use crate::read::{self, Reader};
 use crate::store::{Window, STORE_FILE};
 
 use self::decided::Decided;
+use self::duplicates::Duplicates;
 use self::serve::Proposal;
 
 use super::page::{self, Loader};
@@ -51,6 +53,9 @@ struct State {
     calls: serve::Calls,
     permission: String,
     names: names::Rules,
+    /// None from a worker that does not say how it computes them.
+    #[serde(default)]
+    duplicates: Option<duplicates::Rules>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,7 +83,7 @@ enum Release {
     Stored,
     Alias,
     Convention,
-    /// Computed anew by a rule that this port does not have.
+    /// Computed anew by a rule of its own part of the state. Python keeps a family that has none.
     Python,
 }
 
@@ -130,6 +135,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state };
     let mut pages = Pages { loader: Loader::new(&reader, &control)?, named: BTreeMap::new() };
 
+    let mut duplicates = Duplicates::new(upkeep.duplicates.as_ref());
     let mut collected: Vec<(usize, f64, String, J)> = Vec::new();
     let (mut families, mut integrity): (Vec<(String, J)>, Vec<(String, J)>) = (Vec::new(), Vec::new());
     for row in &view.rows {
@@ -146,7 +152,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         let stored = Proposal::of(row)?;
         let names = names::Names { rules: &upkeep.names, members, control: &control };
         let proposal = match family.release {
-            Release::Python => return Err(Reason::NotPorted),
+            Release::Python => duplicates.release(stored, &names, &mut pages)?,
             Release::Alias => names.alias(stored, &mut pages)?,
             Release::Convention => names.convention(stored, &mut pages)?,
             Release::Stored => Some(stored),
@@ -198,7 +204,10 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         ("status", J::str("available")),
     ]);
     control.stop_reason().map_or(Ok(()), Err)?;
-    let records = pages.named.into_iter().map(|(path, revision)| page::record(&path, revision)).collect();
+    let mut records: Vec<_> = pages.named.into_iter().map(|(path, revision)| page::record(&path, revision)).collect();
+    // Two pages can be cited by one row, and each names its collection.
+    let mut held = HashSet::new();
+    records.extend(duplicates.records.into_iter().filter(|record| held.insert((record.path.clone(), record.unit.clone()))));
     let revision = window.commit_seq;
     // A rule that came while the rows were read can hide one of their pages.
     read::governance_inert(&state.vault)?;

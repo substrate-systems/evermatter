@@ -25,6 +25,7 @@ def audit_frame_state(vault_root: Path | str, categories: Collection[Any] | None
     from . import read_engine_audit_fields_state as fields
     from . import read_engine_audit_indexes_state as indexes
     from . import read_engine_audit_links_state as links
+    from . import read_engine_audit_pages_state as pages
 
     root = Path(vault_root)
     state = {"common": common_state()}
@@ -40,6 +41,8 @@ def audit_frame_state(vault_root: Path | str, categories: Collection[Any] | None
         state["links"] = links.links_state(root)
     if named is None or named & fields.CATEGORIES:
         state["fields"] = fields.fields_state(root)
+    if named is None or named & pages.CATEGORIES:
+        state["pages"] = pages.pages_state(root, named)
     return state
 
 

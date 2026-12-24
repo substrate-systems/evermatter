@@ -5,7 +5,7 @@ mod identities;
 mod lineage;
 mod orphans;
 mod pointers;
-mod receipts;
+pub(super) mod receipts;
 mod relations;
 mod resolver;
 mod sources;

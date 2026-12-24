@@ -8,8 +8,11 @@ names the reason, and each test counts what the engine served, so a test that co
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import io
 import json
 import os
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -30,30 +33,40 @@ for entry in (REPOSITORY, REPOSITORY / "native", REPOSITORY / "tests"):
 import conftest  # noqa: E402
 import dreamer_fixture as fx  # noqa: E402
 import test_review_parity as reviews  # noqa: E402
+from test_collection_row_references import collection_text  # noqa: E402
+from test_page_citations import publish  # noqa: E402
+from test_query_records_parity import import_files, published, written  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
     built_engine,  # noqa: F401
+    call,
     coordinator_url,  # noqa: F401
     engine,  # noqa: F401
     release,  # noqa: F401
     runtime_dir,  # noqa: F401
     store_vault,
 )
+from test_recall_day_parity import _call  # noqa: E402
 from test_search_parity import serving  # noqa: E402
 
+from benchmarks.read_conformance import drawn_upkeep_duplicates  # noqa: E402
 from evermatter import (  # noqa: E402
     capabilities,
     commands,
     dreamer,
     dreamer_families,
     dreamer_store,
+    duplicate_facts,
     freshness,
     init,
     read_engine_client,
     read_engine_upkeep_state,
+    records,
     review_state,
+    semantic_contract,
     source_corrections,
     upkeep,
 )
+from evermatter.collection_store import reference_index  # noqa: E402
 from evermatter.governance import policy  # noqa: E402
 from evermatter.vault_store import media as store_media  # noqa: E402
 
@@ -126,7 +139,7 @@ def below(path: str) -> str:
 
 
 def shelf() -> dict[str, str]:
-    """A vault on which each family finds something, but for the duplicates, which stay with Python."""
+    """A vault on which each family finds something, but for the duplicates, which need a collection of records."""
     pages = {
         **{below(path): fx.source(title) for path, title in (
             (fx.SOURCE_ONE, "Field report one"), (fx.SOURCE_TWO, "Field report two"), (fx.SOURCE_THREE, "Field report three"))},
@@ -164,7 +177,7 @@ async def filled(side: Side) -> None:
 def rows_of(side: Side) -> dict[str, dict]:
     """The open rows of the sidecar by family. Of two link rows the first one stands."""
     names = ("id", "family", "kind", "subject_path", "subject_ref", "ref", "fingerprint", "evidence_json", "route_json",
-             "measures_json", "reason_code", "settled_at", "refreshed_at")
+             "measures_json", "reason_code", "settled_at", "refreshed_at", "proposal_key")
     found: dict[str, dict] = {}
     for row in side.sql(f"SELECT {', '.join(names)} FROM candidates WHERE state = 'open' ORDER BY id"):
         held = dict(zip(names, row, strict=True))
@@ -550,20 +563,649 @@ def test_a_row_with_odd_columns_is_served_as_python_serves_it(side):
     assert side.told == expected + Counter(served=1) and expected["served"] > 60, side.told
 
 
-def test_an_open_duplicate_stays_with_python(side):
-    """Python computes a duplicate anew from the records, by a rule that is not ported."""
+# --- Facts that a row and a page share ------------------------------------------------------------
+
+DUPLICATES = {**ASKED, "categories": [dreamer_families.DUPLICATE_FAMILY]}
+BENCH, SHED, BOOK, OTHER = (f"{digit * 8}-{digit * 4}-4{digit * 3}-8{digit * 3}-{digit * 12}" for digit in "1234")
+TOOLS, PLANTS, BOOKS = (f"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee{digit}" for digit in "123")
+PLACED = "    name: {type: string, required: true}\n    place: {type: string}\n    page: {type: link, relation: cites}\n"
+
+
+@pytest.fixture
+def stand(side, corpus_cache_on):  # noqa: F811
+    """The side with the corpus that a running service keeps, in which Python finds a cited page."""
+    return side
+
+
+def slip(title: str, identity: str | None, *lines: str, front: str = "") -> str:
+    held = f"exomem_id: {identity}\n" if identity else ""
+    body = "".join(f"- [finding] {line}\n" for line in lines)
+    return f"---\n{held}title: {title}\n{front}---\n# {title}\n\n## Observations\n\n{body}"
+
+
+def ref(identity: str) -> str:
+    return f"evermatter://memory/{identity}"
+
+
+def register_path(side: Side, title: str) -> str:
+    return side.path(f"Records/{title}/_collection.md")
+
+
+async def register(side: Side, client, title: str, identity: str, rows=(), fields: str = PLACED, key: str = "name",
+                   change=lambda text: text) -> None:
+    await call(client, "record_memory", {
+        "action": "create", "manifest_path": register_path(side, title), "why": "Start a register",
+        "manifest_text": change(collection_text(identity, title, key, fields))})
+    await add(side, client, title, *rows)
+
+
+async def add(side: Side, client, title: str, *rows: dict) -> None:
+    for row in rows:
+        await call(client, "record_memory", {
+            "action": "append", "collection": register_path(side, title), "item": row, "why": "Register a row"})
+
+
+def tool(name: str, place: str, identity: str = BENCH, **more) -> dict:
+    return {"name": name, "place": place, "page": ref(identity), **more}
+
+
+async def known(side: Side) -> None:
+    """Wait for the indexes of the links, and publish what the service would."""
+    await published(side.root)
+    for _ in range(1200):
+        if await asyncio.to_thread(duplicate_facts.indexes_ready, side.root):
+            break
+        await asyncio.sleep(0.05)
+    else:
+        raise AssertionError("the indexes of the links were not built")
+    await reviews.settled(side.root, [])
+    await asyncio.to_thread(publish, side.root)
+
+
+async def compared(side: Side, now: float | None = None) -> None:
+    """A real pass over the pages and the rows as they stand now."""
+    await known(side)
+    await side.worked(now)
+    await asyncio.to_thread(publish, side.root)
+
+
+async def whys(side: Side, count: int, asked: dict = DUPLICATES) -> list[str]:
+    reply = await side.same(asked)
+    assert len(reply["items"]) == count, [item["why"] for item in reply["items"]]
+    return [item["why"] for item in reply["items"]]
+
+
+def quotes(why: str) -> tuple[str, str, str]:
+    return (why.split('("', 1)[1].split('")', 1)[0], why.split('holds "', 1)[1].split('" in ', 1)[0],
+            why.split('says "', 1)[1].split('"; the proposed', 1)[0])
+
+
+def owed(side: Side) -> list:
+    return side.sql("SELECT key FROM meta WHERE key GLOB 'duplicate_owed:*'")
+
+
+def by_hand(side: Side, **columns) -> str:
+    """A second row of the family, made from the first one. Gives its id."""
+    names = [name for _, name, *_ in side.sql("PRAGMA table_info(candidates)")]
+    cid = "0" * 20 + f"{side.sql('SELECT count(*) FROM candidates')[0][0]:04d}"
+    columns = {"id": cid, **columns}
+    side.sql(f"INSERT INTO candidates SELECT {', '.join('?' if name in columns else name for name in names)} "
+             "FROM candidates WHERE family = ? AND state = 'open' ORDER BY id LIMIT 1",
+             *(columns[name] for name in names if name in columns), dreamer_families.DUPLICATE_FAMILY)
+    return cid
+
+
+def test_an_open_duplicate_is_served_as_python_serves_it(stand):
+    """A row and a unit with the same fact, beside rows that share nothing, that cite no page, and that name a heading."""
+    side = stand
+
     async def scenario():
-        async with serving():
-            await filled(side)
-            row = rows_of(side)["upkeep_fold"]
-            changed(side, row["id"], family=dreamer_families.DUPLICATE_FAMILY, kind=dreamer_families.DUPLICATE_KIND)
-            await side.refused(ASKED, "not_ported")
-            await side.same({**ASKED, "categories": ["upkeep_link"]})
+        async with serving() as client:
+            await side.write(shelf() | {"Notes/Bench.md": slip(
+                "Bench", BENCH, "The Block Plane lies in the upper drawer beside the vice.", "The Rasp is worn.")})
+            await register(side, client, "Tools", TOOLS, [
+                tool("Block Plane", "upper drawer"), tool("Mallet", "lower drawer"),
+                {"name": "Plane", "place": "upper drawer", "page": "No such page"},
+                {"name": "Vice", "place": "upper drawer", "page": "[[Bench#Observations]]"}])
+            await compared(side)
+            [why] = await whys(side, 1)
+            assert quotes(why) == ("Block Plane", "upper drawer", "The Block Plane lies in the upper drawer beside the vice.")
+            assert "were compared" not in why and f"{ref(BENCH)}#unit-" in why and f"record/{TOOLS}/" in why
+            whole = await side.same(ASKED)
+            assert len(whole["families"]) > 5 and whole["families"][dreamer_families.DUPLICATE_FAMILY] == 1
+            for state in (None, "", "open", "all", "snoozed", "dismissed"):
+                for limit in (None, 0, 1, 50):
+                    await side.same({**DUPLICATES, "state": state, "limit": limit})
+            # A row of its own family that another pass finds, and the same item again.
+            await add(side, client, "Tools", tool("Rasp", "is worn"))
+            await compared(side)
+            assert set(await whys(side, 2)) > {why}
             await decided(side, ref=review_state.family_ref(dreamer_families.DUPLICATE_FAMILY), action="off", why="too_frequent: noisy")
-            await side.same(ASKED)
+            assert (await side.same(DUPLICATES))["families"] == {}
 
     asyncio.run(scenario())
-    assert side.told == {"served": 2, "not_ported": 1}
+    assert side.told == {"served": 2 + 24 + 2}
+
+
+def test_what_an_item_quotes_is_cut_as_python_cuts_it(stand):
+    lead = "The Block Plane is described at length in the ledger of the workshop before anything is said of its place. " * 3
+    tail = " Spare irons are kept on the shelf by the east door, and the handles are marked in red.  " * 2
+    long = ("the spare irons are kept in the cabinet by the east door, next to the marked handles " * 3).strip()
+    wide = "Ｂｌｏｃｋ Ｐｌａｎｅ " + "ｗｏｏｄ ﬁle ß " * 30 + "in the Ⅳth drawer " + "ﬃ oak " * 40
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip(
+                "Bench", BENCH, f"{lead}It lies in the upper drawer beside the vice.{tail}", f"The Rasp: {long}", wide,
+                "Scraper of the east wall " + "and so on " * 20, "x " * 100 + "Marking gauge in the low box",
+                f"The {'Long ' * 50}Rule hangs from a nail.")})
+            await register(side, client, "Tools", TOOLS, [
+                tool("Block Plane", "upper drawer"), tool("Rasp", long), tool("block plane", "IVth drawer"),
+                tool("Scraper", "east wall"), tool("Marking Gauge", "low box"), tool(f"{'Long ' * 50}Rule", "hangs from a nail")])
+            await compared(side)
+            found = {quotes(why)[1]: quotes(why) for why in await whys(side, 6)}
+            _, _, unit = found["upper drawer"]
+            assert unit.startswith("…") and unit.endswith("…") and "upper drawer" in unit and len(unit) <= duplicate_facts.QUOTE_CHARS + 2
+            held = long[:duplicate_facts.QUOTE_CHARS].rstrip() + "…"
+            assert found[held][2].startswith("…")
+            assert "Ⅳth" in found["IVth drawer"][2]
+            assert not found["east wall"][2].startswith("…") and not found["low box"][2].endswith("…")
+            assert found["hangs from a nail"][0].endswith("…")
+
+    asyncio.run(scenario())
+    assert side.told == {"served": 1}
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_a_value_counts_only_where_python_counts_it(stand, half):
+    """Each unit with its row, and whether the row restates it. A vault holds many, so each pair has its own words. The
+    worker keeps ten open items of a family, so the cases go into two vaults."""
+    parted = unicodedata.normalize("NFD", "Étagère")
+    cases = [
+        ("The annual audit runs at Ann's office.", "Ann", "annual audit", True),
+        ("Planes are kept there: north wall.", "Plane", "north wall", False),
+        ("The awl2 lies on the south wall.", "awl", "south wall", False),
+        ("The saw_set lies on the _west wall_.", "saw", "west wall", True),
+        # Only the label holds the value, or the value touches it.
+        ("Our brace and bit is old.", "brace and bit", "brace", False),
+        ("Our chisel rack, the rack of oak.", "chisel rack", "rack of oak", True),
+        ("Our dowel jig holds dowel jig parts.", "dowel jig", "jig parts", False),
+        ("Our drill bit; a bit more: drill.", "drill bit", "drill", True),
+        # Other forms and cases of one letter.
+        (f"The {parted} stands by the CAFÉ door.", "ÉTAGÈRE", unicodedata.normalize("NFD", "café door"), True),
+        ("The Ｆｉｌｅ rests under the ｔａｂｌｅ top.", "file", "table top", True),
+        ("Der GROSSE Hobel liegt am Straßenrand.", "große hobel", "STRASSENRAND", True),
+        ("The  gimlet\u00a0 sits   near\tthe  stove.", "gimlet", "near the\u2003stove", True),
+        # The least length counts the folded letters.
+        ("The hammer is in box.", "hammer", "box", False), ("The anvil is in ﬁb.", "anvil", "ﬁb", False),
+        ("The tongs are in ﬁbo.", "tongs", "ﬁbo", True), ("The level is in case.", "level", "case", True),
+        ("The ruler is on 1234.", "ruler", "1234", True), ("The clamp is away.", "clamp", None, False),
+        ("The adze is on a hook: 日本の棚.", "adze", "日本の棚", True), ("The froe is by the ledge.", "froe", " by the ledge ", True),
+        ("Two hooks hold the maul: a peg, or a peg rail.", "maul", "a peg rail", True),
+    ][half::2]
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, *(unit for unit, *_ in cases))})
+            await register(side, client, "Tools", TOOLS, [
+                tool(name, place) if place else {"name": name, "page": ref(BENCH)} for _, name, place, _ in cases])
+            await compared(side)
+            shown = sorted(quotes(why)[0] for why in await whys(side, sum(found for *_, found in cases)))
+            assert shown == sorted(name for _, name, _, found in cases if found)
+
+    asyncio.run(scenario())
+    assert side.told == {"served": 1}
+
+
+def test_the_fields_of_a_row_are_read_as_python_reads_them(stand, monkeypatch):
+    """Two collections and one with a file for each row, whose title names it; keys of two parts and of none; and fields that
+    hold no statement. Two rows have one value."""
+    fields = (
+        "    name: {type: string, required: true}\n    shelf: {type: integer, required: true}\n    twin: {type: link}\n"
+        "    place: {type: string}\n    \"no\u0074e é\": {type: string, description: Remarks}\n"
+        "    kind: {type: enum, enum: [upper drawer, lower drawer]}\n    kin: {type: string, references: {collection: " + PLANTS + "}}\n"
+        "    parts: {type: array, items: {type: string}}\n    page: {type: link, relation: cites}\n    pages: {type: array, items: {type: link}}\n")
+    side = stand
+
+    def titled(text: str) -> str:
+        return text.replace("view_mode: summary", "view_mode: items").replace("strategy: sqlite", "strategy: markdown-items").replace(
+            "item_schema:\n", "item_presentation:\n  version: 1\n  title: {field: heading, label: Heading}\nitem_schema:\n")
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({
+                "Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer.", "A Rasp is in the upper drawer. ^rasp",
+                                       "Moss grows in the upper drawer.", "The Ledger notes: upper drawer.") +
+                "\n## Claim\n\n- id: drawers\n\nThe Moss stays in the upper drawer for good.\n",
+                "Notes/Shed.md": slip("Shed", SHED, "The Block Plane is there: upper drawer.")})
+            row = tool("Block Plane", "upper drawer", shelf=3, kind="upper drawer", kin="upper drawer", parts=["upper drawer"])
+            # An older register with files, which the owner's import takes into the store.
+            monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+            await register(side, client, "Books", BOOKS, [
+                {"code": "b1", "heading": "Ledger", "place": "upper drawer", "page": ref(BENCH)},
+                {"code": "ledger", "heading": "Atlas", "place": "upper drawer", "page": ref(BENCH)}],
+                "    code: {type: string, required: true}\n    heading: {type: string, required: true}\n    place: {type: string}\n"
+                "    page: {type: link}\n", "code", titled)
+            await written(side.root)
+            await asyncio.to_thread(import_files, side.root)
+            await register(side, client, "Plants", PLANTS, [
+                tool("Moss", "upper drawer"), tool("Rasp", "Upper Drawer"), {"name": "upper drawer", "place": "elsewhere"}])
+            await register(side, client, "Tools", TOOLS, [
+                row | {"pages": [ref(BENCH), ref(SHED)], "note é": "in the UPPER drawer"},
+                tool("Rasp", "upper drawer", shelf=0, twin=ref(SHED)), tool("Block plane", "upper drawer", shelf=4)],
+                fields, "name, shelf, twin")
+            await compared(side)
+            reply = await side.same(DUPLICATES)
+            labels = Counter(quotes(item["why"])[0] for item in reply["items"])
+            assert set(labels) == {"Block Plane / 3", f"Rasp / 0 / exomem://memory/{SHED}", "Block plane / 4", "Moss", "Rasp", "b1", "ledger"}, labels
+            assert Counter(item["subject"]["title"] for item in reply["items"])["Shed"] == 1, "the row cites both pages"
+            assert any("#rasp" in item["why"] for item in reply["items"]) and any("#drawers" in item["why"] for item in reply["items"])
+            assert "in note é" in json.dumps(reply, ensure_ascii=False)
+            for limit in range(0, len(reply["items"]) + 1, 3):
+                await side.same({**DUPLICATES, "limit": limit})
+
+            # The door releases each row and each collection by the manifest, also of a row that is not shown.
+            served = await asyncio.to_thread(side.ask, {**DUPLICATES, "limit": 0})
+            held = {record["path"] for record in served.records}
+            assert held == {side.path(path) for path in ("Notes/Bench.md", "Notes/Shed.md")} | {
+                register_path(side, title) for title in ("Tools", "Plants", "Books")}
+            assert all(record["revision"] for record in served.records)
+            assert len({(record["path"], record["unit"]) for record in served.records}) == len(served.records) == 2 + 3 + 7
+
+    asyncio.run(scenario())
+    assert side.told["served"] > 3
+
+
+def test_a_page_with_more_citing_rows_than_the_bound_says_so(stand, monkeypatch):
+    side = stand
+    pages = {"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer.", "The Rasp lies in the lower drawer.")}
+
+    async def scenario():
+        async with serving() as client:
+            await side.write(pages)
+            await register(side, client, "Tools", TOOLS, [
+                tool("Block Plane", "upper drawer"), *(tool(f"Peg {at}", "nowhere") for at in range(2)), tool("Rasp", "lower drawer")])
+            await compared(side)
+            for bound, count, partial in ((5, 2, False), (4, 2, False), (3, 1, True), (1, 1, True)):
+                with monkeypatch.context() as patch:
+                    patch.setattr(duplicate_facts, "ROWS_PER_PAGE", bound)
+                    found = await whys(side, count)
+                    assert [f"only the first {bound} records that cite this page were compared" in why for why in found] == [partial] * count
+            # Python pages through the rows; the engine reads them at once.
+            with monkeypatch.context() as patch:
+                patch.setattr(duplicate_facts.page_citations, "MAX_LIMIT", 2)
+                await whys(side, 2)
+
+    asyncio.run(scenario())
+    assert side.told == {"served": 5}
+
+
+def test_the_real_bound_holds_on_both_of_its_sides(stand):
+    side = stand
+
+    async def many(client, first: int, count: int) -> None:
+        for at in range(first, first + count, 50):
+            guards = (await call(client, "record_memory", {"action": "inspect", "collection": register_path(side, "Tools")}))["lifecycle_guards"]
+            await call(client, "record_memory", {
+                "action": "bulk_upsert", "collection": register_path(side, "Tools"), "why": "Register them all", "source": side.path("Sources/Pegs.md"),
+                "rows": [{"item": tool(f"Peg {row}", "nowhere")} for row in range(at, min(at + 50, first + count))],
+                "expected_container_hash": guards["expected_container_hash"]})
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer."),
+                              "Sources/Pegs.md": fx.source("Pegs")})
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer")])
+            await many(client, 0, duplicate_facts.ROWS_PER_PAGE - 1)
+            await compared(side)
+            [why] = await whys(side, 1)
+            assert "were compared" not in why
+            await add(side, client, "Tools", tool("Rasp", "upper drawer"))
+            await compared(side)
+            [why] = await whys(side, 1)
+            assert f"only the first {duplicate_facts.ROWS_PER_PAGE} records" in why
+
+    asyncio.run(scenario())
+    assert side.told == {"served": 2}
+
+
+def test_a_link_index_that_is_still_building_leaves_the_list_to_python(stand, monkeypatch):
+    """Python leaves each row of the family out then, which reads as if the fact had been put right."""
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer.", "The Fern stands in the window.")})
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer")])
+            await compared(side)
+            await whys(side, 1)
+            with monkeypatch.context() as parked:
+                parked.setattr(reference_index, "backfill", lambda *_a, **_k: False)
+                await register(side, client, "Plants", PLANTS, [tool("Fern", "in the window")])
+                await published(side.root)
+                await reviews.settled(side.root, [])
+                await asyncio.to_thread(publish, side.root)
+                assert json.loads(side.python(DUPLICATES))["items"] == []
+                await side.refused(DUPLICATES, "citations")
+                await side.same({**ASKED, "categories": ["upkeep_link"]})
+                # The worker owes the page a comparison, and the row that it has stays.
+                await side.write({"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer.", "The Fern stands in the window.", "Edited.")})
+                await asyncio.to_thread(publish, side.root)
+                await side.worked()
+                assert (f"duplicate_owed:{side.path('Notes/Bench.md')}",) in owed(side)
+                await side.refused(DUPLICATES, "citations")
+            await compared(side)
+            await compared(side, time.time() + 4000)
+            assert owed(side) == []
+            await whys(side, 2)
+
+    asyncio.run(scenario())
+    assert side.told == {"served": 3, "citations": 2}
+
+
+def test_without_a_published_corpus_the_list_stays_with_python(stand):
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer."), "Notes/Shed.md": slip("Shed", SHED, "Empty.")})
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer")])
+            await compared(side)
+            await whys(side, 1)
+            semantic_contract.reset_corpus_context_cache()
+            freshness.clear()
+            assert json.loads(side.python(DUPLICATES))["items"] == []
+            await side.refused(DUPLICATES, "citations")
+            # Python asks for no page that no row cites.
+            changed(side, rows_of(side)[dreamer_families.DUPLICATE_FAMILY]["id"], subject_path=side.path("Notes/Shed.md"))
+            await whys(side, 0)
+
+    asyncio.run(scenario())
+    assert side.told == {"served": 2, "citations": 1}
+
+
+@pytest.mark.parametrize("mark", ["another store", "a restored store", "no mark"])
+def test_rows_that_the_worker_reads_again_from_the_first_are_served(stand, mark):
+    """The store came late, was replaced or was restored, so the worker's mark says nothing of its rows."""
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer.")})
+            await register(side, client, "Tools", TOOLS)
+            await compared(side)
+            (instance, _), _ = duplicate_facts.changed_rows(side.root, None)
+            held = {"another store": {"instance": "another-store", "txn": 10_000}, "a restored store": {"instance": instance, "txn": 10_000},
+                    "no mark": {"instance": "", "txn": 0}}[mark]
+            side.sql("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", dreamer_families._DUPLICATE_TXN_META, compact(held))
+            await whys(side, 0)
+            await add(side, client, "Tools", tool("Block Plane", "upper drawer"))
+            await compared(side)
+            await whys(side, 1)
+
+    asyncio.run(scenario())
+    assert side.told == {"served": 2}
+
+
+def test_a_duplicate_is_shown_as_its_row_and_its_page_stand_now(stand):
+    """What changes after the pass: the row, the unit, the page's title and its name, and at last the page is gone."""
+    side = stand
+    unit = "The Block Plane lies in the upper drawer."
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, unit), "Notes/Shed.md": slip("Shed", SHED, "Empty.")})
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer")])
+            await compared(side)
+
+            async def shown(count: int = 1) -> dict:
+                reply = await side.same(DUPLICATES)
+                assert len(reply["items"]) == count, reply
+                return reply["items"][0] if count else {}
+
+            first = await shown()
+            item = first["context_route"]["args"]["ref"]
+            side.sql("INSERT INTO deliveries VALUES (?, ?, 'caller', 5.5)", item.rsplit("/", 1)[1], first["fingerprint"])
+            assert (await shown())["disposition"] == {"state": "open", "delivered_before": 1}
+            await decided(side, ref=item, expected_fingerprint=None, action="dismiss", why="false_positive: apart")
+            await shown(0)
+            for state, count in (("all", 1), ("dismissed", 1), ("snoozed", 0)):
+                assert len((await side.same({**DUPLICATES, "state": state}))["items"]) == count
+
+            async def update(**changes) -> None:
+                at = register_path(side, "Tools")
+                [row] = (await asyncio.to_thread(_call, side.root, "record_memory", action="query", collection=at))["rows"]
+                await asyncio.to_thread(_call, side.root, "record_memory", action="update", collection=at, item_id=row["id"], changes=changes, why="Put it right")
+                await known(side)
+
+            # The value has other letters, and the fact is another one, about which nobody decided.
+            await update(place="The Upper Drawer")
+            await shown(1)
+            assert (await shown())["fingerprint"] != first["fingerprint"]
+            await update(place="UPPER  drawer")
+            await shown(0)
+            await update(place="lower drawer")
+            await shown(0)
+            await update(place="lies in the upper drawer")
+            await shown()
+            for title in ("Work bench", "'Bench: \"é\"'"):
+                await side.write({"Notes/Bench.md": slip(title, BENCH, unit)})
+                await known(side)
+                # The page says the same, and its unit has another address, so this row of the sidecar holds no more.
+                await shown(0)
+                await compared(side)
+                await shown()
+            await update(page=ref(SHED))
+            await shown(0)
+            await update(page=ref(BENCH))
+            await shown()
+            gone = await client.call_tool(*reviews.public_call("manage_memory_file", {
+                "operation": "delete", "path": side.path("Notes/Bench.md"), "confirm": True, "force_orphan": True}))
+            assert "error" not in gone.structured_content, gone
+            await known(side)
+            await shown(0)
+
+    asyncio.run(scenario())
+    assert side.told["served"] == 18, side.told
+
+
+#: What the page of an item is changed to, the engine's refusal, and whether Python lists the item after a pass.
+SUBJECTS = {
+    "no identity": (slip("Bench", None, "The Block Plane lies in the upper drawer."), None, False),
+    "another identity": (slip("Bench", OTHER, "The Block Plane lies in the upper drawer."), None, False),
+    "an odd identity": (slip("Bench", "seven", "The Block Plane lies in the upper drawer."), "page_unported", None),
+    "an empty page": ("", None, False),
+    "only a header": (f"---\nexomem_id: {BENCH}\ntitle: Bench\n---", None, False),
+    "no line end": (slip("Bench", BENCH, "The Block Plane lies in the upper drawer.").rstrip("\n"), None, True),
+    "Windows ends": (slip("Bench", BENCH, "The Block Plane lies in the upper drawer.").replace("\n", "\r\n"), None, True),
+    "no title": (slip("Bench", BENCH, "The Block Plane lies in the upper drawer.").replace("title: Bench\n", ""), None, True),
+    "a list item below an empty line": (slip("Bench", BENCH, "The Block Plane lies in the upper drawer.", front="marks:\n\n  - a\n"), None, True),
+    "an entry without a colon": (slip("Bench", BENCH, "The Block Plane lies in the upper drawer.", front="loose words\n"), "page_unported", None),
+    "an anchor and an alias": (slip("Bench", BENCH, "The Block Plane lies in the upper drawer.", front="a: &x 1\nb: *x\n"), "page_unported", None),
+    "no unit": (slip("Bench", BENCH) + "The Block Plane lies in the upper drawer.\n", None, False),
+    "two units of one text": (slip("Bench", BENCH, *["The Block Plane lies in the upper drawer."] * 2), None, True),
+    "a name that two units have": (slip("Bench", BENCH, "The Block Plane lies in the upper drawer. ^one", "The Block Plane: upper drawer. ^one"), None, False),
+}
+
+
+def test_the_page_of_an_item_is_read_as_python_reads_it(stand):
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            original = slip("Bench", BENCH, "The Block Plane lies in the upper drawer.")
+            await side.write({"Notes/Bench.md": original})
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer")])
+            await compared(side)
+            for name, (text, refusal, shown) in SUBJECTS.items():
+                await side.write({"Notes/Bench.md": text})
+                if refusal:
+                    await known(side)
+                    await side.refused(DUPLICATES, refusal)
+                else:
+                    await compared(side)
+                    reply = await side.same(DUPLICATES)
+                    assert bool(reply["items"]) == shown, (name, reply["items"])
+                    # The row of the page as it was before stands beside it.
+                    by_hand(side) if shown else None
+                    await side.same(DUPLICATES)
+                await side.write({"Notes/Bench.md": original})
+                await compared(side)
+
+    asyncio.run(scenario())
+    refused = sum(refusal is not None for _, refusal, _ in SUBJECTS.values())
+    assert side.told == {"served": 2 * (len(SUBJECTS) - refused), "page_unported": refused}
+
+
+def test_rows_of_the_family_that_no_pass_makes(stand):
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer."),
+                              "Notes/Shed.md": slip("Shed", SHED, "The Block Plane lies in the upper drawer."), "Notes/\u00c9tui.md": fx.note("\u00c9tui")})
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer")])
+            await compared(side)
+            (side.root / side.path("Notes/Loose.md")).write_text(slip("Loose", OTHER, "x"), encoding="utf-8")
+            (side.root / side.path("Notes/Led.md")).symlink_to(side.root / side.path("Notes/Loose.md"))
+            row = rows_of(side)[dreamer_families.DUPLICATE_FAMILY]
+            for columns, outcome in (
+                ({"proposal_key": "0" * 16}, 0), ({"subject_path": ""}, 0), ({"subject_path": side.path("Notes/Gone.md")}, 0),
+                ({"subject_path": side.path("Nowhere/Gone.md")}, 0), ({"subject_path": side.path("Notes/Bench.md/Gone.md")}, "name_unresolved"),
+                ({"subject_path": side.path("Notes/Shed.md")}, 0), ({"subject_path": side.path("Notes/Loose.md")}, "name_unresolved"),
+                ({"subject_path": register_path(side, "Tools")}, "name_unresolved"), ({"subject_path": "../beside.md"}, "name_unresolved"),
+                ({"subject_path": side.path("Notes/Led.md")}, "name_unresolved"),
+                # What a row holds of these columns is made anew.
+                ({"evidence_json": "{", "route_json": "[]", "measures_json": "", "subject_ref": "", "fingerprint": "", "reason_code": ""}, 1),
+                ({"kind": dreamer_families.TAG_KIND, "ref": "exomem://review/relation/x"}, 1),
+                ({"family": "upkeep_profile_curation"}, 1), ({"state": "resolved"}, 0),
+            ):
+                changed(side, row["id"], **columns)
+                asked = {**ASKED, "categories": [columns.get("family", row["family"])]}
+                if isinstance(outcome, str):
+                    await side.refused(asked, outcome)
+                else:
+                    await whys(side, outcome, asked)
+                changed(side, row["id"], **{"state": "open"} | {name: row[name] for name in columns if name != "state"})
+            # A path in another case or form names no page of the store.
+            for path in ("notes/bench.md", "Notes/BENCH.md"):
+                changed(side, row["id"], subject_path=side.path(path))
+                await whys(side, 0)
+            changed(side, row["id"], subject_path=side.path("Notes/E\u0301tui.md"))
+            await side.refused(DUPLICATES, "name_unresolved")
+            changed(side, row["id"], subject_path=row["subject_path"])
+            await whys(side, 1)
+            # A page that is no text.
+            body = slip("Bytes", OTHER, "The Block Plane lies in the upper drawer.").encode() + b"\xff\n"
+            content = reviews.vault.PreparedBinaryContent(io.BytesIO(body), len(body), hashlib.sha256(body).hexdigest())
+            await asyncio.to_thread(store_media.on_store_thread, side.root, lambda: reviews.vault.batch_atomic_write([reviews.vault.PlannedWrite(
+                side.root / side.path("Notes/Bytes.md"), content, create_only=True, expected_hash=reviews.vault.MISSING_CONTENT_HASH)], vault_root=side.root))
+            changed(side, row["id"], subject_path=side.path("Notes/Bytes.md"))
+            await side.refused(DUPLICATES, "page_unported")
+
+    asyncio.run(scenario())
+    assert side.told == {"name_unresolved": 6, "page_unported": 1, "served": 12}
+
+
+def test_what_the_engine_cannot_tell_of_a_duplicate_goes_to_python(stand, monkeypatch):
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer."), "Notes/Shed.md": slip("Shed", SHED, "x")})
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer")])
+            await compared(side)
+            await whys(side, 1)
+            part = lambda **change: lambda state: {  # noqa: E731
+                **state, "upkeep": {**state["upkeep"], "duplicates": {**state["upkeep"]["duplicates"], **change}}}
+            without = lambda state: {**state, "upkeep": {name: held for name, held in state["upkeep"].items() if name != "duplicates"}}  # noqa: E731
+            await side.refused(DUPLICATES, "not_ported", state=without)
+            await side.refused(DUPLICATES, "not_ported", state=part(family="upkeep_link"))
+            await side.refused(DUPLICATES, "registry_skew", state=part(units=None))
+            await side.refused(DUPLICATES, "bad_frame", state=part(more=1))
+            # A registry without the relation has no such item.
+            with monkeypatch.context() as patch:
+                patch.setattr(duplicate_facts, "proposed_relation", lambda registry=None: None)
+                await whys(side, 0)
+            # Another caller, and a vault with a rule.
+            await side.refused(DUPLICATES, "not_owner", principal=lambda principal: {**principal, "is_owner": False})
+
+            # A page that is saved and whose rows are still to be derived.
+            from evermatter.vault_store import derivation
+
+            with monkeypatch.context() as parked:
+                parked.setattr(derivation, "drain", lambda *_a, **_k: None)
+                await asyncio.to_thread(store_media.on_store_thread, side.root, lambda: reviews.vault.batch_atomic_write(
+                    [reviews.vault.PlannedWrite(path=side.root / side.path("Notes/Bench.md"), content=slip(
+                        "Bench", BENCH, "The Block Plane lies in the upper drawer.", "More."))], vault_root=side.root))
+                assert json.loads(side.python(DUPLICATES))["items"] == []
+                await side.refused(DUPLICATES, "citations")
+                await asyncio.to_thread(publish, side.root)
+                await side.refused(DUPLICATES, "derivation_behind")
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer.", "More of it.")})
+            await compared(side)
+            await whys(side, 1)
+            # Two pages with one identity: Python takes neither for the cited one.
+            await side.write({"Notes/Shed.md": slip("Shed", BENCH, "x")})
+            await known(side)
+            await side.refused(DUPLICATES, "page_unported")
+            await side.write({"Notes/Shed.md": slip("Shed", SHED, "x")})
+            # A letter that the supported Pythons may fold in two ways.
+            await add(side, client, "Tools", tool("Rasp", "upper \u13a0 drawer"))
+            await known(side)
+            await side.refused(DUPLICATES, "name_unresolved")
+
+    asyncio.run(scenario())
+    assert side.told["served"] == 3 and side.told["not_ported"] == 2, side.told
+
+
+def test_a_citing_collection_whose_header_the_engine_does_not_read_goes_to_python(stand, monkeypatch):
+    """An odd line break in a comment of the header, which could hide the field that names a row."""
+    side = stand
+
+    def titled(text: str) -> str:
+        return text.replace("view_mode: summary", "view_mode: items").replace("strategy: sqlite", "strategy: markdown-items").replace(
+            "item_schema:\n", "# The rows are long.\u2028item_presentation:\n  version: 1\n  title: name\nitem_schema:\n")
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer.")})
+            monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer")], change=titled)
+            await written(side.root)
+            await asyncio.to_thread(import_files, side.root)
+            await compared(side)
+            assert len(json.loads(side.python(DUPLICATES))["items"]) == 1
+            # The label comes from the citations, which read the header first.
+            served = await asyncio.to_thread(side.ask, DUPLICATES)
+            assert served.status == "not_served" and served.reason in {"citations", "collection_shape"}, served
+            side.told["refused"] += 1
+
+    asyncio.run(scenario())
+    assert side.told == {"refused": 1}
+
+
+def test_a_replaced_source_is_no_subject_of_a_duplicate(stand):
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Sources/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer.", front="type: source\n"),
+                              "Notes/Shed.md": slip("Shed", SHED, "The Rasp lies in the lower drawer.")})
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer"), tool("Rasp", "lower drawer", SHED)])
+            await compared(side)
+            await whys(side, 2)
+            receipts = source_corrections.receipt_root(side.root)
+            receipts.mkdir(parents=True, exist_ok=True)
+            (receipts / f"{BENCH}.json").write_text("{}")
+            await whys(side, 1)
+            served = await asyncio.to_thread(side.ask, DUPLICATES)
+            assert side.path("Sources/Bench.md") not in {record["path"] for record in served.records}
+
+    asyncio.run(scenario())
+    assert side.told == {"served": 2}
 
 
 # --- Replaced Sources and pages that changed --------------------------------------------------
@@ -915,38 +1557,88 @@ def test_a_review_state_on_another_mount_stays_with_python(side, engine, runtime
     assert side.told == {"served": 1, "not_ported": 1}
 
 
-@pytest.mark.parametrize("rule", ["access", "governance"])
-def test_a_rule_that_comes_during_the_call_leaves_the_list_to_python(side, engine, rule):  # noqa: F811
+async def ruled_during(side: Side, engine, rule: str, asked: dict) -> None:  # noqa: F811
     """The engine is stopped where it lists the receipts of the corrections, after it let the request in and before it
     reads a row's pages. The rule comes then."""
+    receipts = source_corrections.receipt_root(side.root)
+    receipts.mkdir(parents=True, exist_ok=True)
+    for at in range(20_000):
+        (receipts / f"note {at}.txt").touch()
+    rules = reviews.access.access_config_path(side.root) if rule == "access" else (
+        policy.governance_root(side.root) / "rules" / "shelf.yaml")
+    assert (await side.same(asked))["items"]
+
+    async def interrupted() -> read_engine_client.EngineReply | None:
+        (receipts / "note 0.txt").rename(receipts / "note.txt")
+        (receipts / "note.txt").rename(receipts / "note 0.txt")
+        frame = await asyncio.to_thread(side.frame)
+        with reviews.held_at(receipts, engine[0]) as reached:
+            asking = asyncio.create_task(asyncio.to_thread(side.engine.request, "review", asked, **frame))
+            during = await asyncio.to_thread(reached)
+            if during:
+                rules.parent.mkdir(parents=True, exist_ok=True)
+                rules.write_text("excluded:\n  - Notes/\n")
+        served = await asking
+        return served if during else None
+
+    for _ in range(20):
+        if served := await interrupted():
+            break
+    assert served and (served.status, served.reason) == ("not_served", "governance"), served
+
+
+@pytest.mark.parametrize("rule", ["access", "governance"])
+def test_a_rule_that_comes_during_the_call_leaves_the_list_to_python(side, engine, rule):  # noqa: F811
     async def scenario():
         async with serving():
             await filled(side)
-            receipts = source_corrections.receipt_root(side.root)
-            receipts.mkdir(parents=True, exist_ok=True)
-            for at in range(20_000):
-                (receipts / f"note {at}.txt").touch()
-            rules = reviews.access.access_config_path(side.root) if rule == "access" else (
-                policy.governance_root(side.root) / "rules" / "shelf.yaml")
-            await side.same(ASKED)
-
-            async def interrupted() -> read_engine_client.EngineReply | None:
-                (receipts / "note 0.txt").rename(receipts / "note.txt")
-                (receipts / "note.txt").rename(receipts / "note 0.txt")
-                frame = await asyncio.to_thread(side.frame)
-                with reviews.held_at(receipts, engine[0]) as reached:
-                    asking = asyncio.create_task(asyncio.to_thread(side.engine.request, "review", ASKED, **frame))
-                    during = await asyncio.to_thread(reached)
-                    if during:
-                        rules.parent.mkdir(parents=True, exist_ok=True)
-                        rules.write_text("excluded:\n  - Notes/\n")
-                served = await asking
-                return served if during else None
-
-            for _ in range(20):
-                if served := await interrupted():
-                    break
-            assert served and (served.status, served.reason) == ("not_served", "governance"), served
+            await ruled_during(side, engine, rule, ASKED)
 
     asyncio.run(scenario())
     assert side.told["served"] == 1
+
+
+@pytest.mark.parametrize("rule", ["access", "governance"])
+def test_a_rule_that_comes_while_rows_are_compared_leaves_the_list_to_python(stand, engine, rule):  # noqa: F811
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            await side.write({"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer.")})
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer")])
+            await compared(side)
+            await ruled_during(side, engine, rule, DUPLICATES)
+
+    asyncio.run(scenario())
+    assert side.told["served"] == 1
+
+
+# --- The requests of a comparison ---------------------------------------------------------------
+
+def test_the_drawn_requests_are_answered_as_python_answers_them(stand):
+    side = stand
+
+    async def scenario():
+        async with serving() as client:
+            await side.write(shelf() | {"Notes/Bench.md": slip("Bench", BENCH, "The Block Plane lies in the upper drawer.", "The Rasp lies in the lower drawer.")})
+            await register(side, client, "Tools", TOOLS, [tool("Block Plane", "upper drawer"), tool("Rasp", "lower drawer")])
+            await compared(side)
+            item = (await side.same(DUPLICATES))["items"][0]["context_route"]["args"]["ref"]
+            await decided(side, ref=item, expected_fingerprint=None, action="dismiss", why="false_positive: apart")
+            store = Path((await asyncio.to_thread(side.frame))["store"]["root"])
+            draw = lambda seed: list(drawn_upkeep_duplicates.draw(random.Random(seed), side.root, store))  # noqa: E731
+            drawn = draw(3)
+            assert drawn == draw(3) and drawn != draw(4)
+            assert len({json.dumps(args, sort_keys=True) for args in drawn}) == len(drawn) <= 1000
+            assert {args.get("state") for args in drawn} >= set(read_engine_upkeep_state.upkeep_frame_state(side.root)["states"])
+            limits = {args["limit"] for args in drawn if args.get("limit") is not None}
+            assert {0, 1, upkeep.MAX_REVIEW_LIMIT, upkeep.MAX_REVIEW_LIMIT + 1} <= limits
+            assert all(dreamer_families.DUPLICATE_FAMILY in args["categories"] for args in drawn)
+            shown = Counter()
+            for args in drawn[:60]:
+                reply = await side.same(args)
+                shown[args.get("state") or "open"] += sum(item["family"] == dreamer_families.DUPLICATE_FAMILY for item in reply["items"])
+            assert shown["open"] and shown["all"] and shown["dismissed"] and not shown["snoozed"], shown
+
+    asyncio.run(scenario())
+    assert side.told == {"served": 61}

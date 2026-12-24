@@ -273,7 +273,7 @@ fn front(text: &str, control: &Control) -> Result<Front, Reason> {
 }
 
 /// `entity_candidates.identity_key`: NFKC, the case fold, one space for each run of whitespace.
-fn identity_key(text: &str) -> Result<String, Reason> {
+pub(crate) fn identity_key(text: &str) -> Result<String, Reason> {
     let folded = fold::label_key(text).ok_or(Reason::NameUnresolved)?;
     Ok(folded.split(fold::is_space).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" "))
 }

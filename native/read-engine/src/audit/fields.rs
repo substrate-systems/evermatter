@@ -7,7 +7,7 @@ mod advice;
 mod compliance;
 mod entities;
 mod owner;
-mod projects;
+pub(super) mod projects;
 mod relations;
 mod roles;
 mod share;
@@ -67,7 +67,7 @@ pub struct Source {
 }
 
 /// The store still holds the bytes that the worker read. The paths are pages that decide a finding.
-fn held(sources: &[Source], corpus: &Corpus) -> Result<Vec<String>, Reason> {
+pub(super) fn held(sources: &[Source], corpus: &Corpus) -> Result<Vec<String>, Reason> {
     let mut paths = Vec::new();
     for source in sources {
         let held: Option<String> = corpus
@@ -134,7 +134,7 @@ pub fn check(corpus: &Corpus, state: &super::State, wanted: &BTreeSet<String>) -
 }
 
 /// Python's `repr` of a text.
-fn quoted(text: &str) -> Result<String, Reason> {
+pub(super) fn quoted(text: &str) -> Result<String, Reason> {
     listed(&J::str(text))
 }
 

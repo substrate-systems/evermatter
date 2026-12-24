@@ -1,6 +1,6 @@
 //! The checks that ask whether a date that an author wrote has passed.
 
-mod days;
+pub(super) mod days;
 mod episodes;
 mod experiments;
 mod statements;
@@ -89,7 +89,7 @@ fn outcome(findings: Vec<Finding>) -> Outcome {
 }
 
 /// Whether the page can owe anything: it lists no others, its status is a live one, and its folder takes edits.
-fn standing(page: &Page, state: &State, managed: &str) -> Result<bool, Reason> {
+pub(super) fn standing(page: &Page, state: &State, managed: &str) -> Result<bool, Reason> {
     let name = page.path.rsplit('/').next().unwrap_or_default();
     if state.left_out.iter().any(|left_out| left_out == name) {
         return Ok(false);
@@ -104,7 +104,7 @@ fn standing(page: &Page, state: &State, managed: &str) -> Result<bool, Reason> {
 }
 
 /// The digest of the bytes that the store holds of a page, or None for a page that it does not have.
-fn stored(corpus: &Corpus, path: &str) -> Result<Option<String>, Reason> {
+pub(super) fn stored(corpus: &Corpus, path: &str) -> Result<Option<String>, Reason> {
     corpus
         .reader
         .conn
@@ -119,7 +119,7 @@ fn since(then: Day, today: Day) -> i64 {
 }
 
 /// Whether the type of a page is one of these keys (`note_types.Basis.selects`).
-fn typed(kind: Option<&Y>, keys: &[String]) -> Result<bool, Reason> {
+pub(super) fn typed(kind: Option<&Y>, keys: &[String]) -> Result<bool, Reason> {
     let Some(kind) = kind.filter(|kind| truthy(kind)) else { return Ok(false) };
     let Some(kind) = python_str(kind)? else { return Ok(false) };
     let key = fold::casefold(read::py_strip(&kind)).ok_or(Reason::PageUnported)?;
@@ -127,7 +127,7 @@ fn typed(kind: Option<&Y>, keys: &[String]) -> Result<bool, Reason> {
 }
 
 /// `value or ...`: whether Python takes the value for a true one.
-fn truthy(value: &Y) -> bool {
+pub(super) fn truthy(value: &Y) -> bool {
     match value {
         Y::Null => false,
         Y::Bool(value) => *value,

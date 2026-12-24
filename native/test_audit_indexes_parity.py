@@ -62,6 +62,7 @@ from evermatter import (  # noqa: E402
     read_engine_audit_fields_state,
     read_engine_audit_indexes_state,
     read_engine_audit_links_state,
+    read_engine_audit_pages_state,
     read_engine_audit_state,
     read_engine_client,
     vault_skills,
@@ -162,7 +163,7 @@ def test_each_category_has_one_stage_in_the_order_of_python_and_the_state_of_its
     served = re.findall(r'"(\w+)"', stages.replace("contradictions::CATEGORY", f'"{swept}"'))
     groups = (
         read_engine_audit_dates_state, read_engine_audit_indexes_state, read_engine_audit_contradictions_state,
-        read_engine_audit_links_state, read_engine_audit_fields_state,
+        read_engine_audit_links_state, read_engine_audit_fields_state, read_engine_audit_pages_state,
     )
     assert sorted(served) == sorted(category for group in groups for category in group.CATEGORIES)
     named = {"uncompiled_episode": "review_state_module.EPISODE_BACKLOG"}

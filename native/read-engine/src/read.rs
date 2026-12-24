@@ -1469,7 +1469,7 @@ impl Reader<'_> {
             .map_err(self.fail(Reason::StoreError))
     }
 
-    fn settled_id(&self, path: &str) -> Result<Option<String>, Reason> {
+    pub(crate) fn settled_id(&self, path: &str) -> Result<Option<String>, Reason> {
         self.conn
             .query_row(
                 "SELECT exomem_id FROM identities WHERE path = ? AND status = 'valid'",
@@ -2041,7 +2041,7 @@ fn shown_text(
 
 /// Whether more than one valid row names `id`: Python then admits owners by release
 /// (`_unique_admitted_owners`, memory_refs.py:2190), which the port does not decide.
-fn duplicated(reader: &Reader, id: &str) -> Result<bool, Reason> {
+pub(crate) fn duplicated(reader: &Reader, id: &str) -> Result<bool, Reason> {
     reader
         .conn
         .query_row(

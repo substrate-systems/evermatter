@@ -33,7 +33,7 @@ def _families() -> list[dict[str, Any]]:
     found = []
     for name in upkeep.FAMILY_ORDER:
         anew = dreamer_families.served_per_caller({"family": name}, withheld=False)
-        # A family that is computed anew by a rule that the engine does not have stays with Python.
+        # The engine computes a "python" family by a part of the state for that family alone, or leaves it to Python.
         found.append({"name": name, "clocked": not anew, "release": release.get(name, "python") if anew else "stored"})
     return found
 
@@ -62,6 +62,10 @@ def _kinds() -> dict[str, dict[str, Any]]:
     def labelled(reason: str) -> str:
         return _why(families.CATEGORY_KIND, reason=reason, label="{label}", target="{target}")
 
+    facts = {name: f"{{{name}}}" for name in (
+        "row_ref", "label", "row_value", "field", "unit_ref", "unit_text", "relation")}
+    valued = _why(families.DUPLICATE_KIND, **facts)
+    part = _why(families.DUPLICATE_KIND, **facts, rows_complete=False, rows_compared=_MANY)
     learned, replaced = "learned_alias_referenced", "category_replaced"
     rules: dict[str, tuple[Any, Any]] = {
         families.LINK_KIND: ({"role": "target"}, {"method": {
@@ -80,6 +84,8 @@ def _kinds() -> dict[str, dict[str, Any]]:
         families.TAG_KIND: ("others", {"spellings": _why(families.TAG_KIND, why="{why}")}),
         families.CATEGORY_KIND: ("nothing", {"labels": {
             "code": replaced, "coded": labelled(replaced), "otherwise": labelled("")}}),
+        families.DUPLICATE_KIND: ("nothing", {"facts": {
+            "valued": valued, "bounded": part.removeprefix(valued), "otherwise": _why(families.DUPLICATE_KIND)}}),
     }
     return {kind: {"label": upkeep.LABELS[kind], "needs": needs, "why": why, "accepts": kind == families.LINK_KIND}
             for kind, (needs, why) in rules.items()}
@@ -142,6 +148,24 @@ def _names() -> dict[str, Any]:
     }
 
 
+def _duplicates(root: Path) -> dict[str, Any]:
+    """What makes a row and a page that it cites a proposal of the duplicate family."""
+    from . import dreamer_families, duplicate_facts, read_engine_unit_state, semantic_contract
+
+    corpus, _ = semantic_contract.borrow_link_snapshot(root)
+    return {
+        "family": dreamer_families.DUPLICATE_FAMILY,
+        "kind": dreamer_families.DUPLICATE_KIND,
+        "rows": duplicate_facts.ROWS_PER_PAGE,
+        "least": duplicate_facts.MIN_VALUE_CHARS,
+        "quote": duplicate_facts.QUOTE_CHARS,
+        "relation": duplicate_facts.proposed_relation(),
+        # Without a published corpus `page_citations` resolves no page, and Python leaves each row of the family out.
+        "published": corpus is not None,
+        "units": read_engine_unit_state.state(root),
+    }
+
+
 def upkeep_frame_state(vault_root: Path) -> dict[str, Any]:
     """The frame's ``state.upkeep``, for the surface that this call is bound to."""
     from . import attention, dreamer, dreamer_families, dreamer_store, review_state, upkeep
@@ -167,4 +191,5 @@ def upkeep_frame_state(vault_root: Path) -> dict[str, Any]:
         "calls": _calls(),
         "permission": dreamer_families.PERMISSION,
         "names": _names(),
+        "duplicates": _duplicates(Path(vault_root)),
     }

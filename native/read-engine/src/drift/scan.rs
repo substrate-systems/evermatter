@@ -242,7 +242,7 @@ impl Scan<'_> {
 }
 
 impl Refused {
-    fn referrers(&self) -> Option<&Map<String, Value>> {
+    pub fn referrers(&self) -> Option<&Map<String, Value>> {
         self.referrers.as_ref().and_then(Value::as_object)
     }
 
