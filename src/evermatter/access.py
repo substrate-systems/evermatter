@@ -468,7 +468,19 @@ def _entry(value: str) -> str:
     path = posixpath.normpath(_slashes(value))
     path = "" if path == "." else path
     inside = managed_split(path, key=str.casefold, layout=Layout.NESTED)
-    return path if inside is None else inside
+    return _one_spelling(path if inside is None else inside)
+
+
+def _one_spelling(path: str) -> str:
+    """`path` with each name as a door looks it up, so a rule holds for a file however its name is spelled.
+
+    An accent can be one character or two, and a letter can have a full-width form. A door finds the file under each.
+    """
+    if path.isascii():
+        return path
+    from .reserved_paths import name_key  # reserved_paths imports modules that import access.
+
+    return "/".join(map(name_key, path.split("/")))
 
 
 def _slashes(value: str) -> str:
@@ -479,8 +491,8 @@ def _identity(raw: bytes, tiers: dict[str, list[str]]) -> str:
     """The identity of these bytes as they are read now.
 
     Up to v0.259 an entry with the managed folder in front, one name in place of a list and a name that YAML types
-    matched no page. An index of that time counts as current while the identity stays, so such bytes get a new one.
-    Every other file keeps the hash of its bytes, and its indexes.
+    matched no page. A name outside ASCII matched one spelling of a file. An index of that time counts as current while
+    the identity stays, so such bytes get a new one. Every other file keeps the hash of its bytes, and its indexes.
     """
     plain = hashlib.sha256(raw).hexdigest()
     try:
@@ -490,7 +502,7 @@ def _identity(raw: bytes, tiers: dict[str, list[str]]) -> str:
     before = before if isinstance(before, dict) else {}
     lists = {name: before.get(name) or [] for name in tiers}
     if all(isinstance(lists[name], (list, dict)) and [_slashes(str(x)) for x in lists[name]] == tiers[name]
-           for name in tiers):
+           and all(map(str.isascii, tiers[name])) for name in tiers):
         return plain
     return hashlib.sha256(f"{plain}\0{json.dumps(tiers, sort_keys=True)}".encode()).hexdigest()
 
@@ -561,7 +573,7 @@ def _kb_relative(rel_path: str, translated_for: Layout | None = None) -> str:
     """Strip a leading `<managed root>/` so config entries are KB-relative.
 
     Callers pass either form (``<managed root>/Reference/x.md`` or
-    ``Reference/x.md``); both normalize to the same KB-relative key.
+    ``Reference/x.md``); both normalize to the same KB-relative key, and so does each spelling of a name.
     """
     rel = rel_path.replace("\\", "/").strip("/")
     if "//" in rel or "/." in rel or rel.startswith("."):
@@ -569,9 +581,7 @@ def _kb_relative(rel_path: str, translated_for: Layout | None = None) -> str:
         rel = posixpath.normpath(rel)
     parts = rel.split("/")
     below = managed_split_parts(parts, key=str.casefold, layout=translated_for)
-    if below is not None:
-        return "/".join(below)
-    return rel
+    return _one_spelling(rel if below is None else "/".join(below))
 
 
 def _under(prefix: str, kb_rel: str) -> bool:
