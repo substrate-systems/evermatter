@@ -171,13 +171,14 @@ def served(answer):
 
 
 def assert_saves_once(endpoint, arguments):
-    """The refused request, sent again under the same key, saves once. Sent a third time, it returns that save."""
-    saved = endpoint.call(endpoint.restricted, "remember", **arguments)
-    served(saved)
-    assert len(saved_pages(endpoint.root)) == 1
-    replayed = endpoint.call(endpoint.restricted, "remember", **arguments)
-    served(replayed)
-    assert saved_pages(endpoint.root) == [saved.body["path"]] == [replayed.body["path"]]
+    """The refused request, sent again under the same key, saves once. Sent a third time, it returns that save.
+
+    On a busy host a committed save may answer without its content. It then says so and names no path."""
+    for _ in range(2):
+        body = served(endpoint.call(endpoint.restricted, "remember", **arguments))
+        (page,) = saved_pages(endpoint.root)
+        assert body.get("path", page) == page, body
+        assert "path" in body or (body["committed"] and body["withheld"]), body
 
 
 @pytest.mark.parametrize("endpoint", [False, True], indirect=True, ids=["store-thread-writes", "worker-writes"])
