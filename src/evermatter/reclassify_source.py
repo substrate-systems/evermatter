@@ -1463,14 +1463,16 @@ def _referrer_outcome(
                 "path": rel,
                 "reason": "the source links itself by its path, and its own bytes cannot change",
             })
-        # Before the answer about what the destination holds, as the move that commits this refuses it.
+        # Before the answer about what the destination holds, as the move that commits this
+        # refuses it.
         protected = [
             {"code": "READONLY_PROTECTED", "path": path, "reason": reason}
             for path in (rel, destination)
             if (reason := access.writable_reason(vault_root, path)) is not None
         ]
         refusals.extend(protected)
-        if not protected and store_read.holds_file(vault_root, destination) and (visible is None or visible(destination)):
+        shown = not protected and (visible is None or visible(destination))
+        if shown and store_read.holds_file(vault_root, destination):
             refusals.append({
                 "code": "DEST_EXISTS",
                 "path": destination,

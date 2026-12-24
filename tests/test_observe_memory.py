@@ -1431,7 +1431,8 @@ def test_validate_refuses_access_policy_boundaries(tmp_path: Path, tier: str) ->
     policy.write_text(f"{tier}:\n  - Notes/Insights\n", encoding="utf-8")
     before = page.read_bytes()
 
-    with pytest.raises(ValueError, match="NOT_FOUND" if tier == "excluded" else "OBSERVE_TARGET_NOT_WRITABLE_COMPILED_PAGE"):
+    code = "NOT_FOUND" if tier == "excluded" else "OBSERVE_TARGET_NOT_WRITABLE_COMPILED_PAGE"
+    with pytest.raises(ValueError, match=code):
         commands.op_observe_memory(
             tmp_path,
             path=PAGE,

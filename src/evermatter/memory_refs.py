@@ -810,7 +810,8 @@ class ReferenceIndex:
             rows = self._paths_for_id(normalized)
         if not rows:
             rows = self._scan_paths_for_id(normalized)
-        return _one_owner(self.vault_root, normalized, _apply_pending_identity(self.vault_root, normalized, rows))
+        rows = _apply_pending_identity(self.vault_root, normalized, rows)
+        return _one_owner(self.vault_root, normalized, rows)
 
     def _paths_for_id(self, exomem_id: str) -> list[str]:
         conn = self._connect()
