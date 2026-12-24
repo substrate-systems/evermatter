@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -645,30 +646,7 @@ def record(
                 source, idempotent, revision_paths, sensitivity_report = _write(
                     vault_root, source_schema, recap, when, audience, declared
                 )
-                revision: int | None
-                ledger_warnings: list[str] = []
-                try:
-                    with call_spans.span("episode.journal_bind"):
-                        bound = owner.bind_committed_input(
-                            recap.key, path=source["path"], reference=source["ref"], about=recap.about
-                        )
-                except (EpisodeError, curation.CurationError, OSError) as error:
-                    if getattr(error, "code", None) == "EPISODE_OWNER_UNRESOLVED":
-                        raise
-                    # The recap is committed and stays readable; only this caller's ledger
-                    # missed it -- a refused or corrupt journal, or an unwritable one. An
-                    # error here would invite a retry of a write that already happened. A
-                    # transient failure binds on retry; a full ledger (EPISODE_TOO_LARGE)
-                    # never does, so that one carries its cause and the way out.
-                    log.warning(
-                        "episode ledger bind failed after a committed recap: %s",
-                        getattr(error, "code", type(error).__name__),
-                    )
-                    ledger, recovery, revision = "unbound", "unavailable", None
-                    if getattr(error, "code", None) == "EPISODE_TOO_LARGE":
-                        ledger_warnings = [LEDGER_FULL_WARNING]
-                else:
-                    ledger, recovery, revision = bound["ledger"], bound["recovery"], bound["input_revision"]
+                bound = _bind(owner, recap.key, source, recap.about)
             break
     if source is None:
         raise OpError(
@@ -677,51 +655,115 @@ def record(
             "Retry the unchanged request with the same idempotency key.",
             details={"status": "retryable", "committed": False, "cause": cause},
         )
-    from .writer_lease import defer_housekeeping_until_terminal_persisted
+    heat_paths = [about_paths[ref] for ref in recap.about if ref in about_paths]
+    # A retry wrote nothing and records no new heat.
+    _keep_house(vault_root, None if idempotent else source["path"], heat_paths, client=client, session=recap.key)
+    return _told(
+        vault_root,
+        {
+            "operation": "episode_memory",
+            "episode": recap.key,
+            "revision": bound.revision,
+            "source": source,
+            "idempotent": idempotent,
+            "recovery": bound.recovery,
+            "ledger": bound.ledger,
+            "about_skipped": about_skipped,
+        },
+        sensitivity=sensitivity_report,
+        revisions=revision_paths,
+        decided=len(recap.decided),
+        warnings=[*about_warnings, *bound.warnings],
+    )
 
-    about_heat_paths = [about_paths[ref] for ref in recap.about if ref in about_paths]
+
+def follow_recorded(vault_root: Path, terminal: dict[str, Any], recorded: Mapping[str, Any]) -> dict[str, Any]:
+    """Finish a recap that the save core committed, as `record` finishes its own, and return its whole terminal.
+
+    The core stores the page. The caller's ledger, the heat, the write log and the advice are this process's.
+    `recorded` is the core's `episode_recorded` intent: what `record` knows of the call here. The core gives a call
+    back when it cannot settle every page that the recap is about.
+    """
+    vault_root, leaf = Path(vault_root), terminal["leaf_result"]
+    written, about = leaf["source"]["path"], tuple(recorded["about"])
+    query_log.log_write_call(tool="episode_memory", written_path=written, cited_sources=[])
+    bound = _bind(EpisodeInputOwner(vault_root), leaf["episode"], leaf["source"], about)
+    paths = egress.visible_memory_ref_paths(vault_root, about, principal=effective_principal()) if about else {}
+    about_paths = [paths[ref] for ref in about if ref in paths]
+    _keep_house(vault_root, written, about_paths, client=recorded["client"], session=leaf["episode"])
+    # The core names the classes of the page that it stored. What they restrict is said as of now, as `record` says it.
+    classes = leaf.get("sensitivity", {}).get("classes", [])
+    result = _told(
+        vault_root,
+        {**leaf, "revision": bound.revision, "recovery": bound.recovery, "ledger": bound.ledger},
+        sensitivity=sensitivity_classes.stored_report(
+            vault_root, written, {sensitivity_classes.FIELD: classes}),
+        revisions=recorded["revisions"],
+        decided=recorded["decided"],
+        warnings=bound.warnings,
+    )
+    return {**terminal, "warnings_count": len(bound.warnings), "leaf_result": result}
+
+
+@dataclass(frozen=True, slots=True)
+class _Bound:
+    """How the caller's ledger took a committed recap."""
+
+    ledger: str
+    recovery: str
+    revision: int | None
+    warnings: tuple[str, ...] = ()
+
+
+def _bind(owner: EpisodeInputOwner, key: str, source: Mapping[str, str], about: tuple[str, ...]) -> _Bound:
+    try:
+        with call_spans.span("episode.journal_bind"):
+            bound = owner.bind_committed_input(key, path=source["path"], reference=source["ref"], about=about)
+    except (EpisodeError, curation.CurationError, OSError) as error:
+        code = getattr(error, "code", None)
+        if code == "EPISODE_OWNER_UNRESOLVED":
+            raise
+        # The recap is committed and stays readable; only this caller's ledger
+        # missed it -- a refused or corrupt journal, or an unwritable one. An
+        # error here would invite a retry of a write that already happened. A
+        # transient failure binds on retry; a full ledger (EPISODE_TOO_LARGE)
+        # never does, so that one carries its cause and the way out.
+        log.warning("episode ledger bind failed after a committed recap: %s", code or type(error).__name__)
+        return _Bound("unbound", "unavailable", None, (LEDGER_FULL_WARNING,) if code == "EPISODE_TOO_LARGE" else ())
+    return _Bound(bound["ledger"], bound["recovery"], bound["input_revision"])
+
+
+def _keep_house(vault_root: Path, written: str | None, about_paths: list[str], *, client: Any, session: str) -> None:
+    """Record the heat of the page `written`, and that this caller recorded, once the answer is persisted."""
 
     # Measure this callback separately from the acknowledgement interval.
     @call_spans.timed("episode.housekeeping")
     def record_housekeeping() -> None:
-        if not idempotent:
-            # A retry wrote nothing and records no new heat.
+        if written is not None:
             try:
-                heat_source_path = source["path"]
                 with call_spans.span("episode.heat_attribution"):
-                    attribution = working_set_heat.attribution_for(
-                        vault_root, client=client, session=recap.key
-                    )
+                    attribution = working_set_heat.attribution_for(vault_root, client=client, session=session)
                 with call_spans.span("episode.heat_record"):
-                    working_set_heat.note_episode(
-                        vault_root,
-                        heat_source_path,
-                        about_heat_paths,
-                        attribution=attribution,
-                    )
+                    working_set_heat.note_episode(vault_root, written, about_paths, attribution=attribution)
             except Exception as error:  # noqa: BLE001 - the recap already committed
                 log.debug("episode heat failed after commit: %s", type(error).__name__)
         with call_spans.span("episode.nudge"):
             episode_nudge.note_record(vault_root)
 
-    if not defer_housekeeping_until_terminal_persisted(record_housekeeping):
+    if not writer_lease.defer_housekeeping_until_terminal_persisted(record_housekeeping):
         record_housekeeping()
-    warnings = [*about_warnings, *ledger_warnings]
-    compiled = episode_compile.block(
-        vault_root, ref=source["ref"], revisions=revision_paths, decided=len(recap.decided)
-    )
+
+
+def _told(
+    vault_root: Path, result: dict[str, Any], *, sensitivity: dict[str, Any] | None, revisions: list[str],
+    decided: int, warnings: Sequence[str],
+) -> dict[str, Any]:
+    compiled = episode_compile.block(vault_root, ref=result["source"]["ref"], revisions=revisions, decided=decided)
     return {
-        "operation": "episode_memory",
-        "episode": recap.key,
-        "revision": revision,
-        "source": source,
-        "idempotent": idempotent,
-        "recovery": recovery,
-        "ledger": ledger,
-        "about_skipped": about_skipped,
-        **({"sensitivity": sensitivity_report} if sensitivity_report is not None else {}),
+        **result,
+        **({"sensitivity": sensitivity} if sensitivity is not None else {}),
         **({"compile": compiled} if compiled else {}),
-        **({"warnings": warnings} if warnings else {}),
+        **({"warnings": list(warnings)} if warnings else {}),
     }
 
 

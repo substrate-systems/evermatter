@@ -11,7 +11,7 @@ use crate::fold::is_space;
 use crate::json::J;
 use crate::read;
 
-/// `context_refs.SCHEMES`. A row shows the last one.
+/// `context_refs.SCHEMES`. A store keeps a reference in the first one, and a row shows the last one.
 pub(crate) const SCHEMES: [&str; 2] = ["exomem://", "evermatter://"];
 /// `memory_refs.NAMESPACE`.
 const PAGE: &str = "memory/";
@@ -72,8 +72,16 @@ impl Links {
     }
 }
 
+/// What follows the scheme of a reference, whose letters may have any case (`context_refs.parse_ref`).
+pub(crate) fn unschemed(text: &str) -> Option<&str> {
+    SCHEMES.iter().find_map(|scheme| {
+        let (head, rest) = text.split_at_checked(scheme.len())?;
+        head.eq_ignore_ascii_case(scheme).then_some(rest)
+    })
+}
+
 /// `context_refs.emitted`.
-pub fn emitted(text: &str) -> String {
+pub(crate) fn emitted(text: &str) -> String {
     spelled(text, SCHEMES[1])
 }
 
@@ -83,11 +91,7 @@ pub(crate) fn stored(text: &str) -> String {
 }
 
 fn spelled(text: &str, scheme: &str) -> String {
-    let rest = SCHEMES.iter().find_map(|scheme| {
-        let (head, rest) = text.split_at_checked(scheme.len())?;
-        head.eq_ignore_ascii_case(scheme).then_some(rest)
-    });
-    rest.map_or_else(|| text.to_owned(), |rest| format!("{scheme}{rest}"))
+    unschemed(text).map_or_else(|| text.to_owned(), |rest| format!("{scheme}{rest}"))
 }
 
 impl Targets<'_> {

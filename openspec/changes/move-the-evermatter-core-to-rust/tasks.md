@@ -4,6 +4,8 @@
   - Proof: `tests/test_request_latency_contract.py` passes, and it fails when a command is taken out of both rows.
 - [x] 1.2 Record in `move-store-writer-out-of-process` which decisions D5 replaces.
   - Proof: its proposal names this change and the three decisions.
+- [ ] 1.3 Audit the core's saves once a day, off by default, and report the result in the service's status.
+  - Proof: `tests/test_save_audit.py` passes. `native/test_served_saves.py` audits the saves of the core itself without a difference.
 
 ## 2. Pieces
 

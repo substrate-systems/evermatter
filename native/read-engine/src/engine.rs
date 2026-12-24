@@ -1,5 +1,6 @@
 //! The socket server: one thread per client connection, one frame at a time on each.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::io::AsRawFd;
@@ -9,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::ask::{self, Asked, Asks, Client};
 use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
@@ -19,6 +20,7 @@ use crate::read;
 use crate::recall;
 use crate::records;
 use crate::resident::Resident;
+use crate::save::{Saves, CONFIRM};
 use crate::search;
 use crate::store::{Store, Window};
 
@@ -38,6 +40,7 @@ struct Counters {
 
 pub struct Engine {
     store: Arc<Store>,
+    saves: Saves,
     resident: Arc<Resident>,
     counters: Mutex<Counters>,
     connections: AtomicUsize,
@@ -50,6 +53,7 @@ impl Engine {
         Arc::new(Engine {
             resident: Resident::new(store.clone(), memory_grant_bytes),
             store,
+            saves: Saves::default(),
             counters: Mutex::new(Counters::default()),
             connections: AtomicUsize::new(0),
             memory_grant_bytes,
@@ -83,6 +87,7 @@ impl Engine {
 
     fn connection(&self, line: &Line) {
         let mut greeted = false;
+        let session = self.saves.session();
         loop {
             let body = match line.next(MAX_REQUEST_BYTES, None) {
                 Ok(Next::Frame(body)) => body,
@@ -107,8 +112,8 @@ impl Engine {
                 let _ = line.send(&json_bytes(&self.refuse(id, Reason::HandshakeRequired)));
                 return;
             }
-            if op == ask::ANSWER {
-                // It came after its question's time. The request has had its reply.
+            if op == ask::ANSWER || op == CONFIRM {
+                // It came after its question's time. The request or the save has had its reply.
                 continue;
             }
             let (answer, keep) = match op.as_str() {
@@ -122,6 +127,16 @@ impl Engine {
                     Some(epoch) => (json_bytes(&self.control(id, &op, epoch)), true),
                     None => (json_bytes(&self.refuse(id, Reason::BadFrame)), false),
                 },
+                "grant" => (json_bytes(&session.grant(id, frame)), true),
+                "save" => {
+                    let whole = Cell::new(true);
+                    let reply = session.save(id, frame, &self.store, received, &|question, until| {
+                        let answer = confirmed(line, question, until);
+                        whole.set(answer.is_ok());
+                        answer.ok().flatten()
+                    });
+                    (json_bytes(&reply), whole.get())
+                }
                 // A reply goes straight to bytes: its `reply` keeps the field order the engine rendered.
                 _ => match Request::parse(frame) {
                     Ok(request) => (json_bytes(&self.handle(request, received, line)), true),
@@ -187,15 +202,18 @@ impl Engine {
             "resident": self.resident.report(),
             "listing": KEPT.state(),
             "connections": self.connections.load(Ordering::Acquire),
+            "saves": self.saves.status(),
             "counters": {"served": counters.served, "not_served": counters.not_served, "error": counters.error},
             "asks": counters.asks.report(),
             "memory_grant_bytes": self.memory_grant_bytes,
         })
     }
 
-    /// `close` returns only after every window ended and every connection closed: the ack is the proof.
+    /// `close` returns only after the save lease and every window ended and every connection closed: the ack is the
+    /// proof.
     fn control(&self, id: Option<String>, op: &str, epoch: i64) -> Value {
         if op == "close" {
+            self.saves.close();
             self.store.close();
         } else {
             self.store.reopen(epoch);
@@ -240,7 +258,7 @@ impl Engine {
         // The window drops here, before the reply is written.
         match self.store.begin(&request.store, deadline, Some(line.fd())) {
             Ok(mut window) => {
-                let revision = window.revision;
+                let revision = window.commit_seq;
                 run(request, &admitted, &mut window, &self.resident, client).unwrap_or_else(|reason| refused(reason, revision))
             }
             Err(reason) => refused(reason, None),
@@ -284,13 +302,24 @@ fn run(
     }
 }
 
+/// Ask the worker to confirm a save that is inside its transaction. None when no answer comes until `until`. After an
+/// error the connection is of no more use.
+fn confirmed(line: &Line, question: &Value, until: Instant) -> Result<Option<Map<String, Value>>, FrameError> {
+    line.send(&json_bytes(question)).map_err(FrameError::Io)?;
+    match line.next(MAX_REQUEST_BYTES, Some(until))? {
+        Next::Frame(body) => decode_object(&body).map(Some),
+        Next::Ended => Err(FrameError::Truncated),
+        Next::Late => Ok(None),
+    }
+}
+
 /// A frame body. Serialising the engine's own values cannot fail; `null` keeps the connection's
 /// one-reply-per-frame rule if it ever did.
 fn json_bytes(value: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(value).unwrap_or_else(|_| b"null".to_vec())
 }
 
-fn thread_cpu_ms() -> f64 {
+pub(crate) fn thread_cpu_ms() -> f64 {
     let mut spent = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,

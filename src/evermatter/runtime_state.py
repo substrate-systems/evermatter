@@ -4,7 +4,7 @@ The service manager owns one private runtime directory (``service_manager.privat
 service serves gets one folder in it, and every file that two processes of one service must agree on lives there:
 the session-emission ledger, the foreground flock, the read gate and the owed saves. A worker without a read door
 beside it has no such directory (``worker_directory``), and the modules that use these files keep their in-process
-state instead.
+state instead. Only the gate is also there for a worker with an engine and no door (``gate_directory``).
 
 This module is the one place that names the folder and its files.
 """
@@ -69,6 +69,19 @@ def worker_directory() -> Path | None:
     from . import managed_stop, read_door
 
     return managed_stop.worker_directory() if os.environ.get(read_door.CONTROL_ENV) else None
+
+
+def gate_directory() -> Path | None:
+    """The runtime directory that holds the read gate, or None where no other process reads one.
+
+    A door and an engine both check the gate, and the engine does so for each save that it makes. So a worker whose
+    manager runs an engine keeps a gate with or without a door.
+    """
+    if (shared := worker_directory()) is not None or os.name == "nt":
+        return shared
+    from . import managed_stop, read_engine_client
+
+    return managed_stop.worker_directory() if os.environ.get(read_engine_client.SOCKET_ENV) else None
 
 
 def vault_folder(runtime_dir: os.PathLike[str] | str, vault_root: os.PathLike[str] | str) -> Path | None:

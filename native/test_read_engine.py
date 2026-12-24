@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import os
 import shutil
 import signal
@@ -342,7 +343,7 @@ def test_an_engine_killed_mid_request_falls_back_and_the_supervisor_restarts_it(
     monkeypatch.setattr(
         read_engine_client,
         "_send",
-        lambda sock, frame: (send(sock, frame), sent.append((threading.current_thread(), frame["op"]))),
+        lambda sock, body: (send(sock, body), sent.append((threading.current_thread(), json.loads(body)["op"]))),
     )
 
     async def scenario():
