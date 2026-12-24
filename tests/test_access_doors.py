@@ -62,7 +62,7 @@ from evermatter import (
     page_ids,
     preserve,
     records,
-    state_paths,
+    title_occupancy,
     writer_lease,
 )
 from evermatter.collection_store import preview
@@ -76,6 +76,7 @@ from evermatter.governance.principal import (
     request_scope,
 )
 from evermatter.structured_collections import CollectionError
+from evermatter.vault import WikilinkResolver
 from evermatter.vault_store import mode, read
 
 HIDDEN = f"{NOTES}/Closed/hidden.md"
@@ -579,9 +580,10 @@ def test_the_functions_behind_the_doors_answer_a_closed_place_as_an_absent_one(t
     """More than one door calls each of them, so each holds the rules itself."""
     stored = pages("rows", "Check")
     [path, record] = stored
+    plain = f"{NOTES}/Closed/plain.md"  # In the store, a page without links or units is admitted by its stored facts.
     digest = hashlib.sha256(stored[path]).hexdigest()
     calls = {
-        "released": lambda vault: sorted(egress.full_release_among(vault, [record])),
+        "released": lambda vault: sorted(egress.full_release_among(vault, [plain, record])),
         "original": lambda vault: originals.resolve_original_path(vault, path)[1],
         "original name": lambda vault: originals.resolve_original_relative(vault, path),
         "record": lambda vault: artifact_recovery._companion(vault, path)[0],
@@ -593,7 +595,7 @@ def test_the_functions_behind_the_doors_answer_a_closed_place_as_an_absent_one(t
 
     def answers(vault: Path) -> dict[str, str]:
         found = {}
-        with request_scope(owner_principal(surface="mcp")), state_paths.resolution_scope():
+        with request_scope(owner_principal(surface="mcp")), read.request_snapshot(vault):
             for name, call in calls.items():
                 try:
                     found[name] = repr(call(vault))
@@ -601,18 +603,33 @@ def test_the_functions_behind_the_doors_answer_a_closed_place_as_an_absent_one(t
                     found[name] = f"{getattr(error, 'code', '')} {error}".replace(str(vault), "")
         return found
 
-    with_file, without = _twins(tmp_path, "excluded: []\n", {rel: data.decode() for rel, data in stored.items()})
+    closed = {rel: data.decode() for rel, data in stored.items()} | {plain: _page("Plain", SECRET, type="insight")}
+    with_file, without = _twins(tmp_path, "excluded: []\n", closed)
     seen = answers(with_file)
     assert [name for name, told in answers(without).items() if told == seen[name]] == ["admitted"], seen
 
     for vault in (with_file, without):
-        (vault / KB / "_access.yaml").write_text("excluded:\n  - Evidence/Closed\n", encoding="utf-8")
-    closed = answers(with_file)
-    assert closed == answers(without)
-    assert [name for name, told in closed.items() if told == seen[name]] == []
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Evidence/Closed\n  - Notes/Closed\n", encoding="utf-8")
+    told = answers(with_file)
+    assert told == answers(without)
+    assert [name for name, answer in told.items() if answer == seen[name]] == []
 
     (with_file / KB / "_access.yaml").write_text("excluded:\n  - Evidence/Closed/Check/rows.csv.md\n", encoding="utf-8")
-    assert answers(with_file)["record"] == closed["record"]
+    assert answers(with_file)["record"] == told["record"]
+
+
+def test_a_closed_page_holds_no_name_for_another_page(tmp_path: Path) -> None:
+    """The writer's resolver read the vault before the folder was closed, so it still knows the page."""
+    closed = f"{NOTES}/Closed/tide.md"
+    vault, _ = _twins(tmp_path, "excluded: []\n", {closed: _page(TITLE, SECRET, type="insight")})
+    resolver = WikilinkResolver(vault)
+    assert title_occupancy.owned_pages(vault)(closed)
+    assert title_occupancy.TitleCheck(vault, None, resolver=lambda: resolver, rename=True).name_held("tide.md")
+
+    (vault / KB / "_access.yaml").write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
+
+    assert not title_occupancy.owned_pages(vault)(closed)
+    assert not title_occupancy.TitleCheck(vault, None, resolver=lambda: resolver, rename=True).name_held("tide.md")
 
 
 def test_the_index_work_of_a_closed_page_is_that_of_an_absent_one(vault: Path) -> None:
