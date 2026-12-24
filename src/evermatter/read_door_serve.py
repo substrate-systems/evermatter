@@ -204,6 +204,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     read_door.mark({"kind": read_door.WITHHELD, "path": answer.reply["path"]}): "withheld $.content"}
                 raise Pass("scrubbed")
             if result != answer.reply and (answer.reply.get("truncated") is True
+                                           # nosemgrep: ep-lexical-intent -- a closed list of actions of the tool
                                            or arguments.get("action") == "find_title" or "content" in answer.reply):
                 # What follows a cut is counted from the rows as they were read, so the worker cuts its own. It also
                 # releases the rows of a title by another rule than this filter's, and a masked file is no whole file.

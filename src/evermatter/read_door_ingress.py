@@ -262,6 +262,7 @@ class DoorUpstream:
                     sample, self._sampling = None, False
             if reply is not None:
                 self._served += 1
+                # nosemgrep: ep-lexical-intent -- a tag that the door sets itself, no text of a person
                 if reply.kept == b"memory":
                     self._samples["memory"] += 1
                     self._rest.ended("memory")
