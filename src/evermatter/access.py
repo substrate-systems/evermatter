@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import posixpath
@@ -150,23 +151,34 @@ def access_config_path(vault_root: Path) -> Path:
 
 
 def holds_access_rules(vault_root: Path, rel_path: str) -> bool:
-    """Whether `rel_path` is the access file, a path below its name, or the file that a link in its place leads to.
+    """Whether `rel_path` is the access file, leads through its name, or is another name of the same file.
 
     The name is compared under any portable spelling, because some disks open it under another case. A path
-    below it counts, because a folder in the file's place closes every page.
+    through it counts, also one that `..` leads out again, because a writer that makes each folder on its way
+    puts a folder in the file's place, which closes every page. The disk answers for the names that no spelling
+    shows: a link, and the short name that Windows gives a file.
     """
-    rules = access_config_path(vault_root)
-    if f"{_portable(rel_path)}/".startswith(f"{_portable(managed_join(ACCESS_FILENAME))}/"):
+    rules, name = access_config_path(vault_root), _portable(managed_join(ACCESS_FILENAME))
+    steps = itertools.accumulate(_portable(rel_path).split("/"), "{}/{}".format)
+    if any(posixpath.normpath(step) == name for step in steps):
         return True
-    return rules.is_symlink() and (Path(vault_root) / rel_path).resolve() == rules.resolve()
+    place = Path(vault_root) / rel_path
+    if rules.is_symlink() and place.resolve() == rules.resolve():
+        return True
+    try:
+        return place.samefile(rules)
+    except (OSError, ValueError):  # One of the two is not there, so they are no one file.
+        return False
 
 
 def _portable(path: str) -> str:
-    """`path` as the most lenient disk opens it.
+    """`path` as the most lenient disk reads it.
 
-    It folds case, character forms, a backslash for a slash, and `.` and `..` names.
+    It folds case, character forms and a backslash for a slash, and it drops what Windows drops from a name: a
+    stream behind a colon, and dots and spaces at the end.
     """
-    return posixpath.normpath(unicodedata.normalize("NFKC", path).replace("\\", "/")).casefold()
+    parts = unicodedata.normalize("NFKC", path).replace("\\", "/").casefold().split("/")
+    return "/".join(part if part in {".", ".."} else part.split(":", 1)[0].rstrip(". ") for part in parts)
 
 
 def _load_config(vault_root: Path) -> dict[str, list[str]]:

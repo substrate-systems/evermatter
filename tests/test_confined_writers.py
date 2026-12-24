@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import uuid
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -582,6 +583,9 @@ _STAND_INS = {
     "folder": {"operation": "create", "path": ACCESS_FILE, "kind": "dir"},
     "file below it": {"operation": "create", "path": f"{ACCESS_FILE}/page.md", "content": "# Page\n\nText.\n"},
     "folder below it": {"operation": "create", "path": f"{ACCESS_FILE}/folder", "kind": "dir"},
+    "folder past it": {"operation": "create", "path": f"{ACCESS_FILE}/../Notes/new", "kind": "dir"},
+    "folder past it on windows": {
+        "operation": "create", "path": "Knowledge Base\\_ACCESS.yaml\\..\\Notes\\new", "kind": "dir"},
     "move below it": {"operation": "move", "old_path": "Knowledge Base/Notes/spare.yaml",
                       "new_path": f"{ACCESS_FILE}/spare.yaml"},
 }
@@ -594,7 +598,7 @@ def test_a_restricted_writer_puts_nothing_in_the_place_of_an_absent_access_file(
 
     answer = _call(vault, ruled, "manage_memory_file", **_STAND_INS[stand_in])
 
-    assert not (vault / ACCESS_FILE).exists()
+    assert "_access.yaml" not in [name.casefold() for name in os.listdir(vault / "Knowledge Base")]
     assert _refused(answer), answer
 
 
@@ -679,11 +683,22 @@ def test_the_conversion_to_shared_originals_leaves_the_access_file(ruled, vault,
     "Knowledge Base\\.\\_access.yaml",
     "Knowledge Base/Notes/../_access.yaml",
     "knowledge base/_ACCESS.yaml", "Knowledge Base/_access.yaml/rules.md",
+    "Knowledge Base/_access.yaml.", "Knowledge Base/_access.yaml::$DATA", "Knowledge Base./_access.yaml /rules",
+    "Knowledge Base/_access.yaml/../Notes/new", "Knowledge Base/Notes/../_access.yaml/../Notes",
 ])
 def test_each_spelling_that_a_disk_accepts_is_the_access_file(vault, spelling):
     assert access.holds_access_rules(vault, spelling)
     other = spelling.replace("_access", "_accesses").replace("_ACCESS", "_ACCESSES")
     assert not access.holds_access_rules(vault, other)
+
+
+def test_a_second_name_that_the_disk_gives_the_access_file_is_the_access_file(vault):
+    """As a short name on Windows, which `test_windows_path_alias_guard.py` asks a real disk for."""
+    os.link(vault / ACCESS_FILE, vault / "Knowledge Base/_ACCES~1.YAM")
+    (vault / "Knowledge Base/_OTHER~1.YAM").write_bytes((vault / ACCESS_FILE).read_bytes())
+
+    assert access.holds_access_rules(vault, "Knowledge Base/_ACCES~1.YAM")
+    assert not access.holds_access_rules(vault, "Knowledge Base/_OTHER~1.YAM")
 
 
 def test_the_conversion_leaves_the_access_file_that_a_page_names_as_windows_does(

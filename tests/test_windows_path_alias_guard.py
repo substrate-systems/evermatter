@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from evermatter import (
+    access,
     epistemic_graph,
     freshness,
     graph_sync,
@@ -113,6 +114,18 @@ def isolated_windows_writer_state(
         yield state_dir
     finally:
         writer_lease.reset_managers_for_tests()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows 8.3 aliases")
+def test_the_short_name_of_the_access_file_is_the_access_file(tmp_path: Path) -> None:
+    """A page may name it so, and a job that replaces what the page names must leave the rules alone."""
+    managed = tmp_path / "Knowledge Base"
+    managed.mkdir()
+    for name, held in (("_access.yaml", True), ("another-long-name.yaml", False)):
+        (managed / name).write_text("excluded: []\n", encoding="utf-8")
+        short = _short_path_name(managed / name)
+        assert short is not None and short.name.casefold() != name
+        assert access.holds_access_rules(tmp_path, f"Knowledge Base/{short.name}") is held
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows 8.3 aliases")
