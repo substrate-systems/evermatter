@@ -1947,6 +1947,21 @@ Two consequences follow:
   the English answer. This is an open gap.
 - A Japanese query written mostly in kanji reads as Han and is reranked.
 
+## Words on pictures
+
+A hybrid search that is restricted to pictures ranks them mostly by how they look. It can
+also give the lead to a picture whose own text holds every word of the query. This is off
+by default. To switch it on, add this line to the service environment and restart the
+service:
+
+```bash
+EVERMATTER_SEARCH_PICTURE_WORDS=on
+```
+
+Pictures with the words and the other pictures then take turns, and equally similar
+pictures rank by path. Any value other than `on` leaves the order as it is. The setting
+stores nothing, so you can switch it at any restart.
+
 ## GPU notes (CUDA / Blackwell / Apple Silicon MPS)
 
 Blackwell GPUs (RTX 50-series, compute capability 12.0 / `sm_120`) need CUDA
