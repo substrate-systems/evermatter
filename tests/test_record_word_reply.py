@@ -20,6 +20,7 @@ from evermatter import (
     commands,
     memory_refs,
     read_next_action,
+    recall_fit,
     recall_summary,
     record_word_index,
     record_word_recall,
@@ -218,6 +219,88 @@ def a_lookup_that_was_not_done_in_full_says_so(world, monkeypatch, changes):
     assert asked == ([world] if "behind" in changes else [])
     assert recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
     assert packet["user_summary"].startswith("Memory found rows in Workshop gear")
+
+
+COMMON = {("bracket",): "do i have a bracket?", ("coupling", "hose"): "is there a coupling for the hose?"}
+
+
+def names_common(packet: dict, words: tuple[str, ...]) -> bool:
+    """Whether `limits` names the words that too many rows hold, with the query that finds these rows."""
+    said = " and ".join(f'"{word}"' for word in words)
+    return packet["generation"].get("record_words_common") == list(words) and sum(
+        said in limit and "query_records with th" in limit for limit in packet.get("limits", ())) == 1
+
+
+@check(*COMMON.items())
+def a_word_that_too_many_rows_hold_is_named_and_never_denied(world, _patch, words, turn):
+    packet, cuts = recalled(world, turn)
+    assert "records" not in packet and not cuts and names_common(packet, words), packet
+    assert packet["user_summary"].startswith("Records hold") and "Nothing in the part of memory" not in packet["user_summary"]
+    assert all(f'"{word}"' in packet["user_summary"] for word in words)
+    # A list that another route reached is no answer to the word either, whether its rows are shown or not.
+    for route in ((), ("partial", ("lexical_partial",))):
+        beside, _cuts = recalled(world, "tool loans: " + turn, reached("loans", *route))
+        assert entry_of(beside, "loans") and names_common(beside, words) and "Nothing in" not in beside["user_summary"], route
+
+
+@check()
+def a_word_that_too_many_rows_hold_is_named_beside_what_was_found(world, _patch):
+    packet, _cuts = recalled(world, CABLE + " or a bracket")
+    assert names_common(packet, ("bracket",)) and packet["user_summary"].startswith("Memory found rows in Workshop gear")
+    # A served row that holds the word is an answer to it.
+    paired = recalled(world, "where is the quandrel? acme quandrel")[0]
+    assert "record_words_common" not in paired["generation"], paired["generation"]
+
+
+@check()
+def a_word_that_too_many_rows_hold_is_named_however_the_recall_ended(world, monkeypatch):
+    words, turn = ("bracket",), "do i have a bracket?"
+    out_of_time, _cuts = recalled(world, turn, request_budget={"skipped": ["working_set.positions"], "truncated": []})
+    assert names_common(out_of_time, words) and "found no lead" not in out_of_time.get("next_action", {}).get("say", "")
+    assert "Nothing in" not in out_of_time["user_summary"]
+    assert "Nothing in" not in recalled(world, turn, missing=[{"role": "records", "reason": "budget"}])[0]["user_summary"]
+    for changes in ({"behind": ("x",)}, {"cut": True}, {"uncovered": {"x": record_word_index.TOO_MANY_ROWS}}):
+        with monkeypatch.context() as patch:
+            patch.setattr(record_word_index, "offered", state_of(**changes))
+            patch.setattr(record_word_index, "request_pass", lambda _root: None)
+            packet, _cuts = recalled(world, turn)
+        assert names_common(packet, words) and recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"], changes
+        assert packet["user_summary"].startswith("Records hold"), changes
+    settings = records_digest.settings_for
+    monkeypatch.setattr(records_digest, "settings_for", lambda root: replace(settings(root), max_chars=100))
+    assert names_common(recalled(world, "tool loans: " + turn, reached("loans"))[0], words)
+    # A reply that is cut to its room keeps this limit.
+    assert not recall_summary._LIMIT_WORDS_COMMON.startswith(recall_fit._INCOMPLETE_ROWS)
+
+
+@check()
+def an_entry_reached_by_words_is_not_the_whole_list(world, monkeypatch):
+    others = "Any other rows of this list were not read or counted."
+    assert others in entry_of(recalled(world, CABLE)[0], "gear")["summary"]
+    # A list that the turn names is read by date too, so its lead counts it or says that the total is not known.
+    entry = entry_of(recalled(world, "tool loans: who has the tile cutter?", reached("loans"))[0], "loans")
+    assert re.search(r"Showing \d+ of \d+ rows of", entry["summary"]) and others not in entry["summary"]
+    # Without a usable date only the matching rows can be shown.
+    named = entry_of(recalled(world, "workshop gear: " + CABLE, reached("gear"))[0], "gear")
+    assert others in named["summary"] or re.search(r"Showing \d+ (rows of more than|of) \d+", named["summary"]), named["summary"]
+
+
+@check()
+def a_collection_that_the_store_lacks_is_left_out_alone(world, monkeypatch):
+    def with_a_lost_one(*args, **kwargs):
+        offer = INDEXED(*args, **kwargs)
+        lost = [replace(row, collection=identity("lost")) for row in offer.rows if row.collection == identity("gear")][:1]
+        return replace(offer, rows=(*offer.rows, *lost))
+
+    monkeypatch.setattr(record_word_index, "offered", with_a_lost_one)
+    monkeypatch.setattr(record_word_index, "request_pass", lambda _root: None)
+    turn = "what did I pay for the Halvard?"
+    for leads in ((), (reached("loans"),)):
+        packet, _cuts = recalled(world, "tool loans: " * bool(leads) + turn, *leads)
+        titles = [entry["collection"]["title"] for entry in packet["records"]["entries"]]
+        assert titles == [COLLECTIONS[name]["title"] for name in (("loans", "gear") if leads else ("gear",))], packet
+        assert packet["generation"]["record_words"] == record_word_recall.INCOMPLETE
+        assert recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
 
 
 @check()

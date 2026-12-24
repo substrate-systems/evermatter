@@ -30,6 +30,8 @@ TURN_WORDS, TURN_STEMS = 64, 256
 WORD_ROWS, WORD_COLLECTIONS = 25, 2
 #: At most this many collections are served because of words alone.
 REACHED_BY_WORDS = 2
+#: At most this many words are named that too many rows or collections hold.
+COMMON_WORDS = 2
 
 
 @dataclass(frozen=True)
@@ -73,10 +75,15 @@ class Match(NamedTuple):
 
 
 class Selection(NamedTuple):
-    """The matching rows of each collection, best first, and how many further collections words would reach."""
+    """The matching rows of each collection, best first, and how many further collections words would reach.
+
+    ``common`` holds the first words of the turn that few pages hold and more rows or collections than the bound, and
+    that no matching row holds. Rows do hold them, so nothing may say that memory has nothing for them.
+    """
 
     matches: dict[str, tuple[Match, ...]]
     omitted: int
+    common: tuple[str, ...] = ()
 
 
 def page_cap(pages: int) -> int:
@@ -287,5 +294,13 @@ def select(words: Sequence[Word], rows: Iterable[Row], *, uncommon: Collection[s
     by_words = sorted((name for name in grouped if name not in named),
                       key=lambda name: (found[grouped[name][0]][0][:3], name))
     served = [name for name in named if name in grouped] + by_words[:REACHED_BY_WORDS]
+    shown = {stem for name in served for number in grouped[name] for stems in found[number][1].values() for stem in stems}
+    unshown = {stem for stem in few & places.keys() if of_stem[stem]} - distinctive - shown
+    common: list[str] = []
+    for word in words:
+        if stems := [stem for stem in word.stems if stem in unshown]:
+            # Of an unspaced run only one stem is named: the rows were counted by stem, so perhaps no row holds the rest.
+            common.append(stems[0] if word.run else word.text)
+            unshown -= {*stems}
     return Selection({name: tuple(match(number) for number in grouped[name]) for name in served},
-                     len(by_words[REACHED_BY_WORDS:]))
+                     len(by_words[REACHED_BY_WORDS:]), tuple(common[:COMMON_WORDS]))

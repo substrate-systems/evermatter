@@ -29,7 +29,10 @@
 
 ## 4. Switching on, a later delivery
 
-- [ ] 4.1 Port the rule to the native engine and run the same cases there, where that engine serves searches.
-- [ ] 4.2 Change the default of `EVERMATTER_SEARCH_PICTURE_WORDS` to `on` and remove the earlier sort of the picture lane. Then release and check the installed service.
-- [ ] 4.3 Add the user note, titled "Words in your pictures come first": "When you search only your pictures or videos for a word written in one of them, that one now comes first, and photos that show what you describe stay close behind."
-- [ ] 4.4 Synchronise the requirements and archive the change.
+- [ ] 4.1 Port the rule to the native engine and run the same cases there, where that engine serves searches. Until then it hands a search restricted to pictures to Python while the setting is on.
+- [ ] 4.2 Add to the guidance for agents: to find a picture by the words written on it, search with only those words. Every word of the query must stand on the picture, so an added word such as "sign" or "photo" leaves the order as it was.
+- [ ] 4.3 Check with the queries that agents really send, with that guidance and without it, how often the picture with the words comes first.
+- [ ] 4.4 Measure the time that the rule adds to a picture search on a large library. Set the limit before the measurement.
+- [ ] 4.5 Change the default of `EVERMATTER_SEARCH_PICTURE_WORDS` to `on` and remove the earlier sort of the picture lane. Then release and check the installed service.
+- [ ] 4.6 Add the user note, titled "Words in your pictures come first": "When you search only your pictures or videos for a word written in one of them, that one now comes first, and photos that show what you describe stay close behind."
+- [ ] 4.7 Synchronise the requirements and archive the change.

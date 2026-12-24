@@ -9,11 +9,15 @@ from __future__ import annotations
 import functools
 import itertools
 import json
+import os
 import random
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -704,6 +708,108 @@ def test_a_caller_s_reader_of_the_store_is_used_instead_of_a_second_one(world, m
         assert index.offered(world.root, words("kelvo"), store=reader).behind == (gear,)
         reader.execute("COMMIT")
         assert not index.offered(world.root, words("kelvo"), store=reader).behind
+
+
+@pytest.mark.parametrize("why", ["the store lacks it", "it holds no records now"])
+def test_a_collection_that_left_the_store_offers_no_row_and_counts_as_behind(world, why):
+    """Between two passes the index holds rows of a collection that no reader can admit. The others stay served."""
+    gear, tea = declare(world, "gear"), declare(world, "tea")
+    for collection in (gear, tea):
+        fill(world, collection, GEAR)
+    assert index.run_pass(world.root)
+    # The rules see the store through a reader; this one shows it as it stands after the change.
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as later:
+        world.store.connection.backup(later)
+        later.execute("PRAGMA foreign_keys=OFF")
+        later.execute({"the store lacks it": "DELETE FROM collections WHERE collection_id=?",
+                       "it holds no records now": "UPDATE collections SET type_name='other' WHERE collection_id=?"}[why], (gear,))
+        offer = index.offered(world.root, words("kelvo"), store=later)
+    assert offer.behind == (gear,) and {row.collection for row in offer.rows} == {tea}
+
+
+#: A pass in a process of its own. It ends at once, without any clean-up, at the point that it is told.
+PASS = """
+import os, sys, time
+from pathlib import Path
+from evermatter import record_word_index as index
+from evermatter.collection_store import connection, runtime
+root, store, start, ends = sys.argv[1:]
+connection.store_path = lambda _root: Path(store)
+runtime.admitted = lambda _root: True
+visit, batches, seen = index._visit, index._batches, []
+def visited(*args):
+    seen.append(args)
+    if ends == "between" and len(seen) == 2:
+        os._exit(9)
+    visit(*args)
+def halfway(*args):
+    for at, batch in enumerate(batches(*args)):
+        if ends == "inside" and len(seen) == 2 and at == 1:
+            os._exit(9)
+        yield batch
+index._visit, index._batches, index.BATCH_ROWS = visited, halfway, 20
+print("ready", flush=True)
+while not Path(start).exists():
+    time.sleep(0.001)
+print(index.run_pass(Path(root)), flush=True)
+"""
+
+
+def passes(world, tmp_path, count: int, ends: str = "never") -> list[subprocess.Popen]:
+    """This many processes, each about to run a pass. They start together when the file `start` stands."""
+    env = os.environ | {"PYTHONPATH": str(Path(index.__file__).parents[1])}
+    running = [subprocess.Popen([sys.executable, "-c", PASS, str(world.root), str(world.path), str(tmp_path / "start"), ends],
+                                env=env, stdout=subprocess.PIPE, text=True) for _ in range(count)]
+    for each in running:
+        assert each.stdout.readline() == "ready\n"
+    return running
+
+
+def contents(world) -> list[tuple]:
+    """Every entry of the file, by its collection and row."""
+    with closing(index._open(world.root)) as held:
+        names = {read.number: collection for collection, read in index._held(held).items()}
+        size = index._ROWS * index._POSITIONS
+        return sorted((names[key // size], key % size, *entry) for key, *entry in held.execute(
+            "SELECT rowid, stems, runs, kind, changed FROM entries"))
+
+
+def fresh(world) -> list[tuple]:
+    index.reset(world.root)
+    assert index.run_pass(world.root)
+    return contents(world)
+
+
+@pytest.mark.parametrize("ends", ["between", "inside"])
+def test_a_process_that_dies_in_a_pass_leaves_whole_collections_only(world, tmp_path, ends):
+    collections = sorted(declare(world, name) for name in ("gear", "tea", "tools"))
+    for collection in collections:
+        fill(world, collection, [{"title": f"Kelvo strap {n}", "code": n} for n in range(60)])
+    one, = passes(world, tmp_path, 1, ends)
+    (tmp_path / "start").touch()
+    assert one.wait(60) == 9 and one.stdout.read() == ""
+    offer = index.offered(world.root, words("kelvo"))
+    assert offer.behind == tuple(collections[1:]) and {row.collection for row in offer.rows} == {collections[0]}
+    assert {entry[0] for entry in contents(world)} == {collections[0]}
+    assert index.run_pass(world.root) and not index.offered(world.root, words("kelvo")).behind
+    assert contents(world) == fresh(world)
+
+
+def test_two_processes_that_pass_at_once_leave_the_index_of_one(world, tmp_path):
+    for name in ("gear", "tea", "tools"):
+        fill(world, declare(world, name), [{"title": f"Kelvo strap {n}", "code": n} for n in range(200)])
+    asked, looks = words("strap 7 kelvo"), 0
+    two = passes(world, tmp_path, 2)
+    (tmp_path / "start").touch()
+    while any(each.poll() is None for each in two):
+        # A lookup beside them raises nothing, and vouches only for what was committed whole.
+        offer, looks = index.offered(world.root, asked), looks + 1
+        assert offer.behind or len(offer.rows) == record_words.WORD_ROWS + 1
+    assert [each.returncode for each in two] == [0, 0] and looks
+    # A pass that found the file busy says so, and another start goes on. At least one of them did all.
+    assert "True\n" in [each.stdout.read() for each in two]
+    assert not index.offered(world.root, asked).behind
+    assert contents(world) == fresh(world)
 
 
 def test_a_common_word_is_read_to_its_bound(world):

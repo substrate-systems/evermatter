@@ -60,14 +60,15 @@ A keyword search, a vector search and a search that is not restricted to picture
 - **WHEN** a search is not restricted to pictures and an image holds the query word
 - **THEN** the results and their order are those of the search without turns
 
-### Requirement: The Order Tells Nothing Of A Withheld Page
+### Requirement: A Withheld Page Takes No Turn
 
-A picture SHALL count as one that holds the words only when it is released to the reader, and so is the page that holds them. A picture that release withholds SHALL take no turn. The order that a reader sees SHALL be the order that the rule gives over the pages released to that reader.
+A picture SHALL count as one that holds the words only when it is released to the reader, and so is the page that holds them. A picture that release withholds SHALL take no turn. The turns SHALL be those that the rule takes over the pages released to that reader, in the order that the search gives without turns. This requirement does not cover that order itself: a withheld page's place in the word lanes and in the pool of a rerank can still move it.
 
 #### Scenario: A withheld picture holds the word
 
 - **WHEN** release withholds from a reader an image that holds the query word
-- **THEN** the images that the reader sees stand as if no such image existed
+- **THEN** that image neither counts as one that holds the word nor takes a turn
+- **AND** the released images stand in the order that the search gives without turns
 
 #### Scenario: A withheld frame holds the word
 

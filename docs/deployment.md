@@ -1844,7 +1844,14 @@ EVERMATTER_RECALL_RECORD_WORDS=on
 The service then builds a derived index of those words in its state directory and keeps it
 in step with each write. An entry that words found has `reached_by` set to `words`. Any
 value other than `on` leaves the lookup off. With it off, the service builds no index and
-recall reads none. An index from an earlier period stays in the state directory unread.
+recall reads none.
+
+The index is the file `.record-words.sqlite` in the vault's state directory. It is derived
+from the stored rows, so you can delete it safely. To do that, set the lookup to `off`,
+restart the service, and delete the file and its `-wal` and `-shm` companions. When
+you switch the lookup on again, the service builds a new index. With the lookup off, an index
+from an earlier period is not read, updated or deleted. It keeps the words that the rows
+held then, also of rows that you changed or retracted since, until you delete it.
 
 ### Optional context-fit interpretation
 

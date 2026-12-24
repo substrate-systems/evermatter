@@ -21,18 +21,24 @@
 - [x] 3.3 Count them as found, state the matched words, give the call that returns every match, state the missing coverage, correct the sentence about newest rows, and leave the next step alone.
 - [x] 3.4 Keep the reply of every caller but the unrestricted owner unchanged.
 - [x] 3.5 Put the lookup and the index behind `EVERMATTER_RECALL_RECORD_WORDS`, off by default, and show that every reply with the setting off is the one without this change.
+- [x] 3.6 Name a word that too many rows or collections hold, and do not say that nothing matches it.
+- [x] 3.7 Leave out a collection that the index names and the store lacks, keep the others, and report the lookup as not done in full.
 
 ## 4. Proof and delivery
 
 - [x] 4.1 Measure recall time, also for a turn that fills both word bounds, the pass and the file size at the bounds, before and after.
 - [x] 4.2 Ask eight questions of the shape of the cases on two real models with and without the change, one draw each.
-- [ ] 4.3 Build the Rust side and run the same cases there.
-- [ ] 4.4 Merge the switched-off Python side after independent review and CI.
+- [ ] 4.3 Merge the switched-off Python side after independent review and CI.
 
 ## 5. Switching on, a later delivery
 
-- [ ] 5.1 Change the default of `EVERMATTER_RECALL_RECORD_WORDS` to `on`, once the Rust side answers the same cases where it serves recall. Then release and check the installed service.
-- [ ] 5.2 Add to `references/planning-records.md` of the shipped skill, after the sentence on cut rows: "An entry with `matched` puts the rows that hold words of the turn first. Nobody checked that they fit the question, so read them before you use them. When `reached_by` is `words`, it holds only such rows: never read it as the whole collection."
-- [ ] 5.3 Add to `references/recall.md`, after the sentence on the `records` block: "For the owner it also finds rows that hold a distinctive word of the turn. `limits` says when that check was not finished, and, when recall found nothing, that lists kept in files and very large collections are never checked this way." Name such rows in the comment on the `records` block in `activation-conventions.yaml` too.
-- [ ] 5.4 Add the user note, titled "Memory finds words inside your records": "When you mention something by a name that stands only inside a record, such as a brand in your equipment list, your assistant now gets that record from most lists without knowing which one it is in."
-- [ ] 5.5 Synchronise the requirements and archive the change.
+- [ ] 5.1 Build the Rust side and run the same cases there. Until then an engine without the lookup hands the recall to Python while the setting is on.
+- [ ] 5.2 Meet three conditions before the default changes. Set the limit of each before the measurement.
+  - Entries that words bring by chance on ordinary turns stay under the limit.
+  - The time that the lookup adds to a recall stays under the limit.
+  - Real models answer the questions of the shared cases better with the lookup, and do not read an entry reached by words as the whole list.
+- [ ] 5.3 Change the default of `EVERMATTER_RECALL_RECORD_WORDS` to `on`. Then release and check the installed service.
+- [ ] 5.4 Add to `references/planning-records.md` of the shipped skill, after the sentence on cut rows: "An entry with `matched` puts the rows that hold words of the turn first. Nobody checked that they fit the question, so read them before you use them. When `reached_by` is `words`, it holds only such rows: never read it as the whole collection."
+- [ ] 5.5 Add to `references/recall.md`, after the sentence on the `records` block: "For the owner it also finds rows that hold a distinctive word of the turn. `limits` says when that check was not finished, and, when recall found nothing, that lists kept in files and very large collections are never checked this way." Name such rows in the comment on the `records` block in `activation-conventions.yaml` too.
+- [ ] 5.6 Add the user note, titled "Memory finds words inside your records": "When you mention something by a name that stands only inside a record, such as a brand in your equipment list, your assistant now gets that record from most lists without knowing which one it is in."
+- [ ] 5.7 Synchronise the requirements and archive the change.

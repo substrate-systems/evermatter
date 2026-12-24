@@ -576,6 +576,11 @@ def _by_words(root: Path, reached: list[Reach], texts: Sequence[str], reads: run
                                             seconds=_left(reads, time.monotonic(), window))
             more = [collection_id for collection_id in found.matches if collection_id not in held.values()]
             paths = {collection_id: path for path, collection_id in _held_collections(session, [], more).items()}
+            if lost := [collection_id for collection_id in more if collection_id not in paths]:
+                # The store has no such collection, so its rows cannot be read. The others stand.
+                more = [collection_id for collection_id in more if collection_id in paths]
+                found = replace(found, state=record_word_recall.INCOMPLETE, matches={
+                    collection_id: rows for collection_id, rows in found.matches.items() if collection_id not in lost})
     except QueryError as error:
         log.debug("records digest: words were not looked up: %s", error)
         return reached, none
@@ -601,7 +606,10 @@ def _note_lookup(root: Path, packet: dict[str, Any], found: record_word_recall.F
     if (state == record_word_recall.COMPLETE and not found.matches and not recall_summary.found_leads(packet)
             and record_word_recall.keeps_file_collections(root)):
         state = record_word_recall.UNCOVERED
-    packet.setdefault("generation", {})["record_words"] = state
+    generation = packet.setdefault("generation", {})
+    generation["record_words"] = state
+    if found.common:
+        generation["record_words_common"] = list(found.common)
 
 
 # --- reads ---------------------------------------------------------------------------------------------------
@@ -934,11 +942,14 @@ def _matched_lead(item: _Item, matched: records_rows.Matched, count: int, by: st
     if item.reach.route == WORDS or not (read.select and read.order):
         hold = f"{_plural(matched.rows)} of {item.title} {'holds' if matched.rows == 1 else 'hold'} words of this message ({words}), {when}."
         shown = f" Showing {first}." if first < matched.rows else ""
-        return f"{hold}{shown} {checked} {_how_to_read(item, matched)}: {call}."
+        # These rows are not the collection: nobody read or counted the others.
+        others = "Any other rows of this list were not read or counted."
+        return f"{hold}{shown} {others} {checked} {_how_to_read(item, matched)}: {call}."
     total = f"of {read.total} rows" if read.total is not None else (
         f"rows of more than {read.more_than}" if read.more_than is not None else "rows")
+    unknown = " (the total is unknown)" if read.total is None and read.more_than is None else ""
     newest = f", then the newest {by}" if count > first else ""
-    return (f"Showing {count} {total} of {item.title}, {when}: first {first} of the {matched.rows} that "
+    return (f"Showing {count} {total} of {item.title}{unknown}, {when}: first {first} of the {matched.rows} that "
             f"{'holds' if matched.rows == 1 else 'hold'} words of this message ({words}){newest}. {checked} "
             f"{_how_to_read(item, matched)}: {call}.")
 
@@ -964,12 +975,13 @@ def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now
     room = settings.max_chars if own else min(
         int(budget.get("limit_chars") or 0) - int(budget.get("used_chars") or 0), settings.max_chars)
     listed = items[:MAX_LISTED]
+    counted = len(items) + omitted
     omitted += len(items) - len(listed)
     forms = [_forms(item, now, settings, day) for item in listed]
     # The frame at its widest for this block: the key, the reason of the state that carries the longest one, and the
     # count of everything left out. A skipped block's reason is longer than an unavailable block's.
     frame = {"state": "skipped", "reason": _BLOCK_SKIPPED} if skipped else {"state": "unavailable", "reason": _BLOCK_UNAVAILABLE}
-    spent = len(f'"{KEY}":,') + len(_compact({**frame, "entries": [], "omitted": len(items) + omitted}))
+    spent = len(f'"{KEY}":,') + len(_compact({**frame, "entries": [], "omitted": counted}))
     if spent > room:
         # Not even the frame fits, so the reply's own gaps say rows were left out; a silent drop reads as "none held".
         gap = {"role": KEY, "reason": "budget"}

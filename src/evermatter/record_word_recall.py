@@ -44,6 +44,8 @@ class Found:
     #: Further collections that words would reach, beyond those the rules list.
     omitted: int = 0
     state: str = COMPLETE
+    #: Words that too many rows or collections hold, and that no matching row holds (`record_words.Selection`).
+    common: tuple[str, ...] = ()
 
 
 def enabled() -> bool:
@@ -89,7 +91,7 @@ def find(root: Path, texts: Sequence[str], *, named: Collection[str], store, sec
     else:
         # A collection with no field to index has nothing that words could find.
         state = UNCOVERED if set(offer.uncovered.values()) - {record_word_index.NO_FIELD} else COMPLETE
-    return Found(chosen.matches, offer.words, chosen.omitted, state)
+    return Found(chosen.matches, offer.words, chosen.omitted, state, chosen.common)
 
 
 def _uncommon(root: Path, stems: Sequence[str], seconds: float) -> frozenset[str] | None:

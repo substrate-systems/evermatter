@@ -101,7 +101,8 @@ class Offer:
     words: tuple[Word, ...] = ()
     #: Whether the deadline cut the lookup, so that `words` is not the whole turn.
     cut: bool = False
-    #: The Records collections that the index has not read, or not read as they stand now.
+    #: The Records collections that the index has not read, or not read as they stand now, and those that it still holds
+    #: although the store does not.
     behind: tuple[str, ...] = ()
     #: The Records collections that the index never covers, each with its reason.
     uncovered: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
@@ -501,6 +502,11 @@ def offered(vault_root: Path, words: Sequence[Word], named: Collection[str] = ()
                 uncovered[now.collection] = read.uncovered
             elif read is None or not _current(reader, read.state, now):
                 behind.append(now.collection)
+    # A collection that left the store after the last pass. Its rows may stand in the place of others within a bound.
+    gone = held.keys() - {now.collection for now in standing}
+    if gone:
+        behind.extend(sorted(gone))
+        rows = tuple(row for row in rows if row.collection not in gone)
     return Offer(rows, tuple(words[:looked_up]), looked_up < len(words), tuple(behind), MappingProxyType(uncovered))
 
 

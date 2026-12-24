@@ -1,5 +1,5 @@
 {
-  "about": "Invented collections, rows and turns for recall's word lookup inside Records rows. Engine-neutral: any engine that serves the records block must give the expected entries, and no others, in this order. `rows` is the exact list; `first` is only its beginning. `reached` lists the collections that the packet already reached, with the route; `lexical_partial` is a weak one. `pages` gives the page counts: without it every word is uncommon, and null means that the counts cannot be read. Rows of one collection come from one write, in the order given, with the filler after them. `turns` gives the words of a turn that count (a third entry adds stop words), `page_caps` the page bound for a number of pages, `values` the class of a value (text, whether it names the row, class). `rule_cases` test the rules alone: rows with a collection, a number, the last change (1 when left out), a naming value and other values; `times` repeats a row under the next numbers. In a rule case, `focus` is read before the turn, and `cut` says that the bounds left something out. `ordinary` holds messages that ask nothing of the records: once pages often hold the `common` words, no entry may come from words, and with few pages only the collections in `few_pages` may.",
+  "about": "Invented collections, rows and turns for recall's word lookup inside Records rows. Engine-neutral: any engine that serves the records block must give the expected entries, and no others, in this order. `rows` is the exact list; `first` is only its beginning. `reached` lists the collections that the packet already reached, with the route; `lexical_partial` is a weak one. `pages` gives the page counts: without it every word is uncommon, and null means that the counts cannot be read. Rows of one collection come from one write, in the order given, with the filler after them. `turns` gives the words of a turn that count (a third entry adds stop words), `page_caps` the page bound for a number of pages, `values` the class of a value (text, whether it names the row, class). `rule_cases` test the rules alone: rows with a collection, a number, the last change (1 when left out), a naming value and other values; `times` repeats a row under the next numbers. In a rule case, `focus` is read before the turn, `cut` says that the bounds left something out, and `common` names the words that too many rows or collections hold, of a run without spaces one stem. `ordinary` holds messages that ask nothing of the records: once pages often hold the `common` words, no entry may come from words, and with few pages only the collections in `few_pages` may.",
   "collections": {
     "gear": {
       "title": "Workshop gear",
@@ -564,7 +564,61 @@
       "rows": [
         {"in": "a", "id": 1, "name": "Zorblex", "times": 26}
       ],
+      "common": ["zorblex"],
       "expect": {}
+    },
+    {
+      "id": "three-words-over-the-bound",
+      "why": "At most two words are named, the first ones of the turn, and two forms of one word are one word.",
+      "turn": "zorblex zorblexes kelvo hose",
+      "rows": [
+        {
+          "in": "a",
+          "id": 1,
+          "name": "Zorblex",
+          "times": 26
+        },
+        {
+          "in": "b",
+          "id": 1,
+          "name": "Kelvo",
+          "times": 26
+        },
+        {
+          "in": "c",
+          "id": 1,
+          "name": "Hose",
+          "times": 26
+        }
+      ],
+      "common": [
+        "zorblex",
+        "kelvo"
+      ],
+      "expect": {}
+    },
+    {
+      "id": "word-over-the-bound-in-a-row-that-is-served",
+      "why": "A served row holds the word, so nothing is denied.",
+      "turn": "kelvo mirdan",
+      "rows": [
+        {
+          "in": "a",
+          "id": 1,
+          "name": "Kelvo mirdan"
+        },
+        {
+          "in": "a",
+          "id": 100,
+          "name": "Kelvo tap",
+          "times": 30
+        }
+      ],
+      "expect": {
+        "a": [
+          1
+        ]
+      }
     },
     {
       "id": "collections-over-the-bound",
@@ -575,6 +629,7 @@
         {"in": "b", "id": 1, "name": "Zorblex"},
         {"in": "c", "id": 1, "name": "Zorblex"}
       ],
+      "common": ["zorblex"],
       "expect": {}
     },
     {
@@ -595,6 +650,7 @@
       "rows": [
         {"in": "a", "id": 1, "name": "Kelvo hose", "times": 26}
       ],
+      "common": ["kelvo", "hose"],
       "expect": {}
     },
     {
@@ -606,6 +662,7 @@
         {"in": "a", "id": 100, "name": "Kelvo tap", "times": 30},
         {"in": "a", "id": 200, "name": "Hose clip", "times": 30}
       ],
+      "common": ["kelvo", "hose"],
       "expect": {}
     },
     {
@@ -621,6 +678,7 @@
         {"in": "a", "id": 100, "name": "Kelvo tap", "times": 30},
         {"in": "a", "id": 200, "name": "Hose clip", "times": 30}
       ],
+      "common": ["kelvo"],
       "expect": {}
     },
     {
@@ -738,6 +796,7 @@
       "rows": [
         {"in": "a", "id": 1, "name": "Zorblex", "times": 26}
       ],
+      "common": ["zorblex"],
       "expect": {}
     },
     {
@@ -802,6 +861,7 @@
         {"in": "a", "id": 1, "name": "冷蔵庫", "times": 60},
         {"in": "a", "id": 100, "name": "空調機"}
       ],
+      "common": ["冷蔵"],
       "expect": {"a": [ 100 ]}
     },
     {
@@ -911,6 +971,7 @@
         {"in": "a", "id": 100, "name": "Kelvo tap", "times": 30},
         {"in": "a", "id": 200, "name": "Hose clip", "times": 30}
       ],
+      "common": ["hose"],
       "expect": {}
     },
     {
@@ -1058,6 +1119,7 @@
         {"in": "b", "id": 100, "name": "冷蔵庫"},
         {"in": "c", "id": 200, "name": "冷蔵庫"}
       ],
+      "common": ["冷蔵"],
       "expect": {}
     },
     {
@@ -1069,6 +1131,7 @@
         {"in": "a", "id": 100, "name": "空調整理台帳番号", "times": 26},
         {"in": "a", "id": 200, "name": "調機械工具店台帳", "times": 26}
       ],
+      "common": ["空調"],
       "expect": {}
     },
     {
@@ -1223,6 +1286,7 @@
         {"in": "a", "id": 1, "name": "Kelvo hose", "times": 13},
         {"in": "b", "id": 1, "name": "Kelvo hose", "times": 13}
       ],
+      "common": ["kelvo", "hose"],
       "expect": {}
     },
     {
@@ -1255,6 +1319,7 @@
         {"in": "b", "id": 1, "name": "冷蔵庫保証書"},
         {"in": "c", "id": 1, "name": "冷蔵庫保証書"}
       ],
+      "common": ["冷蔵"],
       "expect": {}
     },
     {

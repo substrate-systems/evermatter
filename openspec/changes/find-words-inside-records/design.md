@@ -28,7 +28,7 @@ What exists and why it does not serve:
 
    Longer values, row bodies, links, lists, numbers, dates and enum values are left out. In a script without spaces, 3 characters count as one word. A brand in a model field is a label. A short remark is a phrase, so one common word in it reaches nothing.
 
-   A collection with more than `records_word_scan_rows` (20,000) rows is not indexed. A collection without an indexable field is not indexed either. For both, the file records the state with the reason, so recall can tell "never covered" from "behind". A collection without an indexable field has nothing to find and never counts as unchecked.
+   A collection with more than 20,000 rows is not indexed. The bound is a constant of the index module (`COLLECTION_ROWS`), not a setting. A collection without an indexable field is not indexed either. For both, the file records the state with the reason, so recall can tell "never covered" from "behind". A collection without an indexable field has nothing to find and never counts as unchecked.
 
 3. **When a collection counts as read.** Its state is the store instance, the collection's generation, `audit_head` with that transaction's id, the manifest version, the tokenizer version and the index's own rule version. Every change of rows moves the generation and the head, whichever writer or engine made it. Transactions that keep the generation change no row and are skipped. When the state differs:
    - if only the generation and the head moved, the head that was read still stands at its transaction id, and each later transaction that moved the generation names its rows in `audit_effects`, only those rows are read again;
@@ -49,7 +49,7 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
 
 6. **Scripts without spaces.** A turn is one long run there, and a name is a short one. A run is one word whose stems are its bigrams, without those that only carry grammar. It stands in a run of a value when more than half of the bigrams of the shorter one stand in the longer one, and a value may hold it in several runs. Every bound of the next decisions counts single stems, so a common name in a sentence does not hide a rare one. The reply names the part that matched, not the sentence.
 
-7. **Distinctive.** A stem is distinctive when at most 25 rows (`records_word_rows`) and at most 2 collections (`records_word_collections`) hold it, and it is uncommon on pages. Uncommon means on at most 1 in 100 pages, and never fewer than 20 (`page_cap`). The bound is looser than the one that recall uses to rank pages, because a person writes about what they own. The counts come from the source of that ranking, `lexstore.carry_term_statistics` over the pages that this request admits, without superseded pages. When the counts cannot be read, only the word rule of decision 9 applies, and the lookup counts as cut.
+7. **Distinctive.** A stem is distinctive when at most 25 rows and at most 2 collections hold it, and it is uncommon on pages. Both bounds are constants of the rules module (`WORD_ROWS`, `WORD_COLLECTIONS`), not settings. Uncommon means on at most 1 in 100 pages, and never fewer than 20 (`page_cap`). The bound is looser than the one that recall uses to rank pages, because a person writes about what they own. The counts come from the source of that ranking, `lexstore.carry_term_statistics` over the pages that this request admits, without superseded pages. When the counts cannot be read, only the word rule of decision 9 applies, and the lookup counts as cut.
 
 8. **When words reach a collection.** One of its values
    - is a name or a label and holds a word by a distinctive stem, or
@@ -67,7 +67,7 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
 
 11. **The governed read stays the authority.** The index gives row ids. `records_rows` reads those rows through the same admission, field plan and release as today. The current released values must still hold the words that made the row match, or the row is dropped. With no row left there is no entry. Each matching field is among the fields that a row shows, and `left_out` counts the fields that a row does not show. When the words found rows that the entry may not show, it stands without rows, because leaving it out would say that nothing matched.
 
-12. **What the agent is told.** An entry reached by words says: "3 rows hold words of this message (zorblex, cable). They were not checked for relevance." `user_summary` counts it as found.
+12. **What the agent is told.** An entry reached by words says: "3 rows hold words of this message (zorblex, cable). They were not checked for relevance." It also says that any other rows of the list were not read or counted, because an agent could take the shown rows for the whole list. `user_summary` counts the entry as found.
    - The call of an entry reached by words returns every matching row. The query engine searches text only in fields that a declared index holds, so the call asks for the rows by name: `in` on each part of the natural key that all these rows hold. A key of several parts can return more rows, never fewer. When these could fill more than one page, the entry says that others may stand beside them and that the call is read page by page. An entry whose call has no filter says the same of the whole collection.
    - The names in a call hold at most 600 characters, so that the reply can repeat it. The best ranked rows are kept, and the entry says that the call leaves rows out. A key that cannot be shown gives the collection's plain call, and the entry says that too.
    - Its order is the date order where a declared index leads with that date, else the query's default order.
@@ -77,15 +77,19 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
 
 13. **The next step.** *Reached by words* means that no strong route but words reached the collection. Such an entry never gives `records_query`. The turn gets the move that it would get without the entry, with one exception: a recall that ran out of time says that it did not finish, and not that it found nothing.
 
-14. **Coverage.** Two cases, told apart:
+14. **Coverage.** Three cases, told apart:
     - *The lookup was not done in full, and a covered row may be missing.* The index is behind, being built, missing or unreadable, the block's deadline cut the lookup, the page counts could not be read, or the message held more words than the lookup takes. `limits` says so.
     - *The collection is never covered.* It is kept in files, derived or above the row bound. `limits` says so only when the recall found nothing, because then the answer may stand there.
+
+    - *The lookup was done, and a word stands in too many rows or collections to pick from.* Decision 7 drops such a word, so without a sign the reply would deny what many rows hold. The rules name the first two such words of the turn. A word is named only when it is uncommon on pages, else ordinary words would be named on most turns, and only when no row that the lookup serves holds it. A word is written as in the turn. Of a run in a script without spaces only one stem is named, because the rows are counted by stem and perhaps none holds the whole run. `limits` says that more rows or lists hold the word than recall picks from, and names the Records query with it. When recall found nothing else, `user_summary` says the same in place of "nothing matches". The words stand in `generation.record_words_common`, beside the state of the other two cases, because they can hold at the same time.
+
+    A collection that left the store and still stands in the index counts as one that the index is behind on. Its rows are dropped before the rules see them, and the other collections are served.
 
     For the owner, the existing sentence that recall serves only the newest rows is corrected.
 
 15. **Only the unrestricted owner.** What is distinctive depends on counts over all rows. So the lookup runs only for a caller that `records_rows.edits_whole` accepts. Everyone else gets today's reply unchanged.
 
-16. **Where it runs.** With the block's own reads, after the packet's reach is known. A collection that only words reached never gives the next step, so it needs no room reserved. The lookup in the index ends at two fifths of the block's time and the choice among its rows at half, so that the chosen rows can still be read. A choice that comes too late gives nothing, because a count of part of the rows can be too low; the lookup is then incomplete. A collection whose sums `subject_records` already serves shows its matching rows, and no others. How far it came stands in `generation.record_words`. The `anchors` packet mode, which exists for rollback, is unchanged.
+16. **Where it runs.** With the block's own reads, after the packet's reach is known. A collection that only words reached never gives the next step, so it needs no room reserved. The lookup in the index ends at two fifths of the block's time and the choice among its rows at half, so that the chosen rows can still be read. A choice that comes too late gives nothing, because a count of part of the rows can be too low; the lookup is then incomplete. A collection whose sums `subject_records` already serves shows its matching rows, and no others. How far it came stands in `generation.record_words`. The lookup runs in every packet mode, also in `anchors`. That mode keeps the earlier resolution rules and packet shape, and the `records` block was never bound to one mode.
 
 17. **Pages are counted last.** Counting the pages that hold a stem costs more than the rest of the lookup, so only the stems that some indexed row holds are counted. A message that no row shares a word with costs no count.
 
@@ -99,7 +103,7 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
 
 ## Two engines
 
-The Rust engine will serve recall too. The setting is not switched on by default before both sides have the lookup, so that the two never answer differently. The file, the bounds and every tie-break above are engine-neutral. The Rust side only reads. The cases are data (collections, rows, a turn and the expected rows), and both engines run the same files.
+The Rust engine will serve recall too. While the setting is on, an engine without the lookup hands such a recall to Python, so that the two never answer differently. The setting is not switched on by default before both sides have the lookup. The file, the bounds and every tie-break above are engine-neutral. The Rust side only reads. The cases are data (collections, rows, a turn and the expected rows), and both engines run the same files.
 
 ## Scale
 
@@ -110,6 +114,7 @@ Each word reads its posting list to at most 26 rows, and a pair reads the inters
 - A chance match is possible: a rare first name in a row that the turn does not mean, a word of a collection's title that also stands in another collection, or what an elision leaves ("o'clock" and "Wall clock"). The entry says so, and the proof counts such entries on ordinary turns.
 - Not found: a name inside a joined word ("ZorblexPro") or joined to a brand in one run, a brand of two letters, a name whose parts beside an apostrophe are all shorter than four letters, a name of one character, short parts beside a hyphen ("wi-fi"), a Japanese name in hiragana beside kanji, a name that is only a number, a name that the person types with an accent that the row lacks, a name that is shorter than the ending an apostrophe joins to it, two names that are both common and stand in one unspaced sentence, a misspelt name, a name inflected in a language that the stemmer does not cover, and a name that stands only in long text.
 - When recall finds an unrelated page, a collection that is never covered stays unmentioned.
+- A word that many pages hold and that also stands in many rows is not named, so for it the summary can still say that nothing matches. The same holds for a word that stands only in long text of rows.
 - For a moment after a save, the new row is not found by words. The reply says that the collection is behind.
 - Retracting a row keeps its history in the store. The index drops its words, but it is not a way to erase data.
 

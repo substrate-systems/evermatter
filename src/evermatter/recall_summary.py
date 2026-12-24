@@ -28,6 +28,7 @@ _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
 _SUMMARY_ROWS = "Memory found rows in <titles> that hold words of this message. They were not checked for relevance."
 _SUMMARY_RECORDS_WITHOUT_ROOM = "Memory reached Records for this message, but this reply has no room for them. Use query_records."
 _SUMMARY_ROWS_UNREAD = "Memory found rows in <titles> that hold words of this message, but this reply does not show them. Run the call in their entry."
+_SUMMARY_WORDS_COMMON = "Records hold <words> in more rows or lists than recall picks from. Use query_records with <that>."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
 _SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
@@ -60,6 +61,7 @@ _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records c
 #: For a caller whose words recall also looks up inside rows, so that not only the newest are served.
 _LIMIT_INCOMPLETE_RECORDS_WORDS = _LIMIT_INCOMPLETE_RECORDS.replace("only the newest rows", "only some rows")
 _LIMIT_WORDS_UNCHECKED = "Words inside some Records were not checked: use query_records before saying that something is not recorded."
+_LIMIT_WORDS_COMMON = "More Records rows or lists hold <words> than recall picks from, so it shows no row for <that>: use query_records with <that> before saying that something is not recorded."
 _LIMIT_INCOMPLETE_BEYOND_RECORDS = "This reply holds every row of <names>. The rest of this recall was incomplete: check query_records before saying what the person has, bought or planned beyond those rows."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 _LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
@@ -293,6 +295,17 @@ def _found_rows(packet: Mapping[str, Any], *, served: bool = True) -> list[str]:
     return [name for name in names if name]
 
 
+def _common_words(packet: Mapping[str, Any]) -> list[str]:
+    """The words of the message that too many rows or collections hold, and that no row of this recall answers."""
+    generation = packet.get("generation")
+    return list(generation.get("record_words_common") or ()) if isinstance(generation, Mapping) else []
+
+
+def _about_words(sentence: str, words: list[str]) -> str:
+    return sentence.replace("<that>", "that word" if len(words) == 1 else "those words").replace(
+        "<words>", " and ".join(f'"{word}"' for word in words))
+
+
 def _rows_unread(packet: Mapping[str, Any]) -> bool:
     """Whether the words found rows that were not read. An entry that only lacks the room for its rows counts them."""
     from . import records_digest
@@ -381,7 +394,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
 
     fired = dict.fromkeys(
         ("out_of_time", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
-         "collections_reached", "planning_reached", "words_unchecked", "incomplete_records"),
+         "collections_reached", "planning_reached", "words_common", "words_unchecked", "incomplete_records"),
         False,
     )
     abstained = bool(packet.get("abstained"))
@@ -473,6 +486,8 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     fired["planning_reached"] = bool(planning_sentence)
     # `record_word_recall` says how far the lookup of the message's words inside rows came.
     looked_up = generation.get("record_words") if isinstance(generation, Mapping) else None
+    common = _common_words(packet)
+    fired["words_common"] = bool(common)
     fired["words_unchecked"] = looked_up == record_word_recall.INCOMPLETE or _rows_unread(packet) or (
         looked_up == record_word_recall.UNCOVERED and not (found_leads(packet) or _found_rows(packet)))
     fired["incomplete_records"] = (
@@ -503,11 +518,13 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
             _LIMIT_INCOMPLETE_BEYOND_RECORDS.replace("<names>", _join_names(whole))
             if whole else _LIMIT_INCOMPLETE_RECORDS_WORDS if looked_up else _LIMIT_INCOMPLETE_RECORDS
         ),
+        "words_common": _about_words(_LIMIT_WORDS_COMMON, common),
         "words_unchecked": _LIMIT_WORDS_UNCHECKED,
     }
     # Order and cap: keep at most four, dropping from the end except that a
     # collection route is always kept when it fired.
-    collection_causes = ("collections_unavailable", "collections_reached", "planning_reached", "words_unchecked", "incomplete_records")
+    collection_causes = ("collections_unavailable", "collections_reached", "planning_reached", "words_common", "words_unchecked",
+                         "incomplete_records")
     kept = [cause for cause in fired if fired[cause]][:_LIMIT_CAP]
     for cause in (c for c in fired if fired[c] and c in collection_causes and c not in kept):
         for index in range(len(kept) - 1, -1, -1):
@@ -561,6 +578,8 @@ def _user_summary(
         summary = rows
     elif _any_unchanged(packet):
         summary = _SUMMARY_HELD
+    elif common := _common_words(packet):
+        summary = _about_words(_SUMMARY_WORDS_COMMON, common)
     elif _records_without_room(packet):
         summary = _SUMMARY_RECORDS_WITHOUT_ROOM
     else:
@@ -610,7 +629,8 @@ def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     unfinished = _found_nothing_unfinished(packet, fired, empty_turn=empty_turn)
     summary = _user_summary(packet, fired, limits, empty_turn=empty_turn, unfinished=unfinished)
     if unfinished:
-        read_next_action.attach_unfinished(packet, found_rows=bool(_found_rows(packet) or _found_rows(packet, served=False)))
+        read_next_action.attach_unfinished(packet, found_rows=bool(
+            _found_rows(packet) or _found_rows(packet, served=False) or _common_words(packet)))
     if PARSER_PASS_LANE in (packet.get("degraded") or ()):
         summary = f"{PARSER_PASS_SUMMARY} {summary}"
     # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.

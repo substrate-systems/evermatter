@@ -9,7 +9,7 @@ An earlier attempt let only pictures above the chance level vote. It moved the f
 - A. A picture whose own text holds the query's words leads.
 - B. When no picture holds them, no photo ranks lower than today.
 - When some picture does hold them, that picture never ranks lower than today, except behind another one that a rerank prefers, and a photo keeps a guaranteed place near its present one.
-- The order tells a reader nothing about a page that release withholds from that reader.
+- A page that release withholds from a reader never counts as one that holds the words and never takes a turn. Its place in the word lanes and in the pool of a rerank can still move the order, as it can today.
 - Two engines give one order for the same search.
 - Non-goal: a new score, weight or threshold.
 - Non-goal: a guess, from the words of a query, that a picture is wanted.
@@ -20,7 +20,7 @@ An earlier attempt let only pictures above the chance level vote. It moved the f
 
 With the setting off, a search looks for no words, decides no release ahead of the ranking, gives the reranker the pool that it gave before, and sorts pictures as before. The replies, reads and cache are those of a search without this change. Nothing is stored in either position, so switching back needs no repair.
 
-Switching on is a later step with its own delivery. It changes the default, removes the earlier sort of the picture lane, adds the user note, and needs the rule in the native engine where that engine serves searches.
+Switching on is a later step with its own delivery. It changes the default, removes the earlier sort of the picture lane, adds the user note, and needs the rule in the native engine where that engine serves searches. Until then an engine without the rule hands a search restricted to pictures to Python while the setting is on.
 
 ## The rule
 
@@ -30,7 +30,7 @@ The input is the final order of a hybrid search restricted to pictures: fused, m
 2. The first turn takes the next holder. The second turn takes the next unplaced picture of the input, whatever its kind. The two turns repeat.
 3. After the last holder, the rest of the input follows.
 
-Holders and others each keep the order of the input. Three facts follow, and a test proves the last two on every list of up to 9 pictures:
+Holders and others each keep the order of the input. Three facts follow, and a test checks the last two on every list of up to 9 pictures:
 
 - Without a holder the output is the input, so B holds exactly.
 - A holder never ranks lower than in the input. "Rerank" gives the one exception.
@@ -66,13 +66,13 @@ Release decides each result for its reader after the search ranked it. A page ca
 - A page counts only when it is released, and so is the result it stands for. It is left out before the bounds below, so it takes no place among the checked pages.
 - A withheld result takes no turn. It passes on, and release drops it as today, with the notices and counts of today.
 
-The order that a reader sees is then the rule over the released pages alone. A test proves it on every list of up to 7 pictures.
+The turns are then those of the released pages alone. A test checks this on every list of up to 7 pictures, with the present order as given. It does not show that the present order is free of withheld pages. A withheld page still has a place in the word lanes, which moves the votes of the pages behind it, and it can take a place in the pool of a rerank. Both can move the order that a reader sees, with the setting off as well as on. This change does not close that.
 
 This belongs in the search, before the page is cut, because all readers meet there. Files and a store both release a hit in one place after the search. Before it, the search cuts only what a content floor withholds from a reader who is not the owner, and in a store also what a rule withholds from that reader. A rule on the owner, and in file mode a rule on anyone, acts only after the search. The hosted projection refuses a search restricted to pictures.
 
 The cost: a picture search for a reader from whom something may be withheld decides more pages, until 256 are released or the word lanes name no more. Withheld pages come on top of the 256, and the deadline of the call ends the look. Its result is not kept in the shared cache, because the order is that reader's own. In a store, a release decision is a required read: when the deadline passes during one, the search ends without results.
 
-The rule promises this for the order alone. Which pages a search lists is decided before the rule and does not change: in file mode, a video that only a withheld frame matches is still listed.
+The rule promises this for the turns alone. Which pages a search lists is decided before the rule and does not change: in file mode, a video that only a withheld frame matches is still listed.
 
 ### Own text
 
@@ -155,7 +155,7 @@ The walk does not grow with the library. With the shipped weights, only pictures
 
 ## The native engine
 
-The rule goes into `search/mod.rs` of `native/read-engine`, in `Run::select`, between the adjusted order and the walk that builds the hits, and only when `only_visual` is set. `search/rank.rs` (`weights`, with its `only_visual` argument) and `search/images.rs` (`lane`, where `alone` sets alpha to 0 so that every picture counts) stay as they are, because the rule takes their order as input. `Passages::extracted` in `search/passage.rs` gives the own text, from which the port still takes the times and labels of a transcript. The engine must prove the order inside each kind, not only the first places of the mixed list. Three searches keep going to Python as they do now: a result joined through a frame or a part, a page that holds readings, and a similarity too close to the chance floor. A page that holds the words only outside its extracted text must be opened there too, so that a page with readings is seen.
+The search files of the native engine that this section names are not merged yet. The rule goes into `search/mod.rs` of `native/read-engine`, in `Run::select`, between the adjusted order and the walk that builds the hits, and only when `only_visual` is set. `search/rank.rs` (`weights`, with its `only_visual` argument) and `search/images.rs` (`lane`, where `alone` sets alpha to 0 so that every picture counts) stay as they are, because the rule takes their order as input. `Passages::extracted` in `search/passage.rs` gives the own text, from which the port still takes the times and labels of a transcript. The engine must prove the order inside each kind, not only the first places of the mixed list. Three searches keep going to Python as they do now: a result joined through a frame or a part, a page that holds readings, and a similarity too close to the chance floor. A page that holds the words only outside its extracted text must be opened there too, so that a page with readings is seen.
 
 The picture lane there must break equal scores by path as well, and the pool of a rerank must follow the section above. The port belongs to the step that switches the setting on.
 

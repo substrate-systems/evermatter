@@ -7,7 +7,7 @@ A person who limits a search to pictures and types a word that is written on one
 - The setting `EVERMATTER_SEARCH_PICTURE_WORDS` switches all of the following. It is `off` by default, and a search then answers as before. Switching it on is a later step.
 - In a hybrid search restricted to pictures, a picture whose own text holds every word of the query as a whole word leads. Hybrid is the default mode; keyword and vector searches keep their order.
 - The next such picture and the next picture of the present order take turns. A picture with the words never falls, except behind another one that a rerank prefers, and a photo that shows what the query describes stays near the top, however many pictures hold a common word.
-- A page that release withholds from the reader neither counts nor takes a turn, so the order says nothing about it.
+- A page that release withholds from the reader never counts as one that holds the words and never takes a turn. Its place in the word lanes and in the pool of a rerank can still move the order, as it can today.
 - At the deadline of the call the look for the words stops, and the reply says so.
 - When no picture holds the words, the order stays exactly as it is.
 - A rerank scores the pictures that it scored before and, beside them, at most half a page of the next pictures that hold the words.
@@ -29,4 +29,4 @@ None.
 
 ## Impact
 
-A new module `picture_words.py`, the page walk of `find.py`, the pages to check in `find_candidates.py`, the sort of `clip_index.py`, the bound in `bounded_rerank.py`, and small text helpers in `bm25.py`, `preserve.py` and `media_readings.py`. No stored data, index or tool schema changes, and one setting is new. The native engine needs the same rule before the setting is switched on by default.
+A new module `picture_words.py`, the page walk of `find.py`, the pages to check in `find_candidates.py`, the sort of `clip_index.py`, the bound in `bounded_rerank.py`, and small text helpers in `bm25.py`, `preserve.py` and `media_readings.py`. No stored data, index or tool schema changes, and one setting is new. While the setting is on, an engine without the rule hands such a search to Python. The native engine needs the same rule before the setting is switched on by default.
