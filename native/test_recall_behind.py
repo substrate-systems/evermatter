@@ -75,7 +75,7 @@ from evermatter import (
 from evermatter.collection_store import capability, connection
 from evermatter.governance import policy
 from evermatter.governance.principal import library_scope, owner_principal, request_scope
-from evermatter.vault_store import importer
+from evermatter.vault_store import importer, projector
 
 pytestmark = pytest.mark.timeout(550)
 
@@ -314,6 +314,24 @@ def test_the_recall_after_each_kind_of_save_is_pythons(held, monkeypatch):
         monkeypatch.setattr(read_engine_recall_state, "SERVES_BEHIND", False)
         read_engine_recall_steady._values_of.cache_clear()
         await held.left({"turn": "What are the Cargo Sled constraints?"}, "the switch is off")
+
+    held.run(scenario)
+
+
+@ONE
+def test_a_page_counts_for_a_request_before_its_file_is_written(held, monkeypatch):
+    """Catches a recall that takes a saved page for one that is gone, because its file follows the save."""
+    asked = {"turn": "What does the Tar kettle hold?", "trigger": "task_refresh",
+             "conversation": {"focus": "What are the Cargo Sled constraints?"}}
+
+    async def scenario() -> None:
+        # Only the files wait. The store has read each page, and the index and the catalogue have it.
+        monkeypatch.setattr(projector.Projector, "run_pass", lambda _self: projector.PassReport())
+        await held.write(PAGES)
+        await asyncio.to_thread(indexed, held.root)
+        packet = await held.same(asked)
+        assert not (held.root / f"{PRODUCTS}/Tar kettle.md").exists(), "control: its file is not written"
+        assert packet["intent_resolution"] == {"status": "resolved"}, packet["intent_resolution"]
 
     held.run(scenario)
 
