@@ -17,10 +17,13 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_service_ingress import _call, _scope
 
 from evermatter import (
+    access,
     media_brakes,
+    memory_settings,
     picture_pointers,
     read_door,
     read_door_ingress,
@@ -33,6 +36,7 @@ from evermatter import (
     state_paths,
     write_intake_notice,
 )
+from evermatter.governance import principal
 from evermatter.lease_coordinator import start_embedded
 from evermatter.read_door_process import DOOR, Door, Gate
 from evermatter.read_door_shadow import (
@@ -333,7 +337,7 @@ def test_no_excuse_hides_a_page_that_only_the_engine_names(excuse):
 
 def test_an_excuse_takes_no_notice_of_a_failed_save_with_it():
     """Catches an engine that never tells of a failed save, and whose silence a warm-up or a cut explains away."""
-    for excuse in ("citations", "cut-search", "told-apart-by-a-notice"):
+    for excuse in ("citations", "cut-search", "told-apart-by-a-notice", "earlier-map"):
         worker, door, left, asked = EXCUSES[excuse]
         found = compare(mcp({**worker, "save_notice": NAMED}), mcp(door), ([read_door.mark(one) for one in left], []), **asked)
         first, second = (settled(found, moved=False, marked=True, again=again) for again in (False, True))
@@ -813,6 +817,38 @@ def moves(monkeypatch, *changes: bool) -> None:
     monkeypatch.setattr(read_door_shadow, "moment", lambda _root: next(seen))
 
 
+RULE = "Knowledge Base/_Governance/rules/unrelated-owner.yaml"
+
+
+@pytest.mark.parametrize("change", ["the level", "a setting of the machine", "a rule", "a rule less", "the access file"])
+def test_a_changed_setting_or_rule_of_access_is_a_change_between_two_reads(vault, change):
+    """Catches a right engine whose reply is held against a level or an access rule of after it, and so counts as wrong."""
+    _deny_unrelated_folder_to_owner(vault)
+    if change == "a rule":
+        (vault / RULE).unlink()
+    for path in (vault / RULE).parents[1].rglob("*"):  # of long ago, so only the change itself is new
+        os.utime(path, (1, 1))
+    before = read_door_shadow.moment(vault)
+    assert read_door_shadow.moment(vault) == before and not moved(before, before, None), "control: nothing changed"
+    began = time.monotonic()
+    if change == "the level":
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            memory_settings.op_memory_settings(vault, change={"involvement": "light"})
+    elif change == "a setting of the machine":
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            memory_settings.op_memory_settings(vault, change={"link_suggestions": "off"})
+    elif change == "a rule":
+        _deny_unrelated_folder_to_owner(vault)
+    elif change == "a rule less":
+        (vault / RULE).unlink()
+    else:
+        access.access_config_path(vault).write_text('excluded: ["Notes/Unrelated"]\n', encoding="utf-8")
+    after, ended = read_door_shadow.moment(vault), time.monotonic()
+    assert moved(before, after, None)
+    worker = WorkerReply(200, True, 0, (ended - began) * 1000, ended, [], b"")
+    assert moved(after, after, worker), "the worker began before the change, and the door after it"
+
+
 WRONG = mcp({**REPLY, "body": "Ship on Monday"})
 
 
@@ -830,7 +866,8 @@ WRONG = mcp({**REPLY, "body": "Ship on Monday"})
         "nothing moved"])
 def test_two_replies_that_differ_beside_a_commit_are_read_once_more(halves, monkeypatch, changes, door, again, counts, asked):
     """Catches a fault that every commit excuses, a commit that counts as a fault, a read that counts twice, and a page
-    that the caller may not see and that the store's change explains away."""
+    that the caller may not see and that the store's change explains away, and a second read of a page with a word that a
+    worker of the last release does not know: it would keep nothing of that read."""
     moves(monkeypatch, *changes)
     halves.answer, halves.again = lambda attempt: door[len(halves.asked) - 1], again
     asyncio.run(halves.read())
@@ -838,8 +875,8 @@ def test_two_replies_that_differ_beside_a_commit_are_read_once_more(halves, monk
     assert found["reads"] == 1 and len(halves.asked) == asked
     assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
     assert ("governance" in found["blocks_a_switch"]) is (b"Hidden" in door[-1] if door[-1] else False)
-    ((_, marked),) = halves.repeats[0] if halves.repeats else ((None, b" anew"),)
-    assert marked.endswith(b" anew") and len(halves.repeats) == asked - 1
+    ((_, marked),) = halves.repeats[0] if halves.repeats else ((None, b" again"),)
+    assert marked.endswith(b" again") and len(halves.repeats) == asked - 1
     assert halves.upstream.status()["shadow"]["not_yet_counted"] == []
 
 
@@ -848,38 +885,142 @@ EARLIER, LATER, DROPPED = (mcp({**RECALL, "map": {"stale": stale, "items": [{"re
                            for stale, refs in ((True, [MOORINGS]), (False, [MOORINGS, FOG]), (False, [FOG])))
 
 
-@pytest.mark.parametrize(("commit", "door", "again", "counts"), [
-    (False, [LATER], (200, LATER), {"same": 1}),
-    (False, [DROPPED], (200, LATER), {"differs": 1}),
-    (False, [LATER], (500, b""), {"worker_behind": 1}),
-    (True, [DROPPED, LATER], (200, LATER), {"same": 1}),
-    (True, [LATER, DROPPED], (200, LATER), {"differs": 1}),
-    (True, [LATER, None], (200, LATER), {"worker_behind": 1}),
-], ids=["equal", "a first reply that was wrong", "no worker", "equal after a commit", "wrong after a commit",
-        "no door after a commit"])
-def test_a_recall_beside_an_earlier_map_is_judged_by_the_worker_without_that_map(
-        halves, monkeypatch, commit, door, again, counts):
-    """Catches a right engine that a save turns into a wrong one, an engine that caught up and stands in for its own first
-    reply, and a first reply that is held against the store of after a commit."""
+@pytest.fixture
+def recalled(halves, monkeypatch):
+    """The two halves with a door that shadows recalls. It answers what ``halves.answer`` says and let every page of it go."""
     monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "shadow")
     monkeypatch.setattr(DOOR, "shadowed", read_door.Routes({"recall_context": "activate_context"}))
-    halves.upstream.advertise(None, DOOR.shadowed)
-    marks = [[read_door.mark({"kind": read_door.BEHIND})], []]
-    monkeypatch.setattr(DOOR, "link", SimpleNamespace(marks=lambda copy: marks.pop(0), dropped=0))
     monkeypatch.setattr(DOOR, "_held", type(DOOR._held)())
-    if commit:
-        moves(monkeypatch, False, False)
+    halves.upstream.advertise(None, DOOR.shadowed)
 
-    def answer(attempt):
-        attempt.command, attempt.lets_go = read_door.RECALL, {MOORINGS, FOG}.__contains__
-        return door[len(halves.asked) - 1]
+    def answers(*door):
+        def answer(attempt):
+            attempt.command, attempt.lets_go = read_door.RECALL, {MOORINGS, FOG}.__contains__
+            return door[min(len(halves.asked), len(door)) - 1]
 
-    halves.answer, halves.again = answer, again
-    asyncio.run(halves.read(reply=EARLIER, tool="recall_context"))
-    found = halves.counted("activate_context")
-    assert found["reads"] == 1 and len(halves.asked) == len(door) and len(halves.repeats) == 1
+        halves.answer = answer
+
+    halves.answers = answers
+    return halves
+
+
+@pytest.mark.parametrize(("commits", "door", "again", "counts"), [
+    ((), [LATER], (200, LATER), {"same": 1}),
+    ((), [DROPPED], (200, LATER), {"differs": 1}),
+    ((), [LATER], (500, b""), {"worker_behind": 1}),
+    ((False, False), [DROPPED, LATER], (200, LATER), {"first_reply_gone": 1}),
+    ((False, False), [LATER, DROPPED], (200, LATER), {"differs": 1}),
+    ((False, False), [LATER, None], (200, LATER), {"worker_behind": 1}),
+    ((True, False), [DROPPED, LATER], (200, LATER), {"first_reply_gone": 1}),
+    ((True, False), [DROPPED, LATER], (500, b""), {"store_moved": 1}),
+], ids=["equal", "a first reply that was wrong", "no worker", "equal after a commit", "wrong after a commit",
+        "no door after a commit", "equal, and a commit in the first read", "no worker, and a commit in the first read"])
+def test_a_recall_beside_an_earlier_map_is_judged_by_the_worker_without_that_map(
+        recalled, monkeypatch, commits, door, again, counts):
+    """Catches a right engine that a save turns into a wrong one, an engine that caught up and stands in for its own first
+    reply, and a first reply that is held against the store of after a commit."""
+    marks = [[read_door.mark({"kind": read_door.BEHIND})], []]
+    monkeypatch.setattr(DOOR.link, "marks", lambda copy: marks.pop(0))
+    if commits:  # each read finds a store of its own, and says here whether that changed during the read as well
+        moves(monkeypatch, *commits)
+    recalled.answers(*door)
+    recalled.again = again
+    asyncio.run(recalled.read(reply=EARLIER, tool="recall_context"))
+    found = recalled.counted("activate_context")
+    assert found["reads"] == 1 and len(recalled.asked) == len(door)
+    (((_, asked),),) = recalled.repeats
+    assert asked.endswith(b" anew"), "the worker is told to answer without its map"
     assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
     assert DOOR._held == {}, "no reply stays in this process"
+
+
+@pytest.mark.parametrize(("notice", "door", "again", "verdict"), [
+    ({}, [False, True], 200, "first_reply_gone"), ({}, [False, False], 200, "differs"), ({}, [False, True], 500, "worker_behind"),
+    ({"save_notice": ONE_FAILED}, [False, True], 200, "first_reply_gone"),
+], ids=["equal", "wrong again", "no worker", "equal, and the first two told of failed saves differently"])
+def test_a_first_reply_that_a_new_door_never_had_is_not_judged_by_the_second(recalled, monkeypatch, notice, door, again, verdict):
+    """Catches an engine whose old cache a restart of the door cleared, so that nobody ever hears of its wrong reply."""
+    def said(refs, *, stale=False, **more):
+        return mcp({**RECALL, **more, "map": {"stale": stale, "items": [{"ref": ref} for ref in refs]}})
+
+    marks, right = [[read_door.mark({"kind": read_door.BEHIND})], []], said([MOORINGS, FOG], **notice)
+    monkeypatch.setattr(DOOR.link, "marks", lambda copy: marks.pop(0))
+    monkeypatch.setattr(DOOR, "hold", lambda copy, served: None)
+    recalled.answers(*(right if as_the_worker else said([FOG]) for as_the_worker in door))
+    recalled.again = again, right if again == 200 else b""
+    asyncio.run(recalled.read(reply=said([MOORINGS], stale=True, **notice), tool="recall_context"))
+    rows = recalled.shadow._connection.execute("SELECT verdict, blocks, request IS NOT NULL FROM reads").fetchall()
+    assert rows == [(verdict, verdict == "differs", True)] and len(recalled.repeats) == 1
+
+
+def test_the_recall_of_a_hook_is_judged_beside_an_earlier_map_as_the_one_over_mcp_is(recalled, monkeypatch):
+    """Catches a second read over REST that keeps the earlier map, or that is read as an MCP reply and so never kept."""
+    path = "/api/recall_context"
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST", "shadow")
+    monkeypatch.setattr(DOOR, "shadowed", read_door.Routes({}, {path: read_door.RECALL_REST}))
+    recalled.upstream.advertise(None, DOOR.shadowed)
+    marks = [[read_door.mark({"kind": read_door.BEHIND})], []]
+    monkeypatch.setattr(DOOR.link, "marks", lambda copy: marks.pop(0))
+
+    def packet(reply, **said):
+        return json.dumps({"success": True, "data": read_door_shadow.Answer.read(reply).result | said}).encode()
+
+    recalled.answers(packet(DROPPED), packet(LATER, save_notice=ONE_FAILED))
+    recalled.again = (200, packet(LATER, save_notice=ONE_FAILED))
+    asyncio.run(recalled.read(reply=packet(EARLIER, save_notice=ONE_FAILED), path=path))
+    found = recalled.counted(read_door.RECALL_REST)
+    assert (found["reads"], found["differs"]["count"], found["not_compared"], len(recalled.asked)) == (1, 1, {}, 2)
+    (((_, asked),),) = recalled.repeats
+    assert asked.endswith(b" anew")
+
+
+def test_recalls_after_a_save_wait_for_their_turn_and_are_all_compared(recalled, monkeypatch):
+    """Catches a worker that builds one map after another for the recalls after a save, a recall that nobody compares
+    because it came too soon after the last one, and a wait that lasts on when no door is there to compare it."""
+    behind, spans = read_door.mark({"kind": read_door.BEHIND}), []
+    monkeypatch.setattr(DOOR.link, "marks", lambda copy: [] if copy.encode() in str(recalled.repeats).encode() else [behind])
+    said = {"reply": EARLIER, "tool": "recall_context"}
+
+    async def meanwhile():
+        began = time.monotonic()
+        await asyncio.sleep(0.02)
+        spans.append((began, time.monotonic()))
+
+    def counts():
+        found = recalled.counted("activate_context")
+        return len(recalled.repeats), found["same"]["count"], found["not_compared"], len(DOOR._held)
+
+    async def scenario():
+        await asyncio.gather(*(recalled.read(**said) for _ in range(3)))
+        assert counts() == (3, 3, {}, 0) and len(recalled.asked) == 3, "the first replies wait, and no other one is asked"
+        for (began, ended), (later, _) in zip(spans, spans[1:], strict=False):
+            assert later - ended >= read_door_ingress.MAP_PAUSE * (ended - began), "the worker rests ten times as long"
+        waiting = asyncio.create_task(recalled.read(**said))
+        await asyncio.sleep(0)
+        recalled.upstream.advertise(None)
+        await waiting
+        assert counts()[:3] == (3, 3, {"worker_behind": 1})
+
+    recalled.answers(LATER)
+    recalled.again, recalled.meanwhile = (200, LATER), meanwhile
+    asyncio.run(scenario())
+
+
+def test_a_recall_that_waits_for_its_turn_holds_up_no_other_read(recalled, monkeypatch):
+    """Catches a page whose second read stands behind the pause of the recalls."""
+    monkeypatch.setattr(DOOR, "shadowed", read_door.Routes(
+        {"recall_context": "activate_context", "read_page": "read_memory"}))
+    recalled.upstream.advertise(None, DOOR.shadowed)
+    recalled.answer = lambda attempt: mcp(RECALL if "recall_context" in str(recalled.asked[-1]) else REPLY)
+
+    async def scenario():
+        recalled.upstream._next_recall = time.monotonic() + 0.3
+        await asyncio.gather(
+            recalled.read(reply=mcp({**RECALL, "save_notice": ONE_FAILED}), tool="recall_context"),
+            recalled.read(reply=mcp({**REPLY, "save_notice": ONE_FAILED})))
+
+    asyncio.run(scenario())
+    assert [header[1].split()[1] for (header,) in recalled.repeats] == [b"again", b"anew"]
 
 
 def test_the_second_reads_run_one_at_a_time(halves, monkeypatch):
@@ -1151,14 +1292,20 @@ def test_the_canarys_reads_are_compared_and_never_counted_as_the_owners(halves):
 
 
 def test_no_copy_goes_out_while_the_door_is_away_or_full(halves):
+    """Catches a comparison that no read gets any more while the recalls after a save wait for their turn."""
+    def full_of(command):
+        halves.upstream._copies.clear()
+        halves.upstream._copies.update(
+            {asyncio.create_task(asyncio.sleep(0)): command for _ in range(read_door_ingress.COPIES)})
+
     async def scenario():
         halves.upstream.advertise(None, None)
         assert await halves.read() == "door_not_ready"
         halves.upstream.advertise(None, DOOR.shadowed)
-        halves.upstream._copies.update(asyncio.create_task(asyncio.sleep(0)) for _ in range(read_door_ingress.COPIES))
-        assert await halves.read() == "slots"
-        halves.upstream._copies.clear()
-        await halves.read()
+        full_of("read_memory")
+        assert await halves.read() == "slots" and halves.upstream._unseen(read_door.RECALL) is None
+        full_of(read_door.RECALL)
+        assert halves.upstream._unseen(read_door.RECALL) == "slots" and await halves.read() is None
 
     asyncio.run(scenario())
     assert {why: part["count"] for why, part in halves.counted()["handed_back"].items()} == {"door_not_ready": 1, "slots": 1}

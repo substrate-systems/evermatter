@@ -45,7 +45,7 @@ def _fill(root: Path) -> None:
         store = CollectionWriter(root, handle)
         for ledger, cited, make in (
             (day.TAB, day.MARA, lambda n: {"amount": None if n % 100 == 7 else n % 97 - 40, "status": ("settled", "provisional")[n % 3 == 0],
-                                           "day": f"20{20 + n % 7}-{1 + n % 12:02}-{1 + n % 28:02}", "note": f"entry {n}"}),
+                                           "day": f"20{20 + n % 7}-{1 + n % 12:02}-{1 + n % 28:02}", "to": f"entry {n}"}),
             (day.SLIPS, day.IVEL, lambda n: {"share": ((n % 9700) - 4000) / 100, "paid": n % 3 == 0,
                                              "at": f"20{20 + n % 7}-{1 + n % 12:02}-{1 + n % 28:02}T10:00:00Z"}),
         ):

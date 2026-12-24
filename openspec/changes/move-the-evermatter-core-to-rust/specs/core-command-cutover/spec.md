@@ -215,7 +215,7 @@ The shadow's status SHALL name every reason that forbids a command's switch, and
 
 ### Requirement: A commit between two reads is no difference
 
-When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same holds when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
+When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. A change of the person's settings, or of the rules of what a caller may see, SHALL count as a change of the store. The same holds when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
 
 #### Scenario: The store changes between the two reads
 
@@ -223,6 +223,12 @@ When the two replies differ and the store changed between the two reads, both SH
 - **THEN** both read once more, and the read counts once, by the second result
 - **AND** a read whose store changed again counts as not compared
 - **AND** a difference in what a caller may see counts in either case
+
+#### Scenario: The person changes the level between the two reads
+
+- **GIVEN** a recall that the core served, and whose reply waits for Python's second answer
+- **WHEN** the person changes the level or an access rule before Python gives that answer, and the two replies differ in what a page says
+- **THEN** the pair counts as not compared, and the core goes on answering the command
 
 ### Requirement: A recall that Python answered under other conditions is no measure of the core
 
@@ -245,7 +251,7 @@ Each reason SHALL excuse only the fields that it explains. Every other field of 
 #### Scenario: Python cannot quote from a linked page
 
 - **GIVEN** a recall that Python answered while it had no current list of the vault's titles
-- **WHEN** the core's reply quotes a line behind a link that Python's reply only names, and another field differs too
+- **WHEN** the core's reply quotes a line behind a link that Python's reply only names, or behind which it quotes another line, and another field differs too
 - **THEN** the quote is excused, and the other field counts as different
 
 #### Scenario: A short reply differs with nothing to tell
@@ -255,11 +261,13 @@ Each reason SHALL excuse only the fields that it explains. Every other field of 
 
 ### Requirement: A recall that Python answered from an earlier map is judged by a second answer
 
-After a save, Python serves the map that it built before until its next one is ready, while the core reads the store as it stands. When the two replies to a recall differ and Python's own read says that it served such a map, the shadow SHALL ask Python for the same recall once more without that map, and SHALL compare the core's first reply with that answer. No field is excused there: the second pair SHALL count by the rules of any other pair. Nothing that the core says about itself SHALL start that second read. When a commit came since the core's reply, both SHALL read once more.
+After a save, Python serves the map that it built before until its next one is ready, while the core reads the store as it stands. When the two replies to a recall differ and Python's own read says that it served such a map, the shadow SHALL ask Python for the same recall once more without that map, and SHALL compare the core's first reply with that answer. No field is excused there: the second pair SHALL count by the rules of any other pair. Nothing that the core says about itself SHALL start that second read. When the store changed since the core's reply, both SHALL read once more. When the core's first reply is no longer there, because of such a change or a restart, an equal second pair SHALL count as not compared, by a reason of its own, and one that differs SHALL count as different.
 
-Until Python has answered, the difference SHALL neither confirm nor clear a wrong reply. When Python cannot answer without the earlier map, the pair SHALL count as not compared, by a reason of its own. A page that the core's reply names, that Python's reply does not name, and that the release step did not let go SHALL count at once as a difference in what a caller may see.
+The notice of failed saves SHALL be judged apart from the rest. When the first two replies differ in it, the core SHALL answer once more for that notice alone, and its first reply SHALL still be the one that is compared in all else.
 
-The second reads SHALL run after the caller has its reply, and one at a time. They SHALL leave the maps that Python holds and builds for its callers as they were.
+Until Python has answered, the difference SHALL neither confirm nor clear a wrong reply. When Python cannot answer without the earlier map, the pair SHALL count as not compared, by a reason of its own. A page that the core's reply names, that Python's reply does not name, and that the release step did not let go SHALL count at once as a difference in what a caller may see. A name in the reply is of no page only when the reply itself shows that: the map and its parts by topic, an entry for a project without the path of a page, and a value in a row of a released collection that is not spelled as a reference or a path of a page. Any other name SHALL count as a page.
+
+The second reads SHALL run after the caller has its reply, and one at a time. Between two of them for recalls that the core did not serve there SHALL be a pause that grows with the time that Python took. A recall that comes within the pause SHALL wait for its turn and SHALL then be compared, and SHALL NOT hold up the second read of another command, or take the place of a copy of one. The second reads SHALL leave the maps that Python holds and builds for its callers as they were.
 
 #### Scenario: A page was saved after the map was built
 
@@ -273,11 +281,35 @@ The second reads SHALL run after the caller has its reply, and one at a time. Th
 - **WHEN** the core answers from an older state that it calls current, leaves out a live page, or states a wrong current state
 - **THEN** the read counts as different, also when the core would answer right if it were asked again
 
+#### Scenario: A wrong recall also differs in its notice of failed saves
+
+- **GIVEN** Python still serves an earlier map
+- **WHEN** the core's first reply is wrong and lacks the notice, and its second reply is right in both
+- **THEN** the read counts as different for what the first reply said, and not for its notice
+
+#### Scenario: Many recalls follow a save
+
+- **GIVEN** Python still serves an earlier map, and answered one recall of the comparison without it a moment ago
+- **WHEN** the next recall that the core did not serve differs from Python's
+- **THEN** Python is asked again only after the pause, and the core's first reply is compared with that answer
+
+#### Scenario: The reply names a project without a page
+
+- **GIVEN** Python still serves an earlier map
+- **WHEN** only the core's reply names a project, and its entry shows no path
+- **THEN** the pair waits for Python's second answer
+
 #### Scenario: The release step did not let the page go
 
 - **GIVEN** Python still serves an earlier map
 - **WHEN** the core's reply names a page that the release step did not let go
 - **THEN** the pair counts at once as a difference in what a caller may see
+
+#### Scenario: The core restarts while a recall waits for its turn
+
+- **GIVEN** Python answered a recall from an earlier map, and the core's reply differed
+- **WHEN** the core restarts before Python's second answer, and the second replies of both are equal
+- **THEN** the read counts as not compared, by a reason of its own
 
 #### Scenario: Python has no time for another map
 
