@@ -1,68 +1,74 @@
 ## Context
 
-A connector recall has three steps. The engine compiles a packet. The release rules filter it. `fitted_recall` then turns it into the reply and cuts it to the caller's `max_chars`, 6,000 characters when the caller names no size.
+A connector recall has three steps. The engine compiles a packet. The release rules filter it. `fitted_recall` then cuts the reply to the caller's `max_chars`, 6,000 characters when the caller names no size.
 
-- The engine reads up to 2,400 characters of profiles, 1,200 for one domain.
-- The fit takes the whole block away when the reply is still too long. The notices, the agenda and the saving policy fill much of the same room.
-- The engine leaves a profile out when the conversation's token says that it was delivered.
-- `compile_session_profile` already reads the whole profile of a product, applies the release rules and counts what it could not show. It starts from a folder or a repository. A chat app has neither.
+- The engine serves up to `domain_profile_max_chars` (1,200) of one profile and `profiles_max_chars` (2,400) of all profiles. Python sends both numbers with each request.
+- The packet already holds the profiles beside `max_chars`. The fit then counts them again, and takes the block away early.
+- The continuity token holds the generation of each profile that the reply served. A generation is a digest of the served lines and their count. A profile that the token holds comes back as `unchanged`, without lines.
 
 ## Goals / Non-Goals
 
-**Goals:** every goal of the product reaches an assistant that has only the connector, in the first reply that is about this product. The skills are known by name.
+**Goals:** every goal of the product that a message is about reaches an assistant that has only the connector, at its first default recall about that product. The assistant knows the names of the person's skills.
 
-**Non-goals:** the profile before the first recall (no client without hooks offers a moment for it). A larger profile than the ceiling of the session start. A change of the engine.
+**Non-goals:** the profile before the first recall, because no client without hooks offers a moment for it. Which products a message is about. A change in the engine's code.
 
 ## Decisions
 
-### 1. The connector's last step adds it
+### 1. The engine serves the whole profile, with a budget of the request
 
-`fitted_recall` completes the block after the engine and after the release, in the same read snapshot. The engine keeps deciding which products a message is about, in which order, and whether the conversation holds them already. So the packet and its token stay byte for byte, whichever engine compiled them.
+A default connector recall sends one larger number as both budgets: the new vault setting `connector_profiles_max_chars`, 12,000 by default and at most 16,000. It is higher than the 8,000 of a session start because the engine counts the reference of each line too. When the setting is lower than the vault's ordinary budgets, those hold. A vault that switched its profiles off with a budget of 0 stays without them.
 
-**Alternative:** larger budgets in the engine. They would grow every reply for every client, the fit would still cut the block, and an engine that is being ported would change under the port.
+So one place decides which lines are served, released, counted and recorded:
 
-### 2. Every line of the first product, the others as before
+- A second product that no longer fits is named, not recorded, and comes whole when a later message is about it.
+- An edit anywhere in the profile changes its generation, so the profile is sent again.
+- The release rules judge each line as before, and the read process has the record of each line that its last check needs.
 
-The step takes the first product of the released block and reads its whole profile with the function of the session start, given the domain instead of a folder. The ceiling is the same, `SESSION_PROFILE_MAX_CHARS`, and so is the sentence that counts what does not fit. Other products and parent domains stay as the engine served them.
+**Alternative:** complete the profile after the engine. It was designed first and rejected. The token would call the short form delivered, so a second product and an edit past the cut would never arrive. The added lines would also need a second release and a second read.
 
-### 3. It stands beside the caller's size
+**Alternative:** raise the two ordinary budgets. Every client would get longer packets, also the ones whose session start already showed the profile.
 
-The whole profile does not take room from what the message reached, and it is not cut by the fit. The reply can therefore be longer than `max_chars`, at most by the ceiling, once for each product in a conversation. The description of `max_chars` says so in a few words. A caller that asks for less than the default gets no completion, because it asked for a small reply on purpose. Its block says how many lines are missing.
+### 2. Only default recalls
 
-### 4. A failure leaves the shorter profile
+Full detail, the CLI, REST and the hooks keep the ordinary budgets. So does a caller that asks for less than the default size: it gets the shorter profile, and the fit may cut it. The generation of a shorter form differs from that of the whole one, so a later default recall sends the whole profile.
 
-When the whole profile cannot be read, or time runs out, the reply keeps what the engine served, with its count of missing lines. A recall never fails for this and waits no longer than its own deadline.
+### 3. Profiles stand beside the size
 
-### 5. The release rules decide on every added line
+The fit no longer counts or cuts the profiles of a default recall. Their own budget bounds them. The packet already works this way, and now the reply does too. The text of `max_chars` in the tool says it in a few words. The whole reply can then be as long as `max_chars` and the profiles together. In JSON the profiles take more characters than the budget counts, up to about one and a half times.
 
-The added lines pass the same guard as at a session start, for the same caller, before the reply leaves. A line that the caller may not see is neither shown nor counted.
+### 4. The missing count travels
 
-### 6. Delivered means shown
+The connector's short form drops the count of lines that a profile left out. It keeps that count when it is not 0, so the assistant can say that goals are missing and read the page.
 
-The delivery record is written from the reply after the fit. When the fit takes the block away or the completion fails, the record says so, and the next recall brings it again.
+### 5. Skills by name
 
-### 7. Skills by name
+When the reply describes only some skills, it names the others, up to 600 characters, beside the size as well, and counts what is left. The names come from the packet. A name works in place of a ref in `read_page`. Collections stay a count.
 
-When the fit has to cut the skills, it keeps their names, up to 600 characters, and counts the names that it leaves out. A name works in place of a ref in `read_page`. Collections are only counted.
+### 6. A client that does not send the token back
 
-### 8. A client with hooks
+The server knows what a conversation holds only from the token. Some clients do not return it. They then get the whole profile with each recall about the product, as they get the shorter one today. That costs tokens and no time, and it is never wrong. The tool's description already asks for the token.
 
-Its session already holds the profile from the start. An assistant there that also calls `recall_context` gets it a second time, once for each product. The request carries nothing that tells the two apart. The cost is accepted: a goal shown twice costs room once, and a goal never shown costs the answer.
+A client with hooks has the profile from its session start and gets it once more from its first own recall. The request carries nothing that tells the two apart.
 
-### 9. A read door in front of the service
+### 7. Proof
 
-A recall can be answered by a separate read process with an engine in another language. That process releases a reply only after it compared the access rules again for the pages that the engine named. The completion would add pages that the engine did not name. So the read process hands this one recall to the service: the first about a product whose profile is cut, once for each product in a conversation. Every other recall stays there.
+Free tests, on both engines where recall has two:
 
-**Alternatives:** the same completion inside the read process, with its pages in the second comparison. It is faster, and it can follow without a change of the contract. The whole profile in the engine: the same rules in two languages, for a step that reads what one language already prepared.
+- A profile longer than the ordinary budget arrives whole at the default size, also when save notices fill much of the reply.
+- Two products in one message, then a message about the second alone: its whole profile arrives.
+- An edited last line arrives with the next recall.
+- A small recall first, then a default one: the whole profile arrives.
+- No token: each recall holds the profile.
+- A restricted caller sees no trace of a withheld line.
+- Full detail, REST and hook packets are unchanged, byte for byte.
+- More skills than fit: every name up to the bound, and a count.
 
-### 10. Proof
+A real assistant with the connector alone, on a made-up product whose deciding goal stands last: three runs. The answer must weigh that goal in each. No run without the change is needed: the old reply cannot hold the line, which a free test shows.
 
-- Tests: a profile longer than the engine's budget arrives whole; a small `max_chars` keeps the short one; a restricted caller sees no trace of a withheld line; a failed read keeps the short one; a second recall does not repeat it; the engine's packet is the same bytes with and without the step.
-- A real assistant with the connector only, on a made-up product whose deciding goal lies past the old cut: three runs with the change and three without. It ships when the answer weighs that goal in three of three with it.
-- The time that the step adds to a recall is measured on a large store. It must stay below a tenth of the recall's own deadline.
+The time of a recall with a whole profile is compared with the shorter one on a large store. It must stay within the noise of repeated runs, because no read is added.
 
 ## Risks / Trade-offs
 
-- **A longer first reply.** At most the ceiling, once for each product.
-- **The deciding goal can lie past the ceiling.** The count says so, and names the page.
-- **Two readings of one page.** Both run in one snapshot, so they agree.
+- **Longer replies.** Bounded by the setting, and an owner can lower it.
+- **A chat app may cut a long reply on its side.** The profiles stand where the reply's lead stands, before the long lists. After the release one recall in a chat app is read back.
+- **A weakly related product may also arrive whole.** The strongest comes first, and the budget ends the list.

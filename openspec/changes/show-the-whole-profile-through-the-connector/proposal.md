@@ -1,23 +1,27 @@
 ## Why
 
-An assistant should know every standing goal of the product that a person works on. Clients with session hooks get the whole profile when a session starts. A client that has only the connector, such as a chat app or a phone, gets the profile from its first recall. That profile is cut twice: once to its own budget, and again when the reply is fitted to its size. A goal that is cut is a goal that the assistant does not weigh.
+An assistant should know every standing goal of the product that a person works on. Clients with session hooks get the whole profile when a session starts. A client that has only the connector, such as a chat app or a phone, gets the profile from its first recall, and that profile is cut twice: once to a small budget, and again when the reply is fitted to its size. A goal that is cut is a goal that the assistant does not weigh.
 
-The same reply also cuts the list of the person's own skills. The assistant then does not know that a skill exists.
+The same reply also cuts the list of the person's own skills down to a count. The assistant then does not know that a skill exists.
 
 ## What Changes
 
-- When a recall reply brings the profile of the product that the message is about, it brings every line of it, beside the size that the caller asked for.
-- When the reply has no room for the skills' descriptions, it still names the skills.
-- Nothing else in the reply changes, and a later recall of the same conversation does not repeat the profile.
+- A default connector recall asks the engine for whole profiles, through a budget of its own.
+- The profiles stand beside the size that the caller asked for, and the fit no longer takes them away.
+- A profile that is still cut says how many lines are missing.
+- When the skills' descriptions do not fit, the reply names the skills.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `domain-profiles`: a connector's recall reply holds the whole profile of the first product.
+- `domain-profiles`: a default connector recall has its own profile budget.
+- `context-activation`: profiles and skill names stand beside the caller's size.
+- `vault-skills`: a short reply names the skills that it does not describe.
 
 ## Impact
 
-- `src/evermatter/command_surface.py` (`fitted_recall`), `recall_fit.py`, `domain_profiles.py`, `governance/egress.py`.
-- No tool, argument or stored data changes. The engine's packet stays as it is, so an engine in another language needs no change.
+- `activation_conventions.py` and its shipped file, `domain_profiles.py`, `command_surface.py`, `recall_fit.py`, `recall_summary.py`, and the settings that Python sends to the read engine (`read_engine_recall_units.py`).
+- The engine's code does not change: its profile budgets already come with each request.
+- `read_engine_recall_units.py` comes with the change that serves recall from the read engine, so this change is built on top of that one.
 - Task 6.4 of `print-the-whole-profile-at-session-start` ends with this change.
