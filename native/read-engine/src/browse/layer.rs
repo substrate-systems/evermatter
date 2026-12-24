@@ -1027,19 +1027,19 @@ mod tests {
     /// compares many more with Python itself.
     #[test]
     fn a_header_is_written_as_python_writes_it() {
-        let written = |text: &str| line("k", &J::from_compact(text).expect("a value"));
+        let written = |text: &str| line("key", &J::from_compact(text).expect("a value"));
         for (value, wanted) in [
-            ("null", "k:"),
-            ("true", "k: true"),
-            ("1.5", "k: 1.5"),
-            ("\"plain words\"", "k: plain words"),
-            ("\"yes\"", "k: \"yes\""),
-            ("\"1998-05-04\"", "k: \"1998-05-04\""),
-            ("\"a: b\"", "k: \"a: b\""),
-            ("[]", "k: []"),
-            ("[1,\"b\",true]", "k: [\"1\", b, \"True\"]"),
-            ("{\"b\":{},\"a\":[1,{\"x\":null,\"y\":[]},[2,3]]}", "k:\n  b: {}\n  a:\n  - 1\n  - x: null\n    y: []\n  - - 2\n    - 3"),
-            ("{\"a\":\" · \",\"b\":\"- \",\"c\":\"it's\",\"d\":\"12\"}", "k:\n  a: \" \\xB7 \"\n  b: '- '\n  c: it's\n  d: '12'"),
+            ("null", "key:"),
+            ("true", "key: true"),
+            ("1.5", "key: 1.5"),
+            ("\"plain words\"", "key: plain words"),
+            ("\"yes\"", "key: \"yes\""),
+            ("\"1998-05-04\"", "key: \"1998-05-04\""),
+            ("\"a: b\"", "key: \"a: b\""),
+            ("[]", "key: []"),
+            ("[1,\"b\",true]", "key: [\"1\", b, \"True\"]"),
+            ("{\"b\":{},\"ab\":[1,{\"x\":null,\"y\":[]},[2,3]]}", "key:\n  b: {}\n  ab:\n  - 1\n  - x: null\n    y: []\n  - - 2\n    - 3"),
+            ("{\"a\":\" · \",\"b\":\"- \",\"c\":\"it's\",\"d\":\"12\"}", "key:\n  a: \" \\xB7 \"\n  b: '- '\n  c: it's\n  d: '12'"),
         ] {
             assert_eq!(written(value).as_deref(), Some(wanted), "{value}");
         }

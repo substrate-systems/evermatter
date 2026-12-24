@@ -3898,7 +3898,7 @@ class EpistemicGraphIndex:
         return store_mode.store_mode_for_reads(self.vault_root) or self.path.exists()
 
     def available(self, *, reader: Callable[[str], bool] | None = None) -> bool:
-        """Whether the graph can answer; `reader` is a restricted caller's view (`_open_read_snapshot`)."""
+        """Whether the graph can answer. `reader` says which pages a restricted caller may see."""
         conn = self._open_read_snapshot(reader=reader)
         if conn is None:
             return False
