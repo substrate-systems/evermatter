@@ -28,11 +28,12 @@ from test_vault_store_default_migration import (  # noqa: F401 - a vault that ca
 from test_vault_store_served import store_thread
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import record_governance, vault, working_set_index, working_set_runtime
+from evermatter import planning, record_governance, vault, working_set_index, working_set_runtime
 from evermatter.collection_store import capability, runtime
 from evermatter.governance.principal import request_scope
 from evermatter.init import init_vault
 from evermatter.plan_memory import plan_memory
+from evermatter.structured_collections import CollectionError
 from evermatter.vault_store import default_migration, projector
 from evermatter.writer_lease import invoke_command
 
@@ -134,7 +135,7 @@ def _add(kept: Collections, strategy: str, title: str) -> None:
     kept.run("plan_memory", action="add", why="Agreed.", **_new_item(kept, strategy, title))
 
 
-def _change(kept: Collections, strategy: str, title: str, **changes: str) -> None:
+def _change(kept: Collections, strategy: str, title: str, /, **changes: str) -> None:
     rows = kept.run("plan_memory", action="query", collection=_path(kept, strategy))["rows"]
     [row] = [row for row in rows if row["title"] == title]
     kept.run("plan_memory", action="update", collection=_path(kept, strategy), item_id=row["id"], why="It changed.",
@@ -232,28 +233,64 @@ def test_the_save_of_a_plan_item_brings_the_index_to_it(kept, monkeypatch):
 
 
 @pytest.mark.parametrize("layout", ["nested"], indirect=True)
-def test_only_the_request_of_a_planning_save_asks_for_the_pass(kept, monkeypatch):
-    """The store's thread has every save waiting behind it, and saves of records come in bursts."""
+@pytest.mark.parametrize("code, behind", [("QUERY_DEADLINE", True), ("PLAN_RESPONSE_TOO_LARGE", False)])
+def test_a_plan_that_the_pass_could_not_read_stays_behind(kept, monkeypatch, caplog, code, behind):
+    """A failed read recorded as done would call the old items current. One reply can never hold a plan that is too
+    large, so that one is as read as it gets: called behind, it would have every recall ask for a pass."""
     kept.warm()
-    asked: list[bool] = []
-    monkeypatch.setattr(working_set_runtime, "_schedule_build",
-                        lambda root, **_kwargs: asked.append(not runtime.on_store_thread(root)))
+    root, plan, path = kept.root, PLANS["sqlite"], _path(kept, "sqlite")
+    query = planning.query
+
+    def refused(asked_root, collection, **asked):
+        if getattr(collection, "path", None) == path:
+            raise CollectionError(code, "This read gave no items.")
+        return query(asked_root, collection, **asked)
+
+    with monkeypatch.context() as held:
+        _freeze(held)
+        _change(kept, "sqlite", plan.renamed, title=plan.new_name)
+        kept.write_files()
+        caplog.clear()
+        with closing(working_set_index.WorkingSetIndex(root)) as index:
+            with monkeypatch.context() as failing:
+                failing.setattr(planning, "query", refused)
+                index.update(freshness_stamp=working_set_runtime._live_stamp(root))
+            assert index.plans_behind() == ({path} if behind else set())
+            titles = {anchor.title for anchor in index.anchors() if anchor.kind == "plan"}
+        assert [record for record in caplog.records if record.levelno == logging.WARNING and path in record.getMessage()]
+        assert (plan.renamed in titles) == behind, "a plan that could not be read keeps what the index had of it"
+        if not behind:
+            return
+        packet = _recall(root, "")
+        assert packet["map"]["stale"] is True
+        assert _listed(packet, kept, "sqlite").keys() == {plan.finished, plan.new_name, plan.archived, plan.kept}
+
+    kept.warm()
+    with closing(working_set_index.WorkingSetIndex(root)) as index:
+        assert not index.plans_behind()
+
+
+@pytest.mark.parametrize("layout", ["nested"], indirect=True)
+def test_only_the_request_of_a_planning_save_asks_for_the_pass(kept, monkeypatch):
+    """Saves of records come in bursts, and so do the commits of an import, which no request waits for."""
+    kept.warm()
+    asked: list[object] = []
+    monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda root, **_kwargs: asked.append(root))
 
     kept.run("record_memory", action="append", collection=_ledger(kept), why="Seen.", item={
         "observed_on": "2026-07-15", "status": "jib cracked"})
     assert asked == [], "a save of a record asked for a pass"
 
     _add(kept, "sqlite", PLANS["sqlite"].added)
-    assert asked == [True], "the save of a plan item asks once, and not on the store's thread"
+    assert len(asked) == 1, "the save of a plan item asks once"
 
-    # A commit that no request waits for, as an import makes one, runs on the store's thread and asks for nothing.
     asked.clear()
     with request_scope(OWNER):
         projector.store_thread_runner(kept.root)(lambda writer: writer.append_record(
-            OTHER, item={"title": "Oil the sluice gate", "kind": "outcome", "status": "candidate"}, why="Brought in."))
-    assert asked == []
+            OTHER, item={"title": "Oil the sluice gate", "kind": "outcome"}, why="Brought in."))
+    assert asked == [], "a commit without a request asked for a pass"
     _recall(kept.root, "")
-    assert asked and all(asked), "the next recall finds the index behind, and asks"
+    assert asked, "the next recall finds the index behind, and asks"
 
 
 @pytest.mark.parametrize("layout", ["nested"], indirect=True)

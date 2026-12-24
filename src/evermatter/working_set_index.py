@@ -1932,7 +1932,9 @@ def _collection_candidates(
     published. A store that is rolled back serves no collection, so its
     collections leave recall, as they do without a store. Whenever a build
     could not read collections that a store owns, it says so (`_note_store_unread`),
-    and the first request after a writer is admitted builds again.
+    and the first request after a writer is admitted builds again. A Planning
+    collection of the store whose own query failed keeps its anchors too, and
+    is noted (`_note_plans_failed`), so it stays one that the index is behind.
     """
     from .cli_ops import OpError
     from .collection_store import capability
@@ -1961,17 +1963,23 @@ def _collection_candidates(
     unread = bool(unreachable) and not capability.records_summary_disabled(Path(vault_root))
     records: list[_Candidate] = []
     plans: list[_Candidate] = []
+    failed: list[str] = []
     for manifest, rel, stored in discovered:
         profile = str(getattr(manifest, "semantic_profile", "") or "")
         if profile == "records":
             records.append(_collection_candidate(manifest, rel, stored or _source_signature(Path(vault_root) / rel)))
         elif profile == "planning":
             if stored is None:
-                plans.extend(_planning_candidates(vault_root, manifest, rel))
+                plans.extend(_planning_candidates(vault_root, manifest, rel) or ())
                 continue
             try:
-                plans.extend(store_runtime.read_served(
-                    vault_root, functools.partial(_planning_candidates, vault_root, manifest, rel)))
+                found = store_runtime.read_served(
+                    vault_root, functools.partial(_planning_candidates, vault_root, manifest, rel))
+                if found is None:
+                    carry.append(rel)
+                    failed.append(rel)
+                else:
+                    plans.extend(found)
             except (CollectionStoreError, OpError):
                 log.debug("activation index: a store Planning collection could not be read now", exc_info=True)
                 carry.append(rel)
@@ -1979,6 +1987,7 @@ def _collection_candidates(
     for candidate in carried(carry) if carried is not None and carry else ():
         (records if candidate.kind == "collection" else plans).append(candidate)
     _note_store_unread(unread)
+    _note_plans_failed(failed)
     return records, plans
 
 
@@ -2022,7 +2031,8 @@ def _held_store_manifests(vault_root: Path, paths: Collection[str]) -> tuple[Any
     return found if {str(manifest.path) for manifest in found} == set(paths) else None
 
 
-def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Candidate]:
+def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Candidate] | None:
+    """The anchors of one Planning collection's active items, or None when they could not be read."""
     from . import planning, planning_values
 
     try:
@@ -2032,9 +2042,13 @@ def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Can
             lifecycle="active",
             limit=MAX_PLAN_ITEMS,
         )
-    except Exception:  # noqa: BLE001 - a planning lane that cannot read costs its anchors only
-        log.debug("activation index: planning query failed for %s", rel, exc_info=True)
-        return []
+    except Exception as error:  # noqa: BLE001 - a planning lane that cannot read costs its anchors only
+        if getattr(error, "code", "") == "PLAN_RESPONSE_TOO_LARGE":
+            # No later pass reads it either, so it must not count as behind: each recall would ask for a pass.
+            log.warning("activation index: %s has more than one reply holds, so recall names no item of it", rel)
+            return []
+        log.warning("activation index: planning query failed for %s", rel, exc_info=True)
+        return None
     rows = result.get("rows") if isinstance(result, Mapping) else None
     if not isinstance(rows, list):
         return []
@@ -2619,6 +2633,8 @@ class _Discovery:
     store_unread: bool = False
     #: `record_governance.stored_plan_heads` from before the update read any collection, or None when it is unknown.
     plan_heads: Mapping[str, str] | None = None
+    #: The Planning collections of the store whose items it could not read, by manifest path.
+    plans_failed: tuple[str, ...] = ()
 
 
 #: THIS update's discovery. A box like `_PENDING_MANIFESTS` and for the same reason.
@@ -2630,6 +2646,13 @@ def _note_store_unread(unread: bool) -> None:
     found = _DISCOVERY.get()
     if found is not None:
         found.store_unread = unread
+
+
+def _note_plans_failed(paths: Sequence[str]) -> None:
+    """Hold the Planning collections whose items this update could not read until its write records it."""
+    found = _DISCOVERY.get()
+    if found is not None:
+        found.plans_failed = tuple(paths)
 
 
 def _note_discovered_manifests(manifests: Sequence[Any] | None) -> None:
@@ -2695,15 +2718,21 @@ _AnchorRows = tuple[frozenset[Any], ...]
 def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
     """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`), and the
     state of each Planning collection that it read (`plans_behind`). A build that missed some carried the rows of
-    before, so the states of before stand too."""
+    before, so the states of before stand too. So does the state of one whose items could not be read."""
     if found.store_unread:
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('store_unread', '1')")
         return
     conn.execute("DELETE FROM index_meta WHERE key = 'store_unread'")
     if found.plan_heads is not None:
+        heads = dict(found.plan_heads)
+        if found.plans_failed:
+            row = conn.execute("SELECT value FROM index_meta WHERE key = 'plan_heads'").fetchone()
+            before = json.loads(row[0]) if row else {}
+            heads = {path: head for path, head in heads.items() if path not in found.plans_failed}
+            heads |= {path: before[path] for path in found.plans_failed if path in before}
         conn.execute(
             "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('plan_heads', ?)",
-            (json.dumps(dict(found.plan_heads), sort_keys=True),),
+            (json.dumps(heads, sort_keys=True),),
         )
 
 
