@@ -2997,10 +2997,11 @@ def test_provenance_compiles_alias_patterns_once_per_strip(
     original_compile = bridges.re.compile
     calls = 0
 
-    def counting_compile(*args, **kwargs):
+    def counting_compile(pattern, *args, **kwargs):
+        # `re` is the module of the whole process: other code can compile a pattern of its own meanwhile.
         nonlocal calls
-        calls += 1
-        return original_compile(*args, **kwargs)
+        calls += str(pattern).startswith(r"(?<!\w)")
+        return original_compile(pattern, *args, **kwargs)
 
     monkeypatch.setattr(bridges.re, "compile", counting_compile)
 
