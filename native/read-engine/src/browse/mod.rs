@@ -4,6 +4,7 @@
 //! (`commands.op_browse_memory`). The names, the limits and the layout come in `state.browse`, and whatever Python
 //! may answer in another way, or as an error, leaves the request to Python.
 
+mod layer;
 mod list;
 mod overview;
 mod walk;
@@ -20,6 +21,7 @@ use crate::protocol::{Reason, Record, Reply, Request, Status};
 use crate::read;
 use crate::store::{Window, STORE_FILE};
 use crate::yaml;
+use layer::Layer;
 use walk::{Rules, Tree, UNSEEN};
 
 #[derive(Debug, Deserialize)]
@@ -89,6 +91,8 @@ struct Release {
     asks: bool,
     tables_open: bool,
     pending_key: String,
+    /// The collections of the store, while the overview asks (`ownership.current`). Null where Python cannot tell.
+    owned: Option<Vec<layer::Entry>>,
 }
 
 /// The process's own zone (`datetime.fromtimestamp`).
@@ -212,6 +216,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let control = window.control();
     let conn = window.read(Path::new(STORE_FILE))?;
     let rules = Rules::new(&admitted.state, &admitted.vault.layer_roots)?;
+    let release = &admitted.state.release;
+    let owned = release.owned.as_deref();
+    if release.asks && owned.is_none() {
+        return Err(Reason::CollectionPending);
+    }
     let vault = Vault {
         state: &admitted.state,
         conn,
@@ -219,11 +228,21 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         // Python asks for the release of each file where the store may route one.
         collections: collections(conn, &admitted.state.release.pending_key, &control)? || admitted.state.release.asks,
         rules,
+        layer: Layer::new(conn, &control, owned.unwrap_or_default())?,
     };
-    let (reply, records) = match &admitted.work {
+    if release.asks {
+        vault.layer.agrees()?;
+        match &admitted.work {
+            Work::List(args) => vault.layer.settled(&args.folder, args.recursive)?,
+            Work::Overview(args) => vault.layer.settled(&args.folder, true)?,
+        }
+    }
+    let (reply, mut records) = match &admitted.work {
         Work::List(args) => list::serve(&vault, args)?,
         Work::Overview(args) => overview::serve(&vault, args)?,
     };
+    // A file that decided a part of the reply counts, whether the reply names it or not.
+    records.extend(vault.layer.records(&records));
     // A tombstone or a policy that landed while the files were read would decide them anew.
     read::governance_inert(&admitted.vault)?;
     Ok(Reply {
@@ -273,6 +292,7 @@ struct Vault<'a> {
     conn: &'a Connection,
     tree: Tree<'a>,
     rules: Rules<'a>,
+    layer: Layer<'a>,
     collections: bool,
 }
 
@@ -389,7 +409,10 @@ impl Vault<'_> {
         }
         // Python shows a file of a collection only while its bytes are the store's current render of the collection.
         if self.collections && self.rules.layered(path)? {
-            return Err(Reason::CollectionShape);
+            if !self.state.release.asks {
+                return Err(Reason::CollectionShape);
+            }
+            self.layer.owns(path, text)?;
         }
         if let Some(text) = text {
             unclaimed(text, &self.state.names.claim)?;

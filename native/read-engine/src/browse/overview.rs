@@ -31,7 +31,7 @@ pub struct Limits {
 }
 
 pub struct Args {
-    folder: String,
+    pub folder: String,
     max_depth: i64,
     hidden: bool,
     samples: usize,

@@ -74,6 +74,28 @@ def _families() -> list[dict[str, Any]]:
     ]
 
 
+def _owned(root: Path) -> list[dict[str, Any]] | None:
+    """Each collection of the store with the paths that are its own, in the order that Python looks for an owner.
+
+    None where Python itself cannot tell, and then the engine answers nothing.
+    """
+    from .cli_ops import OpError
+    from .collection_store import authority, ownership
+
+    try:
+        proof = ownership.current(root)
+    except OpError:
+        return None
+    return [
+        {
+            "id": entry["collection_id"],
+            "admitted": entry["collection_id"] in proof.admitted,
+            "regions": [[path, tree] for path, tree in authority._owned_regions(entry)],  # noqa: SLF001
+        }
+        for entry in proof.entries
+    ]
+
+
 def browse_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
     """The configuration and the constants of one `browse_memory` call, for the caller that asks now."""
     from . import commands, kbdir, list_directory, overview, privacy_log, vault
@@ -82,6 +104,7 @@ def browse_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
 
     root = Path(vault_root)
     bound = kbdir.bound()
+    asks = egress.release_walk_filter(root) is not None
     return {
         "layout": {
             "kind": bound.layout.value,
@@ -106,10 +129,12 @@ def browse_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
             # RAW authority and the connector's ceiling both leave the caller everything.
             "whole": egress.unrestricted_content_access(root, principal.effective_principal()),
             # Whether the overview asks for the release of each file, as it does beside a collection in the store.
-            "asks": egress.release_walk_filter(root) is not None,
+            "asks": asks,
             # No registry is bound, so each registry table is its caller's to read (`contract.raw_registry_refusal`).
             "tables_open": connector_boundary.read_requirement(root) is None,
             "pending_key": authority.PENDING_CREATE,
+            # The files of a collection are counted by what the store holds, which only its owners' paths tell apart.
+            "owned": _owned(root) if asks else [],
         },
         # Such a process hides further names (`privacy_log.is_reserved_hosted_vault_path`).
         "private_names": privacy_log.content_private_logging_enabled(),

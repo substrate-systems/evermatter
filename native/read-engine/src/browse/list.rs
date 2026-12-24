@@ -30,8 +30,8 @@ fn sort_key(kind: Kind, path: &str) -> Result<Key, Reason> {
 }
 
 pub struct Args {
-    folder: String,
-    recursive: bool,
+    pub folder: String,
+    pub recursive: bool,
     hidden: bool,
     limit: usize,
     after: Option<Key>,
