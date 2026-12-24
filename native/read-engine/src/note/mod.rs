@@ -74,10 +74,9 @@ const COMMAND: &str = "observe_memory";
 /// The names are the answer's fields, and a structure question's kind. Python's other steps have nothing to say here:
 /// a promotion is for a relation that the text of an Entity's page gains, and that call goes back to Python. A new
 /// file name follows a new title (`plan` keeps the title).
-const ADVICE_SKIPPED: [&str; 7] = [
+const ADVICE_SKIPPED: [&str; 6] = [
     "ownership",           // the pages that were asked are in a file beside the store
     "note_cohesion",       // so are the decisions on this question
-    "capture_sweep",       // the pause between saves is in the memory of the serving process
     "capture_scope",       // the owner's settings by domain
     "vocabulary_sync",     // the relations to review, from the graph beside the store
     "vocabulary_advisory", // topic carriers, and a tag with a more used form
@@ -126,7 +125,7 @@ impl Vault {
         request.agrees(inputs.hold(store)?, "a page that the state was read from changed since")?;
         let mut rules: Rules = request.stated("note")?;
         rules.routing.words.unicode = Some(inputs.versions.unicode);
-        request.agrees(rules.is_sound, "the vault's vocabularies have findings, or kinds, labels or traits of their own")?;
+        request.agrees(rules.is_sound, "the vault's vocabularies have errors, or kinds, labels or traits of their own")?;
         request.agrees(!rules.has_contracts, "the vault has contracts of its own")?;
         request.agrees(rules.routing.fits(store)?, "the store's collections are not the ones of the state")?;
         require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
@@ -310,6 +309,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         relations,
         has_judged: false,
         warnings: &linked.warnings,
+        advice: &[],
     };
     let (vault, held, before, after) = (&vault, &held, &before, &after);
     let sides = Sides { request, store, vault, held, before, after, note };
@@ -330,12 +330,14 @@ fn written(time: &DateTime) -> String {
 }
 
 /// What the plan leaves to the door: the advice that Python may add to the answer and that the save goes without, which
-/// is what every save of a note names and `more` of this command, and the names that `links::named_before` found.
-fn intents(more: &[&str], named_before: Option<Vec<String>>) -> Vec<J> {
+/// is what every save of a note names and `more` of this command, the note's reference, by which the reminder after the
+/// next pause names it, and the names that `links::named_before` found.
+fn intents(more: &[&str], note: &Side, named_before: Option<Vec<String>>) -> Vec<J> {
     let names = ADVICE_SKIPPED.iter().chain(more);
     let skipped = ("advice_skipped", J::Arr(names.map(|name| J::str(*name)).collect()));
     let named = named_before.map(|names| ("named_before", terminal::texts(&names)));
-    vec![J::obj([Some(skipped), named].into_iter().flatten())]
+    let own = ("page_ref", J::Str(note.reference(None)));
+    vec![J::obj([Some(skipped), Some(own), named].into_iter().flatten())]
 }
 
 /// Whether another page than `path` has this id too.

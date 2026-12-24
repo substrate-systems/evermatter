@@ -25,7 +25,7 @@ use unicode_properties::{GeneralCategoryGroup as Group, UnicodeGeneralCategory};
 use crate::citations::{self, Citations};
 use crate::evidence;
 use crate::fold;
-use crate::held::Root;
+use crate::held::{self, Root};
 use crate::json::J;
 use crate::loose::{self, Files, Title, Wanted};
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
@@ -2094,7 +2094,7 @@ fn header(
 
 /// The page's file holds the bytes that the store holds. The store writes it a moment after it saves the page.
 fn in_step(file: &Path, sha256: &str) -> bool {
-    fs::read(file).is_ok_and(|bytes| sha256::hex_digest(&bytes) == sha256)
+    held::plain(file).is_ok_and(|bytes| bytes.is_some_and(|bytes| sha256::hex_digest(&bytes) == sha256))
 }
 
 fn memory_ref(reference: Option<&str>, state: &State) -> Option<String> {
@@ -2373,6 +2373,10 @@ mod tests {
         fs::write(&file, "# Tides\n").unwrap();
         assert!(in_step(&file, &sha256::hex_digest(b"# Tides\n")));
         assert!(!in_step(&file, &sha256::hex_digest(b"# Tides, corrected\n")));
+        let link = file.with_extension("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(!in_step(&link, &sha256::hex_digest(b"# Tides\n")), "a link");
+        fs::remove_file(&link).unwrap();
         fs::remove_file(&file).unwrap();
         assert!(!in_step(&file, &sha256::hex_digest(b"# Tides\n")), "no file");
     }

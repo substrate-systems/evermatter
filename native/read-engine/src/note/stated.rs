@@ -2,7 +2,7 @@
 //! units (`semantic_contract._derive_relation_facts`). And what an answer says of each such relation of a note, its own
 //! and those of other pages to it (`qualify_relation`, `qualify_connectivity`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::Connection;
 
@@ -20,7 +20,7 @@ use crate::derive::page::{Page, STORED_MEMORY};
 use crate::derive::pyjson::{dumps, SORTED, UNICODE_COMPACT_SORTED};
 use crate::derive::resolve::{name_key, Found, Names};
 use crate::derive::unicode::strip;
-use crate::derive::units::Units;
+use crate::derive::units::{Form, Heading, Units};
 use crate::json::J;
 use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported};
 use crate::save::Refusal;
@@ -188,13 +188,16 @@ pub fn in_prose(
         let target = links_in(&note.raw).last().map_or(note.target.as_str(), |link| *link);
         rows.push(Row { line: Some(note.line), ..row(origin, label, target) });
     }
-    for unit in recognised(found, headings).into_iter().filter(|unit| !unit.relations.is_empty()) {
+    // A unit keeps only the entries of its row that say all of a relation; its heading has them as written.
+    let is_whole = |heading: &&Heading| heading.relations.iter().all(|row| row.has_colon && !row.target.is_empty());
+    let whole: HashSet<usize> = found.headings.iter().filter(is_whole).map(|heading| heading.span.line).collect();
+    for unit in recognised(found, headings) {
+        is_sound &= unit.form == Form::Compact || whole.contains(&unit.span.line);
+        if unit.relations.is_empty() {
+            continue;
+        }
         let kind = kind(unit, inputs, rules).ok_or_else(|| back(PageUnported))?;
         for entry in &unit.relations {
-            if !entry.has_colon || entry.target.is_empty() {
-                is_sound = false;
-                continue;
-            }
             let label = if entry.raw_kind.is_empty() { &entry.kind } else { &entry.raw_kind };
             rows.push(Row {
                 line: Some(entry.line),

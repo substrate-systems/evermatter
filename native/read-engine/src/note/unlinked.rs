@@ -115,6 +115,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         relations,
         has_judged: false,
         warnings: &[],
+        advice: &[],
     };
     let note = Note { rules, inputs, side: &note, units: &left };
     let sides = Sides { request, store, vault: &vault, held: &held, before: &before, after: &after, note };

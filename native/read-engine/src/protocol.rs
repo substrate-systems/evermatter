@@ -388,6 +388,8 @@ struct WireRequest {
     state: Map<String, Value>,
     #[serde(default)]
     answers: bool,
+    #[serde(default)]
+    rehearsal: bool,
 }
 
 /// One read request.
@@ -404,6 +406,8 @@ pub struct Request {
     pub state: Map<String, Value>,
     /// Whether the client answers a question that the engine asks before it replies.
     pub answers: bool,
+    /// Whether a door that starts up asks this for nobody. Then it is in no count.
+    pub rehearsal: bool,
 }
 
 /// One unit that the reply shows or gives a number for, which the door re-decides before the reply leaves (plan D4).
@@ -488,6 +492,7 @@ impl Request {
             digests: wire.digests,
             state: wire.state,
             answers: wire.answers,
+            rehearsal: wire.rehearsal,
         })
     }
 }

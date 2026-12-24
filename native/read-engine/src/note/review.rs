@@ -42,9 +42,11 @@ pub const UNREVIEWED: &str = "No link review applies to this page, so the unlink
 /// The advice to the caller of a note whose review a relation makes needless.
 const CLEANUP: &str = "cleanup_stale_review";
 
-/// `relation_review.page_fingerprint` of a text with line feeds only.
+/// `semantic_contract.review_content_fingerprint` of a text with line feeds only. A text without a line end at its end
+/// counts as one that has it.
 pub fn fingerprint(id: &str, text: &str) -> String {
-    let source = hex_digest(text.as_bytes());
+    let end = if text.ends_with('\n') { "" } else { "\n" };
+    let source = hex_digest(format!("{text}{end}").as_bytes());
     let bound = json!({"schema_version": 1, "page_identity": id, "normalized_source_hash": source});
     hex_digest(bound.to_string().as_bytes())
 }
@@ -379,6 +381,14 @@ mod tests {
 
     fn token(at: &str, id: &str, stamp: &str) -> String {
         base64url(json!({"history_at": at, "transition_id": id, "stamp": stamp, "version": 1}).to_string().as_bytes())
+    }
+
+    /// Catches a reason that is filed where Python does not look for it.
+    #[test]
+    fn a_missing_last_line_end_does_not_change_a_review() {
+        assert_eq!(fingerprint("a", "Words."), fingerprint("a", "Words.\n"));
+        assert_eq!(fingerprint("a", ""), fingerprint("a", "\n"));
+        assert_ne!(fingerprint("a", "Words.\n"), fingerprint("a", "Words.\n\n"));
     }
 
     /// Catches a preview that commits after Python would refuse it as stale, and an id that names a file elsewhere.

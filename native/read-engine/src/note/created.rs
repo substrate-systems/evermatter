@@ -141,7 +141,7 @@ impl Saved<'_> {
                 (REVIEWED_NONE, TYPED)
             }
         };
-        let findings = if signal == CONNECTIVITY { J::Arr(vec![self.note.untyped()]) } else { none() };
+        let findings = J::Arr(self.note.findings((signal == CONNECTIVITY).then_some(&self.note.rules.untyped)));
         let disposition = object(vec![
             ("kind", J::str(kind)),
             ("satisfied", J::Bool(true)),
@@ -165,7 +165,7 @@ impl Saved<'_> {
     fn feedback(&self) -> J {
         let count = |count: usize| J::Int(count as i64);
         let (cited, NamedIn { kinds, related, targets }) = (self.cited.len(), self.named_in);
-        // The type, the status and the name of a new page never spare it a link, and its tags were looked at.
+        // The type, the status and the name of a new page never spare it a link, and `draft` gives back one whose tags do.
         let is_alone = *related == [0, 0] && targets[1] == 0;
         let mut next = Vec::new();
         next.extend((!self.unresolved.is_empty()).then_some(RESOLVE));

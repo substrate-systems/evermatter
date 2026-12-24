@@ -21,8 +21,8 @@ use crate::source::Census;
 pub struct Rules {
     /// The vault's root, as an answer names it.
     pub vault: String,
-    /// Whether the registries have no fault to report, add no kind, label or trait to the shipped ones, by which this
-    /// engine reads a page, and need no approval that a save would have to bind.
+    /// Whether the registries have no fault that changes what Python saves, add no kind, label or trait to the shipped
+    /// ones, by which this engine reads a page, and need no approval that a save would have to bind.
     pub is_sound: bool,
     /// Whether the vault keeps contracts of its own for its pages.
     pub has_contracts: bool,
@@ -57,6 +57,8 @@ pub struct Rules {
     /// no more than that two pages are related.
     pub untyped: Finding,
     pub generic: Finding,
+    /// What an answer says of the registry of the relations, whatever the page states.
+    pub registry_findings: Vec<Finding>,
     /// The folder of the relation reviews, the one of the history entries, and the log.
     pub reviews: String,
     pub history: String,
@@ -179,6 +181,13 @@ pub struct Finding {
     pub remediation: String,
     pub governed_element_identity: Vec<String>,
     pub resolved_rule: Vec<String>,
+}
+
+impl Finding {
+    /// The order of the findings of one page (`semantic_contract._finding_sort_key`).
+    pub fn rank(&self) -> (&str, &[String], &[String], &str) {
+        (&self.code, &self.governed_element_identity, &self.resolved_rule, &self.detail)
+    }
 }
 
 /// How a spelling names a category.
