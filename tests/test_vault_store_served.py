@@ -3631,6 +3631,8 @@ def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_q
     The test holds the queue's lock, with a request queued and a slice just cut, so the state that a read meets
     between two turns holds still while the read looks at it. A tick that starts at that instant makes the thread
     busy and the read answer at once, so each look is repeated until it shows what its state calls for."""
+    from test_collection_store_s1_gate import _until
+
     server = runtime._server(stored.resolve())
     derived(stored)
 
@@ -3644,22 +3646,25 @@ def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_q
         nothing_derives.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
         commit_backlog(stored, monkeypatch, 1)  # one acknowledged save that nothing derives while the test looks
         queued = object()
-        with server._condition:
-            server._requests.append(queued)
-            try:
-                for _look in range(5):
-                    server._slice_cut = False
-                    uncut_wait, uncut_held_back = read_once()
-                    if uncut_wait >= derivation.READ_WAIT_SECONDS * 0.9:
-                        break
-                for _look in range(5):
-                    server._slice_cut, server._slice_ended = True, time.monotonic()
-                    cut_wait, cut_held_back = read_once()
-                    if cut_wait < derivation.READ_WAIT_SECONDS / 2:
-                        break
-            finally:
-                server._requests.remove(queued)
-                server._slice_cut = False
+
+        def look(cut, shows):
+            # Each look takes the lock anew: a tick that waits for a held lock would keep every look busy.
+            for _look in range(5):
+                _until(lambda: not server._maintenance_running)
+                with server._condition:
+                    server._requests.append(queued)
+                    server._slice_cut, server._slice_ended = cut, time.monotonic()
+                    try:
+                        waited, held_back = read_once()
+                    finally:
+                        server._requests.remove(queued)
+                        server._slice_cut = False
+                if shows(waited):
+                    break
+            return waited, held_back
+
+        uncut_wait, uncut_held_back = look(False, lambda waited: waited >= derivation.READ_WAIT_SECONDS * 0.9)
+        cut_wait, cut_held_back = look(True, lambda waited: waited < derivation.READ_WAIT_SECONDS / 2)
     derivation.owe(stored.resolve())
     derived(stored)
 
