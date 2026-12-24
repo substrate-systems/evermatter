@@ -8,25 +8,32 @@ the save itself asks for, the index has them too. Invented collections and items
 
 from __future__ import annotations
 
+import logging
 from contextlib import closing
 from typing import NamedTuple
 
 import pytest
-import test_vault_store_migration as migration
 from test_changed_collections_leave_recall import Collections, _manifest
 from test_collection_store_migration import stop_writer
 from test_collection_store_writer import CID, OTHER, manifest_text
 from test_deleted_pages_leave_recall import OWNER, _command, _freeze, _managed
 from test_governance_egress import _external, _reset_caches
-from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
+from test_managed_collections_migration import (
+    coordinator_url,  # noqa: F401 - the vault fixture's dependency
+)
+from test_vault_store_default_migration import (  # noqa: F401 - a vault that can be moved
+    _recording_backup,
+    vault_root,
+)
 from test_vault_store_served import store_thread
 from test_working_set_withheld_twins import _withhold
 
 from evermatter import record_governance, vault, working_set_index, working_set_runtime
-from evermatter.collection_store import capability, custody, runtime
-from evermatter.governance.principal import library_scope, request_scope
+from evermatter.collection_store import capability, runtime
+from evermatter.governance.principal import request_scope
 from evermatter.init import init_vault
-from evermatter.vault_store import projector
+from evermatter.plan_memory import plan_memory
+from evermatter.vault_store import default_migration, projector
 from evermatter.writer_lease import invoke_command
 
 pytestmark = pytest.mark.timeout(300)  # a store with its whole service starts slowly on a busy machine
@@ -62,43 +69,45 @@ def layout(request) -> str:
 
 
 @pytest.fixture
-def kept(layout, tmp_path, monkeypatch, coordinator_url):  # noqa: F811
-    """A new store vault of the layout, as `init` makes it, with its service: two plans of four items and a ledger."""
-    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
-    monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
-    monkeypatch.setenv(migration.OPERATOR, OPERATOR_SECRET)
-    for name, value in migration._lease_environment(tmp_path, coordinator_url).items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *_a, **_kw: None)
-    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *_a, **_kw: None)
-    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {
-        capability.VAULT_STORE_DEFAULT_V1, capability.RECORDS_SUMMARY_V1})
-    monkeypatch.setattr(runtime.StoreServer, "_views_tick", lambda _server: 3600.0)
-    root = tmp_path / "vault"
-    with library_scope():
-        assert init_vault(root, vault_layout=layout)["store_mode"] is True
-        vault.resolve_vault()
-        kept = Collections(root)
-        kept.live, kept.base = True, BASES[layout]
-        with store_thread(root):
-            for strategy, plan in PLANS.items():
-                kept.run("plan_memory", action="create", manifest_path=_path(kept, strategy), why="New.", manifest_text=(
-                    manifest_text("planning", strategy).replace(CID, plan.ident)
-                    .replace("title: Work\n", f"title: {plan.name}\n")))
-                for title in (plan.finished, plan.renamed, plan.archived, plan.kept):
-                    _add(kept, strategy, title)
-            kept.run("record_memory", action="create", manifest_path=_ledger(kept), why="New.",
-                     manifest_text=_manifest("sqlite", "Crane log", "Lifts by the harbour crane."))
-            kept.write_files()
-            with _managed(root, monkeypatch):
-                yield kept
+def kept(layout, vault_root, monkeypatch, caplog):  # noqa: F811
+    """A store vault of the layout with its service: two plans of four items and a ledger.
+
+    A store creates no plan that lives in files, and still has each one that the vault had before it became a store. So
+    that plan is made here in a vault of files, which the default migration then moves, as an upgrade does.
+    """
+    # A pass that cannot read a plan leaves its items out and says why only here.
+    caplog.set_level(logging.DEBUG, logger=working_set_index.__name__)
+    root = vault_root
+    init_vault(root, vault_layout=layout)
+    vault.resolve_vault()
+    kept = Collections(root)
+    kept.base = BASES[layout]
+    plan_memory(root, "create", why="New.", **_new_plan(kept, "markdown-items"))
+    for title in PLANS["markdown-items"][2:6]:
+        plan_memory(root, "add", why="Agreed.", **_new_item(kept, "markdown-items", title))
     stop_writer()
+    _recording_backup(monkeypatch, [])
+    moved = default_migration.migrate_by_default(root, why="The vault becomes a store.")
+    assert moved["collection_store"] == {"created": True, "collections_migrated": 1}, moved
+
+    kept.live = True
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
+    monkeypatch.setattr(runtime.StoreServer, "_views_tick", lambda _server: 3600.0)
+    with store_thread(root):
+        kept.run("plan_memory", action="create", why="New.", **_new_plan(kept, "sqlite"))
+        for title in PLANS["sqlite"][2:6]:
+            _add(kept, "sqlite", title)
+        kept.run("record_memory", action="create", manifest_path=_ledger(kept), why="New.",
+                 manifest_text=_manifest("sqlite", "Crane log", "Lifts by the harbour crane."))
+        kept.write_files()
+        with _managed(root, monkeypatch):
+            yield kept
 
 
 def _recall(root, turn: str, caller=OWNER) -> dict:
     """A recall with room for the whole map, so an item that is not in it was left out for what it is."""
     with request_scope(caller):
-        return invoke_command(_command("activate_context"), root, turn=turn, max_chars=20_000)
+        return invoke_command(_command("activate_context"), root, turn=turn, max_chars=8_000)
 
 
 def _path(kept: Collections, strategy: str) -> str:
@@ -109,9 +118,20 @@ def _ledger(kept: Collections) -> str:
     return f"{kept.base}Records/Crane Log/_collection.md"
 
 
+def _new_plan(kept: Collections, strategy: str) -> dict[str, str]:
+    """What creates the plan of one storage kind."""
+    plan = PLANS[strategy]
+    text = manifest_text("planning", strategy).replace(CID, plan.ident).replace("title: Work\n", f"title: {plan.name}\n")
+    return {"manifest_path": _path(kept, strategy), "manifest_text": text}
+
+
+def _new_item(kept: Collections, strategy: str, title: str) -> dict[str, object]:
+    return {"collection": _path(kept, strategy), "item": {
+        "title": title, "kind": "outcome", "status": "planned", "commitment": "committed", "horizon": "week"}}
+
+
 def _add(kept: Collections, strategy: str, title: str) -> None:
-    kept.run("plan_memory", action="add", collection=_path(kept, strategy), why="Agreed.", item={
-        "title": title, "kind": "outcome", "status": "planned", "commitment": "committed", "horizon": "week"})
+    kept.run("plan_memory", action="add", why="Agreed.", **_new_item(kept, strategy, title))
 
 
 def _change(kept: Collections, strategy: str, title: str, **changes: str) -> None:
@@ -189,7 +209,9 @@ def test_a_changed_plan_item_reads_as_it_is_now_without_a_page_save(kept, monkey
     assert _listed(after, kept, strategy) == dict.fromkeys((plan.new_name, plan.kept, plan.added), "live")
     assert _listed(after, kept, other) == _listed(before, kept, other)
     named = _recall(root, turns[1])
-    assert _said_of(named["anchors"], plan.finished) and not _as_open(named, plan.finished), "found by its name, as finished"
+    # An item with a page of its own is led to by its name. An item that is only a row leads to its plan.
+    lead = plan.finished if strategy == "markdown-items" else plan.name
+    assert _said_of(named["turn_slice"], lead) and not _as_open(named, plan.finished), named["turn_slice"]
     with closing(working_set_index.WorkingSetIndex(root)) as index:
         assert not index.plans_behind()
 

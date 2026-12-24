@@ -798,6 +798,10 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
     from test_collection_store_writer import manifest_path
     from test_recall_hunt import compared  # that module imports this one
 
+    from evermatter import planning
+    from evermatter.collection_store import runtime
+    from evermatter.governance.principal import owner_local_producer
+
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
     path, builds = manifest_path("planning"), working_set_runtime._schedule_build
@@ -817,6 +821,17 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
         [row] = [row for row in ask("query", collection=path)["rows"] if row["title"] == title]
         ask("update", collection=path, item_id=row["id"], why="It changed.", changes=changes)
 
+    def indexed_with(*titles: str) -> None:
+        """One pass of the service, which has to give each of these items its row before the engine is asked."""
+        indexed(vault_root)
+        rows = working_set_index.WorkingSetIndex(vault_root).anchors()
+        if (held := {row.title for row in rows if row.kind == "plan"}) != set(titles):
+            # A pass that cannot read a plan leaves its items out and only logs why. Read the plan as the pass does, so
+            # that the test ends with that error.
+            with owner_local_producer(vault_root, "working_set_index"):
+                read = runtime.read_served(vault_root, lambda: planning.query(vault_root, path, lifecycle="active"))
+            raise AssertionError(f"the index holds {sorted(held)}, the plan {[row['title'] for row in read['rows']]}")
+
     async def scenario() -> None:
         async with serving() as client:
             await settled(vault_root, await asyncio.to_thread(seed, vault_root, LOOSE))
@@ -829,28 +844,31 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
             await asyncio.to_thread(importer.Importer(vault_root).import_paths, [path])
             # The service would bring the index up again between two recalls.
             monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_named: None)
-            await asyncio.to_thread(indexed, vault_root)
+            await asyncio.to_thread(indexed_with, "Sweep the bench", "Oil the runners")
             before = await answered(engine_client, vault_root, "How far is it: Oil the runners?")
-            assert before.status == "served" and "Oil the runners" in compact(before.reply), before
+            assert before.status == "served", before
+            shown = before.reply["map"]
+            assert "Oil the runners" in compact(shown), ([row["title"] for row in shown["items"]], shown.get("overflow"))
             key = await asyncio.to_thread(store_key, vault_root)
-            for step in (
-                functools.partial(change, "Oil the runners", title="Wax the runners"),
-                functools.partial(change, "Sweep the bench", status="completed"),
-                functools.partial(add, "Mend the harness"),
+            held = ("Sweep the bench", "Wax the runners")
+            for step, titles in (
+                (functools.partial(change, "Oil the runners", title="Wax the runners"), held),
+                (functools.partial(change, "Sweep the bench", status="completed"), held),
+                (functools.partial(add, "Mend the harness"), (*held, "Mend the harness")),
             ):
                 await asyncio.to_thread(step)
                 assert await asyncio.to_thread(store_key, vault_root) == key, "control: the key does not tell of the change"
                 reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?")
                 assert (reply.status, reply.reason) == ("not_served", "index_behind"), step
                 await asyncio.to_thread(published, vault_root)
-                await asyncio.to_thread(indexed, vault_root)
+                await asyncio.to_thread(indexed_with, *titles)
                 assert (await answered(engine_client, vault_root, "How far is it: Oil the runners?")).status == "served"
 
             monkeypatch.setattr(working_set_runtime, "_schedule_build", builds)
             for asked in ("How far is it: Wax the runners?", "How far is it: Sweep the bench?"):
                 for _ in range(100):
                     packet, last, _took = await compared(client, engine_client, vault_root, packets,
-                                                         {"turn": asked, "max_chars": 20_000})
+                                                         {"turn": asked, "max_chars": 8_000})
                     if packet and packet.get("map", {}).get("stale") is False:
                         break
                     await asyncio.sleep(0.2)
