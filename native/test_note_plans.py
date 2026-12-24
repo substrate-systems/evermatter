@@ -722,6 +722,16 @@ CALLS[EDIT] = {
         claimed("Belled pier", "kept", "A bell", "args_unported", preview=True),
         reworded("Belled pier", "Seen from", "Heard from"),
     ],
+    # Of equal lines only those without a name are counted, to tell one from another. The place of the last one changes
+    # when the one before it gets a name.
+    "equal_claims": [
+        note("Twin pier", "Seen from the pier.", f"{UNIT} ^one\n- [finding] One bell #harbor"),
+        ("read_page", {"page": "Twin pier", "part": "units"}, None),
+        claimed("Twin pier", shown(1, "unnamed_id"), "Two bells"),
+        reworded("Twin pier", "the pier.", "the pier.\n\n- [finding] One bell #harbor\n- [finding] One bell #harbor"),
+        ("read_page", {"page": "Twin pier", "part": "units"}, None),
+        claimed("Twin pier", shown(4, "unnamed_id"), "Three bells", "page_unported"),
+    ],
     # A claim that takes another one's place names the source that it rests on, by any of its names.
     "sourced_claims": [
         letter("First letter"),

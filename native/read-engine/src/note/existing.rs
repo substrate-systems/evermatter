@@ -126,7 +126,7 @@ pub fn dropped<'a>(
 
 fn reading(store: &Connection, inputs: &Inputs, path: &str, text: String) -> Result<parse::Reading, Refusal> {
     let place = inputs.place(store, path)?;
-    Ok(parse::read(text, inputs.grammar(place))?)
+    page::read_text(text, place, inputs)
 }
 
 /// The note on both sides of a save.

@@ -21,7 +21,7 @@ use super::{back, clock, is_shared, require, tags, units, Vault};
 use crate::derive::inputs::{Headings, Inputs};
 use crate::derive::interpret::recognised;
 use crate::derive::page::Page;
-use crate::derive::parse::{self, Reading};
+use crate::derive::parse::Reading;
 use crate::derive::resolve::Found;
 use crate::derive::unicode::casefold;
 use crate::derive::units::{scan, Form};
@@ -181,7 +181,7 @@ pub fn draft<'a>(
     let read = |supersedes| {
         let body = words(supersedes).page().ok_or_else(|| back(PageUnported))?;
         let stored = std::str::from_utf8(body.bytes()).map_err(|_| back(PageUnported))?.to_owned();
-        Ok::<_, Refusal>((body, parse::read(stored, inputs.grammar(place))?))
+        Ok::<_, Refusal>((body, page::read_text(stored, place, inputs)?))
     };
     let (mut body, mut reading) = read(None)?;
     let bare = Page::new(&path, place, &reading, inputs)?;
