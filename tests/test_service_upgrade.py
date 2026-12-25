@@ -1711,3 +1711,16 @@ def test_the_backup_command_meets_newer_state_with_one_line_naming_the_worker_in
     assert "\n" not in message
     assert "sample-format-v9" in message
     assert (str(worker_python) in message) is managed
+
+
+def test_the_managed_profiles_that_serve_people_install_the_link_extra_the_video_route_needs() -> None:
+    """A personal server that installs without yt-dlp, so every video link silently falls back to a link-only Source."""
+    import tomllib
+
+    from evermatter import service_upgrade
+
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    for profile in ("standard", "media"):
+        named = service_upgrade.PROFILES[profile].split(",")
+        assert "link" in named
+        assert all(extra in extras for extra in named)

@@ -28,6 +28,7 @@ from . import (
     evidence_title,
     foreground_priority,
     held_fs,
+    image_codecs,
     media_engines,
     media_jobs,
     media_types,
@@ -1807,6 +1808,17 @@ def held_path(vault: Path, binary: Path) -> Path:
     """Where the bytes of `binary` are: its own file, or the immutable pool object of a shared original."""
     shared = originals.pooled(vault, binary)
     return shared.local_path if shared is not None else binary
+
+
+def picture_waits(vault: Path, picture: Path) -> bool:
+    """`image_codecs.withheld_decoder` of a filed picture, judged by its bytes also where they are a shared original."""
+    if image_codecs.decodes_heif():
+        return False
+    try:
+        held = picture if picture.is_file() else held_path(vault, picture)
+    except Exception:  # noqa: BLE001 - one picture that cannot be looked up must not end a pass over the others
+        held = picture  # The read that follows reports it.
+    return image_codecs.withheld_decoder(held, picture.suffix)
 
 
 def _confine_to_knowledge_base(vault: Path, binary: Path) -> Path:

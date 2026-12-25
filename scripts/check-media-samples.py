@@ -21,7 +21,7 @@ import json
 import sys
 from pathlib import Path
 
-from evermatter import extract, find_results, media_engines, media_types
+from evermatter import extract, find_results, image_codecs, media_engines, media_types
 from evermatter.find_types import ParsedPage
 
 
@@ -58,12 +58,19 @@ def main(root: Path, engines: set[str]) -> int:
         if phrase is None:
             failures.append(f"{path.name}: no phrase in expected.json")
             continue
+        # With an older libheif the HEIC sample waits; with a newer one it must be read.
+        withheld = image_codecs.withheld_decoder(path)
         try:
             result = extract.extract_text(path)
         except Exception as error:  # noqa: BLE001 - every failure is reported, then the build fails
+            if withheld and isinstance(error.__cause__, image_codecs.DecoderWithheld):
+                print(f"waits {path.name}: {error}")
+                continue
             failures.append(f"{path.name}: {type(error).__name__}: {error}")
             continue
-        if _found(phrase, result.text):
+        if withheld:
+            failures.append(f"{path.name}: read although it waits for a newer libheif")
+        elif _found(phrase, result.text):
             print(f"ok {path.name} via {result.engine}")
         else:
             failures.append(f"{path.name}: phrase {phrase!r} missing from {result.text[:160]!r}")

@@ -53,8 +53,8 @@ On an Exomem Cloud cell, the next action SHALL NOT be an instruction to install 
 
 ## ADDED Requirements
 
-### Requirement: Open and e-book document formats and HEIC images extract on every install
-Every install SHALL classify EPUB, OpenDocument text, spreadsheet and presentation (ODT, ODS and ODP) and RTF artifacts as documents through the canonical media registry, and SHALL extract their text through the same sidecar-and-job path as the existing document types. Every install SHALL decode HEIC images and process them as images. A Cloud cell whose libheif is older than 1.23.7 SHALL NOT open a HEIC or HEIF file; it SHALL keep the file downloadable and leave its extraction waiting. On Cloud, the image-build gate that extracts a real sample of each format SHALL be the proof that Cloud supports the format, as the `cloud-multimodal-processing` capability states. On a personal install, a format whose extraction dependency is missing SHALL keep the existing blocked state with install guidance.
+### Requirement: Open and e-book document formats extract on every install
+Every install SHALL classify EPUB, OpenDocument text, spreadsheet and presentation (ODT, ODS and ODP) and RTF artifacts as documents through the canonical media registry, and SHALL extract their text through the same sidecar-and-job path as the existing document types. On Cloud, the image-build gate that extracts a real sample of each format SHALL be the proof that Cloud supports the format, as the `cloud-multimodal-processing` capability states. On a personal install, a format whose extraction dependency is missing SHALL keep the existing blocked state with install guidance.
 
 #### Scenario: An EPUB is searchable
 - **WHEN** an EPUB book is added to the governed Knowledge Base
@@ -65,10 +65,22 @@ Every install SHALL classify EPUB, OpenDocument text, spreadsheet and presentati
 - **WHEN** an ODS spreadsheet is uploaded
 - **THEN** its cell text is extracted into its sidecar and found by search
 
-#### Scenario: An iPhone photo is read
-- **WHEN** a HEIC photo containing printed text is processed
-- **THEN** it is decoded as an image and its OCR text is extracted
-
 #### Scenario: A personal install without the format's library keeps today's guidance
 - **WHEN** an EPUB is processed on a personal install that lacks the EPUB extractor's dependency
 - **THEN** the job is blocked and retryable, with install guidance, as for any missing media dependency today
+
+### Requirement: HEIC images are decoded with a current library and wait without one
+Every install SHALL process HEIC images as images, and SHALL decode them, whatever their file name, only with libheif 1.23.7 or newer. With an older library the original SHALL stay stored unchanged, a view SHALL say that the photo is saved and cannot be shown yet, and everything read from it SHALL wait until the first start with a newer library reads it without a call. A personal install without any decoder SHALL answer with install guidance instead.
+
+#### Scenario: An iPhone photo is read
+- **WHEN** a HEIC photo containing printed text is processed with a current library
+- **THEN** it is decoded as an image and its OCR text is extracted
+
+#### Scenario: An iPhone photo waits for a newer library
+- **WHEN** a HEIC photo is saved while the library is older than 1.23.7
+- **THEN** its exact bytes can be downloaded and its processing shows as waiting, not failed
+- **AND** the first start with a newer library reads it
+
+#### Scenario: A personal install without the decoder
+- **WHEN** a HEIC photo is saved on a personal install without the `image-codecs` extra
+- **THEN** its job keeps the blocked state and names the extra to install, and is not shown as waiting

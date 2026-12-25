@@ -10020,6 +10020,7 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
+        result = _with_video_parts(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
         # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
         result = _with_skill_block(
             vault_root, result, purpose=options.get("purpose"), for_edit=bool(options.get("for_edit")),
@@ -10140,6 +10141,34 @@ def _with_picture_pointers(vault_root: Path, result: dict, *, frontmatter_only: 
 
 #: Citations a page read lists before it offers `more`; a page cited by many rows stays a small read.
 _CITED_BY_LIMIT = 10
+
+
+def _with_video_parts(vault_root: Path, result: dict, *, frontmatter_only: bool) -> dict:
+    """`result` with `parts` when it is the Source of a saved video, read in full.
+
+    A later chat finds this page by search and has no link to save again. The page's `discussion` names a data file that
+    is too long to open, so the read itself gives the call that reads the comments. It stands before the long body.
+    """
+    from . import acquisition_policy, link_comments
+
+    frontmatter = result.get("frontmatter") or {}
+    url = frontmatter.get("url")
+    if (
+        frontmatter_only
+        or "body" not in result
+        or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
+        or frontmatter.get("type") != "source"
+        or not isinstance(url, str)
+        or (item := acquisition_policy.item_of(url)) is None
+    ):
+        return result
+    # This Source was already authorised and can still carry the original share link.
+    return link_comments.with_parts(
+        {}, item.address, lambda: link_comments.parts_for(
+            # A windowed read is a read of extracted text: its body is the text alone, without the heading.
+            vault_root, item.address, [(frontmatter, "window" in result or link_comments.has_text(result["body"]))]
+        )
+    ) | result
 
 
 def _with_cited_by(vault_root: Path, result: dict, *, frontmatter_only: bool) -> dict:
