@@ -90,7 +90,7 @@ Issues = "https://github.com/substrate-systems/evermatter/issues"
 #   uv sync --extra embeddings
 [project.optional-dependencies]
 image-codecs = [
-    "pillow>=11.3.0",  # the first wheels with AVIF
+    "pillow>=13.0.0",
     # HEIF decode only: its wheels bundle LGPL libheif and libde265 and no encoder.
     "pi-heif==1.4.0",
     # Camera raw (DNG) through LibRaw. It publishes no Intel macOS wheel, and building LibRaw
