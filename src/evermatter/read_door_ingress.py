@@ -16,11 +16,11 @@ import json
 import secrets
 import time
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -193,6 +193,11 @@ def _let_in(copy: Copy) -> bool:
     return not copy.canary and copy.status is not None and copy.status not in read_door.NOT_LET_IN
 
 
+def _said(response: httpx.Response, header: bytes) -> bytes:
+    """What the door says in one of its own headers. Empty when it does not send it."""
+    return b"".join(value for name, value in response.headers.raw if name.lower() == header)
+
+
 class DoorUpstream:
     """The door's socket, the routes it asks for now, and what became of the requests offered to it."""
 
@@ -203,6 +208,8 @@ class DoorUpstream:
             transport=httpx.AsyncHTTPTransport(uds=str(socket_path), retries=0),
             base_url="http://localhost", trust_env=False, follow_redirects=False, timeout=None,
         )
+        #: The replies that are read, and whose connection is on its way back to the pool.
+        self._closing: set[asyncio.Task[None]] = set()
         self._served = 0
         self._passes: Counter[str] = Counter()
         #: The reads that the running release's door passed, by command and reason: how many, how many of them the
@@ -287,37 +294,51 @@ class DoorUpstream:
         """The door's reply within its budget, or why there is none. The door learns when this stops waiting.
 
         A process that stood still finds that wait over before it has read what came by then, and the door has written that
-        reply down. So it looks once more, for as long as a reply may take to come."""
+        reply down. So it looks once more, for as long as a reply may take to come. A large one that the door has begun to
+        send by then gets ``SILENCE_MS`` more to come whole."""
         seconds = (read_door.budget_ms(command) + read_door.SILENCE_MS) / 1000
         request.headers[read_door.UNTIL_HEADER.decode("ascii")] = f"{time.monotonic() + seconds:.4f}"
-        asking = asyncio.create_task(self._whole(request))
+        begun: list[httpx.Response] = []
+
+        def waits() -> Iterator[float]:
+            yield seconds
+            yield read_door.SEND_MS / 1000
+            if begun and _said(begun[0], read_door.OUTCOME_HEADER) == read_door.SERVED:
+                yield read_door.SILENCE_MS / 1000
+
+        asking = asyncio.create_task(self._whole(request, begun))
         try:
-            for wait in (seconds, read_door.SEND_MS / 1000):
+            for wait in waits():
                 if (await asyncio.wait({asking}, timeout=wait))[0]:
                     break
             else:
                 self.routes = None
                 return "door_silent", None
-            response, content = asking.result()
+            content, response = asking.result(), begun[0]
         except httpx.HTTPError:
             self.routes = None
             return "door_unreachable", None
         finally:
             asking.cancel()
-        outcome = b"".join(value for name, value in response.headers.raw if name.lower() == read_door.OUTCOME_HEADER)
+        outcome = _said(response, read_door.OUTCOME_HEADER)
         if outcome != read_door.SERVED:
             return read_door.pass_reason(outcome) or "door_protocol", None
         ours = (read_door.OUTCOME_HEADER, read_door.SAMPLE_HEADER)
         return None, DoorReply(
             response.status_code, [pair for pair in response.headers.raw if pair[0].lower() not in ours], content,
-            b"".join(value for name, value in response.headers.raw if name.lower() == read_door.SAMPLE_HEADER))
+            _said(response, read_door.SAMPLE_HEADER))
 
-    async def _whole(self, request: httpx.Request) -> tuple[httpx.Response, bytes]:
-        response = await self._client.send(request, stream=True)
+    async def _whole(self, request: httpx.Request, begun: list[httpx.Response]) -> bytes:
+        """The whole body of the reply. ``begun`` gets the response once its headers came. The connection is given back in
+        a task of its own that nobody cancels: when that stops half-way, the pool keeps a place for it and never uses it."""
+        begun.append(response := await self._client.send(request, stream=True))
         try:
-            return response, b"".join([chunk async for chunk in response.aiter_raw()])
+            # ``aiter_raw`` ends only after it gave the connection back.
+            return b"".join([chunk async for chunk in cast(httpx.AsyncByteStream, response.stream)])
         finally:
-            await response.aclose()
+            closing = asyncio.create_task(response.aclose())
+            self._closing.add(closing)
+            closing.add_done_callback(self._closing.discard)
 
     def _count_handed_back(self, copy: Copy, reason: str) -> None:
         """Count a read that the door passed, with the worker's time for it, once the worker let its caller in."""
@@ -516,5 +537,5 @@ class DoorUpstream:
         copies = list(self._copies)
         for copy in copies:
             copy.cancel()
-        await asyncio.gather(*copies, return_exceptions=True)
+        await asyncio.gather(*copies, *self._closing, return_exceptions=True)
         await self._client.aclose()

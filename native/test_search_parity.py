@@ -53,6 +53,7 @@ from evermatter import (  # noqa: E402
     kbdir,
     media_readings,
     note_types,
+    ocr_facts,
     preserve,
     ranking_config,
     read_engine_client,
@@ -329,6 +330,14 @@ def kept_pages() -> dict[str, str]:
             3, "Buoy", "A picture without text.", evidence_file=f"{KEPT}/buoy.png", capture_date="2022-12-31",
             capture_time="2023-01-01T00:10:00Z", **picture),
         f"{KEPT}/mole.png.md": file_page(4, "Mole", "Worn stones.", evidence_file=f"{KEPT}/mole.png", **picture),
+        # A picture and a document that were not read to their end, as the label of each says, and a note with the picture.
+        f"{KEPT}/scans/sluice.png.md": file_page(
+            220, "Sluice", extracted(ocr_facts.with_incomplete_notice("Millrace paddles.", ocr_facts.LIMIT)),
+            evidence_file=f"{KEPT}/scans/sluice.png", extracted_by=ocr_facts.incomplete_engine("tesseract"), **picture),
+        f"{KEPT}/papers/weir.pdf.md": file_page(
+            221, "Weir", extracted("Eel ladders."), media_type="document", evidence_file=f"{KEPT}/papers/weir.pdf",
+            extracted_by=ocr_facts.incomplete_engine("pdfium")),
+        f"{FOLDER}/Penstock.md": "# Penstock\n\nThe penstock turns slowly: [[sluice.png]].\n",
         f"{KEPT}/papers/wall-report.pdf.md": file_page(
             5, "Wall report", extracted(long), media_type="document", evidence_file=f"{KEPT}/papers/wall-report.pdf"),
         f"{KEPT}/papers/earlier-reading.md": file_page(
@@ -486,6 +495,9 @@ KEPT_SEARCHES = (
     ({"query": "foreman wants a second hoist", "limit": 1}, None),
     ({"query": "gantry costs"}, "page_unported"),
     ({"query": "rails slipway"}, "page_unported"),
+    ({"query": "millrace paddles"}, "page_unported"),
+    ({"query": "eel ladders"}, "page_unported"),
+    ({"query": "penstock turns"}, "page_unported"),
     # A page leads the dataset that ranks with it, and takes the only place.
     ({"query": "winch oiled spring"}, None),
     ({"query": "winch oiled spring", "limit": 1}, None),

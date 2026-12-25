@@ -26,6 +26,7 @@ from evermatter import (
     commands,
     connected_sources,
     foreground_priority,
+    memory_refs,
     read_door,
     read_door_control,
     read_door_serve,
@@ -133,8 +134,8 @@ def _workers_marks(vault, page, again=False, **options):
 @pytest.fixture
 def door(ask, vault):
     """Ask the door for a page, which the engine answers as the worker read it before."""
-    return lambda page=PAGE, **steps: ask(
-        "read_memory", {"path": page}, lambda command: command.leaf(vault, path=page), [{"path": page}], **steps)
+    return lambda page=PAGE, records=(), **steps: ask(
+        "read_memory", {"path": page}, lambda command: command.leaf(vault, path=page), records or [{"path": page}], **steps)
 
 
 def test_a_reply_of_the_engine_leaves_scrubbed_and_receipted(door):
@@ -427,6 +428,20 @@ def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, 
     assert door(OTHER)[0] == "served"
     ends = lambda: monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *_who, **_how: False)  # noqa: E731
     assert door(OTHER, before_append=ends)[::2] == ("governance_moved", [])
+
+
+def test_a_receipt_of_the_door_says_what_the_workers_says(door, vault):
+    """Catches a receipt that says less of the page than the worker's. A comparison of the two reads then finds that they
+    differ, and the door gives the command back to the worker."""
+    _deny_unrelated_folder_to_owner(vault)  # A policy is what makes the released page's own receipt due.
+    source = "00000000-0000-4000-8000-0000000000f1"
+    (vault / OTHER).write_text(TEXT.replace("type: insight\n", f"type: insight\nexomem_id: {source}\n"), encoding="utf-8")
+    assert door(OTHER, records=[{"path": OTHER, "unit": memory_refs.memory_ref(source)}])[0] == "served"
+    _workers_marks(vault, OTHER)
+    logs = (vault / "Knowledge Base/_Governance").glob("events/*/*.jsonl")
+    events = [json.loads(line) for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
+    by_the_door, by_the_worker = (event["outcomes"] for event in events if event["event_type"] == "disclosure")
+    assert by_the_door == by_the_worker and by_the_worker[0]["ref"].endswith(source)
 
 
 def _exclude_unrelated_folder(vault):

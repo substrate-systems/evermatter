@@ -57,6 +57,8 @@ SHADOW = dict.fromkeys(ON, "shadow")
 UNFINISHED_NOTICE = re.compile("|".join([
     *map(re.escape, (write_intake_notice.UNKNOWN_LINE, commands._SEARCH_NOTICE_WARMING, commands._SEARCH_NOTICE_RECENT)),
     r"see review\.\\*\""]))
+#: The title of the collection that `query` makes.
+LEDGER = "Publications ledger"
 #: What the lease coordinator of these services wants, and another value. Both are made up.
 LEASE_CREDENTIAL, WRONG_CREDENTIAL = "invented-credential-of-the-lease", "another-credential-of-the-lease"
 SECRET = "sk-proj-" + "9dQm2XvKpLzR4wTnBcYeF8aHgJ1sVuNiO0rEyMdA"  # a made-up value of a scrubbed form
@@ -128,14 +130,18 @@ def read(service: Service, page: str) -> tuple[dict, str]:
     return service.through(lambda: page_of(service, page))
 
 
+#: How a read ends that a busy machine left too little time. No way at all is among these: the worker asks nothing of a
+#: door that was silent until it answers a probe.
+BUSY = ("budget", "deadline", "receipt", "late", "slots", "door_silent", "")
+
+
 def in_time(service: Service, call) -> tuple:
-    """``service.through``, asked again for a while when a busy machine left the door or the engine too little time.
-    No way at all is among these: the worker asks nothing of a door that was silent until it answers a probe."""
+    """``service.through``, asked again for a while when a busy machine left the door or the engine too little time."""
     for _attempt in range(20):
         reply, way = service.through(call)
         if way == "resting":
             wake(service)
-        elif way not in ("budget", "deadline", "receipt", "late", "slots", "door_silent", ""):
+        elif way not in BUSY:
             break
         time.sleep(0.2)
     return reply, way
@@ -169,18 +175,16 @@ def answered(call) -> tuple[int, list[str], str]:
 def same_from_both(service: Service, calls: dict, on: dict = ON, *, ready=lambda: True) -> dict:
     """The replies to ``calls``, once each went the way it names and the worker alone gave the same reply. ``ready``
     says when the worker, which has just started then, has read what the replies need."""
-    def replies():
-        return {name: answered(call) for name, (_, call) in calls.items()}
-
     service.running(**on)
-    ways = {name: in_time(service, call)[1] for name, (_, call) in calls.items()}
-    assert ways == {name: way for name, (way, _) in calls.items()}
-    through_the_door = replies()
+    # The reply of the read whose way is known. On a busy machine the worker can answer the next one of the same call.
+    taken = {name: in_time(service, lambda call=call: answered(call)) for name, (_, call) in calls.items()}
+    assert {name: way for name, (_, way) in taken.items()} == {name: way for name, (way, _) in calls.items()}
+    through_the_door = {name: reply for name, (reply, _) in taken.items()}
     service.running()
     assert service.door() == {"state": "off", "reason": "switch", "summary": service.door()["summary"]}
     service.until(ready, 120)
-    for name, reply in replies().items():
-        for by_the_worker, before in zip(reply, through_the_door[name], strict=True):
+    for name, (_, call) in calls.items():
+        for by_the_worker, before in zip(answered(call), through_the_door[name], strict=True):
             if by_the_worker != before:
                 at = max(0, len(os.path.commonprefix([str(by_the_worker), str(before)])) - 200)
                 pytest.fail(f"{name}: the worker {str(by_the_worker)[at:at + 500]!r}, "
@@ -393,10 +397,15 @@ def test_a_door_that_is_ready_had_the_vaults_folders_listed(service):
     assert not {"name_unresolved", "deadline"} & {*counted["not_served"], *counted["error"]}, counted
 
 
+def released(service) -> list[list[dict]]:
+    """What each receipt says of what was released. A worker's own warm-up leaves some that name nothing."""
+    logs = sorted((service.root / "vault/Knowledge Base/_Governance/events").glob("*/*.jsonl"))
+    said = [json.loads(line).get("outcomes") for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
+    return [outcomes for outcomes in said if outcomes]
+
+
 def receipt_count(service) -> int:
-    """How many receipts say that something was released. A worker's own warm-up leaves some that name nothing."""
-    logs = (service.root / "vault/Knowledge Base/_Governance/events").glob("*/*.jsonl")
-    return sum(bool(json.loads(line).get("outcomes")) for log in logs for line in log.read_text(encoding="utf-8").splitlines())
+    return len(released(service))
 
 
 @pytest.fixture(scope="module")
@@ -705,6 +714,98 @@ def test_a_shadows_door_that_ends_again_and_again_costs_the_caller_nothing(servi
     status = service.door()
     assert sum(status["restarts_by_reason"].values()) == status["restarts"]
     assert status["ingress"]["served"] == 0 and status["ingress"]["passes"] == {}
+
+
+@pytest.fixture(scope="module")
+def beside_a_collection(service, query):
+    """The page of the collection itself, and a note that links it."""
+    linking = created(service, "Where to log", "Log each entry in [[Records/Publications/_collection]] #reliability")
+    return {"asked for": record_fixtures.LEDGER_COLLECTION_PATH, "linked": linking["path"]}
+
+
+def test_a_page_of_a_collection_gets_the_workers_reply(service, beside_a_collection):
+    """Catches a door that keeps back each page that the record store owns, although no rule withholds one: it decides the
+    page without the store that knows whose it is. And a receipt that says less of the page than the worker's."""
+    calls = {read: ("served", lambda page=page: service.post_mcp("read_page", {"page": page}, service.owner))
+             for read, page in beside_a_collection.items()}
+    # A worker that has just started may still show the stored text of a link.
+    replies = same_from_both(service, {"linked": calls["linked"]}, ready=lambda: LEDGER in calls["linked"][1]().text)
+    receipts = receipt_count(service)
+    replies |= same_from_both(service, {"asked for": calls["asked for"]})
+    assert all(LEDGER in text for _, _, text in replies.values())
+    said = {json.dumps(outcomes, sort_keys=True) for outcomes in released(service)[receipts:]}
+    assert len(said) == 1 and '"ref"' in str(said), f"the receipts of the two processes differ: {said}"
+
+
+def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_a_collection):
+    """Catches a door that lets go what its owner may not see: a collection, the collection's page alone, or a page whose
+    deletion has begun. Each is withheld between the engine's answer and the door's decision, and then before the read."""
+    service.running(**ON)
+    governance, aside = kbdir.managed_root(service.root / "vault") / "_Governance", service.root / "aside"
+
+    def rule(name: str, paths: str, audience: str) -> dict[Path, Path]:
+        """A rule that withholds ``paths`` from ``audience``: the place of each of its folders, and where that is until then."""
+        scope = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+        for kind, text in (
+                ("scopes", f'id: {scope}\nname: Closed\npaths: ["{paths}"]\n'),
+                ("rules", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["{scope}"]\naudience: {audience}\nceiling: 0\n')):
+            (aside / name / kind).mkdir(parents=True)
+            (aside / name / kind / "closed.yaml").write_text("governance_version: 1\n" + text, encoding="utf-8")
+        return {governance / kind: aside / name / kind for kind in ("scopes", "rules")}
+
+    def deletion() -> dict[Path, Path]:
+        """The marker of a deletion of the collection's page that has begun. Only a page that a rule closes to somebody has
+        one, so a rule for others stands beside it."""
+        moves = {**rule("deletion", "Records/Publications/**", "external"),
+                 governance / "deletion-tombstones": aside / "deletion" / "deletion-tombstones"}
+        assert service.run(
+            "import json, os; from pathlib import Path; from evermatter.governance import lifecycle\n"
+            f"*rules, marker = moves = {[(str(place), str(away)) for place, away in moves.items()]!r}\n"
+            "for place, away in rules: os.rename(away, place)\n"
+            "begun = lifecycle.begin_deletion(Path(os.environ['EVERMATTER_VAULT_PATH']),"
+            f" source_rel={record_fixtures.LEDGER_COLLECTION_PATH!r}, trash_rel='Knowledge Base/_trash/_collection.md')\n"
+            "for place, away in moves: os.rename(place, away)\n"
+            "print(json.dumps(begun.governed))") is True
+        return moves
+
+    def meanwhile(call, moves: dict[Path, Path]) -> tuple[dict, str]:
+        """``in_time``, where ``moves`` come into place once the engine has answered this very read."""
+        for _attempt in range(20):
+            with service.meanwhile(moves):
+                reply, way = service.through(call)
+            if way == "resting":
+                wake(service)
+            elif way not in (*BUSY, "governance"):
+                break
+            time.sleep(0.2)
+        return reply, way
+
+    withheld = {
+        "the collection": rule("collection", "Records/Publications/**", "owner"),
+        "its page alone": rule("page", "Records/Publications/_collection.md", "owner"),
+        "its deleted page": deletion(),
+    }
+    others = rule("others", "Records/Publications/**", "external")
+    for read, page in beside_a_collection.items():
+        call = lambda page=page: page_of(service, page)  # noqa: E731
+        assert in_time(service, call)[1] == "served", read
+        # The worker's answer to a sample of the served reads must not come after a rule does.
+        compared(service, "read_memory", call, "same", "python_cold_titles")
+        # What the door keeps back the worker answers, and it shows its owner the title of a linked page whatever the governance says.
+        for what, moves in withheld.items():
+            reply, way = meanwhile(call, moves)
+            assert way == "withheld" and (read == "linked" or LEDGER not in str(reply)), (read, what, way)
+            for place, away in moves.items():
+                away.rename(place)
+            try:
+                reply, way = in_time(service, call)
+            finally:
+                for place, away in moves.items():
+                    place.rename(away)
+            assert way == "governance" and (read == "linked" or LEDGER not in str(reply)), (read, what, way)
+        assert meanwhile(call, others)[1] == "governance_moved", f"control, {read}: a rule for others withholds nothing"
+        reply, way = in_time(service, call)
+        assert (way, LEDGER in str(reply)) == ("served", True), read
 
 
 def test_receipts_from_both_processes_make_one_chain(tmp_path, built_engine):  # noqa: F811

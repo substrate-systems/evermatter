@@ -10,6 +10,7 @@ import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from _vault_backend import _BACKEND, _lease_environment, initialize_backend, prepare_vault
@@ -74,9 +75,11 @@ PAGE = "Knowledge Base/Notes/Insights/northern-corridor-hub.md"
 SURFACE = capabilities.ActiveSurfaceDescriptor(
     surface="mcp", profile="product", tier2_enabled=True,
     product_commands=("activate_context", "ask_memory", "read_memory"))
-READS: dict[str, tuple[dict[str, str], Callable]] = {
+PICTURES = "ask_memory for pictures"
+READS: dict[str, tuple[dict[str, Any], Callable]] = {
     "activate_context": ({"turn": "What is open on the northern corridor?"}, read_engine_settings.of_a_recall),
     "ask_memory": ({"query": "northern corridor"}, read_engine_settings.of_a_search),
+    PICTURES: ({"query": "northern corridor", "file_types": ["image"]}, read_engine_settings.of_a_search),
     # A page read only notes in that index that the page was read.
     "read_memory": ({"path": PAGE}, lambda: ((working_set_index.DISABLE_ENV, True),)),
 }
@@ -126,11 +129,14 @@ def test_no_setting_decides_a_read_that_the_engine_does_not_know_of(
     It sees the settings that a read looks at, so not one that is read at import, nor one that only a search by vectors
     looks at: this suite has no model."""
     arguments, of_a_read = READS[name]
-    command = next(command for command in commands.product_commands_for("mcp") if command.name == name)
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == name.split()[0])
     with library_scope(), capabilities.active_surface(SURFACE):
         seen = settings_read(monkeypatch, lambda: command.leaf(store_vault, **arguments))
         left = {setting for setting, _known in of_a_read()}
-    assert left - {"EVERMATTER_VEC_BACKEND"} <= seen, "control: the read went as deep as the settings that it obeys"
+    of_pictures = {"EVERMATTER_SEARCH_PICTURE_WORDS"}
+    # The vault has no picture, so a search for one has nothing to rank.
+    asked = of_pictures if name == PICTURES else left - of_pictures - {"EVERMATTER_VEC_BACKEND"}
+    assert asked <= seen, "control: the read went as deep as the settings that it obeys"
     unknown = sorted(seen - left - CARRIED - SAYS_NOTHING)
     assert not unknown, (
         f"{name} reads {unknown}. If a value of it changes the reply, let the frame carry it or name it in "
@@ -140,11 +146,13 @@ def test_no_setting_decides_a_read_that_the_engine_does_not_know_of(
 @pytest.mark.parametrize(("name", "value", "of_searches"), [
     ("EVERMATTER_LEXICAL_BACKEND", "python", True),
     ("EVERMATTER_VEC_BACKEND", "sqlite-vec", True),
+    ("EVERMATTER_SEARCH_PICTURE_WORDS", "on", True),
     ("EVERMATTER_DISABLE_WORKING_SET", "1", False),
     ("EVERMATTER_ACTIVATION_PACKET", "anchors", False),
     ("EVERMATTER_ACTIVATION_TURN_SLICE", "off", False),
     ("EVERMATTER_ACTIVATION_PROFILES", "off", False),
     ("EVERMATTER_ACTIVATION_SKILLS", "off", False),
+    ("EVERMATTER_RECALL_RECORD_WORDS", "on", False),
 ])
 def test_a_setting_that_the_engine_does_not_obey_leaves_the_read_to_python(
     store_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str, of_searches: bool,

@@ -229,7 +229,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         with (
             egress.disclosure_boundary(root, command.name) as collector, published_admission.deciding(),
             companions.request_byte_proofs(),
-            _store_view(root) if records and paths else _owned_pages(root) if asks is not None else nullcontext(),
+            _store_view(root) if records and paths else _owned_pages(root),
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
                 withheld = (_withheld(root, paths, whole=records) if asks is None
@@ -242,6 +242,10 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                                          for path in withheld or replaced if path in shown}
                     raise Pass("withheld" if withheld else "links_to_replaced")
                 reply = read_door_search.packed(root, answer, shown, arguments, before) if search else answer.reply
+                if asks is None and not records:
+                    # The first record is the page that was asked for. It bears the page's path when the page has no ref.
+                    collector.refs = {page["path"]: page["unit"] for page in answer.records[:1]
+                                      if page.get("unit", page["path"]) != page["path"]}
                 with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
                     result = egress.postfilter(command.name, reply, root, request_kwargs=arguments)
             owners.finish()
@@ -564,8 +568,8 @@ class _Beside:
 
 @contextmanager
 def _owned_pages(root: Path) -> Iterator[None]:
-    """Decide the collections that a search or a recall names. No store server runs in this process, and without one
-    each page that the store owns counts as withheld."""
+    """Decide the pages of collections that a reply names. No store server runs in this process, and without one each
+    page that the store owns counts as withheld. The store is opened at the first of them."""
     from .collection_store import runtime
 
     with ExitStack() as held:

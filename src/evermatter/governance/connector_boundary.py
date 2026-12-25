@@ -8,11 +8,18 @@ import os
 import stat
 import threading
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
-from .. import activation_manifest, find_corpus, reserved_paths, state_migration, state_paths
+from .. import (
+    access,
+    activation_manifest,
+    find_corpus,
+    reserved_paths,
+    state_migration,
+    state_paths,
+)
 from .. import structured_collections as collections
 from ..cli_ops import target_unavailable
 from ..kbdir import managed_join, managed_split
@@ -800,8 +807,20 @@ def _is_writable_page(root: Path, path: str, ceiling: WriteCeiling, *, missing_a
     return bool(sets) and all(_writable(ceiling, scopes) for scopes in sets)
 
 
+def _is_policy_storage(root: Path, path: str) -> bool:
+    """Whether `path` holds rules about what a caller may do: the policy tree, the manifest or the access file.
+
+    No writable scope admits it, because these files confine the writer.
+    """
+    return (
+        policy.is_governance_path(path)
+        or Path(root) / path == activation_manifest.manifest_path(root)
+        or access.holds_access_rules(root, path)
+    )
+
+
 def _target_admitted(root: Path, path: str, ceiling: WriteCeiling, *, existing: bool, directory: bool = False) -> bool:
-    if Path(root) / path == activation_manifest.manifest_path(root) or policy.is_governance_path(path):
+    if _is_policy_storage(root, path):
         return False
     inbox = _in_inbox(root, path, ceiling, directory=directory)
     if inbox and (not existing or directory or not ceiling.compiled.class_scope_ids):
@@ -837,6 +856,17 @@ def _require_target(
 def require_create(root: Path, path: str, *, replace_existing: bool = False, directory: bool = False) -> None:
     """Decide destination eligibility before revealing existence or allocating names."""
     _require_target(root, path, existing=replace_existing, directory=directory)
+
+
+def require_no_rules(root: Path, paths: Iterable[str]) -> None:
+    """Refuse a restricted writer when one of `paths` is a place of the rules that confine it.
+
+    A folder that lands whole asks it for each file and folder inside, because its own admission names the folder alone.
+    """
+    from .principal import effective_principal
+
+    if write_ceiling(root, effective_principal()) is not None and any(_is_policy_storage(root, path) for path in paths):
+        raise target_unavailable()
 
 
 def effect_admission(root: Path) -> Callable[[str | Path], bool]:
@@ -921,7 +951,7 @@ def inbox_destination(root: Path, folder: str, leaf: str) -> str | None:
 def require_target(root: Path, path: str) -> None:
     """Decide an existing target before a write door resolves or reads it."""
     # A folder can hold registry storage, so the check treats every path as one a move carries
-    # along. It is lexical, with no stat of the target, so it also matches the table and its history files.
+    # along. That check is lexical, so it also matches the table and its history files.
     _require_target(root, path, existing=True, moving_tree=True)
 
 
@@ -1033,8 +1063,7 @@ def require_write(
         raise refused
     if ceiling is not None and policy.is_workflow_state_path(path):
         return
-    if ceiling is not None and (policy.is_governance_path(path)
-                                or Path(root) / path == activation_manifest.manifest_path(root)):
+    if ceiling is not None and _is_policy_storage(root, path):
         raise refused
     scope_exempt = ceiling is not None and granted
     if ceiling is not None and not scope_exempt and not _target_admitted(root, path, ceiling, existing=True):

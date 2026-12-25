@@ -49,6 +49,9 @@ pub struct Config {
     profiles: HashSet<String>,
     /// Keys whose presence makes a hit read by a rule that this port does not have.
     pub refuse_keys: Vec<String>,
+    /// `ocr_facts.INCOMPLETE_MARK`: stands in the front matter of a page whose file was not read to its end. A label
+    /// says so (`picture_terms.label`), by a rule that this port does not have.
+    stopped: String,
 }
 
 /// The part of `pages.ranking_json` that this port reads (`find_types.RankingPage`).
@@ -458,7 +461,8 @@ impl<'a> Pages<'a> {
             lines.clone().any(|line| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')))
         };
         // Wherever the word stands: a quoted key, or one before a space, is a key too.
-        if file.is_some() && self.config.refuse_keys.iter().any(|key| front.contains(key.as_str())) {
+        let mut refused = self.config.refuse_keys.iter().chain([&self.config.stopped]);
+        if file.is_some() && refused.any(|key| front.contains(key.as_str())) {
             return Err(Reason::PageUnported);
         }
         // Only a page of an extraction can hold words that the extraction withheld.
@@ -506,10 +510,20 @@ impl<'a> Pages<'a> {
         Ok((body.to_owned(), revision))
     }
 
-    /// Refuses a page whose front matter holds a key that this port has no rule for.
+    /// Refuses a page whose front matter holds a key that this port has no rule for, or says that the reading of its
+    /// file was stopped.
     pub fn lacks_refused_keys(&self, path: &str) -> Result<(), Reason> {
         let lacks = self.reader.stored_frontmatter_lacks(path, &self.config.refuse_keys)?;
-        if lacks { Ok(()) } else { Err(Reason::PageUnported) }
+        let stopped = self
+            .reader
+            .conn
+            .prepare_cached("SELECT instr(coalesce(frontmatter_json, ''), ?) > 0 FROM store_pages WHERE path = ?")
+            .and_then(|mut statement| {
+                statement.query_row([self.config.stopped.as_str(), path], |row| row.get(0)).optional()
+            })
+            .map_err(self.reader.fail(Reason::StoreError))?
+            .unwrap_or(false);
+        if lacks && !stopped { Ok(()) } else { Err(Reason::PageUnported) }
     }
 
     /// The bytes and the revision of a page that the store owns.

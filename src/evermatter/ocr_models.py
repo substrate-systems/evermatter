@@ -7,6 +7,9 @@ with the installed models for its script"). Nothing here lists a language or a
 script: each model's script comes from its own character set, and the installed set
 is whatever the deployment put in the tessdata directory.
 
+Each pass has a limit in processor time, and so has the whole picture (`_Budget`). A pass that
+reaches it is ended (`ocr_process`), and a reading that lost a pass that way says it is incomplete.
+
 Tesseract runs as a subprocess, so it inherits the media child's data-segment limit.
 Its allocation failures reach us only on stderr, and Leptonica can report one with
 exit status 0 and partial text, so this module reads stderr on every run.
@@ -28,13 +31,15 @@ import json
 import logging
 import os
 import struct
-import subprocess
 import tempfile
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal
+
+from . import ocr_process
+from .ocr_facts import JOB_TIME, LARGER_LIMIT, LIMIT
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +78,17 @@ _PSM_VERTICAL = "5"
 # the deployment's tessdata paths, never a tenant's file name.
 _ALLOCATOR_TOKENS = ("bad_alloc", "malloc", "calloc", "realloc")
 
+# The limit of one pass over a page in seconds of processor time, whatever its models and its size: a small picture
+# can hold as much text as a large one, and a hard script takes long with one model too. It is generous on purpose:
+# one that is too late costs waiting time, once, and one that is too early costs text.
+_PASS_SECONDS = 1800.0
+# Script detection reads no text. Its own limit leaves the short way most of a pass when detection never ends.
+_DETECTION_SECONDS = 300.0
+# A picture has the time of two full passes, detection included.
+_PICTURE_PASSES = 2
+# The limit of a call that reads no picture, such as the list of the models.
+_LISTING_SECONDS = 60.0
+
 
 class OcrMemoryExhausted(MemoryError):
     """Tesseract could not allocate memory under the media child's data limit."""
@@ -84,6 +100,60 @@ class OcrUnavailable(Exception):
 
 class OcrFailed(Exception):
     """Tesseract refused the input for a reason other than memory."""
+
+
+class OcrStopped(OcrFailed):
+    """A pass, or the whole picture, reached its limit."""
+
+    def __init__(self, reason: str, *, of_job: bool = False) -> None:
+        super().__init__(reason)
+        #: The time that the media process gives one job ended, and not the picture's own limit.
+        self.of_job = of_job
+        #: The reading used the time of a whole pass or more, so another one would only use it again.
+        self.used_up = False
+
+
+@dataclass(frozen=True)
+class ReadingStart:
+    """What the job says about one reading: how it starts and how much time it has."""
+
+    #: Why to skip the pass with all listed models and read with those of the detected script only: what cut the
+    #: earlier readings (`ocr_facts.LIMIT`, `JOB_TIME` or `RESTARTS`). None for the full way.
+    short: str | None = None
+    #: The limits of this reading are this many times the usual ones. A reading that a person asked for has more.
+    factor: int = 1
+    #: Where the time for the reading ends, on the monotonic clock; None when nothing outside ends the job.
+    until: float | None = None
+
+
+class _Budget:
+    """What one picture has used of its limit, over all its passes and script detection."""
+
+    def __init__(self, start: ReadingStart) -> None:
+        self._start = start
+        self._one = _PASS_SECONDS * start.factor
+        self._spent = 0.0
+        #: What stopped a pass, detection included: the job's own time once that ended, else the picture's limit.
+        self.stopped: str | None = None
+
+    @property
+    def used_up(self) -> bool:
+        return self._spent >= self._one
+
+    def run(self, cmd: str, args: list[str], most: float = _PASS_SECONDS) -> ocr_process.Finished:
+        left = self._one * _PICTURE_PASSES - self._spent
+        try:
+            if left <= 0:
+                raise OcrStopped("the picture's whole limit is spent")
+            result = _run(cmd, args, ocr_process.Limit(min(most * self._start.factor, left), self._start.until))
+        except OcrStopped as stop:
+            if self.stopped != JOB_TIME:
+                self.stopped = JOB_TIME if stop.of_job else LARGER_LIMIT if self._start.factor > 1 else LIMIT
+            if isinstance(stop.__cause__, ocr_process.Stopped):
+                self._spent += stop.__cause__.processor
+            raise
+        self._spent += result.processor
+        return result
 
 
 @dataclass(frozen=True)
@@ -101,13 +171,15 @@ class Model:
         return self.name.rsplit("/", 1)[-1]
 
 
-def _run(cmd: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+def _run(cmd: str, args: list[str], limit: ocr_process.Limit | None = None) -> ocr_process.Finished:
+    """Run Tesseract on one thread within `limit`; without one, the limit of a call that reads no picture."""
+    limit = limit or ocr_process.Limit(_LISTING_SECONDS)
     try:
-        result = subprocess.run(  # noqa: S603 - the resolved Tesseract binary, fixed arguments
-            [cmd, *args], capture_output=True, text=True, encoding="utf-8", errors="replace"
-        )
+        result = ocr_process.run([cmd, *args], limit, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
     except FileNotFoundError as error:
         raise OcrUnavailable(f"Tesseract binary not found: {cmd}") from error
+    except ocr_process.Stopped as stop:
+        raise OcrStopped(f"Tesseract was {stop}", of_job=stop.of_job) from stop
     if any(token in result.stderr for token in _ALLOCATOR_TOKENS):
         raise OcrMemoryExhausted(f"Tesseract allocation failed: {result.stderr.strip()[-300:]}")
     if result.returncode != 0:
@@ -243,6 +315,18 @@ def installed_models(cmd: str) -> tuple[Model, ...] | None:
     return _inventory(cmd)
 
 
+def _models_of(models: tuple[Model, ...], detected: str | None) -> list[Model]:
+    """The models that read `detected`, as `passes_for` groups them; empty when none is known to."""
+    if not detected:
+        return []
+    own = [m for m in models if m.is_script_model and m.base.startswith(detected)]
+    # A name prefix also catches another script's model (`Han` -> `Hangul`); where
+    # some models' own letters are the detected script, those are its models.
+    own = [m for m in own if m.script == detected] or own
+    scripts = {m.script for m in own if m.script} or {detected}
+    return own + [m for m in models if not m.is_script_model and m.script in scripts]
+
+
 def passes_for(models: tuple[Model, ...], detected: str | None) -> list[tuple[str | None, str]]:
     """The (languages, page segmentation mode) passes that read a page of `detected`.
 
@@ -251,14 +335,7 @@ def passes_for(models: tuple[Model, ...], detected: str | None) -> list[tuple[st
     the script those models read, so kanji-only text that OSD calls Han is read
     with the Japanese packs, and a Latin page never loads them.
     """
-    chosen: list[Model] = []
-    if detected:
-        own = [m for m in models if m.is_script_model and m.base.startswith(detected)]
-        # A name prefix also catches another script's model (`Han` -> `Hangul`); where
-        # some models' own letters are the detected script, those are its models.
-        own = [m for m in own if m.script == detected] or own
-        scripts = {m.script for m in own if m.script} or {detected}
-        chosen = own + [m for m in models if not m.is_script_model and m.script in scripts]
+    chosen = _models_of(models, detected)
     if not chosen:
         # No script, or none installed for it: the deployment's default packs, or
         # Tesseract's own default when the deployment names none.
@@ -266,6 +343,10 @@ def passes_for(models: tuple[Model, ...], detected: str | None) -> list[tuple[st
         chosen = [m for m in models if m.name in named]
     if not chosen:
         return [(None, _PSM_AUTO)]
+    return _passes(chosen)
+
+
+def _passes(chosen: Sequence[Model]) -> list[tuple[str | None, str]]:
     plans: list[tuple[str | None, str]] = []
     horizontal = [m.name for m in chosen if not m.vertical]
     vertical = [m.name for m in chosen if m.vertical]
@@ -276,9 +357,9 @@ def passes_for(models: tuple[Model, ...], detected: str | None) -> list[tuple[st
     return plans
 
 
-def _detect_script(cmd: str, image: Path) -> str | None:
+def _detect_script(cmd: str, image: Path, budget: _Budget) -> str | None:
     try:
-        result = _run(cmd, [str(image), "stdout", "--psm", _PSM_OSD])
+        result = budget.run(cmd, [str(image), "stdout", "--psm", _PSM_OSD], _DETECTION_SECONDS)
     except OcrFailed:
         return None  # too few characters, or no osd model: detection is inconclusive
     for line in result.stdout.splitlines():
@@ -307,6 +388,8 @@ class OcrReading:
     words: tuple[OcrWord, ...]
     #: The `-l` models of the pass; None for Tesseract's own default.
     models: str | None = None
+    #: What stopped a pass of this picture or left it out (`ocr_facts.LIMIT` and the others), so text may be missing.
+    incomplete: str | None = None
 
     @property
     def confidence(self) -> float | None:
@@ -414,14 +497,14 @@ def word_floor() -> float:
         return DEFAULT_WORD_FLOOR
 
 
-def _read(cmd: str, image: Path, lang: str | None, psm: str, workdir: Path) -> OcrReading:
+def _read(cmd: str, image: Path, lang: str | None, psm: str, workdir: Path, budget: _Budget) -> OcrReading:
     """Read once: Tesseract's text and the confidence of each word in it."""
     base = workdir / f"pass-{psm}"
     # Space only at the gaps Tesseract measured; by default it spaces apart each CJK word.
     args = [str(image), str(base), "--psm", psm, "-c", "preserve_interword_spaces=1"]
     if lang:
         args[2:2] = ["-l", lang]
-    _run(cmd, [*args, "txt", "tsv"])
+    budget.run(cmd, [*args, "txt", "tsv"])
     text = base.with_suffix(".txt").read_text(encoding="utf-8", errors="replace").strip()
     words: list[OcrWord] = []
     with base.with_suffix(".tsv").open(encoding="utf-8", errors="replace", newline="") as tsv:
@@ -476,6 +559,17 @@ class AlwaysRead:
     unlisted: tuple[str, ...] = ()
 
 
+def _listed_names() -> list[str]:
+    return [name.strip() for name in (os.environ.get(ALWAYS_LANGS_ENV) or "").split("+") if name.strip()]
+
+
+def reads_with_a_list() -> bool:
+    """Whether this installation has a list of models for its pictures, asked without a look at the installed ones."""
+    from .cloud_cell import cloud_mode_enabled
+
+    return bool(_listed_names()) and not cloud_mode_enabled()
+
+
 def always_read(models: tuple[Model, ...] | None) -> AlwaysRead:
     """Resolve `ALWAYS_LANGS_ENV` against the installed models.
 
@@ -487,7 +581,7 @@ def always_read(models: tuple[Model, ...] | None) -> AlwaysRead:
     """
     from .cloud_cell import cloud_mode_enabled
 
-    named = [name.strip() for name in (os.environ.get(ALWAYS_LANGS_ENV) or "").split("+") if name.strip()]
+    named = _listed_names()
     if not named:
         return AlwaysRead("unset")
     if cloud_mode_enabled():
@@ -503,24 +597,91 @@ def always_read(models: tuple[Model, ...] | None) -> AlwaysRead:
     return AlwaysRead(None, reading, missing, tuple(m.name for m in models if m.name not in listed))
 
 
-def read_image(cmd: str, image: Path, *, combined: bool = True) -> OcrReading:
+def _short_passes(
+    models: tuple[Model, ...], listed: Sequence[str], detected: str | None
+) -> list[tuple[str | None, str]]:
+    """The passes of the short way: the listed models of the detected script, else the installed ones of that script.
+
+    The vertical models of the script read beside them, as they do without a list, which never holds one. When no
+    installed model's name or letters match the detected script, the first listed model reads the picture.
+    """
+    # `Hangul` starts with `Han` and is another script's name; `HanS` is a name of `Han`.
+    others = {
+        m.name for m in models
+        if detected and m.base.startswith(detected) and m.script != detected and m.base[len(detected):][:1].islower()
+    }
+    chosen = _models_of(tuple(m for m in models if m.name not in others), detected)
+    horizontal = [m for m in chosen if not m.vertical]
+    if not horizontal:
+        return [(listed[0], _PSM_AUTO)]
+    kept = [m for m in horizontal if m.name in listed] or horizontal
+    return _passes([*kept, *(m for m in chosen if m.vertical)])
+
+
+def _same_pass(plan: tuple[str | None, str], listed: Sequence[str]) -> bool:
+    """Whether `plan` reads with exactly the models of the pass with all listed ones, in whatever order."""
+    models, layout = plan
+    return layout == _PSM_AUTO and models is not None and set(models.split("+")) == set(listed)
+
+
+def read_image(
+    cmd: str, image: Path, *, combined: bool = True, start: ReadingStart | None = None
+) -> OcrReading:
     """OCR one image file: detect its script, then read with that script's models.
 
     A script with vertical models gets a horizontal and a vertical pass, and the
     pass Tesseract is more confident in wins. For a picture (`combined`), a configured
     always-read list replaces detection with one combined pass over its installed models.
+
+    When that combined pass reaches its limit, or `start` leaves it out, the picture is read by its
+    script instead and the reading is incomplete, unless that is the same pass again: one that reached
+    its limit is not repeated, and one that `start` left out is then whole. A reading that lost another
+    pass to a limit is incomplete too. Raises `OcrStopped` when no pass ended within the limits.
     """
+    start = start or ReadingStart()
+    budget = _Budget(start)
     models = installed_models(cmd)
     always = always_read(models).reading if combined else ()  # empty unless the list applies
-    if always:
-        plans: list[tuple[str | None, str]] = [("+".join(always), _PSM_AUTO)]
-    elif models is None:
-        # Without its tessdata directory the models' scripts cannot be read: one pass in
-        # Tesseract's default language, as OCR read before script detection.
-        plans = [(None, _PSM_AUTO)]
-    else:
-        plans = passes_for(models, _detect_script(cmd, image))
-    with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
-        readings = [_read(cmd, image, lang, psm, Path(tmp)) for lang, psm in plans]
+    readings: list[OcrReading] = []
+    stopped: OcrStopped | None = None
+    # A program that outlives its end can hold these files, which must not hide how the reading ended.
+    with tempfile.TemporaryDirectory(prefix="exomem-ocr-", ignore_cleanup_errors=True) as tmp:
+        if always and not start.short:
+            try:
+                return _read(cmd, image, "+".join(always), _PSM_AUTO, Path(tmp), budget)
+            except OcrStopped as stop:
+                log.warning("the pass with all listed models was stopped (%s); reading by script instead", stop)
+                stopped = stop
+        if models is None:
+            # Without its tessdata directory the models' scripts cannot be read: one pass in
+            # Tesseract's default language, as OCR read before script detection.
+            plans: list[tuple[str | None, str]] = [(None, _PSM_AUTO)]
+        else:
+            detected = _detect_script(cmd, image, budget)
+            plans = _short_passes(models, always, detected) if always else passes_for(models, detected)
+        if always and (stopped is not None or start.short in (LIMIT, JOB_TIME)) and _same_pass(plans[0], always):
+            # The short way would repeat the stopped pass. Its vertical pass does not start without that one; where both
+            # start and only the vertical one finishes, it is the best reading and is kept as an incomplete one.
+            plans = []
+        for lang, psm in plans:
+            try:
+                readings.append(_read(cmd, image, lang, psm, Path(tmp), budget))
+            except OcrStopped as stop:
+                log.warning("a pass over a picture was stopped (%s)", stop)
+                stopped = stop
+            except (OcrFailed, OSError) as failure:
+                if stopped is None:
+                    raise
+                log.warning("a pass after a stopped one failed (%s); the reading ends as stopped", failure)
+    if not readings:
+        end = stopped or OcrStopped(
+            "the only pass for this picture reached its limit before", of_job=start.short == JOB_TIME
+        )
+        end.used_up = budget.used_up
+        raise end
     # A pass that read no word has no confidence and ranks as 0.0, as it always did.
-    return max(readings, key=lambda reading: reading.confidence or 0.0)
+    best = max(readings, key=lambda reading: reading.confidence or 0.0)
+    cut = budget.stopped
+    if always and start.short and not _same_pass((best.models, _PSM_AUTO), always):
+        cut = start.short
+    return replace(best, incomplete=cut)

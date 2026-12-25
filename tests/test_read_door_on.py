@@ -14,9 +14,10 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import closing, suppress
+from contextlib import closing, nullcontext, suppress
 from types import SimpleNamespace
 
+import httpcore
 import httpx
 import pytest
 import uvicorn
@@ -299,16 +300,54 @@ def offered(on, monkeypatch):
     return ask
 
 
-def test_a_reply_that_came_while_the_ingress_stood_still_is_the_one_that_the_caller_gets(on, tmp_path, monkeypatch):
+def asks(on, transport: httpx.AsyncBaseTransport) -> None:
+    """Have the ingress ask the door through ``transport``, and the worker for no comparison."""
+    on.door._client = httpx.AsyncClient(transport=transport, base_url="http://localhost", timeout=None)
+    on.door._sampling = True
+
+
+def held(on) -> str:
+    """What the ingress has open to the door, as its pool counts it. A place that is lost counts as active for good."""
+    return repr(on.door._client._transport._pool)
+
+
+async def nothing_held(on, seconds: float) -> None:
+    given_up = time.monotonic() + seconds
+    while held(on).count(": 0 active") < 2 and time.monotonic() < given_up:
+        await asyncio.sleep(0.01)
+    assert held(on).count(": 0 active") == 2, held(on)
+
+
+@pytest.fixture
+def over_a_socket(on, tmp_path, monkeypatch):
+    """The door behind its socket in a thread of its own, so it goes on while the ingress stands still. Returns what has the
+    ingress ask it there. No wait of these tests is as long as pytest's own limit, which would end the whole run."""
+    monkeypatch.chdir(tmp_path)  # a socket's path must be short
+    door = uvicorn.Server(uvicorn.Config(
+        on.gate, uds="door.sock", lifespan="off", log_config=None, timeout_graceful_shutdown=1))
+    thread = threading.Thread(target=door.run, daemon=True)
+
+    async def connected():
+        asks(on, httpx.AsyncHTTPTransport(uds="door.sock"))
+        async with asyncio.timeout(15):
+            while not door.started:
+                await asyncio.sleep(0.001)
+
+    thread.start()
+    yield connected
+    door.should_exit = True
+    thread.join(10)
+
+
+def test_a_reply_that_came_while_the_ingress_stood_still_is_the_one_that_the_caller_gets(on, over_a_socket, monkeypatch):
     """Catches one request that stands twice in the call ledger: the door answered in time and left its row, the reply
     waited in the socket, and the ingress that woke up looked at its clock first and had the worker answer as well."""
-    monkeypatch.chdir(tmp_path)  # a socket's path must be short
     monkeypatch.setattr(read_door, "SEND_MS", 500)  # a busy machine may read slowly; the next test has the real limit
     asked, until = threading.Event(), []
 
     def engine(attempt):
         until.append(attempt.until)
-        assert asked.wait(60)
+        assert asked.wait(15)
         return leaves_a_row(attempt)
 
     async def stands_still():
@@ -316,7 +355,7 @@ def test_a_reply_that_came_while_the_ingress_stood_still_is_the_one_that_the_cal
             await asyncio.sleep(0.001)
         # Nothing else of the ingress runs from here until its wait for the door is over.
         asked.set()
-        given_up = time.monotonic() + 60
+        given_up = time.monotonic() + 15
         while not on.recorded and time.monotonic() < given_up:
             time.sleep(0.001)
         assert on.recorded and time.monotonic() < until[0], "control: the door was in time"
@@ -324,27 +363,63 @@ def test_a_reply_that_came_while_the_ingress_stood_still_is_the_one_that_the_cal
 
     async def scenario():
         async with on:
-            await on.door._client.aclose()
-            on.door._client = httpx.AsyncClient(
-                transport=httpx.AsyncHTTPTransport(uds="door.sock"), base_url="http://localhost", timeout=None)
-            on.door._sampling = True  # so the worker is not asked for a comparison
             on.engine = engine
-            async with asyncio.timeout(60):
-                while not door.started:
-                    await asyncio.sleep(0.001)
+            await over_a_socket()
             still = asyncio.create_task(stands_still())
             assert await on.read() == "served" and on.in_worker == []
             await still
 
-    door = uvicorn.Server(uvicorn.Config(on.gate, uds="door.sock", lifespan="off", log_config=None))
-    thread = threading.Thread(target=door.run, daemon=True)  # a door that goes on while the ingress stands still
-    thread.start()
-    try:
-        asyncio.run(scenario())
-    finally:
-        door.should_exit = True
-        thread.join(60)
+    asyncio.run(scenario())
     assert len(on.recorded) == len(on.in_door) == 1 and on.door.status()["resting"] == {}
+
+
+@pytest.mark.parametrize(("answers", "frees", "way"), [(0, 2, "served"), (12, 0, "door_silent")],
+                         ids=["slow to give its connection back", "given up"])
+def test_many_reads_at_once_leave_the_door_every_connection(on, over_a_socket, monkeypatch, answers, frees, way):
+    """Catches a pool that loses a place with each read that is stopped while it gives its connection back, or that nobody
+    stops at all. Once every place is lost, each read of a command that is on waits for its whole limit."""
+    given_back = httpcore.AsyncHTTP11Connection._response_closed
+
+    async def slowly(connection):
+        await asyncio.sleep(frees)  # past the ingress's whole wait, as under a heavy load
+        await given_back(connection)
+
+    async def engine(_attempt):
+        await asyncio.sleep(answers)
+        return mcp(REPLY)
+
+    async def scenario():
+        async with on:
+            on.engine = engine
+            await over_a_socket()
+            ways = await asyncio.gather(*(on.read() for _ in range(20)))
+            await nothing_held(on, 6)
+            assert ways == [way] * 20 and on.in_worker == ([] if way == "served" else ["read_page"] * 20)
+
+    monkeypatch.setattr(httpcore.AsyncHTTP11Connection, "_response_closed", slowly)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("says", [
+    None, b"", b"HTTP/1.1 200 OK\r\ncontent-length: 900\r\n" + read_door.OUTCOME_HEADER + b": served\r\n\r\n{"],
+    ids=["no door", "no word", "half a reply"])
+def test_the_worker_answers_when_the_door_breaks_off(on, tmp_path, monkeypatch, says):
+    """Catches a caller who gets an error, or half a reply, because the door ended while it answered."""
+    monkeypatch.chdir(tmp_path)
+
+    async def breaks_off(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(says)
+        writer.close()
+
+    async def scenario():
+        async with on:
+            asks(on, httpx.AsyncHTTPTransport(uds="door.sock"))
+            async with nullcontext() if says is None else await asyncio.start_unix_server(breaks_off, "door.sock"):
+                assert await on.read() == "door_unreachable" and on.in_worker == ["read_page"] and on.door.routes is None
+                await nothing_held(on, 6)
+
+    asyncio.run(scenario())
 
 
 class Leaps(asyncio.SelectorEventLoop):
@@ -382,6 +457,35 @@ def test_the_ingress_waits_for_a_reply_on_its_way_and_no_longer(on, after):
             assert on.in_worker == ([] if served else ["read_page"]) and (on.door.routes is not None) is served
             waited = read_door.SEND_MS if after is None else min(after, read_door.SEND_MS)
             assert asyncio.get_running_loop().time() == pytest.approx((limit + waited) / 1000)
+
+    with asyncio.Runner(loop_factory=Leaps) as runner:
+        runner.run(scenario())
+
+
+@pytest.mark.parametrize(("outcome", "after", "longest"), [
+    (read_door.SERVED, read_door.SILENCE_MS - 1, read_door.SILENCE_MS),
+    (read_door.SERVED, read_door.SILENCE_MS + 1, read_door.SILENCE_MS),
+    (b"pass late 1", 1, 0),
+], ids=["a large reply", "longer still", "no reply of the door's"])
+def test_a_served_reply_that_has_begun_gets_time_to_come_whole_and_no_more(on, outcome, after, longest):
+    """Catches a large reply that is given up while it comes, so that two rows say that it went out, and a caller who waits
+    without an end for a door that broke off."""
+    limit = read_door.budget_ms("read_memory") + read_door.SILENCE_MS + read_door.SEND_MS
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.sleep((limit + after) / 1000)
+            yield mcp(REPLY)
+
+    async def door(_request):
+        return httpx.Response(200, headers=[
+            (b"content-type", b"application/json"), (read_door.OUTCOME_HEADER, outcome)], stream=Body())
+
+    async def scenario():
+        async with on:
+            asks(on, httpx.MockTransport(door))
+            assert await on.read() == ("served" if after < longest else "door_silent")
+            assert asyncio.get_running_loop().time() == pytest.approx((limit + min(after, longest)) / 1000)
 
     with asyncio.Runner(loop_factory=Leaps) as runner:
         runner.run(scenario())

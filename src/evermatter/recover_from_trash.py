@@ -24,15 +24,17 @@ import hashlib
 import io
 import itertools
 import logging
+import os
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import (
+    access,
     graph_sync,
     held_fs,
     layout,
@@ -243,6 +245,7 @@ def _recover_from_trash_local(
         restored = ((restore_rel, digest),)
     else:
         restored = _tree_state(vault_root, trash_rel, restore_rel, trash_tree, evicted_below)
+        _admit_inside(vault_root, trash_rel, restore_rel, (path for path, _digest in restored))
     from .collection_store import authority as collection_authority
 
     # Decided before the existence check below, so it cannot tell a withheld view from none.
@@ -902,6 +905,24 @@ def _admit_restore_destination(vault_root: Path, restore_rel: str) -> None:
         raise RecoverError("WRITE_REFUSED", "target is unavailable") from None
 
 
+def _admit_inside(vault_root: Path, trash_rel: str, restore_rel: str, restored: Iterable[str]) -> None:
+    """Admit what a folder brings back: none of it may fill a place of the rules that confine the caller.
+
+    `restored` names what the disk may not hold: a page of the store and an evicted original.
+    """
+    from .governance import connector_boundary
+
+    trash = Path(vault_root) / trash_rel
+    inside = (
+        Path(restore_rel, Path(at, name).relative_to(trash)).as_posix()
+        for at, folders, files in os.walk(trash) for name in (*folders, *files)
+    )
+    try:
+        connector_boundary.require_no_rules(vault_root, itertools.chain((restore_rel,), inside, restored))
+    except ValueError:
+        raise RecoverError("WRITE_REFUSED", "target is unavailable") from None
+
+
 def _admit_publication(vault_root: Path, restore_rel: str, data: bytes | None) -> None:
     """Admit the restored bytes at their destination, as the batch target check would.
 
@@ -1111,6 +1132,12 @@ def _restore_destination(
                 f"OUT of trash; use `move_file` for trash-to-trash moves."
             ),
         )
+
+    if (protected := access.writable_reason(vault_root, restore_rel)) is not None:
+        raise RecoverError("READONLY_PROTECTED", protected)
+    if folder and access.protects_below(vault_root, restore_rel):
+        raise RecoverError(
+            "READONLY_PROTECTED", "_access.yaml protects a path inside the restore folder: choose a different `restore_path`")
 
     # Append-only / curated guards on the restore destination.
     append_only = in_append_only_tree(restore_rel)
@@ -1408,6 +1435,7 @@ def _recover_in_store(
                     code="PATH_GUARD_LIMIT",
                     reason="trash directory exceeds the bounded recovery census",
                 )
+            _admit_inside(root, trash_rel, restore_rel, map(restored, (*stored, *listing.files)))
             if stored or listing.recorded or any(
                 store_ownership.classify(rel) is store_ownership.Ownership.BINARY
                 for rel in listing.files
