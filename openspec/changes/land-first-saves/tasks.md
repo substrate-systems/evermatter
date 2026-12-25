@@ -7,7 +7,7 @@
 - [x] 1.5 Correct the tool descriptions and refusal texts.
 - [x] 1.6 Record the reviewed-none decision that the first page carries.
 - [x] 1.7 Add the week, the month and the year, and compare a symbol as it is written when a refusal suggests units.
-- [x] 1.8 Take a line type that `supersede_observation` gets as its kind.
+- [x] 1.8 Take a line type that `supersede_observation` gets as its kind, and drop a kind that repeats the category of a line.
 - [x] 1.9 Keep a vault's units in force beside overlapping shipped ones, and let a save remove a row under a shipped key.
 - [x] 1.10 Refuse a symbol that is also another unit's name, and take `€` as the euro.
 - [x] 1.11 Read a label written as one string as a list of one.

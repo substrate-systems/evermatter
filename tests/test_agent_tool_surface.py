@@ -385,6 +385,23 @@ def test_the_reason_of_the_first_note_is_recorded_and_carries_later_edits(build,
     assert ("reviewed_none", "No existing pages yet.") in stored, stored
 
 
+def test_a_dated_line_whose_kind_repeats_its_category_lands_and_a_contradiction_does_not(build, vault) -> None:
+    """Defect: a new fact with its date was refused, because the caller sent the label `fact` in `kind` as well."""
+    async def scenario(client):
+        await _new_note(client, "Kiln schedule")
+        line = {"note": "Kiln schedule", "text": "Glaze firing takes twelve hours", "as_of": "2026-05-04"}
+        contradicting = await _call(client, "add_observation", {**line, "category": "routine", "kind": "fact"})
+        added = await _call(client, "add_observation", {**line, "category": "fact", "kind": "fact"})
+        return contradicting, added
+
+    contradicting, added = _session(build(), scenario)
+
+    assert contradicting.get("error", {}).get("code") == "UNSUPPORTED_SEMANTIC_KIND", contradicting
+    assert "error" not in added, added
+    stored = _vault_text(vault, "Kiln schedule")
+    assert stored.count("Glaze firing takes twelve hours") == 1 and "2026-05-04" in stored
+
+
 def test_a_first_note_without_a_reason_goes_stale_when_a_second_page_exists(build, vault) -> None:
     shutil.rmtree(vault / "Knowledge Base" / "Notes", ignore_errors=True)
     shutil.rmtree(vault / "Knowledge Base" / "Entities", ignore_errors=True)
