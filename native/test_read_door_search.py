@@ -85,12 +85,35 @@ def searches(service) -> dict:
         "deep": ("served", search(service, "policy", deep=True)),
         "deep, with every detail": ("served", search(service, "policy", detail="full", deep=True)),
         "deep, without a hit": ("served", search(service, "gannet", deep=True)),
+        "a list of units": ("served", search(service, "", options={"kinds": ["observation"]})),
+        "the first unit of a list": ("served", search(service, "", limit=1, options={"kinds": ["observation"]})),
+        "a list of units, deep": ("deep_paging", search(service, "", options={"kinds": ["observation"]}, deep=True)),
+        "a short list of a category": ("not_ported", search(service, "", options={"categories": ["operating constraint"]})),
         "deep, with its neighbourhood": (
             "graph_enrich_unported", search(service, "policy", deep=True, options={"graph_enrich": True})),
         "a rerank": ("reranker", search(service, "policy", options={"rerank": True})),
         "a project": ("projects_unported", search(service, "policy", projects=["harbor"])),
         "a stranger": ("not_owner", search(service, "policy", stranger=True)),
     }
+
+
+def test_a_unit_is_released_by_the_page_that_it_names():
+    """Catches a unit that leaves although no record names its page, whose log row names none."""
+    def answer(*hits: dict, logged: list, recorded: list) -> read_engine_client.EngineReply:
+        return read_engine_client.EngineReply(
+            status="served", reason=None, reply={"hits": list(hits)}, records=[{"path": path} for path in recorded],
+            intents=[{"kind": "query_log", "top_k": [{"path": path} for path in logged]}])
+
+    unit = {"result_type": "semantic_unit", "parent_path": "Notes/Tide.md"}
+    assert read_door_search.hits(answer(unit, unit, logged=[None, None], recorded=["Notes/Tide.md"])) == ["Notes/Tide.md"] * 2
+    assert read_door_search.hits(answer({"title": "Tide"}, logged=["Notes/Tide.md"], recorded=["Notes/Tide.md"])) == ["Notes/Tide.md"]
+    for unrecorded in (
+        answer(unit, logged=[None], recorded=["Notes/Moon.md"]), answer(unit, logged=[None], recorded=[]),
+        answer({"title": "Tide"}, logged=[None], recorded=["Notes/Tide.md"]), answer(unit, logged=[], recorded=["Notes/Tide.md"]),
+    ):
+        with pytest.raises(read_door_search.Pass) as passed:
+            read_door_search.hits(unrecorded)
+        assert passed.value.reason == "unrecorded"
 
 
 def test_a_shadowed_search_gets_the_workers_reply_and_is_compared(service):
