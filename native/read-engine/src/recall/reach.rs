@@ -473,7 +473,8 @@ impl<'a> Reach<'a> {
             .to_owned();
         let mut values = vec![Value::Text(any(&stems))];
         if let Some(among) = ask.among {
-            sql.push_str(" AND p.path IN (SELECT value FROM json_each(?))");
+            // The index of the paths answers this, so no other hit is read from `pages`.
+            sql.push_str(" AND +fts.rowid IN (SELECT rowid FROM pages WHERE path IN (SELECT value FROM json_each(?)))");
             values.push(Value::Text(serde_json::to_string(among).map_err(|_| Reason::StoreError)?));
         }
         if let Test::Groups(groups) = &test {
@@ -526,8 +527,9 @@ impl<'a> Reach<'a> {
 
     /// `select` over the whole scope.
     fn select(&self, units: &[Unit], least: usize) -> Result<(Vec<Unit>, Vec<Unit>), Reason> {
-        let holding = "SELECT COUNT(*) FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
-                       WHERE fts MATCH ? AND p.in_kb = 1";
+        // Counted without a read of each hit's row in `pages`.
+        let holding = "SELECT COUNT(*) FROM fts \
+                       WHERE fts MATCH ? AND +fts.rowid NOT IN (SELECT rowid FROM pages WHERE in_kb < 1)";
         select(
             units,
             &self.rules.budget(),

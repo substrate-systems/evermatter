@@ -61,10 +61,42 @@ LISTING_READS = 5
 _DISPATCH_KEYWORDS = ("idempotency_key", "public_idempotency_key", "idempotency_principal_scope",  # nosemgrep: ep-word-set -- the dispatcher's own signature
                       "implicit_idempotency_scope", "mutation_request_id", "absorb_unkeyed")
 
-_slots = threading.BoundedSemaphore(read_door.SLOTS)
-#: A search or a recall holds a slot far longer than a page read does, and so may what nobody waits for: a copy or a
-#: rehearsal. One slot is always left to the other reads.
-_long = threading.BoundedSemaphore(read_door.SLOTS - 1)
+
+class _Places:
+    """The door's reader places. A search or a recall holds one far longer than a page read does, and so may what nobody
+    waits for: a copy or a rehearsal. Those share all places but one, which is always left to the other reads.
+
+    The second look at a wrong reply waits for its place. No read that comes meanwhile takes that place."""
+
+    def __init__(self, places: int) -> None:
+        self._free, self._long, self._waiting = places, places - 1, 0
+        self._changed = threading.Condition()
+
+    def take(self, *, long: bool, wait_s: float = 0) -> bool:
+        with self._changed:
+            if wait_s:
+                self._waiting += 1
+                try:
+                    taken = self._changed.wait_for(lambda: self._free > 0 and self._long > 0, wait_s)
+                finally:
+                    self._waiting -= 1
+            else:
+                # While a long read holds a place, the one that waits gets that one.
+                spare = self._free - (self._waiting if self._long else 0)
+                taken = spare > 0 and (not long or self._long > self._waiting)
+            if taken:
+                self._free -= 1
+                self._long -= long
+            return taken
+
+    def give_back(self, *, long: bool) -> None:
+        with self._changed:
+            self._free += 1
+            self._long += long
+            self._changed.notify_all()
+
+
+_places = _Places(read_door.SLOTS)
 
 
 @dataclass(frozen=True)
@@ -162,19 +194,20 @@ def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, 
 
 @contextmanager
 def _slot(root: Path, attempt: read_door.Attempt, *, long: bool) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
-    """One of the door's reader slots, with the read gate held shared until the block ends."""
+    """One of the door's reader places, with the read gate held shared until the block ends."""
     from . import foreground_signal
     from .collection_store import runtime
     from .read_door_process import DOOR
 
-    lease = None if DOOR.link is None else DOOR.link.lease
-    if lease is None:
-        raise Pass("no_lease")
     with ExitStack() as held:
-        for slots in (_long, _slots) if long else (_slots,):
-            if not slots.acquire(blocking=False):
-                raise Pass("slots")
-            held.callback(slots.release)
+        if not _places.take(long=long, wait_s=read_door.COPY_MS / 1000 if attempt.confirms else 0):
+            raise Pass("slots")
+        held.callback(_places.give_back, long=long)
+        if attempt.confirms:
+            attempt.started = time.monotonic()  # Its time does not run while it waits for its place.
+        lease = None if DOOR.link is None else DOOR.link.lease
+        if lease is None:
+            raise Pass("no_lease")
         runtime_dir = runtime_state.worker_directory()
         opened = time.monotonic()
         DOOR.window_opened(opened)
@@ -649,15 +682,15 @@ def prime() -> str | None:
 
 def rehearse_again() -> None:
     """Rehearse each command once more. A machine that is short of memory puts away what a door that nobody asks holds,
-    and the next read would then wait for it. An engine that had not listed every folder at the start goes on with that,
-    because until then the door lists the vault for each read."""
+    and the next read would then wait for it. An engine that keeps no list of every folder yet goes on with that, because
+    until then the door lists the vault for each read. It gets one read for it, since a caller waits while it lists."""
     from .read_door_process import DOOR
 
     warmed = read_door.commands_in("on", "shadow")
     for name in warmed:
         _rehearse(name, _OPERATIONS[name][1])
-    if "read_memory" in warmed and DOOR.listing not in ("warmed", "walks"):
-        DOOR.listing = _list_folders(lambda: _rehearse("read_memory", _NO_PAGE)[1].reason)
+    if "read_memory" in warmed and DOOR.listing != "warmed":
+        DOOR.listing = _list_folders(lambda: _rehearse("read_memory", _NO_PAGE)[1].reason, reads=1)
 
 
 def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, Pass]:
@@ -678,13 +711,13 @@ def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, 
     raise AssertionError("a rehearsal ends as a pass")
 
 
-def _list_folders(read: Callable[[], str]) -> str | None:
+def _list_folders(read: Callable[[], str], *, reads: int = LISTING_READS) -> str | None:
     """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all, else
     what the engine says of its listing: ``unfinished`` where the reads ran out first, or where a folder ends each walk.
     An engine that keeps none walks for each read, so it gets one at most. None when it could not be asked."""
     try:
         engine = read_engine_client.client()
-        for _ in range(LISTING_READS):
+        for _ in range(reads):
             if engine.listing() == "walks":
                 break
             if read() != "deadline":
