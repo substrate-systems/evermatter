@@ -468,13 +468,13 @@ def readings_by_meaning(root: Path) -> Iterator[list[dict]]:
 
 def same_parts(
     vault_root, engine, tmp_path, packets, pages, turns, carried=(), meaning=False, hook=False, steps=(),  # noqa: F811
-    files=False,
+    files=False, then=None,
 ) -> list[dict]:
     """The engine's recalls of these turns equal Python's, and it refuses the carried turns, each for the reason given.
 
     A turn may be a recall's whole arguments. A ``hook`` asks at the REST door. The ``steps`` are tool calls that write to
-    the vault before the pages do. With ``files`` the recalls wait until the store has written its pages out. Returns
-    Python's packets.
+    the vault before the pages do. With ``files`` the recalls wait until the store has written its pages out. ``then``
+    asks both sides more at the end. Returns Python's packets.
     """
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
@@ -575,6 +575,8 @@ def same_parts(
             expected = expected if isinstance(expected, dict) else dict.fromkeys(expected, "not_ported")
             assert refused == expected, [(turn[:40], why) for turn, why in refused.items()]
             assert reached or len(refused) == len(turns), [packet.get("turn_slice") for packet in compared]
+            if then is not None:
+                await then(client, engine_client)
 
     readiness.reset()
     try:
@@ -614,6 +616,25 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
         monkeypatch.setattr(ranking_config, "DEFAULT_RANKING", few)
     served = same_parts(vault_root, engine, tmp_path, packets, {**LOOSE, **SHUTTERS}, TURNS, CARRIED, bool(meaning))
     assert not meaning or f'"semantic_evidence":"{meaning}"' in compact(served), served[0]
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_null_that_python_refuses_is_not_answered_by_the_engine(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Catches a recall whose caller misspelled an argument, or left one empty that may not be, and is not told so."""
+    ask, decided = {"turn": "when does the quillon vantry open"}, {}
+
+    async def nulls(client, engine_client):
+        for name in (*list(inspect.signature(commands.op_activate_context).parameters)[1:], "nope"):
+            episode_nudge.reset_state()
+            oracle = await client.call_tool("recall_context", {**ask, name: None}, raise_on_error=False)
+            ours = await asyncio.to_thread(engine_recall, engine_client, vault_root, {**ask, name: None})
+            decided[name] = (oracle.is_error, ours.status, ours.reason)
+
+    same_parts(vault_root, engine, tmp_path, packets, LOOSE, [ask["turn"]], then=nulls)
+    refused = {name for name, (error, *_) in decided.items() if error}
+    assert "nope" in refused and "session" not in refused, decided
+    assert {name for name, (_, _, reason) in decided.items() if reason == "args_unported"} == refused, decided
+    assert {status for error, status, _ in decided.values() if not error} == {"served"}, decided
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)

@@ -428,6 +428,20 @@ def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_b
     ask(scenario)
 
 
+@pytest.mark.parametrize("given", [{"nope": None}, {"options": {"nope": False}}, {"options": {"scaffold": False}}],
+                         ids=["a_name", "an_option", "an_option_of_another_action"])
+def test_a_name_that_no_query_has_is_left_to_python_whatever_it_holds(ask, given):
+    """Catches rows that leave for a caller who misspelled what would have kept some of them back."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        await asker.compare({"collection": CID, "limit": 2, "options": {"view": None, "expand_children": False}}, "known names")
+        oracle, served = await asker.both({"collection": CID, "limit": 2, **given})
+        assert "rows" not in oracle, oracle
+        assert (served.status, served.reason, served.reply) == ("not_served", "args_unported", None)
+
+    ask(scenario)
+
+
 def test_links_show_as_python_shows_them_or_leave_the_reply_to_python(ask, vault_root):  # noqa: F811
     """A row that hides a link, spells one in the old scheme, or shows a dead one without Python's note on it."""
     quay, mole = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"

@@ -318,7 +318,9 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
     let mut query = None;
     for (key, value) in args.as_object().ok_or(Reason::ArgsUnported)? {
         match key.as_str() {
-            _ if value.is_null() => {}
+            // Python takes a null for an argument that was not given, and refuses one under a name that it does not know.
+            "query" | "types" | "projects" | "tags" | "file_types" | "filters" | "options" | "limit" | "detail"
+                if value.is_null() => {}
             "query" => query = value.as_str(),
             // Zero asks for nothing and a negative limit for one hit: both are rare, and Python answers them.
             "limit" => asked.limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
@@ -332,7 +334,8 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
             "options" => {
                 for (option, value) in value.as_object().ok_or(Reason::ArgsUnported)? {
                     match (option.as_str(), value) {
-                        (_, Value::Null) => {}
+                        // It refuses a null for `scope`, and one for `file_types` beside the argument of that name.
+                        ("rerank" | "exclude_file_types", Value::Null) => {}
                         ("rerank", Value::Bool(false)) => asked.never_rerank = true,
                         ("rerank", Value::Bool(true)) => return Err(Reason::Reranker),
                         ("scope", Value::String(scope)) if scope == "vault" => asked.vault = true,
@@ -1689,7 +1692,8 @@ mod tests {
             Ok(Asked { query: "tide".to_owned(), limit, never_rerank, full: false, vault: false, filters })
         };
         let tide = |limit, never_rerank| asked(limit, never_rerank, Filters::default());
-        assert_eq!(arguments(&json!({"query": "tide", "limit": 500, "deep": null}), 15), tide(500, false));
+        assert_eq!(arguments(&json!({"query": "tide", "limit": 500, "types": null, "options": null}), 15), tide(500, false));
+        assert_eq!(arguments(&json!({"query": "tide", "options": {"rerank": null}}), 15), tide(15, false));
         assert_eq!(arguments(&json!({"query": "tide"}), 15), tide(15, false));
         assert_eq!(arguments(&json!({"query": "tide", "options": {"rerank": false}}), 15), tide(15, true));
         assert_eq!(arguments(&json!({"query": "tide", "filters": {}, "detail": "compact"}), 15), tide(15, false));
@@ -1716,6 +1720,10 @@ mod tests {
             json!({"query": "tide", "deep": false}),
             json!({"query": "tide", "options": {"rerank": false, "mode": "keyword"}}),
             json!({"query": "tide", "options": {"scope": "kb-only"}}),
+            json!({"query": "tide", "nope": null}),
+            json!({"query": "tide", "options": {"nope": null}}),
+            json!({"query": "tide", "options": {"scope": null}}),
+            json!({"query": "tide", "file_types": ["image"], "options": {"file_types": null}}),
             json!({"limit": 3}),
         ] {
             assert_eq!(arguments(&args, 15), Err(Reason::ArgsUnported), "{args}");

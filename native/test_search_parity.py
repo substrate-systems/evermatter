@@ -878,6 +878,32 @@ def test_no_search_is_answered_from_a_source_that_another_page_replaced(vault_ro
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("given", [
+    {"nope": None}, {"options": {"nope": None}}, {"temporal": None}, {"options": {"scope": None}},
+    {"file_types": ["image"], "options": {"file_types": None}},
+], ids=["a_name", "an_option", "a_setting_as_a_name", "the_scope", "one_kind_of_file_twice"])
+def test_a_null_that_python_refuses_is_not_answered_by_the_engine(vault_root, engine, given):  # noqa: F811
+    """Catches an engine that takes every null for an argument not given. The caller of a misspelled one would get an
+    answer without what it asked for, where Python names the mistake."""
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+
+    async def scenario():
+        async with serving() as client:
+            await settled(vault_root, [(await call(client, *PAGES[0]))["path"]])
+            args = {"query": "breakwater"}
+            known = {**args, "types": None, "detail": None, "options": {"rerank": None}}
+            assert not (await client.call_tool("search_memory", known, raise_on_error=False)).is_error
+            control = await asyncio.to_thread(engine_search, engine_client, vault_root, known)
+            assert (control.status, control.reason) == ("served", None)
+            oracle = await client.call_tool("search_memory", args | given, raise_on_error=False)
+            assert oracle.is_error or "error" in oracle.structured_content, oracle
+            ours = await asyncio.to_thread(engine_search, engine_client, vault_root, args | given)
+            assert (ours.status, ours.reason, ours.reply) == ("not_served", "args_unported", None)
+
+    asyncio.run(scenario())
+
+
 def entity_page(at: int, title: str, kind: str = "person", **front) -> str:
     fields = {"type": "entity", "entity_type": kind, "title": title, "exomem_id": f"00000000-0000-4000-8000-{at:012d}",
               "updated": "2025-02-04", **front}

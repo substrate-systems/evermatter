@@ -177,7 +177,12 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     }
     let mut args: Args = serde_json::from_value(request.args.clone()).map_err(|_| Reason::ArgsUnported)?;
     let today = calendar::iso_date(&state.day.today).ok_or(Reason::BadFrame)?;
-    let absent = |value: &Value| value.is_null() || *value == Value::Bool(false);
+    // Python refuses an argument that no query has, whatever it holds.
+    let absent = |(name, value): (&String, &Value)| match name.as_str() {
+        "expand_children" | "include_agent_history" => value.is_null() || *value == Value::Bool(false),
+        "view" | "expand_child" | "output_format" | "query" | "item_key" | "timeline" => value.is_null(),
+        _ => false,
+    };
     if args == (Args { action: "inspect".into(), ..Args::default() }) {
         return Ok(Admitted { state, today, work: Work::List });
     }
@@ -192,7 +197,7 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     }
     if args.action != "query"
         || args.title.is_some()
-        || !args.other.values().all(absent)
+        || !args.other.iter().all(absent)
         || !matches!(args.detail.as_deref(), None | Some("full"))
         // Python reads an empty text as one that was not given, but not everywhere.
         || [&args.sort_by, &args.date_from, &args.date_to, &args.date_column, &args.aggregate]
