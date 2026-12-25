@@ -207,6 +207,8 @@ class Kept:
     original: Mapping[str, Any]
     #: A later save wrote the row's target after it was kept.
     superseded: bool
+    #: The override that its redeem leaves to fill with the row's current id (`write_intake_kept.Attempt.fill`).
+    fill: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +219,27 @@ class Held:
     same_row: bool
     #: The versioned id that the recorded guard holds the redeem to, read again after a refusal.
     holds: str | None = None
+    #: The kept call's row id named no row, so the merged call's row is the first one that this save names.
+    first_named: bool = False
+
+
+def _named_no_row(vault_root: Any, custody: operation_entries.Custody, kept: Kept) -> bool:
+    """Whether the row id of the kept call named no row, so that its redeem has the row still to name.
+
+    A call that stated a version leaves a slot to fill only for that refusal. A call by a key alone always leaves
+    one, so there one read of its row tells. A failed read answers no: the other row's edit then keeps this one.
+    """
+    if not kept.fill:
+        return False
+    if not custody.names_row_by_key_alone(kept.original):
+        return True
+    if kept.guard:
+        return False
+    try:
+        return _current(vault_root, custody, kept.original, ()) is None
+    except Exception:  # noqa: BLE001 - a row that cannot be read may exist
+        log.debug("a kept save's own row could not be read", exc_info=True)
+        return False
 
 
 def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
@@ -236,15 +259,19 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
     unread = kept.target is None or None in kept.target
     # A key is stable, so the kept call's key read now is the key it was kept on: only a version
     # read after the reply could hold the redeem to a version that the save never meant.
-    kept_target = write_intake_target.key(vault_root, custody, kept.original) if unread else kept.target
-    target = write_intake_target.key(vault_root, custody, leaf)
+    kept_target = (write_intake_target.key(vault_root, custody, kept.original, queue=True)
+                   if unread else kept.target)
+    target = write_intake_target.key(vault_root, custody, leaf, queue=True)
     # A kept target that is unreadable now too cannot tell the same row from another one.
     if kept_target is None or target is None or target[1] is None:
-        raise changed(vault_root, kept, None, unverified=unread)
+        raise changed(vault_root, kept, None, unverified=unread or target is None)
     # The leaf reads the same collection even if a title or a path is rebound before dispatch.
     leaf = {**leaf, "collection": target[0]}
     # A keep that named no row still recorded its collection: a row of another collection is another row.
     if target[0] != kept_target[0] or (None not in kept_target and target != kept_target):
+        if target[0] == kept_target[0] and _named_no_row(vault_root, custody, kept):
+            # The row that the save meant all along: the edit closes the kept row, held to the version that it states.
+            return Held(_named_by_id(custody, leaf), True, _stated_id(custody, leaf), first_named=True)
         # Another row: a new edit of it, under the version or guards that the merged call states.
         return Held(leaf, False)
     # A version that the kept call stated needs no read, so a keep that could not read its row
@@ -258,8 +285,7 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         if stated is None:
             raise changed(vault_root, kept, _current(vault_root, custody, leaf, _fields(custody, kept.original)),
                           unverified=True)
-        holds = next((stated.get(_name(g)) for g in custody.guard if g.reading == "item_ref"), None)
-        return Held(_named_by_id(custody, leaf), True, holds)
+        return Held(_named_by_id(custody, leaf), True, _stated_id(custody, leaf))
     if _states_another_version(custody, leaf, guards):
         fields = _fields(custody, kept.original)
         raise changed(vault_root, kept, _current(vault_root, custody, leaf, fields))
@@ -269,6 +295,12 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         # key refusal again. A row id that it states replaces the key beside it.
         return Held(_named_by_id(custody, leaf), True, holds)
     return Held(_written(custody, leaf, guards), True, holds)
+
+
+def _stated_id(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> str | None:
+    """The versioned row id that a call states itself."""
+    stated = _stated(custody, leaf) or {}
+    return next((stated.get(_name(guard)) for guard in custody.guard if guard.reading == "item_ref"), None)
 
 
 def bound_recorded(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
@@ -490,6 +522,9 @@ def has_changed(vault_root: Any, custody: operation_entries.Custody, held: Held,
     except Exception:  # noqa: BLE001 - a failed read cannot reveal any current values
         log.debug("a stale redeem could not read the target", exc_info=True)
         current = None
-    if code == collection_refs.ROW_STALE or (current is not None and current.id != held.holds):
-        return changed(vault_root, kept, current)
+    if current is not None and current.id == held.holds:
+        return None  # The merged call named the row without its version: its own refusal asks for the id.
+    if code == collection_refs.ROW_STALE or current is not None:
+        # An edit of the row that the redeem named first has another target than the kept call, so it replaces nothing.
+        return changed(vault_root, replace(kept, target=None) if held.first_named else kept, current)
     return None

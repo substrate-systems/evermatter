@@ -176,7 +176,7 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
 _REASONS = ("refusal", "refused")  # nosemgrep: ep-word-set -- the closed field names of `_entry` and `read_recall_lines`
 _STEPS = ("step", "redeem", "fill", "resend", "next_step", write_intake_kept.OVERRIDES_NOT_KEPT)  # nosemgrep: ep-word-set -- the same
 #: How the block's summary says how to redeem a kept save, and how it says that no part of the reply names a save.
-_REDEEM_STEP = re.compile(r": fix what the refusal named, then redeem (?:it|each one) [^.]+(?=\.)")
+_REDEEM_STEP = re.compile(r": (?:fix what the refusal named, then redeem (?:it|each one)|follow the next step in) [^.]+(?=\.)")
 _NOT_NAMED = re.compile(r" ?This reply does not name (\d+) of these\.")
 
 

@@ -215,6 +215,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 target = taken.target
             kept = write_intake_guard.Kept(
                 ref, taken.title, taken.attempts, target, taken.guard, original_leaf or {}, taken.superseded,
+                taken.fill or None,
             )
             held = write_intake_guard.hold(vault_root, custody, leaf, kept)
             leaf = held.leaf
@@ -1085,9 +1086,14 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
 
 
 def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exception:
-    """The refusal, marked as kept on the same row, with the redeem that sends it again, its overrides included."""
-    from . import write_intake, write_intake_kept
+    """The refusal, marked as kept on the same row, with the redeem that sends it again, its overrides included.
 
+    An override that the refusal says is no current id of a row is left to fill again.
+    """
+    from . import collection_refs, write_intake, write_intake_kept
+
+    if row.fill and isinstance(overrides, Mapping) and getattr(error, "code", None) in collection_refs.ROW_ID_REFUSALS:
+        overrides = {name: value for name, value in overrides.items() if name != row.fill}
     if not write_intake.refuses_login(error):
         write_intake_kept.mark(
             error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill,

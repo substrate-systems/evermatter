@@ -36,20 +36,22 @@ FIRST_ROW = "new:"
 
 
 def key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
-        result: Mapping[str, Any] | None = None, *, for_resend: bool = False) -> Key | None:
+        result: Mapping[str, Any] | None = None, *, for_resend: bool = False, queue: bool = False) -> Key | None:
     """The target key of the save `leaf` makes, from its committed `result` where that names a row.
 
-    None where the call names no target. Never raises: an unreadable collection gives no key.
+    None where the call names no target. Never raises: an unreadable collection gives no key. `queue` is for a
+    caller that answers from the key alone, such as a redeem: a served store that is idle opens for its read,
+    where every other read is refused as busy.
     """
     try:
-        return _key(vault_root, custody, leaf, result or {}, for_resend=for_resend)
+        return _key(vault_root, custody, leaf, result or {}, for_resend=for_resend, queue=queue)
     except Exception:  # noqa: BLE001 - a key that cannot be read only leaves the row to the owner
         log.debug("a save's target key could not be read", exc_info=True)
         return None
 
 
 def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
-         result: Mapping[str, Any], *, for_resend: bool) -> Key | None:
+         result: Mapping[str, Any], *, for_resend: bool, queue: bool) -> Key | None:
     if custody.binding == "relation_review":
         # A committed acceptance names the canonical source and review ref. A kept
         # acceptance passes the same fields from the explicit binding it saved.
@@ -65,16 +67,19 @@ def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         item = WHOLE if not rest else _text(rest[0]) if len(rest) == 1 else _text(list(rest))
         return _text(values[0]), item
     named = dict(zip((path[0] for path in custody.target), values, strict=True))
-    collection, item_key = result.get("collection_id"), result.get("item_key")
+    # A Planning reply names its row by the profile's own key column.
+    item_key = result.get("item_key") or result.get(collection_profiles.profile_for(custody.profile).item_id_property)
+    collection = result.get("collection_id")
     if isinstance(collection, str) and isinstance(item_key, str):
         return collection, page_ids.part_head(item_key)
-    return _row_key(vault_root, custody, leaf, named)
+    return _row_key(vault_root, custody, leaf, named, queue=queue)
 
 
 def _row_key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
-             named: Mapping[str, Any]) -> Key | None:
+             named: Mapping[str, Any], *, queue: bool) -> Key | None:
     """A collection row's key from the call alone: its collection's id and its row's head."""
     from . import record_governance, structured_collections
+    from .collection_store import runtime
 
     selector = named.get("collection")
     if not isinstance(selector, str) or not selector:
@@ -89,8 +94,13 @@ def _row_key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
     collection = memory_refs.normalize_id(selector.strip())
     if collection is not None and head is not None:
         return collection, head
-    path = collection_refs.resolve_collection(vault_root, selector, profile=custody.profile or "")
-    manifest = record_governance.resolve_collection_without_receipt(vault_root, path)
+
+    def declared() -> structured_collections.CollectionManifest:
+        path = collection_refs.resolve_collection(vault_root, selector, profile=custody.profile or "")
+        return record_governance.resolve_collection_without_receipt(vault_root, path)
+
+    # A request thread binds no store, so there the title of a collection that a served store owns names nothing.
+    manifest = runtime.read_served(vault_root, declared, queue=queue)
     if head is None:
         sent = leaf.get(custody.values) if custody.values else None
         # A row the call names by no key or id: the natural key its values derive, as the save does.

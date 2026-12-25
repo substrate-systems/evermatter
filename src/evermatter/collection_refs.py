@@ -362,7 +362,7 @@ def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
         # The binder refuses a bare key whatever the rows hold (`bound_row`), so a busy save must not queue one.
         label = collection_profiles.profile_for(profile).item_id_property
         return OpError(
-            "ITEM_ID_IS_KEY",
+            ROW_ID_IS_KEY,
             f"{item_id} is shaped like a {label}, not a row id. A {label} names no version of its row, so it cannot guard an edit. "
             f"Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes with each edit.",
         )
@@ -400,7 +400,7 @@ def bound_row(
         if any(key == key_named for key, _ in matches):
             label = collection_profiles.profile_for(profile).item_id_property
             raise OpError(
-                "ITEM_ID_IS_KEY",
+                ROW_ID_IS_KEY,
                 f"{item_id} is the row's {label}. It names the row but no version of it, so it cannot guard an "
                 f"edit. Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
                 "with each edit.",
@@ -462,6 +462,9 @@ def bind_item(
 #: left to the save itself.
 ROW_NOT_FOUND = "ITEM_NOT_FOUND"
 ROW_STALE = "STALE_ITEM"
+ROW_ID_IS_KEY = "ITEM_ID_IS_KEY"
+#: Every refusal that another id of the row answers.
+ROW_ID_REFUSALS = (ROW_NOT_FOUND, ROW_STALE, ROW_ID_IS_KEY)
 
 
 def snapshot_row_refusal(

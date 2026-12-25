@@ -4914,13 +4914,14 @@ def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
                         later_names: Sequence[str] = (), later: int = 0, past: int = 0,
                         for_person: bool = False, redeem: str | None = "with the call in its entry",
-                        unnamed: int = 0) -> str:
+                        unnamed: int = 0, steps: int = 0) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics.
 
     `past` counts failed and kept saves whose naming window has ended: the sentence counts them and names the review
     that lists them, with no title or reference. Only when it counts nothing else does it say when to tell the person.
     `for_person` leaves out how the agent redeems a kept save, and `redeem` says where its call stands, None when
     nowhere. With no names a sentence counts its saves, and `unnamed` says how many of them the reply leaves unnamed.
+    `steps` counts the kept saves whose entry holds a next step in place of a redeem.
     """
     sentences = []
     if own:
@@ -4950,7 +4951,13 @@ def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False
         if kept_names and kept > len(kept_names):
             listed += f" and {kept - len(kept_names)} more"
         each = _plural(kept, "it", "each one")
-        step = "." if for_person or redeem is None else f": fix what the refusal named, then redeem {each} {redeem}."
+        if for_person or redeem is None:
+            step = "."
+        elif steps >= kept:
+            step = f": follow the next step in {_plural(kept, 'its', 'each')} entry."
+        else:
+            step = (f": fix what the refusal named, then redeem {each} {redeem}"
+                    f"{', or follow the next step that its entry holds instead' if steps else ''}.")
         led = f"Not saved earlier: {listed}." if kept_names else (
             f"{kept} earlier {_plural(kept, 'save is', 'saves are')} not saved.")
         sentences.append(f"{led} The input is kept{step}")
@@ -5078,7 +5085,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     its row stays.
     """
     from . import write_intake_kept, write_intake_notice
-    from .write_intake_kept import GRACE_SECONDS, KEPT, fill_sentence, redeem_call
+    from .write_intake_kept import GRACE_SECONDS, KEPT, redeem_call
     from .write_intake_settle import NOT_LANDED_CODE, input_not_kept, unknown_step
 
     drainer = drainer_for(vault_root)
@@ -5251,10 +5258,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         if row["later"]:
             save["later_save"] = True
         if row["state"] == KEPT:
-            save["redeem"] = redeem_call(save["ref"], row["redeem_fill"])
-            if row["redeem_fill"]:
-                save["fill"] = fill_sentence(row["redeem_fill"])
-            save.update(write_intake_kept.overrides_not_kept(row["overrides_not_kept"]))
+            save.update(write_intake_kept.offer(
+                save["ref"], row["redeem_fill"], unkept_overrides=row["overrides_not_kept"]))
         elif row["unresolved"]:
             # Every cell gives the same step, picked by the stored mark; no stored arguments are read (decision 7).
             save["committed"] = None
@@ -5284,6 +5289,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                if save["state"] != KEPT and not (later and save.get("later_save"))],
         own=named_own - later,
         kept_names=[names[save["ref"]] for save in saves if save["state"] == KEPT], kept=named_kept, cloud=cloud,
+        # A kept save that no redeem can finish says its own step in its entry (`write_intake_kept.offer`).
+        steps=sum(save["state"] == KEPT and "redeem" not in save for save in saves),
         later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
     )
     summary = _unsettled_sentence(**wording, can_gather=can_gather, past=past)
@@ -5603,10 +5610,10 @@ def _view(
             # The mark is said once, beside the redeem it concerns.
             view["error"].pop(write_intake_kept.OVERRIDES_NOT_KEPT, None)
         if kept["holds"] and not (row["unresolved_effect"] or row["error_code"] == write_intake_access.UNKNOWN_EFFECT):
-            view["redeem"] = write_intake_kept.redeem_call(view["ref"], kept["redeem_fill"])
-            if kept["redeem_fill"]:
-                view["fill"] = write_intake_kept.fill_sentence(kept["redeem_fill"])
-            view.update(write_intake_kept.overrides_not_kept(kept["overrides_not_kept"]))
+            offered = write_intake_kept.offer(
+                view["ref"], kept["redeem_fill"], unkept_overrides=kept["overrides_not_kept"])
+            if "redeem" in offered or not view["superseded"]:
+                view.update(offered)  # a replaced save with no redeem leaves nothing to do
         # A failed row can still store its call without offering a redeem; the superseded
         # summary reads this, not the redeem's digest.
         view["input_kept"] = bool(kept["input_kept"])
@@ -6454,6 +6461,8 @@ def read(
             REDEEMING: "Being redeemed now, not confirmed yet.",
         }
         summary = summaries[view["state"]]
+        if view["state"] == KEPT and "redeem" not in view and "next_step" in view:
+            summary = f"Not saved: the save was refused, and its input is kept. {view['next_step']}"
         if view.get("superseded"):
             if row["error_code"] == write_intake_access.UNKNOWN_EFFECT:
                 summary = "Superseded: the save is closed."
@@ -6462,7 +6471,7 @@ def read(
             elif kept is not None and (not kept["kept_custody"] or kept["own_call"]):
                 # Its own call landed: a failed row is closed only by its own call, and the settle
                 # marks a kept row whose identical resend applied. Nothing is left to do for it.
-                if kept["holds"]:
+                if kept["holds"] and "redeem" in view:
                     summary = ("Replaced: a later save to the same target went through, so nothing is "
                                "left to do for this one. Its input is still kept; the call below "
                                "redeems it only to put this version back.")
@@ -6474,7 +6483,7 @@ def read(
                                "do for this one. Its input was not kept.")
             else:
                 summary = ("Not saved: a later save to the same target replaced this one. Its input "
-                           "is still kept, and the call below redeems it.")
+                           f"is still kept{', and the call below redeems it' if 'redeem' in view else ''}.")
                 if view.get("input_kept") is False:
                     summary = ("Not saved: a later save wrote the same target. This save's input was "
                                "not kept.")
