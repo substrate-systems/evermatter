@@ -123,7 +123,7 @@ def _parser() -> argparse.ArgumentParser:
                             help="with --large-import: the number of files in both folders; the byte total shrinks first")
     run_parser.add_argument("--large-import-gb", type=float, default=large_import_fixture.DEFAULT_TARGET_BYTES / 1e9,
                             help="with --large-import: the target total size of both folders in GB, scaled down to the free disk")
-    run_parser.add_argument("--large-import-minutes", type=float, default=240,
+    run_parser.add_argument("--large-import-minutes", type=float, default=325,
                             help="with --large-import: stop filing and report what is done this long after the process started")
     run_parser.add_argument("--large-import-smoke", action="store_true",
                             help="with --large-import: accept data that cannot show the volume is below twice the data "
