@@ -3400,6 +3400,7 @@ def op_find(
     dimension_check: dict[str, int] = {}
     partial_coverage: list[str] = []
     dimension_groups: list[dimension_display_module.GroupRequest] = []
+    released_to_words: set[str] = set()
     group_blocks: list[dict[str, Any]] | None = None
     projected_continuation: str | None = None
     if projection_runtime is not None:
@@ -3495,6 +3496,8 @@ def op_find(
                     dimension_check_out=dimension_check,
                     dimension_groups_out=dimension_groups,
                     partial_coverage_out=partial_coverage,
+                    # A pack reads the graph edges of its hits.
+                    released_out=None if pack else released_to_words,
                 )
         # Values of small datasets are a separate lane that `find` does not run. It answers an
         # unfiltered text query, and `annotate_hits` below releases its hits only at full level.
@@ -3568,7 +3571,8 @@ def op_find(
                     referents = referent_runtime_module.resolve_for_find(
                         vault_root,
                         query=query,
-                        hits=hits,
+                        # The graph can still hold the older edges of a page released to the word lanes.
+                        hits=[hit for hit in hits if getattr(hit, "path", None) not in released_to_words],
                         mode=mode,
                         graph=graph,
                         release=release,
@@ -7813,7 +7817,9 @@ def op_served_context(vault_root: Path, *, served_context_id: str | None = None)
 #: A search reply says one sentence when part of the index was not ready. The tokens are the
 #: closed component names `find` defines for `warming`, not vocabulary a customer configures.
 _SEARCH_NOTICE_UNREADABLE = "Some pages could not be read just now, so these results may be incomplete."
-_SEARCH_NOTICE_RECENT = "Pages saved in the last minute may be missing from these results."
+_SEARCH_NOTICE_RECENT = (
+    "Some saved pages are still being indexed and may be missing from these results."
+)
 _SEARCH_NOTICE_WARMING = "Search is still starting up, so these results may miss related pages."
 _SEARCH_NOTICE_DEGRADED = "One search method failed, so these results may miss related pages."
 _SEARCH_NOTICE_BUDGET = (

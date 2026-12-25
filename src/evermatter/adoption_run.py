@@ -3463,19 +3463,21 @@ def _request_frame_vectors(root: Path, artifact_path: str, stats: Counter) -> No
 
 def _settle_kept_pages(
     root: Path, run: dict, pages: list[tuple[dict, str | None]], *, stats: Counter, reads: _CallReads,
+    rewritten: list[str],
 ) -> set[str]:
     """Settle each transcript page of the chunk on the stored Source of its recording, by the one replacement rule.
 
     Every Source of the chunk is stored by now, so a page whose recording this plan stores finds it through that
     recording's outcome (an index that has not seen a Source written a moment ago cannot). `pages` pair each page with
-    the recording it found at apply, when it waited for one. Returns the recordings of this plan whose page settled.
+    the recording it found at apply, when it waited for one. Returns the recordings of this plan whose page settled, and
+    adds each page that it wrote to `rewritten`.
     """
     outcomes, date_iso = run["outcomes"], run["plan"]["date"]
     settled: set[str] = set()
     for page, found in pages:
         record = page["kept"]
         recording = found or ((outcomes.get(record["recording"]) or {}).get("artifact_path") if record["recording"] else None)
-        result = _keep_speech(root, date_iso, record, recording or page.get("artifact_path"), reads=reads)
+        result = _keep_speech(root, date_iso, record, recording or page.get("artifact_path"), reads=reads, rewritten=rewritten)
         outcomes[page["original_path"]] = result
         outcome = (result.get("kept_speech") or {}).get("outcome", kept_speech.FAILED)
         stats["kept_speech_" + outcome] += 1
@@ -3484,7 +3486,9 @@ def _settle_kept_pages(
     return settled
 
 
-def _keep_speech(root: Path, date_iso: str, record: dict, recording: str | None, *, reads: _CallReads) -> dict:
+def _keep_speech(
+    root: Path, date_iso: str, record: dict, recording: str | None, *, reads: _CallReads, rewritten: list[str],
+) -> dict:
     """The outcome of settling one transcript page on the stored Source of its recording (see `kept_speech.settle`)."""
     try:
         kept = kept_speech.load(root, record)
@@ -3509,6 +3513,7 @@ def _keep_speech(root: Path, date_iso: str, record: dict, recording: str | None,
     except kept_speech.Refused as refusal:
         return _failed(refusal.code, refusal.reason)
     reads.warnings.extend(kept.warnings)
+    rewritten.extend(settled.written)
     outcome = _already_applied(settled.source_page, found, record["content_sha256"])
     if settled.outcome != kept_speech.UNCHANGED:
         outcome["status"] = "applied"
@@ -4111,11 +4116,18 @@ def _apply_chunk(
         root, store, run, own_copies, stage=stage, placed=placed, run_date=run_date, ceiling=ceiling, reads=reads,
         page_final=page_final,
     )
+    # The pages that this chunk writes outside `_file_survivors`: first each Source that gained a path.
+    rewritten = [
+        outcomes[planned["original_path"]]["target_path"] for planned in settled
+        if outcomes[planned["original_path"]].get("mapped")
+    ]
     landed_paths = {planned["original_path"] for planned in landed}
     stats["kept_unpaired"] += sum(
         1 for path in as_text if (outcomes.get(path) or {}).get("status") in _APPLIED_STATUSES
     )
-    with_page = _settle_kept_pages(root, run, deferred_kept, stats=stats, reads=reads)  # recordings whose page settled now
+    with_page = _settle_kept_pages(  # recordings whose page settled now
+        root, run, deferred_kept, stats=stats, reads=reads, rewritten=rewritten,
+    )
     with call_spans.span("adoption.settle", {"items": len(settled) + len(landed)}):
         for planned in [*settled, *landed]:
             outcome = outcomes[planned["original_path"]]
@@ -4146,10 +4158,13 @@ def _apply_chunk(
     due_state.refresh_after_writes(root, [due_state.PageWrite(path) for path in copied])
     if reads.notes is None:
         reads.notes = adoption_plan.NoteIndex(root)
-    _create_notes(
+    rewritten += _create_notes(
         root, store, run, chunk, texts,
         label=label, notes=reads.notes, pacer=pacer, stats=stats, written=written,
     )
+    if rewritten:
+        # The row write inside each of these saves gives up at once when the index is busy.
+        lexstore.record_payload_commit(root, rewritten)
     return extractions
 
 
@@ -4269,8 +4284,10 @@ def _create_notes(
     root: Path, store: AdoptionRunStore, run: dict, chunk: list[dict], texts: dict[str, str], *,
     label: str | None, notes: adoption_plan.NoteIndex, pacer: _ApplyPacer,
     stats: Counter, written: list[str],
-) -> None:
+) -> list[str]:
     """Create the draft note of every own-note item in `chunk` whose Source is on disk.
+
+    Returns each note that this call made or found after a try, with its Source, which the note's own save rewrote.
 
     The identity check runs first: an item whose note exists settles as found, and one
     whose note cannot be placed fails. The other items commit in batches through the
@@ -4287,6 +4304,7 @@ def _create_notes(
     least one note, so a budget below one note's cost still moves.
     """
     outcomes = run["outcomes"]
+    rewritten: list[str] = []
     owed = [
         planned for planned in chunk
         if planned["original_path"] in outcomes
@@ -4339,10 +4357,12 @@ def _create_notes(
             run[_NOTE_PRICE] = {"ms": stats["note_ms_max"], "at": dt.datetime.now(dt.UTC).timestamp()}
         for planned, result in zip(batch, results, strict=True):
             if result.reached:
+                outcome = outcomes[planned["original_path"]]
                 _settle_draft_note(
-                    root, planned, result, outcomes[planned["original_path"]],
-                    label=label, notes=notes, stats=stats, written=written,
+                    root, planned, result, outcome, label=label, notes=notes, stats=stats, written=written,
                 )
+                if note_path := outcome["note"].get("target_path"):
+                    rewritten += (outcome["target_path"], note_path)
         if reached < size:
             # The fallback ran out of time: the notes it did not reach stay `source-applied`.
             stats["notes_deferred"] += 1
@@ -4352,6 +4372,7 @@ def _create_notes(
         # crash costs the identity check at most one chunk of notes.
         with call_spans.span("adoption.run_changes"):
             store.save_changes(run)
+    return rewritten
 
 
 def _carried_note_price_ms(run: dict) -> float:
@@ -4659,6 +4680,7 @@ def _legacy_apply_invocation(
 
 @_one_view
 @_within_hold
+@lexstore.shared_row_wait()
 def apply(
     root: Path,
     *,
@@ -5075,6 +5097,8 @@ def _find_paths(root: Path, query: str) -> tuple[list[str] | None, list[str]]:
         hits = find_module.find(
             root, query=query, mode="keyword", limit=5, graph=False,
             degraded_out=degraded,
+            # The check asks only whether a page is found by its words.
+            released_out=set(),
         )
     except find_module.RetrievalIndexWarming as warming:
         # The index that the import just wrote to has not caught up. That is a state to wait out, not a search
@@ -5904,6 +5928,7 @@ def _expand_exports(root: Path, run: dict, budget: request_budget.RequestBudget)
 
 @_one_view
 @_within_hold
+@lexstore.shared_row_wait()
 def file(
     root: Path,
     *,
