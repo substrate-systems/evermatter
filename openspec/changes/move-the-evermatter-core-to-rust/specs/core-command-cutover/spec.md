@@ -235,7 +235,7 @@ The shadow's status SHALL name every reason that forbids a command's switch, and
 
 ### Requirement: The comparison keeps nothing that was said
 
-The store of the comparisons SHALL keep of a turn, of a conversation and of the people or speakers that a search names only the length, never the text or a digest. That SHALL hold in every form in which a request can name them, also as the field of a filter. It SHALL NOT keep the key of an authorization session. What else it keeps of a request SHALL first pass the shared egress scrubber.
+The store of the comparisons SHALL keep of a turn, of a conversation and of the people or speakers that a search names only the length, never the text or a digest. That SHALL hold for every argument with such a name, and for every filter and condition on a field with such a name. The words of a query, SQL among them, stay as the caller sent them. It SHALL NOT keep the key of an authorization session. What else it keeps of a request SHALL first pass the shared egress scrubber.
 
 #### Scenario: A recall with a conversation differs
 
@@ -245,10 +245,11 @@ The store of the comparisons SHALL keep of a turn, of a conversation and of the 
 
 #### Scenario: The store was written by an earlier release
 
-- **GIVEN** a store in which an earlier release kept requests as they came, before an upgrade or after a rollback
+- **GIVEN** a store in which a release without this rule kept requests as they came, before an upgrade or after a rollback
 - **WHEN** a door opens it
-- **THEN** no request and no digest of one stays in its files, also none of a row that is deleted already
-- **AND** every count stays, but that of the different requests starts again
+- **THEN** no request of that release and no digest of one stays in its files, also none of a row that is deleted already
+- **AND** a request that a release with this rule kept stays
+- **AND** every count stays, but that of the different requests leaves out the rows of that release
 
 ### Requirement: A commit between two reads is no difference
 

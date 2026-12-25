@@ -1042,7 +1042,7 @@ def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
     arguments = {"turn": turn, "conversation": said, "authorization_session_credential": key, "purpose": f"Bearer {token}",
                  "options": {"people": [person], "speakers": [speaker]},
                  "filters": {"$and": [{"page.speakers": {"$contains": speaker}}, {"page.frontmatter:/Speakers": speaker}]},
-                 "where": [{"column": "speakers", "op": "eq", "value": speaker}],
+                 "where": [{"column": "speakers", "op": "eq", "value": speaker}, {"field": "people", "op": "in", "values": [person]}],
                  "sent_as_text": json.dumps({"page.speakers": {"$contains": speaker}}),
                  "workspace": {"path": "/harbour"}}
     halves.answer = lambda attempt: mcp({**REPLY, "status": "draft"})
@@ -1063,7 +1063,7 @@ def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
 
 def test_a_store_of_an_earlier_release_forgets_its_requests(vault, monkeypatch):
     """Catches a request that an earlier release kept as it came, and that stays in the file or in the log beside it, also
-    when that release ran again after a rollback."""
+    when that release ran again after a rollback; and an upgrade that loses the requests of a release with the rule."""
     said, gone, digest = "The heron left the harbour at dusk", "The seal came back at dawn", "0123456789abcdef"
     row, deleted = (Read("read_memory", compared=Compared("differs", ("truth",)), input=digest,
                          request=f'["read_memory", {{"turn": "{text}"}}]') for text in (said, gone))
@@ -1074,22 +1074,25 @@ def test_a_store_of_an_earlier_release_forgets_its_requests(vault, monkeypatch):
 
     with closing(Shadow(vault)) as store:
         store.keep([deleted] * 200 + [row] * 200, [])
-        # The earlier release deleted rows without wiping them.
+        # The earlier release had no rule, and deleted rows without wiping them.
         store._connection.executescript("PRAGMA secure_delete = OFF; DELETE FROM reads WHERE id <= 200;"
-                                        "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA user_version = 0")
+                                        "ALTER TABLE reads DROP COLUMN cut; PRAGMA wal_checkpoint(TRUNCATE)")
         assert held(store) == {said, gone, digest}, "control"
     with closing(Shadow(vault)) as store:
         rows = store._connection.execute("SELECT verdict, request, input FROM reads").fetchall()
         assert rows == [("differs", None, None)] * 200, "the counts stay"
         assert not held(store)
         store.keep([row], [])
+    monkeypatch.setattr(read_door_shadow, "__version__", "9.9.9")
     with closing(Shadow(vault)) as store:
-        assert store._connection.execute("SELECT count(request) FROM reads").fetchall() == [(1,)], "its own requests stay"
-        with monkeypatch.context() as rolled_back:
-            rolled_back.setattr(read_door_shadow, "__version__", "0.0.1")
-            store.keep([row], [])
+        assert store._connection.execute("SELECT count(request) FROM reads").fetchall() == [(1,)], "an upgrade keeps them"
+        with store._connection:
+            store._connection.execute("INSERT INTO reads (at, release, command, canary, moved, blocks, request, input)"
+                                      " VALUES (1, '0.0.1', 'read_memory', 0, 0, 1, ?, ?)", (gone, gone))
+        assert gone in held(store), "control: the earlier release ran again"
     with closing(Shadow(vault)) as store:
-        assert not held(store)
+        kept = store._connection.execute("SELECT release, count(request) FROM reads GROUP BY release ORDER BY release").fetchall()
+        assert kept[0] == ("0.0.1", 0) and sum(count for _, count in kept) == 1 and gone not in held(store)
 
 
 @pytest.mark.parametrize(("setting", "digest"), [("EVERMATTER_DISABLE_QUERY_LOG", True), ("EVERMATTER_CLOUD_CELL", False)])

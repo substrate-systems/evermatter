@@ -165,7 +165,8 @@ _SCHEMA = (
   verdict TEXT,             -- for an answer: same, differs, or why it was not compared; else what only the door kept back
   moved INTEGER NOT NULL,   -- whether the store changed between the two reads
   blocks INTEGER NOT NULL,  -- whether it forbids a switch
-  classes TEXT, request TEXT, input TEXT, worker_ms REAL, door_ms REAL, timings TEXT)""",
+  classes TEXT, request TEXT, input TEXT, worker_ms REAL, door_ms REAL, timings TEXT,
+  cut INTEGER)              -- the rule by which the request was cut, NULL from a release that had none""",
     "CREATE INDEX IF NOT EXISTS reads_by_blocks ON reads (blocks)",
     # The reads without a row. Under the class '' stand the reads, under every other class those that had it.
     """CREATE TABLE IF NOT EXISTS tallies (
@@ -794,8 +795,11 @@ class Read:
 #: because even a digest of a short text lets a reader of the file try guesses. Here the turn and speakers count as well.
 # nosemgrep: ep-word-set -- argument names that the tool schemas fix, not vocabulary.
 _ONLY_LENGTH = call_ledger._LENGTH_ONLY_ARG_NAMES | {"turn", "speakers"}  # noqa: SLF001
-#: The number of a store that holds no request of another release, in no row and nowhere else in its files.
-_CLEAN = 1
+#: The number of the rule by which ``named`` cuts a request. A rule that cuts more gets the next one, and the rows of an
+#: earlier rule lose their requests.
+_RULE = 1
+# nosemgrep: ep-word-set -- the members of a condition that hold no value, which the grammar of the record queries fixes.
+_CONDITION = frozenset({"field", "column", "op"})
 
 
 def _length(value: Any) -> dict[str, int]:
@@ -814,10 +818,10 @@ def _without_what_was_said(value: Any) -> Any:
         with contextlib.suppress(ValueError, RecursionError):
             return _without_what_was_said(json.loads(value))
     if isinstance(value, dict):
-        # A condition on records names its column beside the value.
-        cut = _of_what_was_said(value.get("column"))
-        return {name: _length(one) if _of_what_was_said(name) or cut and name == "value" else _without_what_was_said(one)
-                for name, one in value.items()}
+        # A condition on records names its field beside the value.
+        cut = _of_what_was_said(value.get("field")) or _of_what_was_said(value.get("column"))
+        return {name: _length(one) if _of_what_was_said(name) or cut and name not in _CONDITION
+                else _without_what_was_said(one) for name, one in value.items()}
     return [_without_what_was_said(one) for one in value] if isinstance(value, list) else value
 
 
@@ -860,20 +864,20 @@ class Shadow:
         self._forget_old_requests()
 
     def _forget_old_requests(self) -> None:
-        """Take the requests out of the rows that another release wrote last. It may have kept them as they came."""
-        newest = self._connection.execute("SELECT release FROM reads ORDER BY id DESC LIMIT 1").fetchone()
-        clean = self._connection.execute("PRAGMA user_version").fetchone()[0] >= _CLEAN
-        if clean and newest in (None, (__version__,)):
+        """Take the requests out of the rows of a release that kept them as they came, or cut less out of them."""
+        if "cut" not in {column[1] for column in self._connection.execute("PRAGMA table_info(reads)")}:
+            self._connection.execute("ALTER TABLE reads ADD COLUMN cut INTEGER")
+        if self._connection.execute("SELECT 1 FROM reads WHERE coalesce(cut, 0) < ? LIMIT 1", (_RULE,)).fetchone() is None:
             return
-        self._connection.execute("PRAGMA user_version = 0")
         with self._connection:
-            self._connection.execute("UPDATE reads SET request = NULL, input = NULL WHERE coalesce(request, input) IS NOT NULL")
+            self._connection.execute("UPDATE reads SET request = NULL, input = NULL WHERE coalesce(cut, 0) < ?", (_RULE,))
         # A row that an earlier release deleted still stands in the free parts of the file, so the file is written anew.
         self._connection.execute("VACUUM")
         # The old pages also stand in the log beside the file.
         if self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
             return  # somebody reads the store: the next start tries again
-        self._connection.execute(f"PRAGMA user_version = {_CLEAN}")
+        with self._connection:
+            self._connection.execute("UPDATE reads SET cut = ? WHERE coalesce(cut, 0) < ?", (_RULE, _RULE))
 
     def close(self) -> None:
         self._connection.close()
@@ -887,14 +891,14 @@ class Shadow:
             read.compared is not None and any(forbidding(read.compared.verdict, read.compared.classes)),
             json.dumps(read.compared.classes) if read.compared is not None and read.compared.classes else None,
             read.request, read.input, read.worker_ms, read.door_ms,
-            None if read.timings is None else json.dumps(read.timings),
+            None if read.timings is None else json.dumps(read.timings), _RULE,
         ) for read in reads]
         with self._lock, self._connection:
             if instead_of is not None:
                 self._connection.execute("DELETE FROM reads WHERE copy = ?", (instead_of,))
             self._connection.executemany(
                 "INSERT INTO reads (at, release, command, copy, canary, reason, verdict, moved, blocks, classes,"
-                " request, input, worker_ms, door_ms, timings) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                " request, input, worker_ms, door_ms, timings, cut) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
             self._connection.executemany(
                 "INSERT INTO tallies VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (release, command, canary, reason, verdict, class)"
                 " DO UPDATE SET count = count + excluded.count, since = MIN(since, excluded.since)",
