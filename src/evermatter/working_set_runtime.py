@@ -64,6 +64,7 @@ from . import (
     build_record,
     call_spans,
     context_roles,
+    foreground_priority,
     freshness,
     lifecycle_statuses,
     procedure_approval,
@@ -98,6 +99,10 @@ WARM_COALESCE_ENV = "EVERMATTER_WARM_COALESCE_SECONDS"
 #: The setting's ceiling, ten default gaps: a gap is lag that every save pays, so a mistyped hour must not hold the maps
 #: behind. When it fires wrongly, an operator who wanted a longer gap gets 300 s and one warning; only CPU pays.
 WARM_COALESCE_MAX_SECONDS = 300.0
+#: How long after it became ready a build may still end early for one that a request waits for (`giving_way`). A map
+#: trails a save by a gap anyway, so giving way costs its owner at most one more, and requests that never stop meet a
+#: build that keeps the slot at most once per gap. Not the configured gap: 0 there would mean that no build gives way.
+GIVE_WAY_SECONDS = WARM_COALESCE_SECONDS
 
 
 def warm_coalesce_seconds() -> float:
@@ -370,6 +375,20 @@ _JOB_ENDS: dict[Path, dict[str, float]] = {}
 #: When the key of each job's last build taken from the slot arrived, by label: a trigger held back to its request's
 #: end that brings an older key than that build's is already covered by it.
 _TAKEN_STAMPS: dict[Path, dict[str, float]] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class _Running:
+    """The build in a vault's slot, as a trigger that comes while it runs sees it."""
+
+    label: str
+    #: Until when it gives way (`giving_way`), by `time.monotonic()`.
+    gives_way_until: float
+    #: Set once a request waits for a build of another job.
+    awaited: foreground_priority.StopEvent
+
+
+_RUNNING: dict[Path, _Running] = {}
 #: Wakes a slot thread that waits out a gap: a trigger or a stop may change what it runs next.
 _SLOT_WAKE = threading.Condition(_CACHE_LOCK)
 #: When the build in a vault's slot started, which job it runs, and how the last ones failed.
@@ -1224,6 +1243,7 @@ def reset_caches_for_tests(*, packets_only: bool = False) -> None:
         _BUILDS.clear()
         _BUILD_SHUTDOWNS.clear()
         _PENDING.clear()
+        _RUNNING.clear()
         _JOB_ENDS.clear()
         _TAKEN_STAMPS.clear()
         _REEMBED_SCHEDULED.clear()
@@ -3140,10 +3160,28 @@ _INDEX_LABEL = "activation index"
 
 
 def _ready_at(entry: _Pending, ended: float | None, gap: float) -> float:
-    """When a pending build may start: at once when cold, else a gap after its own job's last build ended."""
-    if entry.cold_since is not None:
-        return entry.cold_since
-    return entry.since if ended is None else max(entry.since, ended + gap)
+    """When a pending build may start: a gap after its own job's last build ended, and at once when cold."""
+    ready = entry.since if ended is None else max(entry.since, ended + gap)
+    return ready if entry.cold_since is None else min(ready, entry.cold_since)
+
+
+@contextmanager
+def giving_way(vault_root: Path) -> Iterator[None]:
+    """Let the slot's build end inside this block, at its next check, once a request waits for a build of another job.
+
+    For work that its reader can do without for a while: an owner who holds a map is served it meanwhile, but a
+    restricted caller is refused until the index and the catalogue are built. The slot schedules the ended build
+    again, behind the builds that requests wait for; what it did not finish, the build must still owe. A build that
+    has been ready for `GIVE_WAY_SECONDS` keeps the slot, and off the slot this changes nothing.
+    """
+    root = Path(vault_root).absolute()
+    with _CACHE_LOCK:
+        running = _RUNNING.get(root) if _BUILDS.get(root) is threading.current_thread() else None
+    if running is None or time.monotonic() >= running.gives_way_until:
+        yield
+        return
+    with foreground_priority.giving_way(running.awaited):
+        yield
 
 
 def _schedule_build(
@@ -3170,8 +3208,10 @@ def _schedule_build(
     records. A trigger while the job's build runs leaves one pending rerun, so
     a save that the running walk missed is folded by the next one.
 
-    The slot's one thread runs one pending build at a time, in the order they
-    became ready. A build is ready at once when it is `cold`, because its
+    The slot's one thread runs one pending build at a time. Of those that are
+    ready the index goes first, then the `cold` ones, then the others, each in the
+    order they became ready; one that has been ready for `GIVE_WAY_SECONDS` goes
+    before them all. A build is ready at once when it is `cold`, because its
     requests have nothing to serve or abstain until it lands: an index without
     anchors, a catalogue never built, a map never published, or a restricted
     caller that would answer warming. Any other build is ready once
@@ -3181,8 +3221,9 @@ def _schedule_build(
     save therefore reaches what a job serves within the rest of that job's
     running build, its gap, the build holding the slot when the gap ends, one
     build of each other job and its own build. A cold trigger waits only for
-    the build holding the slot and one build of each other job that became
-    ready before it. A stop drops every pending build and wakes the slot.
+    the build holding the slot, which ends early where it can (`giving_way`),
+    and one build of each other job that goes before it. A stop drops every
+    pending build and wakes the slot.
 
     `job` replaces the activation index pass with a sibling sidecar's own; the
     context catalogue passes its fold here so both share one slot per vault, one
@@ -3229,6 +3270,9 @@ def _schedule_build(
             cold_since=prior.cold_since if prior is not None and prior.cold_since is not None else (now if cold else None),
             live=live or (prior is not None and prior.live),
         )
+        running = _RUNNING.get(root)
+        if cold and running is not None and running.label != label:
+            running.awaited.set()
         if root in _BUILDS:
             _SLOT_WAKE.notify_all()  # a slot waiting out a gap may now have a build that is ready sooner
             return
@@ -3252,8 +3296,6 @@ def _schedule_build(
 
 def _run_slot(root: Path) -> None:
     """A vault's slot thread: run each pending build once it is ready, until none is pending."""
-    from . import foreground_priority
-
     try:
         while True:
             gap = warm_coalesce_seconds()  # outside the lock: its warning takes it
@@ -3273,18 +3315,24 @@ def _run_slot(root: Path) -> None:
                     now = time.monotonic()
                     # Of the builds ready now the index goes first: the owner map's key includes the index
                     # generation, so a map built before the index is built again after it, twice per key move.
-                    label, entry = min(
-                        jobs.items(),
-                        key=lambda item: (
-                            max(_ready_at(item[1], ends.get(item[0]), gap), now),
-                            item[0] != _INDEX_LABEL,
-                            _ready_at(item[1], ends.get(item[0]), gap),
+                    # The cold ones go next, so a map that gave way to one does not start before it. Both rules
+                    # end for a build that waited too long: requests that never stop asking would keep it out.
+                    ready = {name: _ready_at(waiting, ends.get(name), gap) for name, waiting in jobs.items()}
+                    label = min(
+                        jobs,
+                        key=lambda name: (
+                            max(ready[name], now), ready[name] + GIVE_WAY_SECONDS > now, name != _INDEX_LABEL,
+                            jobs[name].cold_since is None, ready[name],
                         ),
                     )
-                    remaining = _ready_at(entry, ends.get(label), gap) - now
+                    entry, remaining = jobs[label], ready[label] - now
                     if remaining <= 0.0:
                         del jobs[label]
                         taken = now
+                        _RUNNING[root] = running = _Running(
+                            label, ready[label] + GIVE_WAY_SECONDS, foreground_priority.StopEvent())
+                        if any(waiting.cold_since is not None for waiting in jobs.values()):
+                            running.awaited.set()
                         if entry.stamp:
                             _TAKEN_STAMPS.setdefault(root, {})[label] = entry.stamp_at
                         _BUILD_RECORD.started(root, job=label)
@@ -3313,15 +3361,24 @@ def _run_slot(root: Path) -> None:
                 outcome = "done"
                 if entry.job is None:
                     _follow_index_build(root)
-            except foreground_priority.BulkCancelled:
+            except foreground_priority.BulkCancelled as ended_early:
                 _BUILD_RECORD.ended(root)
-                outcome = "cancelled"
+                outcome = "gave way" if isinstance(ended_early, foreground_priority.GaveWay) else "cancelled"
             except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
                 _BUILD_RECORD.failed(root, error, job=label)
                 log.warning("%s background build failed", label, exc_info=True)
             ended = time.monotonic()
             with _CACHE_LOCK:
-                _JOB_ENDS.setdefault(root, {})[label] = ended
+                _RUNNING.pop(root, None)
+                if outcome == "gave way":
+                    # Ready again at once, and as old as it was: its last build is still the one before this. What
+                    # made it cold was built, since only work that no request waits for gives way.
+                    jobs = _PENDING.setdefault(root, {})
+                    newer = jobs.get(label)
+                    jobs[label] = replace(
+                        newer or entry, since=entry.since, cold_since=None if newer is None else newer.cold_since)
+                else:
+                    _JOB_ENDS.setdefault(root, {})[label] = ended
             # What a save waits for before a recall reads it from this job. The gap bounds the number of lines.
             log.info(
                 "background build of the %s: waited %.2f s, ran %.2f s, %s",
@@ -3332,6 +3389,7 @@ def _run_slot(root: Path) -> None:
         with _CACHE_LOCK:
             _BUILDS.pop(root, None)
             _PENDING.pop(root, None)
+            _RUNNING.pop(root, None)
             _BUILD_RECORD.ended(root)
         raise
 
