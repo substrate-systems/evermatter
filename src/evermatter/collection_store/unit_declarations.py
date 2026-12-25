@@ -22,9 +22,9 @@ def with_unit_keys(root: Path, manifest_text: str) -> str:
     """`manifest_text` with each field `unit` written as a unit's exact symbol or spelling replaced by its key.
 
     Agents write `unit: mm` more readily than `unit: millimetre`, and a refusal there made one drop units altogether.
-    Only an exact symbol or spelling is taken, never a folded name or alias: the registry keeps them unique and the
-    symbol immutable, so the stored key means what the author wrote. Every other byte is kept; a manifest this cannot read is returned as
-    it is, and the parse that follows refuses it with its own error.
+    Only an exact symbol or spelling that names one unit is taken, never a folded name or alias, so the stored key
+    means what the author wrote. Every other byte is kept; a manifest this cannot read is returned as it is, and the
+    parse that follows refuses it with its own error.
     """
     try:
         _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
@@ -32,15 +32,21 @@ def with_unit_keys(root: Path, manifest_text: str) -> str:
     except (yaml.YAMLError, ValueError, TypeError):
         return manifest_text
     known = measurement_units.units(root)
-    by_symbol = {written: key for key, unit in known.items() for written in unit.exact}
     spans: list[tuple[int, int, str]] = []
+
+    def by_symbol(written: str) -> str | None:
+        try:
+            unit = measurement_units.resolve(root, written)
+        except measurement_units.UnitError:
+            return None
+        return unit.key if written in unit.exact else None
 
     def visit(node: Any) -> None:
         if isinstance(node, yaml.MappingNode):
             for name, value in node.value:
                 if (getattr(name, "value", None) == "unit" and isinstance(value, yaml.ScalarNode)
-                        and value.value not in known and value.value in by_symbol):
-                    spans.append((value.start_mark.index, value.end_mark.index, by_symbol[value.value]))
+                        and value.value not in known and (key := by_symbol(value.value))):
+                    spans.append((value.start_mark.index, value.end_mark.index, key))
                 else:
                     visit(value)
         elif isinstance(node, yaml.SequenceNode):
@@ -96,11 +102,10 @@ def require_units(root: Path, proposed: collections.CollectionManifest,
             continue
         declared = known.get(spec.unit)
         if declared is None:
-            hint = _key_for(root, spec.unit)
+            hint, way = _key_for(root, spec.unit)
             raise collections.CollectionError(
                 "UNKNOWN_MEASUREMENT_UNIT",
-                f"{spec.unit!r} is not a measurement-units key"
-                + (f"; the unit it names is {hint!r}" if hint else "; add the unit to the vocabulary overlay first"),
+                f"{spec.unit!r} is not a measurement-units key; {way}",
                 {"field": at, "received": spec.unit, "example": f"{name}: {{type: {spec.type}, unit: {hint or 'gram'}}}"},
             )
         if before is None:
@@ -152,9 +157,10 @@ def ever_held(conn, collection_id: str, answers: dict[str, bool] | None = None) 
     return held
 
 
-def _key_for(root: Path, named: str) -> str | None:
-    """The key of the one unit that `named` names by symbol or name, for a refusal's hint."""
+def _key_for(root: Path, named: str) -> tuple[str | None, str]:
+    """The key of the one unit that `named` names by symbol or name, if any, and what a refusal advises."""
     try:
-        return measurement_units.resolve(root, named).key
-    except measurement_units.UnitError:
-        return None
+        key = measurement_units.resolve(root, named).key
+    except measurement_units.UnitError as error:
+        return None, error.reason if error.code == "UNIT_AMBIGUOUS" else "add the unit to the vocabulary overlay first"
+    return key, f"the unit it names is {key!r}"

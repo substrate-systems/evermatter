@@ -5,8 +5,10 @@ registry: measurement-units
 # punctuation and a symbol such as °C, % or µg cannot be one. `symbol` is the exact,
 # case-sensitive symbol, and `spellings` lists its other exact, case-sensitive forms (mL beside
 # ml); no two entries share a symbol or spelling. Keys, labels and aliases match with case and
-# punctuation folded, so none of them may fold onto a symbol or spelling: ML is a megalitre, not
-# a millilitre. A measure that differs by country is keyed by its country (us-cup), so a bare
+# punctuation folded, so no alias may fold onto its own unit's symbol or spelling: ML is a
+# megalitre, not a millilitre. A symbol that is also a name of another unit, or a whole word of
+# one, is ambiguous and refused as it is written: KGS (som, or kgs for kilogram) and CUP (Cuban
+# peso, or a cup). A measure that differs by country is keyed by its country (us-cup), so a bare
 # "cup" is refused rather than read as one country's cup. `quantity` is what the unit measures, and
 # two units convert only when their quantities are equal. `factor` and `offset` convert a value
 # to the quantity's reference unit as `value × factor + offset`, written as exact rationals
@@ -17,12 +19,13 @@ registry: measurement-units
 # other. No fixed factor joins two currencies, so each currency is a quantity of its own and
 # nothing converts between them. The currencies are
 # the active codes of ISO 4217 without funds, metals and test codes. A retired code stays, because
-# stored rows name it. A sign such as $ stands for several currencies and is no spelling here.
+# stored rows name it. The sign € stands for one currency and is a spelling of the euro; a sign such
+# as $, £ or ¥ stands for several currencies and is no spelling here.
 entries:
   kilogram:
     label: Kilogram
-    aliases: [kilograms, kilo, kilos]
-    attributes: {symbol: kg, spellings: [kgs], quantity: mass, factor: "1", offset: "0"}
+    aliases: [kilograms, kilo, kilos, kgs]
+    attributes: {symbol: kg, quantity: mass, factor: "1", offset: "0"}
   gram:
     label: Gram
     aliases: [grams, gramme, grammes]
@@ -322,7 +325,7 @@ entries:
   euro:
     label: Euro
     aliases: [euros]
-    attributes: {symbol: EUR, quantity: currency-eur, factor: "1", offset: "0"}
+    attributes: {symbol: EUR, spellings: [€], quantity: currency-eur, factor: "1", offset: "0"}
   fiji-dollar:
     label: Fiji Dollar
     attributes: {symbol: FJD, quantity: currency-fjd, factor: "1", offset: "0"}
@@ -594,7 +597,7 @@ entries:
   tunisian-dinar:
     label: Tunisian Dinar
     attributes: {symbol: TND, quantity: currency-tnd, factor: "1", offset: "0"}
-  pa-anga:
+  paanga:
     label: Pa’anga
     attributes: {symbol: TOP, quantity: currency-top, factor: "1", offset: "0"}
   turkish-lira:

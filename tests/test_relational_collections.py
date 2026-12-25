@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from test_automatic_collection import WHY
+from test_automatic_collection import file_vault as file_vault  # noqa: F401 - the fixture, by name
 from test_automatic_collection import (
     silent_capture as silent_capture,  # noqa: F401 - autouse: capture is silent
 )
@@ -25,7 +26,7 @@ from test_collection_store_service import service as service  # noqa: F401 - the
 from test_collection_store_sqlite_only import PATH as SQLITE_PATH
 from test_collection_store_sqlite_only import READINGS
 from test_collection_store_sqlite_only import SQLITE as SQLITE_MANIFEST
-from test_collection_store_writer import CID
+from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_governance_egress import write_rule, write_scope
 
 from evermatter import automatic_collection, commands, measurement_units, writer_lease
@@ -608,31 +609,152 @@ def test_a_vault_adds_a_unit_that_converts_like_a_shipped_one(tmp_path):
     assert [measurement_units.resolve(tmp_path, text).key for text in ("ML", "mL")] == ["megalitre", "millilitre"]
 
 
-@pytest.mark.parametrize(("entry", "taken"), [
-    ({"attributes": {**STONE["attributes"], "symbol": "g"}}, "gram"),
-    ({"attributes": {**STONE["attributes"], "spellings": ["mL"]}}, "millilitre"),
-    ({"aliases": ["KG"], "attributes": STONE["attributes"]}, "kilogram"),
-    ({"aliases": ["ST"], "attributes": STONE["attributes"]}, "stone"),
-], ids=["symbol", "spelling", "alias-folds-onto-another-symbol", "alias-folds-onto-its-own-symbol"])
-def test_an_overlay_unit_that_would_take_a_symbol_is_refused_and_the_pack_stays(tmp_path, entry, taken):
-    # A second unit on one symbol, or a name that folds onto one, would store a value in a unit the writer never meant.
-    overlay(tmp_path, {"stone": {"label": "Stone", **entry}})
-
-    findings = registry.load(measurement_units.SPEC, tmp_path).findings
-    assert len(findings) == 1 and taken in findings[0]["detail"]
-    assert "stone" not in measurement_units.units(tmp_path)
-    assert measurement_units.resolve(tmp_path, "g").key == "gram"
+def vault_unit(symbol, label=None, *, quantity="count", factor="1", **fields) -> dict:
+    return {**({"label": label} if label else {}), **fields,
+            "attributes": {"symbol": symbol, "quantity": quantity, "factor": factor, "offset": "0"}}
 
 
-def test_a_name_that_two_units_answer_to_is_refused_with_both(tmp_path):
-    # A vault unit labelled like a shipped one must not let the write pick either: the two differ by a factor of 7000.
-    overlay(tmp_path, {"grain": {"label": "Pound", "attributes": {
-        "symbol": "gr", "quantity": "mass", "factor": "6479891/100000000000", "offset": "0"}}})
+@pytest.mark.parametrize(("entry", "text", "taken"), [
+    ({"attributes": {**STONE["attributes"], "symbol": "g"}}, "g", "gram"),
+    ({"attributes": {**STONE["attributes"], "spellings": ["mL"]}}, "mL", "millilitre"),
+    ({"aliases": ["KG"], "attributes": STONE["attributes"]}, "kg", "kilogram"),
+    ({"aliases": ["pound"], "attributes": STONE["attributes"]}, "pound", "pound"),
+], ids=["symbol", "spelling", "alias-folds-onto-a-symbol", "alias"])
+def test_a_vault_unit_that_overlaps_a_shipped_one_keeps_its_text_and_is_a_warning(tmp_path, entry, text, taken):
+    # A pack that grows must never put a saved overlay out of force; the vault's own meaning of a text stays.
+    overlay(tmp_path, {"stone": {"label": "Stone", **entry}, "sachet": vault_unit("sachet")})
+
+    (finding,) = registry.load(measurement_units.SPEC, tmp_path).findings
+    held = measurement_units.units(tmp_path)
+
+    assert (finding["code"], finding["path"], finding["severity"]) == ("core_shadowed", "entries.stone", "warning")
+    assert taken in finding["detail"]
+    assert {"stone", "sachet", taken} <= set(held)
+    assert measurement_units.resolve(tmp_path, text).key == "stone"
+
+
+@pytest.mark.parametrize(("entries", "refused_key"), [
+    ({"stone": {**STONE, "aliases": ["ST"]}}, "stone"),
+    ({"ream": vault_unit("rm"), "room": vault_unit("rm")}, "room"),
+    ({"ream": vault_unit("rm"), "room": vault_unit("roo", aliases=["RM"])}, "room"),
+    ({"gram": vault_unit("grm")}, "gram"),
+    ({"ream": vault_unit("rm", factor="0")}, "ream"),
+], ids=["alias-folds-onto-its-own-symbol", "one-symbol-twice", "alias-folds-onto-a-vault-symbol", "shipped-key",
+        "no-factor"])
+def test_a_refused_overlay_row_leaves_every_other_unit_in_force(tmp_path, entries, refused_key):
+    overlay(tmp_path, {**entries, "sachet": vault_unit("sachet")})
+
+    (finding,) = registry.load(measurement_units.SPEC, tmp_path).findings
+    held = measurement_units.units(tmp_path)
+
+    assert (finding["path"], finding["severity"]) == (f"entries.{refused_key}", "error")
+    assert {*entries, "sachet"} - set(held) == {refused_key} - {"gram"}
+    assert measurement_units.resolve(tmp_path, "g").shipped
+
+
+def test_a_name_that_two_vault_units_answer_to_is_refused_with_both(tmp_path):
+    # Neither is picked: a name that says two units would store a value in one that the writer may not have meant.
+    overlay(tmp_path, {"grain": vault_unit("gr", "Small weight"), "carat": vault_unit("ct", "Small weight")})
 
     with pytest.raises(measurement_units.UnitError) as refused:
-        measurement_units.resolve(tmp_path, "pound")
+        measurement_units.resolve(tmp_path, "small weight")
 
-    assert (refused.value.code, refused.value.candidates) == ("UNIT_AMBIGUOUS", ("gr", "lb"))
+    assert (refused.value.code, refused.value.candidates) == ("UNIT_AMBIGUOUS", ("ct", "gr"))
+
+
+#: Shipped symbols that are also a name of another shipped unit, or a word of one: the text says neither.
+AMBIGUOUS_SYMBOLS = {"KGS": ("kilogram", "som"), "CUP": ("cuban-peso", "us-cup")}
+
+
+def test_every_shipped_symbol_and_name_reaches_its_own_unit():
+    shipped = measurement_units.units(None)
+    reached = {}
+    for unit in shipped.values():
+        for text in (*unit.exact, unit.key, unit.label, *unit.aliases):
+            try:
+                reached[unit.key, text] = measurement_units.resolve(None, text).key
+            except measurement_units.UnitError as error:
+                reached[unit.key, text] = error.candidates
+
+    assert len(shipped) > 100
+    assert {named: got for named, got in reached.items() if got != named[0]} == {
+        ("som", "KGS"): AMBIGUOUS_SYMBOLS["KGS"], ("cuban-peso", "CUP"): AMBIGUOUS_SYMBOLS["CUP"]}
+
+
+@pytest.mark.parametrize("named", AMBIGUOUS_SYMBOLS)
+def test_a_symbol_that_is_also_another_units_name_is_refused_with_the_names_to_write(named):
+    # Defect: 80 KGS was stored as eighty Kyrgyz som, and a CUP as a Cuban peso.
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, named)
+
+    assert (refused.value.code, refused.value.candidates) == ("UNIT_AMBIGUOUS", AMBIGUOUS_SYMBOLS[named])
+    assert "write the unit's name" in refused.value.reason
+    assert [measurement_units.resolve(None, key).key for key in refused.value.candidates] == [*AMBIGUOUS_SYMBOLS[named]]
+
+
+@pytest.mark.parametrize(("named", "key"), [("kgs", "kilogram"), ("Kgs", "kilogram"), ("KGs", "kilogram"),
+                                            ("Mg", "megagram"), ("mg", "milligram"), ("€", "euro"), ("EUR", "euro")])
+def test_a_text_that_one_unit_answers_to_is_taken(tmp_path, named, key):
+    overlay(tmp_path, {"megagram": vault_unit("Mg", "Megagram", quantity="mass", factor="1000")})
+
+    assert measurement_units.resolve(tmp_path, named).key == key
+
+
+def test_an_ambiguous_symbol_in_a_manifest_is_refused_with_the_units_it_could_mean(served):
+    error = refusal(served, action="create", manifest_path=SQLITE_PATH, why=WHY,
+                    manifest_text=SQLITE_MANIFEST.replace("{type: integer}", "{type: number, unit: KGS}", 1))
+
+    assert error["code"] == "UNKNOWN_MEASUREMENT_UNIT" and "kilogram or som" in error["message"]
+
+
+def test_a_vault_that_named_its_units_before_the_pack_did_reads_writes_and_repairs_them(file_vault):
+    """Defect: one entry on a symbol that a newer pack ships put every unit of the vault out of force."""
+    # As an older pack accepted it: nothing shipped had these symbols or the key `euro`.
+    overlay(file_vault, {"eur": vault_unit("EUR", quantity="money"), "euro": vault_unit("eu", quantity="money"),
+                         "cup": vault_unit("cup", quantity="volume", factor="250"), "sachet": vault_unit("sachet")})
+
+    def record(action, **arguments):
+        return commands.op_record_memory(file_vault, action, **arguments)
+
+    def schema(operation, **arguments):
+        return commands.op_schema_memory(file_vault, operation, subject="measurement-units", **arguments)
+
+    def save(proposal):
+        return schema("save", proposal=proposal, why=WHY, expected_hash=schema("inspect")["content_hash"])
+
+    def add(title, paid):
+        return record("append", collection="Supplies", why=WHY,
+                      item={"title": title, "paid": {"value": paid, "unit": "EUR"}, "packs": 2})
+
+    def read():
+        answer = record("query", collection="Supplies")
+        return answer["units"], answer.get("unresolved_units"), {row["title"]: row["paid"] for row in answer["rows"]}
+
+    manifest = manifest_text().replace("title: Work", "title: Supplies").replace(
+        "    count: {type: integer}\n", "    paid: {type: number, unit: eur}\n    packs: {type: number, unit: sachet}\n")
+    record("create", manifest_path=manifest_path().replace("Work", "Supplies"), manifest_text=manifest, why=WHY)
+    add("tea", 4)
+
+    shown = {"paid": "EUR", "packs": "sachet"}
+    assert read() == (shown, None, {"tea": 4})
+    findings = {(finding["path"], finding["code"], finding["severity"]) for finding in schema("inspect")["findings"]}
+    assert findings == {("entries.eur", "core_shadowed", "warning"), ("entries.cup", "core_shadowed", "warning"),
+                        ("entries.euro", "invalid_registry_overlay", "error")}
+
+    # A unit that would add an overlap is refused; one beside the overlap, and a change of it, are saved.
+    refused = save({"upsert": {"dram": vault_unit("AMD")}})
+    assert refused["saved"] is None and [found["path"] for found in refused["findings"]] == ["entries.dram"]
+    assert save({"upsert": {"crate": vault_unit("crate"), "cup": {"label": "Metric cup"}}})["saved"]
+    assert measurement_units.units(file_vault)["cup"].label == "Metric cup"
+    assert "crate" in measurement_units.units(file_vault)
+
+    # The repair: the row that was never in force goes, and the vault's own euro gives EUR back to the shipped one.
+    repaired = save({"remove": ["euro", "eur", "cup"]})
+    assert "the shipped euro stays" in str(repaired)
+    assert schema("inspect")["findings"] == []
+    assert measurement_units.resolve(file_vault, "EUR").key == "euro"
+    add("rice", 6)
+    assert read() == (shown, None, {"tea": 4, "rice": 6})
 
 
 @pytest.mark.parametrize("attribute", ["symbol", "quantity", "factor", "offset"])

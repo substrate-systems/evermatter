@@ -50,11 +50,24 @@ class Unit:
     label: str
     aliases: tuple[str, ...]
     spellings: tuple[str, ...] = ()
+    #: Whether the pack ships this unit, rather than the vault's overlay.
+    shipped: bool = True
 
     @property
     def exact(self) -> tuple[str, ...]:
         """What names this unit only as written, case and all: its symbol and its other spellings."""
         return (self.symbol, *self.spellings)
+
+    @property
+    def names(self) -> set[str]:
+        """What names this unit after folding: its key, its label and its aliases."""
+        return _folded((self.key, self.label, *self.aliases))
+
+    @property
+    def words(self) -> set[str]:
+        """Each whole name and each whole word of a name, folded: `cup` is a word of `us-cup`."""
+        named = (self.key, self.label, *self.aliases)
+        return self.names | _folded(word for name in named for word in name.replace("-", " ").split())
 
 
 def registry_path(root: Path) -> Path:
@@ -84,7 +97,13 @@ def _folded(names) -> set[str]:
     return {token for token in map(registry.token, names) if token}
 
 
+def _variant(symbol: str) -> str:
+    """`symbol` folded as a name is, or "" when folding would drop a sign: °C is no case variant of a name c."""
+    return registry.token(symbol) if symbol.isascii() else ""
+
+
 def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None:
+    """One entry's own shape; `_Adapter` compares it with the others."""
     attributes = entry.attributes
     symbol, quantity, spellings = attributes.get("symbol"), attributes.get("quantity"), attributes.get("spellings", [])
     if not _short_text(symbol):
@@ -96,33 +115,130 @@ def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None
     if _rational(attributes.get("factor"), "factor") <= 0:
         raise registry.RegistryError("INVALID_MEASUREMENT_UNIT: factor is greater than zero")
     _rational(attributes.get("offset"), "offset")
-    # A symbol or spelling matches only exactly, so `mg` and `Mg` are two units. A name matches folded, so no alias
-    # may fold onto any symbol or spelling (`mL` as an alias would take `ML`, a megalitre), and no key or label onto
-    # another unit's: a case variant of a symbol belongs in `spellings`. The registry checks names against names.
-    own, aliases, names = _exact(entry), _folded(entry.aliases), _folded((entry.key, entry.label))
-    for key, other in entries.items():
-        if key == entry.key:
-            continue
-        taken = set(own) & set(_exact(other))
-        if taken:
-            raise registry.RegistryError(
-                f"INVALID_MEASUREMENT_UNIT: {sorted(taken)[0]!r} is already a symbol or spelling of {key}")
-        if (aliases | names) & _folded(_exact(other)) or _folded(own) & _folded(
-                (*other.aliases, other.key, other.label)):
-            raise registry.RegistryError(
-                f"INVALID_MEASUREMENT_UNIT: {entry.key} has a name that folds onto a symbol or spelling of {key}, or "
-                f"the reverse; write a case variant of a symbol in spellings")
-    if aliases & _folded(own):
+    if _folded(entry.aliases) & set(map(_variant, _exact(entry))):
         raise registry.RegistryError(
             f"INVALID_MEASUREMENT_UNIT: an alias of {entry.key} folds onto its own symbol or spelling, so every case "
             "variant of that symbol would match it; write the variant in spellings")
+
+
+class _Answers:
+    """What each unit answers to, folded once, so a load looks a unit's names up and never compares it with each other.
+
+    A unit answers to its symbol and spellings only as written, so `mg` and `Mg` are two units, and to its key,
+    label and aliases after folding. Two units overlap when one text could name both.
+    """
+
+    def __init__(self) -> None:
+        self._exact: dict[str, str] = {}
+        self._variants: dict[str, set[str]] = {}
+        self._names: dict[str, set[str]] = {}
+
+    @staticmethod
+    def _of(entry: registry.Entry) -> tuple[tuple[str, ...], set[str]]:
+        return _exact(entry), _folded((entry.key, entry.label, *entry.aliases))
+
+    def add(self, entry: registry.Entry) -> None:
+        exact, names = self._of(entry)
+        for symbol in exact:
+            self._exact[symbol] = entry.key
+            self._variants.setdefault(_variant(symbol), set()).add(entry.key)
+        for name in names:
+            self._names.setdefault(name, set()).add(entry.key)
+
+    def symbols(self, entry: registry.Entry) -> set[tuple[str, str]]:
+        """Each `(text, other unit)` whose exact symbol or spelling `entry` also has."""
+        return {(symbol, self._exact[symbol]) for symbol in _exact(entry) if symbol in self._exact}
+
+    def variants(self, entry: registry.Entry) -> set[tuple[str, str]]:
+        """Each `(text, other unit)` where a name of one is a case variant of a symbol or spelling of the other."""
+        exact, names = self._of(entry)
+        return {(name, key) for name in names for key in self._variants.get(name, ())} | {
+            (name, key) for name in map(_variant, exact) if name for key in self._names.get(name, ())}
+
+    def names(self, entry: registry.Entry) -> set[tuple[str, str]]:
+        """Each `(text, other unit)` where both have the same folded name."""
+        return {(name, key) for name in self._of(entry)[1] for key in self._names.get(name, ())}
+
+
+#: The finding of a vault unit that answers to a text of a shipped unit, as the relation registry names it.
+SHADOWED = "core_shadowed"
+
+
+class _Adapter(registry.FixedPackAdapter):
+    """The fixed-pack grammar, in which a newer pack never puts a vault's units out of force.
+
+    A pack that grows can ship a unit that a saved overlay's unit overlaps. Both stay in force and readable by key,
+    the vault's unit keeps the texts that both answer to (`resolve`), and the overlap is a `core_shadowed` warning. A
+    new overlap in a save is the same finding as an error, which the generic gate refuses. A row that the rules
+    refuse, or whose key is shipped, is a finding on its own key, and the other rows stay in force.
+    """
+
+    def _shipped(self) -> dict[str, registry.Entry]:
+        entries = super()._shipped()
+        answers = _Answers()
+        for entry in entries.values():
+            # A name may be a case variant of another shipped symbol: `resolve` refuses that symbol as ambiguous.
+            if shared := answers.symbols(entry):
+                raise RuntimeError(f"shipped pack {PACK} is invalid: {entry.key} shares {sorted(shared)}")
+            answers.add(entry)
+        return entries
+
+    def parse(self, text: str | None, digest: str) -> registry.PackRegistry:
+        typed = super().parse(text, digest)
+        return registry.PackRegistry(typed.entries, tuple(
+            {**finding, "severity": "warning"} if finding["code"] == SHADOWED else finding
+            for finding in typed.findings))
+
+    def parse_document(self, document: Mapping[str, object]) -> registry.PackRegistry:
+        shipped = self._shipped()
+        entries, findings = dict(shipped), []
+        of_pack, of_vault = _Answers(), _Answers()
+        for entry in shipped.values():
+            of_pack.add(entry)
+
+        def report(code: str, key: object, detail: str) -> None:
+            findings.append({"code": code, "path": f"entries.{key}", "severity": "error", "detail": detail})
+
+        for key, row in document["entries"].items():
+            try:
+                if not isinstance(key, str) or self.normalize_key(key) != key:
+                    raise registry.RegistryError("INVALID_REGISTRY_KEY: overlay key is not canonical")
+                if key in shipped:
+                    raise registry.RegistryError(
+                        f"PACK_ENTRY_FIXED: {key} is a shipped unit, so this row is not used; remove it, or add its "
+                        "unit under another key")
+                entry = registry._patch(SPEC, key, row, None)  # noqa: SLF001
+                _check(entry, entries)
+                for text, other in sorted(of_vault.symbols(entry) | of_vault.variants(entry)):
+                    raise registry.RegistryError(
+                        f"INVALID_MEASUREMENT_UNIT: {key} answers to {text!r}, which is already a symbol, spelling or "
+                        f"name of {other}; write a case variant of a symbol in spellings")
+            except registry.RegistryError as error:
+                report("invalid_registry_overlay", key, str(error))
+                continue
+            entries[key] = entry
+            of_vault.add(entry)
+            if entry.status != "active":
+                continue
+            overlaps = {(registry.token(text) or text, other) for text, other in
+                        of_pack.symbols(entry) | of_pack.variants(entry) | of_pack.names(entry)}
+            for text, other in sorted(overlaps):
+                report(SHADOWED, key, f"{key} and the shipped unit {other} both answer to {text!r}, which names {key} "
+                                      f"in this vault: use {other}, or give {key} names of its own; each stays "
+                                      "readable by its key")
+        try:
+            registry.validate_replacements(SPEC, entries)
+        except registry.RegistryError as error:
+            findings.append({"code": "invalid_registry_overlay", "path": "entries", "severity": "error",
+                             "detail": str(error)})
+        return registry.PackRegistry(entries, tuple(findings))
 
 
 SPEC = registry.RegistrySpec(
     name="measurement-units",
     stem="measurement-units",
     overlay=registry_path,
-    adapter=registry.FixedPackAdapter(PACK, lambda: SPEC, _check),
+    adapter=_Adapter(PACK, lambda: SPEC, _check),
     fields=frozenset({"label", "description", "aliases", "status", "attributes"}),
     attributes=frozenset({"symbol", "quantity", "factor", "offset", "spellings"}),
     # Stored values were converted with these, so changing one would silently change what every stored value means.
@@ -136,22 +252,28 @@ def _unit(entry: registry.Entry) -> Unit:
     attributes = entry.attributes
     return Unit(entry.key, attributes["symbol"], attributes["quantity"], _rational(attributes["factor"], "factor"),
                 _rational(attributes["offset"], "offset"), entry.label or entry.key, tuple(entry.aliases),
-                tuple(attributes.get("spellings") or ()))
+                tuple(attributes.get("spellings") or ()), entry.origin == "pack")
 
 
 def units(vault_root: Path | None) -> Mapping[str, Unit]:
-    """Every active unit by key: the shipped pack and the vault's additions.
+    """Every active unit by key: the shipped pack and the vault's additions, which a writer may name.
 
-    A malformed overlay leaves the pack in force (the registry reports it as a finding), so a write never loses a
-    shipped unit because of a vault entry.
+    A refused overlay row leaves every other unit in force (the registry reports it as a finding), so a write never
+    loses a unit because of another entry.
     """
     snapshot = registry.load(SPEC, vault_root)
     return {entry.key: _unit(entry) for entry in snapshot.active}
 
 
+def held(vault_root: Path | None) -> Mapping[str, Unit]:
+    """Every unit by key that a stored row may be in: the active ones, and those that the vault has deprecated."""
+    entries = registry.load(SPEC, vault_root).entries.values()
+    return {**units(vault_root), **{entry.key: _unit(entry) for entry in entries if entry.status != "active"}}
+
+
 def unit(vault_root: Path | None, key: str) -> Unit | None:
-    """The unit with this key, or None."""
-    return units(vault_root).get(key)
+    """The unit with this key, also a deprecated one, or None."""
+    return held(vault_root).get(key)
 
 
 def shown(vault_root: Path | None, declared: Mapping[str, str]) -> dict[str, dict[str, str]]:
@@ -163,31 +285,37 @@ def shown(vault_root: Path | None, declared: Mapping[str, str]) -> dict[str, dic
     """
     if not declared:
         return {}
-    known = units(vault_root)
+    known = held(vault_root)
     symbols = {name: known[key].symbol for name, key in declared.items() if key in known}
     unresolved = {name: key for name, key in declared.items() if key not in known}
     return {**({"units": symbols} if symbols else {}), **({"unresolved_units": unresolved} if unresolved else {})}
 
 
-def resolve(vault_root: Path | None, named: object) -> Unit:
+def resolve(vault_root: Path | None, named: object, declared: Unit | None = None) -> Unit:
     """The unit that a writer names: an exact symbol or spelling first, then a key, label or alias after folding.
 
-    A symbol never matches folded: `Mg` is not `mg`, and `K` is not `k`. A name that folds onto two units is
-    ambiguous and refused with both, never guessed. An unknown unit is refused with the units whose names are
-    spelled closest and with how to add one.
+    A symbol never matches folded: `Mg` is not `mg`, and `K` is not `k`. A text that names two units is ambiguous and
+    refused with both, never guessed. So is a shipped symbol that is also a name, or a whole word of one, of another
+    shipped unit: the code `CUP` is as likely a cup. A text that a vault's unit and a shipped unit both answer to
+    names the vault's, whose meaning a newer pack never changes. `declared` is the unit of the field that takes the
+    value, which its own names reach there even when the vault has deprecated it. An unknown unit is refused with the
+    units whose names are spelled closest and with how to add one.
     """
     if not isinstance(named, str) or not named.strip():
         raise UnitError("UNIT_INVALID", "unit is a unit's symbol or name, such as \"g\" or \"gram\"")
-    found = units(vault_root)
+    found = {**units(vault_root), **({} if declared is None else {declared.key: declared})}
     text = named.strip()
-    exact = [item for item in found.values() if text in item.exact]
-    if len(exact) == 1:
-        return exact[0]
     wanted = registry.token(text)
-    matches = [
-        item for item in found.values()
-        if wanted and wanted in {registry.token(name) for name in (item.key, item.label, *item.aliases)}
-    ]
+    folded = _variant(text) if any(text in item.exact for item in found.values()) else wanted
+    answering = [item for item in found.values() if text in item.exact or folded and folded in item.names]
+    answering = [item for item in answering if not item.shipped] or answering
+    symbols = [item for item in answering if text in item.exact]
+    if symbols and symbols[0].shipped:
+        meant = sorted({item.key for item in found.values() if item.shipped and folded in item.words} | {symbols[0].key})
+        if len(meant) > 1:
+            raise UnitError("UNIT_AMBIGUOUS", f"unit {text!r} is the symbol of one unit and a name of another: write "
+                                              f"the unit's name, {' or '.join(meant)}", tuple(meant))
+    matches = symbols or answering
     if len(matches) == 1:
         return matches[0]
     if matches:
@@ -209,8 +337,7 @@ def _near(found: Mapping[str, Unit], text: str, wanted: str) -> tuple[Unit, ...]
         return ()
 
     def closeness(item: Unit) -> float:
-        names = (difflib.SequenceMatcher(None, wanted, name).ratio()
-                 for name in _folded((item.key, item.label, *item.aliases)))
+        names = (difflib.SequenceMatcher(None, wanted, name).ratio() for name in item.names)
         symbols = (1.0 if registry.token(symbol) == wanted else difflib.SequenceMatcher(None, text, symbol).ratio()
                    for symbol in item.exact)
         return max(*names, *symbols)
@@ -376,7 +503,7 @@ def convert_values(vault_root: Path | None, fields: Mapping[str, object], values
             converted[name] = None
             continue
         try:
-            result = convert(value["value"], resolve(vault_root, value["unit"]), target,
+            result = convert(value["value"], resolve(vault_root, value["unit"], target), target,
                              integer=spec.type == "integer")
         except UnitError as error:
             raise UnitError(error.code, f"field {name} holds {target.quantity} in {target.key} ({target.symbol}): "
