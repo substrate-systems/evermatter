@@ -4230,13 +4230,18 @@ The worker SHALL record its health at the end of a tick and, within one poll, wh
 
 ### Requirement: An upkeep review says when the worker stands still
 
-A worker that may run and for two hours neither processed a page nor found that nothing was left stands still. In the process that hosts it, the upkeep review SHALL then carry `waiting` in an `available` answer too: a plain `message`, `since` and `source`. The message SHALL say since when, and that saving and recall are not affected. The reason code SHALL stand under `diagnostics`. A worker that is off, paused or on standby SHALL NOT count as standing still.
+A worker that may run and for two hours neither processed a page nor found that nothing was left stands still. In the process that hosts it, the upkeep review SHALL then carry `waiting` in an `available` answer too: a plain `message`, `since` and `source`. The message SHALL say since when, that saving is not affected, and whether recall may miss recent changes. The reason code SHALL stand under `diagnostics`. A worker that is off, paused or on standby SHALL NOT count as standing still.
 
 #### Scenario: A worker is held for two hours beside listed items
 
 - **WHEN** the worker is switched on, every tick is held for two hours, and the reasons for the wait change meanwhile
 - **THEN** an `available` answer carries `waiting.message`, "Background upkeep has made no progress since <time>. Saving and recall are not affected."
 - **AND** `diagnostics.waiting_reason` holds the reason code
+
+#### Scenario: Changed pages wait for their derived rows
+
+- **WHEN** a worker stands still because changed pages wait for their derived rows
+- **THEN** the message says "Saving is not affected, but recall may miss recent changes."
 
 #### Scenario: The worker finds that nothing is left
 

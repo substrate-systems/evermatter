@@ -514,14 +514,19 @@ def _stalled() -> dict[str, Any]:
     since = _stamp(dreamer.stalled_since())
     if since is None:
         return {}
+    reason = dreamer.status()["waiting_reason"]
+    # Pages that wait for their derived rows are saved, but a search reads those rows.
+    effect = (
+        "Saving is not affected, but recall may miss recent changes."
+        if reason == "derivation_pending" else "Saving and recall are not affected."
+    )
     return {
         "waiting": {
-            "message": f"Background upkeep has made no progress since {since}. "
-            "Saving and recall are not affected.",
+            "message": f"Background upkeep has made no progress since {since}. {effect}",
             "since": since,
             "source": "worker",
         },
-        "diagnostics": {"waiting_reason": dreamer.status()["waiting_reason"]},
+        "diagnostics": {"waiting_reason": reason},
     }
 
 

@@ -369,6 +369,8 @@ def test_a_derivation_that_reaches_no_page_is_a_standstill(stored, writer, monke
         hours[0] = hour
         assert dreamer.run_once(stored, budget=ample).waiting == "derivation_pending"
     assert dreamer.failure() is not None
+    # A search reads the rows that these pages wait for, so the notice must not call recall unaffected.
+    assert "recall may miss recent changes" in upkeep.review(stored)["waiting"]["message"]
 
 
 def test_file_modes_graph_receipt_is_no_debt_in_store_mode(stored):  # noqa: F811
