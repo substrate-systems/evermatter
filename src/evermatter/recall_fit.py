@@ -58,6 +58,10 @@ _STATUS = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the act
     "capture_scopes", "pending_write_refs", "unsettled_writes", "served_context_id", "continuity", "notice",
     "later_turns",
 })
+#: What the fit words anew in a reply that it cut, beside the blocks that `omitted` names.
+_REWORDED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
+    "user_summary", "limits", "next_action", "continuity", "update_notice",
+})
 #: The lists that a block shortens from the end before it goes: the projection's own, and the rows' whole entries.
 _LISTS: Mapping[str, tuple[str, ...]] = {
     **{name: lists for name, lists in recall_summary._BLOCK_ITEM_LISTS.items() if name != "skills"},  # noqa: SLF001
@@ -123,6 +127,21 @@ class Fitted(NamedTuple):
     packet: dict[str, Any]
     reply: dict[str, Any]
     cut: tuple[str, ...] = ()
+
+
+def uncut(one: Mapping[str, Any], other: Mapping[str, Any], also: tuple[str, ...] = ()) -> list[dict[str, Any]] | None:
+    """Two replies to one turn without what their fits may have made different: the blocks that either names in `omitted`,
+    the text that a rules block explains itself with, and the fields that a fit words anew. None when neither was cut.
+    `also` names the blocks that had less room in one of the packets, which its summary and its limits tell too."""
+    def about(reply: Mapping[str, Any]) -> Any:
+        return block.get("about") if isinstance(block := reply.get(_RULES), Mapping) else None
+
+    cut = {*also, *(name for reply in (one, other) for name in reply.get(OMITTED) or ())}
+    if not cut and about(one) == about(other):
+        return None
+    return [{key: {name: item for name, item in value.items() if name != "about"} if key == _RULES and isinstance(value, Mapping)
+             else value for key, value in reply.items() if key not in cut and key not in _REWORDED and key != OMITTED}
+            for reply in (one, other)]
 
 
 def text_chars(reply: Any) -> int:

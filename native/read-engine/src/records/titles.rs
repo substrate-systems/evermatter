@@ -224,6 +224,7 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
                 unit: collection.id.clone(),
                 revision: collection.revision,
                 fragment: String::new(),
+                whole: false,
             });
         }
         let mut whole_row = query.whole_row(collection)?;
@@ -251,6 +252,7 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
                 unit: key,
                 revision: part.row_version,
                 fragment: String::new(),
+                whole: false,
             });
             matches.push(J::Obj(row));
         }

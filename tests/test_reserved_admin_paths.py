@@ -944,7 +944,8 @@ def test_baseline_identity_scan_does_not_hold_every_owner_domain(
     assert scan_entered.wait(2)
 
     try:
-        # An owner of names in the KB, so its scope moves the generation and the scan repeats.
+        # An owner of names in the KB, so its scope moves the generation. It logs that it changed no name, so the scan
+        # still holds.
         with reserved_paths._subsystem_authority_scope("original_pool"):
             with reserved_paths._identity_coordination_scope(
                 vault_root,
@@ -960,7 +961,7 @@ def test_baseline_identity_scan_does_not_hold_every_owner_domain(
 
     assert not worker.is_alive()
     assert scan_errors == []
-    assert scan_count == 2
+    assert scan_count == 1
 
 
 @pytest.mark.parametrize("publication_during_yield", [False, True])

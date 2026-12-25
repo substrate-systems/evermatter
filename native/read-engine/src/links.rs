@@ -11,7 +11,7 @@ use crate::fold::is_space;
 use crate::json::J;
 use crate::read;
 
-/// `context_refs.SCHEMES`. A row shows the last one.
+/// Each of `context_refs.SCHEMES` as it stands before a reference. A row shows the last one.
 pub(crate) const SCHEMES: [&str; 2] = ["exomem://", "evermatter://"];
 /// `memory_refs.NAMESPACE`.
 const PAGE: &str = "memory/";
@@ -73,7 +73,7 @@ impl Links {
 }
 
 /// `context_refs.emitted`.
-fn emitted(text: &str) -> String {
+pub fn emitted(text: &str) -> String {
     spelled(text, SCHEMES[1])
 }
 

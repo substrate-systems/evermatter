@@ -718,25 +718,21 @@ def mirror_authoring_workspace(
                                 return _workspace_mirror_failure(flushed.error)
                             publications.pop(f"{base}/{relative}", None)
                         else:
-                            published = held_fs.publish_bytes(
-                                filesystem,
-                                parent,
-                                path.name,
-                                target_bytes,
-                                expected_identity=(
-                                    None
-                                    if current_identity is None
-                                    else current_identity.identity
+                            replaced = None if current_identity is None else current_identity.identity
+                            published = unregistered.attempt(
+                                functools.partial(
+                                    held_fs.publish_bytes,
+                                    filesystem,
+                                    parent,
+                                    path.name,
+                                    target_bytes,
+                                    expected_identity=replaced,
+                                    expected_sha256=None if current_identity is None else current_identity.sha256,
                                 ),
-                                expected_sha256=(
-                                    None
-                                    if current_identity is None
-                                    else current_identity.sha256
-                                ),
+                                functools.partial(reserved_paths._name_holds, filesystem, parent, path.name, replaced),
                             )
                             if not published.ok:
                                 return _workspace_mirror_failure(published.error)
-                            unregistered.done = True
                             flushed = filesystem.flush_directory(parent)
                             if not flushed.ok:
                                 return _workspace_mirror_failure(flushed.error)
@@ -1679,6 +1675,13 @@ def _followed_stamp(path: Path):
     except OSError as error:
         return f"unreadable:{error.errno}"
     return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns
+
+
+def files_stamp(vault_root: Path) -> tuple:
+    """The stats of the policy files and of the folders that hold them. A file or a folder that went away and came back
+    has another one, also with the same bytes. No file is read."""
+    root = governance_root(vault_root)
+    return tuple(_followed_stamp(root / kind) for kind in _DOCUMENT_KINDS), _signature(root)
 
 
 def _release_inputs(vault_root: Path, who) -> tuple:

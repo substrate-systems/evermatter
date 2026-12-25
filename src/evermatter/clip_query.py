@@ -9,6 +9,9 @@ import numpy as np
 from . import runtime_resources
 from .clip_index import CLIP_DIM
 
+#: The threads of a query encode when the resource policy names none.
+DEFAULT_THREADS = 2
+
 
 class OnnxClipQueryEncoder:
     """Run the complete query graph, including its trained projection, on CPU."""
@@ -41,7 +44,7 @@ class OnnxClipQueryEncoder:
         self._tokenizer.enable_truncation(max_length=spec["max_tokens"])
         self._tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
         options = ort.SessionOptions()
-        runtime_resources.configure_onnx_media_session_options(options, default_threads=2)
+        runtime_resources.configure_onnx_media_session_options(options, default_threads=DEFAULT_THREADS)
         self._session = ort.InferenceSession(
             str(artifact.root / spec["graph_file"]),
             sess_options=options,

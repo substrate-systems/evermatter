@@ -1,9 +1,9 @@
 """The read door's contract: what the service manager, the ingress, the worker and the door itself share.
 
 ``evermatter-door`` is a process of its own beside the worker (design D10 of
-``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads and
-records queries through the Rust read engine. The ingress offers it a matching request first. The door either serves
-the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
+``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads,
+records queries, searches and recalls through the Rust read engine. The ingress offers it a matching request first. The door
+either serves the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
 it as if no door existed. So a door that is off, warming, busy or gone costs the caller time at most, never an answer.
 
 A command in ``shadow`` is answered by the worker alone, at once. The ingress sends the door a copy, which the door
@@ -28,14 +28,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 #: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = ("read_memory", "record_memory")  # nosemgrep: ep-word-set -- the commands this protocol ports
+COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context")  # nosemgrep: ep-word-set -- the commands this protocol ports
+#: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
+RECALL = "activate_context"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 #: Where the worker listens for its door. Only the service manager sets it, and only while it supervises a door.
 CONTROL_ENV = "EVERMATTER_READ_DOOR_CONTROL"
 SOCKET_NAME = "read-door.sock"
 CONTROL_SOCKET_NAME = "door-control.sock"
-#: The exit status of a door whose worker took too long for a renewal (``read_door_control.REPLY_SECONDS``). It tells the
+#: The exit status of a door whose worker took too long for a renewal (``read_door_control.RENEWAL_SECONDS``). It tells the
 #: manager a busy worker from one that is gone.
 WORKER_SLOW = 4
 _CLIENT_META = "io.modelcontextprotocol/clientInfo"  # where an MCP request names its client
@@ -58,13 +60,26 @@ SAMPLE_HEADER = b"x-evermatter-internal-sample"
 #: launcher, and an upgrade replaces only the worker and the door. So an ingress without this may be an older one, under
 #: which a wrong reply would go on unseen, and the door serves nothing for it.
 COMPARES_HEADER = b"x-evermatter-internal-compares"
+#: On every request that the ingress offers: when it stops waiting for the door, by ``time.monotonic``, which every process
+#: of one machine reads alike. The worker answers after that, so the door then sends nothing and records nothing. An older
+#: launcher sends no such header, and the door counts the time from when it got the request.
+UNTIL_HEADER = b"x-evermatter-internal-until"
 
 #: The one class of a command that its owner withdrew. One that the door withdrew has the classes of the wrong reply.
 OWNER = "owner"
 
-#: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting.
+#: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting. A caller whose engine
+#: is late waits for both and then for the worker's whole answer, so a longer budget makes the slowest reads slower.
 BUDGET_MS = 1000
+#: What a copy of a request may take. It keeps nobody waiting, and the time that it needed says which budget a caller
+#: should have (``read_door_shadow``, ``if_on_ms``).
+COPY_MS = 5000
+#: The commands with a budget of their own for a caller. A late engine costs its limit and the worker's time, so a search
+#: and a recall get a limit well past the engine's own slow tail.
+BUDGETS_MS = {"ask_memory": 2000, RECALL: 2000}
 SILENCE_MS = 200
+#: What the door leaves of that wait for a finished reply to reach the ingress.
+SEND_MS = 10
 #: How long past its own part of the budget the engine may answer before the door gives it up.
 ENGINE_LATE_MS = 100
 #: The largest request body the ingress holds back for a door; a larger one goes straight to the worker.
@@ -103,6 +118,11 @@ def switch(command: str) -> str:
 def commands_in(*modes: str) -> tuple[str, ...]:
     """The commands whose switch is in one of ``modes``."""
     return tuple(command for command in COMMANDS if switch(command) in modes)
+
+
+def budget_ms(command: str | None, *, copy: bool = False) -> int:
+    """What a request for ``command`` may take in the door, or a copy of one."""
+    return COPY_MS if copy else BUDGETS_MS.get(command or "", BUDGET_MS)
 
 
 @dataclass(frozen=True)
@@ -144,6 +164,10 @@ class Attempt:
     """One request in the door, from its first byte to its outcome."""
 
     started: float = field(default_factory=time.monotonic)
+    #: When the ingress stops waiting for it (``UNTIL_HEADER``), if the ingress said so. Nobody waits for a copy.
+    until: float | None = None
+    #: What it asks for, once that is known.
+    command: str | None = None
     #: True once the reply may leave: every check passed and the receipt, if one was due, is committed.
     served: bool = False
     reason: str = "not_dispatched"
@@ -158,15 +182,39 @@ class Attempt:
     #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by
     #: its mark, which the worker makes of the same part when it keeps it back too.
     kept_back: dict[str, str] = field(default_factory=dict)
+    #: For the comparison of a recall: whether the release check let a page go that a reply names by this name.
+    lets_go: Callable[[str], bool] | None = None
     #: What the worker records for this request, handed over only after its reply left.
     intents: list[dict[str, Any]] = field(default_factory=list)
+    #: For the comparison of a served recall: what it leaves to record in the worker's form. Its ``intents`` hold a log
+    #: row of the door's own instead, which the worker's own read has no mark of.
+    noted: list[dict[str, Any]] | None = None
+    #: How to give back what this reply claimed, when it does not leave after all (``read_door_recall.told_once``).
+    taken: list[Callable[[], Any]] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
 
     def elapsed_ms(self) -> float:
         return (time.monotonic() - self.started) * 1000
 
     def remaining_ms(self) -> float:
-        return BUDGET_MS - self.elapsed_ms()
+        """What is left of the budget. A door that stood still gets its request late, and then less is left than it
+        used itself."""
+        left = budget_ms(self.command, copy=self.shadow or self.rehearsal) - self.elapsed_ms()
+        return left if self.until is None else min(left, (self.until - time.monotonic()) * 1000 - SILENCE_MS)
+
+    def late(self, needs_ms: float = 0) -> bool:
+        """Whether the ingress stops waiting before ``needs_ms`` more have passed. The worker answers then."""
+        return self.remaining_ms() < needs_ms - SILENCE_MS
+
+    def take_back(self) -> None:
+        """Undo what a reply claimed that does not leave."""
+        while self.taken:
+            self.taken.pop()()
+
+    def leave(self, kind: str, **intent: Any) -> None:
+        """Leave the worker something to record once this reply left. The worker of a shadow recorded its own."""
+        if not self.shadow:
+            self.intents.append({"kind": kind, **intent})
 
     def note_receipt(self, _root: Any, *, event_type: str, payload: Mapping[str, Any], **_how: Any) -> None:
         """Note what the receipt of a compared read says, as ``left_to_record`` marks the worker's own."""
@@ -202,6 +250,14 @@ def header(scope: Mapping[str, Any], name: bytes) -> bytes | None:
     return values[0] if len(values) == 1 else None
 
 
+def waits_until(scope: Mapping[str, Any]) -> float | None:
+    """When the ingress that offers this request stops waiting, or None when it did not say."""
+    try:
+        return float(header(scope, UNTIL_HEADER) or b"")
+    except ValueError:
+        return None
+
+
 def pass_header(reason: str, ms: float) -> tuple[bytes, bytes]:
     return OUTCOME_HEADER, f"pass {reason} {ms:.1f}".encode("ascii")
 
@@ -213,17 +269,28 @@ def pass_reason(value: bytes) -> str | None:
 
 #: What the read that this context serves in the worker leaves to record, for the shadow that asked for it.
 _LEFT: ContextVar[list[str] | None] = ContextVar("evermatter_read_door_left", default=None)
-#: Whether the service itself asks, only to compare the two readers once more.
-_AGAIN: ContextVar[bool] = ContextVar("evermatter_read_door_again", default=False)
+#: Whether the service itself asks, only to compare the two readers: ``again``, or ``anew`` when the read repeats a recall
+#: that was compared. Empty for a caller's own read.
+_AGAIN: ContextVar[bytes] = ContextVar("evermatter_read_door_again", default=b"")
 #: The shadowed reads' marks by the copy's id, with the time at which each read ended. The door asks for its copy's
 #: once the worker's reply is whole, and never later than ``SETTLE_SECONDS`` after it. They are kept that long however
 #: many reads come: a door that finds none takes what only it kept back for a governance difference.
 _left: OrderedDict[str, tuple[list[str], list[float]]] = OrderedDict()
-_COPY = re.compile(rb"([0-9a-f]{16})( again)?")  # nosemgrep: ep-word-regex -- the header's own form
+_COPY = re.compile(rb"([0-9a-f]{16})(?: (again|anew))?")  # nosemgrep: ep-word-regex -- the header's own form
+
+
+#: The scores of a hit that each process computes from the vectors for itself and rounds to this last place, in which two
+#: of them can differ. A search's log row is compared without them. The order of the hits is compared, and so is every
+#: score that a reply shows (``reply_judge``).
+COMPUTED_SCORES, SCORE_PLACE = ("vector_score", "clip_score"), 0.0001
 
 
 def mark(intent: Mapping[str, Any]) -> str:
     """What two processes compare of one thing that a read left to record: its kind and a digest, never its text."""
+    if "top_k" in intent:
+        intent = {**intent, "top_k": [
+            {**row, "signals": {name: value for name, value in row["signals"].items() if name not in COMPUTED_SCORES}}
+            for row in intent["top_k"]]}
     text = json.dumps(intent, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     return f"{intent['kind']}:{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}"
 
@@ -231,6 +298,16 @@ def mark(intent: Mapping[str, Any]) -> str:
 #: What a worker marks when it holds no current resolver of links: it then shows the stored text of a page's links, and
 #: says that it did not check them for pictures. The engine reads its rows, so it always does both.
 COLD_TITLES = "python_cold_titles"
+#: What a recall marks when it needed that resolver to choose or complete its leads and had none: to put a note ahead of
+#: the Source that it was compiled from, to follow a replaced page to the current one, or to find the method that a
+#: collection names. Its leads may then be other ones than the engine's, or say less.
+COLD_LEADS = "python_cold_leads"
+#: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, or one of its
+#: methods failed. Its hits or its leads are then no measure of the engine's.
+CUT_SEARCH = "python_cut_search"
+#: What a recall marks when it served the map of an earlier build. The engine reads the rows as they stand, so this reply
+#: is no measure of the engine's until the worker was asked once more without that map (``asked_anew``).
+BEHIND = "python_behind"
 
 
 def left_to_record(kind: str, **intent: Any) -> bool:
@@ -242,13 +319,36 @@ def left_to_record(kind: str, **intent: Any) -> bool:
     return asked_again()
 
 
+def left_behind() -> None:
+    """Mark that this recall served the map of an earlier build, when a shadow asked."""
+    marks = _LEFT.get()
+    if marks is not None:
+        marks.append(mark({"kind": BEHIND}))
+
+
+def marking() -> bool:
+    """Whether a shadow asked what this read leaves to record."""
+    return _LEFT.get() is not None
+
+
 def asked_again() -> bool:
-    return _AGAIN.get()
+    return bool(_AGAIN.get())
+
+
+def asked_anew() -> bool:
+    """Whether this read repeats the comparison of a recall. It then answers from what the store holds now, and from no earlier build
+    that this process still serves to callers."""
+    return _AGAIN.get() == b"anew"
 
 
 #: The marks of what a release kept back: a page of its reply, or a line that the filter took out of one. The shadow
 #: compares these with the door's own, apart from what the read leaves to record.
 WITHHELD, FILTERED = "withheld", "filtered"
+#: The marks of the pages that a cut to its caller's size took out of the worker's recall. The caller may see them, so an
+#: engine whose own reply was cut elsewhere shows nothing too much with one.
+CUT_OUT = "cut_out"
+#: What a reply says of its own size. A filter counts it again, and two processes may differ in it for another reason.
+SIZES = ("used_chars", "serialized_chars")  # nosemgrep: ep-word-set -- the reply's own field names
 
 
 def filtered(before: Any, after: Any) -> dict[str, str]:
@@ -269,7 +369,8 @@ def filtered(before: Any, after: Any) -> dict[str, str]:
 def _lines(value: Any, name: Callable[[Any], str], place: str = "$") -> Iterator[tuple[str, str]]:
     if isinstance(value, Mapping):
         for key, item in value.items():
-            yield from _lines(item, name, f"{place}.{name(key)}")
+            if key not in SIZES:
+                yield from _lines(item, name, f"{place}.{name(key)}")
     elif isinstance(value, (list, tuple)):
         for item in value:
             yield from _lines(item, name, f"{place}[]")
@@ -283,6 +384,15 @@ def left_filtered(before: Any, after: Any) -> None:
     marks = _LEFT.get()
     if marks is not None:
         marks.extend(filtered(before, after))
+
+
+def left_out(whole: Any, reply: Any) -> None:
+    """Mark each page that ``whole`` names and the worker's ``reply`` no longer does, when a shadow asked."""
+    marks = _LEFT.get()
+    if marks is not None:
+        from .reply_judge import only_named
+
+        marks.extend(mark({"kind": CUT_OUT, "name": name}) for name in only_named(whole, reply))
 
 
 def marks_of(copy: str) -> list[str] | None:
@@ -312,7 +422,7 @@ class DoorNoted:
             marks, ended = [], []
             _forget_left()
             _left[copy[1].decode("ascii")] = marks, ended
-            token, again = _LEFT.set(marks), _AGAIN.set(copy[2] is not None)
+            token, again = _LEFT.set(marks), _AGAIN.set(copy[2] or b"")
             try:
                 await self.app(scope, receive, send)
             finally:
