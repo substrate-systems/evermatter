@@ -355,9 +355,14 @@ def _groups(counts: Counts) -> str:
 def _telling(what: str, named: Sequence[Named]) -> str:
     """Who tells the person about the named saves. A recent save is named to every conversation of the registration,
     also to one that never sent it, whose answer would otherwise report a save that its sender has long corrected.
-    A save that is not confirmed needs the person's check, so any conversation tells of it."""
-    if any(save.outcome == NOT_CONFIRMED for save in named):
+    A save that is not confirmed needs the person's check, so any conversation tells of it. When both kinds are named,
+    each part says which saves it is about."""
+    unconfirmed = [save.outcome == NOT_CONFIRMED for save in named]
+    if all(unconfirmed):
         return f"Tell the person {what}."
+    if any(unconfirmed):
+        return (f"Tell the person which save is not confirmed. If you sent the one that was not saved, tell the person "
+                f"{what}. Otherwise leave that one out of an answer about something else.")
     return f"If you sent it, tell the person {what}. Otherwise leave it out of an answer about something else."
 
 

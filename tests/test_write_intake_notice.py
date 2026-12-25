@@ -1726,6 +1726,19 @@ def test_only_the_conversation_that_sent_a_named_save_is_told_to_report_it(
     assert write_intake_notice.lines(unconfirmed)[-2] == "Tell the person what failed and why."
 
 
+def test_a_failed_save_beside_an_unconfirmed_one_is_still_only_its_senders_to_report() -> None:
+    """Defect: one unconfirmed save beside it told every conversation to report the failed one too."""
+    named = (_named_save(write_intake_notice.NOT_SAVED), _named_save(write_intake_notice.NOT_CONFIRMED))
+    counts = write_intake_notice.Counts(failed=1, unconfirmed=1, named=named)
+    told = (
+        "Tell the person which save is not confirmed. If you sent the one that was not saved, tell the person what "
+        "failed and why. Otherwise leave that one out of an answer about something else.")
+
+    recalled = write_intake_notice.recall_lines(counts, refusals=True, steps=True, names=True, listed=frozenset())
+
+    assert write_intake_notice.lines(counts)[-2] == told and recalled[-1] == told
+
+
 def _named_refs(notice: str | None) -> list[str]:
     """The saves whose title or reference the notice carries, by the titles these tests give them."""
     return [title for title in ("Fresh notes", "Stale notes", "Maybe lost notes") if notice and title in notice]
