@@ -271,6 +271,11 @@ def held(vault_root: Path | None) -> Mapping[str, Unit]:
     return {**units(vault_root), **{entry.key: _unit(entry) for entry in entries if entry.status != "active"}}
 
 
+def symbols(vault_root: Path | None) -> dict[str, str]:
+    """The symbol of every unit in `held`, by key: what the read engine is given to write `shown` itself."""
+    return {key: unit.symbol for key, unit in held(vault_root).items()}
+
+
 def unit(vault_root: Path | None, key: str) -> Unit | None:
     """The unit with this key, also a deprecated one, or None."""
     return held(vault_root).get(key)
