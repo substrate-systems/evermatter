@@ -386,12 +386,12 @@ def folders(vault_root: Path) -> list[str]:
 
 
 def names_in(vault_root: Path, view: StoreSnapshot, folder: str) -> frozenset[str]:
-    """The names in a folder, in the store or on the disk: a stored page may have no file yet."""
+    """The names in a folder, in the store or on the disk: a stored page or attachment may have no file yet."""
     try:
         listed = os.listdir(vault_root / folder)
     except OSError:
         listed = []
-    return frozenset(listed).union(child.name for child in view.children(folder))
+    return frozenset(listed).union(vault.stored_names(view, folder))
 
 
 def siblings(vault_root: Path) -> list[str]:
