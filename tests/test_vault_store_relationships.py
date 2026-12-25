@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from dataclasses import replace
@@ -1680,10 +1681,15 @@ def test_a_held_older_rendering_is_released_when_its_page_is_projected_again(ser
     b"\xff\xfe",
     b'["revision"]',
     b"",
-], ids=["deep", "deep and long", "surrogate", "repeated", "boolean", "list digest", "not text", "no object", "empty"])
+    None,
+], ids=["deep", "deep and long", "surrogate", "repeated", "boolean", "list digest", "not text", "no object", "empty", "half a pair in an id"])
 def test_a_relations_file_that_cannot_be_read_is_held_and_stops_no_other_file(served, writer, header):  # noqa: F811
     """Defect: one malformed relations file ended each pass, so no later page was imported or written."""
     projection, watcher, artifact = _linked_pages(served, writer)
+    if header is None:
+        own = (served / artifact).read_bytes().rstrip(b"\n")
+        header = re.sub(rb'("id": ?")[^"]+(")', rb'\1\\ud800\2', own)
+        assert header != own
     (served / artifact).write_bytes(header + b"\n")
     person = "Knowledge Base/Notes/A person wrote this.md"
     (served / person).write_bytes(b"# A person wrote this\n")
@@ -1696,3 +1702,14 @@ def test_a_relations_file_that_cannot_be_read_is_held_and_stops_no_other_file(se
     assert (served / later).read_bytes() == b"# Z\n"
     assert (served / artifact).read_bytes() == header + b"\n"
     assert [path for (path,) in rows(served, "SELECT path FROM store_held")] == [artifact]
+
+
+@pytest.mark.parametrize("field", ["id", "source_unit_id", "relation_type", "target_page_path", "target_page_ref"])
+def test_half_a_character_pair_in_a_relationship_is_no_text(field):
+    """Defect: the store took such an id in and could not read it back, so every later pass failed."""
+    row = {"id": "r", "source_unit_id": "u", "relation_type": "supports", "target_unit_id": None,
+           "target_page_path": "Knowledge Base/Notes/A.md", "target_page_ref": None}
+    assert relationship_files._relationship(row)
+    row[field] = "\ud800" + ("/A.md" if field == "target_page_path" else "")
+    with pytest.raises(OpError):
+        relationship_files._relationship(row)

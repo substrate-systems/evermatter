@@ -595,7 +595,13 @@ def _digest(value: object) -> bool:
 
 
 def _text(value: object) -> bool:
-    return isinstance(value, str) and bool(value) and not any(mark in value for mark in ("\0", "\r", "\n"))
+    if not isinstance(value, str) or not value or any(mark in value for mark in ("\0", "\r", "\n")):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False  # JSON can spell half of a character pair, which the store cannot give back.
+    return True
 
 
 def _path(value: object) -> bool:

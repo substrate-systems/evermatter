@@ -7655,7 +7655,8 @@ def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[
     stored = store_read.held_lookup(vault_root, (*candidates, *prefixed.values()))
 
     def exists(rel: str) -> bool:
-        return bool(stored(rel)) or store_read.holds_file(vault_root, rel)
+        held = stored(rel)
+        return store_read.holds_file(vault_root, rel) if held is None else held
 
     return {
         prefixed[candidate] if not exists(candidate) and exists(prefixed[candidate]) else candidate
