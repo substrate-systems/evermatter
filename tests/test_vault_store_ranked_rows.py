@@ -1,0 +1,85 @@
+"""A word search in a store takes its hits' paths from the kept page rows, with the answer of a join with the pages."""
+
+from __future__ import annotations
+
+import pytest
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_read_write import stored, writer  # noqa: F401
+from test_vault_store_write_path import served  # noqa: F401
+
+from evermatter import lexstore
+from evermatter.vault_store import read, write
+
+KB = "Knowledge Base"
+#: Two pages with one text rank equal, so their paths decide; the others differ in length.
+TEXTS = {
+    f"{KB}/Notes/Insights/Sluice b.md": "sluice gate at the harbour",
+    f"{KB}/Notes/Insights/Sluice a.md": "sluice gate at the harbour",
+    f"{KB}/Notes/Insights/Sluice long.md": "sluice " + "tide table " * 40 + "harbour",
+    f"{KB}/Notes/Insights/Gate.md": "a gate and nothing else",
+    f"{KB}/Notes/Insights/index.md": "sluice gate harbour",
+    f"{KB}/Sources/Clippings/Sluice source.md": "sluice gate harbour from a clipping",
+}
+VARIANTS = {
+    "plain": {},
+    "whole vault": {"scope": "vault"},
+    "named paths": {"allowed_paths": set(list(TEXTS)[1:6]) | {f"{KB}/Notes/Insights/Absent.md"}},
+    "no navigation": {"exclude_navigation": True},
+    "no raw material": {"exclude_raw_material": True},
+    "two words": {"min_matched_terms": 2},
+    "two words, neither kind": {"min_matched_terms": 2, "exclude_navigation": True, "exclude_raw_material": True},
+    "groups": {"corroboration_groups": [["sluic", "gate"], ["tide"]]},
+    "groups or two words": {"corroboration_groups": [["tide"]], "min_matched_terms": 2},
+    "groups of named paths": {"corroboration_groups": [["gate"]], "allowed_paths": set(list(TEXTS)[:4])},
+}
+
+
+@pytest.fixture
+def pages(served, writer):  # noqa: F811
+    puts = tuple(write.PagePut(path, f"---\ntype: insight\n---\n# Page\n\n{text}\n".encode()) for path, text in TEXTS.items())
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "seed", puts=puts))
+    return served
+
+
+def ranked(root, k, **options):
+    """The answer, and the statements that ranked it."""
+    said = []
+    real = lexstore.LexicalStore._bm25_query
+
+    def traced(self, conn, *args, **kwargs):
+        conn.set_trace_callback(said.append)
+        try:
+            return real(self, conn, *args, **kwargs)
+        finally:
+            conn.set_trace_callback(None)
+
+    with pytest.MonkeyPatch.context() as patch, read.request_snapshot(root):
+        patch.setattr(lexstore.LexicalStore, "_bm25_query", traced)
+        result = lexstore.search_bm25_result(root, "sluice gate harbour", k, **{"scope": "kb", **options})
+    assert result.value is not None, result.readiness
+    return result.value, [sql for sql in said if "bm25(fts)" in sql]
+
+
+def test_the_kept_rows_give_the_join_s_answer_without_reading_a_page_row(pages, monkeypatch):
+    windows = (1, 2, 50)
+    kept = {(name, k): ranked(pages, k, **options) for name, options in VARIANTS.items() for k in windows}
+    monkeypatch.setattr(lexstore.LexicalStore, "_stored_page_rows", lambda self, conn: None)
+    for (name, k), (answer, statements) in kept.items():
+        joined, joined_statements = ranked(pages, k, **VARIANTS[name])
+        assert joined, f"{name} matches nothing and proves nothing"
+        assert answer == joined, name
+        assert statements and not any("pages" in sql for sql in statements), name
+        assert any("pages" in sql for sql in joined_statements), name
+
+
+def test_a_saved_and_a_deleted_page_show_in_the_next_search(pages, writer):  # noqa: F811
+    first, gone = f"{KB}/Notes/Insights/Sluice a.md", f"{KB}/Notes/Insights/Sluice b.md"
+    assert {first, gone} <= {path for path, _score in ranked(pages, 50)[0]}
+    fresh = f"{KB}/Notes/Insights/Fresh.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "next", puts=(write.PagePut(fresh, b"---\ntype: insight\n---\n# Fresh\n\nsluice gate\n"),),
+        deletes=(write.PageDelete(gone),),
+    ))
+    found = {path for path, _score in ranked(pages, 50)[0]}
+    assert fresh in found and first in found and gone not in found
