@@ -25,7 +25,7 @@ from test_derived_identifier_egress import KB, _call, _materialize, _reset, _wri
 from test_derived_identifier_egress import granted_writer as granted_writer
 from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
 
-from evermatter import adoption_run, export_expansion, import_stage, request_budget
+from evermatter import adoption_run, export_expansion, import_stage, lexstore, request_budget
 from evermatter.collection_store import preview
 from evermatter.governance.principal import library_scope
 from evermatter.vault_store import mode, projector
@@ -73,8 +73,13 @@ class _SteadyBudget(request_budget.RequestBudget):
 
 @pytest.fixture(autouse=True)
 def _steady_twins(monkeypatch: pytest.MonkeyPatch, granted_writer: None) -> None:
-    """The same import ID for each stage, and a call that reads one staged file or one item of an export, as a long import does."""
+    """The same import ID for each stage, and a call that reads one staged file or one item of an export, as a long import does.
+
+    A catalogue that a rebuild holds knows no earlier copy here, so the time of that rebuild adds no line to a reply.
+    """
     monkeypatch.setattr(series, "uuid", _FixedIds)
+    candidates = lexstore.payload_candidates
+    monkeypatch.setattr(lexstore, "payload_candidates", lambda root, digest: candidates(root, digest) or ())
     monkeypatch.setattr(adoption_run, "_call_budget", lambda: _SteadyBudget(seconds=1e6))
     whole = export_expansion.expand
     monkeypatch.setattr(export_expansion, "expand", lambda root, import_id, **asked: whole(root, import_id, **{**asked, "keep_going": lambda: False}))
