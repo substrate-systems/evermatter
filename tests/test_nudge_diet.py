@@ -59,7 +59,7 @@ CEILINGS = {
     # reach the people they know, so a contact detail that a task uses once is kept too.
     "mcp activation": (retrieve._MCP_ACTIVATION, 1760),
     # Sent only with a prompt that carries a pasted picture.
-    "picture capture": (retrieve._PICTURE_CAPTURE, 520),
+    "picture capture": (retrieve._PICTURE_CAPTURE, 600),
     # 159 in use before the refresh command, which is machine-specific and sent only to a session
     # whose hooks are older than its service, once.
     "stale hooks line": (retrieve._STALE_LINE, 170),

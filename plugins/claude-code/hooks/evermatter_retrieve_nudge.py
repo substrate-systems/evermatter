@@ -1189,10 +1189,11 @@ _PASTED_PICTURE = re.compile(r"\[Image #\d+\]")
 #: Sent only with a prompt that carries a pasted picture: the client keeps the file in a temporary folder, so a picture
 #: that nobody saves is lost, and its text alone does not say why the person showed it.
 _PICTURE_CAPTURE = (
-    "This message carries a picture that only a temporary folder holds. As capture allows, keep it now by its exact "
-    "bytes as a Source with upload_files, unless it shows a secret. When it says something a later session needs, "
-    "also save what it means, not only its text: who is in it, when, why the user showed it, what was decided or "
-    "promised and what followed, on the pages of the people and the work it concerns, linked to the kept picture."
+    "This message carries a picture that only a temporary folder holds. As capture allows, and unless it shows a "
+    "secret: 1. Keep it by its exact bytes as a Source with upload_files, and send the file with the upload block; "
+    "until the block reports it, it is not kept. 2. When it says something a later session needs, save what it means "
+    "on the page of each person and work it concerns: who is in it, when, why the user showed it, what was decided or "
+    "promised and what followed. Put a [[link]] to the kept picture's page into that text."
 )
 
 

@@ -97,7 +97,7 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
 - **What a shared picture means**: a chat client keeps a pasted picture in a temporary folder, so keep
   its exact bytes as a Source in that turn, unless it shows a secret. Its text is not its meaning. When
   a later session needs it, also save who is in it, when, why the person showed it, what was decided or
-  promised and what followed, on the pages of the people and the work, linked to the kept picture. A
+  promised and what followed, on the pages of the people and the work, with a [[link]] to the kept picture's page in that text. A
   picture that shows nothing lasting gets no such note.
 
 Not a stepping-stone: mid-thought exploration, brainstorm tangents and incidental names. A write
