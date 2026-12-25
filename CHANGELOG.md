@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.261.0](https://github.com/substrate-systems/evermatter/compare/v0.260.0...v0.261.0) (2026-12-25)
+
+
+### Features
+
+* **media:** limit the reading of one picture and keep what was read ([#4449](https://github.com/substrate-systems/evermatter/issues/4449)) ([335d2b8](https://github.com/substrate-systems/evermatter/commit/335d2b817b809968caa222461de77630218ebd95))
+* **read:** let the read engine answer searches and recalls ([#4453](https://github.com/substrate-systems/evermatter/issues/4453)) ([a0b1e89](https://github.com/substrate-systems/evermatter/commit/a0b1e8925b52859b775e3720d46efd2d8fd1c7ba))
+* **recall:** find words inside records and pictures, switched off ([#4450](https://github.com/substrate-systems/evermatter/issues/4450)) ([c47d96e](https://github.com/substrate-systems/evermatter/commit/c47d96e2c17b0c2695a906d14211b57ac940dad9))
+
+
+### Bug Fixes
+
+* **access:** keep protected folders shut in every call that names a path ([#4440](https://github.com/substrate-systems/evermatter/issues/4440)) ([be343bf](https://github.com/substrate-systems/evermatter/commit/be343bfd493ab313a27834a285196596b72c72e4))
+* **ci:** wait out a rate limit when a shard installs an earlier release ([#4441](https://github.com/substrate-systems/evermatter/issues/4441)) ([dbd8337](https://github.com/substrate-systems/evermatter/commit/dbd83370101cdfaac0878f2cf33f6b519ad84b0b))
+* **governance:** refuse a restricted writer's change to the access file ([#4442](https://github.com/substrate-systems/evermatter/issues/4442)) ([63bf3c3](https://github.com/substrate-systems/evermatter/commit/63bf3c399b7de723c3cfcb580d80b8a12acab3a5))
+* **save:** keep the text of a refused save, and let no empty folder refuse one ([#4451](https://github.com/substrate-systems/evermatter/issues/4451)) ([ef0b6e1](https://github.com/substrate-systems/evermatter/commit/ef0b6e1fd41f0e1af11f13b332ac44ca9caeeea2))
+* **search:** renew statement vectors by themselves after a parser update ([#4445](https://github.com/substrate-systems/evermatter/issues/4445)) ([24f36aa](https://github.com/substrate-systems/evermatter/commit/24f36aaf72c4f0f7e0f6c40e2f6593dba8ed83c1))
+* **sources:** say how to leave a part out when a source cannot be deleted ([#4447](https://github.com/substrate-systems/evermatter/issues/4447)) ([570af35](https://github.com/substrate-systems/evermatter/commit/570af356a4beecc5378e11ba25022e49935313be))
+* **store:** keep pages that cite a private page private before indexing and in the trash ([#4420](https://github.com/substrate-systems/evermatter/issues/4420)) ([06a80c2](https://github.com/substrate-systems/evermatter/commit/06a80c2ae275a344ff6261db6ece2d5ce73abf41))
+* **upload:** answer a protected upload with its receipt, not a server error ([#4448](https://github.com/substrate-systems/evermatter/issues/4448)) ([e706e5c](https://github.com/substrate-systems/evermatter/commit/e706e5c1f1ee9f0e769e17ac4dd130ac1d58acbf))
+
 ## [0.260.0](https://github.com/substrate-systems/evermatter/compare/v0.259.2...v0.260.0) (2026-12-24)
 
 
