@@ -5010,7 +5010,8 @@ _WINDOWS_ENTRY_IN_USE = 32
 def read_fault(error: OSError) -> PathGuardError:
     """The guard error of a folder or a file that could not be read: it changed meanwhile, or it is unreadable.
 
-    A deadline of the request is an `OSError` too, but says nothing about the folder, so it is raised as it is.
+    A reader's admission check can run into a deadline here. That `TimeoutError` is an `OSError` too, but says nothing
+    about the folder, so it is raised as it is.
     """
     if isinstance(error, TimeoutError) and error.errno is None:
         raise error

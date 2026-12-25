@@ -715,22 +715,16 @@ def test_a_review_file_that_goes_while_it_is_read_is_busy(tmp_path: Path, monkey
     assert (tmp_path / _PAGE_B).exists()
 
 
-@pytest.mark.parametrize("moment", ["the review folder is read", "the lifecycle folder is read"])
-def test_a_deadline_in_the_identity_check_is_no_fault_of_the_folder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
-) -> None:
-    source, validation = _reviewed_validation(tmp_path)
-    relation_review.review_artifact_path(tmp_path, _ID_B).parent.mkdir(parents=True)
+def test_a_deadline_of_an_admission_check_is_no_fault_of_the_folder(tmp_path: Path) -> None:
+    entry = relation_review.lifecycle_prepared_path(tmp_path, _ID_B)
+    entry.parent.mkdir(parents=True)
+    entry.write_text("{}", encoding="utf-8")
 
-    def late(*_args, **_kwargs):
+    def late(_path: str) -> bool:
         raise TimeoutError("the request ran out of time")
 
-    if moment == "the review folder is read":
-        monkeypatch.setattr(relation_review, "_artifact_children_for", late)
-    else:
-        monkeypatch.setattr(vault.DirectoryCensusGuard, "capture", late)
     with pytest.raises(TimeoutError, match="ran out of time"):
-        _commit_reviewed(tmp_path, source, validation)
+        relation_review._inspect_lifecycle_identity(tmp_path, _ID_B, admission=late)
 
 
 #: What each fault of the check of a draft's identity says about the save: a file found under the identity holds it,
