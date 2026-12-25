@@ -556,6 +556,24 @@ def test_the_refusal_of_an_unknown_unit_names_the_row_that_lands():
     assert "send the number alone in a field whose name says what it counts" in refused.value.reason
 
 
+@pytest.mark.parametrize(("text", "says"), [
+    ("€/month", "send the unit EUR"), ("EUR/month", "send the unit EUR"), ("km/day", "send the unit km"),
+    ("$/year", "three-letter code"), ("$", "three-letter code"), ("£/week", "send"), ("%month", "not a known unit"),
+])
+def test_a_rate_or_a_bare_sign_is_never_read_as_the_word_that_is_left(text, says):
+    # Defect: folding dropped the sign, so a price of 12.99 for each month was stored as 12.99 months.
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, text)
+
+    assert says in refused.value.reason and "month (mo)" not in refused.value.reason
+
+
+def test_a_vault_unit_answers_to_a_name_with_a_sign(tmp_path):
+    overlay(tmp_path, {"request-rate": {**vault_unit("rps", quantity="rate"), "aliases": ["requests/s"]}})
+
+    assert measurement_units.resolve(tmp_path, "Requests/s").key == "request-rate"
+
+
 def test_a_case_variant_of_a_symbol_never_reaches_another_unit():
     # Defect: the alias mL folded, so ML, a megalitre, was stored as millilitres, a billion times off.
     assert [measurement_units.resolve(None, text).key for text in ("ml", "mL", "l", "L")] == [
@@ -755,9 +773,10 @@ def test_a_field_in_a_deprecated_vault_unit_is_never_reread_as_a_shipped_symbol(
 
 def test_a_vault_that_named_its_units_before_the_pack_did_reads_writes_and_repairs_them(file_vault):
     """Defect: one entry on a symbol that a newer pack ships put every unit of the vault out of force."""
-    # As an older pack accepted it: nothing shipped had these symbols or the key `euro`.
+    # As an older pack accepted it: nothing shipped had these symbols or the keys `euro` and `week`.
     overlay(file_vault, {"eur": vault_unit("EUR", quantity="money"), "euro": vault_unit("eu", quantity="money"),
-                         "cup": vault_unit("cup", quantity="volume", factor="250"), "sachet": vault_unit("sachet")})
+                         "cup": vault_unit("cup", quantity="volume", factor="250"),
+                         "week": vault_unit("wk", quantity="time", factor="144000"), "sachet": vault_unit("sachet")})
 
     def record(action, **arguments):
         return commands.op_record_memory(file_vault, action, **arguments)
@@ -785,7 +804,10 @@ def test_a_vault_that_named_its_units_before_the_pack_did_reads_writes_and_repai
     assert read() == (shown, None, {"tea": 4})
     findings = {(finding["path"], finding["code"], finding["severity"]) for finding in schema("inspect")["findings"]}
     assert findings == {("entries.eur", "core_shadowed", "warning"), ("entries.cup", "core_shadowed", "warning"),
-                        ("entries.euro", "invalid_registry_overlay", "error")}
+                        ("entries.euro", "core_shadowed", "warning"), ("entries.week", "core_shadowed", "warning")}
+    # A vault's working week of 40 hours keeps its meaning under the key that the pack ships too.
+    assert measurement_units.convert(1, measurement_units.resolve(file_vault, "week"),
+                                     measurement_units.resolve(file_vault, "hour")).stored == 40
 
     # A unit that would add an overlap is refused; one beside the overlap, and a change of it, are saved.
     refused = save({"upsert": {"dram": vault_unit("AMD")}})
@@ -794,9 +816,9 @@ def test_a_vault_that_named_its_units_before_the_pack_did_reads_writes_and_repai
     assert measurement_units.units(file_vault)["cup"].label == "Metric cup"
     assert "crate" in measurement_units.units(file_vault)
 
-    # The repair: the row that was never in force goes, and the vault's own euro gives EUR back to the shipped one.
-    repaired = save({"remove": ["euro", "eur", "cup"]})
-    assert "the shipped euro stays" in str(repaired)
+    # The owner takes the rows out: the shipped units apply under their keys, and EUR names the shipped euro.
+    repaired = save({"remove": ["euro", "eur", "cup", "week"]})
+    assert "the shipped euro applies now" in str(repaired)
     assert schema("inspect")["findings"] == []
     assert measurement_units.resolve(file_vault, "EUR").key == "euro"
     add("rice", 6, shop="corner")

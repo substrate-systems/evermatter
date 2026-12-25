@@ -13,7 +13,7 @@ Clearer text should cover the first point. This change therefore adds no command
 
 The change ships in two releases, in this order.
 
-**Release A: which rows are valid.** An inbox item may be `committed`, and needs no parent there. The parent is required when the item leaves the inbox, as today. A `completed` item may stay in the inbox, so one status change closes it. Release A changes no served text, except one refusal: that of an uncommitted inbox item that is set to `completed` no longer asks for a horizon, because the item needs none.
+**Release A: which rows are valid.** An inbox item may be `committed`, and needs no parent there. The parent is required when the item leaves the inbox, as today. A `completed` item may stay in the inbox, so one status change closes it. Release A itself changes no served text; `land-first-saves` changes the refusals of a finished item.
 
 **Release B: what the assistant reads.** It ships only when release A has been live.
 
@@ -27,7 +27,7 @@ The agenda's rule and reply shape do not change: the item enters the existing pa
 
 ## Not in this change
 
-- No change to the defaults or the schema of `add_plan_item`. A call that succeeds today keeps its reply, byte for byte. Release B changes three refusal texts, because they would be false.
+- No change to the defaults or the schema of `add_plan_item`. A call that succeeds today keeps its reply, byte for byte. Release B changes two refusal texts, because they would be false.
 - No rewrite of stored items. What is `uncommitted` today stays out of the agenda.
 - No new vocabulary value, manifest key or word list.
 

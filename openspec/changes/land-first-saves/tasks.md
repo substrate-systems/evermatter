@@ -15,4 +15,5 @@
 - [x] 1.13 Leave finished and cancelled items out of the inbox view of a new plan collection.
 - [x] 1.14 Let a field that declares one of two units settle an ambiguous symbol, and suggest no symbol that is refused.
 - [x] 1.15 Tell the call that declares `sensitivity` to rename a column that is no privacy label.
+- [x] 1.13 Refuse a rate and a bare currency sign with what to send, and keep a vault unit in force under a key that the pack ships.
 - [ ] 2.1 Run the scoped tests and the strict specification gate.

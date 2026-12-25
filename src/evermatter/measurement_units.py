@@ -12,6 +12,7 @@ from __future__ import annotations
 import difflib
 import math
 import sys
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
@@ -64,6 +65,11 @@ class Unit:
         return _folded((self.key, self.label, *self.aliases))
 
     @property
+    def written(self) -> set[str]:
+        """The same names as they are written, in any case: a name such as `requests/s` keeps its sign."""
+        return {name.casefold() for name in (self.key, self.label, *self.aliases)}
+
+    @property
     def words(self) -> set[str]:
         """Each whole name and each whole word of a name, folded: `cup` is a word of `us-cup`."""
         named = (self.key, self.label, *self.aliases)
@@ -95,6 +101,14 @@ def _exact(entry: registry.Entry) -> tuple[str, ...]:
 
 def _folded(names) -> set[str]:
     return {token for token in map(registry.token, names) if token}
+
+
+def _named(text: str) -> str:
+    """`text` folded as a name is, or "" when folding would drop more than case, spaces and the marks of a name.
+
+    A dropped sign changes the meaning: `€/month` is a price for each month, and no month.
+    """
+    return registry.token(text) if all(mark.isalnum() or mark.isspace() or mark in "-_.,'’()" for mark in text) else ""
 
 
 def _variant(symbol: str) -> str:
@@ -169,8 +183,9 @@ class _Adapter(registry.FixedPackAdapter):
 
     A pack that grows can ship a unit that a saved overlay's unit overlaps. Both stay in force and readable by key,
     the vault's unit keeps the texts that both answer to (`resolve`), and the overlap is a `core_shadowed` warning. A
-    new overlap in a save is the same finding as an error, which the generic gate refuses. A row that the rules
-    refuse, or whose key is shipped, is a finding on its own key, and the other rows stay in force.
+    vault row whose key the pack now ships stays in force under that key, because stored values were written with it.
+    A new overlap in a save is the same finding as an error, which the generic gate refuses. A row that the rules
+    refuse is a finding on its own key, and the other rows stay in force.
     """
 
     def _shipped(self) -> dict[str, registry.Entry]:
@@ -203,10 +218,6 @@ class _Adapter(registry.FixedPackAdapter):
             try:
                 if not isinstance(key, str) or self.normalize_key(key) != key:
                     raise registry.RegistryError("INVALID_REGISTRY_KEY: overlay key is not canonical")
-                if key in shipped:
-                    raise registry.RegistryError(
-                        f"PACK_ENTRY_FIXED: {key} is a shipped unit, so this row is not used; remove it, or add its "
-                        "unit under another key")
                 entry = registry._patch(SPEC, key, row, None)  # noqa: SLF001
                 _check(entry, entries)
                 for text, other in sorted(of_vault.symbols(entry) | of_vault.variants(entry)):
@@ -220,8 +231,11 @@ class _Adapter(registry.FixedPackAdapter):
             of_vault.add(entry)
             if entry.status != "active":
                 continue
+            if key in shipped:
+                report(SHADOWED, key, f"{key} is also a shipped unit; this vault's own row is used, so its stored "
+                                      "values keep their meaning")
             overlaps = {(registry.token(text) or text, other) for text, other in
-                        of_pack.symbols(entry) | of_pack.variants(entry) | of_pack.names(entry)}
+                        of_pack.symbols(entry) | of_pack.variants(entry) | of_pack.names(entry) if other != key}
             for text, other in sorted(overlaps):
                 report(SHADOWED, key, f"{key} and the shipped unit {other} both answer to {text!r}, which names {key} "
                                       f"in this vault: use {other}, or give {key} names of its own; each stays "
@@ -322,7 +336,9 @@ def resolve(vault_root: Path | None, named: object, declared: Unit | None = None
     if matches:
         raise UnitError("UNIT_AMBIGUOUS", f"unit {text!r} could mean several units: name one by its symbol",
                         tuple(sorted(found[key].symbol for key in matches)))
-    near = _near(found, text, registry.token(text))
+    if compound := _compound(found, text):
+        raise UnitError("UNIT_UNKNOWN", compound)
+    near = _near(found, text, _named(text))
     # A symbol that would itself be refused as ambiguous is no way to write the unit, so its name stands alone.
     clear = {item.key for item in near if _answering(found, item.symbol)[0] == (item.key,)}
     # Closeness of spelling, not of meaning: the writer picks, so a calorie is never taken for a kilocalorie here.
@@ -337,13 +353,27 @@ def _answering(found: Mapping[str, Unit], text: str) -> tuple[tuple[str, ...], t
 
     The first holds a second key only for a shipped symbol that is also a name of another shipped unit.
     """
-    folded = _variant(text) if any(text in item.exact for item in found.values()) else registry.token(text)
-    answering = [item for item in found.values() if text in item.exact or folded and folded in item.names]
+    folded = _variant(text) if any(text in item.exact for item in found.values()) else _named(text)
+    written = text.casefold()
+    answering = [item for item in found.values()
+                 if text in item.exact or folded and folded in item.names or written in item.written]
     answering = [item for item in answering if not item.shipped] or answering
     symbols = {item.key for item in answering if text in item.exact}
     if any(item.shipped for item in answering if item.key in symbols):
         symbols |= {item.key for item in found.values() if item.shipped and folded in item.words}
     return tuple(sorted(symbols)), tuple(item.key for item in answering)
+
+
+def _compound(found: Mapping[str, Unit], text: str) -> str:
+    """What to send in place of a rate such as `€/month` or of a bare currency sign, or "" for any other text."""
+    head, slash, _ = text.partition("/")
+    if slash and len(keys := _answering(found, head.strip())[1]) == 1:
+        return (f"unit {text!r} is a rate, and a field holds one unit: send the unit {found[keys[0]].symbol}, and say "
+                "in the field's name what it is for each, such as price_per_month")
+    if any(unicodedata.category(mark) == "Sc" for mark in text):
+        return (f"unit {text!r} names no single currency: send its three-letter code, such as USD, and say in the "
+                "field's name what the amount is for each, if anything")
+    return ""
 
 
 def _near(found: Mapping[str, Unit], text: str, wanted: str) -> tuple[Unit, ...]:
@@ -352,7 +382,7 @@ def _near(found: Mapping[str, Unit], text: str, wanted: str) -> tuple[Unit, ...]
     A symbol is a short code, so most words would come close to one after folding: `years` means no Yemeni rial (YER).
     """
     if not wanted:
-        return ()
+        return tuple(item for item in found.values() if text.casefold() in map(str.casefold, item.exact))[:NEAR_MATCHES]
 
     def closeness(item: Unit) -> float:
         names = (difflib.SequenceMatcher(None, wanted, name).ratio() for name in item.names)
@@ -466,7 +496,8 @@ def convert(value: object, source: Unit, target: Unit, *, integer: bool = False)
     if source.quantity != target.quantity:
         raise UnitError(
             "UNIT_QUANTITY_MISMATCH",
-            f"{source.symbol} measures {source.quantity}, and this field holds {target.quantity} in {target.symbol}",
+            f"{source.symbol} measures {source.quantity}, and this field holds {target.quantity} in {target.symbol}; "
+            "write it to a field of its own, which new_fields can add",
         )
     written = _source_decimal(value)
     if source.key == target.key:

@@ -31,4 +31,6 @@ A person who starts with an empty store meets refusals on ordinary first saves: 
 
 - `relation_review`, `automatic_collection`, `record_memory`, `planning`, the unit vocabulary pack and its registry adapter, registry `remove`, the tool descriptions and the notice of refused saves.
 - No stored row, collection or plan item changes. A vault overlay needs no edit: a unit that shares a symbol or name with a new shipped one keeps working under a warning.
-- A vault unit whose key the pack now ships (`year`, `month`, `week` or a currency's key) loses its meaning: the shipped unit applies, so the vault's own symbol and conversions are gone. A write in the old symbol is refused, unless the shipped unit answers to it too, and the refusal names the shipped symbol. The entry stays in the file, reported as an error, until it is removed. The other vault units are not affected.
+- A vault unit whose key the pack now ships (`year`, `month`, `week` or a currency's key) keeps its meaning, so the shipped unit of that key is out of reach there until the owner removes the row.
+- A unit that is a rate, such as `€/month`, is refused with the unit to send. Before, a shipped time unit could be read out of it.
+- Tool descriptions and refusal texts change, so a measurement that needs them fixed must end before the release that holds this change.

@@ -121,7 +121,7 @@ def validated(
                 UNKNOWN_CODE,
                 f"{raw!r} is not a registered sensitivity class. The registered classes are "
                 f"{', '.join(known)}. Save a new one with schema_memory(subject='sensitivity-classes') first, "
-                "or capture without it")
+                "or use the registered class that is closest")
         if key not in classes:
             classes.append(key)
     return tuple(classes)

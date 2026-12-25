@@ -56,14 +56,28 @@ A vault unit that shares a symbol, spelling or name with a shipped unit of anoth
 - **WHEN** the overlay holds `eur` with symbol `EUR`, a field declares `eur`, and the pack gains `euro` with the same symbol
 - **THEN** a read shows the field in `EUR`, a write of `{value: 4, unit: EUR}` stores `4`, and inspect reports the overlap as a warning
 
-### Requirement: A refused unit row leaves the other units in force
+### Requirement: A vault unit keeps a key that the pack ships later
 
-A row of the unit overlay that the registry refuses, a row under a shipped key included, SHALL leave only itself out and SHALL be an error finding on its key. `remove` SHALL take a row under a shipped key out of the overlay, and the shipped unit SHALL stay.
+A vault unit whose key the pack ships SHALL stay in force under that key, and the registry SHALL report it as a warning. `remove` SHALL take the row out of the overlay, the shipped unit SHALL then apply, and the reply SHALL say so. A row that the registry refuses for another reason SHALL leave only itself out and SHALL be an error finding on its key.
 
-#### Scenario: A vault row under a shipped key
+#### Scenario: A working week
 
-- **WHEN** the overlay holds a row `euro` and the pack ships `euro`
-- **THEN** the shipped unit and every other vault unit stay in force, and a save that removes `euro` takes the vault's row out
+- **WHEN** the overlay holds a unit `week` of 40 hours, a field declares it and holds `1`, and the pack ships `week`
+- **THEN** the field reads as 40 hours, and inspect reports a warning on `week`
+
+#### Scenario: The owner removes the row
+
+- **WHEN** a save removes `week` from the overlay
+- **THEN** the shipped week applies, and the reply says that it applies to stored values too
+
+### Requirement: A rate is no unit
+
+A text with a mark beyond the letters, digits, spaces and punctuation of a name SHALL NOT match a unit's name after folding. The refusal of a rate whose first part is a known unit SHALL name that unit, and the refusal of a sign that several currencies share SHALL ask for the three-letter code.
+
+#### Scenario: A price for each month
+
+- **WHEN** a new field takes `{value: 12.99, unit: "€/month"}`
+- **THEN** the write is refused, stores nothing, and says to send the unit `EUR`
 
 ### Requirement: A symbol that is also another unit's name is refused
 

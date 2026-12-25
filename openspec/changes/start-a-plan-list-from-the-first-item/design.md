@@ -35,9 +35,9 @@ The rule therefore also covers `waiting`, `cancelled` and a vault's own statuses
 
 **Code.** `_validate_lifecycle`, `validate_hierarchy` and `new_item_parent_refusal` in `planning.py` share one test for "in the inbox". `_tightens` counts a committed item that leaves the inbox as a tightening write, so that a vault's own kinds are judged by the vault's registry. The module already compares the shipped names `committed` and `inbox` (old debt under the vocabulary rule). The change adds no list and no further name, and the hierarchy rule reads `inbox` only through that one test.
 
-Three refusal texts become too strict: "candidate plans must be active, uncommitted, and inbox", "active, blocked, and completed plans require committed non-inbox intent", and the hint "once committed, … takes an active parent". An assistant that follows one of them still writes a valid item. They are served texts, so release B corrects them.
+Three refusal texts become too strict: "candidate plans must be active, uncommitted, and inbox", "active, blocked, and completed plans require committed non-inbox intent", and the hint "once committed, … takes an active parent". An assistant that follows one of them still writes a valid item. They are served texts. `land-first-saves` corrects the second, and release B the other two.
 
-One reply changes with the rule itself. A refusal names what the item still lacks. An uncommitted inbox item that is set to `completed` now lacks only the commitment, so the refusal no longer names a horizon.
+With `land-first-saves` an inbox item that is set to `completed` is no longer refused, whatever its commitment is.
 
 Alternatives:
 
@@ -86,7 +86,7 @@ So the rows must be readable before any text asks for them.
 
 - **Release A** holds decision 1. It asks for no such row in a rule, hint or envelope line. `land-first-saves` ships with it or after it, and changes the refusal texts of a plan item.
 - **Release B** holds decisions 2 and 3 and the corrected refusals. It ships only when A has been live, never together with A.
-- **A together with `land-first-saves` is the rollback floor.** That change also saves completed rows with any commitment and horizon, which A alone cannot read. The floor reads, completes and cancels every such row. From its first day A also accepts these rows from any caller, before B asks for them. Once a plan holds one, no rollback goes below A. The remedy for a service below A is to upgrade it again. The stored rows are unharmed, and no release rewrites them.
+- **A together with `land-first-saves` is the rollback floor.** That change also saves completed rows with any commitment and horizon, which A alone cannot read. The floor reads, completes and cancels every such row. From its first day A also accepts these rows from any caller, before B asks for them. Once a plan holds one, no rollback goes below the floor. The remedy for a service below it is to upgrade it again. The stored rows are unharmed, and no release rewrites them.
 
 A cell or an installation can skip A and go straight to B. Its rollback would then return below the floor. Before B goes to a service that the project runs, that service has run A. `docs/release.md` names the floor for everyone else.
 
@@ -102,6 +102,6 @@ Alternatives:
 - **A wish saved as a promise.** The agenda then shows it, and "dropped" is one status change. The real-model check has a case for it.
 - **An older plan without date fields.** The agenda goes on saying that such a plan has no dates. The assistant does not change a plan that exists.
 - **Many agreed items.** The part shows three rows and rotates them by day. In a full vault a new promise is counted, and waits for its turn as a row.
-- **A rollback below release A.** Every query of a plan with a committed inbox item fails there until the service is upgraded again. Decision 4 orders the releases so that the ordinary rollback of B ends at A.
+- **A rollback below the floor.** Every query of a plan with a committed inbox item, or with a completed item that is not committed, fails there until the service is upgraded again. Decision 4 orders the releases so that the ordinary rollback of B ends at A.
 - **Two conversations at once.** Both can see no plan. The hint gives one fixed manifest path, so the second create is refused, and the assistant lists the plans again.
 - **Plans kept in files.** Such a vault has no agenda. The item is saved, and nothing shows it.

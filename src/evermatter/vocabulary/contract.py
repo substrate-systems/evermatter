@@ -751,7 +751,7 @@ def _removal_report(
             report[key] = {"action": "removed"}
             continue
         if entry.origin == "pack":
-            # The overlay's own row for a shipped key was never in force; the shipped entry stays.
+            # The overlay's own row for a shipped key is gone, so the shipped entry applies.
             report[key] = {"action": "removed", "shipped": True}
             continue
         if spec.usage is None:
@@ -943,7 +943,7 @@ def _removal_line(
     """
     tail = f"{carried} Revert: {route}" if carried else f"Revert: {route}"
     if outcome.get("shipped"):
-        return f"{spec.name}: removed this vault's own row for {key}, which was not in force; the shipped {key} stays. {tail}"
+        return f"{spec.name}: removed this vault's own row for {key}; the shipped {key} applies now, also to what is stored under that key. {tail}"
     if outcome["action"] == "removed":
         return f"{spec.name}: removed {key}, which nothing used. {tail}"
     successor = f" in favour of {outcome['replaced_by']}" if outcome["replaced_by"] else ""
