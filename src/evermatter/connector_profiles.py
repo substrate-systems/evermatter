@@ -107,9 +107,27 @@ def skill_names(block: Mapping[str, Any], shown: Iterable[Mapping[str, Any]]) ->
     return names
 
 
+def names_open() -> str:
+    """The sentence that tells how to open a skill of which the reply holds the name alone."""
+    from . import capabilities
+
+    return f"{capabilities.active_call_text('read_memory', {'path': '<name>'})} opens a skill by its name."
+
+
 def beside(reply: Mapping[str, Any], *, names: bool) -> dict[str, Any]:
-    """What of such a `reply` counts in the caller's size: all but the profiles, and the skills' names that the fit added."""
+    """What of such a `reply` counts in the caller's size: all but the profiles, and all that the fit added for names.
+
+    Those are the names and the sentence that opens one, and the whole block where it holds nothing else. If any of
+    that counted, a short reply would give up a page that the turn reached for the names of skills it did not ask for.
+    """
     counted = {key: value for key, value in reply.items() if key != BLOCK}
-    if names and "skills" in counted:
-        counted["skills"] = {key: value for key, value in counted["skills"].items() if key != "names"}
-    return counted
+    skills = counted.get("skills")
+    if not names or not skills or "names" not in skills:
+        return counted
+    if "turn_items" not in skills:
+        del counted["skills"]
+        return counted
+    bare = {key: value for key, value in skills.items() if key not in ("names", "note")}
+    if note := str(skills.get("note") or "").removesuffix(names_open()).rstrip():
+        bare["note"] = note
+    return counted | {"skills": bare}

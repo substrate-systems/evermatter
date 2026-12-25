@@ -37,6 +37,7 @@ from evermatter import (
     auth_sessions,
     cloud_cell,
     command_surface,
+    connector_profiles,
     disk_report,
     lexstore,
     recall_fit,
@@ -122,8 +123,15 @@ def _recall(server, vault: Path, who, packet: dict[str, Any], **arguments: Any) 
         patch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
             vault, copy.deepcopy(packet)))
         reply = _call(server, vault, who, "recall_context", turn=fits.TURN, **arguments)
-    assert recall_fit.text_chars(reply) <= arguments.get("max_chars", working_set.DEFAULT_BUDGET_CHARS), _sizes(reply)
+    assert _counted(reply) <= arguments.get("max_chars", working_set.DEFAULT_BUDGET_CHARS), _sizes(reply)
     return reply
+
+
+def _counted(reply: dict[str, Any]) -> int:
+    """The characters of `reply` that count in the caller's size: the names of other skills stand beside it, bounded."""
+    beside = fits._beside_names(reply)  # noqa: SLF001
+    assert beside <= connector_profiles.SKILL_NAMES_CHARS + 400  # the names, and the block with its note around them
+    return recall_fit.text_chars(reply) - beside
 
 
 def _sizes(reply: dict[str, Any]) -> dict[str, int]:
@@ -577,7 +585,7 @@ def test_a_compiled_recall_beside_kept_and_older_failed_saves_returns_what_the_t
 
     assert "error" not in reply, reply["error"]
     assert reply["task_context"]["candidates"]
-    assert recall_fit.text_chars(reply) <= working_set.DEFAULT_BUDGET_CHARS
+    assert _counted(reply) <= working_set.DEFAULT_BUDGET_CHARS
     assert reply["unsettled_writes"]["kept"] == 4 and reply["save_notice"].startswith("7 saves failed; ")
 
 

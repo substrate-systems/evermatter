@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -153,11 +154,16 @@ def _line(vault: Path) -> int:
 
 
 def _beside_names(reply: dict[str, Any]) -> int:
-    """The characters that the skills' names take beside the size, from the default size up."""
+    """The characters that the skills' names add beside the size, from the default size up: the names, the sentence
+    that opens one, and the whole block where it holds nothing else."""
     skills = reply.get("skills") or {}
     if "turn_items" not in skills and "items" in skills or "names" not in skills:
         return 0
-    return len(default_serializer(skills)) - len(default_serializer({k: v for k, v in skills.items() if k != "names"}))
+    counted = {key: value for key, value in reply.items() if key != "skills"}
+    if "turn_items" in skills:
+        note = re.sub(r"(?:^| )read_\w+\([^)]*\) opens a skill by its name\.$", "", skills["note"])
+        counted["skills"] = {key: value for key, value in (skills | {"note": note}).items() if key != "names" and value}
+    return len(default_serializer(reply)) - len(default_serializer(counted))
 
 
 def _names(reply: dict[str, Any]) -> set[str]:

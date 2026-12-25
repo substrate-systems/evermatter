@@ -48,7 +48,7 @@ The connector's short form drops the count of lines that a profile left out. It 
 
 ### 5. Skills by name
 
-When the reply describes only some skills, it names the others, up to 600 characters, beside the size as well, and counts what is left. Below the default size it keeps the count alone, as today. The names come from the packet. A name works in place of a ref in `read_page`. Collections stay a count.
+When the reply describes only some skills, it names the others, up to 600 characters, beside the size as well, and counts what is left. All that the names add stands beside the size: the sentence that opens a skill by its name, and the whole block where it holds nothing else. Otherwise a tight reply gives up a page that it found, or the reason of a failed save, for names that nobody asked for. Below the default size it keeps the count alone, as today. The names come from the packet. A name works in place of a ref in `read_page`. Collections stay a count.
 
 ### 6. A client that does not send the token back
 

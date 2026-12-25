@@ -4,6 +4,11 @@
 
 Without room for the catalogue, a compact connector reply SHALL keep in `turn_items`, while they fit, the items for the turn: those that the engine named, then, within `skills_turn_max_chars`, those whose page it reached or that share its words. From the default size up, it SHALL also name other skills, up to 600 characters. `note` SHALL count the rest with the calls that find them. `turn_items` SHALL yield before anything that the turn reached and before `user_summary` or `limits` shorten.
 
+#### Scenario: Names cost no find
+
+- **WHEN** a reply has no room for the catalogue
+- **THEN** it holds as many finds, rows and rules, and as much of each save notice, as it would without the names
+
 #### Scenario: A listed skill fits the turn
 
 - **WHEN** the owner asks about a price in lower case, one of many listed skills is about prices, and the reply has no room for the list

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import test_recall_reply_fits as fits
 from fastmcp.tools.base import default_serializer
 from test_context_catalogue import _page
 from test_domain_profiles import (
@@ -291,20 +292,32 @@ def _skill_page(vault: Path, name: str) -> None:
 def _beside(reply: dict[str, Any]) -> int:
     """Characters of a reply without the two parts that stand beside the size: the profiles and the skills' names."""
     rest = {key: value for key, value in reply.items() if key != "domain_profiles"}
-    if "skills" in rest:
-        rest["skills"] = {key: value for key, value in rest["skills"].items() if key != "names"}
-    return recall_fit.text_chars(rest)
+    return recall_fit.text_chars(rest) - fits._beside_names(rest)  # noqa: SLF001
 
 
-@pytest.mark.parametrize("notice", (None, NOTICE), ids=("quiet", "save_notice"))
+@pytest.mark.parametrize("own", (0, 700), ids=("no_own_skill", "own_skills"))
+def test_the_names_of_skills_cost_no_find(own: int) -> None:
+    """In a tight reply the block of names took the place of a page that the turn reached."""
+    packet = fits._packet()  # noqa: SLF001
+    named = 0
+    for limit in range(1500, 9000, 50):
+        plain, whole = (recall_fit.fit(packet, {}, limit, turn=fits.TURN, own_chars=own, whole=names)
+                        for names in (False, True))
+        assert command_surface._finds(whole) >= command_surface._finds(plain), limit  # noqa: SLF001
+        named += bool(whole and "names" in (whole.reply.get("skills") or {}) and "skills" in whole.cut)
+    assert named > 20
+
+
+@pytest.mark.parametrize("failed", (0, 2), ids=("quiet", "save_notice"))
 def test_the_server_sends_the_profile_whole_and_last(
-    profiles_vault: Path, sent, monkeypatch: pytest.MonkeyPatch, notice: str | None,
+    profiles_vault: Path, sent, monkeypatch: pytest.MonkeyPatch, failed: int,
 ) -> None:
     for number in range(40):
         _skill_page(profiles_vault, f"shelf-check-{number:02}")
         _page(profiles_vault, f"table-{number}", body=f'What "suits" tonight, evening {number}. ' * 12 + "\n")
     _long_games(profiles_vault)
-    monkeypatch.setattr(write_intake_notice, "save_notice", lambda root, who: notice)
+    counts = write_intake_notice.Counts(failed=failed, full=bool(failed), past_window=failed, gather_past=bool(failed))
+    monkeypatch.setattr(write_intake_notice, "caller_counts", lambda root, who: counts if failed else None)
     monkeypatch.setattr(write_intake, "drainer_for", lambda root: SimpleNamespace(unsettled_revision=lambda: 0))
 
     text = sent("recall_context", turn=GAMES_TURN)
@@ -312,7 +325,8 @@ def test_the_server_sends_the_profile_whole_and_last(
 
     assert _texts(reply)[-1].endswith(DECIDES) and len(_texts(reply)) == 14
     assert [*reply][-1] == "domain_profiles" and {"reporting_detail", "user_summary", "continuity"} <= {*reply}
-    assert reply.get("save_notice") == notice
+    assert ("save_notice" in reply) is bool(failed)
+    assert reply.get("save_notice", "").startswith("2 saves failed; " if failed else "")
     assert _beside(reply) <= working_set.DEFAULT_BUDGET_CHARS
     # The list of the skills had no room, and each name opens its skill.
     names = reply["skills"]["names"]["skill"]
@@ -326,11 +340,11 @@ def test_a_reply_that_drops_the_names_of_lists_keeps_the_profiles_whole(
 ) -> None:
     """The names of the lists that hold a word go first, and that step cut the profiles to the ordinary size."""
     _long_games(profiles_vault)
-    fits: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     fit = recall_fit.fit
-    monkeypatch.setattr(recall_fit, "fit", lambda *args, **options: fits.append((args, options)) or fit(*args, **options))
+    monkeypatch.setattr(recall_fit, "fit", lambda *args, **options: seen.append((args, options)) or fit(*args, **options))
     connector(GAMES_TURN)
-    (packet, added, _limit), options = fits[0]
+    (packet, added, _limit), options = seen[0]
     assert options["whole"]
     words = {"record_words_unshown": ["kiln"], "record_words_unshown_in": {"kiln": ["Firing log " * 9, "Glaze tests " * 9]}}
     packet = {key: value for key, value in packet.items() if key not in ("user_summary", "limits")} | {

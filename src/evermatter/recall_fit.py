@@ -637,7 +637,7 @@ def _own_block(block: Mapping[str, Any], own: list[dict[str, Any]], *, whole: bo
         more = "" if names else "skills and collections "
         note.append(f"{rest} more {more}not listed: {full} lists them, {one} finds one.")
     if names:
-        note.append(f"{capabilities.active_call_text('read_memory', {'path': '<name>'})} opens a skill by its name.")
+        note.append(connector_profiles.names_open())
     kept = {key: value for key, value in block.items()
             if key not in ("items", "names", "omitted", "generation", "turn_items", "note", "advice", "names_advice")}
     if own:
