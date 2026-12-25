@@ -94,6 +94,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 5.10 Before any command is turned on: bring a walk for the private files that a name change crossed forward by the log of name changes, in place of a third walk that holds every change back (design D10, *Serving*).
 - [ ] 5.11 Before any command is turned on: give the second look at a wrong served reply a place in the door that no copy and no rehearsal can take. Without a place it does not happen, and the command stays on until a later sample (design D10).
 - [ ] 5.12 Before any command is turned on: read the memory of the door's Python process on the installed service, after a day of the shadow, against its limit (`EVERMATTER_READ_DOOR_MEMORY_MB`). Raise the limit or keep less when the door comes near it (design D10).
+- [ ] 5.13 Before reads of records are turned on in a vault that is its own root folder: measure them there. The engine lists no folder of such a vault, so the door lists the whole vault for each read (design D10).
 
 ## 6. Closure
 

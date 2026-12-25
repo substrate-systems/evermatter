@@ -20,7 +20,14 @@ import time
 import unicodedata
 from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
+from contextlib import (
+    AbstractContextManager,
+    ExitStack,
+    closing,
+    contextmanager,
+    nullcontext,
+    suppress,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from dataclasses import replace as dataclass_replace
@@ -28,7 +35,7 @@ from enum import StrEnum
 from itertools import islice
 from pathlib import Path
 from types import MappingProxyType
-from typing import IO, TYPE_CHECKING
+from typing import IO, TYPE_CHECKING, TypeVar
 
 from rpds import HashTrieMap, HashTrieSet
 
@@ -58,6 +65,7 @@ if TYPE_CHECKING:
     from .vault_store import read
 
 log = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 REGISTRY_VERSION = 1
 # The canonical original-storage format fixes this reserved directory name.
@@ -672,6 +680,16 @@ class _FileEffect:
 
     def __init__(self) -> None:
         self.done = False
+
+    def attempt(self, call: Callable[[], held_fs.HeldResult[_T]], unchanged: Callable[[], bool]) -> held_fs.HeldResult[_T]:
+        """Run the native call that makes a name. It can also fail after the name is there, so a call that fails counts as
+        done, unless ``unchanged`` shows that it made none. A lasting refusal thus does not cost a walk for each try."""
+        before, self.done = self.done, True
+        result = call()
+        if not result.ok:
+            with suppress(Exception):  # a name that cannot be observed counts as changed
+                self.done = before or not unchanged()
+        return result
 
 
 @contextmanager
@@ -5813,16 +5831,13 @@ def _publish_owner_bytes(
                 if not _owner_directory_is_current(filesystem, parent):
                     raise RuntimeError("private byte publication parent changed")
 
-                result = held_fs.publish_bytes(
-                    filesystem,
-                    parent,
-                    route.held_relative.name,
-                    data,
-                    expected_identity=expected,
+                leaf = route.held_relative.name
+                result = effect.attempt(
+                    functools.partial(held_fs.publish_bytes, filesystem, parent, leaf, data, expected_identity=expected),
+                    functools.partial(_name_holds, filesystem, parent, leaf, expected),
                 )
                 if not result.ok:
                     raise RuntimeError("private byte publication was refused")
-                effect.done = True
                 identity = result.require()
                 if not _owner_directory_is_current(filesystem, parent):
                     raise RuntimeError("private byte publication parent changed")
@@ -6169,17 +6184,17 @@ def _install_staged_owner(
                     raise held_fs.HeldFsError("IDENTITY_CHANGED", "private original changed")
                 identity = current.identity
         else:
-            effect.done = True  # The install can also fail after its rename.
-            installed = held_fs.install_temporary(filesystem, parent, staged.temporary,
-                route.held_relative.name, expected_identity=staged.version.identity)
-            if installed.error is not None and installed.error.code == "DESTINATION_EXISTS":
-                effect.done = False  # Another upload of the same bytes came first, so no name changed.
-            identity = installed.require()
+            stage = staged.version.identity
+            identity = effect.attempt(
+                functools.partial(held_fs.install_temporary, filesystem, parent, staged.temporary,
+                                  route.held_relative.name, expected_identity=stage),
+                functools.partial(_name_holds, filesystem, parent, staged.temporary, stage),
+            ).require()
         # Publish identity before flushing: uncertain durability still owns the physical file.
         if not route.external:
             _publish_owner_identity_delta(root, descriptor_id,
                 put={route.logical_relative.as_posix(): identity}, remove={})
-        effect.done = False
+        effect.done = False  # The list has the name, so a flush that fails costs no walk.
         _flush_owner_chain(filesystem, route)
         _require_owner_parent(filesystem, route, parent)
         return identity
@@ -6411,9 +6426,11 @@ def _move_owner_file(
                             destination_parent,
                             destination_route.held_relative.name,
                         )
+                        replaced = None
                         if destination_result.ok:
                             with destination_result.require() as destination_file:
-                                if destination_file.identity.link_count != 1:
+                                replaced = destination_file.identity
+                                if replaced.link_count != 1:
                                     raise OSError(
                                         "private move destination is ambiguous"
                                     )
@@ -6432,15 +6449,13 @@ def _move_owner_file(
                         ):
                             raise OSError("private move parent changed")
 
-                        moved = filesystem.rename(
-                            source_file,
-                            destination_parent,
-                            destination_route.held_relative.name,
-                            replace=replace,
+                        leaf = destination_route.held_relative.name
+                        moved = effect.attempt(
+                            functools.partial(filesystem.rename, source_file, destination_parent, leaf, replace=replace),
+                            functools.partial(_name_holds, filesystem, destination_parent, leaf, replaced),
                         )
                         if not moved.ok:
                             raise OSError("private move was refused")
-                        effect.done = True
                         expected = source_file.identity
 
                     if not _owner_directory_is_current(
