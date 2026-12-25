@@ -924,7 +924,7 @@ def sweep(vault_root: Path, *, dry_run: bool) -> Sweep:
             content, _guard = read_guarded_text(root, page)
         except (OSError, UnicodeError):
             content = None
-        if content is None or preserve._EXTRACTED_HEADING not in content:
+        if content is None or preserve.extracted_heading_at(content) == -1:
             result.unowned += [entry.relative_to(root).as_posix() for _n, entry in sorted(present.items())]
             continue
         count = count_of(parse_frontmatter(content)[0])
