@@ -62,6 +62,8 @@ A parent with a protected name still takes its page along. That name is judged w
 
 A restricted caller could already read such a page by its path. Now a search finds it too. The cost is a search that no cache keeps between requests, because the answer depends on what this caller may see.
 
+The trash keeps a record beside each copy, and the name of the record holds the path of what was deleted. A listing decides a page by its path or its text, and a record has neither. So the walk filter shows a record to a restricted caller only with its copy: the record of a page when the page shows, and the record of a folder when a file in it shows (`egress._trash_record_filter`). The list of the trash asks the same filter.
+
 ### D3. Without rules, a reference to an excluded page stays as written
 
 A vault without rules can still have an access file, a RAW page or a remembered deletion. Its answers never mark a reference to an absent page. A marker or a dropped entry for an excluded page would therefore tell that the page exists. So the page's text, rows and hits are withheld there as in every vault, but a text that only names the page keeps the name (`_named_as_absent`).

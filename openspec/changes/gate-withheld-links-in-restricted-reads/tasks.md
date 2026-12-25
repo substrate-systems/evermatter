@@ -54,6 +54,8 @@
       Verify: `tests/test_hidden_parents.py` and `tests/test_page_deciders.py` pass.
 - [x] 1.27 Take no scopes from an excluded parent when a restricted caller's request is decided, in the kernel and in the inner governed view, and keep the stored scope sets free of the access file. A deletion, a restore and the source of a bridge refuse such a parent whoever asks.
       Verify: `tests/test_excluded_scope_parent.py`, `tests/test_page_deciders.py` and `tests/test_governance_bridges.py` pass.
+- [x] 1.28 Show the record of a deletion to a restricted caller only with what was deleted.
+      Verify: `test_the_record_of_a_deletion_shows_with_what_was_deleted` passes.
 
 ## 2. Verify the released package
 
