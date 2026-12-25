@@ -31,6 +31,7 @@ pub mod semantic;
 mod stem;
 pub mod ties;
 mod timed;
+pub mod unit_hit;
 pub mod units;
 mod values;
 pub mod words;
