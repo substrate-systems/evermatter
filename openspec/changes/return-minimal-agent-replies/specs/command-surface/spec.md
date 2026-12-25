@@ -143,19 +143,24 @@ The refusal's operational detail SHALL move under `diagnostics`, shown only with
 
 ### Requirement: A default search reply leads with a summary and carries one notice
 
-The default `search_memory` reply SHALL be an object that leads with `user_summary`, one sentence that counts the matches, then `hits`. A hit SHALL carry only what the agent reads or passes to a later call. It SHALL carry the page `ref` beside its path, because `record_episode` takes only refs. It SHALL NOT carry a `scope` label or a unit's `parent_ref`, because the unit's own reference names the parent. The reply SHALL NOT carry `due_state`, `warming`, `degraded` or `budget` blocks. When results may really be incomplete — the store is unreadable, a page saved in the last minute may be missing, an index is still warming, the answer is degraded or the budget cut it short — the reply SHALL carry exactly one `notice` sentence that says so, and SHALL carry none otherwise. A call that asks for `include_timings` or `explain` SHALL still receive the raw `warming`, `degraded` and `budget` detail it asked for. The reply SHALL keep `next_action` and `continuation`, because the tool descriptions name them.
+The default `search_memory` reply SHALL be an object that leads with `user_summary`, one sentence that counts the matches, then `hits`. A hit SHALL carry only what the agent reads or passes to a later call. It SHALL carry the page `ref` beside its path, because `record_episode` takes only refs; a page that still waits for indexing MAY lack a proven `ref`, and its hit then carries the path alone. It SHALL NOT carry a `scope` label or a unit's `parent_ref`, because the unit's own reference names the parent. The reply SHALL NOT carry `due_state`, `warming`, `degraded` or `budget` blocks. When results may really be incomplete — the store is unreadable, a saved page is not fully indexed yet, an index is still warming, the answer is degraded or the budget cut it short — the reply SHALL carry exactly one `notice` sentence that says so, and SHALL carry none otherwise. The sentence for saved pages that wait SHALL name no age, time or number, because the server does not know how long the oldest one has waited, and a number can tell a restricted caller about pages it may not see. A restricted caller SHALL NOT get this sentence, whatever waits and also when the list of waiting pages cannot be read, because its presence or absence could tell that caller about withheld pages (`recall-read-path`). A call that asks for `include_timings` or `explain` SHALL still receive the raw `warming`, `degraded` and `budget` detail it asked for. The reply SHALL keep `next_action` and `continuation`, because the tool descriptions name them.
 
 #### Scenario: A warm search is short and quiet
 
 - **WHEN** a search runs against a warm index with no pending pages
-- **THEN** the reply holds `user_summary` and `hits`, each hit carries its path and no `ref` or `scope`
+- **THEN** the reply holds `user_summary` and `hits`, each hit carries its path and its page `ref`, and no `scope`
 - **AND** the reply carries no `notice`, `warming` or `due_state`
 
 #### Scenario: A search that may be incomplete says so once
 
-- **WHEN** a search runs while pages saved in the last minute are not yet indexed
-- **THEN** the reply carries one `notice` sentence saying recently saved pages may be missing
+- **WHEN** a search runs while saved pages are not fully indexed yet
+- **THEN** the reply carries one `notice` sentence saying that some saved pages are still being indexed and may be missing
 - **AND** it carries no `warming` block unless the call asked for timings or an explanation
+
+#### Scenario: Pages wait for longer than a minute
+
+- **WHEN** a large import still indexes long after its files were filed, and a search runs
+- **THEN** the `notice` is the same sentence, and it does not say that only recent pages are affected
 
 ## REMOVED Requirements
 

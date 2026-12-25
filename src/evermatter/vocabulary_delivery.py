@@ -230,8 +230,7 @@ def _after_commit(vault_root: Path, result: Any, deadline: float) -> Any:
         # the page's advice is ever delivered after a skip. It takes the identity gate a long hold keeps,
         # so a hold that outlasts the allowance skips the row, and the reply still answers within it.
         with mutation_lock.waiting_until(mutation_lock.optional_wait_deadline()):
-            vocabulary_recovery.enqueue(vault_root, key, path)
-        job = vocabulary_recovery.Job(key, path, 0, None)
+            job = vocabulary_recovery.enqueue(vault_root, key, path)
         with mutation_lock.waiting_until(deadline):
             return _deliver(vault_root, result, job, path)
     except Exception as exc:  # noqa: BLE001 - optional guidance cannot change a committed outcome
@@ -240,9 +239,7 @@ def _after_commit(vault_root: Path, result: Any, deadline: float) -> Any:
 
 
 def _deliver(vault_root: Path, result: Mapping[str, Any], job: vocabulary_recovery.Job, path: str) -> Any:
-    """Project one queued page and reserve its notice. Raises when a step is unavailable; the job stays queued."""
-    if not vocabulary_recovery.claim(vault_root, job):
-        return {**result, "vocabulary_sync": _sync("warming", "source_discovery_pending")}
+    """Project one claimed page and reserve its notice. Raises when a step is unavailable; the job stays queued."""
     # Capture a recovery locator before optional policy/projection reads.
     # An off envelope still emits no unsolicited guidance; explicit review
     # can later inspect the committed page under its current permissions.

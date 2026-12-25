@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from dataclasses import replace
@@ -1575,3 +1576,141 @@ def test_a_unit_linked_before_the_writer_changed_keeps_its_stored_identity(
 
     # The link already holds between the stored identities, so the unchanged pages get no second identity.
     assert plan is not None and plan.change is None
+
+
+def _linked_pages(served, writer):  # noqa: F811
+    """ALPHA supports BETA, projected; returns the projector, the watcher and ALPHA's relations file."""
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the rules.",
+        puts=(write.PagePut(ALPHA, b"# Alpha\n\n- [rule] Check the tide. ^tide\n"),
+              write.PagePut(BETA, b"# Beta\n\n- [rule] Light the lamp. ^lamp\n")),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+                        relationships.UnitIdentity("lamp-id", BETA, "lamp")),
+            added=(relationships.Relationship("edge-id", "tide-id", "supports", "lamp-id"),),
+        ),
+    ))
+    projection = projector.Projector(served, run=lambda work: work(writer))
+    assert not projection.run_pass().deferred
+    return projection, importer.Importer(served, run=lambda work: work(writer)), relationship_files.path_for(ALPHA)
+
+
+def _save_alpha(writer, text):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Say more.",
+        puts=(write.PagePut(ALPHA, b"# Alpha\n\n- [rule] Check the tide. ^tide\n\n" + text),),
+    ))
+
+
+def test_the_watcher_never_takes_a_relations_file_that_evermatter_just_wrote_for_an_edit(
+    served, writer, monkeypatch,  # noqa: F811
+):
+    """The watcher's event arrives after the file is installed and before the page's own record."""
+    projection, watcher, artifact = _linked_pages(served, writer)
+    _save_alpha(writer, b"The tide turns.\n")
+    seen = []
+    recorded = projector.Projector._record_projected
+
+    def record_after_the_watcher(self, page, *rest):
+        if page.path == ALPHA:
+            seen.append(watcher.import_paths([artifact]))
+        recorded(self, page, *rest)
+
+    monkeypatch.setattr(projector.Projector, "_record_projected", record_after_the_watcher)
+    assert projection.run_pass().held == 0
+    [report] = seen
+    assert (report.held, report.imported) == ([], [])
+    assert rows(served, "SELECT path FROM store_held") == []
+
+
+@pytest.mark.parametrize("first", ["watcher", "projector"])
+def test_a_relations_file_whose_record_a_crash_lost_is_not_held_after_a_later_save(
+    served, writer, first,  # noqa: F811
+):
+    projection, watcher, artifact = _linked_pages(served, writer)
+    before = rows(served, "SELECT sha256, size, mtime_ns, revision FROM store_manifest WHERE path = ?", artifact)[0]
+    _save_alpha(writer, b"The tide turns.\n")
+    assert projection.run_pass().held == 0
+    published = (served / artifact).read_bytes()
+    with writer.handle.transaction() as tx:  # the crash came after the install and before the record
+        write.record_manifest(tx, artifact, *before)
+    _save_alpha(writer, b"The tide turns twice.\n")
+    if first == "watcher":
+        report = watcher.import_paths([artifact])
+        assert (report.held, report.imported) == ([], [])
+    report = projection.run_pass()
+    assert (report.held, report.deferred) == (0, {})
+    assert (served / artifact).read_bytes() != published
+    assert rows(served, "SELECT path FROM store_held") == []
+
+
+def test_a_hold_of_evermatters_own_file_clears_and_a_hold_of_a_persons_edit_stays(served, writer):  # noqa: F811
+    projection, watcher, artifact = _linked_pages(served, writer)
+    beta = relationship_files.path_for(BETA)
+    own, edit = (served / artifact).read_bytes(), (served / beta).read_bytes() + b"A person's line.\n"
+    (served / beta).write_bytes(edit)
+    assert watcher.import_paths([beta]).held == [beta]
+    with writer.handle.transaction() as tx:
+        projector.record_held(tx, artifact, "edit", 1, 1, hashlib.sha256(own).hexdigest(), own)
+        projector.record_held(tx, ALPHA, "edit", 1, 1, hashlib.sha256((served / ALPHA).read_bytes()).hexdigest(), None)
+    watcher.sweep()
+    assert rows(served, "SELECT path FROM store_held") == [(beta,)]
+    assert (served / beta).read_bytes() == edit
+
+
+def test_a_held_older_rendering_is_released_when_its_page_is_projected_again(served, writer):  # noqa: F811
+    projection, _watcher, artifact = _linked_pages(served, writer)
+    old = (served / artifact).read_bytes()
+    with writer.handle.transaction() as tx:
+        tx.execute("DELETE FROM store_manifest WHERE path = ?", (artifact,))
+        projector.record_held(tx, artifact, "edit", None, None, hashlib.sha256(old).hexdigest(), old)
+    _save_alpha(writer, b"The tide turns.\n")
+    assert projection.run_pass().held == 0
+    assert rows(served, "SELECT path FROM store_held") == []
+    assert (served / artifact).read_bytes() != old
+
+
+@pytest.mark.parametrize("header", [
+    b"[" * 200_000,
+    b'{"a":' * 60_000,
+    b'{"revision": 1, "canonical_sha256": "\\ud800"}',
+    b'{"revision": 1, "revision": 1}',
+    b'{"revision": true}',
+    b'{"revision": 1, "canonical_sha256": ["x"]}',
+    b"\xff\xfe",
+    b'["revision"]',
+    b"",
+    None,
+], ids=["deep", "deep and long", "surrogate", "repeated", "boolean", "list digest", "not text", "no object", "empty", "half a pair in an id"])
+def test_a_relations_file_that_cannot_be_read_is_held_and_stops_no_other_file(served, writer, header):  # noqa: F811
+    """Defect: one malformed relations file ended each pass, so no later page was imported or written."""
+    projection, watcher, artifact = _linked_pages(served, writer)
+    if header is None:
+        own = (served / artifact).read_bytes().rstrip(b"\n")
+        half = json.dumps("\ud800").encode()
+        header = re.sub(rb'("id": ?)"[^"]+"', lambda found: found[1] + half, own)
+        assert header != own
+    (served / artifact).write_bytes(header + b"\n")
+    person = "Knowledge Base/Notes/A person wrote this.md"
+    (served / person).write_bytes(b"# A person wrote this\n")
+    _save_alpha(writer, b"The tide turns.\n")
+    later = "Knowledge Base/Notes/Zenith.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "later", puts=(write.PagePut(later, b"# Z\n"),)))
+    watcher.import_paths([artifact, person])
+    projection.run_pass()
+    assert rows(served, "SELECT path FROM store_pages WHERE path = ?", person) == [(person,)]
+    assert (served / later).read_bytes() == b"# Z\n"
+    assert (served / artifact).read_bytes() == header + b"\n"
+    assert [path for (path,) in rows(served, "SELECT path FROM store_held")] == [artifact]
+
+
+@pytest.mark.parametrize("field", ["id", "source_unit_id", "relation_type", "target_page_path", "target_page_ref"])
+def test_half_a_character_pair_in_a_relationship_is_no_text(field):
+    """Defect: the store took such an id in and could not read it back, so every later pass failed."""
+    row = {"id": "r", "source_unit_id": "u", "relation_type": "supports", "target_unit_id": None,
+           "target_page_path": "Knowledge Base/Notes/A.md", "target_page_ref": None}
+    assert relationship_files._relationship(row)
+    row[field] = "\ud800" + ("/A.md" if field == "target_page_path" else "")
+    with pytest.raises(OpError):
+        relationship_files._relationship(row)
