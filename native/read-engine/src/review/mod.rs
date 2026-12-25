@@ -5,7 +5,7 @@
 
 mod activation;
 mod audited;
-mod backlog;
+pub(crate) mod backlog;
 mod claims;
 mod context;
 mod copies;
@@ -17,7 +17,7 @@ mod item;
 pub(crate) mod markdown;
 pub(crate) mod page;
 mod provenance;
-mod queue;
+pub(crate) mod queue;
 mod relations;
 pub(crate) mod request;
 pub(crate) mod stale;

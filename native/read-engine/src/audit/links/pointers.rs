@@ -29,11 +29,11 @@ pub fn check(corpus: &Corpus, rules: &Rules) -> Result<Outcome, Reason> {
     let inspector = Inspector { corpus, rules, names: Default::default() };
     let mut findings = Vec::new();
     for page in corpus.pages()? {
+        corpus.live()?;
         let Some(tree) = inspector.tree(&page.path)? else { continue };
         if !selects(&rules.types.captured, &page.front)? {
             continue;
         }
-        corpus.live()?;
         if !corpus.single_ends(&page.path)? {
             return Err(Reason::PageUnported);
         }

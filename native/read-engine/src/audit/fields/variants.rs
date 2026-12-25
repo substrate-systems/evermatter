@@ -276,6 +276,12 @@ fn digit(c: char) -> Result<bool, Reason> {
     }
 }
 
+/// Whether a file below the folder of the corrections has a name that the correction itself gives.
+fn names_receipt(name: &str) -> bool {
+    let plain = |c: char| c.is_ascii_digit() || c == '-' || ('a'..='f').contains(&c);
+    name.strip_suffix(".json").is_some_and(|stem| !stem.is_empty() && stem.chars().all(plain))
+}
+
 struct Exported<'c> {
     corpus: &'c Corpus<'c>,
     common: &'c Common,
@@ -332,6 +338,12 @@ impl Exported<'_> {
                 return Err(Reason::NameUnresolved);
             }
         }
+        // An export keeps the receipt of each corrected Source, although the registry reserves its folder.
+        let receipts = self.corpus.reader.state.sources.corrections.strip_prefix(vault.root.as_str());
+        let receipts = receipts.ok_or(Reason::VaultLayout)?.trim_start_matches('/');
+        if path.strip_prefix(receipts).and_then(|rest| rest.strip_prefix('/')).is_some_and(names_receipt) {
+            return Ok(true);
+        }
         if parts.iter().any(|part| part.starts_with('.')) {
             // The managed root keeps some hidden files by rules of their own.
             let ends = |part: &&str| rules.hidden_ends.iter().any(|end| part.ends_with(end.as_str()));
@@ -379,5 +391,13 @@ mod tests {
         }
         assert_eq!(separator_key("a 1-\u{b2}"), Err(Reason::NameUnresolved));
         assert_eq!(loose_key("\u{ff21}pple (1)!").as_deref(), Ok("apple1"));
+    }
+
+    #[test]
+    fn only_the_name_that_a_correction_gives_is_a_receipt() {
+        assert!(names_receipt("0f8fad5b-d9cb-469f-a165-708677289506.json"));
+        for name in ["0F8FAD5B.json", ".json", ".0f.json", "0f.json.tmp", "a/0f.json", "note.json", "0f.txt"] {
+            assert!(!names_receipt(name), "{name}");
+        }
     }
 }

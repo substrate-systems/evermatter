@@ -75,17 +75,17 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     })
 }
 
-struct Stale<'a> {
-    loader: &'a Loader<'a>,
-    corpus: &'a Corpus,
-    page_rules: &'a PageRules,
-    rules: &'a Rules,
-    today: Day,
+pub(crate) struct Stale<'a> {
+    pub(crate) loader: &'a Loader<'a>,
+    pub(crate) corpus: &'a Corpus,
+    pub(crate) page_rules: &'a PageRules,
+    pub(crate) rules: &'a Rules,
+    pub(crate) today: Day,
 }
 
 impl Stale<'_> {
     /// The findings, the most dormant first, and the pages whose links they count.
-    fn findings(&self) -> Result<(Vec<Finding>, BTreeSet<String>), Reason> {
+    pub(crate) fn findings(&self) -> Result<(Vec<Finding>, BTreeSet<String>), Reason> {
         let rules = self.rules;
         let uses = &rules.uses;
         let events = uses.events.as_ref().filter(|events| !events.is_empty());

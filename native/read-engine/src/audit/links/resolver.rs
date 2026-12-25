@@ -60,6 +60,7 @@ impl<'a> Resolver<'a> {
     pub fn of_pages(corpus: &'a Corpus<'a>) -> Result<Resolver<'a>, Reason> {
         let mut resolver = Resolver::new(corpus);
         for page in corpus.pages()? {
+            corpus.live()?;
             resolver.enter(&page.path, &page.title);
         }
         Ok(resolver)
@@ -71,6 +72,7 @@ impl<'a> Resolver<'a> {
         let titles: HashMap<&str, &str> =
             corpus.pages()?.iter().map(|page| (page.path.as_str(), page.title.as_str())).collect();
         for name in corpus.names()? {
+            corpus.live()?;
             match (titles.get(name.path.as_str()), &name.shown) {
                 (Some(title), _) => resolver.enter(&name.path, title),
                 (None, shown) => {

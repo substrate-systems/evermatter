@@ -14,6 +14,9 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
+#: What ``reviewed.rs`` answers: the findings that the review queue has too, the first two of them in one stage.
+REVIEWED = frozenset({"unprocessed_source", "custody_source", "stale_review"})
+
 
 def served_categories() -> frozenset[str]:
     """Every category that the engine answers, as each group's module names its own."""
@@ -27,17 +30,19 @@ def served_categories() -> frozenset[str]:
     from . import read_engine_audit_recurring_state as recurring
 
     groups = (contradictions, dates, fields, indexes, links, outcomes, pages, recurring)
-    return frozenset[str]().union(*(group.CATEGORIES for group in groups))
+    return REVIEWED.union(*(group.CATEGORIES for group in groups))
 
 
-def searches(categories: Collection[Any], state: dict[str, Any]) -> bool:
-    """Whether the engine reads ``state.search`` for these categories, whose ``audit_frame_state`` is ``state``."""
+def searches(categories: Collection[Any] | None, state: dict[str, Any]) -> bool:
+    """Whether the engine reads ``state.search`` for these categories, whose ``audit_frame_state`` is ``state``. Without
+    any the call asks for all."""
     from . import audit
 
     # `fields.rs` names the same four.
     named = {  # nosemgrep: ep-word-set -- the audit's own category names
         audit.OWNER_RELATION_MISSING, audit.RELATION_GENERIC_SHARE_CATEGORY, "relation_registry", "relation_debt"}
-    return "contradictions" in state or bool(state.get("pages", {}).get("names")) or not named.isdisjoint(categories)
+    return (not categories or "contradictions" in state or "reviewed" in state or bool(state.get("pages", {}).get("names"))
+            or not named.isdisjoint(categories))
 
 
 def granted_files(state: dict[str, Any]) -> list[str]:
@@ -53,7 +58,7 @@ def granted_files(state: dict[str, Any]) -> list[str]:
 def audit_frame_state(
     vault_root: Path | str, categories: Collection[Any] | None = None, today: datetime.date | None = None,
 ) -> dict[str, Any]:
-    """The frame's ``state.audit`` for the categories of a call, or for every group without them.
+    """The frame's ``state.audit`` for the categories of a call, or for every group without them, as an empty list asks.
 
     A save changes the registries and a switch of the process can change, so a caller builds it for each request.
     ``today`` is the day of a caller that counts by another clock than the worker's.
@@ -71,9 +76,10 @@ def audit_frame_state(
     state = {"common": common_state()}
     if today is not None:
         state["common"]["today"] = today.isoformat()
-    named = None if categories is None else {name for name in categories if isinstance(name, str)}
+    # Python takes an empty list for all of them too.
+    named = {name for name in categories if isinstance(name, str)} if categories else None
     if named is None or named & dates.CATEGORIES:
-        state["dates"] = dates.dates_state(root, named)
+        state["dates"] = dates.dates_state(root, dates.CATEGORIES if named is None else named)
     if named is None or named & indexes.CATEGORIES:
         state["indexes"] = indexes.indexes_state(root)
     if named is None or named & contradictions.CATEGORIES:
@@ -91,7 +97,25 @@ def audit_frame_state(
         state["pages"] = pages.pages_state(root, named)
     if named is None or named & recurring.CATEGORIES:
         state["recurring"] = recurring.recurring_state(root, named)
+    if named is None or named & REVIEWED:
+        state["reviewed"] = _reviewed(root, named or REVIEWED, datetime.date.fromisoformat(state["common"]["today"]))
     return state
+
+
+def _reviewed(root: Path, named: Collection[str], today: datetime.date) -> dict[str, Any]:
+    """The ``reviewed`` part: what the queue sends for the reviews of the same findings."""
+    from . import memory_refs, read_engine_queue_state, read_engine_suggest_state
+
+    # The checks of a Source and of an old conclusion each read rules of their own.
+    stale = read_engine_queue_state._stale(root, today) if "stale_review" in named else None  # noqa: SLF001
+    return {
+        "access": read_engine_suggest_state._access(root),  # noqa: SLF001
+        "pages": read_engine_queue_state._pages(root),  # noqa: SLF001
+        "backlog": read_engine_queue_state._backlog(root) if named & (REVIEWED - {"stale_review"}) else None,  # noqa: SLF001
+        # Python's number for a page can be none that JSON has.
+        "stale": stale if stale is None or stale["uses"] is not None else None,
+        "reference": memory_refs.REF_PREFIX,
+    }
 
 
 def common_state() -> dict[str, Any]:
@@ -118,10 +142,12 @@ def common_state() -> dict[str, Any]:
             "former": kbdir.bound().former,
             "overlay": vault.SCHEMA_OVERLAY_DIRNAME,
         },
+        "every": list(audit.ALL_CATEGORIES),
         "budgeted": request_budget.current() is not None,
         "samples": audit.DEFAULT_LEGACY_SAMPLE_LIMIT,
         "most_samples": audit.MAX_LEGACY_SAMPLE_LIMIT,
         "backlog": audit._LEGACY_BACKLOG_CODE,  # noqa: SLF001
+        "most_bytes": read_engine_client.MAX_REPLY_BYTES,
         # `_actionable_finding_sort_key`: the last one stands behind the others.
         "leading": ["semantic_malformed_unit", "semantic_category_governance", "relation_registry"],
     }

@@ -83,6 +83,7 @@ pub fn check(corpus: &Corpus, state: &State, lanes: &Lanes) -> Result<Outcome, R
     }
     let mut eligible = Eligible { pages: BTreeMap::new() };
     for page in corpus.pages()? {
+        corpus.live()?;
         if state.admits(page, &corpus.reader.state.vault)? {
             eligible.pages.insert(&page.path, page);
         }

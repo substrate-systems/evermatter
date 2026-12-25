@@ -31,6 +31,7 @@ impl<'a> Known<'a> {
             unsure: Vec::new(),
         };
         for name in corpus.names()? {
+            corpus.live()?;
             let path = name.path.as_str();
             let bare = path.strip_suffix(".md").unwrap_or(path);
             known.full.insert(bare);

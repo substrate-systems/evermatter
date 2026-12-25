@@ -1,6 +1,6 @@
 """What the drawers of the audit's groups share: how a call's arguments are drawn, and each group's frame.
 
-`native/read-engine/src/audit/` answers `op_audit` for seven groups of checks. The state module of each group in
+`native/read-engine/src/audit/` answers `op_audit` for groups of checks. The state module of each group in
 `src/evermatter/` lists the categories that the engine answers, and a parity test holds that list to the engine's stages.
 """
 
@@ -41,8 +41,8 @@ def requests(chance: random.Random, categories: Collection[str]) -> Iterator[dic
         yield args
 
 
-# The `state.audit` of a call that names categories of one group alone. `audit_frame_state` without categories leaves out
-# what the recaps and the units of the dates need, so the table names these functions and not that one.
+# The `state.audit` of a call that names categories of one group alone, as a door sends it. `audit_frame_state` without
+# categories makes the parts of every group, which `drawn_audit_whole` asks for.
 
 
 def links_frame(root: Path) -> dict[str, Any]:

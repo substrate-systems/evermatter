@@ -40,6 +40,7 @@ pub fn check(corpus: &Corpus, rules: &Rules) -> Result<Outcome, Reason> {
     }
     let mut findings = Vec::new();
     for page in corpus.pages()? {
+        corpus.live()?;
         let below = match page.path.strip_prefix(corpus.prefix()) {
             Some(below) if below.starts_with(&rules.entities) => below,
             _ => continue,

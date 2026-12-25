@@ -13,6 +13,7 @@ from . import (
     drawn_audit_outcomes,
     drawn_audit_pages,
     drawn_audit_recurring,
+    drawn_audit_whole,
     drawn_compilation,
     drawn_contradictions,
     drawn_curation,
@@ -43,6 +44,9 @@ KINDS |= {
         "audit": ("read_conformance.drawn_audit_recurring", "recurring_frame")}),
     "audit_contradictions": Kind(
         drawn_contradictions.draw, "audit", "op_audit", {"audit": (_AUDIT, "contradictions_frame"), **_SEARCH}),
+    # Every check in one call, and checks of more than one of the groups above.
+    "audit_whole": Kind(drawn_audit_whole.draw, "audit", "op_audit", {
+        "audit": ("evermatter.read_engine_audit_state", "audit_frame_state"), **_SEARCH}),
 }
 
 # The reviews that rank findings, and the list of what the background worker proposes.

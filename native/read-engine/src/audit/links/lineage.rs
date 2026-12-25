@@ -570,6 +570,7 @@ impl<'a> Chain<'a> {
         let mut findings = Vec::new();
         let silence = &self.corpus.loader.silence;
         for page in self.corpus.pages()? {
+            self.corpus.live()?;
             if !owes(self.corpus, self.rules, page)? {
                 continue;
             }

@@ -23,6 +23,7 @@ use super::{selects, Rules};
 pub fn check(corpus: &Corpus, rules: &Rules) -> Result<Outcome, Reason> {
     let mut citing = Vec::new();
     for page in corpus.pages()? {
+        corpus.live()?;
         if selects(&rules.types.compiled, &page.front)? && page.front.get("sources").is_some_and(truthy) {
             citing.push(page);
         }

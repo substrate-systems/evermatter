@@ -66,7 +66,7 @@ pub struct Page {
     pub path: String,
     pub front: Map<String, Value>,
     /// The text of a page that the store does not own.
-    pub(super) text: Option<Rc<Text>>,
+    pub(crate) text: Option<Rc<Text>>,
 }
 
 impl Page {
@@ -86,7 +86,7 @@ pub struct Corpus {
     pub pages: Vec<Page>,
     /// The pages that hold a part of the text of a Source, which most checks leave out.
     pub parts: Vec<Page>,
-    pub(super) at: HashMap<String, usize>,
+    pub(crate) at: HashMap<String, usize>,
 }
 
 impl Corpus {
@@ -309,18 +309,18 @@ struct Derivative {
     reason: Option<String>,
 }
 
-struct Backlog<'a> {
-    loader: &'a Loader<'a>,
-    pages: &'a Pages<'a>,
-    corpus: &'a Corpus,
-    page_rules: &'a PageRules,
-    rules: &'a Rules,
-    today: Day,
+pub(crate) struct Backlog<'a> {
+    pub(crate) loader: &'a Loader<'a>,
+    pub(crate) pages: &'a Pages<'a>,
+    pub(crate) corpus: &'a Corpus,
+    pub(crate) page_rules: &'a PageRules,
+    pub(crate) rules: &'a Rules,
+    pub(crate) today: Day,
 }
 
 impl Backlog<'_> {
     /// The findings of these categories, oldest first, and the pages beside their own that decided them.
-    fn findings(&self, wanted: impl Fn(&str) -> bool) -> Result<(Vec<Finding>, BTreeSet<String>), Reason> {
+    pub(crate) fn findings(&self, wanted: impl Fn(&str) -> bool) -> Result<(Vec<Finding>, BTreeSet<String>), Reason> {
         let Self { loader, corpus, rules, .. } = self;
         let mut found: Vec<(i64, Finding)> = Vec::new();
         let mut beside = BTreeSet::new();

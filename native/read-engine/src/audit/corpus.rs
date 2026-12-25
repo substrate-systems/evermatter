@@ -91,6 +91,8 @@ pub struct Held {
     odd: HashSet<String>,
     /// Whether a page stood aside because it holds a further part of a Source's text.
     parted: bool,
+    /// The header, as it is written, of each page that the store does not hold.
+    headers: HashMap<String, Option<String>>,
 }
 
 pub struct Corpus<'a> {
@@ -103,6 +105,10 @@ pub struct Corpus<'a> {
     pub search: Option<&'a search::State>,
     /// Pages that the reply counts or names outside its findings. Each gets a record.
     pub counted: RefCell<Vec<String>>,
+    /// Whether the call names one category, which Python can answer from other pages than a call of several.
+    pub alone: bool,
+    /// Whether the call reads captured material alone, as Python parses for `source_pointer_drift` by itself.
+    pub captured: bool,
     common: &'a Common,
     asks: Asks,
     root: Root,
@@ -156,6 +162,8 @@ impl<'a> Corpus<'a> {
             window,
             search,
             counted: RefCell::default(),
+            alone: false,
+            captured: false,
             common,
             asks,
             root,
@@ -186,6 +194,17 @@ impl<'a> Corpus<'a> {
     pub fn page(&self, path: &str) -> Result<Option<&Page>, Reason> {
         let held = self.held()?;
         Ok(held.places.get(path).map(|at| &held.pages[*at]))
+    }
+
+    /// Whether a check of this call read the pages.
+    pub fn walked(&self) -> Option<&[Page]> {
+        self.held.get().map(|held| held.pages.as_slice())
+    }
+
+    /// The text of a page that the store does not hold, as this pass read it. None for a stored page.
+    pub fn beside_text(&self, page: &Page) -> Result<Option<Text>, Reason> {
+        let front = self.held()?.headers.get(&page.path);
+        Ok(front.map(|front| Text { front: front.clone(), body: page.body.clone(), revision: page.revision }))
     }
 
     /// Whether Python reads the text of this page alike with and without its own line ends.
@@ -428,7 +447,13 @@ impl<'a> Corpus<'a> {
     }
 
     /// Reads one page for the walks that take it. `bytes` is None for a file.
-    pub fn add(&self, held: &mut Held, path: String, revision: i64, bytes: Option<Vec<u8>>, taken: Taken) -> Result<(), Reason> {
+    pub fn add(&self, held: &mut Held, path: String, revision: i64, bytes: Option<Vec<u8>>, mut taken: Taken) -> Result<(), Reason> {
+        if self.captured && taken.page && !self.append_only(&path)? {
+            taken.page = false;
+            if !taken.any() {
+                return Ok(());
+            }
+        }
         if taken.page {
             self.place(&path)?;
         }
@@ -500,6 +525,9 @@ impl<'a> Corpus<'a> {
             let title = self.title(&path, &front, &text.body)?;
             if odd {
                 held.odd.insert(path.clone());
+            }
+            if revision == 0 {
+                held.headers.insert(path.clone(), text.front);
             }
             held.places.insert(path.clone(), held.pages.len());
             held.pages.push(Page { path, front, body: text.body, title, revision });

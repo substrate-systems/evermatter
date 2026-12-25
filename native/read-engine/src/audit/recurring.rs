@@ -71,7 +71,7 @@ pub fn check(
     if wanted.contains(names::CATEGORY) {
         let rules = rules.names.as_ref().ok_or(Reason::BadFrame)?;
         // Python answers this category alone from a store of its own.
-        found.push((names::CATEGORY, names::check(corpus, rules, wanted.len() == 1)?));
+        found.push((names::CATEGORY, names::check(corpus, rules, corpus.alone)?));
     }
     Ok(found)
 }

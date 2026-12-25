@@ -401,6 +401,7 @@ pub fn check(corpus: &Corpus, rules: &Rules, is_alone: bool) -> Result<Outcome, 
         }
     }
     for name in corpus.names()? {
+        corpus.live()?;
         if corpus.page(&name.path)?.is_none() {
             resolver.file(&name.path);
         }

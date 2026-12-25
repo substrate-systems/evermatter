@@ -21,12 +21,12 @@ const NAMED: usize = 3;
 pub fn conflicts(corpus: &Corpus, rules: &Rules) -> Result<Outcome, Reason> {
     let mut findings = Vec::new();
     for page in corpus.pages()? {
+        corpus.live()?;
         let Some(check @ Y::Map(_)) = page.front.get("identity_check") else { continue };
         let conflict = matches!(check.get("state"), Some(Y::Str(state)) if *state == rules.conflict);
         if !conflict || !selects(&rules.types.captured, &page.front)? {
             continue;
         }
-        corpus.live()?;
         if !corpus.single_ends(&page.path)? {
             return Err(Reason::PageUnported);
         }

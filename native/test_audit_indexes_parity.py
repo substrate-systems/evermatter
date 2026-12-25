@@ -168,9 +168,12 @@ def test_each_category_has_one_stage_in_the_order_of_python_and_the_state_of_its
         read_engine_audit_links_state, read_engine_audit_fields_state, read_engine_audit_outcomes_state,
         read_engine_audit_pages_state, read_engine_audit_recurring_state,
     )
-    assert sorted(served) == sorted(category for group in groups for category in group.CATEGORIES)
+    reviewed = read_engine_audit_state.REVIEWED
+    assert sorted(served) == sorted([*(category for group in groups for category in group.CATEGORIES), *reviewed])
+    assert read_engine_audit_state.served_categories() == set(served) >= set(audit.ALL_CATEGORIES)
     named = {"uncompiled_episode": "review_state_module.EPISODE_BACKLOG"}
     named |= dict.fromkeys(audit.DUPLICATE_CATEGORIES, "duplicate_categories")
+    named |= dict.fromkeys(reviewed - {"stale_review"}, "backlog_families")
     named |= dict.fromkeys(("broken_wikilink", "forward_reference"), "link_categories")
     named |= dict.fromkeys(("artifact_role_promotion", "transient_state_review"), "role_families")
     order = re.findall(r"with stage\((.+?)\) as run", inspect.getsource(audit.audit))
