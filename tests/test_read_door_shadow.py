@@ -1401,7 +1401,7 @@ def test_a_worker_keeps_the_marks_of_a_read_until_no_door_can_ask(monkeypatch):
 def test_a_door_that_is_late_three_times_in_a_row_rests_and_the_missed_reads_still_count(halves):
     """Catches a shadow that loads a machine it cannot keep up with, and one that hides the reads it skipped."""
     def late(attempt):
-        attempt.started -= 5
+        attempt.started -= 2 * read_door.COPY_MS / 1000
         return mcp(REPLY)
 
     def unasked(attempt):

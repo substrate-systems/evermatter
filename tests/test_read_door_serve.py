@@ -47,7 +47,7 @@ from evermatter import (
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
 from evermatter.collection_store import runtime as collection_runtime
-from evermatter.governance import egress, principal, raw_protection, receipts
+from evermatter.governance import artifact_census, egress, principal, raw_protection, receipts
 from evermatter.governance import store as governance_store
 from evermatter.read_door_process import DOOR
 from evermatter.read_door_shadow import Read, Shadow
@@ -412,21 +412,21 @@ def test_the_steps_of_one_read_share_a_reader_that_closes_with_the_read(ask, doo
 
 
 def test_a_file_that_comes_moves_or_goes_between_two_reads_is_known_to_the_later_one(door, vault):
-    """Catches a door that masks the names of withheld files by the folders as an earlier read listed them."""
-    _deny_unrelated_folder_to_owner(vault)
-    (vault / OTHER).write_text(TEXT + "\nSee late-arrival.md and moved-arrival.md.\n", encoding="utf-8")
+    """Catches a door that decides a read by the vault's file names as an earlier read listed them."""
     late, moved = ((vault / PAGE).with_name(name) for name in ("late-arrival.md", "moved-arrival.md"))
+    known = []
 
-    def shown():
-        way, reply, _ = door(OTHER)
-        assert way == "served"
-        return ["late-arrival" in str(reply), "moved-arrival" in str(reply)]
+    def look():
+        census = {path for paths in artifact_census.request_census(vault).base.by_name.values() for path in paths}
+        listing = artifact_census.vault_listing(vault)
+        known.append([(file.relative_to(vault).as_posix() in census, bool(listing.files_named(file.name)))
+                      for file in (late, moved)])
 
-    reads = [shown()]
-    for change in (lambda: late.write_text(TEXT, encoding="utf-8"), lambda: late.rename(moved), moved.unlink):
+    for change in (lambda: None, lambda: late.write_text(TEXT, encoding="utf-8"), lambda: late.rename(moved), moved.unlink):
         change()
-        reads.append(shown())
-    assert reads == [[True, True], [False, True], [True, False], [True, True]]
+        assert door(meanwhile=look)[0] == "served"
+    gone, there = (False, False), (True, True)
+    assert known == [[gone, gone], [there, gone], [gone, there], [gone, gone]]
 
 
 def test_a_door_that_warms_up_knows_the_private_files(ask, door, vault, monkeypatch):
