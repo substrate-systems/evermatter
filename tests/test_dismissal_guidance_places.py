@@ -508,6 +508,8 @@ def test_a_cloud_recall_without_a_notice_names_its_saves_in_the_block(
     _end_every_grace(vault)
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda *_args: True)
     monkeypatch.setattr(write_intake_notice, "caller_counts", lambda *_args: None)
+    # The subject is what fits, so a busy machine's clock must not leave the saves out of the reply.
+    monkeypatch.setattr(write_intake, "_UNSETTLED_READ_SECONDS", 5.0)
 
     roomy = _recall(server, vault, who, fits._small(agenda=None))  # noqa: SLF001
     close = _recall(server, vault, who, fits._small())  # noqa: SLF001
