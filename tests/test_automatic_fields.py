@@ -161,8 +161,29 @@ def test_a_new_label_that_the_registry_does_not_hold_adds_no_field(file_vault):
     with pytest.raises(OpError) as refused:
         append(file_vault, item={"title": "second", "sensitivity": "passport-ish"}, new_fields=["sensitivity"])
 
+    advice = "give the column another name"
     assert refused.value.details["field"] == "sensitivity" and "health" in refused.value.message
+    assert advice in refused.value.message
     assert "sensitivity" not in declared(file_vault) and rows(file_vault) == []
+
+    # Once the collection has the field, the column's name is settled and the refusal speaks of the class alone.
+    append(file_vault, item={"title": "second", "sensitivity": "health"}, new_fields=["sensitivity"])
+    with pytest.raises(OpError) as later:
+        append(file_vault, item={"title": "third", "sensitivity": "passport-ish"})
+    assert later.value.code == refused.value.code and advice not in later.value.message
+
+
+@pytest.mark.parametrize("declaring", [
+    {"collection": "Ledger", "new_collection": {"natural_key": ["title"]}},
+    {"collection": CID, "new_fields": ["sensitivity"]},
+], ids=["new collection", "new field"])
+def test_a_column_named_sensitivity_that_is_no_label_is_told_to_take_another_name_on_a_served_vault(service, declaring):
+    with pytest.raises(OpError) as refused:
+        served_call(service.root, "record_memory", action="append", why=WHY,
+                    item={"title": "second", "sensitivity": "high"}, **declaring)
+
+    assert refused.value.code == "SENSITIVITY_CLASS_UNKNOWN"
+    assert "if the value is no privacy label, give the column another name" in refused.value.message
 
 
 def test_an_effective_time_that_the_row_does_not_hold_adds_no_field_on_a_file_vault(file_vault):

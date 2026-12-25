@@ -810,7 +810,10 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     append = {**append, "item": item}
     records.validate_new_row(manifest, item, body=body)
     # A file vault commits the collection before its row, so a label that the registry refuses is refused here.
-    records._registered_classes(root, manifest, item)
+    try:
+        records._registered_classes(root, manifest, item)
+    except CollectionError as refusal:
+        raise _with_column_advice(refusal) from refusal
     if values["effective_at"] is not None:
         # The append would refuse these only after the create committed, leaving an empty collection. The draft
         # keeps a timeline exactly when it is a store collection.
@@ -1271,7 +1274,21 @@ def _refuse_row_save(
         except CollectionError as error:
             refused = error
     if refused is not None:
-        raise refused
+        raise _with_column_advice(refused) if sensitivity_classes.FIELD in added else refused
+
+
+def _with_column_advice(refusal: CollectionError) -> CollectionError:
+    """The refusal of a class by the call that declares the `sensitivity` field, with the way to keep another meaning.
+
+    Only that call can still name the column otherwise. Without this, a severity of `high` reads as a class to leave
+    out, and what the person said is lost.
+    """
+    if refusal.code != sensitivity_classes.UNKNOWN_CODE:
+        return refusal
+    advice = f"; {sensitivity_classes.OTHER_COLUMN}"
+    issues = [{**issue, "reason": f"{issue['reason']}{advice}"} for issue in refusal.details.get("issues") or ()]
+    return CollectionError(refusal.code, f"{refusal.reason}{advice}",
+                           {**refusal.details, **({"issues": issues} if issues else {})})
 
 
 def _unknown_field_route(

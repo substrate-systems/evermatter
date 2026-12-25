@@ -298,34 +298,47 @@ def resolve(vault_root: Path | None, named: object, declared: Unit | None = None
     refused with both, never guessed. So is a shipped symbol that is also a name, or a whole word of one, of another
     shipped unit: the code `CUP` is as likely a cup. A text that a vault's unit and a shipped unit both answer to
     names the vault's, whose meaning a newer pack never changes. `declared` is the unit of the field that takes the
-    value, which its own names reach there even when the vault has deprecated it. An unknown unit is refused with the
-    units whose names are spelled closest and with how to add one.
+    value: its own names reach it there even when the vault has deprecated it, and a symbol that could mean it or
+    another unit means it. An unknown unit is refused with the units whose names are spelled closest and with how to
+    add one.
     """
     if not isinstance(named, str) or not named.strip():
         raise UnitError("UNIT_INVALID", "unit is a unit's symbol or name, such as \"g\" or \"gram\"")
     found = {**units(vault_root), **({} if declared is None else {declared.key: declared})}
     text = named.strip()
-    wanted = registry.token(text)
-    folded = _variant(text) if any(text in item.exact for item in found.values()) else wanted
-    answering = [item for item in found.values() if text in item.exact or folded and folded in item.names]
-    answering = [item for item in answering if not item.shipped] or answering
-    symbols = [item for item in answering if text in item.exact]
-    if symbols and symbols[0].shipped:
-        meant = sorted({item.key for item in found.values() if item.shipped and folded in item.words} | {symbols[0].key})
-        if len(meant) > 1:
-            raise UnitError("UNIT_AMBIGUOUS", f"unit {text!r} is the symbol of one unit and a name of another: write "
-                                              f"the unit's name, {' or '.join(meant)}", tuple(meant))
-    matches = symbols or answering
-    if len(matches) == 1:
-        return matches[0]
+    symbols, answering = _answering(found, text)
+    if len(symbols) > 1:
+        if declared is not None and declared.key in symbols:
+            return found[declared.key]
+        raise UnitError("UNIT_AMBIGUOUS", f"unit {text!r} is the symbol of one unit and a name of another: write "
+                                          f"the unit's name, {' or '.join(symbols)}", symbols)
+    if len(matches := symbols or answering) == 1:
+        return found[matches[0]]
     if matches:
         raise UnitError("UNIT_AMBIGUOUS", f"unit {text!r} could mean several units: name one by its symbol",
-                        tuple(sorted(item.symbol for item in matches)))
-    near = _near(found, text, wanted)
+                        tuple(sorted(found[key].symbol for key in matches)))
+    near = _near(found, text, registry.token(text))
+    # A symbol that would itself be refused as ambiguous is no way to write the unit, so its name stands alone.
+    clear = {item.key for item in near if _answering(found, item.symbol)[0] == (item.key,)}
     # Closeness of spelling, not of meaning: the writer picks, so a calorie is never taken for a kilocalorie here.
-    meant = f"; the closest known units are {', '.join(f'{item.key} ({item.symbol})' for item in near)}" if near else ""
+    listed = ", ".join(f"{item.key} ({item.symbol})" if item.key in clear else item.key for item in near)
+    meant = f"; the closest known units are {listed}" if near else ""
     raise UnitError("UNIT_UNKNOWN", f"unit {text!r} is not a known unit{meant}; {ADD_UNIT}",
-                    tuple(item.symbol for item in near))
+                    tuple(item.symbol if item.key in clear else item.key for item in near))
+
+
+def _answering(found: Mapping[str, Unit], text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The keys of the units that `text` could name: as an exact symbol or spelling, and as anything they answer to.
+
+    The first holds a second key only for a shipped symbol that is also a name of another shipped unit.
+    """
+    folded = _variant(text) if any(text in item.exact for item in found.values()) else registry.token(text)
+    answering = [item for item in found.values() if text in item.exact or folded and folded in item.names]
+    answering = [item for item in answering if not item.shipped] or answering
+    symbols = {item.key for item in answering if text in item.exact}
+    if any(item.shipped for item in answering if item.key in symbols):
+        symbols |= {item.key for item in found.values() if item.shipped and folded in item.words}
+    return tuple(sorted(symbols)), tuple(item.key for item in answering)
 
 
 def _near(found: Mapping[str, Unit], text: str, wanted: str) -> tuple[Unit, ...]:

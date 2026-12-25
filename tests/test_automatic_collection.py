@@ -1027,13 +1027,15 @@ def test_an_empty_label_on_the_first_row_leaves_room_for_a_later_rows_label(file
     assert {row["title"]: row.get("sensitivity") or [] for row in rows} == {"first": [], "second": ["health"]}
 
 
-@pytest.mark.parametrize("label", [["passport-ish"], "passport-ish"], ids=["list", "one string"])
+@pytest.mark.parametrize("label", [["high"], "high"], ids=["list", "one string"])
 def test_a_label_that_the_registry_does_not_hold_is_refused_before_anything_is_created(file_vault, label):
     with pytest.raises(OpError) as refused:
         commands.op_record_memory(file_vault, "append", collection="Ledger", why=WHY, new_collection=NEW,
                                   item={**ROW, "sensitivity": label})
 
     assert refused.value.details["field"] == "sensitivity" and "health" in refused.value.message
+    # Without this, an assistant leaves out a value that was never a privacy label, and what the person said is lost.
+    assert "if the value is no privacy label, give the column another name" in refused.value.message
     assert commands.op_record_memory(file_vault, "inspect")["collections"] == []
 
 

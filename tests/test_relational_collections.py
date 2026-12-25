@@ -700,6 +700,44 @@ def test_a_text_that_one_unit_answers_to_is_taken(tmp_path, named, key):
     assert measurement_units.resolve(tmp_path, named).key == key
 
 
+@pytest.mark.parametrize(("named", "keys"), AMBIGUOUS_SYMBOLS.items())
+def test_a_field_that_declares_one_of_the_two_units_settles_an_ambiguous_symbol(named, keys):
+    # Defect: `KGS` in a field in kilograms was refused, though the field had already said which of the two it holds.
+    fields = {key: SimpleNamespace(type="number", unit=key) for key in keys}
+    values = {key: {"value": 80, "unit": named} for key in keys}
+
+    assert measurement_units.convert_values(None, fields, values) == ({key: 80 for key in keys}, ())
+
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.convert_values(None, {"other": SimpleNamespace(type="number", unit="day")},
+                                         {"other": {"value": 80, "unit": named}})
+    assert (refused.value.code, refused.value.candidates) == ("UNIT_AMBIGUOUS", keys)
+
+
+def test_an_ambiguous_symbol_lands_in_the_unit_of_a_stored_field_and_is_refused_where_none_is_declared(file_vault):
+    def append(collection, unit, **more):
+        return commands.op_record_memory(file_vault, "append", collection=collection, why=WHY,
+                                         item={"title": unit, "amount": {"value": 80, "unit": unit}}, **more)
+
+    for collection, unit in (("Weights", "kg"), ("Prices", "som")):
+        append(collection, unit, new_collection={"natural_key": ["title"]})
+        append(collection, "KGS")
+        answer = commands.op_record_memory(file_vault, "query", collection=collection)
+        assert {row["title"]: row["amount"] for row in answer["rows"]} == {unit: 80, "KGS": 80}
+
+    with pytest.raises(OpError, match="UNIT_AMBIGUOUS"):
+        append("Loads", "KGS", new_collection={"natural_key": ["title"]})
+
+
+def test_a_suggested_unit_is_named_without_a_symbol_that_would_be_refused():
+    # Defect: `cup` suggested `cuban-peso (CUP)`, and the retry with `CUP` was refused as ambiguous.
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, "cup")
+
+    assert "cuban-peso, us-cup (US cup);" in refused.value.reason
+    assert {measurement_units.resolve(None, named).key for named in refused.value.candidates} == {"cuban-peso", "us-cup"}
+
+
 def test_an_ambiguous_symbol_in_a_manifest_is_refused_with_the_units_it_could_mean(served):
     error = refusal(served, action="create", manifest_path=SQLITE_PATH, why=WHY,
                     manifest_text=SQLITE_MANIFEST.replace("{type: integer}", "{type: number, unit: KGS}", 1))

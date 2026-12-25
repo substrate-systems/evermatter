@@ -24,6 +24,8 @@ PACK = "sensitivity-classes.yaml"
 #: The `sensitivity` frontmatter field, which the `page-fields` pack declares a classify-only pointer.
 FIELD = "sensitivity"
 UNKNOWN_CODE = "SENSITIVITY_CLASS_UNKNOWN"
+#: What the refusal of a class also says to the call that declares the row's `sensitivity` field.
+OTHER_COLUMN = "if the value is no privacy label, give the column another name"
 #: The refusal of a write by a caller other than the owner that removes a class label under a class policy.
 REMOVAL_CODE = "SENSITIVITY_REMOVAL_OWNER_ONLY"
 #: The class that stands for "this item's classes cannot be read": its own `sensitivity` field does not
