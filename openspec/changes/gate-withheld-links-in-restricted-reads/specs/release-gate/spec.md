@@ -133,7 +133,8 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 #### Scenario: The unrestricted owner and an excluded page
 
 - **WHEN** the unrestricted owner reads a page that links an excluded page
-- **THEN** the answer is the one that the owner had before this change
+- **THEN** the page's text and its fields are as the owner wrote them
+- **AND** every other part of the answer is the one of a vault without the excluded page
 
 #### Scenario: A visible file beside a hidden page of its name
 
@@ -180,6 +181,54 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 
 - **WHEN** a restricted reader reads a page that links a visible page, an image it may see, a web address and an anchor of the same page
 - **THEN** each of them stays as written and the answer keeps its raw `content`
+
+### Requirement: A closed folder is absent from every reply
+
+A page or file in a folder that `_access.yaml` excludes SHALL be absent from every reply to every caller, the unrestricted owner included. The reply SHALL equal the one of a vault with the same rules and without what the folder holds: no path, title, text, count, suggestion or other refusal. This SHALL hold from the first request after the closing, in each kind of vault. The shared reads of pages SHALL leave out what is closed, and code that needs it SHALL say so where it reads.
+
+#### Scenario: Every reading mode
+
+- **WHEN** the owner or a restricted caller asks any reading mode of any command, in a vault that holds a closed folder
+- **THEN** the answer equals the one of a vault without the pages, files, collections and pictures of that folder
+- **AND** a reading mode that is added later is asked the same, or it gives its reason why it reads no page
+
+#### Scenario: A folder is closed after its pages were read
+
+- **WHEN** a folder is closed after its pages were indexed, listed, counted or reported
+- **THEN** the next reply is the one that the vault gives when those pages are deleted
+- **AND** no reply waits for a repair or a background pass to leave them out
+
+#### Scenario: A link to a closed page
+
+- **WHEN** an open page links a closed page, by path or by name
+- **THEN** each list, graph, count and check treats the link as one that leads to no page
+- **AND** the text of the open page keeps the link for the owner, as its author wrote it
+- **AND** a name that an open page and a closed page share leads to the open page
+
+#### Scenario: A page is deleted and its folder closed later
+
+- **WHEN** a page is deleted, and the folder that it lay in is closed after that
+- **THEN** its copy in the trash is as closed as the page would be, in the list of the trash and in a read of the copy
+- **AND** a restore names no closed page
+
+#### Scenario: Another path to a hidden file
+
+- **WHEN** a caller names a file of a closed folder by a path with a doubled slash, with a step up or through a link, or a restricted caller names so a file that a rule withholds
+- **THEN** the reply equals the one for a path that leads to no file
+
+#### Scenario: Work on all that the vault holds
+
+- **WHEN** an index is kept up to date, or the owner moves, backs up or exports the whole vault
+- **THEN** the work takes the closed pages along, and it leaves no closed page behind or broken
+- **AND** the reply that an assistant gets about that work names and lists no closed page
+
+#### Scenario: What an earlier state can still change
+
+- **WHEN** a folder was just closed
+- **THEN** the raw score of a full-text search MAY change until the word index has followed, and the graph of a vault of files MAY answer that it is being refreshed
+- **AND** in a vault with a store, a link by a name that a closed page shared MAY be missing until the store has read the access file
+- **AND** a count of what was shown or decided before MAY stay, as after the deletion of a page
+- **AND** the state and the plan of an export or a cutover of all collections MAY follow from a closed collection, without its name
 
 ### Requirement: A restricted writer cannot write the marker over a reference
 

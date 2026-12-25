@@ -56,6 +56,14 @@
       Verify: `tests/test_excluded_scope_parent.py`, `tests/test_page_deciders.py` and `tests/test_governance_bridges.py` pass.
 - [x] 1.28 Show the record of a deletion to a restricted caller only with what was deleted.
       Verify: `test_the_record_of_a_deletion_shows_with_what_was_deleted` passes.
+- [x] 1.29 Leave the pages of a closed folder out of the shared page reads, the stored rows and the lookup of link names, for the owner too and from the first request after the closing, and name each reader that needs them.
+      Verify: `tests/test_every_reading_mode_and_a_closed_folder.py` and `tests/test_closed_folders_in_replies.py` pass on a vault of files and on a vault with a store; `test_a_report_loses_each_entry_that_names_a_closed_file_and_nothing_else` and `test_a_stored_row_that_names_a_closed_file_is_left_out` pass.
+- [x] 1.30 Take closed pages along in the relayout, and leave a closed original as it is in the conversions.
+      Verify: `test_a_link_to_a_page_in_a_closed_folder_follows_the_page`, `test_a_conversion_leaves_and_counts_no_original_of_a_closed_folder` and `test_the_repair_selects_only_a_page_that_a_markdown_original_left_unextracted` pass.
+- [x] 1.31 Judge a file by the place that its path leads to, and a stored plan's step on a hidden page as one on a page that is gone.
+      Verify: `test_a_hidden_file_answers_as_none_under_each_path_that_leads_to_it` and `test_a_proposed_plan_reads_a_hidden_page_as_one_that_is_gone` pass.
+- [x] 1.32 Tell the owner that an entry of the access file misses its folder by its capital letters.
+      Verify: `test_an_entry_in_another_letter_case_is_reported` passes.
 
 ## 2. Verify the released package
 
