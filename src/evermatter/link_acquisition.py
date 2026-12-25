@@ -646,6 +646,13 @@ class Lane:
         self.name = name
 
 
+def _unread_captions(read: media_text.TextRead) -> dict[str, str]:
+    """Why the captions of a read are missing: the site withheld the video, or it gave the video without any."""
+    from . import link_comments
+
+    return link_comments.WITHHELD if read.withheld else link_comments.NO_CAPTIONS
+
+
 _ACQUIRERS: dict[Path, Acquirer] = {}  # nosemgrep: ep-word-dict -- one acquirer per vault, keyed by the vault path.
 _ACQUIRERS_LOCK = threading.Lock()
 
@@ -741,9 +748,7 @@ def acquire(
     with _beside_the_filing("the wait for the comments of a saved video failed"):
         found = _after_open_comments(vault_root, address, principal, link_only, deadline=comments_deadline)
     if found is not None:
-        # The summary names the video as the first save did, not by the title that this call sent.
-        return _with_parts(
-            vault_root, address.canonical, _reply_for(None, found, title=found.get("title") or title))
+        return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
     job_id = uuid.uuid4().hex
     record: dict[str, Any] = {
         "version": RECORD_VERSION, "id": job_id, "state": _OPEN, "phase": "queued", "created_at": _now(),
@@ -815,8 +820,7 @@ def _after_open_comments(
     if source is None or not noted.get("reason"):
         return None
     return {"outcome": SAVED_LINK_ONLY, "reason": noted["reason"], "fix": noted.get("next_step") or _LINK_ONLY_FIX,
-            "source": {"ref": source["ref"], "path": source["path"]}, "earlier": True, "details": record.get("details"),
-            "title": (record.get("request") or {}).get("title")}
+            "source": {"ref": source["ref"], "path": source["path"]}, "earlier": True, "details": record.get("details")}
 
 
 def _ask_again(
@@ -1131,8 +1135,8 @@ def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
     if outcome == SAVED_TEXT_ONLY:
         return f"Saved the captions of {title} as a text document; the video file was not kept."
     if outcome == SAVED_LINK_ONLY and result.get("earlier"):
-        # This call filed nothing, and what the page holds depends on what the site gave the save that filed it.
-        return f"The earlier save of {title} is unchanged, and the item itself is still not stored: {_sentence(result.get('reason'))}"
+        # This call filed nothing: what the page holds, and its title, come from the save that filed it.
+        return f"This link was saved earlier, and the item itself is still not stored: {_sentence(result.get('reason'))}"
     if outcome == SAVED_LINK_ONLY and result.get("details_filed"):
         return f"Saved the link and the details of {title}, and the video file was not kept: {_sentence(result.get('reason'))}"
     if outcome == SAVED:
@@ -1559,7 +1563,6 @@ class _Job:
 
     def _media_text(self, principal: Any, row: link_providers.ProviderRow) -> dict[str, Any] | None:
         """Read the video's details and captions once, and file them (D4). The comments follow as a job of their own."""
-        from . import link_comments
 
         self.row = row
         with tempfile.TemporaryDirectory(dir=_staging(self.vault_root)) as scratch:
@@ -1574,7 +1577,7 @@ class _Job:
             # The job asks for the comments from here on: the read gave the video's details, whatever the filing says.
             self.comments_facts = {
                 "stated": read.details.comment_count, "protected": not read.details.public,
-                "captions": None if read.captions else link_comments.NO_CAPTIONS,
+                "captions": None if read.captions else _unread_captions(read),
                 "details": None if read.captions else media_text.reply_details(read.details)}
             if read.details.public and read.details.title:
                 # An agent that was given only a link has no title to send, so it invents one. The video's own name is
@@ -1582,7 +1585,7 @@ class _Job:
                 self._note(request={**self.request, "title": read.details.title})
                 self.request = self.record["request"]
             if read.captions is None:
-                return self._without_captions(principal, read.details)
+                return self._without_captions(principal, read)
             return self._with_captions(principal, row, read, Path(scratch))
 
     def _not_read(self, principal: Any, failure: media_text.ReadFailed) -> dict[str, Any] | None:
@@ -1623,15 +1626,14 @@ class _Job:
                 canonical=self.address.canonical, row=self.row, item_id=item.item_id, source=None, queued_write=None,
                 stated=None, captions={"state": link_comments.FAILED, "reason": done["reason"], "next_step": done["fix"]}))
 
-    def _without_captions(self, principal: Any, details: media_text.Details) -> dict[str, Any]:
+    def _without_captions(self, principal: Any, read: media_text.TextRead) -> dict[str, Any]:
         """File the details of a video whose captions could not be read; a later save reads the video again."""
-        from . import link_comments
-
+        details, unread = read.details, _unread_captions(read)
         # A citation record is not owner-only, so it holds nothing that the site does not show to everyone.
         content = media_text.details_document(
             self.address.canonical, details, dt.datetime.now(dt.UTC).date()) if details.public else None
         result = self._file_link_only(
-            principal, link_comments.NO_CAPTIONS["reason"], fix=link_comments.NO_CAPTIONS["next_step"], content=content)
+            principal, unread["reason"], fix=unread["next_step"], content=content)
         # A repeat that still finds none returns the Source that is already here, so the reply carries what the site gave.
         result["details"] = media_text.reply_details(details)
         for answer in (result, result.get("pending")):  # a queued save gives its answer once the write lands

@@ -1368,6 +1368,20 @@ def _edit_record(wire: dict[str, Any], ctx: Context) -> Translated:
     return "record_memory", _leaf_call(wire, "options", ctx, "record_memory", "edit_record", leaf)
 
 
+class FindVideos(Wire):
+    topic: str | None = Field(default=None, description="The claim in a speaker's words, with other names: fridge refrigerator leaks after a year. Nothing personal.")
+    maker: str | None = Field(default=None, description="Name or nickname as the person said it, @handle or channel link.")
+    read: bool | None = Field(default=None, description="Read the captions and return passages.")
+    video: str | None = Field(default=None, description="With at: a link from an earlier reply.")
+    at: str | None = Field(default=None, description="Minute to read around, such as 16:02.")
+    platform: str | None = None
+    limit: int | None = None
+
+
+def _find_videos(wire: dict[str, Any], ctx: Context) -> Translated:
+    return "find_videos", {key: value for key, value in wire.items() if value is not None}
+
+
 class QueryPlanItems(Wire):
     collection: str | None = Field(default=None, description="Omit to list plan collections.")
     filters: Filters = None
@@ -1614,6 +1628,11 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "Read how to use this memory: the user's rules, or the arguments and one example for a tool or operation.",
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
+    _tool("find_videos", "Find what videos say",
+          "Find what a maker or other public videos say about a product or topic, when no link was given. read=true returns passages with minute and link, and names what it could not read. Saves nothing.",
+          FindVideos, "read", _find_videos,
+          [Route("find_videos")], idempotent=True,
+          claims=(("find_videos", "find"),)),
     _tool("create_note", "Create note",
           "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
           CreateNote, "write", _create_note,

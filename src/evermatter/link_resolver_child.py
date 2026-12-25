@@ -20,12 +20,19 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlsplit
 
 from . import link_values
 
-#: The two reads of one video: its details and captions, then its comments.
-STEPS = ("text", "comments")  # nosemgrep: ep-word-set -- the closed set of this protocol's steps, not vocabulary.
+#: The two reads of one video, its details and captions, then its comments; and one listing of a site's videos or channels.
+STEPS = ("text", "comments", "search")  # nosemgrep: ep-word-set -- the closed set of this protocol's steps, not vocabulary.
+#: The listings a `search` step reads, each with the slots that its address holds.
+# nosemgrep: ep-word-dict -- the closed set of this protocol's page kinds, not vocabulary.
+PAGE_SLOTS = {"videos": ("query",), "channels": ("query",), "uploads": ("channel",), "channel_videos": ("query", "channel")}
+MAX_QUERY_CHARS = 200
+MAX_LISTED = 50
+#: The form of a channel id in an address. The parent checks the row's own shape first.
+_CHANNEL_FORM = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 #: What an error answer names. The parent adds `timeout` and `stopped`, which only it can see.
 # nosemgrep: ep-word-set -- the closed set of this protocol's failure causes, not vocabulary.
 CAUSES = ("rate_limited", "server_error", "no_network", "extractor", "not_installed", "malformed")
@@ -213,12 +220,15 @@ def parse_request(raw: bytes) -> dict[str, Any]:
     extractor = request.get("extractor")
     address = request.get("address")
     item_id = request.get("item_id")
+    search = request["step"] == "search"
     if not (isinstance(hosts, list) and 0 < len(hosts) <= 16 and all(isinstance(h, str) and h for h in hosts)):
         raise ChildError("malformed", "the request names no hosts")
     if not (isinstance(extractor, str) and extractor.isascii() and extractor.isalnum()):
         raise ChildError("malformed", "the request names no extractor")
     if not (isinstance(address, str) and on_hosts(address, hosts)):
         raise ChildError("malformed", "the request address is not an https address on its hosts")
+    if search:
+        return _parse_search(request, hosts, extractor, address)
     if not isinstance(item_id, str) or not item_id:
         raise ChildError("malformed", "the request has no checked item id")
     checked = {"step": request["step"], "hosts": hosts, "extractor": extractor, "address": address,
@@ -229,7 +239,30 @@ def parse_request(raw: bytes) -> dict[str, Any]:
     return checked
 
 
-# --- the two steps: yt-dlp loads here -------------------------------------------------------------------------------
+def _parse_search(request: Mapping[str, Any], hosts: list[str], extractor: str, template: str) -> dict[str, Any]:
+    """The checked request of a listing. Its address is the row's template; this fills the slots with checked values."""
+    kind, query, channel = request.get("kind"), request.get("query"), request.get("channel")
+    slots = PAGE_SLOTS.get(kind) if isinstance(kind, str) else None
+    if slots is None:
+        raise ChildError("malformed", "the request names no known page kind")
+    values: dict[str, str] = {}
+    if "query" in slots:
+        if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS:
+            raise ChildError("malformed", "the query is empty or over its length")
+        values["query"] = quote_plus(query)
+    if "channel" in slots:
+        if not isinstance(channel, str) or not _CHANNEL_FORM.match(channel):
+            raise ChildError("malformed", "the channel id has the wrong form")
+        values["channel"] = channel
+    address = template
+    for slot, value in values.items():
+        address = address.replace("{" + slot + "}", value)
+    return {"step": "search", "kind": kind, "hosts": hosts, "extractor": extractor, "address": address,
+            "limit": _count(request.get("limit"), 1, MAX_LISTED), "query": query if "query" in slots else None,
+            "max_bytes": _count(request.get("max_bytes"), 1024, 1 << 31)}
+
+
+# --- the three steps: yt-dlp loads here -------------------------------------------------------------------------------
 
 
 def _options(request: Mapping[str, Any]) -> dict[str, Any]:
@@ -357,15 +390,39 @@ def _download_captions(request: Mapping[str, Any], info: Mapping[str, Any], choi
 
 def _text_step(request: Mapping[str, Any], scratch: Path) -> dict[str, Any]:
     resolver = _load_resolver()
+    refusals: list[bool] = []
     info = resolver.resolve(
         request["address"], request["extractor"], None, options=_options(request), expected_id=request["item_id"],
+        on_refusal=lambda: refusals.append(True),
     )
     choice = choose_captions(info)
     lines = _download_captions(request, info, choice, scratch, resolver) if choice is not None else None
     captions = None
     if choice is not None and lines is not None:
         captions = {"kind": choice.kind, "language": choice.language, "match": choice.match, "text": lines}
-    return {"ok": True, "step": "text", "details": _details(info, resolver), "captions": captions}
+    return {"ok": True, "step": "text", "details": _details(info, resolver), "captions": captions, "withheld": bool(refusals)}
+
+
+#: What a listing's entry may carry to the parent. An address is never among them: the parent builds each link itself.
+# nosemgrep: ep-word-set -- the closed set of this protocol's entry keys, not vocabulary.
+_ENTRY_KEYS = ("id", "title", "channel", "channel_id", "uploader_id", "duration", "view_count", "concurrent_view_count",
+               "live_status", "timestamp", "channel_follower_count")
+
+
+def _plain(entry: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: entry[key] for key in _ENTRY_KEYS if isinstance(entry.get(key), str | int | float)}
+
+
+def _search_step(request: Mapping[str, Any]) -> dict[str, Any]:
+    resolver = _load_resolver()
+    options = {
+        "js_runtimes": {}, "retries": _RETRIES, "extractor_retries": _RETRIES, "file_access_retries": 0,
+        "socket_timeout": _SOCKET_TIMEOUT_SECONDS, "color": "never",
+        # The site gives only an age such as "2 years ago" in a listing; this turns it into an approximate time.
+        "extractor_args": {"youtubetab": {"approximate_date": [""]}},
+    }
+    page, entries = resolver.listing(request["address"], request["extractor"], options, request["limit"])
+    return {"ok": True, "step": "search", "page": _plain(page), "entries": [_plain(e) for e in entries if isinstance(e, Mapping)]}
 
 
 def _comments_step(request: Mapping[str, Any]) -> dict[str, Any]:
@@ -414,6 +471,8 @@ def _failure(cause: str, message: str) -> dict[str, Any]:
 
 def _answer(request: Mapping[str, Any], scratch: Path) -> dict[str, Any]:
     try:
+        if request["step"] == "search":
+            return _search_step(request)
         return _text_step(request, scratch) if request["step"] == "text" else _comments_step(request)
     except ChildError as error:
         return _failure(error.cause, error.message)

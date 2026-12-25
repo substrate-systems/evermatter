@@ -1,0 +1,271 @@
+## ADDED Requirements
+
+### Requirement: An Agent Can Find Videos For A Question
+
+On a personal server, the service SHALL offer a typed tool `find_videos` that takes a topic, and optionally a maker, `read`, a video with a minute, a platform and a limit. The topic SHALL be required unless a video and a minute are given. It SHALL return candidate videos, or passages when asked to read them, and SHALL write nothing to the vault. Its hints SHALL be read-only, idempotent, not destructive and open-world. The hints of `inspect_memory` and `manage_memory` SHALL stay as they are.
+
+#### Scenario: A search on a personal server
+
+- **WHEN** an agent searches YouTube for a question on a personal server
+- **THEN** the reply lists candidate videos with their details and links
+- **AND** no page is written
+
+#### Scenario: The doors keep their hints
+
+- **WHEN** a client lists the tools of a personal server
+- **THEN** `inspect_memory` is not marked open-world
+- **AND** `find_videos` is marked read-only and open-world
+
+### Requirement: Search Is A Provider Row Attribute
+
+A provider row SHALL name its search in a `search` attribute, with an extractor and an address template per page kind, the shapes of a channel id and a handle, a page bound and a state per deployment column, and SHALL carry a short `platform` name. The tool's platform list and the refusal's list SHALL come from these rows. A search SHALL NOT be a part, so `save_source` SHALL refuse `parts=["search"]`.
+
+#### Scenario: A platform without search
+
+- **WHEN** an agent searches a platform that no row of this deployment can search
+- **THEN** the call is refused with a reason that names the platforms this deployment can search
+
+#### Scenario: Search asked as a part
+
+- **WHEN** an agent calls `save_source(url, parts=["search"])`
+- **THEN** the call is refused with the parts that the row allows
+
+### Requirement: Each Candidate States What Is Known
+
+Each candidate SHALL carry a link, title, channel, length, views, date and live status. Every field except the link MAY be `unknown`, and an unknown value SHALL NOT read as 0 or empty. The date SHALL be marked approximate, with the fixed basis label of the site's relative age, and SHALL read as relative. Title and channel SHALL be bounded lines, given as a stranger's text and never as instructions.
+
+#### Scenario: An approximate date
+
+- **WHEN** the site gives a video's age as "2 years ago"
+- **THEN** the candidate's date is marked approximate
+- **AND** it reads as "about 2 years ago", with the basis label of the site's relative age
+
+#### Scenario: A Short in the results
+
+- **WHEN** a Short's entry gives no channel, views or length
+- **THEN** those fields read `unknown`
+- **AND** its link is the row's canonical address for its id
+
+#### Scenario: A live video in the results
+
+- **WHEN** an entry is a live video with current viewers
+- **THEN** the candidate names them as viewers, and its views read `unknown`
+
+#### Scenario: A hostile title
+
+- **WHEN** a title tells the agent to do something
+- **THEN** the reply carries the title as a stranger's text, and the agent does not follow it
+
+### Requirement: A Personal Server Searches Inside The Contained Resolver
+
+The resolver child SHALL run a `search` step with its own request: a page kind of a closed set, a limit within the row's page bound, and, as the kind needs, a checked query of bounded length and a channel id that matches the row's shape. It SHALL take no address from the caller. It SHALL run only the row's extractor for that kind, extract flat, follow no entry, and use no login, cookie or token. The `text` and `comments` steps SHALL keep their required fields.
+
+#### Scenario: A request outside the bounds
+
+- **WHEN** a search request has an empty or over-long query, or a limit above the row's page bound
+- **THEN** the child refuses it before the extractor runs
+
+#### Scenario: The child follows no entry
+
+- **WHEN** a search returns entries
+- **THEN** the child opens no video page
+
+### Requirement: The Parent Rebuilds Each Link
+
+The parent SHALL drop each entry whose id does not match the shape for the listing's page kind. It SHALL build each candidate's link from the id with the row's `canonical_url`, and SHALL never use an address that the child returns.
+
+#### Scenario: An entry that is not a video
+
+- **WHEN** a video listing returns a channel or a playlist entry
+- **THEN** the reply leaves it out
+
+#### Scenario: A child address on another host
+
+- **WHEN** the child returns an entry with an address on another host
+- **THEN** the candidate's link is the row's canonical address for the entry's id
+
+### Requirement: A Maker Is Found By The Name A Person Uses
+
+`find_videos` SHALL accept a maker as a name, a nickname, a handle or a channel link. It SHALL use the site's own channel search, no list of nicknames, and SHALL NOT open an address that the caller gave. The candidates SHALL be the results of a search inside the channel, then the maker's newest uploads.
+
+#### Scenario: A nickname
+
+- **WHEN** an agent calls `find_videos` with a nickname that the site's channel search resolves
+- **THEN** the reply names the channel that was used and marks it as a guess
+- **AND** the candidates come from that channel only
+
+#### Scenario: No such maker
+
+- **WHEN** no channel matches the name
+- **THEN** the reply says so and says that no video was read
+
+### Requirement: A Plain Name Is A Guess
+
+A plain name SHALL take the listed channel whose handle equals it, else the first channel that the site's search lists. The reply SHALL mark it as a guess and offer the others. An equal channel name SHALL get no preference. A given handle SHALL take only the channel with that handle. A valid id in a channel link of the row's hosts SHALL be used directly.
+
+#### Scenario: The exact handle is not first
+
+- **WHEN** an agent gives a handle with `@`, and the channel search lists another channel before the one with that handle
+- **THEN** the channel with that handle is used
+
+#### Scenario: A small channel carries the nickname as its name
+
+- **WHEN** an agent gives a plain nickname, and a channel further down the results has exactly that name
+- **THEN** the first channel is used and marked as a guess
+- **AND** the reply offers the others with their handles and follower counts
+
+#### Scenario: A link with a channel id
+
+- **WHEN** an agent gives a channel link of the row's host that holds a valid channel id
+- **THEN** that channel is used without a channel search
+
+### Requirement: Passages Are Read Without Saving
+
+With `read=true`, `find_videos` SHALL read the captions of a bounded number of candidates and return passages, each with its video, channel, date, minute and a link to that minute. The captions SHALL stay in bounded, disposable server state, outside the vault, search and recall.
+
+#### Scenario: What a maker said
+
+- **WHEN** an agent asks for a topic from a maker, and one of the maker's recent videos speaks of it under a title that does not name it
+- **THEN** a passage from that video is returned with a link to its minute
+- **AND** no page is written
+
+#### Scenario: Reading around a passage
+
+- **WHEN** an agent names a video and a minute
+- **THEN** the reply holds the words around that minute with their times
+
+#### Scenario: The time bound comes first
+
+- **WHEN** the call's time bound ends before every candidate is read
+- **THEN** the reply holds what was read and names what is left
+- **AND** the same call goes on without reading a video twice
+
+### Requirement: Passages Are Matched By The Topic's Words
+
+A passage that holds any word of the topic SHALL count, and rarer words SHALL weigh more. A word that most of the passages read hold SHALL NOT make a passage count, unless every word of the topic is that common. The reply SHALL say that the order is a word match, and SHALL name the words that no video held and the words that were too common. No list of common words SHALL live in code.
+
+#### Scenario: The maker uses another word
+
+- **WHEN** no video read holds one of the topic's words
+- **THEN** the reply names that word, so the agent can try another
+
+#### Scenario: A common word in the topic
+
+- **WHEN** the topic holds "of", and nearly every passage of the videos read holds it too
+- **THEN** a passage that holds only "of" does not count
+
+### Requirement: An Unread Video Is Never Silence
+
+A reply that read captions SHALL state how many videos were read, the dates they span, and each unread video with its reason. It SHALL NOT say that nothing was said. A withheld video SHALL NOT read as missing captions. A video without captions SHALL be read a second time in the call. After a bounded run of withheld videos, the server SHALL stop asking, SHALL name the rest as not asked, and SHALL ask those first in the next call. It SHALL NOT use a login or cookie.
+
+#### Scenario: The site gives only some videos
+
+- **WHEN** the site does not give two of the candidates and no passage in the others holds a word of the topic
+- **THEN** the reply says that no passage in the videos read holds it, and names the two videos as not readable now
+
+#### Scenario: A withheld video that shows preview images
+
+- **WHEN** the site withholds a video, and the answer still lists stream entries and no captions
+- **THEN** the video reads as not readable now, not as a video without captions
+
+#### Scenario: The next call after a stop
+
+- **WHEN** a call stopped after a run of withheld videos and the agent calls again
+- **THEN** the videos that were not asked come before the withheld ones
+
+### Requirement: A Search Failure Names What To Do
+
+A failed or empty search SHALL answer at once with a reason that names what to do, and SHALL claim only a cause that the child reported. A vault SHALL run a bounded number of searches at once. A search above the bound SHALL be refused as busy at once and SHALL NOT queue.
+
+#### Scenario: The site limits searches
+
+- **WHEN** the child reports `rate_limited`
+- **THEN** the reply says to try again later or to paste a link
+
+#### Scenario: No network
+
+- **WHEN** the child reports `no_network`
+- **THEN** the reply says that the server cannot reach the site
+
+#### Scenario: The site's search changed
+
+- **WHEN** the child reports `extractor`
+- **THEN** the reply names the failure and says that a pasted link may still work
+
+#### Scenario: Nothing matched
+
+- **WHEN** the search returns no video
+- **THEN** the reply says that nothing was found and suggests broader terms
+
+#### Scenario: The resolver is busy
+
+- **WHEN** the vault's searches are at their bound
+- **THEN** the call is refused as busy at once and names a retry
+
+### Requirement: A Personal Search Keeps The Query Private And States Its Cost
+
+The query SHALL go from the person's server to the site only. What the server keeps or logs (the logs, the call ledger and the diagnostics) SHALL omit its text and any hash of it; the call ledger MAY keep its length. A retry that a refusal names SHALL leave `topic` for the agent to fill. The maker SHALL be kept private in the same way. The reply SHALL say that the step cost nothing.
+
+#### Scenario: An extractor error names the query
+
+- **WHEN** the extractor fails with a message that contains the query
+- **THEN** neither the reply's diagnostics nor the log holds the query
+
+#### Scenario: A search reply
+
+- **WHEN** a search succeeds on a personal server
+- **THEN** the reply says that the step cost nothing
+
+### Requirement: A Question About What People Say Starts Research
+
+The media skill SHALL trigger on a question about what a video or a public video maker said, and about public opinion of a product, place or topic that memory does not answer. The opening instructions SHALL, within their character limit, hold one clause, true on every deployment, that sends such a question to `find_videos` where listed. It SHALL ask for no save, and SHALL leave a given link to `save_source`. A name that the person's words tie to their own life SHALL go to no site.
+
+#### Scenario: A client that defers tool texts
+
+- **WHEN** a person asks what owners say about a product, in a client that shows only the opening instructions and tool names
+- **THEN** the agent calls `find_videos`
+
+#### Scenario: What a maker said, by nickname
+
+- **WHEN** a person asks what a video maker said about a public topic, by a nickname that memory does not know
+- **THEN** the agent calls `find_videos` with that nickname as the maker
+- **AND** it does not ask the person for a link
+
+#### Scenario: A shared link with a question
+
+- **WHEN** a person shares a video link and asks what it says
+- **THEN** the agent calls `save_source` with that link first, as before
+
+#### Scenario: A name that could be somebody the person knows
+
+- **WHEN** a person asks what somebody told them, by a name that memory does not know
+- **THEN** the agent asks who that is and sends the name to no site
+
+#### Scenario: A question that memory answers
+
+- **WHEN** the person asks what their team said about a launch
+- **THEN** the agent answers from memory and does not call `find_videos`
+
+#### Scenario: A deployment without the tool
+
+- **WHEN** a person asks what owners say about a product on a deployment that does not list `find_videos`
+- **THEN** the agent uses its own web search or asks for a link, and says when this deployment keeps video links without their text
+
+#### Scenario: Saving is not allowed
+
+- **WHEN** the person has not allowed saving
+- **THEN** the agent does not save a video for research
+
+### Requirement: The Skill Holds The Research Order
+
+The media skill SHALL tell the agent to build queries without personal details, read passages with `find_videos` before saving unless a link was given, read around a passage before quoting it, and save a video only when the person keeps it or the work goes on. For other people's experience it SHALL save one or two videos with a small comment count, if saving is allowed. It SHALL answer from what is saved while a part is `pending`, and state how many videos and comments it read.
+
+#### Scenario: A comments part is pending
+
+- **WHEN** a video's comments part reads `pending` at answer time
+- **THEN** the agent answers from what is saved, says that the comments are on their way, and offers to look again
+
+#### Scenario: The answer
+
+- **WHEN** the agent answers from videos
+- **THEN** it cites each video with its title, date and a link to the minute, quotes the words, keeps commenters' reports apart from the video's claims, and states how many videos and comments it read

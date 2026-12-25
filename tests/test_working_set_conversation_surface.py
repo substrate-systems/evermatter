@@ -79,7 +79,9 @@ def test_initialize_carries_the_three_grounding_rules() -> None:
     for rule in ("Check query_records purchases before", "Say what memory couldn't check", "Date remembered prices"):
         assert rule in text
     # Without it, a client that defers tool texts looks for a shared video on the web. The condition keeps the capture setting.
-    assert "first call save_source with its url, if allowed" in text
+    assert "first save_source its url, if allowed" in text
+    # Without it, a question about a public maker or product goes to a web search, which reads no video.
+    assert "What people say online: find_videos if listed" in text
 
 
 def test_initialize_keeps_the_clauses_that_canonical_specs_require() -> None:

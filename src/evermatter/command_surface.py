@@ -373,7 +373,7 @@ PRODUCT_SURFACES: tuple[str, ...] = ("primary", "advanced", "service")  # nosemg
 
 # These operations fetch caller-supplied temporary HTTPS artifact handles.
 # A URL recorded only as source provenance does not make a tool open-world.
-OPEN_WORLD_OPS: frozenset[str] = frozenset({"capture_source", "preserve_artifacts"})
+OPEN_WORLD_OPS: frozenset[str] = frozenset({"capture_source", "preserve_artifacts", "find_videos"})
 
 
 def mcp_tool_annotations(

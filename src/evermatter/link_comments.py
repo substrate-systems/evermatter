@@ -68,6 +68,8 @@ _WHY = "The comments of this video, filed as their own page"
 #: What a video that has no captions leaves in its address record, and the reason of its link-only reply.
 NO_CAPTIONS = {"state": FAILED, "reason": "no captions could be read for this video",
                "next_step": "save the link again later: a video can gain captions"}
+#: The same for a video that the site withheld in that read. It says nothing about the captions.
+WITHHELD = {"state": FAILED, "reason": "this service could not get the video now", "next_step": "save the link again later"}
 
 
 # --------------------------------------------------------------------------- the record
@@ -806,7 +808,7 @@ def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[st
     elif not owner:
         captions = dict(_UNSEEN)
     else:
-        captions = {"state": NOT_FETCHED, "reason": "no captions of this video are saved here",
+        captions = {"state": NOT_FETCHED, "reason": "no captions of this video were found here",
                     "next_step": "save the link to read them"}
     return {"captions": captions, "comments": _comments_part(
         vault_root, record, (frontmatter for frontmatter, _ in pages), owner=owner)}

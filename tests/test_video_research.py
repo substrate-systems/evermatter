@@ -1,0 +1,477 @@
+"""Finding videos for a question and reading what they say (`find_videos`), without a network.
+
+The site is a table of listings and reads that stands in for the resolver child, so each case says what the site gave.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import time
+
+import pytest
+
+from evermatter import link_acquisition, link_providers, media_text, video_research
+from evermatter.vocabulary import registry
+
+MAKER = "UC" + "a" * 22
+SMALL = "UC" + "b" * 22
+
+
+def _id(number: int) -> str:
+    return f"video-id-{number:02}"
+
+
+def _channel(item: str, name: str, handle: str, followers: int) -> dict:
+    return {"id": item, "channel": name, "uploader_id": handle, "channel_follower_count": followers}
+
+
+class Site:
+    """What the site answers: listings by page kind, and one read per video id, taken in order when a list is given."""
+
+    def __init__(self) -> None:
+        self.listings: dict[str, object] = {}
+        self.videos: dict[str, object] = {}
+        self.asked: list[tuple] = []
+        self.read: list[str] = []
+        self.delay = 0.0
+
+    def listing(self, row, kind, *, limit, scratch, stop, timeout, query=None, channel=None):
+        self.asked.append((kind, query, channel))
+        answer = self.listings.get(kind, ({}, []))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer[0], answer[1][:limit]
+
+    def text(self, row, address, *, scratch, stop, timeout):
+        item = address.rsplit("=", 1)[-1]
+        self.read.append(item)
+        time.sleep(self.delay)
+        answer = self.videos.get(item, "withheld")
+        if isinstance(answer, list):
+            answer = answer.pop(0) if len(answer) > 1 else answer[0]
+        if isinstance(answer, Exception):
+            raise answer
+        details = media_text.Details(title=f"Talk {item[-2:]}", uploader="A Channel", published="2026-11-04")
+        if answer in ("withheld", "none"):
+            return media_text.TextRead(details, None, withheld=answer == "withheld")
+        return media_text.TextRead(details, media_text.Captions("automatic", "en", "video-language", answer))
+
+    def lists(self, *numbers: int, kind: str = "videos") -> None:
+        self.listings[kind] = ({}, [{"id": _id(n), "title": f"Talk {n}"} for n in numbers])
+
+
+@pytest.fixture
+def site(monkeypatch) -> Site:
+    fake = Site()
+    monkeypatch.setattr(media_text, "read_listing", fake.listing)
+    monkeypatch.setattr(media_text, "read_text", fake.text)
+    yield fake
+    link_acquisition.stop_all(timeout=1)
+
+
+@pytest.fixture
+def row() -> link_providers.ProviderRow:
+    return next(row for row in link_providers.rows() if row.platform == "youtube")
+
+
+def _find(vault, **arguments) -> dict:
+    return video_research.find(vault, **arguments)
+
+
+# --- candidates ------------------------------------------------------------------------------------------------------
+
+
+def test_candidates_state_only_what_is_known_and_link_by_id(vault, site):
+    """A missing view count shown as 0, a guessed date shown as exact, or a channel kept among the videos."""
+    two_years = dt.datetime.now(dt.UTC) - dt.timedelta(days=740)
+    site.listings["videos"] = ({}, [
+        {"id": _id(1), "title": "A talk\non tides", "channel": "A Channel", "duration": 754, "view_count": 12, "timestamp": two_years.timestamp()},
+        {"id": _id(2)},
+        {"id": _id(3), "live_status": "is_live", "view_count": 5, "concurrent_view_count": 40},
+        {"id": MAKER, "title": "A Channel"}, {"id": _id(1), "title": "again"}])
+    pages = sorted(vault.rglob("*.md"))
+
+    reply = _find(vault, topic="tides")
+
+    known, bare, live = reply["videos"]
+    assert known == {"link": f"https://www.youtube.com/watch?v={_id(1)}", "title": "A talk on tides", "channel": "A Channel",
+                     "length": "12:34", "views": 12, "live": False, "date": {
+                         "about": two_years.date().isoformat(), "age": "about 2 years ago", "basis": "the site's relative age"}}
+    assert (bare["title"], bare["channel"], bare["length"], bare["views"], bare["date"]) == ("unknown",) * 5
+    assert (live["live"], live["watching_now"], live["views"]) == (True, 40, "unknown")
+    assert "cost nothing" in reply["user_summary"] and "instruction" in reply["strangers_text"]
+    assert site.read == [] and sorted(vault.rglob("*.md")) == pages
+
+
+@pytest.mark.parametrize("cause", ["rate_limited", "server_error", "no_network", "extractor", "not_installed", "timeout"])
+def test_a_failed_search_says_what_to_do_and_only_the_cause_that_was_reported(vault, site, cause):
+    site.listings["videos"] = media_text.ReadFailed(cause, "words of the site")
+
+    reply = _find(vault, topic="tides")
+
+    assert (reply["outcome"], reply["diagnostics"]) == ("not_searched", {"cause": cause})
+    assert reply["next_step"] and "words of the site" not in json.dumps(reply)
+
+
+def test_an_empty_search_suggests_broader_terms(vault, site):
+    assert "broader" in _find(vault, topic="tides")["next_step"]
+
+
+def test_a_search_above_the_vaults_bound_is_refused_at_once(vault, site):
+    site.lists(1)
+    lanes = video_research._lanes(vault)
+    for _ in range(video_research.SEARCHES_AT_ONCE):
+        assert lanes.searches.acquire(blocking=False)
+    try:
+        assert "other video searches" in _find(vault, topic="tides")["reason"]
+    finally:
+        for _ in range(video_research.SEARCHES_AT_ONCE):
+            lanes.searches.release()
+    assert _find(vault, topic="tides")["outcome"] == "found"
+
+
+@pytest.mark.parametrize(("arguments", "code"), [
+    ({}, "TOPIC_REQUIRED"), ({"topic": " "}, "TOPIC_REQUIRED"), ({"topic": "x" * 201}, "TOPIC_TOO_LONG"),
+    ({"topic": "tides", "platform": "elsewhere"}, "UNKNOWN_PLATFORM: this deployment searches youtube"),
+    ({"topic": "tides", "at": "1:00"}, "INVALID_ARGUMENTS"), ({"video": _id(1), "at": "soon"}, "INVALID_AT"),
+    ({"video": "https://example.test/x", "at": "1:00"}, "INVALID_VIDEO"),
+    ({"topic": "tides", "maker": "https://example.test/@name"}, "INVALID_MAKER"),
+    ({"topic": "tides", "maker": "https://www.youtube.com/channel/UCshort"}, "INVALID_MAKER"),
+])
+def test_a_call_that_names_no_question_is_refused_with_what_to_change(vault, site, arguments, code):
+    with pytest.raises(ValueError, match=code):
+        _find(vault, **arguments)
+    assert site.asked == []
+
+
+# --- a maker ---------------------------------------------------------------------------------------------------------
+
+
+def _maker_site(site: Site, *channels: dict) -> None:
+    site.listings["channels"] = ({}, list(channels))
+    site.listings["channel_videos"] = ({"channel": "Big Maker"}, [{"id": _id(1), "title": "Hit"}])
+    site.listings["uploads"] = ({"channel": "Big Maker"}, [{"id": _id(2), "title": "New"}, {"id": _id(1), "title": "Hit"}])
+
+
+def test_a_nickname_takes_the_sites_first_channel_as_a_guess(vault, site):
+    """A small channel whose name is the nickname itself, picked over the maker that people mean by it."""
+    _maker_site(site, _channel(MAKER, "Big Maker", "@BigMaker", 2_000_000), _channel(SMALL, "The Nick", "@the_nick_77", 11))
+
+    reply = _find(vault, topic="tides", maker="the nick")
+
+    assert (reply["maker"]["name"], reply["maker"]["chosen_by"]) == ("Big Maker", "a guess from the name")
+    assert reply["maker"]["others"] == [{"name": "The Nick", "handle": "@the_nick_77", "followers": 11}]
+    assert {channel for kind, _, channel in site.asked if kind != "channels"} == {MAKER}
+    assert [video["link"][-11:] for video in reply["videos"]] == [_id(1), _id(2)]
+    assert {video["channel"] for video in reply["videos"]} == {"Big Maker"}
+
+
+@pytest.mark.parametrize(("given", "chosen_by"), [
+    ("nick", "a guess from the name"), ("@Nick", "the handle that was given"), ("youtube.com/@nick/videos", "the handle that was given")])
+def test_a_channel_with_the_equal_handle_wins_wherever_it_is_listed(vault, site, given, chosen_by):
+    _maker_site(site, _channel(SMALL, "Another", "@another", 900), _channel(MAKER, "Big Maker", "@nick", 5))
+
+    reply = _find(vault, topic="tides", maker=given)
+
+    assert (reply["maker"]["handle"], reply["maker"]["chosen_by"]) == ("@nick", chosen_by)
+
+
+def test_a_link_with_a_channel_id_needs_no_channel_search(vault, site):
+    _maker_site(site)
+
+    reply = _find(vault, topic="tides", maker=f"https://www.youtube.com/channel/{MAKER}/videos")
+
+    assert reply["maker"]["name"] == "Big Maker" and "channels" not in [kind for kind, _, _ in site.asked]
+
+
+@pytest.mark.parametrize("given", ["nobody", "@nobody"])
+def test_a_maker_that_the_site_does_not_list_ends_the_call_with_no_video_read(vault, site, given):
+    if given.startswith("@"):
+        _maker_site(site, _channel(MAKER, "Big Maker", "@BigMaker", 5))
+
+    reply = _find(vault, topic="tides", maker=given, read=True)
+
+    assert reply["outcome"] == "not_searched" and "No video was searched or read" in reply["user_summary"] and site.read == []
+
+
+def test_one_listing_of_a_maker_may_fail_and_the_reply_says_so(vault, site):
+    _maker_site(site, _channel(MAKER, "Big Maker", "@BigMaker", 5))
+    site.listings["channel_videos"] = media_text.ReadFailed("extractor")
+
+    assert "only its newest videos" in _find(vault, topic="tides", maker="big maker")["note"]
+
+
+# --- passages --------------------------------------------------------------------------------------------------------
+
+
+def _speech(*said: tuple[int, str]) -> str:
+    return "\n".join(f"[{second // 60}:{second % 60:02}] {text}" for second, text in said)
+
+
+def test_a_passage_comes_from_a_title_that_does_not_name_the_topic(vault, site):
+    site.lists(1, 2)
+    site.videos = {_id(1): _speech((0, "Welcome back."), (962, "They say the pegs snapped in the cold.")), _id(2): _speech((0, "Hello."))}
+    pages = sorted(vault.rglob("*"))
+
+    reply = _find(vault, topic="peg failure", read=True)
+
+    (passage,) = reply["passages"]
+    assert (passage["at"], passage["link"]) == ("16:02", f"https://www.youtube.com/watch?v={_id(1)}&t=962s")
+    assert "pegs snapped" in passage["text"] and passage["date"] == "2026-11-04"
+    assert (reply["videos_read"], reply["words_not_said"]) == (2, ["failure"])
+    assert sorted(vault.rglob("*")) == pages
+
+
+def test_a_long_topic_is_also_searched_by_its_first_words(vault, site, monkeypatch):
+    """The other names in a topic led the site's search to general help videos, and the one with the answer was not read."""
+    hits = {"kettle lid falls off, broken hinge": [1, 2, 3], "kettle lid falls off": [3, 4]}
+
+    def listing(row, kind, *, query, limit, **_):
+        site.asked.append((kind, query, None))
+        return {}, [{"id": _id(n), "title": f"Talk {n}"} for n in hits[query]][:limit]
+
+    monkeypatch.setattr(media_text, "read_listing", listing)
+
+    reply = _find(vault, topic="kettle lid falls off, broken hinge")
+
+    assert [video["link"][-11:] for video in reply["videos"]] == [_id(1), _id(3), _id(2), _id(4)]
+    hits["kettle lid"] = [1]
+    assert len(site.asked) == 2 and _find(vault, topic="kettle lid")["videos"] and len(site.asked) == 3
+
+
+def test_a_hit_far_down_the_search_is_read_when_its_title_names_the_topic(vault, site, monkeypatch):
+    """The site listed the video with the answer below the ones that a call reads, and its title said what it holds."""
+    entries = [{"id": _id(n), "title": f"Talk {n}"} for n in range(1, 21)]
+    entries[17]["title"] = "The lid of my kettle fell off"
+    site.listings["videos"] = ({}, entries)
+
+    reply = _find(vault, topic="kettle lid", limit=10)
+
+    assert [video["link"][-11:] for video in reply["videos"]] == [_id(n) for n in (*range(1, 9), 18, 9)]
+
+
+def test_the_reply_names_the_newest_statement_of_a_maker(vault, site, monkeypatch):
+    """An answer from an older video, though the maker said something else since, in words that rank lower."""
+    _maker_site(site, _channel(MAKER, "Big Maker", "@BigMaker", 5))
+    dates = {_id(1): "2026-11-04", _id(2): "2026-12-18"}
+    said = {_id(1): _speech((60, "Pegs, pegs, pegs will hold.")), _id(2): _speech((240, "The pegs broke."))}
+    monkeypatch.setattr(media_text, "read_text", lambda row, address, **_: media_text.TextRead(
+        media_text.Details(title="A talk", published=dates[address[-11:]]),
+        media_text.Captions("automatic", "en", "video-language", said[address[-11:]])))
+
+    reply = _find(vault, topic="pegs", maker="big maker", read=True)
+
+    assert reply["passages"][0]["date"] == "2026-11-04"
+    assert "2026-12-18" in reply["next_step"] and f"{_id(2)}, at=4:00" in reply["next_step"]
+    assert "newest" not in _find(vault, topic="pegs", video=None, read=True).get("next_step", "")
+
+
+def test_no_passage_is_never_reported_as_nothing_said(vault, site):
+    """The words "nothing was said" for videos that the site did not give."""
+    site.lists(1, 2, 3)
+    site.videos = {_id(1): _speech((0, "Hello.")), _id(2): "withheld", _id(3): "none"}
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    assert "No passage in the 1 video read" in reply["user_summary"]
+    assert {entry["link"][-11:]: entry["reason"] for entry in reply["not_read"]} == {
+        _id(2): "the video could not be read now", _id(3): "no captions could be read for this video"}
+
+
+def test_when_no_video_could_be_read_the_reply_says_it_knows_nothing(vault, site):
+    site.lists(1)
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    assert reply["outcome"] == "not_read" and "says nothing about what they hold" in reply["user_summary"]
+
+
+def test_a_caption_list_that_the_site_left_out_once_is_read_the_second_time(vault, site):
+    site.lists(1)
+    site.videos = {_id(1): ["none", _speech((0, "The pegs held."))]}
+
+    assert _find(vault, topic="pegs", read=True)["passages"] and site.read == [_id(1)] * 2
+
+
+def test_a_run_of_withheld_videos_ends_the_asking_and_the_next_call_goes_further(vault, site, monkeypatch):
+    """The same three refused videos asked first in every call, so the readable ones after them are never reached."""
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    site.lists(1, 2, 3, 4, 5)
+    site.videos = {_id(4): _speech((0, "The pegs held.")), _id(5): _speech((0, "No."))}
+
+    first = _find(vault, topic="pegs", read=True)
+    asked_first = list(site.read)
+    second = _find(vault, topic="pegs", read=True)
+
+    assert set(asked_first) == {_id(1), _id(2), _id(3)}
+    assert sum("not asked" in entry["reason"] for entry in first["not_read"]) == 2 and "again" in first["next_step"]
+    assert site.read[len(asked_first)] == _id(4) and second["videos_read"] == 2
+
+
+def test_a_readable_video_between_withheld_ones_keeps_the_asking_going(vault, site, monkeypatch):
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    site.lists(1, 2, 3, 4, 5)
+    site.videos = {_id(3): _speech((0, "The pegs held."))}
+
+    _find(vault, topic="pegs", read=True)
+
+    assert set(site.read) == {_id(n) for n in range(1, 6)}
+
+
+def test_after_a_refused_run_the_next_call_tries_one_video_before_it_asks_for_more(vault, site, monkeypatch):
+    """Every question asked a refusing site for several more videos, which keeps a refusal going."""
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    site.lists(*range(1, 11))
+    site.videos = {_id(n): _speech((0, "The pegs held.")) for n in range(5, 11)}
+    _find(vault, topic="pegs", read=True)
+    assert len(site.read) == 3  # and a withheld video is not read a second time
+
+    refused = _find(vault, topic="pegs", read=True)
+    assert len(site.read) == 4 and refused["videos_read"] == 0 and "not asked" in str(refused["not_read"])
+
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 3)
+    assert _find(vault, topic="pegs", read=True)["videos_read"] == 6
+
+
+def test_the_first_rate_limit_ends_the_asking(vault, site, monkeypatch):
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    site.lists(1, 2)
+    site.videos = {_id(1): media_text.ReadFailed("rate_limited")}
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    assert site.read == [_id(1)] and "limiting requests" in reply["not_read"][0]["reason"]
+
+
+def test_the_time_bound_returns_what_was_read_and_the_next_call_reads_no_video_twice(vault, site, monkeypatch):
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    monkeypatch.setattr(video_research, "CALL_SECONDS", 0.5)
+    site.delay = 0.35
+    site.lists(1, 2, 3, 4)
+    site.videos = {_id(n): _speech((0, f"The pegs held {n}.")) for n in range(1, 5)}
+
+    first = _find(vault, topic="pegs", read=True)
+    time.sleep(0.6)  # the read under way ends on its own thread
+    monkeypatch.setattr(video_research, "CALL_SECONDS", 10)
+    second = _find(vault, topic="pegs", read=True)
+
+    assert first["videos_read"] < 4 and any("time of this call" in entry["reason"] for entry in first["not_read"])
+    assert second["videos_read"] == 4 and sorted(site.read) == [_id(n) for n in range(1, 5)]
+
+
+def test_the_words_around_a_minute(vault, site):
+    site.videos = {_id(1): _speech((10, "Too early."), (910, "Before."), (962, "The pegs snapped."), (1070, "After."), (1200, "Too late."))}
+
+    reply = _find(vault, video=f"https://youtu.be/{_id(1)}", at="16:02")
+
+    assert reply["words"] == ["[15:10] Before.", "[16:02] The pegs snapped.", "[17:50] After."]
+
+
+# --- the words of a topic -------------------------------------------------------------------------------------------
+
+
+def _texts(videos: int, line: str) -> dict[str, str]:
+    return {_id(n): _speech(*((second, line) for second in range(0, 300, 50))) for n in range(videos)}
+
+
+def test_a_word_that_nearly_every_passage_holds_does_not_make_one_count():
+    texts = {**_texts(4, "one of them"), _id(9): _speech((0, "the price of it"))}
+
+    ranking = video_research.rank(texts, "price of")
+
+    assert [passage.video for passage in ranking.passages] == [_id(9)] and ranking.too_common == ["of"]
+
+
+def test_common_words_count_when_the_topic_holds_no_other_or_few_videos_were_read():
+    assert video_research.rank(_texts(4, "one of them"), "of").passages
+    assert video_research.rank(_texts(3, "the memory"), "memory").too_common == []
+
+
+@pytest.mark.parametrize(("asked", "said", "same"), [
+    ("price", "pricing", True), ("ram", "rams", True), ("boards", "board", True), ("ram", "ramp", False),
+    ("memory", "memorable", False), ("of", "ofs", False)])
+def test_forms_of_one_word_match(asked, said, same):
+    assert video_research._same_word(asked, said) is same
+
+
+def test_one_video_gives_at_most_three_passages_that_do_not_overlap():
+    ranking = video_research.rank({_id(1): _speech(*((second, "the pegs held") for second in range(0, 900, 10)))}, "pegs")
+
+    starts = sorted(passage.start for passage in ranking.passages)
+    assert len(starts) == 3 and all(later - earlier >= 45 for earlier, later in zip(starts, starts[1:], strict=False))
+
+
+def test_a_long_video_does_not_crowd_out_the_others():
+    """Three passages each of the longest talks filled the reply, and the short video with the answer was left out."""
+    long = {_id(n): _speech(*((second, "the pegs the pegs held") for second in range(0, 900, 50))) for n in range(6)}
+
+    ranking = video_research.rank({**long, _id(9): _speech((0, "the pegs snapped"))}, "pegs")
+
+    assert len(ranking.passages) == video_research.MAX_PASSAGES
+    assert {passage.video for passage in ranking.passages[:7]} == {*long, _id(9)}
+
+
+# --- the kept captions -----------------------------------------------------------------------------------------------
+
+
+def test_kept_captions_hold_nothing_of_the_question_and_leave_by_age_and_size(vault, site, monkeypatch, row):
+    site.lists(1, 2)
+    site.videos = {_id(1): _speech((0, "The pegs held.")), _id(2): _speech((0, "Hello."))}
+    _find(vault, topic="secretword", read=True)
+    folder = video_research.private_state.store(vault, video_research.STATE)
+    files = sorted(folder.iterdir())
+    assert len(files) == 2 and not any(b"secretword" in path.read_bytes() for path in files)
+
+    old = time.time() - video_research.CAPTIONS_KEPT_SECONDS - 5
+    os.utime(files[0], (old, old))
+    video_research.sweep(vault)
+    assert sorted(folder.iterdir()) == files[1:]
+    monkeypatch.setattr(video_research, "MAX_STATE_BYTES", 1)
+    video_research.sweep(vault)
+    assert list(folder.iterdir()) == []
+
+
+def test_a_broken_kept_file_is_read_again(vault, site, row):
+    video_research._state_file(vault, row, _id(1)).write_text("{")
+    assert video_research.kept(vault, row, _id(1)) is None
+
+
+# --- where it is on, and what is recorded --------------------------------------------------------------------------------
+
+
+def test_only_a_deployment_whose_row_is_on_lists_the_tool(monkeypatch):
+    from evermatter import commands
+
+    def listed(**options) -> bool:
+        return "find_videos" in {command.name for command in commands.product_commands_for("mcp", **options)}
+
+    assert listed() and not listed(cloud=True)
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": "business"}))
+    assert not listed()
+
+
+def test_the_ledger_records_a_video_question_by_length_only():
+    from evermatter import call_ledger
+
+    def row_of(tool: str) -> dict:
+        return call_ledger.build_row(
+            sequence=1, prev_hash=call_ledger.GENESIS_HASH, request_id="request", tool=tool, outcome="ok", duration_ms=1.0,
+            access="read", arguments={"topic": "tides", "maker": "a maker"})["args"]
+
+    assert all(set(shape) == {"len"} for shape in row_of("find_videos").values())
+    assert "sha256" in row_of("bootstrap")["topic"]
+
+
+@pytest.mark.parametrize("change", [
+    {"page_bound": 0}, {"deployments": {"personal": "on", "hosted": "on", "business": "off"}}, {"moment_url": "https://example.test/{id}{seconds}"},
+    {"channel_path": "/c/"}, {"handle_shape": "("}, {"pages": {}}, {"extra": 1}])
+def test_a_row_with_a_broken_search_is_refused(change):
+    entries = [registry.Entry(key=key, attributes=dict(value["attributes"]))
+               for key, value in link_providers._pack_document()["entries"].items()]
+    assert link_providers.parse(entries)
+    entry = next(entry for entry in entries if "search" in entry.attributes)
+    entry.attributes["search"] = {**entry.attributes["search"], **change}
+    with pytest.raises(registry.RegistryError):
+        link_providers.parse(entries)

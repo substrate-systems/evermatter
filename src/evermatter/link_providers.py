@@ -30,8 +30,11 @@ COLUMNS = ("personal", "hosted", "business")
 _EXTRACTOR_ATTRIBUTES = {"extractor", "keeps", "fallback", "canonical", "source_kind"}
 _ACQUISITION_ATTRIBUTES = {
     "hosts", "mime", "route", "max_bytes", "source_kind", "deployments", "reason", "magic",
-    "canonical_url", "id_from", "id_shape", "resolver",
+    "canonical_url", "id_from", "id_shape", "resolver", "platform", "search",
 }
+_SEARCH_ATTRIBUTES = {"deployments", "page_bound", "channel_id_shape", "handle_shape", "channel_path", "moment_url", "pages"}
+#: The most entries that a row may ask of one listing page.
+MAX_PAGE_BOUND = 50
 #: The matchers an `id_from` entry picks exactly one of, and the extractors it picks exactly one of.
 _ID_FROM_MATCHERS = ("host", "path", "path_prefix")
 _ID_FROM_EXTRACTORS = ("query", "segment")
@@ -57,6 +60,31 @@ class IdFrom:
     path_prefix: str | None = None
     query: str | None = None
     segment: int | None = None
+
+
+class SearchPage(NamedTuple):
+    """One listing of a platform: the resolver's extractor for it and the address with `{query}` and `{channel}` slots."""
+
+    extractor: str
+    address: str
+
+
+@dataclass(frozen=True, slots=True)
+class Search:
+    """What a row says about finding its videos: the listings, the shape of a maker's names, and where it is on."""
+
+    pages: tuple[tuple[str, SearchPage], ...]
+    page_bound: int
+    channel_id_shape: re.Pattern[str]
+    handle_shape: re.Pattern[str]
+    #: The path of a channel's page by id, with one `{channel}` slot.
+    channel_path: str
+    #: The address of one second of a video, with an `{id}` and a `{seconds}` slot.
+    moment_url: str
+    deployments: tuple[tuple[str, str], ...]
+
+    def page(self, kind: str) -> SearchPage:
+        return dict(self.pages)[kind]
 
 
 class CanonicalAddress(NamedTuple):
@@ -95,6 +123,9 @@ class ProviderRow:
     id_shape: re.Pattern[str] | None = None
     #: A `media-text` row names the one extractor of the resolver that may read its links (yt-dlp's extractor name).
     resolver: str | None = None
+    #: The short name that a caller gives for this row's site, and how its videos are found.
+    platform: str | None = None
+    search: Search | None = None
 
     @property
     def acquisition(self) -> bool:
@@ -230,7 +261,7 @@ def _acquisition_row(entry: registry.Entry) -> ProviderRow:
         hosts=hosts, mime=mime, route=route, max_bytes=max_bytes,
         deployments=tuple((column, states[column]) for column in COLUMNS), reason=reason,
         magic=_magic(entry, route), canonical_url=canonical_url, id_from=id_from, id_shape=id_shape,
-        resolver=resolver,
+        resolver=resolver, platform=_platform(entry, route), search=_search(entry, hosts),
     )
 
 
@@ -247,6 +278,78 @@ def _resolver(entry: registry.Entry, route: str, hosts: tuple[str, ...], canonic
     if not isinstance(resolver, str) or not resolver.isascii() or not resolver.isalnum():
         raise _invalid(entry, "a media-text row names its resolver extractor, letters and digits only")
     return resolver
+
+
+def _platform(entry: registry.Entry, route: str) -> str | None:
+    platform = entry.attributes.get("platform")
+    if platform is None:
+        return None
+    if route != "media-text" or not isinstance(platform, str) or not platform.isascii() or not platform.isalnum() or platform != platform.lower():
+        raise _invalid(entry, "platform is one short lower-case name, on a media-text row")
+    return platform
+
+
+def _shape(entry: registry.Entry, value: object, field: str) -> re.Pattern[str]:
+    try:
+        # A format check over one field, which the vocabulary-in-registries rule (C6) allows.
+        return re.compile(value) if isinstance(value, str) else _refuse_shape(entry, field)
+    except re.error:
+        return _refuse_shape(entry, field)
+
+
+def _refuse_shape(entry: registry.Entry, field: str) -> re.Pattern[str]:
+    raise _invalid(entry, f"{field} is a regular expression")
+
+
+def _search(entry: registry.Entry, hosts: tuple[str, ...]) -> Search | None:
+    """The row's `search`: a closed set of listings, each at an address of the row's own hosts with the slots it needs."""
+    from .link_resolver_child import PAGE_SLOTS, on_hosts
+
+    raw = entry.attributes.get("search")
+    if raw is None:
+        return None
+    if entry.attributes.get("platform") is None:
+        raise _invalid(entry, "a row with search names its platform")
+    if not isinstance(raw, dict) or set(raw) != _SEARCH_ATTRIBUTES:
+        raise _invalid(entry, f"search carries exactly {', '.join(sorted(_SEARCH_ATTRIBUTES))}")
+    pages = raw["pages"]
+    if not isinstance(pages, dict) or set(pages) != set(PAGE_SLOTS):
+        raise _invalid(entry, f"search.pages names exactly {', '.join(sorted(PAGE_SLOTS))}")
+    parsed = []
+    for kind, slots in PAGE_SLOTS.items():
+        page = pages[kind]
+        if not isinstance(page, dict) or set(page) != {"extractor", "address"}:
+            raise _invalid(entry, f"search.pages.{kind} carries an extractor and an address")
+        extractor, address = page["extractor"], page["address"]
+        if not isinstance(extractor, str) or not extractor.isascii() or not extractor.isalnum():
+            raise _invalid(entry, f"search.pages.{kind} names its extractor, letters and digits only")
+        if not isinstance(address, str) or not on_hosts(address, list(hosts)) or any(
+                address.count("{" + slot + "}") != (slot in slots) for slot in ("query", "channel")):
+            raise _invalid(entry, f"search.pages.{kind} is an https address on the row's hosts with one slot for {' and '.join(slots)}")
+        parsed.append((kind, SearchPage(extractor, address)))
+    bound, states, channel_path = raw["page_bound"], raw["deployments"], raw["channel_path"]
+    if type(bound) is not int or not 1 <= bound <= MAX_PAGE_BOUND:
+        raise _invalid(entry, f"search.page_bound is a whole number up to {MAX_PAGE_BOUND}")
+    if not isinstance(states, dict) or set(states) != set(COLUMNS) or any(state not in ("on", "off") for state in states.values()):
+        raise _invalid(entry, f"search.deployments names {', '.join(COLUMNS)}, each as a quoted on or off")
+    if any(state == "on" for column, state in states.items() if column != "personal"):
+        raise _invalid(entry, "search is on only in the personal column, because only the personal server runs the resolver")
+    if not _is_path(channel_path) or channel_path.count("{channel}") != 1:
+        raise _invalid(entry, "search.channel_path is a path with one {channel}")
+    moment_url = raw["moment_url"]
+    if not isinstance(moment_url, str) or not on_hosts(moment_url, list(hosts)) or any(
+            moment_url.count(slot) != 1 for slot in ("{id}", "{seconds}")):
+        raise _invalid(entry, "search.moment_url is an https address on the row's hosts with one {id} and one {seconds}")
+    return Search(
+        pages=tuple(parsed), page_bound=bound, channel_id_shape=_shape(entry, raw["channel_id_shape"], "search.channel_id_shape"),
+        handle_shape=_shape(entry, raw["handle_shape"], "search.handle_shape"), channel_path=channel_path, moment_url=moment_url,
+        deployments=tuple((column, states[column]) for column in COLUMNS),
+    )
+
+
+def searchable(column: str) -> tuple[ProviderRow, ...]:
+    """The rows whose videos this deployment column can search, in the pack's order."""
+    return tuple(row for row in rows() if row.search is not None and dict(row.search.deployments)[column] == "on")
 
 
 def _canonical(
