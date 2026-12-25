@@ -1060,18 +1060,20 @@ def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
 
 def test_a_store_of_an_earlier_release_forgets_its_requests(vault):
     """Catches a request that an earlier release kept as it came, and that stays in the file or in the log beside it."""
-    said, digest = "The heron left the harbour at dusk", "0123456789abcdef"
-    row = Read("read_memory", compared=Compared("differs", ("truth",)), request=f'["read_memory", {{"turn": "{said}"}}]',
-               input=digest)
+    said, gone, digest = "The heron left the harbour at dusk", "The seal came back at dawn", "0123456789abcdef"
+    row, deleted = (Read("read_memory", compared=Compared("differs", ("truth",)), input=digest,
+                         request=f'["read_memory", {{"turn": "{text}"}}]') for text in (said, gone))
 
     def held(store) -> set[str]:
         files = [file.read_bytes() for file in store.path.parent.glob(f"{store.path.name}*")]
-        return {text for text in (said, digest) for file in files if text.encode() in file}
+        return {text for text in (said, gone, digest) for file in files if text.encode() in file}
 
     with closing(Shadow(vault)) as store:
-        store.keep([row] * 200, [])
-        store._connection.execute("PRAGMA user_version = 0")
-        assert held(store) == {said, digest}, "control"
+        store.keep([deleted] * 200 + [row] * 200, [])
+        # The earlier release deleted rows without wiping them.
+        store._connection.executescript("PRAGMA secure_delete = OFF; DELETE FROM reads WHERE id <= 200;"
+                                        "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA user_version = 0")
+        assert held(store) == {said, gone, digest}, "control"
     with closing(Shadow(vault)) as store:
         rows = store._connection.execute("SELECT verdict, request, input FROM reads").fetchall()
         assert rows == [("differs", None, None)] * 200, "the counts stay"

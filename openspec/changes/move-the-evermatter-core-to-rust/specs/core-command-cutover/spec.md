@@ -247,7 +247,8 @@ The store of the comparisons SHALL keep of a turn, of a conversation and of the 
 
 - **GIVEN** a store in which an earlier release kept requests as they came
 - **WHEN** a door opens it
-- **THEN** no request and no digest of one stays in its files, and the counts stay
+- **THEN** no request and no digest of one stays in its files, also none of a row that is deleted already
+- **AND** every count stays, but that of the different requests starts again
 
 ### Requirement: A commit between two reads is no difference
 

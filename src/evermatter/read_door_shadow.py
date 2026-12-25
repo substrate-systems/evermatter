@@ -852,6 +852,8 @@ class Shadow:
             return
         with self._connection:
             self._connection.execute("UPDATE reads SET request = NULL, input = NULL WHERE coalesce(request, input) IS NOT NULL")
+        # A row that the earlier release deleted still stands in the free parts of the file, so the file is written anew.
+        self._connection.execute("VACUUM")
         # The old pages also stand in the log beside the file.
         if self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
             return  # somebody reads the store: the next start tries again
