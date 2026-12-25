@@ -12,7 +12,7 @@ A person who starts with an empty store meets refusals on ordinary first saves: 
 - A label written as one word counts as a list of one.
 - The inbox view of a new plan collection leaves out finished and cancelled items.
 - Each active currency is a unit of its own quantity, and `€` names the euro. Nothing converts between currencies. The week, the month and the year are units too, and a month or a year does not convert to days.
-- A symbol that is also another unit's name, such as `KGS` or `CUP`, is refused with the names to write.
+- A symbol that is also another unit's name, such as `KGS` or `CUP`, is refused with the names to write, unless the field already declares one of the two units.
 - A vault's own unit stays in force when the pack ships a unit with the same symbol or name. The registry warns of the overlap, and one bad row no longer puts the other units out of force.
 - A replaced line takes the line type that the caller sent as its kind.
 - The first page of an empty store records the reason that it stands alone when the caller gives one, so later edits do not ask again.
@@ -30,4 +30,5 @@ A person who starts with an empty store meets refusals on ordinary first saves: 
 ## Impact
 
 - `relation_review`, `automatic_collection`, `record_memory`, `planning`, the unit vocabulary pack and its registry adapter, registry `remove`, the tool descriptions and the notice of refused saves.
-- No stored row, collection or plan item changes. A vault overlay needs no edit: a unit that shares a symbol or name with a new shipped one keeps working under a warning, and a row under a key that is shipped now is left out alone.
+- No stored row, collection or plan item changes. A vault overlay needs no edit: a unit that shares a symbol or name with a new shipped one keeps working under a warning.
+- A vault unit whose key the pack now ships (`year`, `month`, `week` or a currency's key) loses its meaning: the shipped unit applies, so the vault's own symbol and conversions are gone. A write in the old symbol is refused, unless the shipped unit answers to it too, and the refusal names the shipped symbol. The entry stays in the file, reported as an error, until it is removed. The other vault units are not affected.

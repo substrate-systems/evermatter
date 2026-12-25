@@ -67,9 +67,14 @@ A row of the unit overlay that the registry refuses, a row under a shipped key i
 
 ### Requirement: A symbol that is also another unit's name is refused
 
-A shipped symbol or spelling that is, after folding, a name of another shipped unit or a whole word of one SHALL be refused with `UNIT_AMBIGUOUS` and the key of each unit, and the refusal SHALL say to write the name. Another case of the text SHALL match names alone.
+A shipped symbol or spelling that is, after folding, a name of another shipped unit or a whole word of one SHALL be refused with `UNIT_AMBIGUOUS` and the key of each unit, and the refusal SHALL say to write the name. In a field that declares one of these units, the text SHALL name that unit. Another case of the text SHALL match names alone. A suggestion SHALL NOT give a symbol that would be refused.
 
 #### Scenario: Kilograms or som
 
-- **WHEN** a row writes `{value: 80, unit: KGS}`
+- **WHEN** a new field takes `{value: 80, unit: KGS}`
 - **THEN** the write is refused naming `kilogram` and `som`, and `{value: 80, unit: kgs}` is kilograms
+
+#### Scenario: The field settles the meaning
+
+- **WHEN** `{value: 80, unit: KGS}` is written to a field that declares `kilogram`, and to one that declares `som`
+- **THEN** each field stores `80` in its own unit

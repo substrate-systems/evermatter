@@ -13,4 +13,6 @@
 - [x] 1.11 Read a label written as one string as a list of one.
 - [x] 1.12 Refuse an effective date that the row does not hold before `new_fields` declares anything.
 - [x] 1.13 Leave finished and cancelled items out of the inbox view of a new plan collection.
+- [x] 1.14 Let a field that declares one of two units settle an ambiguous symbol, and suggest no symbol that is refused.
+- [x] 1.15 Tell the call that declares `sensitivity` to rename a column that is no privacy label.
 - [ ] 2.1 Run the scoped tests and the strict specification gate.

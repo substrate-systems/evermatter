@@ -13,7 +13,7 @@
 
 ### Requirement: A labelled row declares the label field
 
-A row that starts a collection with `new_collection` SHALL declare the `sensitivity` array of strings from its own list, and `new_fields` SHALL add that field to a collection that lacks it. The field SHALL NOT count toward the field bound of an automatic collection. A class that the registry does not hold SHALL be refused before a collection is created.
+A row that starts a collection with `new_collection` SHALL declare the `sensitivity` array of strings from its own list, and `new_fields` SHALL add that field to a collection that lacks it. The field SHALL NOT count toward the field bound of an automatic collection. A class that the registry does not hold SHALL be refused before a collection or field is declared, and that refusal SHALL also say to give the column another name if the value is no privacy label.
 
 #### Scenario: The first row of a new collection names a class
 
@@ -28,7 +28,7 @@ A row that starts a collection with `new_collection` SHALL declare the `sensitiv
 #### Scenario: The first row names an unknown class
 
 - **WHEN** `add_record` carries `new_collection` and a class that the registry does not hold
-- **THEN** the write is refused with the registered classes and no collection exists afterwards
+- **THEN** the write is refused with the registered classes and the advice on the column's name, and no collection exists afterwards
 
 ### Requirement: A class written as one string is a list of one
 
