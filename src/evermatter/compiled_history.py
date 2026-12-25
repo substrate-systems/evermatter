@@ -482,6 +482,8 @@ def _admitted_entry(
         if not isinstance(historical_path, str):
             return None
         vault.resolve_under_vault(root, historical_path)
+        if vault.excluded_path(root, historical_path):
+            return None
         if (
             not isinstance(entry.get("actor"), dict)
             or not isinstance(entry.get("affected_units"), list)

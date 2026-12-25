@@ -13163,7 +13163,7 @@ def browse_path_concealment(vault_root: Path, *, undecided: bool = False) -> Cal
         nonlocal basis
         if basis is None:
             basis = release_basis(vault_root, reads_pages=False)
-        if layout.at_former_place(path):
+        if raw_protection.owner_only(path):
             return caller_restricted(vault_root, principal=basis.who)
         if _access_withholds(vault_root, path, basis.who):
             return True

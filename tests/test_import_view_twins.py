@@ -332,6 +332,32 @@ def test_a_run_of_a_hidden_folder_reads_as_a_run_that_does_not_exist(tmp_path: P
     assert _studio(vault, OWNER, "status", run_id=run_id)["phase"] == "selecting"
 
 
+@pytest.mark.parametrize("way", ["rule", "excluded"])
+def test_a_guest_cannot_read_the_record_that_an_import_keeps_of_every_file(way: str, tmp_path: Path) -> None:
+    """The record holds each caption, title, hash and size, so a guest who reads it as a data file sees past their view."""
+    vault = _stage(tmp_path, way, "some")
+    run_id = _studio(vault, OWNER, "start", path=STAGE)["run_id"]
+    _studio(vault, OWNER, "select", run_id=run_id, include=[STAGE])
+    _studio(vault, OWNER, "plan", run_id=run_id)
+    records = {f"{KB}/_Adoption/runs/{run_id}/run.json": "inventory", f"{STAGE}/{import_stage.SERIES_FILE}": None}
+    for path, rows in records.items():
+        assert (vault / path).is_file(), path
+        absent = f"{path[:-5]}-none.json"
+        for command, asked in (
+            ("query_dataset", {"path": path, **({"record_path": rows} if rows else {})}),
+            ("read_memory", {"path": path}),
+            ("transfer_artifact", {"operation": "download", "artifact": path}),
+        ):
+            key = "path" if "path" in asked else "artifact"
+            shown, missing = (json.dumps(_call(vault, GUEST, command, **{**asked, key: name})) for name in (path, absent))
+            assert shown.replace(path, "<record>") == missing.replace(absent, "<record>"), (command, path)
+        folder, _, name = path.rpartition("/")
+        assert name not in json.dumps(_call(vault, GUEST, "browse_memory", path=folder)), path
+    assert run_id not in json.dumps(_call(vault, GUEST, "browse_memory", path=f"{KB}/_Adoption"))
+    rows = _call(vault, OWNER, "query_dataset", path=f"{KB}/_Adoption/runs/{run_id}/run.json", record_path="inventory")
+    assert rows.get("total_rows"), rows
+
+
 def test_a_run_reads_as_one_that_does_not_exist_while_the_rules_cannot_be_read(tmp_path: Path) -> None:
     vault = _stage(tmp_path, "rule", "folder")
     run_id = _studio(vault, OWNER, "start", path=f"{STAGE}/chat")["run_id"]
