@@ -1,0 +1,1373 @@
+{
+  "about": "Invented collections, rows and turns for recall's word lookup inside Records rows. Engine-neutral: any engine that serves the records block must give the expected entries, and no others, in this order. `rows` is the exact list; `first` is only its beginning. `reached` lists the collections that the packet already reached, with the route; `lexical_partial` is a weak one. `pages` gives the page counts: without it every word is uncommon, and null means that the counts cannot be read. Rows of one collection come from one write, in the order given, with the filler after them. `turns` gives the words of a turn that count (a third entry adds stop words), `page_caps` the page bound for a number of pages, `values` the class of a value (text, whether it names the row, class). `rule_cases` test the rules alone: rows with a collection, a number, the last change (1 when left out), a naming value and other values; `times` repeats a row under the next numbers. In a rule case, `focus` is read before the turn, `cut` says that the bounds left something out, and `left_out` names the words, uncommon on pages, that rows hold and no served row does, of a run without spaces one stem. `ordinary` holds messages that ask nothing of the records: once pages often hold the `common` words, no entry may come from words, and with few pages only the collections in `few_pages` may.",
+  "collections": {
+    "gear": {
+      "title": "Workshop gear",
+      "key": ["item"],
+      "fields": {"item": "string", "model": "string", "quantity": "integer", "notes": "string"},
+      "filler": [
+        {
+          "count": 240,
+          "item": "Bracket {n}",
+          "model": "Plain steel {n}",
+          "quantity": 1
+        }
+      ],
+      "rows": [
+        {"item": "Zorblex USB cable", "model": "Zorblex 3.2 blue", "quantity": 1, "notes": "Lent to the van on a trip."},
+        {"item": "Interconnect for the van", "model": "Zorblex, length not known", "quantity": 1},
+        {"item": "Bench lamp", "model": "Halvard L2", "quantity": 2, "notes": "The switch sticks. Ask Quillon about a spare."},
+        {"item": "Puurvasar", "model": "Tarmo 18V", "quantity": 1, "notes": "Hoitakse kuuris."},
+        {"item": "空調機", "model": "Kitakaze", "quantity": 1},
+        {"item": "Café grinder", "model": "Molina", "quantity": 1},
+        {"item": "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch", "model": "V-26800", "quantity": 1},
+        {"item": "冷蔵庫", "model": "Kitakaze", "quantity": 1},
+        {"item": "우산", "model": "파란색", "quantity": 1},
+        {"item": "Sander", "model": "Orbit 5", "quantity": 1, "notes": "Bought from Don Smith"},
+        {"item": "Haven thermostat", "model": "HT-9", "quantity": 1},
+        {"item": "Cork gasket", "model": "G7", "quantity": 1, "notes": "Didn't fit"},
+        {"item": "Aspirateur balai", "model": "Molina 4", "quantity": 1}
+      ]
+    },
+    "loans": {
+      "title": "Tool loans",
+      "key": ["borrowed_on", "tool"],
+      "fields": {"borrowed_on": "date", "tool": "string", "person": "string", "state": "enum:out,back"},
+      "order": "borrowed_on",
+      "rows": [
+        {"borrowed_on": "2026-01-04", "tool": "Tile cutter", "person": "Quillon", "state": "out"},
+        {"borrowed_on": "2026-03-01", "tool": "Ladder", "person": "Maud", "state": "back"},
+        {"borrowed_on": "2026-03-02", "tool": "Ladder", "person": "Maud", "state": "back"},
+        {"borrowed_on": "2026-03-03", "tool": "Ladder", "person": "Maud", "state": "back"},
+        {"borrowed_on": "2026-03-04", "tool": "Ladder", "person": "Maud", "state": "back"},
+        {"borrowed_on": "2026-03-05", "tool": "Ladder", "person": "Maud", "state": "back"},
+        {"borrowed_on": "2026-03-06", "tool": "Ladder", "person": "Maud", "state": "back"}
+      ]
+    },
+    "books": {
+      "title": "Books",
+      "key": ["title"],
+      "fields": {"title": "string", "author": "string", "remarks": "string"},
+      "rows": [
+        {"title": "The Glass Harbor", "author": "Ines Varga", "remarks": "A slow start, but the harbor chapters are the best of the year."},
+        {"title": "Bridges of Tarn", "author": "Oskar Lind", "remarks": "Read on the train between two long meetings in the spring, then again at home."}
+      ]
+    },
+    "parts": {
+      "title": "Hose drawer",
+      "key": ["part"],
+      "fields": {"part": "string", "stock": "integer"},
+      "filler": [
+        {
+          "count": 41,
+          "part": "Kelvo coupling {n}",
+          "stock": 3
+        },
+        {
+          "count": 41,
+          "part": "Rubber hose {n}",
+          "stock": 3
+        }
+      ],
+      "rows": [
+        {"part": "Kelvo hose adapter", "stock": 1}
+      ]
+    },
+    "straps": {
+      "title": "Strap box",
+      "key": ["maker", "code"],
+      "optional_key": true,
+      "fields": {"maker": "string", "code": "string", "label": "string"},
+      "rows": [
+        {"maker": "Acme", "code": "S1", "label": "Plain strap"},
+        {"maker": "Acme", "label": "Nullvexa strap"}
+      ]
+    },
+    "spares": {
+      "title": "Spare list",
+      "key": ["maker", "code"],
+      "fields": {"maker": "string", "code": "string", "label": "string", "measure_1": "string", "measure_2": "string", "measure_3": "string", "measure_4": "string", "measure_5": "string", "measure_6": "string", "measure_7": "string", "measure_8": "string", "measure_9": "string", "measure_10": "string", "measure_11": "string", "measure_12": "string", "measure_13": "string", "measure_14": "string", "measure_15": "string", "measure_16": "string", "measure_17": "string", "measure_18": "string", "place": "string"},
+      "filler": [
+        {
+          "count": 200,
+          "maker": "Acme",
+          "code": "K{n}",
+          "label": "Plain part {n}"
+        }
+      ],
+      "rows": [
+        {"maker": "Acme", "code": "K5000", "label": "Quandrel strap", "measure_1": "plain", "place": "Tamsin", "measure_2": "plain", "measure_3": "plain", "measure_4": "plain", "measure_5": "plain", "measure_6": "plain", "measure_7": "plain", "measure_8": "plain", "measure_9": "plain", "measure_10": "plain", "measure_11": "plain", "measure_12": "plain", "measure_13": "plain", "measure_14": "plain", "measure_15": "plain", "measure_16": "plain", "measure_17": "plain", "measure_18": "plain"}
+      ]
+    }
+  },
+  "ordinary": {
+    "common": ["glass", "harbor", "asked", "spare", "blue"],
+    "turns": [
+      {"turn": "can you check https://example.org/blog/2026/11/glass-harbor-review?ref=mail and tell me if it is worth reading", "few_pages": ["books"]},
+      {"turn": "let's meet at 14:30 on the 3rd, or on the 21st if that does not work"},
+      {"turn": "write a short reply that says I'll be ten minutes late"},
+      {"turn": "what is the difference between a list and a tuple"},
+      {"turn": "I had two coffees and a glass of water this morning", "few_pages": ["books"]},
+      {"turn": "please switch the order of the second and third paragraph"},
+      {"turn": "the meeting went on for too long and nobody read the plan"},
+      {"turn": "he asked about a spare room for the weekend", "few_pages": ["gear"]},
+      {"turn": "remind me again why we chose the blue one", "few_pages": ["gear"]},
+      {"turn": "kas sa saaksid selle lause lühemaks teha?"},
+      {"turn": "tuleta mulle homme kell 9.15 meelde, et ma emale helistaksin"},
+      {"turn": "wie spät ist es, und regnet es morgen um 7 Uhr?"},
+      {"turn": "kannst du den zweiten Absatz bitte kürzer schreiben"},
+      {"turn": "peux-tu relire ce texte et corriger les fautes ?"},
+      {"turn": "c'est la première fois que j'y vais, qu'est-ce que tu en penses"},
+      {"turn": "¿puedes resumir esto en tres frases?"},
+      {"turn": "明日の3時に会議があります。短い返事を書いて"},
+      {"turn": "이 문장을 더 짧게 써 줘"},
+      {"turn": "сделай этот абзац короче, пожалуйста"},
+      {"turn": "bu cümleyi daha kısa yazar mısın?"},
+      {"turn": "12:45"},
+      {"turn": "www.example.com/a/b?c=d"},
+      {"turn": "thanks, that is the best one yet"},
+      {"turn": "where did the time go this spring"},
+      {"turn": "I read it on the train and then again at home"}
+    ]
+  },
+  "cases": [
+    {
+      "id": "brand-in-row-name",
+      "why": "The commonest miss: only a row holds the name.",
+      "turn": "do i already own a zorblex cable?",
+      "expect": {
+        "gear": {"rows": [ "Zorblex USB cable", "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch", "Interconnect for the van" ]}
+      }
+    },
+    {
+      "id": "both-rows-of-a-brand",
+      "why": "The brand stands in a name in one row and in the model field of another. Both answer the question.",
+      "turn": "which Zorblex things do I have?",
+      "expect": {
+        "gear": {"rows": [ "Interconnect for the van", "Zorblex USB cable" ]}
+      }
+    },
+    {
+      "id": "plural-and-lower-case",
+      "why": "People type plurals. Stems must meet.",
+      "turn": "where are my zorblex cables",
+      "expect": {
+        "gear": {"rows": [ "Zorblex USB cable", "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch", "Interconnect for the van" ]}
+      }
+    },
+    {
+      "id": "model-only-name",
+      "why": "The name stands only in a field that is not the key. One distinctive word in a short field that is no free note must be enough.",
+      "turn": "what did I pay for the Halvard?",
+      "expect": {
+        "gear": {"rows": [ "Bench lamp" ]}
+      }
+    },
+    {
+      "id": "named-large-list-without-a-date",
+      "why": "The list is reached by its title, holds more rows than the scan bound and has no date.",
+      "turn": "Is there a Zorblex in the Workshop gear?",
+      "reached": {"gear": "exact_alias"},
+      "expect": {
+        "gear": {"rows": [ "Interconnect for the van", "Zorblex USB cable" ]}
+      }
+    },
+    {
+      "id": "oldest-row-first",
+      "why": "The person's name stands only in the oldest row of a dated list.",
+      "turn": "Tool loans: did Quillon bring it back?",
+      "reached": {"loans": "exact_alias"},
+      "expect": {
+        "loans": {"first": [ "2026-01-04 · Tile cutter" ], "then_newest": true}
+      }
+    },
+    {
+      "id": "estonian",
+      "why": "A name in another language, typed with a case ending that the stemmer does not remove, together with the exact brand.",
+      "turn": "kus mu Tarmo puurvasar on?",
+      "expect": {
+        "gear": {"rows": [ "Puurvasar" ]}
+      }
+    },
+    {
+      "id": "unspaced-script",
+      "why": "Japanese has no spaces between words.",
+      "turn": "空調機はどこ？",
+      "expect": {
+        "gear": {"rows": [ "空調機" ]}
+      }
+    },
+    {
+      "id": "accents-left-out",
+      "why": "People type without accents.",
+      "turn": "is the cafe grinder still fine?",
+      "expect": {
+        "gear": {"rows": [ "Café grinder" ]}
+      }
+    },
+    {
+      "id": "word-in-many-rows",
+      "why": "A word that most rows hold says nothing about which row is meant.",
+      "turn": "I need a bracket",
+      "expect": {}
+    },
+    {
+      "id": "chance-word-in-a-note",
+      "why": "One rare word that stands only in a long remark does not make the row the subject.",
+      "turn": "the train was late again today",
+      "expect": {}
+    },
+    {
+      "id": "ordinary-turn",
+      "why": "A turn that names nothing in Records reaches no collection.",
+      "turn": "can you make that paragraph shorter and a bit friendlier?",
+      "expect": {}
+    },
+    {
+      "id": "long-product-name",
+      "why": "A shop's product name is long, and it is the row's key.",
+      "turn": "do I own a Vantorre charger?",
+      "expect": {
+        "gear": {"rows": [ "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch" ]}
+      }
+    },
+    {
+      "id": "common-word-in-a-short-note",
+      "why": "One word shared with a remark of a few words is chance.",
+      "turn": "help me plan a trip to the coast",
+      "expect": {}
+    },
+    {
+      "id": "sentence-in-an-unspaced-script",
+      "why": "The name is a small part of the sentence.",
+      "turn": "冷蔵庫の保証書はどこにありますか",
+      "expect": {
+        "gear": {"rows": [ "冷蔵庫" ]}
+      }
+    },
+    {
+      "id": "korean-two-characters",
+      "why": "Two characters are a whole word in Korean.",
+      "turn": "내 우산 어디 있어?",
+      "expect": {
+        "gear": {"rows": [ "우산" ]}
+      }
+    },
+    {
+      "id": "contraction",
+      "why": "A contraction must not look for the letters before its apostrophe.",
+      "turn": "I don't want to talk about it",
+      "expect": {}
+    },
+    {
+      "id": "one-stem-twice",
+      "why": "Two forms of one word are one word, not a pair.",
+      "turn": "is one bracket enough or do I need two brackets",
+      "expect": {}
+    },
+    {
+      "id": "weak-route-and-words",
+      "why": "A weak route gives no rows by itself. Words then bring matching rows only.",
+      "turn": "gear: where is the zorblex cable?",
+      "reached": {"gear": "lexical_partial"},
+      "expect": {
+        "gear": {"rows": [ "Zorblex USB cable", "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch", "Interconnect for the van" ]}
+      }
+    },
+    {
+      "id": "elided-article",
+      "why": "An article joined by an apostrophe must not hide the noun.",
+      "turn": "où est l'interconnect ?",
+      "expect": {
+        "gear": {"rows": [ "Interconnect for the van" ]}
+      }
+    },
+    {
+      "id": "case-ending-after-an-apostrophe",
+      "why": "Some languages join a case ending to a name with an apostrophe.",
+      "turn": "Halvard'in lambasi nerede?",
+      "expect": {
+        "gear": {"rows": [ "Bench lamp" ]}
+      }
+    },
+    {
+      "id": "pair-in-a-phrase",
+      "why": "One word of the pair is distinctive and stands only in a remark. The pair still reaches the row.",
+      "turn": "is the Quillon spare here yet?",
+      "expect": {
+        "gear": {"rows": [ "Bench lamp" ]},
+        "loans": {"rows": [ "2026-01-04 · Tile cutter" ]}
+      }
+    },
+    {
+      "id": "contraction-that-leaves-a-name",
+      "why": "The letters before \"n't\" spell a name in a row. The person did not say it.",
+      "turn": "I haven't decided what to cook",
+      "expect": {}
+    },
+    {
+      "id": "contraction-in-a-short-remark",
+      "why": "The same contraction stands in a row.",
+      "turn": "I didn't sleep well",
+      "expect": {}
+    },
+    {
+      "id": "hyphen-and-apostrophe",
+      "why": "Hyphens split first, then apostrophes.",
+      "turn": "où est l'aspirateur-balai ?",
+      "expect": {
+        "gear": {"rows": [ "Aspirateur balai" ]}
+      }
+    },
+    {
+      "id": "two-common-words-together",
+      "why": "Too many rows hold each word. One row holds both.",
+      "turn": "do I have a kelvo hose",
+      "expect": {
+        "parts": {"rows": [ "Kelvo hose adapter" ]}
+      }
+    },
+    {
+      "id": "two-common-words-in-a-named-list",
+      "why": "Naming the list must not find less.",
+      "turn": "is there a kelvo hose in Hose drawer",
+      "reached": {"parts": "exact_alias"},
+      "expect": {
+        "parts": {"first": [ "Kelvo hose adapter" ]}
+      }
+    },
+    {
+      "id": "word-on-a-few-pages",
+      "why": "A person writes about what they own, so a few pages hold the word too.",
+      "turn": "do I own a zorblex?",
+      "pages": {
+        "total": 500,
+        "words": {"zorblex": 20}
+      },
+      "expect": {
+        "gear": {"rows": [ "Interconnect for the van", "Zorblex USB cable" ]}
+      }
+    },
+    {
+      "id": "word-on-too-many-pages",
+      "why": "One page more than the bound.",
+      "turn": "do I own a zorblex?",
+      "pages": {
+        "total": 500,
+        "words": {"zorblex": 21}
+      },
+      "expect": {}
+    },
+    {
+      "id": "common-word-in-a-named-list",
+      "why": "In a list that the turn names, the page count of a word does not matter.",
+      "turn": "Workshop gear: do I own a zorblex?",
+      "reached": {"gear": "exact_alias"},
+      "pages": {
+        "total": 500,
+        "words": {"zorblex": 21}
+      },
+      "expect": {
+        "gear": {"rows": [ "Interconnect for the van", "Zorblex USB cable" ]}
+      }
+    },
+    {
+      "id": "page-counts-unreadable",
+      "why": "Without page counts only a list that the turn names is looked at.",
+      "turn": "do I own a zorblex?",
+      "pages": null,
+      "expect": {}
+    }
+  ],
+  "turns": [
+    [
+      "I haven't, didn't, wouldn't, can't and don't",
+      []
+    ],
+    [
+      "I haven’t seen it",
+      ["seen"]
+    ],
+    [
+      "Zorblex's cable",
+      ["zorblex", "cable"]
+    ],
+    [
+      "Zorblex'in Halvard'i",
+      ["zorblex", "halvard"]
+    ],
+    [
+      "two tests, another test",
+      ["two", "tests", "another"]
+    ],
+    [
+      "the 26800 and the",
+      []
+    ],
+    [
+      "내 우산",
+      ["우산"]
+    ],
+    [
+      "LG TV",
+      []
+    ],
+    [
+      "l'imprimante de l'aspirateur-balai",
+      ["imprimante", "aspirateur", "balai"]
+    ],
+    [
+      "O'Brien",
+      ["brien"]
+    ],
+    [
+      "dov'è il manico dell'ombrello",
+      ["manico", "ombrello"]
+    ],
+    [
+      "I haven´t and didn`t",
+      []
+    ],
+    [
+      "Qur'an",
+      []
+    ],
+    [
+      "Kim's Mia's",
+      ["kim", "mia"]
+    ],
+    [
+      "state-of-the-art",
+      ["state", "art"]
+    ],
+    [
+      "十二月",
+      ["十二月"]
+    ],
+    [
+      "空調機はどこ 空調機の保証書は",
+      ["空調機はどこ", "空調機の保証書は"]
+    ],
+    [
+      "空調機はどこ 空調機",
+      ["空調機はどこ"]
+    ],
+    [
+      "café or cafe",
+      ["café"]
+    ],
+    [
+      "cafe or café",
+      ["cafe"]
+    ],
+    [
+      "42115 ٤٢",
+      []
+    ],
+    [
+      "l'aube",
+      ["aube"]
+    ],
+    [
+      "quell'acqua",
+      ["acqua"]
+    ],
+    [
+      "十二",
+      ["十二"]
+    ],
+    [
+      "la casa-grande de Maria",
+      ["maria"],
+      ["la", "casa-grande"]
+    ],
+    [
+      "C盘满了怎么办",
+      ["盘满了怎么办"]
+    ],
+    [
+      "waaq wabq wacq wadq waeq wafq wagq wahq waiq wajq wakq walq wamq wanq waoq wapq waqq warq wasq watq wauq wavq wawq waxq wayq wazq wbaq wbbq wbcq wbdq wbeq wbfq wbgq wbhq wbiq wbjq wbkq wblq wbmq wbnq wboq wbpq wbqq wbrq wbsq wbtq wbuq wbvq wbwq wbxq wbyq wbzq wcaq wcbq wccq wcdq wceq wcfq wcgq wchq wciq wcjq wckq wclq wcmq wcnq wcoq wcpq wcqq wcrq wcsq wctq wcuq wcvq wcwq wcxq wcyq wczq wdaq wdbq",
+      ["waaq", "wabq", "wacq", "wadq", "waeq", "wafq", "wagq", "wahq", "waiq", "wajq", "wakq", "walq", "wamq", "wanq", "waoq", "wapq", "waqq", "warq", "wasq", "watq", "wauq", "wavq", "wawq", "waxq", "wayq", "wazq", "wbaq", "wbbq", "wbcq", "wbdq", "wbeq", "wbfq", "wbgq", "wbhq", "wbiq", "wbjq", "wbkq", "wblq", "wbmq", "wbnq", "wboq", "wbpq", "wbqq", "wbrq", "wbsq", "wbtq", "wbuq", "wbvq", "wbwq", "wbxq", "wbyq", "wbzq", "wcaq", "wcbq", "wccq", "wcdq", "wceq", "wcfq", "wcgq", "wchq", "wciq", "wcjq", "wckq", "wclq"]
+    ],
+    [
+      "12月25日に何をする",
+      ["日に何をする"]
+    ],
+    [
+      "我的Zorblex线在哪里",
+      ["我的", "zorblex", "线在哪里"]
+    ],
+    [
+      "iOSアプリ",
+      ["ios", "アプリ"]
+    ],
+    [
+      "haven‘t",
+      []
+    ],
+    [
+      "Sony'lerin nerede",
+      ["lerin", "nerede"]
+    ],
+    [
+      "да где он",
+      ["где"]
+    ],
+    [
+      "Größe XL",
+      ["grösse"]
+    ],
+    [
+      "WH-1000XM4",
+      ["1000xm4"]
+    ],
+    [
+      "wi-fi and hi-fi",
+      []
+    ],
+    [
+      "葛󠄀城",
+      []
+    ]
+  ],
+  "values": [
+    ["one two three four", false, "label"],
+    ["one two three four five", false, "phrase"],
+    ["one two three four five six seven eight nine", false, null],
+    ["one two three four five six seven eight nine", true, "name"],
+    ["word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word", true, null],
+    ["空調機", false, "label"],
+    ["空調機は去年の夏に買ったが保証書がまだ見つからないので店に電話する", false, null],
+    ["", true, null],
+    ["word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word", true, "name"],
+    ["word word word word word word word word word word word word word word word word word word word word", true, "name"],
+    ["one two three four five six seven eight", false, "phrase"],
+    ["空調機の保証書と説明書", false, "label"],
+    ["空調機の保証書と説明書です", false, "phrase"],
+    ["26800", false, "label"],
+    ["Halvard's old bench lamp", false, "phrase"]
+  ],
+  "rule_cases": [
+    {
+      "id": "rows-at-the-bound",
+      "why": "25 rows may hold a distinctive word.",
+      "turn": "zorblex",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "times": 25}
+      ],
+      "expect": {"a": [ 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 ]}
+    },
+    {
+      "id": "rows-over-the-bound",
+      "why": "26 rows may not.",
+      "turn": "zorblex",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "times": 26}
+      ],
+      "left_out": ["zorblex"],
+      "expect": {}
+    },
+    {
+      "id": "three-words-over-the-bound",
+      "why": "At most two words are named, the first ones of the turn, and two forms of one word are one word.",
+      "turn": "zorblex zorblexes kelvo hose",
+      "rows": [
+        {
+          "in": "a",
+          "id": 1,
+          "name": "Zorblex",
+          "times": 26
+        },
+        {
+          "in": "b",
+          "id": 1,
+          "name": "Kelvo",
+          "times": 26
+        },
+        {
+          "in": "c",
+          "id": 1,
+          "name": "Hose",
+          "times": 26
+        }
+      ],
+      "left_out": ["zorblex", "kelvo", "hose"],
+      "left_in": {"zorblex": {"a": 26}, "kelvo": {"b": 26}, "hose": {"c": 26}},
+      "expect": {}
+    },
+    {
+      "id": "word-over-the-bound-in-a-row-that-is-served",
+      "why": "A served row holds the word, so nothing is denied.",
+      "turn": "kelvo mirdan",
+      "rows": [
+        {
+          "in": "a",
+          "id": 1,
+          "name": "Kelvo mirdan"
+        },
+        {
+          "in": "a",
+          "id": 100,
+          "name": "Kelvo tap",
+          "times": 30
+        }
+      ],
+      "expect": {
+        "a": [
+          1
+        ]
+      }
+    },
+    {
+      "id": "collections-over-the-bound",
+      "why": "A word in three collections is common.",
+      "turn": "zorblex",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"},
+        {"in": "b", "id": 1, "name": "Zorblex"},
+        {"in": "c", "id": 1, "name": "Zorblex"}
+      ],
+      "left_out": ["zorblex"],
+      "left_in": {"zorblex": {"a": 1, "b": 1, "c": 1}},
+      "expect": {}
+    },
+    {
+      "id": "pair-at-the-bound",
+      "why": "Too many rows hold each word, 25 hold both.",
+      "turn": "kelvo hose",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Kelvo hose", "times": 25},
+        {"in": "a", "id": 100, "name": "Kelvo tap", "times": 5},
+        {"in": "a", "id": 200, "name": "Hose clip", "times": 5}
+      ],
+      "expect": {"a": [ 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 ]}
+    },
+    {
+      "id": "pair-over-the-bound",
+      "why": "26 rows hold both.",
+      "turn": "kelvo hose",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Kelvo hose", "times": 26}
+      ],
+      "left_out": ["kelvo", "hose"],
+      "expect": {}
+    },
+    {
+      "id": "pair-in-two-values",
+      "why": "The words of a pair stand in one value, not in two.",
+      "turn": "kelvo hose",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Kelvo tap", "other": [ "Rubber hose" ]},
+        {"in": "a", "id": 100, "name": "Kelvo tap", "times": 30},
+        {"in": "a", "id": 200, "name": "Hose clip", "times": 30}
+      ],
+      "left_out": ["kelvo", "hose"],
+      "expect": {}
+    },
+    {
+      "id": "pair-with-a-word-that-pages-hold",
+      "why": "Both words of a pair are uncommon on pages.",
+      "turn": "kelvo hose",
+      "pages": {
+        "total": 500,
+        "words": {"hose": 21}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "Kelvo hose"},
+        {"in": "a", "id": 100, "name": "Kelvo tap", "times": 30},
+        {"in": "a", "id": 200, "name": "Hose clip", "times": 30}
+      ],
+      "left_out": ["kelvo"],
+      "expect": {}
+    },
+    {
+      "id": "pair-across-collections",
+      "why": "A pair has no bound on collections.",
+      "turn": "kelvo hose",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Kelvo hose"},
+        {"in": "b", "id": 1, "name": "Kelvo hose"},
+        {"in": "c", "id": 100, "name": "Kelvo tap"},
+        {"in": "d", "id": 100, "name": "Kelvo tap"},
+        {"in": "c", "id": 200, "name": "Hose clip"},
+        {"in": "d", "id": 200, "name": "Hose clip"}
+      ],
+      "expect": {"a": [ 1 ], "b": [ 1 ]}
+    },
+    {
+      "id": "three-collections-by-words",
+      "why": "Words alone bring at most two collections, and the rest are counted.",
+      "turn": "zorblex halvard mirdan",
+      "omitted": 1,
+      "rows": [
+        {"in": "c", "id": 1, "name": "Zorblex"},
+        {"in": "b", "id": 1, "name": "Halvard"},
+        {"in": "a", "id": 1, "name": "Mirdan"}
+      ],
+      "left_out": ["zorblex"],
+      "left_in": {"zorblex": {"c": 1}},
+      "expect": {"a": [ 1 ], "b": [ 1 ]}
+    },
+    {
+      "id": "collections-by-their-best-row",
+      "why": "The collection whose best row holds more words comes first.",
+      "turn": "zorblex halvard",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"},
+        {"in": "b", "id": 1, "name": "Zorblex Halvard"}
+      ],
+      "expect": {"b": [ 1 ], "a": [ 1 ]}
+    },
+    {
+      "id": "collections-by-the-newest-change",
+      "why": "At equal words the newest change comes first, not the name.",
+      "turn": "zorblex halvard",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "changed": 1},
+        {"in": "b", "id": 1, "name": "Halvard", "changed": 2}
+      ],
+      "expect": {"b": [ 1 ], "a": [ 1 ]}
+    },
+    {
+      "id": "rows-by-the-newest-change",
+      "why": "At equal words the row changed last comes first, then the higher number.",
+      "turn": "zorblex",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "changed": 5},
+        {"in": "a", "id": 2, "name": "Zorblex", "changed": 1},
+        {"in": "a", "id": 3, "name": "Zorblex", "changed": 1}
+      ],
+      "expect": {"a": [ 1, 3, 2 ]}
+    },
+    {
+      "id": "words-in-several-values",
+      "why": "Words count over all values of a row.",
+      "turn": "zorblex halvard",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex Zorblex", "changed": 9},
+        {"in": "a", "id": 2, "name": "Zorblex", "other": [ "Halvard" ]}
+      ],
+      "expect": {"a": [ 2, 1 ]}
+    },
+    {
+      "id": "named-list-keeps-the-right-row-first",
+      "why": "Three common words in a remark must not rank above the row that is asked for.",
+      "turn": "is the halvard still new, or do I need a spare part",
+      "named": ["a"],
+      "pages": {
+        "total": 500,
+        "words": {"spare": 90, "part": 90, "new": 90, "still": 90}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "Halvard lamp"},
+        {"in": "a", "id": 10, "name": "Box", "other": [ "Spare part, still new, never opened" ], "times": 6}
+      ],
+      "expect": {"a": [ 1, 15, 14, 13, 12, 11, 10 ]}
+    },
+    {
+      "id": "the-same-turn-without-the-name",
+      "why": "Only the lamp.",
+      "turn": "is the halvard still new, or do I need a spare part",
+      "pages": {
+        "total": 500,
+        "words": {"spare": 90, "part": 90, "new": 90, "still": 90}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "Halvard lamp"},
+        {"in": "a", "id": 10, "name": "Box", "other": [ "Spare part, still new, never opened" ], "times": 6}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "named-list-with-a-word-common-elsewhere",
+      "why": "Rows of other collections do not count in a list that the turn names.",
+      "turn": "zorblex",
+      "named": ["a"],
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"},
+        {"in": "b", "id": 1, "name": "Zorblex", "times": 40}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "named-list-over-the-bound",
+      "why": "26 rows of the list itself hold the word.",
+      "turn": "zorblex",
+      "named": ["a"],
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "times": 26}
+      ],
+      "left_out": ["zorblex"],
+      "expect": {}
+    },
+    {
+      "id": "named-list-remark",
+      "why": "In a list that the turn names, one word in a remark is enough.",
+      "turn": "quillon",
+      "named": ["a"],
+      "rows": [
+        {"in": "a", "id": 1, "name": "Lamp", "other": [ "Ask Quillon about a spare one" ]}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "remark-elsewhere",
+      "why": "In any other list it is not.",
+      "turn": "quillon",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Lamp", "other": [ "Ask Quillon about a spare one" ]}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "named-list-first",
+      "why": "The list that the turn names comes before the one that words reach, however well that matches.",
+      "turn": "zorblex halvard",
+      "named": ["b"],
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex Halvard"},
+        {"in": "b", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {"b": [ 1 ], "a": [ 1 ]}
+    },
+    {
+      "id": "run-half-shared",
+      "why": "Exactly half of the shorter run is not enough.",
+      "turn": "蔵庫鍵",
+      "rows": [
+        {"in": "a", "id": 1, "name": "蔵庫番"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "run-more-than-half",
+      "why": "Two of three pairs of characters are.",
+      "turn": "冷蔵庫番地台",
+      "words": {
+        "a": {"1": [ "冷蔵庫" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫鍵"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-common-beside-rare",
+      "why": "A common name in the sentence does not hide a rare one, and the reply names the part that matched.",
+      "turn": "冷蔵庫と空調機はどこ",
+      "words": {
+        "a": {"100": [ "空調機" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫", "times": 60},
+        {"in": "a", "id": 100, "name": "空調機"}
+      ],
+      "left_out": ["冷蔵"],
+      "expect": {"a": [ 100 ]}
+    },
+    {
+      "id": "run-with-a-common-part",
+      "why": "Many rows hold the first two characters. The rest is rare.",
+      "turn": "我的空调遥控器在哪里",
+      "words": {
+        "a": {"300": [ "空调遥控器" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "空调", "times": 210},
+        {"in": "a", "id": 300, "name": "空调遥控器"}
+      ],
+      "expect": {"a": [ 300 ]}
+    },
+    {
+      "id": "run-common-on-pages",
+      "why": "Every shared pair of characters is common on pages.",
+      "turn": "空調機はどこ",
+      "pages": {
+        "total": 500,
+        "words": {"空調": 21, "調機": 21}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "空調機"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "run-partly-common-on-pages",
+      "why": "One shared pair is uncommon.",
+      "turn": "空調機はどこ",
+      "pages": {
+        "total": 500,
+        "words": {"空調": 21}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "空調機"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-remark",
+      "why": "A remark in an unspaced script is a remark.",
+      "turn": "保証書はどこ",
+      "rows": [
+        {"in": "a", "id": 1, "name": "箱", "other": [ "保証書類説明書類電話番号台帳" ]}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "one-name-said-twice",
+      "why": "A name that is said twice is one word, so the newer row stays first.",
+      "turn": "zorblex zorblexes halvard",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "changed": 1},
+        {"in": "a", "id": 2, "name": "Halvard", "changed": 2}
+      ],
+      "expect": {"a": [ 2, 1 ]}
+    },
+    {
+      "id": "single-letter-in-a-run",
+      "why": "A single letter beside another script is no name.",
+      "turn": "C盘满了怎么办",
+      "rows": [
+        {"in": "a", "id": 1, "name": "USB-C cable"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "run-grammar-in-the-turn",
+      "why": "Pairs that only carry Japanese grammar are not looked up beside a name.",
+      "turn": "空調機はどこ",
+      "rows": [
+        {"in": "a", "id": 1, "name": "はどこ"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "run-grammar-in-the-row",
+      "why": "They do not count towards the length of a row's run either.",
+      "turn": "冷蔵庫番地",
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫の保証"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-short-in-the-turn",
+      "why": "The turn's run may be the shorter one.",
+      "turn": "空調",
+      "rows": [
+        {"in": "a", "id": 1, "name": "空調機台番"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "pair-whose-first-word-pages-hold",
+      "why": "The same for the first word of the pair.",
+      "turn": "kelvo hose",
+      "pages": {
+        "total": 500,
+        "words": {"kelvo": 21}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "Kelvo hose"},
+        {"in": "a", "id": 100, "name": "Kelvo tap", "times": 30},
+        {"in": "a", "id": 200, "name": "Hose clip", "times": 30}
+      ],
+      "left_out": ["hose"],
+      "expect": {}
+    },
+    {
+      "id": "named-list-at-the-bound",
+      "why": "25 rows of the list hold a word that many pages hold.",
+      "turn": "zorblex",
+      "named": ["a"],
+      "pages": {
+        "total": 500,
+        "words": {"zorblex": 21}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "times": 25}
+      ],
+      "expect": {"a": [ 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 ]}
+    },
+    {
+      "id": "collections-tie-by-name",
+      "why": "At equal words and changes the name decides, not the row number.",
+      "turn": "zorblex halvard",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"},
+        {"in": "b", "id": 2, "name": "Halvard"}
+      ],
+      "expect": {"a": [ 1 ], "b": [ 2 ]}
+    },
+    {
+      "id": "long-run-is-cut",
+      "why": "Of one long run, the first 256 pairs of characters count, and the rules say that they left some out.",
+      "turn": "怀怇怎怕怜怣怪怱怸怿恆恍恔恛恢恩恰恷恾悅悌悓悚悡您悯悶悽惄惋惒惙惠惧惮惵惼愃愊愑愘感愦愭愴愻慂慉慐慗慞慥慬慳慺憁憈憏憖憝憤憫憲憹懀懇懎懕懜懣懪懱懸懿戆戍戔戛戢戩戰户戾扅扌打扚扡扨扯扶扽抄抋抒抙抠抧抮抵押拃拊拑拘拟拦拭拴拻挂按挐挗挞挥挬挳挺捁捈捏捖捝捤捫捲捹掀掇掎掕掜掣措掱掸掿揆揍揔換揢揩揰揷揾搅搌搓搚搡搨搯搶搽摄摋摒摙摠摧摮摵摼撃撊撑撘撟撦播撴撻擂擉擐擗擞擥擬擳擺攁攈攏攖攝攤攫攲改敀敇敎敕敜散敪敱數敿斆斍斔斛斢斩新斷斾旅旌旓旚旡旨旯时旽昄昋昒昙映昧昮昵昼晃晊晑晘晟晦晭晴晻暂暉暐暗暞暥暬暳暺曁曈曏曖曝曤曫曲曹最朇",
+      "cut": true,
+      "rows": [
+        {"in": "a", "id": 1, "name": "曹最"},
+        {"in": "a", "id": 2, "name": "最朇"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "long-run-in-full",
+      "why": "256 pairs are no cut.",
+      "turn": "怀怇怎怕怜怣怪怱怸怿恆恍恔恛恢恩恰恷恾悅悌悓悚悡您悯悶悽惄惋惒惙惠惧惮惵惼愃愊愑愘感愦愭愴愻慂慉慐慗慞慥慬慳慺憁憈憏憖憝憤憫憲憹懀懇懎懕懜懣懪懱懸懿戆戍戔戛戢戩戰户戾扅扌打扚扡扨扯扶扽抄抋抒抙抠抧抮抵押拃拊拑拘拟拦拭拴拻挂按挐挗挞挥挬挳挺捁捈捏捖捝捤捫捲捹掀掇掎掕掜掣措掱掸掿揆揍揔換揢揩揰揷揾搅搌搓搚搡搨搯搶搽摄摋摒摙摠摧摮摵摼撃撊撑撘撟撦播撴撻擂擉擐擗擞擥擬擳擺攁攈攏攖攝攤攫攲改敀敇敎敕敜散敪敱數敿斆斍斔斛斢斩新斷斾旅旌旓旚旡旨旯时旽昄昋昒昙映昧昮昵昼晃晊晑晘晟晦晭晴晻暂暉暐暗暞暥暬暳暺曁曈曏曖曝曤曫曲曹最",
+      "rows": [
+        {"in": "a", "id": 1, "name": "曹最"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "stems-over-several-words",
+      "why": "The bound counts the stems of all words together.",
+      "turn": "怀怇怎怕怜怣怪怱怸怿恆恍恔恛恢恩恰恷恾悅悌悓悚悡您悯悶悽惄惋惒惙惠惧惮惵惼愃愊愑愘感愦愭愴愻慂慉慐慗慞慥慬慳慺憁憈憏憖憝憤憫憲憹懀懇懎懕懜懣懪懱懸懿戆戍戔戛戢戩戰户戾扅扌打扚扡扨扯扶扽抄抋抒抙抠抧抮抵押拃拊拑拘拟拦拭拴拻挂按挐挗挞挥挬挳挺捁捈捏捖捝捤捫捲捹掀掇掎掕掜掣措掱掸掿揆揍揔換揢揩揰揷揾搅搌搓搚搡搨搯搶搽摄摋摒摙摠摧摮摵摼撃撊撑撘撟撦播撴撻擂擉擐擗擞擥擬擳擺攁攈攏攖攝攤攫攲改敀敇敎敕敜散敪敱 數敿斆斍斔斛斢斩新斷斾旅旌旓旚旡旨旯时旽昄昋昒昙映昧昮昵昼晃晊晑晘晟晦晭晴晻暂暉暐暗暞暥暬暳暺曁曈曏曖曝曤曫曲曹最朇 zorblex",
+      "cut": true,
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "long-turn-is-cut",
+      "why": "The 65th word is left out, and the rules say so.",
+      "turn": "waaq wabq wacq wadq waeq wafq wagq wahq waiq wajq wakq walq wamq wanq waoq wapq waqq warq wasq watq wauq wavq wawq waxq wayq wazq wbaq wbbq wbcq wbdq wbeq wbfq wbgq wbhq wbiq wbjq wbkq wblq wbmq wbnq wboq wbpq wbqq wbrq wbsq wbtq wbuq wbvq wbwq wbxq wbyq wbzq wcaq wcbq wccq wcdq wceq wcfq wcgq wchq wciq wcjq wckq wclq zorblex",
+      "cut": true,
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "focus-before-a-long-turn",
+      "why": "What the caller names as the focus is read first.",
+      "turn": "waaq wabq wacq wadq waeq wafq wagq wahq waiq wajq wakq walq wamq wanq waoq wapq waqq warq wasq watq wauq wavq wawq waxq wayq wazq wbaq wbbq wbcq wbdq wbeq wbfq wbgq wbhq wbiq wbjq wbkq wblq wbmq wbnq wboq wbpq wbqq wbrq wbsq wbtq wbuq wbvq wbwq wbxq wbyq wbzq wcaq wcbq wccq wcdq wceq wcfq wcgq wchq wciq wcjq wckq wclq wcmq wcnq wcoq wcpq wcqq wcrq",
+      "focus": "Zorblex cable",
+      "cut": true,
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-in-two-parts",
+      "why": "Each part of the value holds a piece of the sentence. The common part comes first.",
+      "turn": "空调遥控器在哪里",
+      "words": {
+        "a": {"100": [ "遥控器" ], "101": [ "遥控器" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "空调", "times": 60},
+        {"in": "a", "id": 100, "name": "空调（遥控器）"},
+        {"in": "a", "id": 101, "name": "遥控器（空调）"}
+      ],
+      "expect": {"a": [ 101, 100 ]}
+    },
+    {
+      "id": "run-number-in-a-sentence",
+      "why": "A bare number inside a sentence is a bare number.",
+      "turn": "12月25日に何をする",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Size 12 boots"},
+        {"in": "a", "id": 2, "name": "Lamp 25"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "run-brand-in-a-sentence",
+      "why": "A brand in capital letters inside a sentence is a word of its own, and the reply names it alone.",
+      "turn": "我的Zorblex线在哪里",
+      "words": {
+        "a": {"1": [ "zorblex" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex USB cable"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-in-thai",
+      "why": "The reply names the part of the sentence.",
+      "turn": "กระเป๋าของฉันอยู่ที่ไหน",
+      "words": {
+        "a": {"1": [ "กระเป๋า" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "กระเป๋า"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-name-said-twice",
+      "why": "A second sentence with the same name does not hide the row, and the name counts once.",
+      "turn": "冷蔵庫の保証書はどこ 冷蔵庫はどこで買った",
+      "words": {
+        "a": {"1": [ "冷蔵庫" ], "2": [ "冷蔵庫" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫三菱製大型"},
+        {"in": "a", "id": 2, "name": "冷蔵庫"}
+      ],
+      "expect": {"a": [ 2, 1 ]}
+    },
+    {
+      "id": "run-name-said-twice-is-no-pair",
+      "why": "The same name in two sentences is no pair.",
+      "turn": "冷蔵庫はどこ 冷蔵庫の保証書は",
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫"},
+        {"in": "b", "id": 100, "name": "冷蔵庫"},
+        {"in": "c", "id": 200, "name": "冷蔵庫"}
+      ],
+      "left_out": ["冷蔵"],
+      "expect": {}
+    },
+    {
+      "id": "run-common-pairs-in-other-rows",
+      "why": "Rows that share a pair of characters but not the word count against that pair.",
+      "turn": "空調機はどこ",
+      "rows": [
+        {"in": "a", "id": 1, "name": "空調機"},
+        {"in": "a", "id": 100, "name": "空調整理台帳番号", "times": 26},
+        {"in": "a", "id": 200, "name": "調機械工具店台帳", "times": 26}
+      ],
+      "left_out": ["空調"],
+      "expect": {}
+    },
+    {
+      "id": "second-value-finds-the-row",
+      "why": "The first value holds only a common word. The second one names the thing.",
+      "turn": "zorblex cable",
+      "words": {
+        "a": {"1": [ "zorblex", "cable" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "Cable", "other": [ "Zorblex" ]},
+        {"in": "a", "id": 100, "name": "Cable", "times": 40}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "one-word-in-two-values",
+      "why": "A word counts once, however many values hold it.",
+      "turn": "zorblex halvard",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "other": [ "Zorblex 3" ], "changed": 1},
+        {"in": "a", "id": 2, "name": "Halvard", "changed": 2}
+      ],
+      "expect": {"a": [ 2, 1 ]}
+    },
+    {
+      "id": "accent-left-out",
+      "why": "People type without accents.",
+      "turn": "cafe",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Café"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "pair-of-the-first-and-third-word",
+      "why": "The words of a pair need not stand side by side.",
+      "turn": "kelvo mirdan hose",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Kelvo hose"},
+        {"in": "a", "id": 100, "name": "Kelvo tap", "times": 30},
+        {"in": "a", "id": 200, "name": "Hose clip", "times": 30}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "two-named-lists",
+      "why": "Named lists keep the order in which they were reached.",
+      "turn": "zorblex",
+      "named": ["c", "a"],
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"},
+        {"in": "b", "id": 1, "name": "Zorblex"},
+        {"in": "c", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {"c": [ 1 ], "a": [ 1 ]}
+    },
+    {
+      "id": "named-list-beside-three-by-words",
+      "why": "A named list takes no place from the two that words may bring.",
+      "turn": "zorblex halvard mirdan kelvo",
+      "named": ["d"],
+      "omitted": 1,
+      "rows": [
+        {"in": "d", "id": 1, "name": "Zorblex"},
+        {"in": "b", "id": 1, "name": "Halvard"},
+        {"in": "a", "id": 1, "name": "Mirdan"},
+        {"in": "c", "id": 1, "name": "Kelvo"}
+      ],
+      "left_out": ["kelvo"],
+      "expect": {"d": [ 1 ], "a": [ 1 ], "b": [ 1 ]}
+    },
+    {
+      "id": "word-of-a-further-list-that-a-served-one-holds",
+      "why": "A served row holds the word, so the further list that holds it too leaves nothing unsaid.",
+      "turn": "zorblex halvard mirdan",
+      "omitted": 1,
+      "rows": [
+        {"in": "c", "id": 1, "name": "Zorblex"},
+        {"in": "b", "id": 1, "name": "Halvard zorblex"},
+        {"in": "a", "id": 1, "name": "Mirdan halvard"}
+      ],
+      "expect": {"a": [ 1 ], "b": [ 1 ]}
+    },
+    {
+      "id": "page-word-of-a-further-list",
+      "why": "Of the words in a further list only those that few pages hold are named.",
+      "turn": "zorblex halvard mirdan kelvo",
+      "omitted": 1,
+      "pages": {"total": 1000, "words": {"kelvo": 900}},
+      "rows": [
+        {"in": "c", "id": 1, "name": "Zorblex kelvo"},
+        {"in": "b", "id": 1, "name": "Halvard kelvo", "changed": 2},
+        {"in": "a", "id": 1, "name": "Mirdan kelvo", "changed": 2}
+      ],
+      "left_out": ["zorblex"],
+      "expect": {"a": [ 1 ], "b": [ 1 ]}
+    },
+    {
+      "id": "unreadable-counts-in-a-named-list",
+      "why": "Without page counts the list that the turn names is still looked at, also in remarks.",
+      "turn": "quillon",
+      "named": ["a"],
+      "pages": null,
+      "rows": [
+        {"in": "a", "id": 1, "name": "Lamp", "other": [ "Ask Quillon about a spare one" ]},
+        {"in": "b", "id": 1, "name": "Quillon"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-longest-part",
+      "why": "The reply names the longest part that the row holds, not the last.",
+      "turn": "空调遥控器在哪里",
+      "rows": [
+        {"in": "a", "id": 1, "name": "空调遥控器哪里"}
+      ],
+      "expect": {"a": [ 1 ]},
+      "words": {
+        "a": {"1": [ "空调遥控器" ]}
+      }
+    },
+    {
+      "id": "first-value-finds-the-row",
+      "why": "The first value names the thing. The second holds only a common word.",
+      "turn": "zorblex cable",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "other": [ "Cable" ]},
+        {"in": "a", "id": 100, "name": "Cable", "times": 40}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-name-said-twice-counts-once",
+      "why": "The same name in two sentences does not lift its row above a newer one.",
+      "turn": "冷蔵庫の保証書はどこ 冷蔵庫はどこで買った",
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫", "changed": 1},
+        {"in": "a", "id": 2, "name": "保証書", "changed": 2}
+      ],
+      "expect": {"a": [ 2, 1 ]}
+    },
+    {
+      "id": "words-count-not-pairs-of-characters",
+      "why": "A long name in an unspaced script is one word in the order too.",
+      "turn": "空調機はどこ zorblex",
+      "rows": [
+        {"in": "a", "id": 1, "name": "空調機", "changed": 1},
+        {"in": "a", "id": 2, "name": "Zorblex", "changed": 2}
+      ],
+      "expect": {"a": [ 2, 1 ]}
+    },
+    {
+      "id": "run-stretches-that-do-not-meet",
+      "why": "The reply never joins two stretches into a word that the turn does not hold.",
+      "turn": "東京と京都の旅行",
+      "words": {
+        "a": {"1": [ "東京" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "東京 京都 新幹線"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-grammar-script-name-beside-kanji",
+      "why": "A known limit: a name in the script that also carries grammar is lost beside another script.",
+      "turn": "昨日買っためがねはどこ",
+      "rows": [
+        {"in": "a", "id": 1, "name": "めがね"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "pair-bound-over-all-collections",
+      "why": "The bound on a pair counts the rows of all collections together.",
+      "turn": "kelvo hose",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Kelvo hose", "times": 13},
+        {"in": "b", "id": 1, "name": "Kelvo hose", "times": 13}
+      ],
+      "left_out": ["kelvo", "hose"],
+      "expect": {}
+    },
+    {
+      "id": "named-list-over-the-bound-beside-another",
+      "why": "Each named list has its own bound.",
+      "turn": "zorblex",
+      "named": ["a", "c"],
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "times": 26},
+        {"in": "c", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {"c": [ 1 ]}
+    },
+    {
+      "id": "run-second-sentence-adds-a-word",
+      "why": "A second sentence that adds something counts as another word.",
+      "turn": "冷蔵庫はどこ 冷蔵庫の保証書は",
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫 保証書", "changed": 1},
+        {"in": "a", "id": 2, "name": "冷蔵庫", "changed": 2}
+      ],
+      "expect": {"a": [ 1, 2 ]}
+    },
+    {
+      "id": "run-shorter-name-second-is-no-pair",
+      "why": "The shorter name makes no pair in this order either.",
+      "turn": "冷蔵庫の保証書は 冷蔵庫はどこ",
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫保証書"},
+        {"in": "b", "id": 1, "name": "冷蔵庫保証書"},
+        {"in": "c", "id": 1, "name": "冷蔵庫保証書"}
+      ],
+      "left_out": ["冷蔵"],
+      "expect": {}
+    },
+    {
+      "id": "run-only-the-passing-part",
+      "why": "A part of the value that shares too little adds nothing to the matched word.",
+      "turn": "空调遥控器在哪里",
+      "words": {
+        "a": {"1": [ "遥控器" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "遥控器 空调整理台帳番号"}
+      ],
+      "expect": {"a": [ 1 ]}
+    }
+  ],
+  "page_caps": [
+    [0, 20],
+    [500, 20],
+    [2000, 20],
+    [2001, 21],
+    [5000, 50]
+  ]
+}
