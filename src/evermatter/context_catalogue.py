@@ -1727,8 +1727,9 @@ class _Fold:
         }
         if self.full:
             updates["entry_tags_filled"] = "1"
-        # A build that met a graph without its edges leaves the stamp out, so the next reader pulls them.
-        if freshness_stamp is not None and (not self.full or self.edge_state == EDGES_AVAILABLE):
+        # A first build that met a graph without its edges owes them. A managed runtime pulls them in a later pass;
+        # elsewhere the build leaves its state out, so that the next reader does.
+        if freshness_stamp is not None and (not self.full or self.edge_state == EDGES_AVAILABLE or _managed()):
             updates |= {"freshness_key": freshness_stamp, "freshness_entry": log_entry}
         return updates
 
