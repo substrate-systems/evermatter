@@ -34,7 +34,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import context_refs, page_citations, relation_registry, semantic_index
+from . import (
+    context_refs,
+    memory_refs,
+    page_citations,
+    prior_claims,
+    relation_registry,
+    semantic_index,
+)
 from . import structured_collections as collections
 from .collection_store import connection, derived_rows, reference_index, schema, typed_storage
 from .collection_store.related_pages import subject_fields, subject_names
@@ -153,7 +160,7 @@ def candidates(root: Path, rel_path: str, ref: str) -> Found | None:
     root = Path(root)
     if not page_citations.applies(root):
         return Found([], 0, True)
-    linked = cited(root, ref)
+    linked = cited(root, ref, *map(memory_refs.memory_ref, prior_claims.current(root).ids_merged_into(rel_path)))
     if linked is None:
         return None
     if not linked:
@@ -174,16 +181,16 @@ def candidates(root: Path, rel_path: str, ref: str) -> Found | None:
     return Found(items, rows, complete)
 
 
-def cited(root: Path, ref: str) -> bool | None:
-    """Whether any row links the page `ref`, from the link index alone: one reader, no query session.
+def cited(root: Path, *refs: str) -> bool | None:
+    """Whether any row links the page that `refs` name, from the link index alone: one reader, no query session.
 
     None says it is not known now: a link field's index is still building, so a row it has not reached may cite
     the page, or the store cannot be read. The worker reads as the owner, so no row or collection is withheld here.
     """
-    key = reference_index.link_match(ref)
-    if key is None:
+    keys = [key for key in map(reference_index.link_match, refs) if key is not None]
+    if not keys:
         return False
-    probe = _probe(root, [key])
+    probe = _probe(root, keys)
     return None if probe is None or not probe[0] else probe[1]
 
 

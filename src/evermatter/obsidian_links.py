@@ -164,6 +164,10 @@ class IndexResolver:
         self._root_prefix = root_prefix
         self._keyed: dict[str, tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]] = {}
 
+    def holds(self, path: str) -> bool:
+        """Whether the index has a file at `path`."""
+        return path in (self._lookup(basename_key(path)) or ())
+
     def _group(self, key: str) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
         """The group's files by full path key, and by every shorter trailing path key at a folder boundary."""
         found = self._keyed.get(key)

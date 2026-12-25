@@ -11620,6 +11620,14 @@ class _LinkNames:
         return found
 
 
+def obsidian_pages(rule: obsidian_links.IndexResolver, page: str, claims: Any) -> set[str]:
+    """The files that Obsidian's rule over `rule`'s index names for the page part of a link, and for each at which a page
+    stood that was merged, the page that `claims` (`prior_claims.PriorClaims`) says it was merged into."""
+    merged = {} if claims is None else claims.merged_in_group(obsidian_links.basename_key(page.strip()))
+    found = rule.resolve(page, also=merged).paths
+    return {path for path in found if rule.holds(path)}.union(*(merged.get(path, ()) for path in found))
+
+
 def obsidian_candidate(
     rule: obsidian_links.IndexResolver,
     candidates_by_key: Mapping[str, tuple[WikilinkCandidate, ...]],
@@ -11636,20 +11644,13 @@ def obsidian_candidate(
     (`prior_claims.PriorClaims`) says it was merged into.
     The resolver and the semantic contract's snapshot call this, so a writer and a guard agree on what resolves.
     """
-    merged = {} if claims is None else claims.merged_in_group(obsidian_links.basename_key(page.strip()))
-    named = {
-        owner
-        for path in rule.resolve(page, also=merged).paths
-        for owner in (path, *merged.get(path, ()))
-    }
-    found = [
-        candidate
-        for owner in named
-        if visible is None or visible(owner)
-        for candidate in candidates_by_key.get(_wikilink_path_key(owner), ())
-        if candidate.path == owner
-    ]
-    return found[0] if len(found) == 1 else None
+    paths = [path for path in obsidian_pages(rule, page, claims) if visible is None or visible(path)]
+    if len(paths) != 1:
+        return None
+    for candidate in candidates_by_key.get(_wikilink_path_key(paths[0]), ()):
+        if candidate.path == paths[0]:
+            return candidate
+    return None
 
 
 class WikilinkResolver:

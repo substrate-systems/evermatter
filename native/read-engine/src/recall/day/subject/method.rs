@@ -74,6 +74,9 @@ pub fn at(recall: &Recall, id: &str) -> Result<Option<String>, Reason> {
         .map_err(&fail)?;
     let paths = statement.query_map([id], |row| row.get(0)).map_err(&fail)?;
     let mut paths: Vec<String> = paths.collect::<Result<_, _>>().map_err(&fail)?;
+    if paths.is_empty() {
+        return crate::merged::owner(recall.reader.conn, id).map_err(&fail);
+    }
     Ok(paths.pop().filter(|_| paths.is_empty()))
 }
 

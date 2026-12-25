@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::fold;
 use crate::loose::{self, key_of, stem_of, Files, Title};
+use crate::merged::{self, Claim};
 use crate::protocol::{Reason, Record};
 use crate::read::Reader;
 use crate::silence::Silence;
@@ -269,6 +270,11 @@ impl<'a> Links<'a> {
         for place in places {
             let held = self.at(place)?;
             if held.is_empty() {
+                // A page that stood here when it was merged answers as the page that it went into.
+                let went = self.merged(merged::STEM, stem_of(place), |claim| claim.paths.iter().any(|path| key_of(path) == place))?;
+                if !went.is_empty() {
+                    return Ok(Found::of(went));
+                }
                 continue;
             }
             // A page with an identity keeps its path. One without gives way to a page that left the path.
@@ -281,7 +287,8 @@ impl<'a> Links<'a> {
         }
         let bare = !key.contains('/');
         if bare {
-            let filed = self.filed(key)?;
+            let mut filed = self.filed(key)?;
+            filed.extend(self.merged(merged::STEM, key, |_| true)?);
             if !filed.is_empty() {
                 return Ok(Found::of(filed));
             }
@@ -293,7 +300,8 @@ impl<'a> Links<'a> {
                 }
             }
         }
-        let titled = self.titled(key)?;
+        let mut titled = self.titled(key)?;
+        titled.extend(self.merged(merged::TITLE, &fold::title_key(key).ok_or(Reason::PageUnported)?, |_| true)?);
         if !titled.is_empty() {
             return Ok(Found::of(titled));
         }
@@ -426,10 +434,21 @@ impl<'a> Links<'a> {
         if missing {
             return Ok(BTreeSet::new());
         }
-        let claimed = format!("SELECT path FROM prior_paths WHERE {rule}");
+        let claimed = format!("SELECT path FROM prior_paths WHERE ({rule}) AND {}", merged::PATH_ROWS);
         let mut rows = self.conn.prepare(&claimed).map_err(self.fail(Reason::StoreError))?;
         let paths = rows.query_map([key], |row| row.get::<_, String>(0)).and_then(Iterator::collect);
-        let paths: BTreeSet<String> = paths.map_err(self.fail(Reason::StoreError))?;
+        self.live(paths.map_err(self.fail(Reason::StoreError))?)
+    }
+
+    /// The live pages into which the pages that a name fits were merged (`vault.merged_name_candidates`): a page that was
+    /// merged counts as if it still stood.
+    fn merged(&self, axis: &str, name: &str, fits: impl Fn(&Claim) -> bool) -> Result<BTreeSet<String>, Reason> {
+        let claims = merged::claims(self.conn, axis, name).map_err(self.fail(Reason::StoreError))?;
+        self.live(claims.into_iter().filter(fits).map(|claim| claim.page).collect())
+    }
+
+    /// Those of `paths` at which a page stands.
+    fn live(&self, paths: BTreeSet<String>) -> Result<BTreeSet<String>, Reason> {
         let mut live = BTreeSet::new();
         for path in paths {
             live.extend(self.at(key_of(&path))?.into_iter().filter(|held| *held == path));
@@ -463,6 +482,10 @@ impl<'a> Links<'a> {
             self.names = Some(self.every_name()?);
         }
         let held = self.names.as_ref().and_then(|names| names.get(&leaf)).cloned().unwrap_or_default();
+        // A page that was merged counts at the path at which it stood.
+        let claims = merged::claims(self.conn, merged::BASE, &leaf).map_err(self.fail(Reason::StoreError))?;
+        let stood: BTreeSet<&String> = claims.iter().flat_map(|claim| &claim.paths).collect();
+        let held: BTreeSet<String> = held.into_iter().chain(stood.iter().map(|path| (*path).clone())).collect();
         let (mut exact, mut tails) = (BTreeSet::new(), BTreeSet::new());
         for path in held {
             let place = fold::name_key(without_suffix(&path)).ok_or(Reason::PageUnported)?;
@@ -472,10 +495,14 @@ impl<'a> Links<'a> {
                 tails.insert(path);
             }
         }
-        let found = if exact.is_empty() { tails } else { exact };
-        for path in &found {
+        let fitting = if exact.is_empty() { tails } else { exact };
+        let went = claims.iter().filter(|claim| claim.paths.iter().any(|path| fitting.contains(path)));
+        let mut found = self.live(went.map(|claim| claim.page.clone()).collect())?;
+        for path in fitting {
             // `at` refuses a page that waits and a file outside the store.
-            if !self.at(key_of(path))?.contains(path) {
+            if self.at(key_of(&path))?.contains(&path) {
+                found.insert(path);
+            } else if !stood.contains(&path) {
                 return Err(Reason::PageUnported);
             }
         }

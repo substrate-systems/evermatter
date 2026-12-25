@@ -21,6 +21,7 @@ mod links;
 mod list;
 mod listing;
 mod loose;
+mod merged;
 mod operand;
 mod page;
 mod protocol;

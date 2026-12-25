@@ -130,7 +130,7 @@ def test_a_claim_answers_before_its_page_is_derived(tmp_path: Path, vault_backen
     vault = _vault(tmp_path, {KEPT: _kept(merged=False)})
     assert "__error__" in _call(vault, None, "read_memory", path=memory_refs.memory_ref(MERGED_ID))
 
-    write_page(vault, KEPT, _kept())
+    write_page(vault, KEPT, _kept().encode())
     if vault_backend == "file":
         (vault / KEPT).write_text(_kept(), encoding="utf-8")
         memory_refs.ReferenceIndex(vault).refresh_paths([vault / KEPT])

@@ -255,6 +255,15 @@ class PriorClaims:
             for key, claims in self._merged.items() if key.startswith(memory_refs.MEMORY_CLAIM)
         ]
 
+    def ids_merged_into(self, path: str) -> tuple[str, ...]:
+        """The id of each page that was merged into the page at `path`."""
+        from . import memory_refs
+
+        return tuple(
+            prior.removeprefix(memory_refs.MEMORY_CLAIM) for prior, page, stem in self._rows
+            if page == path and stem.startswith(memory_refs.CLAIM_MARK) and prior.startswith(memory_refs.MEMORY_CLAIM)
+        )
+
     def merged_names(self) -> frozenset[str]:
         """Each file name and title key by which a link named a page that was merged."""
         from . import memory_refs

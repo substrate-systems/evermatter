@@ -639,12 +639,17 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
         "    fuel: {type: number}\n    burned: {type: link, relation: cites}\n    read: {type: array, items: {type: link}}\n",
     )
     most, *others = (f"evermatter://memory/{identity}" for identity in CITED.values())
+    # One row names a page that was merged into the first of the others beside that one, and one names it alone.
+    into, gone = f"{NOTES}/barometer-glass.md", "5d3c1f0a-7b1e-4c57-9f3b-0000000000c2"
+    read = {1: [*others, most, f"evermatter://memory/{gone}"], 3: [f"evermatter://memory/{gone}", *others[1:], most]}
     register(f"{LEDGER}/_collection.md", manifest, [
-        {"night": f"2026-09-{day:02}", "keeper": "Marit", "burned": most, "read": [*others, most] if day % 2 else []}
+        {"night": f"2026-09-{day:02}", "keeper": "Marit", "burned": most, "read": read.get(day, [])}
         for day in range(1, 5)
     ])
     pages = LAMP | ALONE
     pages |= {path: pages[path].replace("---\n", f"---\nexomem_id: {identity}\n", 1) for path, identity in CITED.items()}
+    entry = json.dumps([{"id": gone, "title": "Storm glass", "path": f"{NOTES}/storm-glass.md", "paths": []}])
+    pages[into] = pages[into].replace("---\n", f"---\nmerged_from: {entry}\n", 1)
     asked = ("Who trims the wick of the lantern, and on which night is the beacon lit?", "How is a lantern wick cut?")
     [collection] = re.findall("^exomem_id: (.+)$", manifest, flags=re.M)
     # Without a published corpus Python says for each lead that it could not look, so that recall is Python's.

@@ -29,6 +29,7 @@ use crate::fold;
 use crate::held::{self, Root};
 use crate::json::J;
 use crate::loose::{self, Files, Title, Wanted};
+use crate::merged;
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
 use crate::sha256;
 use crate::shown::{self, Links, Shown};
@@ -1346,6 +1347,12 @@ impl Reader<'_> {
     /// that file, or that the name is ambiguous.
     fn named(&self, page: &str, wanted: &Wanted, loose: &Files) -> Result<String, Reason> {
         self.titles_whole()?;
+        for (axis, name) in [(merged::TITLE, &wanted.title), (merged::STEM, &wanted.stem)] {
+            // Python counts a page that was merged as if it still stood, and says into which page it went.
+            if !merged::claims(self.conn, axis, name).map_err(self.fail(Reason::StoreError))?.is_empty() {
+                return Err(Reason::NameUnresolved);
+            }
+        }
         let listed = |sql: &str, key: &str| self.paths(sql, key);
         let waiting = listed("SELECT path FROM store_derivation_queue WHERE operation = ?", "derive")?;
         let mut titled = listed("SELECT path FROM wikilink_keys WHERE title_key = ?", &wanted.title)?;
@@ -1591,6 +1598,10 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
                 (1, _) => {
                     let path = owners.into_iter().next().expect("one owner");
                     Resolved::Page(reader.found(&path)?)
+                }
+                // Python follows the id to the page into which its page was merged, and says so.
+                (0, false) if !merged::claims(reader.conn, merged::MEMORY, id).map_err(reader.fail(Reason::StoreError))?.is_empty() => {
+                    return Err(Reason::NameUnresolved);
                 }
                 (0, false) => Resolved::MissingRef(id.clone()),
                 _ => return Err(Reason::NameUnresolved),

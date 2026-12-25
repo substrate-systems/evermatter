@@ -10,6 +10,7 @@ use serde::Deserialize;
 use crate::cells::{Fault, Memo};
 use crate::json::J;
 use crate::links;
+use crate::merged;
 use crate::protocol::{Reason, Record};
 use crate::records::header_text;
 use crate::rows::Stored;
@@ -62,6 +63,28 @@ struct Shown {
     title: String,
     profile: String,
     stored: Stored,
+}
+
+/// What `item_references` finds the citations of one page by.
+struct Match {
+    /// `DISTINCT ` where one row can hold more than one of the references.
+    each: &'static str,
+    rule: &'static str,
+    bound: String,
+}
+
+impl Match {
+    /// A page is cited by its own reference and by that of each page that was merged into it, which rows keep.
+    fn of(conn: &Connection, id: &str) -> rusqlite::Result<Match> {
+        let own = format!("{}{id}", merged::MEMORY);
+        let others = merged::ids(conn, id)?;
+        if others.is_empty() {
+            return Ok(Match { each: "", rule: "match=?3", bound: own });
+        }
+        let every = others.into_iter().map(|id| format!("{}{id}", merged::MEMORY)).chain([own]).collect::<Vec<_>>();
+        let rule = "match IN (SELECT value FROM json_each(?3))";
+        Ok(Match { each: "DISTINCT ", rule, bound: serde_json::Value::from(every).to_string() })
+    }
 }
 
 struct Reader<'a> {
@@ -130,7 +153,7 @@ impl<'a> Citations<'a> {
     fn entries(
         &self, id: &str, most: usize, listed: impl Fn(&str, &str) -> bool,
     ) -> Result<(Vec<(&Citing, i64)>, Vec<Entry<'_>>), Reason> {
-        let cited = format!("memory:{id}");
+        let cited = Match::of(self.reader.conn, id).map_err(|error| self.reader.failed(error))?;
         let (mut counted, mut entries) = (Vec::new(), Vec::new());
         // Python lists citations by collection, field and row, which is the order of these loops.
         for citing in &self.declared {
@@ -247,22 +270,26 @@ impl Reader<'_> {
         Ok(declared)
     }
 
-    fn entered(&self, collection: &str, field: &str, cited: &str) -> Result<i64, Reason> {
+    fn entered(&self, collection: &str, field: &str, cited: &Match) -> Result<i64, Reason> {
+        let Match { each, rule, bound } = cited;
         self.conn
-            .prepare_cached("SELECT count(*) FROM item_references WHERE collection_id=? AND field_path=? AND match=?")
-            .and_then(|mut statement| statement.query_row([collection, field, cited], |row| row.get(0)))
+            .prepare_cached(&format!(
+                "SELECT count({each}row_id) FROM item_references WHERE collection_id=?1 AND field_path=?2 AND {rule}"
+            ))
+            .and_then(|mut statement| statement.query_row([collection, field, bound], |row| row.get(0)))
             .map_err(|error| self.failed(error))
     }
 
     /// The first rows that cite the page through one field: each one's id, key and version.
-    fn rows(&self, collection: &str, field: &str, cited: &str, most: usize) -> Result<Vec<(i64, String, i64)>, Reason> {
+    fn rows(&self, collection: &str, field: &str, cited: &Match, most: usize) -> Result<Vec<(i64, String, i64)>, Reason> {
+        let Match { each, rule, bound } = cited;
         let read = || -> rusqlite::Result<Vec<_>> {
             self.conn
-                .prepare(
-                    "SELECT r.row_id,i.item_key,i.row_version FROM item_references r JOIN items i ON i.row_id=r.row_id \
-                     WHERE r.collection_id=? AND r.field_path=? AND r.match=? ORDER BY r.row_id LIMIT ?",
-                )?
-                .query_map((collection, field, cited, most as i64), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .prepare(&format!(
+                    "SELECT {each}r.row_id,i.item_key,i.row_version FROM item_references r JOIN items i ON i.row_id=r.row_id \
+                     WHERE r.collection_id=?1 AND r.field_path=?2 AND r.{rule} ORDER BY r.row_id LIMIT ?4",
+                ))?
+                .query_map((collection, field, bound, most as i64), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                 .collect()
         };
         read().map_err(|error| self.failed(error))

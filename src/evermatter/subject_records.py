@@ -338,11 +338,11 @@ class _Reader:
             if ref not in readable:
                 continue
             # One probe of the index's leading columns per lead, over the admitted ledgers alone.
-            cited = reference_index.cited_fields(connection_, ledgers, [keys[ref]])
+            cited = reference_index.cited_fields(connection_, ledgers, readable[ref])
             for collection_id in ledgers:
                 lookup, subject = self._candidates[collection_id]
                 if collection_id in building or subject.field in cited.get(collection_id, ()):
-                    entry = self._pair(ref, title, keys[ref], lookup, subject, collection_id in building,
+                    entry = self._pair(ref, title, readable[ref], lookup, subject, collection_id in building,
                                        len(entries) < MAX_ENTRIES)
                     if entry is not None:
                         entries.append(entry)
@@ -439,15 +439,15 @@ class _Reader:
                     self._methods[collection_id] = {"title": method.title, "read_ref": method.ref}
         return self._methods[collection_id]
 
-    def _pair(self, ref: str, title: str, key: str, lookup, subject, building: bool,
+    def _pair(self, ref: str, title: str, keys: Sequence[str], lookup, subject, building: bool,
               full: bool) -> dict[str, Any] | None:
         """One pair's entry, or None when the caller may read no row that cites the anchor.
 
         The proof comes first, so neither a stub nor a state without numbers says that hidden rows exist. A proof
         that fails raises: it is the block's failure (`summaries`), never a pair that reads as one nothing cites.
         """
-        citing = page_citations.citing_rows(self.session, lookup, subject.field, key)
-        if not self._visible(lookup, subject.field, key, citing):
+        citing = page_citations.citing_rows(self.session, lookup, subject.field, keys)
+        if not self._visible(lookup, subject.field, keys, citing):
             return None
         head = {"anchor": {"ref": ref, "title": title},
                 "collection": {"ref": memory_refs.memory_ref(lookup.collection_id), "title": lookup.manifest.title}}
@@ -460,8 +460,8 @@ class _Reader:
             return _without_numbers(_WARMING, head, "warming")
         return self._entry(head, lookup, subject, citing)
 
-    def _visible(self, lookup, field: str, key: str, citing: tuple[str, str, dict[str, Any]] | None) -> bool:
-        """Whether the caller may read at least one row that cites ``key`` through ``field``, from one bounded read."""
+    def _visible(self, lookup, field: str, keys: Sequence[str], citing: tuple[str, str, dict[str, Any]] | None) -> bool:
+        """Whether the caller may read at least one row that cites one of ``keys`` through ``field``, from one bounded read."""
         if citing is not None:
             rows_from, keep, parameters = citing
             with closing(self.session.connection.execute(
@@ -470,8 +470,9 @@ class _Reader:
         # Rows released one at a time are decided from the first index entries: a pair whose first entries
         # are all withheld reads as one nothing cites, which says less than it might and never more.
         with closing(self.session.connection.execute(
-                "SELECT row_id FROM item_references WHERE collection_id=? AND field_path=? AND match=? "
-                "ORDER BY row_id LIMIT ?", (lookup.collection_id, field, key, _PROOF_ROWS))) as cursor:
+                "SELECT DISTINCT row_id FROM item_references WHERE collection_id=? AND field_path=? "
+                "AND match IN (SELECT value FROM json_each(?)) ORDER BY row_id LIMIT ?",
+                (lookup.collection_id, field, json.dumps(list(keys)), _PROOF_ROWS))) as cursor:
             row_ids = [row_id for (row_id,) in cursor.fetchall()]
         self.session.charge_visits(len(row_ids))
         return bool(reference_resolution.rows_released(self.session, lookup, row_ids))

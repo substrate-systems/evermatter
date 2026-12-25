@@ -4,6 +4,7 @@ The fixtures reuse the link-values log: a record collection whose `page` field l
 """
 
 import contextlib
+import json
 
 import pytest
 from test_collection_link_values import (
@@ -25,7 +26,7 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from evermatter import freshness, page_citations, record_governance, semantic_contract
+from evermatter import freshness, memory_refs, page_citations, record_governance, semantic_contract
 from evermatter import structured_collections as collections
 from evermatter.collection_store import connection
 from evermatter.collection_store import governance as collection_governance
@@ -76,6 +77,34 @@ def test_a_ready_page_lists_each_citing_row_with_what_a_reader_needs(world):
     second = cited(world, limit=1, more=reply["more"])
     assert [item["label"] for item in second["items"]] == ["c2"]
     assert second["count"] == 2 and second["more"] is None
+
+
+@pytest.mark.parametrize("asked", [ALPHA_REF, BETA_REF])
+def test_a_row_that_names_a_page_merged_into_this_one_cites_this_one_and_counts_once(world, asked):
+    """A purchase that no longer shows on the page of its shop, because it names the page that was merged into it."""
+    append(world, {"page": BETA_REF}, key=K1)
+    append(world, {"pages": [ALPHA_REF, BETA_REF]}, key=K2)
+    _ready(world)
+    before = cited(world)
+    knowledge = world.root / "Knowledge Base"
+    (knowledge / "Notes/_archive").mkdir()
+    (knowledge / "Notes/Beta.md").rename(knowledge / "Notes/_archive/Beta.md")
+    merged = {"id": BETA, "title": "Beta", "path": "Knowledge Base/Notes/Beta.md", "paths": [],
+              "archived": "Knowledge Base/Notes/_archive/Beta.md"}
+    (knowledge / "Notes/Alpha.md").write_text(
+        f"---\nexomem_id: {ALPHA}\ntitle: Alpha\nmerged_from: {json.dumps([merged])}\n---\n# Alpha\n")
+    memory_refs.ReferenceIndex(world.root).rebuild_all()
+    publish(world.root)
+
+    with request_scope(owner_principal()):
+        reply = page_citations.inbound_citations(asked, world.root, limit=1)
+        following = page_citations.inbound_citations(asked, world.root, limit=1, more=reply["more"])
+
+    assert before["count"] == 1
+    assert reply["count"] == following["count"] == 2
+    assert [(item["label"], item["field"]) for item in (*reply["items"], *following["items"])] == [
+        ("c1", "page"), ("c2", "pages")]
+    assert following["more"] is None
 
 
 def test_a_warming_index_never_reads_as_an_empty_list(world):

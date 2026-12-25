@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::json::J;
+use crate::merged;
 use crate::protocol::{Reason, Record};
 use crate::read::Reader;
 
@@ -257,8 +258,18 @@ impl Rules {
         }
         for lead in named {
             let mut readable = None;
+            let others = match &lead.page {
+                Some(id) => merged::ids(reader.conn, id).map_err(reader.fail(Reason::StoreError))?,
+                None => Vec::new(),
+            };
             for (ledger, read) in ledgers.iter().zip(&mut reads) {
                 let subject = ledger.manifest.subject.iter().flatten().next().ok_or(Reason::CollectionShape)?;
+                // Python sums the rows that name a page which was merged into this one together with this one's own.
+                for id in &others {
+                    if cited(reader, &ledger.id, &subject.field, &format!("{}{id}", merged::MEMORY))? {
+                        return Err(Reason::NotPorted);
+                    }
+                }
                 if !cited(reader, &ledger.id, &subject.field, &lead.key)? {
                     continue;
                 }

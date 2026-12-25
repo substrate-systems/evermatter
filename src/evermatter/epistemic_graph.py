@@ -16602,7 +16602,7 @@ def _link_target(
         # re-derives it, so no schema bump is forced.
         page_key = _file_key(canonical)
         dst_key, dst_page_key = page_key, page_key
-        candidates = _link_candidates(resolver, target)
+        candidates = _link_candidates(resolver, target, prior_claims.current(vault_root))
         if any(visible is None or visible(candidate) for candidate in candidates):
             # A resolver warning with a visible candidate is a name that
             # several visible pages share.
@@ -17922,7 +17922,9 @@ _RESOLVED_LINK_ORIGINS = frozenset(
 )
 
 
-def _link_candidates(resolver: vault_module.WikilinkResolver, raw_target: str) -> set[str]:
+def _link_candidates(
+    resolver: vault_module.WikilinkResolver, raw_target: str, claims: prior_claims.PriorClaims,
+) -> set[str]:
     """Every page (`.md`) a wikilink target could resolve to over the whole vault.
 
     The same keys `normalize_wikilink` consults: a full or KB-relative path,
@@ -17932,8 +17934,8 @@ def _link_candidates(resolver: vault_module.WikilinkResolver, raw_target: str) -
     cleaned = vault_module._strip_wikilink_brackets(raw_target)
     cleaned = cleaned.split("|", 1)[0].split("#", 1)[0].strip()
     cleaned = cleaned.removesuffix(".md").strip().strip("/")
-    found = _link_candidates_for_key(resolver, cleaned)
-    return found.union(resolver.link_names().rule.resolve(cleaned).paths) if cleaned else found
+    found = _link_candidates_for_key(resolver, cleaned, claims)
+    return found | vault_module.obsidian_pages(resolver.link_names().rule, cleaned, claims) if cleaned else found
 
 
 @dataclass(slots=True)
@@ -19058,8 +19060,9 @@ class GraphView:
         """Land the batch against the selected view. False means incomplete coverage."""
         shared = self._shared_resolver()
         names = {address for address, _ in addresses}.difference(destinations)
+        claims = prior_claims.current(self.vault_root)
         self.parents.admit({
-            candidate for address in names for candidate in _link_candidates(shared, address)
+            candidate for address in names for candidate in _link_candidates(shared, address, claims)
         })
         for address in names:
             destinations[address] = None
@@ -19143,7 +19146,9 @@ class GraphView:
         self._check()
         changed = self._changes.get(raw_target)
         if changed is None:
-            candidates = sorted(_link_candidates(self._shared_resolver(), raw_target))
+            candidates = sorted(
+                _link_candidates(self._shared_resolver(), raw_target, prior_claims.current(self.vault_root))
+            )
             from .vault_store import read as store_read
 
             if not self.reads_placeholders and len(candidates) < 2:

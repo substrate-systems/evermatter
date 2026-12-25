@@ -697,15 +697,22 @@ def test_a_long_chain_of_replaced_notes_ends_at_the_note_in_force(engine, tmp_pa
 
 @ONE
 def test_a_note_that_is_no_longer_in_force_does_not_come_before_its_source(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
-    """A Source leads after the notes that were compiled from it, but only after those that still hold."""
-    notes = [("Willow basket", "active"), ("Willow hurdle", "archived")]
-    pages = recap("Willow trial", "Green willow splits, green willow splits.", ingested_into='["[[willow-hurdle]]", "[[willow-basket]]"]')
+    """A Source leads after the notes that were compiled from it, but only after those that still hold. One of them was
+    merged into another note since, so the Source names it by the id that this note answers for."""
+    gone = "5d3c1f0a-7b1e-4c57-9f3b-0000000000c3"
+    merged = json.dumps([{"id": gone, "title": "Willow splint", "path": "Knowledge Base/Notes/Insights/willow-splint.md", "paths": []}])
+    notes = [("Willow basket", {}), ("Willow hurdle", {"status": "archived"}), ("Willow frame", {"merged_from": merged})]
+    pages = recap(
+        "Willow trial", "Green willow splits, green willow splits.",
+        ingested_into=f'["[[willow-hurdle]]", "[[willow-basket]]", "evermatter://memory/{gone}"]',
+    )
     [source] = pages
-    for name, status in notes:
-        pages |= page(name, "Green willow splits when it is bent at once.", status=status, sources=f'["[[{source[:-3]}]]"]')
+    for name, fields in notes:
+        pages |= page(name, "Green willow splits when it is bent at once.", sources=f'["[[{source[:-3]}]]"]', **fields)
     [packet] = same(told(engine, tmp_path, monkeypatch, packets, coordinator_url, [{"write": pages}, {"turn": "green willow splits"}]))
     leads = [lead["title"] for lead in packet["task_context"]["candidates"]]
     assert leads.index("Willow basket") < leads.index("Willow trial") < leads.index("Willow hurdle"), leads
+    assert leads.index("Willow frame") < leads.index("Willow trial"), leads
 
 
 @ONE

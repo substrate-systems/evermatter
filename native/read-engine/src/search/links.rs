@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use rusqlite::OptionalExtension;
 
 use crate::fold;
+use crate::merged;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::shown::without_suffix;
@@ -158,8 +159,10 @@ impl<'a> Links<'a> {
         let prefix = &self.reader.state.vault.managed_prefix;
         let joined = format!("{prefix}{key}");
         let slashed = key.contains('/');
-        // A page that was moved keeps its former path and stem as claims, which come in between these steps.
-        let mut claimed = self.left(key, &joined)?;
+        // A page that was moved keeps its former path and stem as claims, which come in between these steps. One that
+        // was merged into another counts there by its path, its file name and its title.
+        let title = fold::title_key(key).ok_or(Reason::PageUnported)?;
+        let mut claimed = self.left(key, &joined, &title)?;
         let moved = !claimed.is_empty();
         let mut stages = vec![("path_key", key.to_owned())];
         if !prefix.is_empty() {
@@ -168,7 +171,7 @@ impl<'a> Links<'a> {
         if !slashed {
             stages.push(("stem_key", key.to_owned()));
         }
-        stages.push(("title_key", fold::title_key(key).ok_or(Reason::PageUnported)?));
+        stages.push(("title_key", title));
         for (column, key) in stages {
             let mut found = self.pages(column, &key)?;
             if moved {
@@ -189,7 +192,14 @@ impl<'a> Links<'a> {
         }
         // Obsidian's own rule comes last, however the case of a name is written. It takes one more `.md` for the ending.
         let name = without_suffix(key.trim_matches(space));
-        let near = self.alike(name.rsplit('/').next().unwrap_or(name))?;
+        let leaf = name.rsplit('/').next().unwrap_or(name);
+        let mut near = self.alike(leaf)?;
+        let went = merged::claims(self.reader.conn, merged::BASE, &fold::name_key(leaf).ok_or(Reason::PageUnported)?)
+            .map_err(self.reader.fail(Reason::StoreError))?;
+        if !went.is_empty() {
+            near.extend(went.into_iter().map(|claim| claim.page));
+            return Ok(Found::Unsure(near));
+        }
         if near.is_empty() {
             return Ok(if slashed { Found::Unsure(near) } else { Found::Nothing });
         }
@@ -256,12 +266,12 @@ impl<'a> Links<'a> {
         Ok(self.wide.get_or_init(|| held))
     }
 
-    /// The pages that once had this path or stem.
-    fn left(&self, key: &str, joined: &str) -> Result<Vec<String>, Reason> {
+    /// The pages that once had this path or stem, and those into which a page with this name was merged.
+    fn left(&self, key: &str, joined: &str, title: &str) -> Result<Vec<String>, Reason> {
         self.paths(
             "SELECT path FROM prior_paths WHERE prior_stem = ?1 \
-             OR prior_path IN (?1, ?2, ?1 || '.md', ?2 || '.md')",
-            &[key, joined],
+             OR prior_path IN (?1, ?2, ?1 || '.md', ?2 || '.md', ?3, ?4)",
+            &[key, joined, &format!("{}{key}", merged::STEM), &format!("{}{title}", merged::TITLE)],
         )
     }
 

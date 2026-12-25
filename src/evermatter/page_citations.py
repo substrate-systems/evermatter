@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import memory_refs
+from . import memory_refs, page_lineage, prior_claims, vault
 from . import structured_collections as collections
 from .collection_store import connection, reference_index
 from .query_engine import reference_resolution, runtime
@@ -78,12 +78,12 @@ walk(wid, match, cid, field, row_id, taken, size) AS (
            (SELECT q.row_id FROM item_references q WHERE q.collection_id = w.cid AND q.field_path = w.field
                 AND q.match = w.match AND q.row_id > w.row_id AND {q} ORDER BY q.row_id LIMIT 1), taken + 1, size
     FROM walk w WHERE w.row_id IS NOT NULL AND w.taken < w.size)
-SELECT 0, r.match, r.collection_id, r.field_path, count(*), NULL
+SELECT 0, json_extract(a.value, '$[0]'), r.collection_id, r.field_path, count({each}r.row_id), NULL
 FROM json_each(:counted) f CROSS JOIN json_each(:matches) a CROSS JOIN item_references r
      ON r.collection_id = json_extract(f.value, '$[0]') AND r.field_path = json_extract(f.value, '$[1]')
-    AND r.match = a.value
+    AND r.match = json_extract(a.value, '$[1]')
 WHERE {r}
-GROUP BY r.match, r.collection_id, r.field_path
+GROUP BY 2, r.collection_id, r.field_path
 UNION ALL
 SELECT 1, w.wid, w.cid, w.field, w.row_id, i.item_key FROM walk w JOIN items i ON i.row_id = w.row_id
 """
@@ -94,8 +94,11 @@ _FILTERED = """({e}.collection_id NOT IN (SELECT value FROM json_each(:filtered)
     OR ({e}.row_id NOT IN (SELECT value FROM json_each(:named))
         AND (SELECT g.collection_id || ':' || g.governance_json FROM items g WHERE g.row_id = {e}.row_id)
             IN (SELECT value FROM json_each(:metadata))))"""
-_STATEMENTS = (_CITATIONS.format(q="1", r="1"),
-               _CITATIONS.format(q=_FILTERED.format(e="q"), r=_FILTERED.format(e="r")))
+# A row that names a page and a page merged into it is one citation, so a read that asks for both counts rows once.
+_STATEMENTS = {(filtered, several): _CITATIONS.format(q=_FILTERED.format(e="q") if filtered else "1",
+                                                      r=_FILTERED.format(e="r") if filtered else "1",
+                                                      each="DISTINCT " if several else "")
+               for filtered in (False, True) for several in (False, True)}
 
 
 def inbound_citations(ref: str, caller: Path, limit: int = DEFAULT_LIMIT, more: str | None = None) -> dict[str, Any]:
@@ -262,8 +265,10 @@ def _answer(session, root: Path, keys: dict[str, str | None], limit: int, after:
     asked = {key: ref for ref, key in keys.items() if key is not None and ref in readable}
     if not asked:
         return answers
+    matches = {key: readable[ref] for key, ref in asked.items()}
+    every = {match for named in matches.values() for match in named}
     visible = {}
-    for collection_id, fields in sorted(reference_index.cited_fields(session.connection, declared, asked).items()):
+    for collection_id, fields in sorted(reference_index.cited_fields(session.connection, declared, every).items()):
         found = _readable_fields(session, collection_id, declared[collection_id], fields)
         if found is not None:
             visible[collection_id] = found
@@ -285,8 +290,9 @@ def _answer(session, root: Path, keys: dict[str, str | None], limit: int, after:
     released: set[int] = set()
     while pending:
         windows = [(key, window) for key, own in pending.items() for window in own]
-        counts, entries = _query(session, counted, sorted(pending) if counted else [],
-                                 [read for wid, (key, window) in enumerate(windows) for read in window.ranges(wid, key)],
+        counts, entries = _query(session, counted, {key: matches[key] for key in sorted(pending)} if counted else {},
+                                 [read for wid, (key, window) in enumerate(windows)
+                                  for match in matches[key] for read in window.ranges(wid, match)],
                                  filters)
         counted = []
         for key, n in counts:
@@ -332,8 +338,11 @@ class _Window:
         return reads
 
     def take(self, entries: list[tuple]) -> list[tuple]:
-        """The first ``size`` of the round's entries, in key order; the window moves past them."""
-        entries = sorted(entries)
+        """The first ``size`` of the round's entries, in key order; the window moves past them.
+
+        A row that names the page by two references (`_match_keys`) has two entries and is one citation.
+        """
+        entries = sorted(set(entries))
         taken = entries[:self.size]
         self.more = len(entries) > self.size
         self.seen += len(taken)
@@ -434,8 +443,9 @@ def _readable_fields(session, collection_id: str, declarations: tuple, fields: s
     return (lookup, chosen) if chosen else None
 
 
-def _visible_targets(session, root: Path, keys: dict[str, str | None]) -> set[str] | None:
-    """The asked refs whose page or row the caller may read, or None when no page can be resolved at all.
+def _visible_targets(session, root: Path, keys: dict[str, str | None]) -> dict[str, tuple[str, ...]] | None:
+    """The asked refs whose page or row the caller may read, each with the match keys that its rows hold
+    (`_match_keys`), or None when no page can be resolved at all.
 
     A page or row the caller may not read, one that does not exist and an identity that two readable pages
     hold are the same answer, so the reply never says which. The page index is consulted whatever is asked,
@@ -450,16 +460,34 @@ def _visible_targets(session, root: Path, keys: dict[str, str | None]) -> set[st
         return None
     projector.prime_links(memory_refs.memory_ref(key.removeprefix("memory:")) for key in keys.values()
                           if key is not None and key.startswith("memory:"))
-    readable = set()
+    readable = {}
     for ref, key in keys.items():
         if key is None:
             continue
         if key.startswith("memory:"):
-            if projector.page_with_identity(key.removeprefix("memory:")) is not None:
-                readable.add(ref)
+            path = projector.page_with_identity(key.removeprefix("memory:"))
+            if path is not None:
+                readable[ref] = _match_keys(projector, root, path, key)
         elif reference_resolution.resolve_row(session, collections.parse_row_ref(ref)) is not None:
-            readable.add(ref)
+            readable[ref] = (key,)
     return readable
+
+
+def _match_keys(projector, root: Path, path: str, key: str) -> tuple[str, ...]:
+    """The match keys of the rows that cite the page at ``path``, which the asked ``key`` names.
+
+    A merge leaves every row as it is, so a row that cited a merged page still holds that page's reference. It
+    cites the page that this reference opens now, for this reader.
+    """
+    claimed = prior_claims.current(root).ids_merged_into(path)
+    if not claimed:
+        return (key,)
+    front, _ = page_lineage.read_front_of_bytes(vault.served_page_bytes(root, path) or b"")
+    held = memory_refs.read_identity(front).id
+    named = [identity for identity in (held, *claimed) if identity]
+    projector.prime_links(memory_refs.memory_ref(identity) for identity in named)
+    followed = [f"memory:{identity}" for identity in named if projector.page_with_identity(identity) == path]
+    return tuple(dict.fromkeys([key, *followed]))
 
 
 def _filters(session, visible) -> dict[str, Any]:
@@ -476,15 +504,16 @@ def _filters(session, visible) -> dict[str, Any]:
                                for metadata in row_filter.metadata)}
 
 
-def citing_rows(session, lookup, field: str, key: str) -> tuple[str, str, dict[str, Any]] | None:
-    """The rows of one admitted collection that cite ``key`` through ``field`` and that the caller may read.
+def citing_rows(session, lookup, field: str, keys: Sequence[str]) -> tuple[str, str, dict[str, Any]] | None:
+    """The rows of one admitted collection that cite one of ``keys``, the match keys of one page or row
+    (`_visible_targets`), through ``field`` and that the caller may read.
 
     The answer is a FROM clause whose alias ``r`` carries each row's ``row_id``, the WHERE predicate that
     keeps those rows, and the statement parameters. A uniform collection is read from the index alone; a
     filtered one tests each entry against its row filter. None when the rows are released one at a time,
     which only `inbound_citations` reads.
     """
-    parameters = {"cite_collection": lookup.collection_id, "cite_field": field, "cite_match": key}
+    parameters = {"cite_collection": lookup.collection_id, "cite_field": field}
     release = "1"
     if not lookup.uniform:
         filters = _filters(session, {lookup.collection_id: (lookup, ())})
@@ -492,15 +521,26 @@ def citing_rows(session, lookup, field: str, key: str) -> tuple[str, str, dict[s
             return None
         release = _FILTERED.format(e="r")
         parameters |= {name: json.dumps(value) for name, value in filters.items()}
-    return ("item_references r", "r.collection_id=:cite_collection AND r.field_path=:cite_field "
-            f"AND r.match=:cite_match AND {release}", parameters)
+    if len(keys) == 1:
+        rows, cites = "item_references r", "r.match=:cite_match"
+        parameters["cite_match"] = keys[0]
+    else:
+        # A row that names the page by two references is one row.
+        rows, cites = ("(SELECT DISTINCT collection_id, field_path, row_id FROM item_references WHERE collection_id="
+                       ":cite_collection AND field_path=:cite_field AND match IN (SELECT value FROM json_each(:cite_match))) r"), "1"
+        parameters["cite_match"] = json.dumps(list(keys))
+    return rows, f"r.collection_id=:cite_collection AND r.field_path=:cite_field AND {cites} AND {release}", parameters
 
 
-def _query(session, counted: list, matches: list[str], reads: list[list],
+def _query(session, counted: list, matches: dict[str, tuple[str, ...]], reads: list[list],
            filters: dict[str, Any]) -> tuple[list, dict[int, list]]:
-    """One round: the entry count of each ``counted`` field per asked key, and each window's entries by its id."""
-    statement = _STATEMENTS[bool(filters["filtered"])]
-    parameters = {"counted": json.dumps(counted), "matches": json.dumps(matches), "windows": json.dumps(reads),
+    """One round: the entry count of each ``counted`` field per asked key, and each window's entries by its id.
+
+    ``matches`` gives each asked key the match keys that count for it (`_match_keys`).
+    """
+    statement = _STATEMENTS[bool(filters["filtered"]), any(len(named) > 1 for named in matches.values())]
+    pairs = [[key, match] for key, named in matches.items() for match in named]
+    parameters = {"counted": json.dumps(counted), "matches": json.dumps(pairs), "windows": json.dumps(reads),
                   **({name: json.dumps(value) for name, value in filters.items()} if filters["filtered"] else {})}
     with closing(session.connection.execute(statement, parameters)) as cursor:
         rows = cursor.fetchall()

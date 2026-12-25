@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import doctor, epistemic_graph, link_health, relation_census
+from evermatter import doctor, epistemic_graph, link_health, prior_claims, relation_census
 from evermatter.__main__ import main
 from evermatter.governance.principal import library_scope
 
@@ -191,6 +191,7 @@ def test_entity_pages_are_the_pages_recall_can_start_from_not_every_entity_typed
 
 def test_an_edge_origin_no_writer_types_counts_as_derived() -> None:
     tally = link_health._Tally()
+    no_claims = prior_claims.PriorClaims(Path("."), False, [])
     edges = [
         ("p.md", "file:q.md", "wikilink", "q"),
         ("p.md", "file:q.md", "mention", None),
@@ -198,7 +199,7 @@ def test_an_edge_origin_no_writer_types_counts_as_derived() -> None:
     ]
 
     tally.add_source(
-        Path("."), "p.md", edges, [], {"p.md", "q.md", "r.md"}, link_health._Matches({}, {}, {})
+        Path("."), "p.md", edges, [], {"p.md", "q.md", "r.md"}, link_health._Matches({}, {}, {}, no_claims)
     )
 
     # Two target pages; q is joined by a written and a derived edge, r by a derived edge only.

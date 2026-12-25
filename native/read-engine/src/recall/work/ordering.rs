@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::merged;
 use crate::protocol::Reason;
 use crate::read::{self, Reader};
 use crate::recall::state::States;
@@ -199,10 +200,14 @@ impl Ordering<'_> {
             .prepare_cached("SELECT path FROM identities WHERE status = 'valid' AND exomem_id = ? LIMIT 2")
             .map_err(self.reader.fail(Reason::StoreError))?;
         let mut owners: Vec<String> = statement
-            .query_map([id], |row| row.get(0))
+            .query_map([&id], |row| row.get(0))
             .and_then(Iterator::collect)
             .map_err(self.reader.fail(Reason::StoreError))?;
-        Ok(if owners.len() == 1 { owners.pop() } else { None })
+        Ok(match owners.len() {
+            0 => merged::owner(self.reader.conn, &id).map_err(self.reader.fail(Reason::StoreError))?,
+            1 => owners.pop(),
+            _ => None,
+        })
     }
 
     fn page<'p>(
