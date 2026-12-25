@@ -8,8 +8,12 @@
 - [x] 2.2 The generated plugin copies carry the new texts.
 - [x] 2.3 The answer to a sent picture names its meaning as the next step, with the link.
 - [x] 2.4 The tool-result hook of Claude Code sets up the upload block and gives the finished send command.
+- [x] 2.5 That command comes only for the two saves over the own connection, and only for an address on that connection's host or on this computer.
+- [x] 2.6 The answer to a picture's save says what a client that cannot send the file does.
 
 ## 3. Proof
 
-- [ ] 3.1 Real assistants pass the cases that the design names, old texts against new.
+- [x] 3.1 Real assistants ran the positive cases with the hooks, several runs for each case. Every run kept the file and saved the meaning; the old texts mostly did neither. These runs prove that the finished command sends the picture. The unit test does not: nothing listens at its address, so it shows only that the block is set up and starts. The runs were made before 2.5. Unit tests show that the own connection still gets the command after it.
 - [ ] 3.2 A picture pasted into an interactive client is kept by its exact bytes, and its meaning is saved.
+
+Not delivered yet: through the connector alone, without hooks, the file is not kept. The next change covers that route.

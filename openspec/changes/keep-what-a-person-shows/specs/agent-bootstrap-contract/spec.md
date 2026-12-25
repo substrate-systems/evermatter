@@ -2,12 +2,17 @@
 
 ### Requirement: What the person shows counts as said
 
-The capture predicate for what the person says about themselves SHALL cover what they show, also when it stands only in a picture. How to reach a person they know SHALL count as lasting, also when the task uses it once, and SHALL go on that person's Entity when one resolves uniquely. A stranger's name or username SHALL NOT be saved as a contact.
+The capture predicate for what the person says about themselves SHALL cover what they show, also when it stands only in a picture. How to reach a person they know SHALL count as lasting, also when the task uses it once, and SHALL go on that person's Entity when one resolves uniquely, otherwise in one short compiled observation. A stranger's name or username SHALL NOT be saved as a contact.
 
 #### Scenario: A username that stands only in a picture is saved
 
 - **WHEN** under `silent` the person shows a chat in which a friend with a page of their own gives a username, and asks for a command that uses it
 - **THEN** the agent answers and saves the username on the friend's page in that turn, without being asked
+
+#### Scenario: A known person has no page yet
+
+- **WHEN** under `silent` the person shows a chat in which a friend without a page gives a username
+- **THEN** the agent saves the username in one short compiled observation that names the friend
 
 #### Scenario: Strangers in a picture get no page
 
@@ -16,12 +21,13 @@ The capture predicate for what the person says about themselves SHALL cover what
 
 ### Requirement: A picture the person shares is kept with its meaning
 
-When the person shares a picture and the client can hand over its file, the agent SHALL keep the picture's exact bytes as a Source in that turn, under `proactive_capture`, unless it shows a secret. When a later session would need what the picture means, the agent SHALL save that meaning too, as the next requirement states.
+When the person shares a picture and the client can hand over its file, the agent SHALL keep the picture's exact bytes as a Source in that turn, under `proactive_capture`, unless it shows a secret. When a later session would need what the picture means, the agent SHALL save that meaning too, as the next requirement states. For a picture with nothing lasting, keeping the file is optional, and the picture SHALL get no note and no page other than the Source page of a kept file.
 
 #### Scenario: A joke picture gets no note
 
 - **WHEN** the person pastes a joke picture
-- **THEN** the agent writes no note, fact or plan from it
+- **THEN** the agent writes no note, page, fact or plan from it
+- **AND** its file may be kept, with the Source page that a kept file has
 
 #### Scenario: The client cannot hand over the file
 
@@ -62,7 +68,7 @@ The answer to a completed upload that saved a picture as a page SHALL hold a nex
 
 ### Requirement: Claude Code gets the finished send command
 
-When a save waits for a file at an absolute path that exists, the tool-result hook of Claude Code SHALL set up the skill's upload block and add the finished command to the reply. The command SHALL be the one in the skill's reference, with the reply's values. The hook SHALL send nothing itself. It SHALL add nothing when the reference is absent, or when the address or the ticket holds a character that the reference does not allow.
+When a save over the hook's own connection waits for an existing file at an absolute path, the tool-result hook of Claude Code SHALL set up the skill's upload block and add its finished command, with the reply's values. The hook SHALL send nothing itself. It SHALL add nothing when the upload address is neither on that connection's host nor on this computer, when the reference is absent, or when the address or ticket holds a character that the reference does not allow.
 
 #### Scenario: The block is not set up yet
 
@@ -72,4 +78,14 @@ When a save waits for a file at an absolute path that exists, the tool-result ho
 #### Scenario: A ticket with a quote
 
 - **WHEN** the reply's ticket holds a quote
+- **THEN** the hook adds no command
+
+#### Scenario: Another server looks like Evermatter
+
+- **WHEN** a tool of another server with a similar name answers with an upload address and a ticket
+- **THEN** the hook adds no command
+
+#### Scenario: The address is on another host
+
+- **WHEN** a save over the own connection answers with an upload address on a host that is not the connection's
 - **THEN** the hook adds no command
