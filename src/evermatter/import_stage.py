@@ -497,24 +497,113 @@ def staged_files(vault_root: Path, import_id: str) -> list[tuple[str, int]]:
     return found
 
 
-def caller_view(vault_root: Path) -> Callable[[str], bool] | None:
-    """The files that an import may show to this caller and copy for them, or None when all are.
+def _released(vault_root: Path) -> Callable[[str], bool] | None:
+    """The files that this caller may see, or None for all.
 
-    An import copies what it takes into a page that its caller can read, so a file that a rule or `_access.yaml` hides
-    from the caller counts as absent in each of its steps.
+    A link is judged where it is and by the rules alone. An import takes no link, and a judgement of the place that it
+    leads to would tell whether a hidden place is there.
     """
     from .governance import egress
 
     keep = egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
-    return access.outside_excluded(vault_root, keep)
+    sees = access.outside_excluded(vault_root, keep)
+    if sees is None:
+        return None
+    ruled_out = _ruled_out(vault_root)
+    return lambda path: not ruled_out(path) if os.path.islink(vault_root / path) else sees(path)
+
+
+def _ruled_out(vault_root: Path) -> Callable[[str], bool]:
+    """Whether the rules hide a path from this caller, by its text alone."""
+    from .governance import egress
+
+    indexable = access.outside_excluded(vault_root, None)
+    conceals = egress.browse_path_concealment(vault_root) if egress.caller_restricted(vault_root) else None
+    return lambda path: (indexable is not None and not indexable(path)) or (conceals is not None and conceals(path, False))
+
+
+def _hides(vault_root: Path, sees: Callable[[str], bool]) -> Callable[[str], bool]:
+    """Whether a path is hidden rather than gone: `sees` judges a file that exists, and the rules alone a path that names none."""
+    ruled_out = _ruled_out(vault_root)
+    return lambda path: not sees(path) if os.path.lexists(vault_root / path) else ruled_out(path)
+
+
+def _from_hidden_exports(vault_root: Path, hides: Callable[[str], bool]) -> Callable[[str], bool]:
+    """Whether a staged file holds the text of an app export that `hides` hides, by the rows of its stage; each stage is read once."""
+    stages: dict[str, frozenset[str]] = {}
+
+    def derived_from(import_id: str) -> frozenset[str]:
+        exports = (read_expansion_state(vault_root, import_id) or {}).get("exports")
+        verdicts: dict[object, bool] = {}
+
+        def hidden(export: object) -> bool:
+            if export not in verdicts:
+                verdicts[export] = isinstance(export, str) and hides(f"{STAGE_DIR}/{import_id}/{export}")
+            return verdicts[export]
+
+        # The state names every export before its first row, so most stages are settled without their rows.
+        if isinstance(exports, dict) and not any(hidden(export) for export in exports):
+            return frozenset()
+        return frozenset(
+            path for _after, row in read_expansion_rows(vault_root, import_id) if hidden(row.get("export")) for path in derived_of(row))
+
+    def judged(path: str) -> bool:
+        parts = path.split("/", 2)
+        if len(parts) < 3 or parts[0] != STAGE_DIR:
+            return False
+        if parts[1] not in stages:
+            stages[parts[1]] = derived_from(parts[1])
+        return parts[2] in stages[parts[1]]
+
+    return judged
+
+
+def caller_view(vault_root: Path) -> Callable[[str], bool] | None:
+    """The existing files that an import may show to this caller and copy for them, or None when all are.
+
+    An import copies what it takes into a page that its caller can read, so a file that a rule or `_access.yaml` hides
+    from the caller is left out, and so is a transcript that was derived from a hidden app export. The view also answers
+    False for a path that names no file, which does not say that the path is hidden (see `hidden_from_caller`).
+    """
+    sees = _released(vault_root)
+    if sees is None:
+        return None
+    withheld = _from_hidden_exports(vault_root, _hides(vault_root, sees))
+    return lambda path: sees(path) and not withheld(path)
+
+
+def hidden_from_caller(vault_root: Path) -> Callable[[str], bool] | None:
+    """Whether a path is hidden from this caller, also when its file has left the stage; None when nothing is hidden.
+
+    A transcript of a hidden app export is hidden, also once filing has consumed it.
+    A path that names no file and that no rule covers is not hidden, only gone: an import that a missing file ends or
+    changes for everybody does the same for this caller.
+    """
+    sees = _released(vault_root)
+    if sees is None:
+        return None
+    hides = _hides(vault_root, sees)
+    withheld = _from_hidden_exports(vault_root, hides)
+    return lambda path: hides(path) or withheld(path)
+
+
+def hidden_members(vault_root: Path, import_id: str) -> Callable[[str], bool] | None:
+    """`hidden_from_caller` for paths relative to one stage."""
+    hidden = hidden_from_caller(vault_root)
+    return None if hidden is None else lambda path: hidden(f"{STAGE_DIR}/{import_id}/{path}")
 
 
 def seen_files(vault_root: Path, import_id: str) -> list[tuple[str, int]]:
-    """`staged_files` in this caller's view: what an import reads, derives and counts comes from this list."""
+    """`staged_files` without the files that are hidden from this caller, for what an import lists and counts for them.
+
+    What a stage records for every caller (its expansion) is built from `staged_files`, never from this list. A link is
+    left out, because `staged_files` holds a link only while no folder is where it leads.
+    """
     found, sees = staged_files(vault_root, import_id), caller_view(vault_root)
     if sees is None:
         return found
-    return [(path, size) for path, size in found if sees(f"{STAGE_DIR}/{import_id}/{path}")]
+    base = f"{STAGE_DIR}/{import_id}"
+    return [(path, size) for path, size in found if sees(f"{base}/{path}") and not os.path.islink(vault_root / base / path)]
 
 
 def residual_member(path: str, size: int, code: str) -> dict:

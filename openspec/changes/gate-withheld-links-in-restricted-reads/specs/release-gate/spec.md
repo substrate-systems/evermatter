@@ -541,16 +541,31 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 
 - **WHEN** a restricted caller imports a folder that holds a file that a rule or the access file hides from them, or names such a file for an import
 - **THEN** no scan, plan or copy of the files in that folder holds that file, and no count of them, also when the file is hidden after the plan was made
-- **AND** a recording brings no hidden transcript for that caller
-- **AND** a run that another caller began MAY show the counts that it was scanned with
-- **AND** this scenario does not decide what an import derives from a file
+- **AND** the import derives nothing from that file for that caller: a hidden chat export makes no transcripts, a hidden photo sidecar gives no caption, and a recording brings no hidden transcript
+- **AND** an import that this caller began ends as the import of a folder without that file does, after as many calls and with the same counts
 - **AND** the import of the other files goes on, except that a run whose planned file is no longer there asks for a new scan
+- **AND** a file that is absent, and not hidden, is reported to this caller as to every other caller
+- **AND** a link in the folder that leads to a hidden place reads as a link that leads nowhere
+
+#### Scenario: An import that several callers move on
+
+- **WHEN** an owner and a restricted caller each run steps of the import of one folder
+- **THEN** the restricted caller reads each run, its counts and its finish as if the hidden files had never been in the folder, and a run of a hidden folder as a run that does not exist
+- **AND** a scan summary that was made for another caller is left out of what the restricted caller reads
+- **AND** a hidden file that a page has not filed yet leaves the page when the restricted caller moves it on, with no failure recorded, and the next call of a caller who sees the file scans it again and files it
+- **AND** the owner gets each transcript and caption that an import by the owner alone gives, except the caption of a photo that the restricted caller filed first
+- **AND** the sidecar of such a photo is reported as not applied and counts as unfiled, because it can hold the only copy of the caption
+- **AND** no chat export and no sidecar that is hidden from one caller stops or ends the reading of it for another caller
 
 #### Scenario: What an import leaves behind
 
 - **WHEN** a restricted caller asks which files of an import are still unfiled
 - **THEN** the answer always says to keep the source folder until the owner's status says that nothing is left, whether a hidden file is there or not
-- **AND** an import that a restricted caller finished never offers to discard its folder, also to an owner who reads that import later
+- **AND** the answer of a step of the import offers no discard, and says that only the owner's own `file` call on the folder says what is left
+- **AND** the figures of a discarded window, and the counts of the background filing of an import, read as unknown for that caller
+- **AND** a restricted caller cannot acknowledge a member of a discarded window: the refusal is the same for every window and path, and changes nothing
+- **AND** a pending rename shows only when the caller may see both the renamed file and the staged file that it came from
+- **AND** an owner who reads an import that a restricted caller finished reads the files that are left when the owner reads it, with the discard that they allow
 - **AND** the owner's answer lists and counts each file that is left, also one that the access file excludes, because it can be the only copy
 
 #### Scenario: A guess sent beside the page that holds it

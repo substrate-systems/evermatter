@@ -548,7 +548,7 @@ def work_item(
     max_sources = max(0, min(int(max_sources), 50))
     max_chars_per_source = max(1, min(int(max_chars_per_source), 20_000))
     store = AdoptionRunStore(root)
-    run = _load_run(store, run_id, shown=True)
+    run = _load_run(root, store, run_id, shown=True)
 
     outcomes = run.get("outcomes") or {}
     plan_items = {it["original_path"]: it for it in (run.get("plan") or {}).get("items") or []}
@@ -629,11 +629,15 @@ def work_item(
 # --------------------------------------------------------------------------- #
 # propose (writes ONLY proposals.json)
 # --------------------------------------------------------------------------- #
-def _load_run(store: AdoptionRunStore, run_id: str | None, *, shown: bool = False) -> dict:
-    from .adoption_run import AdoptionRunError
+def _load_run(root: Path, store: AdoptionRunStore, run_id: str | None, *, shown: bool = False) -> dict:
+    """The run as this caller may read it: its fingerprint covers the files that the caller sees.
+
+    With `shown` it is for an answer, which leaves out what `_access.yaml` closed since, for the owner too.
+    """
+    from .adoption_run import AdoptionRunError, load_in_view, shown_run
 
     try:
-        return store.shown(run_id) if shown else store.load(run_id)
+        return (shown_run if shown else load_in_view)(root, store, run_id, residual=False)
     except AdoptionRunError as exc:
         raise AdoptionProposalError(exc.code, exc.reason) from exc
 
@@ -732,7 +736,7 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
     """Validate and persist structured proposals. Writes only ``proposals.json``."""
     root = Path(root)
     store = AdoptionRunStore(root)
-    run = _load_run(store, run_id)
+    run = _load_run(root, store, run_id)
     run_fp = run.get("inventory_fingerprint", "")
 
     payload = store.load_proposals(run_id)
