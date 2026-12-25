@@ -55,7 +55,7 @@ A running client keeps its old server for a time after such a change, but the ho
 
 At level `off` it adds only the level, and it asks at most once in five minutes. The start text comes when the level is on again. When the service gave no start text, the hook asks for it once more, at the next message and not at the calls between. A client that ends the hook for its time thus makes the person wait twice at most. The short line about the level is written in the retrieve hook, beside the texts for each level.
 
-**Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) sends eight messages that need a recall, each on another subject with its own made-up note, in two conversations, one of them after a long piece of other work. If the assistant misses more than one, the full text comes at each message, found as decision 2 says.
+**Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) sends eight messages that need a recall, each on another subject with its own made-up note, in two conversations, one of them after a long piece of other work. If the assistant misses more than one, the full text comes at each message, found as decision 2 says. It passed, so the rule stays.
 
 ### 2. One module translates, the shared hooks decide
 
