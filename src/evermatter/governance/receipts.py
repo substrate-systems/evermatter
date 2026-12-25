@@ -43,6 +43,8 @@ from .. import (
 from ..cli_ops import OpError
 from ..mutation_lock import (
     VaultMutationCoordinator,
+    _lock_file_in_place,
+    _open_lock_handle,
     _open_secure_directory,
     _open_secure_file_at,
     _release_os_lock,
@@ -1463,21 +1465,23 @@ def _receipt_lock(vault_root: Path, *, hold_deadline: float | None = None):
     locked = False
     try:
         try:
-            lock_path.parent.mkdir(parents=True, exist_ok=True)
-            handle = lock_path.open("a+b")
-            handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
-            with request_budget.checking(check), request_budget.locked(_RECEIPT_LOCAL_LOCKS_GUARD):
-                _RECEIPT_LOCK_HANDLES.add(handle)
-            while not _try_os_lock(handle):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    timed_out()
-                time.sleep(min(0.01, remaining))
-            locked = True
+            while not locked:
+                handle = _open_lock_handle(lock_path)
+                with request_budget.checking(check), request_budget.locked(_RECEIPT_LOCAL_LOCKS_GUARD):
+                    _RECEIPT_LOCK_HANDLES.add(handle)
+                while not _try_os_lock(handle):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out()
+                    time.sleep(min(0.01, remaining))
+                # A sweep can remove the idle file between the open and the lock (`mutation_lock_sweep`).
+                locked = _lock_file_in_place(handle, lock_path, refresh=True)
+                if not locked:
+                    with _RECEIPT_LOCAL_LOCKS_GUARD:
+                        _RECEIPT_LOCK_HANDLES.discard(handle)
+                    handle.close()
+                    if deadline - time.monotonic() <= 0:
+                        timed_out()
         except OSError as exc:
             # Name the OS failure. Eight concurrent first-users on a Windows CI
             # shard produced this, and "unavailable" alone cannot say whether it
