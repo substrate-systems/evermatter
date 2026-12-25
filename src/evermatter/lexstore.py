@@ -6467,12 +6467,17 @@ def eligibility_metadata_result(
     """
     if not _catalog_usable():
         return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
+    from_store = ordering_only and store_rows_serve(vault_root)
+    if from_store:
+        from .vault_store import read_ahead
+
+        read_ahead.start(vault_root, paths, read_ahead.RANKING_ROWS)
     return get_store(vault_root)._serve_from_ready_catalog_result(
         scope,
         freshness,
         lambda conn: (
             _ordering_metadata_query(conn, paths)
-            if ordering_only and store_rows_serve(vault_root)
+            if from_store
             else _eligibility_metadata_query(
                 vault_root, conn, paths, include_units=include_units, parents_only=parents_only,
                 include_ranking=include_ranking,

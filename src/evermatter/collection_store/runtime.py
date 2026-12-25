@@ -362,6 +362,12 @@ def reader_pool(root, path):
     return None if runtime is None else runtime.reader_pool(path)
 
 
+def ahead_pool(root, path):
+    """The pool of the readers that read a search's rows ahead, under the terms of ``reader_pool``, else None."""
+    runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
+    return None if runtime is None else runtime.reader_pool(path, ahead=True)
+
+
 def admitted(root) -> bool:
     """Whether this process holds the writer lease of the store at ``root`` and admitted the store for this tenure."""
     runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
@@ -693,14 +699,14 @@ class CollectionStoreRuntime:
         self._publisher.report_held(reason)
         self._publisher.note_commit()
 
-    def reader_pool(self, path=None):
+    def reader_pool(self, path=None, *, ahead=False):
         """The cached writer's reader pool when it is open on ``path`` (this runtime's store by default), else None."""
         handle = self._handle
         if handle is None or handle._closed or handle.path != self.path:
             return None
         if path is not None and Path(path) != self.path and Path(path).resolve() != self.path:
             return None
-        return handle.readers
+        return handle.ahead if ahead else handle.readers
 
     def _meta(self, *keys):
         with connection.store_reader(self.path, self.reader_pool()) as reader:
