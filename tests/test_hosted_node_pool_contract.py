@@ -1582,7 +1582,16 @@ def test_the_api_rule_uses_the_netbird_interface_that_the_base_role_admits_ssh_o
 
 @pytest.mark.parametrize(
     "interface,accepted",
-    [("wt0", True), ("   ", False), ("wt0\n", False)],
+    [
+        ("wt0", True),
+        ("   ", False),
+        ("wt0\n", False),
+        ("+", False),
+        ("wt+", False),
+        (".", False),
+        ("..", False),
+        ("a" * 16, False),
+    ],
 )
 def test_netbird_api_rule_requires_a_literal_interface(
     tmp_path: Path, interface: str, accepted: bool
@@ -2393,3 +2402,56 @@ def test_server_token_guard_refuses_a_stale_selection_without_printing_tokens(tm
     assert "infra/scripts/rotate_k3s_credentials.py" in output
     assert sentinel_a not in output
     assert sentinel_b not in output
+
+
+def _check_reader_block() -> str:
+    runbook = (ROOT / "docs/runbooks/cloud-operator-access.md").read_text(encoding="utf-8")
+    match = re.search(r"<!-- rehearsed: check-reader -->\n```bash\n(.*?)\n```", runbook, re.S)
+    assert match, "the check-reader block is missing"
+    return match.group(1)
+
+
+@pytest.mark.reads_repository_docs
+@pytest.mark.parametrize(
+    "mode,code,message",
+    [
+        ("no", 0, ""),
+        ("yes", 1, "routine reader can"),
+        ("error", 1, "could not verify denial"),
+        ("dropped", 1, "could not verify denial"),
+    ],
+)
+def test_the_reader_check_passes_only_on_an_explicit_no(
+    tmp_path: Path, mode: str, code: int, message: str
+) -> None:
+    # A stub kubectl answers the block's calls; only an exit 1 with the word no is a denial.
+    stub = tmp_path / "kubectl"
+    stub.write_text(
+        "#!/bin/sh\n"
+        "shift 2\n"
+        'case "$*" in\n'
+        "  'auth whoami -o jsonpath={.status.userInfo.username}') echo system:serviceaccount:exomem-platform:exomem-routine-reader;;\n"
+        "  'get nodes'|'get pods --all-namespaces') exit 0;;\n"
+        "  auth\\ can-i*) case \"$MODE\" in\n"
+        "    no) echo no; exit 1;; yes) echo yes; exit 0;;\n"
+        "    error) echo 'server error' >&2; exit 2;; dropped) exit 1;;\n"
+        "  esac;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    kubeconfig = tmp_path / "reader.kubeconfig"
+    kubeconfig.write_text("stub", encoding="utf-8")
+    kubeconfig.chmod(0o600)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "READER_KUBECONFIG": str(kubeconfig),
+        "MODE": mode,
+    }
+    done = subprocess.run(
+        ["bash", "-c", _check_reader_block()], capture_output=True, text=True, env=env, check=False
+    )
+    assert done.returncode == code, done.stdout + done.stderr
+    if message:
+        assert message in done.stderr, done.stderr

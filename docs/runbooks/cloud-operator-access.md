@@ -13,8 +13,10 @@ checks, a break-glass mint, exec and audit trail, and the log canary with its
 negative control all ran on the Cloud node as they were written then. The
 canary-scan-define, canary-scan and canary-control blocks have changed since
 that run, so that evidence does not cover their current form. The routine
-reader's issue, check and revoke blocks have run only on the disposable cluster
-so far.
+reader's issue, check and revoke blocks ran on the disposable cluster. Its check
+also ran live from the administrator workstations (task 4.3.1 of
+`make-cloud-cells-operator-resistant`); its issue and revoke blocks have not run
+on the Cloud node.
 
 That evidence covers the legacy profile below.
 The access record, tenant log and scoped deploy profile remain disabled until their operational checks pass.
@@ -156,8 +158,10 @@ off certificate checks to make the steps below pass.
 Check all effective policies and memberships for the server, including
 overlapping groups. Verify that the public address refuses or drops TCP 6443.
 Where available, repeat the negative probe from an authorised non-administrator peer.
-Use the read command from the workstation check. Keep its environment
-settings so local preferences cannot override the verified route.
+Run routine reads as `kubectl --kubeconfig "$READER_KUBECONFIG" ...` with
+`KUBECONFIG`, `HTTPS_PROXY` and `https_proxy` unset and `KUBERC=off`, so that
+no local context or preference overrides the verified route; `harness kube check`
+prints the exact form for the workstation class.
 
 1. Let the workstation tooling install the kubeconfig with mode `600`, owned by the workstation user; other users cannot read it.
 2. Set `READER_KUBECONFIG` to the installed file's path. The checks below select this file explicitly.
@@ -212,7 +216,27 @@ CHECKS
 )
 ```
 
-4. In a cell namespace, check `get` and `create` with `auth can-i` on `pods --subresource=exec`. Expect `no` for each.
+4. Check exec in a cell namespace that exists. The block fails when there is none, because the API answers `no` for a namespace that does not exist.
+
+```bash
+(
+set -euo pipefail
+unset KUBECONFIG HTTPS_PROXY https_proxy
+export KUBERC=off
+reader() { kubectl --kubeconfig "$READER_KUBECONFIG" "$@"; }
+cell=$(reader get namespaces -o name | sed -n 's|^namespace/||; /^exo-cell-/p' | head -n 1)
+test -n "$cell"
+for verb in get create; do
+  if answer=$(reader auth can-i "$verb" pods --subresource=exec -n "$cell"); then
+    echo "routine reader can $verb pods/exec in a cell namespace" >&2
+    exit 1
+  elif [[ $? != 1 || "$answer" != no ]]; then
+    echo "could not verify the $verb denial" >&2
+    exit 1
+  fi
+done
+)
+```
 
 Keep the admin kubeconfig on the node, owned by root with mode `600`.
 Full Helm changes and CSR approval remain admin actions; the reader cannot do either.
