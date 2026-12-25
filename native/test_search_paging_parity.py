@@ -133,6 +133,8 @@ def unit_pages() -> dict[str, str]:
             "", "- [fact] Inside a block", "", "## Berths", "", "A mooring at the quay.", "", "## Claim", "",
             "- verdict: maybe so", "", "A claim that is a category of its own.", "", "## Decision", "",
             "- category: fact, fact", "", "A list with one category twice.")), status="draft"),
+        # A block around the note of where a page came from: Python counts it and shows it in no list.
+        "Sent log": page("Sent log", "## Decision\n\nA sent decision.\n\n<!-- exomem-origin:v1 {} -->\n\n## Facts\n\nNo unit."),
         "Old log": page("Old log", "- [fact] An old rule\n- [fact] Another old rule", status="superseded",
                         superseded_by='"[[Tide log]]"'),
         "Undated log": "---\ntype: insight\n---\n\n# Undated log\n\n- [fact] No day at all\n",
@@ -410,6 +412,13 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
             assert any(hit.get("categories") for hit in everything), "control: a unit has two categories"
             assert any("[[" in hit["excerpt"] for hit in everything), "control: a unit has a link"
             assert any(len(hit["excerpt"]) == 320 for hit in everything), "control: a unit is cut"
+
+            decisions = [hit["excerpt"] for page in walks[json.dumps({"limit": 3, "options": {"kinds": ["Decisions", "claim"]}})]
+                         for hit in page["hits"]]
+            assert decisions and not any("sent" in text for text in decisions), "control: a unit is kept out of the list"
+            with closing(sqlite3.connect(f"file:{connection.store_path(service.root)}?mode=ro", uri=True)) as store:
+                [held] = store.execute("SELECT COUNT(*) FROM semantic_units WHERE content LIKE '%A sent decision%'")
+            assert held[0] == 1, "control: the store holds it"
 
             facts = {"limit": 2, "options": {"categories": ["fact"]}}
             more = (await python_search(client, facts))["continuation"]
