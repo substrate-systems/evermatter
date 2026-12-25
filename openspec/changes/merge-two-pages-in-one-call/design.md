@@ -9,6 +9,7 @@ One commit archives the merged page, sets its status and `superseded_by`, gives 
 | Key in `merged_from` | Holds |
 |---|---|
 | `id`, `title`, `path`, `paths` | the merged page's addresses; `paths` are its earlier paths, also those from a relayout record |
+| `claims` | the names that the merge took over: file name, title, trailing paths |
 | `operation`, `by`, `at` | the merge, which call made it, and when |
 | `archived`, `hash` | the archive path, and the hash of the archived page as the merge wrote it |
 | `prior` | the merged page's status and `superseded_by` before the merge |
@@ -30,7 +31,9 @@ One commit archives the merged page, sets its status and `superseded_by`, gives 
 | 4 | earlier file name | as today |
 | 5 | trailing path or file name, without regard to case (Obsidian's rule) | a live page, then a claim |
 
-Of two claims in one row, the older wins. In row 3 a claim wins, and the file-name claim comes before live titles too. Otherwise a second person titled "Bryony" would silently take old `[[Bryony]]` links. When a new read or write gives a name that a claim and a live title both hold, both pages are named.
+**A merge claims only a name that led to the merged page alone.** It claims no file name, title or trailing path that another live page or an earlier claim holds at that moment, so no name is ever claimed twice, and no page takes links that never led to it. The entry lists what was claimed. *Refused:* claim every name and let the older claim win. A merge would then take the title of a live namesake.
+
+In row 3 a claim wins over a title that came later, and the file-name claim comes before live titles too. Otherwise a second person titled "Bryony" would silently take old `[[Bryony]]` links. When a new read or write gives a name that a claim and a live title both hold, both pages are named.
 
 **Rows.** Paths use the `prior_paths` rows that exist. The file name, the title, the lower-case base name and the id get a row each, with the keys `stem:`, `title:`, `base:` and `memory:`. No portable path holds a colon, so no key can meet a path. A live page that holds the id wins. The commit writes all rows itself. Otherwise the id would answer "not found" until the page is derived.
 
@@ -98,7 +101,7 @@ If a file has taken the old path, the page returns under a numbered name.
 | Address | Python | Rust read engine |
 |---|---|---|
 | Path | reads `merged_from` when it derives rows | no change |
-| Name | the claim steps in the link order (`vault.py`) and in the prepared lookups of `select_wikilink`; "both pages" in `page_names.py` | the same steps in `shown.rs`, which hands over when two claims meet, because its rows hold no age; `read.rs::named` and `search/links.rs` hand over a name that a claim holds, in each form |
+| Name | the claim steps in the link order (`vault.py`) and in the prepared lookups of `select_wikilink`; "both pages" in `page_names.py` | the same steps in `shown.rs`; `read.rs::named` and `search/links.rs` hand over a name that a claim holds, in each form |
 | Memory id | `_one_owner` and the batch lookups | six lookups: `read.rs` (2), `links.rs`, `citations.rs`, `ordering.rs`, `method.rs` |
 | Short id, the form in page replies | `page_names._owners_for_head`, `memory_refs.store_owners_by_prefix`: they read only the identity table and will also read the `memory:` rows | `ids_in` finds nothing, and the read is handed over |
 | Fact | files: reads `anchors`; store: the merge also writes them to `store_unit_aliases`, which a read asks first, and the undo reverses those rows | `units.rs` reads that table; a fact under a claimed id with no row there is handed over |

@@ -31,7 +31,7 @@ The `merged_from` entry SHALL hold the merged page's id and title, each path tha
 
 ### Requirement: A merge shows no page to a new reader
 
-No merge, by `files.move` too, SHALL put a page's title, alias, path or id where somebody who may not see that page can read it. Both pages SHALL get the sensitivity classes of both, and the reply SHALL name each added class. The merge SHALL be refused when different people or connections could then read the two pages, judged as the commit would write them. A caller who may not see both pages SHALL get the answer that a missing page gets.
+No merge, by `files.move` too, SHALL put a page's title, alias, path or id where somebody who may not see that page can read it. Both pages SHALL get the sensitivity classes of both, and the reply SHALL name each added class. The merge SHALL be refused when different people or connections could then read the two pages, judged as the commit would write them. A caller who may not see both pages SHALL get the answer that a missing page gets, for a merge and for an undo.
 
 #### Scenario: One page is shared
 
@@ -75,7 +75,7 @@ A merge and its undo SHALL change only the two pages, also when `files.move` mak
 
 ### Requirement: Every link that resolves before a merge resolves after it
 
-A link that led to the merged page SHALL lead to the kept page. Each path, file name and title in a `merged_from` entry SHALL be a merge claim, which matches as a live name does: by full path, by file name, by title without regard to case, and by trailing path. A claim SHALL follow the visibility and reservation rules of a prior path. A live page at the same path or file name SHALL win over it. The merge commit SHALL write the claim's derived rows.
+A link that led to the merged page SHALL lead to the kept page. Each path and each name that a `merged_from` entry claims SHALL be a merge claim, which matches as a live name does: by full path, by file name, by title without regard to case, and by trailing path. A claim SHALL follow the visibility and reservation rules of a prior path. A live page at the same path or file name SHALL win over it. The merge commit SHALL write the claim's derived rows.
 
 #### Scenario: Each form of a link
 
@@ -87,9 +87,23 @@ A link that led to the merged page SHALL lead to the kept page. Each path, file 
 - **WHEN** a link by trailing path fits a live page and a merge claim
 - **THEN** it resolves to the live page
 
+### Requirement: A merge claims only names that led to the merged page
+
+A merge SHALL claim a file name, a title or a trailing path only when no other live page and no earlier merge claim holds it at that moment. The `merged_from` entry SHALL list the names that it claimed. A name that is not claimed SHALL keep leading where it led.
+
+#### Scenario: A namesake is still there
+
+- **WHEN** two live pages have the title "Bryony", and the second one is merged into "Bryony Hale"
+- **THEN** a `[[bryony]]` link leads to the first "Bryony", as before the merge
+
+#### Scenario: The namesake was merged earlier and comes back
+
+- **WHEN** the first "Bryony" was merged into "Bryony Vale", the second into "Bryony Hale", and the first merge is undone
+- **THEN** a `[[bryony]]` link leads to the first "Bryony"
+
 ### Requirement: An old name keeps its links when a second person takes it
 
-A link by a merged name SHALL be tried against live file names first, then against the merge claims, then against live titles. Of two merge claims on one name, the older SHALL win. A page that gets a merged name as its title SHALL NOT take a link that was written for the merged page. When a read or a new write gives a bare name that a merge claim and a live title both hold, the answer SHALL name both pages.
+A link by a merged name SHALL be tried against live file names first, then against the merge claims, then against live titles. A page that gets a merged name as its title SHALL NOT take a link that was written for the merged page. When a read or a new write gives a bare name that a merge claim and a live title both hold, the answer SHALL name both pages.
 
 #### Scenario: A second person has the old name
 
