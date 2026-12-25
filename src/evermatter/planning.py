@@ -854,22 +854,22 @@ def _with_default_scaffold(
             additions.append(f"  relationships: [{', '.join(relationships)}]")
     if "views" not in declared:
         # Kept explicit so the ordinary YAML remains obvious to a human editor.
+        from .collection_store import types
+
+        shipped = {view["name"]: view["filters"] for view in types.builtin_types()["planning"].views}
         additions.append("views:")
-        for value in PlanningValues(vault_root).values("horizon"):
-            horizon = _yaml_scalar(value)
-            additions.extend(
-                (
-                    f"  {horizon}:",
-                    "    query:",
-                    "      filters:",
-                    "        - column: lifecycle",
-                    "          op: eq",
-                    "          value: active",
-                    "        - column: horizon",
-                    "          op: eq",
-                    f"          value: {horizon}",
-                )
-            )
+        for horizon in PlanningValues(vault_root).values("horizon"):
+            # The vault's own horizon selects its active items, as most shipped views do.
+            filters = shipped.get(horizon) or [
+                {"column": column, "op": "eq", "value": value}
+                for column, value in (("lifecycle", "active"), ("horizon", horizon))
+            ]
+            additions.extend((f"  {_yaml_scalar(horizon)}:", "    query:", "      filters:"))
+            for each in filters:
+                value = each["value"]
+                written = _yaml_scalar(value) if isinstance(value, str) else f"[{', '.join(map(_yaml_scalar, value))}]"
+                additions.extend(
+                    (f"        - column: {each['column']}", f"          op: {each['op']}", f"          value: {written}"))
     if not additions:
         return manifest_text
     insertion = newline.join(additions) + newline
