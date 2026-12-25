@@ -25,9 +25,8 @@ ENV = Path(__file__).resolve().parents[1] / ".env"
 
 
 def _token() -> str:
-    token = env_compat.rename_settings(env_compat.settings_in(ENV.read_text(encoding="utf-8")))[0].get(
-        "EVERMATTER_UPLOAD_TOKEN"  # the internal name; the .env may set it under any of its names
-    ) or ""
+    # As the server reads it. This is the internal name; the .env may set it under any of its names.
+    token = env_compat.dotenv_settings(ENV)[0].get("EVERMATTER_UPLOAD_TOKEN", "")
     if token.strip():
         return token.strip()
     raise SystemExit("EVERMATTER_UPLOAD_TOKEN not set in .env — run scripts/set-upload-token.py first")

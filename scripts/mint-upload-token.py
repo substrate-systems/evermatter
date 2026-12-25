@@ -22,7 +22,7 @@ KEY = "EVERMATTER_UPLOAD_TOKEN"  # the internal name; the .env may set it under 
 
 
 def _secret() -> str:
-    value = env_compat.rename_settings(env_compat.settings_in(ENV.read_text(encoding="utf-8")))[0].get(KEY) or ""
+    value = env_compat.dotenv_settings(ENV)[0].get(KEY, "")  # as the server reads it
     if value.strip():
         return value.strip()
     raise SystemExit(

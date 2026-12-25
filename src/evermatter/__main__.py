@@ -479,14 +479,14 @@ def _load_session_settings(*, writes: bool = False) -> None:
 
 def _ignored_store(folder: dict[str, str]) -> str | None:
     """What to say when the working folder's `.env` names another session store than the one in force, or None."""
-    from .agenda_session import store_home
+    from .agenda_session import chosen_home
     from .session_settings import session_store_name, storage_identity
 
     storage = storage_identity(folder)
     if storage[0] and storage != storage_identity(os.environ):
         return ("the EVERMATTER_OAUTH_STORAGE_URL line in the working-directory .env is ignored; the session store in "
                 f"force is {session_store_name()}")
-    home = store_home(folder)
+    home = chosen_home(folder)
     if home is None:
         return None
     if storage_identity(os.environ)[0]:

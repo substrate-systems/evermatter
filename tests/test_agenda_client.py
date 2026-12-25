@@ -802,7 +802,7 @@ def test_a_service_that_reads_its_store_from_another_file_leaves_the_store_unkno
 
 
 def test_an_exported_but_empty_store_counts_as_unset(elsewhere, own_session, tmp_path):
-    """The service's store is used, not the current folder, which is what fastmcp makes of an empty home."""
+    """An empty name chooses no store, so the command uses the service's."""
     _dotenv(tmp_path, "# no store")
     agenda = elsewhere("agenda", FASTMCP_HOME="")
     assert (agenda.returncode, json.loads(agenda.stdout)) == (0, CENSUS), agenda.stderr[-2000:]
@@ -813,10 +813,11 @@ def test_an_exported_but_empty_store_counts_as_unset(elsewhere, own_session, tmp
 
 
 @pytest.mark.parametrize("line", ["FASTMCP_HOME=data/fastmcp", "FASTMCP_HOME=~/fastmcp", "FASTMCP_HOME=",
-                                  "FASTMCP_HOME=${HOME}/fastmcp", "FASTMCP_HOME='/srv/a$b'",
+                                  "FASTMCP_HOME=${HOME}/fastmcp", "FASTMCP_HOME=/srv/a # a note",
                                   "EVERMATTER_OAUTH_STORAGE_URL=https://storage.example"])
 def test_a_store_that_only_the_service_can_place_stops_a_command_that_writes(line, elsewhere, tmp_path):
-    """The service reads such a home from its own folder, and `auth` takes no shared storage from `service.env`."""
+    """The service reads such a home from its own folder or with another value, and `auth` takes no shared storage from
+    `service.env`."""
     _dotenv(tmp_path, "# no store")
     with (tmp_path / "service.env").open("a", encoding="utf-8") as settings:
         settings.write(f"{line}\n")

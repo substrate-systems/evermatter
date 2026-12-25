@@ -94,7 +94,7 @@ never print or log the token. A failure to write the file SHALL revoke the new s
 - **THEN** the next local request with the token receives a 401
 
 #### Scenario: The store that the commands act on
-- **WHEN** one of these commands runs without `FASTMCP_HOME` and `FASTMCP_ENV_FILE` in its environment, or with an empty `FASTMCP_HOME`
+- **WHEN** one of these commands runs without `FASTMCP_HOME` and `FASTMCP_ENV_FILE` in its environment; an empty one of either counts as absent
 - **THEN** it takes `FASTMCP_HOME` from the service's `service.env`, and never from a `.env` in the folder it runs in
 
 #### Scenario: An unknown session
@@ -111,7 +111,7 @@ never print or log the token. A failure to write the file SHALL revoke the new s
 - **AND** `auth sessions` prints a warning and lists the sessions of the store in force
 
 #### Scenario: The service's settings file cannot be read
-- **WHEN** `service.env` cannot be read, or sets `FASTMCP_ENV_FILE` and no `FASTMCP_HOME`, or a `FASTMCP_HOME` that is not a full path or that holds a `$`, or a shared storage, or `EVERMATTER_SERVICE_ENV` names a missing file, and the environment names no store
+- **WHEN** `service.env` cannot be read, or sets `FASTMCP_ENV_FILE` and no `FASTMCP_HOME`, or a `FASTMCP_HOME` that is not a full path, or a shared storage, or the store, the shared storage or the signing key in a line that the service reads differently, or `EVERMATTER_SERVICE_ENV` names a missing file, and the environment names no store
 - **THEN** `auth revoke` and `auth issue-local` exit with code 2 before they write anything, and `auth sessions` prints a warning
 
 ### Requirement: A local token resolves to the owner, labelled local

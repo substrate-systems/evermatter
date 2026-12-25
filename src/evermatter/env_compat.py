@@ -380,16 +380,40 @@ def compared_settings(dotenv_path: str | os.PathLike[str]) -> dict[str, str | No
     return values
 
 
-def settings_in(text: str) -> dict[str, str | None]:
-    """The settings of this product, of fastmcp and of its GitHub sign-in that `.env` text holds, under upper-case
-    names: Windows knows a name in any case. python-dotenv reads the text, as it does for the server that loads it."""
+def settings_in(text: str, *also: str) -> dict[str, str | None]:
+    """The settings of this product, of fastmcp and of its GitHub sign-in that `.env` text holds, and those that `also`
+    names, under upper-case names: Windows knows a name in any case. python-dotenv reads the text, as it does for the
+    server that loads it, and a `${NAME}` stays as written."""
     from io import StringIO
 
     from dotenv.main import DotEnv
 
-    ours = (*SETTING_PREFIXES, "FASTMCP_", "GITHUB_CLIENT_")
+    ours = (*SETTING_PREFIXES, "FASTMCP_", "GITHUB_CLIENT_", *also)
     bindings = DotEnv(None, stream=StringIO(text), interpolate=False).parse()
     return {name.upper(): value for name, value in bindings if name.upper().startswith(ours)}
+
+
+def service_file_settings(text: str) -> dict[str, str]:
+    """The `KEY=value` assignments of a service's environment file, as the managed service gives them to its worker.
+
+    Unlike python-dotenv it expands no `${NAME}`, takes no `export` line and keeps a note after a value.
+    """
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#") or "=" not in entry:
+            continue
+        name, _, value = entry.partition("=")
+        name = name.strip()
+        if not name or not (name[0].isalpha() or name[0] == "_"):
+            continue
+        if not all(character.isalnum() or character == "_" for character in name):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        values[name] = value
+    return values
 
 
 def dotenv_settings(

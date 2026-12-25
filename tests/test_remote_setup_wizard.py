@@ -13,14 +13,16 @@ performs. See the module docstring and docs/remote-quickstart.md.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from evermatter import env_compat, folder_settings
+from evermatter import agenda_session, env_compat, folder_settings, service_state_binding
 from evermatter import remote_setup_wizard as rsw
 from evermatter.__main__ import main
+from evermatter._hooks import evermatter_local_credentials as credentials
 
 
 def _read_settings(env_path: Path) -> dict[str, str]:
@@ -873,8 +875,8 @@ def test_a_name_without_a_value_is_no_answer_and_no_difference(tmp_path: Path) -
     ('A="\nEVERMATTER_JWT_SIGNING_KEY=text\n"\n', "EVERMATTER_JWT_SIGNING_KEY"),
     ("EVERMATTER_BASE_URL=https://old.example\nevermatter_base_url=https://older.example\n", "EVERMATTER_BASE_URL"),
     ("EVERMATTER_BASE_URL=https://old.example\nEVERMATTER_BASE_URL\n", "EVERMATTER_BASE_URL"),
-    ('EVERMATTER_JWT_SIGNING_KEY="synthetic #key"\n', "EVERMATTER_JWT_SIGNING_KEY"),
-], ids=["quotes change places", "own name in a quote", "lower case after it", "no value after it", "value needs its quotes"])
+    ('EXOMEM_JWT_SIGNING_KEY="synthetic #key"\n', "EVERMATTER_JWT_SIGNING_KEY"),
+], ids=["quotes change places", "own name in a quote", "lower case after it", "no value after it", "a rewritten line needs quotes"])
 def test_a_file_that_the_server_would_misread_after_the_setup_stays_as_it_was(tmp_path: Path, text: str, name: str) -> None:
     """In a folder that counts: the old settings with this setup's updates, or nothing is written."""
     env_path = tmp_path / ".env"
@@ -883,6 +885,185 @@ def test_a_file_that_the_server_would_misread_after_the_setup_stays_as_it_was(tm
     assert code == 2 and env_path.read_text(encoding="utf-8") == text and doctor_calls == [], said
     assert "No changes were written" in said and str(env_path) in said and name in said
     assert "synthetic #key" not in said
+
+
+@pytest.mark.parametrize("line", [
+    'EVERMATTER_JWT_SIGNING_KEY="synthetic #key"', "export EVERMATTER_JWT_SIGNING_KEY=' led by a space' # a note",
+    "EVERMATTER_JWT_SIGNING_KEY='an \"inner\" quote'", "EVERMATTER_JWT_SIGNING_KEY=a${HOME}b", 'GITHUB_CLIENT_SECRET="a #b"',
+    "EVERMATTER_VAULT_PATH=${HOME}/kept/",
+])
+def test_a_line_that_already_gives_the_answer_stays_as_it_is(tmp_path: Path, monkeypatch, line: str) -> None:
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    env_path = tmp_path / ".env"
+    env_path.write_text(f"{line}\n", encoding="utf-8")
+    before = env_compat.dotenv_settings(env_path)[0]
+    [(name, value)] = before.items()
+    answers = {"EVERMATTER_VAULT_PATH": {"vault": None}, "GITHUB_CLIENT_SECRET": {"github_client_secret": None}}.get(name, {})
+    code, said, [call] = _run(env_path, yes=False, input_fn=lambda prompt="": "", load_env_fn=rsw._load_env, **answers)
+    assert code == 0, said
+    assert env_path.read_text(encoding="utf-8").splitlines()[0] == line
+    assert env_compat.dotenv_settings(env_path)[0][name] == value
+    if name == "EVERMATTER_VAULT_PATH":
+        assert call["vault"] == value  # the check looks at the vault that the server uses
+
+
+@pytest.mark.parametrize("name", ["GITHUB_CLIENT_SECRET", "EVERMATTER_JWT_SIGNING_KEY", "EVERMATTER_VAULT_PATH"])
+def test_an_answer_that_the_server_would_expand_is_not_written(tmp_path: Path, monkeypatch, name: str) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "vault"))
+    folder = tmp_path / "vault" / "newnotes"
+    folder.mkdir(parents=True)
+    given = {"GITHUB_CLIENT_SECRET": {"github_client_secret": "a${HOME}b"}, "EVERMATTER_VAULT_PATH": {"vault": "${HOME}/newnotes"}}
+    if name not in given:
+        monkeypatch.setenv(name, "a${HOME}b")
+    code, said, doctor_calls = _run(folder / ".env", **given.get(name, {}))
+    assert code == 2 and doctor_calls == [] and not (folder / ".env").exists(), said
+    assert name in said.splitlines()[-1] and "without it. No changes were written." in said and "a${HOME}b" not in said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file rights")
+@pytest.mark.parametrize("exists", [False, True])
+def test_a_file_of_secrets_is_its_owners_alone_or_the_person_is_told(tmp_path: Path, monkeypatch, exists: bool) -> None:
+    """A new file is private from the start; rights that cannot be taken back are named."""
+    env_path = tmp_path / ".env"
+    if exists:
+        env_path.write_text("OTHER=1\n", encoding="utf-8")
+        env_path.chmod(0o644)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("synthetic")
+
+    before = os.umask(0)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "chmod", refuse if exists else lambda *_args, **_kwargs: None)
+            code, said, _ = _run(env_path)
+    finally:
+        os.umask(before)
+    assert code == 0 and stat.S_IMODE(env_path.stat().st_mode) == (0o644 if exists else 0o600)
+    assert (f"other users of this computer may read {env_path}" in said) is exists, said
+    assert _run(env_path)[0] == 0 and stat.S_IMODE(env_path.stat().st_mode) == 0o600
+
+
+def test_a_text_that_cannot_be_stored_leaves_the_file_as_it_was(tmp_path: Path) -> None:
+    env_path = tmp_path / ".env"
+    env_path.write_text("OTHER=1\n", encoding="utf-8")
+    with pytest.raises(UnicodeEncodeError):
+        rsw.write_env(env_path, "A=\udcff\n")
+    assert env_path.read_text(encoding="utf-8") == "OTHER=1\n"
+
+
+def _script(name: str, env_path: Path, monkeypatch, *argv: str):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("env_helper", Path(__file__).resolve().parents[1] / "scripts" / name)
+    assert spec is not None and spec.loader is not None
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    monkeypatch.setattr(helper, "ENV", env_path)
+    monkeypatch.setattr("sys.argv", [name, *argv])
+    return helper
+
+
+def _ended(call) -> tuple[object, str]:
+    """What `call` returned, and the message it stopped with."""
+    try:
+        return call(), ""
+    except SystemExit as stopped:
+        return None, str(stopped)
+
+
+def _write_a_setting(party: str, value: str, env_path: Path, monkeypatch) -> tuple[str, str]:
+    """Let one writer store `value`: the setting it wrote and what it said when it stopped."""
+    if party == "setup":
+        code, said, _ = _run(env_path, github_client_secret=value)
+        return "GITHUB_CLIENT_SECRET", said if code else ""
+    if party == "set-env.py":
+        return "SYNTHETIC_TOKEN", _ended(_script(party, env_path, monkeypatch, "SYNTHETIC_TOKEN", value).main)[1]
+    if party in ("set-rest-key.py", "set-upload-token.py"):
+        helper = _script(party, env_path, monkeypatch)
+        monkeypatch.setattr(helper.secrets, "token_hex", lambda _size: value)
+        return helper.KEY, _ended(helper.main)[1]
+    binding = service_state_binding.read_env_file(env_path, "Linux")
+    service_state_binding.write(binding, value)
+    return service_state_binding.EMITTED, ""
+
+
+def _read_a_setting(party: str, path: Path, monkeypatch) -> tuple[str, object, str]:
+    """Let one reader look at `path`: the setting, the value that it goes on with, and why it stopped."""
+    if party in ("mint-upload-token.py", "smoke-upload.py"):
+        helper = _script(party, path, monkeypatch)
+        return "EVERMATTER_UPLOAD_TOKEN", *_ended(getattr(helper, "_secret", None) or helper._token)
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(path))
+    if party == "hook":
+        name = "EVERMATTER_JWT_SIGNING_KEY"
+        return name, credentials.service_env_value(name, path) or None, ""
+    name = "EVERMATTER_JWT_SIGNING_KEY" if party == "agenda key" else "FASTMCP_HOME"
+    if party == "auth":
+        said = agenda_session.take_service_store()[0] or ""
+    else:
+        try:
+            agenda_session._authority()
+            said = ""
+        except agenda_session._Unavailable as refused:
+            said = refused.message
+    return name, next((value for key, value in os.environ.items() if key.upper() == name), None), said
+
+
+#: A value and whether a line can hold it without quotes; then what a line gives a setting, and whether each side reads one value.
+_VALUES = [("plain", True), ("two words", True), ("a#b", True), ("a$b", True), ("back\\slash", True), ("é", True), ("a #b", False),
+           ("a${HOME}b", False), ("a${b", False), ("'quoted'", False), ('"open', False), ("two\nlines", False)]
+_LINES = [('{}="/srv/a"', True), ("{}=/srv/a", True), ("{}='/srv/a$b'", True), ('{}="/srv/a #b"', True), ("", True),
+          ("{}=/srv/a # a note", False), ('{}="/srv/a" # a note', False), ("export {}=/srv/a", False),
+          ("{}=/srv/${{HOME}}/a", False), ('OTHER="\n{}=/srv/a\n"', False), ('{}="/srv/a\\tb"', False)]
+
+
+@pytest.mark.parametrize("party, case, agrees", [
+    *((party, value, plain or party == "state binding") for value, plain in _VALUES
+      for party in ("setup", "set-env.py", "set-rest-key.py", "set-upload-token.py", "state binding")
+      if (party, value) != ("state binding", "two\nlines")),
+    *((party, line, agrees) for line, agrees in _LINES for party in ("auth", "agenda store", "agenda key")),
+    *((party, line, True) for line, _ in _LINES for party in ("mint-upload-token.py", "smoke-upload.py", "hook")),
+])
+def test_what_is_written_or_reported_is_what_the_server_uses(tmp_path, monkeypatch, party, case, agrees) -> None:
+    """Every writer and reader of a settings file: the server has exactly that value, or one message says what to change."""
+    from fastmcp import settings
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(settings, "home", tmp_path / "store")
+    for name in [name for name in os.environ if env_compat.is_fastmcp_setting(name) or "JWT_SIGNING_KEY" in name]:
+        del os.environ[name]
+    os.environ |= {"HOME": "/srv/home", "EVERMATTER_GITHUB_USER_ID": "1234", "EVERMATTER_GITHUB_USERNAME": "example-owner"}
+    path = tmp_path / "settings.env"
+
+    def used(name: str) -> str | None:
+        """The value that the server gets: from `.env` as it loads it, from `service.env` as its manager reads it."""
+        if party in ("auth", "agenda store", "agenda key", "hook", "state binding"):
+            return env_compat.service_file_settings(path.read_text(encoding="utf-8")).get(name)
+        return env_compat.dotenv_settings(path)[0].get(name)
+
+    if case in dict(_VALUES):
+        path.write_text("OTHER=kept\n", encoding="utf-8")
+        name, said = _write_a_setting(party, case, path, monkeypatch)
+        if agrees:
+            assert (used(name), said) == (case, "")
+        else:
+            assert path.read_text(encoding="utf-8") == "OTHER=kept\n"
+            assert name in said and "No changes were written." in said and case not in said, said
+        return
+    setting = {"auth": "FASTMCP_HOME", "agenda store": "FASTMCP_HOME", "mint-upload-token.py": "EVERMATTER_UPLOAD_TOKEN",
+               "smoke-upload.py": "EVERMATTER_UPLOAD_TOKEN"}.get(party, "EVERMATTER_JWT_SIGNING_KEY")
+    lines = [case.format(setting)]
+    if party == "agenda store":
+        lines.append('EVERMATTER_JWT_SIGNING_KEY="synthetic"')
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    name, value, said = _read_a_setting(party, path, monkeypatch)
+    assert name == setting
+    if agrees and used(name) is not None:
+        assert (value, said) == (used(name), "")
+    elif agrees:
+        assert value is None and (not said or name in said)
+    else:
+        assert str(path) in said and name in said and "write the line as" in said and "/srv/a" not in said.replace(str(path), "")
 
 
 def test_patch_env_replaces_and_removes_export_prefixed_lines() -> None:
@@ -952,18 +1133,10 @@ def test_the_env_helper_scripts_rewrite_an_old_line_as_one_evermatter_line(
     script: str, argv: list[str], key: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The failure: a helper run over an old `.env` replaced the line under its old name, or added a second one."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("env_helper", Path(__file__).resolve().parents[1] / "scripts" / script)
-    assert spec is not None and spec.loader is not None
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
     env_path = tmp_path / ".env"
     env_path.write_text(f"OTHER=kept\nEVERMATTER_{key}=old\nKB_MCP_{key}=older\n", encoding="utf-8")
-    monkeypatch.setattr(helper, "ENV", env_path)
-    monkeypatch.setattr("sys.argv", [script, *argv])
 
-    helper.main()
+    _script(script, env_path, monkeypatch, *argv).main()
 
     lines = env_path.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "OTHER=kept"

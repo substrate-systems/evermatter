@@ -24,8 +24,9 @@ def ignore_working_folder() -> None:
 
     A `FASTMCP_ENV_FILE` that the caller exported as a full path stays: fastmcp reads that file. A relative name
     follows the caller into any folder, so it chooses a file only in a folder that counts, and the folder's own `.env`
-    is read here.
+    is read here. An empty `FASTMCP_HOME` counts as unset.
     """
+    _unset_empty_home()
     chosen = os.environ.get(FILE_SETTING, "").strip()
     if os.path.isabs(os.path.expanduser(chosen)):
         return
@@ -40,9 +41,11 @@ def ignore_working_folder() -> None:
 def server_import() -> Iterator[None]:
     """Give the import of fastmcp in a server the folder's settings when its file counts, and no file to read.
 
-    An exported setting still wins over the folder's. The environment is put back afterwards: `initialize_runtime`
-    applies the whole file at the start, and a module import must leave no setting behind.
+    An exported setting still wins over the folder's, except an empty `FASTMCP_HOME`, which counts as unset. The
+    environment is put back afterwards: `initialize_runtime` applies the whole file at the start, and a module import
+    must leave no setting behind.
     """
+    _unset_empty_home()
     before = dict(os.environ)
     try:
         if not os.environ.get(FILE_SETTING, "").strip():
@@ -55,6 +58,12 @@ def server_import() -> Iterator[None]:
                 del os.environ[name]
         if FILE_SETTING in before:
             os.environ[FILE_SETTING] = before[FILE_SETTING]
+
+
+def _unset_empty_home() -> None:
+    """Take a `FASTMCP_HOME` that names no folder out of the environment, so that fastmcp uses its default store."""
+    for name in [name for name, value in os.environ.items() if name.upper() == "FASTMCP_HOME" and not value.strip()]:
+        del os.environ[name]
 
 
 def _is_working_folder_file(chosen: str) -> bool:

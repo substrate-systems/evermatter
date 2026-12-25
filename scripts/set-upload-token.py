@@ -16,14 +16,14 @@ import secrets
 from pathlib import Path
 
 from evermatter import env_compat
-from evermatter.remote_setup_wizard import patch_env
+from evermatter.remote_setup_wizard import set_one
 
 ENV = Path(__file__).resolve().parents[1] / ".env"
-KEY = "EVERMATTER_UPLOAD_TOKEN"  # patch_env writes this name and drops the same setting under an earlier prefix
+KEY = "EVERMATTER_UPLOAD_TOKEN"  # set_one writes this name and drops the same setting under an earlier prefix
 
 
-def _is_set(text: str) -> bool:
-    return bool((env_compat.rename_settings(env_compat.settings_in(text))[0].get(KEY) or "").strip())
+def _is_set() -> bool:
+    return bool(env_compat.dotenv_settings(ENV)[0].get(KEY, "").strip())
 
 
 def main() -> None:
@@ -31,21 +31,13 @@ def main() -> None:
     ap.add_argument("--force", action="store_true", help="rotate even if already set")
     args = ap.parse_args()
 
-    text = ENV.read_text(encoding="utf-8") if ENV.exists() else ""
     written = env_compat.emitted_name(KEY)
-    if _is_set(text) and not args.force:
+    if _is_set() and not args.force:
         print(f"{written} already set; pass --force to rotate. No change made.")
         return
 
     token = secrets.token_hex(32)  # 256-bit, hex
-    ENV.write_text(patch_env(text, {KEY: token}), encoding="utf-8")
-
-    # .env holds credentials — keep it owner-only. Real protection on POSIX
-    # (friend/Linux deploys); a harmless near-no-op on single-user Windows.
-    try:
-        ENV.chmod(0o600)
-    except OSError:
-        pass
+    set_one(ENV, KEY, token)
 
     print(f"set {written}={token[:6]}...{token[-4:]}  (restart the service to load it)")
 
