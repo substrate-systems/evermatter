@@ -68,7 +68,7 @@ The ticket travels only in `Authorization: Bearer` on `GET /download`. The gatew
 | 5 | The ticket has the prefix and shape above, at most 2048 characters, and a payload with exactly the five fields | 401 `DOWNLOAD_TICKET_INVALID` |
 | 6 | `exp` is in the future, and the MAC over the decoded `path` matches in constant time | 401 `DOWNLOAD_TICKET_INVALID` |
 | 7 | The payload's cell has uploads on | 404 `NOT_FOUND` |
-| 8 | The login's rate limit admits the request | 429 `RATE_LIMITED` |
+| 8 | The tenant's download rate limit, which browser downloads share, admits the request | 429 `RATE_LIMITED` |
 | 9 | The media pool has a free slot | 429 `RATE_LIMITED` with `Retry-After` |
 | 10 | The login of `family_id` and `grant_id` is current, and its tenant and cell equal the payload's | 401 `DOWNLOAD_TICKET_INVALID` |
 | 11 | The cell's state admits a read | 503 `CELL_NOT_READY`, or the gateway's existing answer for a cell that it cannot address |
