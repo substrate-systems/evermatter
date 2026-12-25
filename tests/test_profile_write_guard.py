@@ -334,10 +334,12 @@ def test_a_new_profile_line_is_previewed_beside_the_lines_of_its_category(pages:
         mcp, "add_observation", note=PROFILE, category="rule", text="One game at a time, to its end.", preview=True,
     )["semantic"]
 
-    # Each further sentence makes an agent less likely to act on this one, so an ordinary page adds nothing to it but
-    # what an agent must do before it commits.
+    # Each further sentence makes an agent less likely to act on this one, so an ordinary page adds only how many lines
+    # of other categories it has, and what an agent must do before it commits.
     assert _listed(preview) == [COOP, FINISH]
-    assert preview["next_action"] == f"{SAME_CATEGORY} {semantic_writes.PROFILE_PREVIEW_NEXT_ACTION}"
+    assert preview["next_action"] == (
+        f"{SAME_CATEGORY} Lines of other categories, not listed: 1. {semantic_writes.PROFILE_PREVIEW_NEXT_ACTION}"
+    )
     # The id that names a listed line is the one that edit_note takes.
     changed = _public(
         mcp, "edit_note", note=PROFILE, why="say it better", action="edit_observation",
@@ -362,10 +364,49 @@ def test_the_lines_of_other_categories_are_listed_only_while_the_category_has_no
             "No line of this category was found on this page, but it has lines of other categories, in `existing_lines`. "
             "If one of them already says this, change that line instead of adding another. Left out of this list: 3."
         )
-    # Beside a line of the category, the other ones are neither listed nor counted as left out.
+    # Beside a line of the category, the other ones are not listed, and their number says that they are there.
     _live(pages, PROFILE, f"{other}- [rule] {FINISH}\n")
     beside = _add(pages, "One game at a time.")
     assert _listed(beside) == [FINISH] and "Left out" not in beside["next_action"]
+    assert "Lines of other categories, not listed: 83." in beside["next_action"]
+
+
+def test_the_preview_shows_a_line_with_its_exception_as_recall_does(pages: Path) -> None:
+    _live(pages, PROFILE, "- [rule] No long games on weekdays. (except with friends)\n- [rule] Quiet games late. #sound\n")
+
+    assert _listed(_add(pages, "Short games in the week.")) == [
+        "No long games on weekdays. (except with friends)", "Quiet games late. #sound"]
+    # Another exception makes another line, and the edited line is not listed beside itself.
+    edited = _edit(pages, PROFILE, validate_only=True, old_string="except with friends", new_string="except on holidays")
+    assert _listed(edited["semantic"]) == ["Quiet games late. #sound"]
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    (f"- [rule] {FINISH}\n", "- [goal] Text I can read from the sofa.\n"),
+    (f"- [rule] {FINISH}\n", f"- [goal] {FINISH}\n"),
+], ids=["a line of one category for one of another", "only the category"])
+def test_an_edit_that_gives_a_category_its_first_line_lists_the_others(pages: Path, old: str, new: str) -> None:
+    _live(pages, PROFILE, f"- [comfort] Large text.\n- [rule] {FINISH}\n")
+
+    preview = _edit(pages, PROFILE, validate_only=True, old_string=old, new_string=new)["semantic"]
+
+    assert _listed(preview) == ["Large text."]
+    assert preview["next_action"].startswith(profile_lines.OTHER_CATEGORIES)
+
+
+def test_a_correction_into_a_new_category_lists_the_others(pages: Path) -> None:
+    _live(pages, PROFILE, "- [comfort] Large text.\n- [rule] Small text is fine. ^small\n")
+
+    def correct(category: str) -> dict:
+        return commands.op_observe_memory(
+            pages, PROFILE, validate_only=True, operation="supersede", unit="small", category=category,
+            content="Text I can read from the sofa.", reason="a new screen",
+        )["semantic"]
+
+    preview = correct("goal")
+    assert _listed(preview) == ["Large text."] and preview["next_action"].startswith(profile_lines.OTHER_CATEGORIES)
+    # The replaced line has the category, so the new one is not its first.
+    assert "existing_lines" not in correct("rule")
 
 
 def test_each_of_several_new_lines_is_judged_by_its_own_category(pages: Path) -> None:

@@ -4,9 +4,9 @@ A preview of a profile page names them, so the agent changes the line that alrea
 second one in other words. The agent judges the meaning: this module scores nothing, compares no meaning and
 refuses nothing.
 
-Every further line or sentence makes the agent less likely to act on the first one. So the preview is silent about the
-lines of other categories while the page has one of the same category. When it has none for one of the new lines, one of
-the others may still say the same, and the preview lists those.
+Every further line or sentence makes the agent less likely to act on the first one. So the preview only counts the lines
+of other categories while the page has one of the same category. When it has none for one of the new lines, one of the
+others may still say the same, and the preview lists those.
 """
 
 from __future__ import annotations
@@ -82,6 +82,8 @@ class _Found:
     live: tuple[str, ...]
     lines: tuple[Mapping[str, Any], ...]
     omitted: int
+    #: The live lines that are in none of the asked categories.
+    others: int
     #: The listed lines that another page may have replaced, and the lines with a parse error, which are not listed.
     unchecked: int
     #: The categories of the listed lines and of the ones that the bound leaves out.
@@ -97,6 +99,8 @@ class _Found:
         if self.total:
             say.append(f"{lead}{', in `existing_lines`' if self.lines else ''}.")
             say += [ask] if ask else []
+            if ask and self.others:
+                say.append(f"Lines of other categories, not listed: {self.others}.")
         if self.omitted:
             say.append(f"Left out of this list: {self.omitted}.")
         if self.unchecked:
@@ -107,7 +111,7 @@ class _Found:
 
 
 def _key(unit: semantic_units.SemanticUnit) -> _Key:
-    return session_units.served_categories(unit), working_set.bounded_text(unit.content)
+    return session_units.served_categories(unit), working_set.bounded_text(session_units.authored_text(unit))
 
 
 def _categories(keys: Iterable[_Key]) -> frozenset[str]:
@@ -127,16 +131,17 @@ def beside_change(
 ) -> Existing | None:
     """The lines that a change to one profile page keeps, in the categories of the lines that are new on it.
 
-    When the page gains a line and has no other line of its category for the caller, the lines of all categories are
-    listed. Each new line is judged by its own category, because one edit can add several.
+    When a category gains a line and has no other one for the caller, the lines of all categories are listed: also when
+    the change only gives a line another category, or replaces a line of another category. Each new line is judged by
+    its own category, because one edit can add several.
     A line that the change rewords or deletes is not kept, so an update never lists the line it updates. A
-    correction leaves the line it replaces on the page, so it names that line in `about`, and it is not listed either.
+    correction leaves the line it replaces on the page, so it names that line in `about`. It is not listed either, but
+    its category has a line.
     """
     kept = Counter(map(_key, after.document.units))
     standing = Counter(map(_key, before.document.units))
     added = kept - standing
     categories = _categories(added)
-    grows = kept.total() > standing.total()
     # Nothing about the other lines may end this here, or decide what a page that is not active gets: a caller who may
     # not read every line would learn from the difference that one is hidden.
     if not added:
@@ -146,8 +151,9 @@ def beside_change(
     lead = SAME_CATEGORY
     try:
         found = _listed(root, [before.path], categories, after.document, about)
-        if grows and about is None and found.live and any(found.categories.isdisjoint(names) for names in grown):
-            every = _listed(root, [before.path], None, after.document)
+        there = found.categories.union(session_units.served_categories(about) if about else ())
+        if found.live and any(there.isdisjoint(names) for names in grown):
+            every = _listed(root, [before.path], None, after.document, about)
             if every.total > found.total or every.unchecked > found.unchecked:
                 lead = MIXED_CATEGORIES if found.total else OTHER_CATEGORIES
                 found = every
@@ -155,7 +161,7 @@ def beside_change(
         log.warning("could not list the profile lines beside a change", exc_info=True)
         return Existing(NOT_LISTED)
     if not found.live:
-        return Existing(NOT_ACTIVE) if grows else None
+        return Existing(NOT_ACTIVE) if grown else None
     say = found.told(lead, CHANGE_INSTEAD)
     return Existing(" ".join(say), found.lines) if say else None
 
@@ -244,9 +250,8 @@ def _listed(
         return True
 
     admitted = session_units.admit(
-        root, context_views.CallerView.current(root), paths, accepts,
-        lambda unit: categories is None or not categories.isdisjoint(session_units.served_categories(unit)),
-        keep_unproven=True,
+        root, context_views.CallerView.current(root), paths, accepts, lambda _unit: True, keep_unproven=True,
+        text_of=session_units.authored_text,
     )
     kept = None if after is None else set(map(_key, after.units)) - ({_key(about)} if about else set())
     items = [
@@ -280,6 +285,8 @@ def _listed(
         ).get("replaced")) is not None:
             items = [item for item in items if nodes[context_refs.stored(item.ref)][0] not in replaced]
             checked = True
+    asked = [item for item in items if categories is None or not categories.isdisjoint(item.categories)]
+    others, items = len(items) - len(asked), asked
     lines: list[dict[str, Any]] = []
     used = 0
     for item in items:
@@ -292,7 +299,7 @@ def _listed(
             **({"page": item.path} if named else {}), "categories": list(item.categories), "text": item.text,
         })
     return _Found(
-        tuple(live), tuple(lines), len(items) - len(lines), errors + (0 if checked else len(items)),
+        tuple(live), tuple(lines), len(items) - len(lines), others, errors + (0 if checked else len(items)),
         frozenset(category for item in items for category in item.categories),
     )
 

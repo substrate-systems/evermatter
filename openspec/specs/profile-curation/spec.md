@@ -117,7 +117,7 @@ Editing a profile file directly in the vault SHALL need no preview. The next act
 
 ### Requirement: A profile preview names the lines that already stand
 
-The preview of an observation, edit or file write that puts a new line on an active profile page SHALL list, in `existing_lines`, the live lines that the page keeps in its category, each with its id, and ask to change one that already says the same. When the page gains the first line of a category, the preview SHALL say so and list its other lines. It SHALL compute no similarity and refuse nothing. A line that the write rewords or replaces SHALL NOT be listed. Moves and embeds are not covered.
+The preview of an observation, edit or file write that puts a new line on an active profile page SHALL list, in `existing_lines`, the live lines that the page keeps in its category, whole as recall serves them and each with its id, count those of other categories, and ask to change one that says the same. When a category gains its first line, it SHALL say so and list the others. It SHALL compute no similarity and refuse nothing. A line that the write rewords or replaces SHALL NOT be listed.
 
 #### Scenario: A new line is shown beside the lines of its category
 
@@ -129,15 +129,30 @@ The preview of an observation, edit or file write that puts a new line on an act
 - **WHEN** an agent previews a new `goal` line, and the page has `requirement` lines and no `goal` line
 - **THEN** the preview says that it found no line of this category, lists the `requirement` lines, and asks the agent to change one of them if it already says the same
 
+#### Scenario: A line is shown with its exception
+
+- **WHEN** an agent previews a new `requirement` line, and the page holds `- [requirement] No long games on weekdays (except with friends)`
+- **THEN** the preview lists that line with the words in brackets
+
+#### Scenario: An edit that gives a category its first line lists the others
+
+- **WHEN** one edit replaces a `requirement` line by a `goal` line, or only changes the category of that line to `goal`, and the page keeps a `constraint` line and has no other `goal` line
+- **THEN** the preview says that it found no line of this category, and lists the `constraint` line
+
+#### Scenario: A correction into a new category lists the others
+
+- **WHEN** an agent previews `supersede_observation` that replaces a `requirement` line by a `goal` line, and the page has a `constraint` line and no `goal` line
+- **THEN** the preview says that it found no line of this category, and lists the `constraint` line and not the line that is replaced
+
 #### Scenario: Each of several new lines counts by its own category
 
 - **WHEN** one edit adds a `constraint` line and a `goal` line, and the page has a `constraint` and a `requirement` line but no `goal` line
 - **THEN** the preview says that it found no line of the category of one new line, and lists the `constraint` and the `requirement` line
 
-#### Scenario: Lines of other categories are not mentioned beside one of the same
+#### Scenario: Lines of other categories are only counted beside one of the same
 
 - **WHEN** an agent previews a new `goal` line, and the page has a `goal` line and `requirement` lines
-- **THEN** the preview lists the `goal` line and neither lists nor counts the `requirement` lines, because a longer preview makes agents miss the line that matters
+- **THEN** the preview lists the `goal` line and says how many lines of other categories stand there, without listing them, because a longer preview makes agents miss the line that matters
 
 #### Scenario: An edited line is not listed beside itself
 
@@ -156,7 +171,7 @@ The preview of an observation, edit or file write that puts a new line on an act
 
 ### Requirement: A profile preview says what its list does not show
 
-The preview SHALL say how many live lines of these categories its bound leaves out, and how many lines it could not check because another page may have replaced them or their text has an error. For a page that is not active it SHALL say that the lines are not listed. A line that the caller may not read SHALL be neither listed nor counted.
+The preview SHALL say how many live lines of these categories its bound leaves out, and how many it could not check because another page may have replaced them or their text has an error. For a page that is not active it SHALL say that the lines are not listed, unless the write only gives a line new words. A line that the caller may not read SHALL be neither listed nor counted.
 
 #### Scenario: A withheld line leaves no trace
 
@@ -178,10 +193,29 @@ The preview SHALL say how many live lines of these categories its bound leaves o
 - **WHEN** an agent adds one line to a profile and then previews another line, one line of the page is replaced on another page, and the lookup of replaced lines succeeds
 - **THEN** the preview lists every other line of the category, leaves the replaced line out, and does not say that lines could not be checked; when the lookup fails, it counts every listed line as not checked
 
+#### Scenario: New words on a draft profile get no message about its state
+
+- **WHEN** an agent previews new words for a line of a profile page whose status is `draft`
+- **THEN** the preview does not say that the page is not active
+
 #### Scenario: The lines of a draft profile are not listed
 
 - **WHEN** an agent previews a new line for a profile page whose status is `draft`
 - **THEN** the preview says that the page is not active and asks the agent to read it first
+
+### Requirement: A profile preview has stated limits
+
+A caller with limited access SHALL get the `ref` of a listed line and not its id, and SHALL NOT be told how many lines have an error. Without access to the domain registry it SHALL hear nothing about a page that the domain already has. The preview SHALL list no lines beside a move or an embed. It SHALL give no warning about a second profile without topics, or about an edit that turns a page into the second profile of its domain.
+
+#### Scenario: A caller with limited access gets references
+
+- **WHEN** a caller with limited access previews a new `goal` line, and the page has a `goal` line that it may read and one with an error
+- **THEN** the preview lists the readable line with its `ref` and without an id, and does not say that a line has an error
+
+#### Scenario: A second profile without topics gets no warning
+
+- **WHEN** an agent previews a new profile page without topics, and an active one without topics exists
+- **THEN** the preview does not name the first page
 
 ### Requirement: A second profile page for a domain is steered to the first
 
