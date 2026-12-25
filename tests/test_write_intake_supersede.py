@@ -16,6 +16,8 @@ from lifecycle_fixtures import PLANNING_PATH, seed_vault
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item
 from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
+from test_records_bulk_upsert import EVIDENCE, _evidence
+from test_records_retraction import log_manifest
 from test_write_intake import (
     _hold_and_queue,
     _pages_titled,
@@ -39,6 +41,7 @@ from evermatter import (
     commands,
     write_intake,
     write_intake_access,
+    write_intake_carried,
     write_intake_settle,
     writer_lease,
 )
@@ -315,20 +318,21 @@ def test_only_the_identical_edit_replaces_a_page_row_without_its_input(vault: Pa
     assert _open_kept(vault) == 0
 
 
-@pytest.mark.parametrize(("item", "still_open"), [
-    ({"tool": "Ladder", "lent_on": "2026-03-01", "to": "Tamlin"}, 0),
-    ({"tool": "Ladder", "lent_on": "2026-03-01"}, 1),
-    ({"tool": "Saw", "lent_on": "2026-03-01", "to": "Tamlin"}, 1),
-], ids=["all-fields", "a-field-left-out", "another-row"])
+@pytest.mark.parametrize(("refused", "item", "still_open"), [
+    ({"options": {"colour": "green"}}, {"tool": "Ladder", "lent_on": "2026-03-01", "to": "Tamlin"}, 0),
+    ({"effective_at": "not a date"}, {"tool": "Ladder", "lent_on": "2026-03-01", "to": "Tamlin"}, 1),
+    ({"options": {"colour": "green"}}, {"tool": "Ladder", "lent_on": "2026-03-01"}, 1),
+    ({"options": {"colour": "green"}}, {"tool": "Saw", "lent_on": "2026-03-01", "to": "Tamlin"}, 1),
+], ids=["all-fields", "its-date-left-out", "a-field-left-out", "another-row"])
 def test_a_landed_first_row_replaces_the_refused_add_that_would_have_started_its_collection(
-    vault: Path, monkeypatch, item: dict, still_open: int,
+    vault: Path, monkeypatch, refused: dict, item: dict, still_open: int,
 ) -> None:
     """Defect: a refused add with `new_collection` stayed in the save notice after its corrected retry started the
     collection, because no collection id existed when it was refused."""
     mcp = _mcp(monkeypatch)
     add = {"collection": "Lent tools", "why": "it was lent", "new_collection": {"natural_key": ["tool", "lent_on"]}}
     _refused(mcp, "add_record", {
-        **add, "item": {"tool": "Ladder", "lent_on": "2026-03-01", "to": "Tamlin"}, "effective_at": "not a date"})
+        **add, "item": {"tool": "Ladder", "lent_on": "2026-03-01", "to": "Tamlin"}, **refused})
     assert _open_kept(vault) == 1
 
     saved = _mcp_call(mcp, "add_record", {**add, "item": item})
@@ -339,20 +343,26 @@ def test_a_landed_first_row_replaces_the_refused_add_that_would_have_started_its
 
 @pytest.mark.parametrize(("landed", "still_open"), [
     ({"price_gbp": 900}, 0),
+    ({"price_in_GBP": 900}, 0),
     ({"price_gbp": {"value": 900, "unit": "kg"}}, 0),
+    ({"price_usd": 900}, 1),
+    ({"price_limit": 900}, 1),
+    ({"price_total": {"value": 900, "unit": "kg"}}, 1),
     ({"price_gbp": 90}, 1),
-    ({"rent": 900}, 1),
+    ({"rent_gbp": 900}, 1),
     ({}, 1),
-], ids=["number-in-the-name", "measured-again", "another-number", "another-field", "left-out"])
+], ids=["unit-in-the-name", "unit-among-the-name", "measured-again", "another-unit", "a-limit", "measured-in-another-unit",
+        "another-number", "another-field", "left-out"])
 def test_a_measured_value_that_lands_under_a_longer_name_replaces_the_refused_row(
     vault: Path, monkeypatch, landed: dict, still_open: int,
 ) -> None:
     """Defect: a row refused for its unit stayed "not saved" after the same row landed with the unit in the field's
-    name, and other conversations told the person that a stored fact was missing."""
+    name, and other conversations told the person that a stored fact was missing. The same number under a name that
+    does not say the refused unit is another fact."""
     mcp = _mcp(monkeypatch)
     add = {"collection": "Workshop tools", "why": "it was bought", "new_collection": {"natural_key": ["tool", "bought"]}}
     row = {"tool": "Lathe", "bought": "2026-03-01", "seller": "Tamlin"}
-    _refused(mcp, "add_record", {**add, "item": {**row, "price": {"value": 900, "unit": "no such unit"}}})
+    _refused(mcp, "add_record", {**add, "item": {**row, "price": {"value": 900, "unit": "GBP"}}})
     assert _open_kept(vault) == 1
 
     saved = _mcp_call(mcp, "add_record", {**add, "item": {**row, **landed}})
@@ -391,11 +401,11 @@ _FACT = {"text": "The ladder has nine steps.", "tags": ["tool"]}
 @pytest.mark.parametrize(("tool", "landed", "still_open"), [
     ("add_observation", _FACT, 0),
     ("add_observation", {**_FACT, "context": "Counted again."}, 0),
-    ("add_observation", {**_FACT, "tags": ["ladder"]}, 0),
+    ("add_observation", {**_FACT, "tags": ["ladder"]}, 1),
     ("add_observation", {**_FACT, "tags": None}, 1),
     ("add_observation", {"text": "The ladder is red."}, 1),
     ("edit_note", {"action": "set_tags", "tags": ["tool"]}, 1),
-], ids=["corrected-label", "with-more", "corrected-value", "tags-left-out", "another-fact", "only-a-tag-of-the-page"])
+], ids=["corrected-label", "with-more", "other-tags", "tags-left-out", "another-fact", "only-a-tag-of-the-page"])
 def test_a_refused_fact_leaves_the_notice_only_when_it_landed(
     vault: Path, monkeypatch, tool: str, landed: dict, still_open: int,
 ) -> None:
@@ -412,6 +422,190 @@ def test_a_refused_fact_leaves_the_notice_only_when_it_landed(
     assert "error" not in saved, saved
     assert _open_kept(vault) == still_open
     assert "redeem" in write_intake.read(vault, ref)["queued_write"]
+
+
+_PASSED = {"text": "The ladder was inspected and passed.", "category": "event", "kind": "hypothesis"}
+
+
+@pytest.mark.parametrize(("refused", "landed", "still_open"), [
+    # Refused for its label: another date is another event.
+    ({"as_of": "2026-03-01", "kind": "no such kind"}, {"as_of": "2026-09-01"}, 1),
+    ({"as_of": "2026-03-01", "kind": "no such kind"}, {"as_of": "2026-03-01"}, 0),
+    # Refused for the date, or for a tag: that field was corrected.
+    ({"as_of": "March"}, {"as_of": "2026-03-01"}, 0),
+    ({"as_of": "March"}, {}, 1),
+    ({"as_of": "March", "tags": ["tool"]}, {"as_of": "2026-03-01", "tags": ["fence"]}, 1),
+    ({"tags": ["two words"]}, {"tags": ["two-words"]}, 0),
+    # Refused for no label: the same text in another category is a second statement.
+    ({"as_of": "March"}, {"as_of": "2026-03-01", "category": "finding"}, 1),
+], ids=["another-date", "same-date", "corrected-date", "date-left-out", "corrected-date-other-tags", "corrected-tag",
+        "another-category"])
+def test_a_value_beside_the_same_fact_counts_as_corrected_only_when_it_was_refused(
+    vault: Path, monkeypatch, refused: dict, landed: dict, still_open: int,
+) -> None:
+    """Defect: the same words with another date closed a refused fact, so an event that stands nowhere left the
+    save notice."""
+    mcp = _mcp(monkeypatch)
+    _page(mcp)
+    fact = {"note": "Ladder", "unlinked_reason": "a page of its own", **_PASSED}
+    _refused(mcp, "add_observation", {**fact, **refused})
+    assert _open_kept(vault) == 1
+
+    saved = _mcp_call(mcp, "add_observation", {**fact, **landed})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == still_open
+
+
+@pytest.mark.parametrize("name", ["path", "id"])
+def test_a_refused_fact_closes_when_it_lands_under_another_name_of_its_page(
+    vault: Path, monkeypatch, name: str,
+) -> None:
+    """Defect: a fact refused under the page's title stayed in the save notice after it landed under the page's id."""
+    mcp = _mcp(monkeypatch)
+    created = _page(mcp)
+    account = {"unlinked_reason": "a page of its own", "category": "fact"}
+    _refused(mcp, "add_observation", {**account, **_FACT, "note": "Ladder", "kind": "no such kind"})
+    page = {**_mcp_call(mcp, "read_page", {"page": "Ladder"}), "id": created["id"]}
+
+    other = _mcp_call(mcp, "add_observation", {**account, "note": page[name], "text": "The ladder is red."})
+    assert "error" not in other, other
+    assert _open_kept(vault) == 1
+    page["id"] = other["id"] if "." in str(other.get("id")) else page["id"]
+    saved = _mcp_call(mcp, "add_observation", {**account, **_FACT, "note": page[name]})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == 0
+
+
+_LATHE = {"tool": "Lathe", "bought": "2026-03-01", "seller": "Tamlin"}
+_TOOLS = {"collection": "Workshop tools", "why": "it was bought"}
+
+
+def _tool_row(mcp) -> dict:
+    """A collection that holds one row."""
+    added = _mcp_call(mcp, "add_record", {
+        **_TOOLS, "item": {**_LATHE, "note": "second hand"}, "new_collection": {"natural_key": ["tool", "bought"]}})
+    assert "error" not in added, added
+    return added
+
+
+@pytest.mark.parametrize(("refused", "landed", "still_open"), [
+    ({"changes": {"note": "paid 900 GBP"}}, {"changes": {"seller": "Oda"}}, 1),
+    ({"changes": {"note": "paid 900 GBP"}}, {"changes": {"note": "paid 950 GBP", "seller": "Oda"}}, 0),
+    ({"changes": '{"note": "paid 900 GBP"}'}, {"changes": {"note": "paid 900 GBP"}}, 0),
+    ({"changes": {"seller": "Oda"}, "effective_at": "2026-03-02"}, {"changes": {"seller": "Oda"}}, 1),
+], ids=["another-field", "corrected-value", "changes-as-text", "date-left-out"])
+@pytest.mark.parametrize("grouped", [False, True], ids=["public", "grouped"])
+def test_a_landed_row_edit_replaces_a_refused_one_only_when_it_makes_its_change(
+    vault: Path, monkeypatch, grouped: bool, refused: dict, landed: dict, still_open: int,
+) -> None:
+    """Defect: a later edit of the same row closed a refused edit of another field, whose value stands nowhere."""
+    mcp = _mcp(monkeypatch)
+    row = _tool_row(mcp)
+    edit = {"collection": _TOOLS["collection"], "record": row["id"], "why": "it changed"}
+    if grouped:
+        command = _command("record_memory")
+        leaf = {"action": "update", "collection": _TOOLS["collection"], "item_id": row["id"], "why": "it changed"}
+
+        def refuse(*_args, **_kwargs):
+            raise OpError("SCHEMA_FIELD_TYPE", "the value is refused", details={"committed": False})
+
+        with pytest.raises(OpError):
+            _send(replace(command, leaf=refuse), vault, {**leaf, **refused}, scope=None)
+    else:
+        _refused(mcp, "edit_record", {**edit, **refused, "options": {"colour": "green"}})
+    assert _open_kept(vault) == 1
+
+    if grouped:
+        assert _send(command, vault, {**leaf, **landed}, scope=None)["outcome"] == "committed"
+    else:
+        saved = _mcp_call(mcp, "edit_record", {**edit, **landed})
+        assert "error" not in saved, saved
+    assert _open_kept(vault) == still_open
+
+
+@pytest.mark.parametrize("beside", [
+    {"effective_at": "2026-03-02"}, {"corrects": "t-1"}, {"references": {"seller": "People"}},
+], ids=lambda beside: next(iter(beside)))
+def test_a_row_edit_carries_what_the_refused_one_said_beside_its_fields(beside: dict) -> None:
+    """Defect: only the fields of a row were compared, so a date or a link that no save made left the save notice."""
+    kept_call = {"action": "update", "changes": {"seller": "Oda"}}
+    custody = commands.save_custody(_command("record_memory"), kept_call)
+
+    def carried(landed: dict) -> bool:
+        return write_intake_carried.carries(custody, landed, custody, {**kept_call, **beside})
+
+    assert not carried(kept_call)
+    assert carried({**kept_call, **beside, "why": "it changed again"})
+    corrected = {name: {"seller": "Shops"} if name == "references" else "another" for name in beside}
+    assert carried({**kept_call, **corrected})
+
+
+@pytest.mark.parametrize(("landed", "still_open"), [
+    ({"item": {"note": "paid 950 GBP"}, "body": "Bought at a fair."}, 0),
+    ({"item": {}, "body": "Bought at a fair."}, 1),
+    ({"item": {"note": "paid 900 GBP"}}, 1),
+], ids=["corrected-value", "a-field-left-out", "body-left-out"])
+def test_a_landed_row_replaces_a_refused_one_of_its_collection_only_when_it_sets_its_fields(
+    vault: Path, monkeypatch, landed: dict, still_open: int,
+) -> None:
+    """Defect: a row with the same natural key closed a refused add to an existing collection without its fields."""
+    mcp = _mcp(monkeypatch)
+    _tool_row(mcp)
+    row = {"tool": "Saw", "bought": "2026-04-01", "seller": "Oda"}
+    _refused(mcp, "add_record", {
+        **_TOOLS, "item": {**row, "note": "paid 900 GBP"}, "body": "Bought at a fair.", "options": {"colour": "green"}})
+    assert _open_kept(vault) == 1
+
+    saved = _mcp_call(mcp, "add_record", {**_TOOLS, **landed, "item": {**row, **landed["item"]}})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == still_open
+
+
+def test_a_landed_edit_of_a_page_leaves_a_refused_create_of_its_title_listed(vault: Path, monkeypatch) -> None:
+    """Defect: an edit under a page's title closed a refused note of the same title, whose text stands nowhere."""
+    mcp = _mcp(monkeypatch)
+    _page(mcp)
+    _refused(mcp, "create_note", {"title": "Ladder", "content": "# Ladder\n\nLent to Tamlin.", "kind": "no such kind",
+                                  "unlinked_reason": "a page of its own"})
+    assert _open_kept(vault) == 1
+
+    saved = _mcp_call(mcp, "edit_note", {
+        "note": "Ladder", "why": "it changed", "unlinked_reason": "a page of its own", **_LENT})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == 1
+
+
+@pytest.mark.parametrize(("landed", "still_open"), [
+    ([{"item": {"title": "Weekly", "count": 7}}], 1),
+    ([{"item": {"title": "Quarterly", "count": 4}}], 0),
+], ids=["other-rows", "same-rows"])
+def test_landed_rows_replace_a_refused_batch_only_with_the_same_rows(store, landed: list, still_open: int) -> None:
+    """Defect: any later batch for a collection closed a refused one, although its rows stand nowhere."""
+    create(store)
+    _evidence(store.root)
+    command, path = _command("record_memory"), manifest_path()
+    with write_intake._write(store.root, create=True) as conn:  # noqa: SLF001 - prepare the same store as the keeper
+        write_intake_access.ensure_index(conn)
+
+    with preview_store(store.root, store.handle):
+        def send(rows: list, why: str, guard: str | None = None):
+            shown = _send(command, store.root, {"action": "inspect", "collection": path}, scope=None)
+            return _send(command, store.root, {
+                "action": "bulk_upsert", "collection": path, "rows": rows, "why": why, "source": EVIDENCE,
+                "expected_container_hash": guard or shown["lifecycle_guards"]["expected_container_hash"]}, scope=None)
+
+        with pytest.raises(OpError):
+            send([{"item": {"title": "Quarterly", "count": 4}}], "log the quarter", "0" * 64)
+        assert _open_kept(store.root) == 1
+        saved = send(landed, "log them")
+        rows = _send(command, store.root, {"action": "query", "collection": path}, scope=None)["rows"]
+        assert [row["title"] for row in rows] == [landed[0]["item"]["title"]], saved
+
+    assert _open_kept(store.root) == still_open
 
 
 def test_an_exact_resend_also_supersedes_other_kept_input_for_its_target(vault: Path) -> None:
@@ -559,11 +753,14 @@ def test_a_later_row_in_a_store_collection_supersedes_the_kept_one(store) -> Non
     assert _kept_rows(store.root) == [("kept", 1, 1)]
 
 
-def test_an_edit_by_collection_id_supersedes_a_kept_retraction_by_path(store) -> None:
-    """A later edit to the same Records row leaves the outdated retract available as superseded."""
-    collection = create(store)["collection_id"]
-    command = _command("record_memory")
+def test_only_a_retraction_by_collection_id_supersedes_a_kept_retraction_by_path(store) -> None:
+    """Defect: a later edit of the same Records row closed a refused retraction, so the row stayed current unnoticed."""
     path = manifest_path()
+    # A collection with one file for each row takes no retraction.
+    collection = store.create_collection(
+        path, log_manifest(), why="capture", scaffold=False)["collection_id"]
+    store.reconcile_views()
+    command = _command("record_memory")
     with write_intake._write(store.root, create=True) as conn:  # noqa: SLF001 - prepare the same store as the keeper
         write_intake_access.ensure_index(conn)
 
@@ -589,6 +786,12 @@ def test_an_edit_by_collection_id_supersedes_a_kept_retraction_by_path(store) ->
             "action": "update", "collection": collection, "item_id": current, "changes": {"count": 3}, "why": "correct",
         }, scope=None)
         assert saved["outcome"] == "committed"
+        assert _kept_rows(store.root) == [("kept", 0, 1)]
+
+        current = _send(command, store.root, {"action": "query", "collection": path}, scope=None)["rows"][0]["id"]
+        _send(command, store.root, {
+            "action": "retract", "collection": collection, "item_id": current, "why": "logged twice",
+        }, scope=None)
 
     assert _kept_rows(store.root) == [("kept", 1, 1)]
 
@@ -685,7 +888,8 @@ def test_a_failed_queued_resend_leaves_the_kept_save_and_its_arguments(
 
 def test_the_same_arguments_under_another_command_read_as_a_different_save(vault: Path) -> None:
     """Defect: a target row under another command took the own-call mark on arguments alone, so its owner
-    read a different save as the one that had just landed."""
+    read a different save as the one that had just landed. A save of another command makes no change of the row's,
+    so the row also stays open."""
     command = _command("remember")
     sent = _remember_kwargs(vault, 95)
     with request_scope(local_owner_principal(surface="mcp")):
@@ -708,15 +912,13 @@ def test_the_same_arguments_under_another_command_read_as_a_different_save(vault
     _send(command, vault, sent, scope=None)
 
     reviewed = write_intake.read(vault, write_intake.ref_for(other_id))
-    assert reviewed["user_summary"] == (
-        "Not saved: a later save to the same target replaced this one. Its input is still kept, "
-        "and the call below redeems it."
-    )
+    assert reviewed["queued_write"]["superseded"] is False
+    assert not reviewed["user_summary"].startswith("Replaced")
 
 
-def test_a_resend_marks_its_own_call_replaced_and_every_other_input_for_its_target_superseded(vault: Path) -> None:
-    """Defect: one landed resend must mark its own call, held without its input, as replaced by it, and
-    a different input or the same input under another command only as superseded, each row once."""
+def test_a_resend_marks_its_own_call_replaced_and_every_other_input_of_its_command_superseded(vault: Path) -> None:
+    """Defect: one landed resend must mark its own call, held without its input, as replaced by it, a different
+    input only as superseded, each row once, and leave the same input under another command open."""
     command = _command("remember")
     sent = _remember_kwargs(vault, 96)
     with request_scope(local_owner_principal(surface="mcp")):
@@ -748,7 +950,7 @@ def test_a_resend_marks_its_own_call_replaced_and_every_other_input_for_its_targ
         ).fetchall()
     assert marked == [
         (own, kept.KEPT, 1, 1),
-        (f"{own}-other-command", kept.KEPT, 1, None),
+        (f"{own}-other-command", kept.KEPT, 0, None),
         (f"{own}-other-input", kept.KEPT, 1, None),
     ]
 

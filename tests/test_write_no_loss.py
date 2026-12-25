@@ -643,9 +643,9 @@ def test_a_kept_edit_whose_row_the_keep_could_not_read_offers_only_a_route_that_
     assert write_intake.read(vault, ref=ref)["queued_write"]["redeem"] == offered
     record = _command("record_memory")
     if stale:
-        # Another save changes the row after the keep, so the id that the kept edit or its fill names is stale.
+        # Another save sets the same fields after the keep, so the id that the kept edit or its fill names is stale.
         _send(record, vault, {"action": "update", "collection": collection, **guards,
-                              "changes": {"word_count": 99}, "why": "count the words again"})
+                              "changes": {"status": "draft", "word_count": 99}, "why": "count the words again"})
     call = offered["arguments"]["arguments"]
     overrides = {field: row_id if value == kept.ROW_ID_SLOT else value
                  for field, value in call.get("overrides", {}).items()}

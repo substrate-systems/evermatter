@@ -322,18 +322,19 @@ def test_a_redeem_after_a_resend_that_may_have_landed_writes_nothing(
 
 def test_a_redeem_of_a_replaced_save_whose_own_call_landed_since_writes_nothing(vault: Path, managers) -> None:
     """Defect: a later save had replaced the row, so its own call's landing did not close it and the redeem of the
-    old reference wrote the observation a second time."""
+    old reference wrote the observation once more."""
     _writer, holder = managers
     ref = _refused(vault, holder)
     command, sent = SAVES["observation"]
-    _send(_command(command), vault, {**sent, "content": "The cohort grew."})
+    # The same fact with more beside it saves the whole refused change under another call.
+    _send(_command(command), vault, {**sent, "context": "Counted at noon."})
     assert _row(vault)["superseded_at"] is not None
     _send(_command(command), vault, sent)
-    assert (_row(vault)["state"], _times_written(vault)) == (kept.KEPT, 1)
+    assert (_row(vault)["state"], _times_written(vault)) == (kept.KEPT, 2)
 
     reply = _redeem(vault, ref)
 
-    assert (reply["outcome"], reply["mutated"], _times_written(vault)) == ("already_applied", False, 1)
+    assert (reply["outcome"], reply["mutated"], _times_written(vault)) == ("already_applied", False, 2)
     assert (_row(vault)["state"], _row(vault)["arguments"]) == (write_intake.APPLIED, None)
 
 

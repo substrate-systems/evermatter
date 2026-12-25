@@ -175,8 +175,8 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
         "withheld_fields": [*withheld, *(field for field in values if field not in visible)],
     }
     # A later save supersedes an open row by the target that its keep recorded, once: a row kept with no
-    # target, or one already superseded, is replaced by no new edit. Some rows leave by their target alone and
-    # others only with their whole change (`write_intake_carried`), so the sentence names what closes both. A page
+    # target, or one already superseded, is replaced by no new edit. Most rows leave only with their whole
+    # change (`write_intake_carried`), so the sentence names what closes every row. A page
     # edit with a corrected old text or heading counts as another edit, and the first one is refused each time.
     replaceable = kept.target is not None and None not in kept.target and not kept.superseded
     corrected = replaceable and write_intake_carried.finds_its_place(kept.original)

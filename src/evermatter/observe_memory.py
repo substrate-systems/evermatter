@@ -58,6 +58,34 @@ ObserveOperation = Literal[
     "add", "insert", "update", "remove", "validate", "supersede", "assess", "embed", "move"
 ]
 _OPERATIONS: tuple[str, ...] = get_args(ObserveOperation)
+
+#: The arguments that a refusal of this module is about, for each code that names them. A code that
+#: is not here, such as a busy vault or a version that changed, says nothing about a value.
+# nosemgrep: ep-word-dict -- this module's own closed refusal codes, each with its closed arguments.
+_REFUSED_ARGUMENTS: Mapping[str, str] = {
+    "INVALID_SEMANTIC_CATEGORY": "category",
+    "UNSUPPORTED_SEMANTIC_KIND": "kind",
+    "COMPACT_METADATA_REQUIRES_RICH_KIND": "kind",
+    "COMPACT_RELATIONS_REQUIRE_RICH_KIND": "kind",
+    "INVALID_SEMANTIC_TAG": "tags",
+    "INVALID_SEMANTIC_CONTEXT": "context",
+    "INVALID_SEMANTIC_RELATION": "relations",
+    "RELATIONSHIP_END_NOT_FOUND": "relations",
+    "INVALID_SEMANTIC_VERDICT": "verdict",
+    "INVALID_SEMANTIC_AS_OF": "as_of",
+    "INVALID_SEMANTIC_UNTIL": "until",
+    "INVALID_SEMANTIC_CHECK_BY": "check_by",
+    "INVALID_SEMANTIC_DATE_ORDER": "as_of until",
+    "INVALID_SEMANTIC_ANCHOR": "id",
+    "DUPLICATE_SEMANTIC_ANCHOR": "id",
+}
+
+
+def refused_arguments(code: str | None) -> frozenset[str]:
+    """The arguments that a refusal with `code` was about; none where the code does not say it."""
+    return frozenset(_REFUSED_ARGUMENTS.get(code or "", "").split())
+
+
 _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _UPDATED_RE = re.compile(r"^updated:.*$", re.MULTILINE)
