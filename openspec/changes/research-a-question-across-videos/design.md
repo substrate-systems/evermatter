@@ -133,6 +133,7 @@ With `read=true`, the server reads the captions of the candidates with the resol
 | Passages in a reply | 12, the best one of each video first, at most 3 of one video, each at most 900 characters |
 | Kept captions | 7 days and 200 MB in a vault's disposable state, the oldest first out |
 
+- Two words match when they are equal, when one is the plural of the other, or when the shared stemmer of the text search gives them one stem. A word that holds a digit, such as a model's name, matches only itself and its plural. A word of a script without spaces is looked for inside the text, and the reply never says that such a word was not said.
 - The words of the topic are matched singly: a passage with any of them counts, and rarer words weigh more. A word that more than two thirds of all passages hold, such as "of", does not make a passage count, once at least four videos are read. When every word is that common, all of them count. The reply names the words that were left out. The rule counts the passages that were read, so no list of common words lives in code. The reply says that the order is a word match, and names the words that no video held, so the agent tries another term ("memory" for "RAM").
 - The agent reads around a passage by calling again with `video` and `at`. It gets the words of three minutes with their times.
 - Captions are a stranger's text, as D3 treats titles.
