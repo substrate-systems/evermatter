@@ -107,13 +107,13 @@ CASES: Sequence[Case] = (
     Case("manage_memory_file/delete_linked", (  # three pages link to it: their links die and live again without a save
         _note("Spare winch method"),
         _paper("Winch parts list", "# Winch parts list\n\nTwo cogs and a drum.\n"),
-        _create("Winch oil method", "Oil the [[Winch parts list]]." + _UNIT + "\n"),
+        _create("Winch tar method", "Tar the [[Winch parts list]]." + _UNIT + "\n"),
         _create("Winch rope method", "Wind it after the [[Winch parts list|list]], twice: [[Winch parts list]]." + _UNIT + "\n"),
         _paper("Winch day sheet", "# Winch day sheet\n\nSee [[Winch parts list]].\n"),
         _delete(1, "INBOUND_LINKS"), _delete(1, "INBOUND_LINKS", dead=(2, 4)),
         _delete(1, force_orphan=True, dead=(2,)), _bin(),
-        _read("Winch oil method"), _read("Winch parts list", expect="NOT_FOUND"), _search("winch cogs drum"),
-        _recover("Winch parts"), _read("Winch parts list"), _read("Winch oil method"), _search("winch cogs drum"),
+        _read("Winch tar method"), _read("Winch parts list", expect="NOT_FOUND"), _search("winch cogs drum"),
+        _recover("Winch parts"), _read("Winch parts list"), _read("Winch tar method"), _search("winch cogs drum"),
         _recall("What does the winch need?"),
     )),
     Case("manage_memory_file/delete_expected", (  # every link is one that the caller expects to break
@@ -197,8 +197,7 @@ CASES: Sequence[Case] = (
         _note("Spare net method"),
         Step("save_source", {"title": "Net maker letter", "source_kind": "letter", "content": "The invented net is tarred.\n"}, SAVED),
         _delete(1, "APPEND_ONLY"),
-        *(Step("manage_memory", {"operation": "files.delete", "arguments": {"path": path, "confirm": True}}, says)
-          for path, says in (("No such list.md", "NOT_FOUND"), ("index.md", ANY), ("log.md", ANY))),
+        Step("manage_memory", {"operation": "files.delete", "arguments": {"path": "No such list.md", "confirm": True}}, "NOT_FOUND"),
         Step("manage_memory", {"operation": "files.recover", "arguments": {"trash_path": "No such list.md"}}, ANY),
         Step("manage_memory", lambda replies: {"operation": "files.recover", "arguments": {"trash_path": replies[0]["path"]}}, "NOT_IN_TRASH"),
     )),
@@ -211,3 +210,11 @@ CASES: Sequence[Case] = (
     )),
     Case("manage_memory_file/delete_governed", (_create("Spare sail method", "Fold it." + _UNIT + "\n"), _delete(0), _bin()), GOVERNED, python="An access policy governs the vault."),
 )
+
+#: Python lets a root vault lose its index and its log. No source is saved after that, so it comes after every other case.
+LAST = Case("manage_memory_file/delete_index", (
+    _note("Spare seine method"), _note("Spare seine float method"),  # the first may be Python's, after a page that is gone
+    *(Step("manage_memory", {"operation": "files.delete", "arguments": {"path": path, "confirm": True}}, ANY)
+      for path in ("index.md", "log.md")),
+    _note("Spare seine rope method"), _read("Spare seine rope method"),
+))

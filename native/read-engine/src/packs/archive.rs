@@ -14,10 +14,13 @@ use super::UNPORTED;
 use crate::fold;
 use crate::protocol::Reason;
 
+/// `format.MAX_ENTRIES`.
 const MAX_ENTRIES: usize = 256;
-const MAX_PART_BYTES: usize = 256 << 10;
-const MAX_TOTAL_BYTES: usize = 1 << 20;
-/// `format.MAX_ZIP_BYTES`: the content, stored or deflated, and its directory.
+/// `format.MAX_PART_BYTES`.
+const MAX_PART_BYTES: usize = 256 * 1024;
+/// `format.MAX_TOTAL_BYTES`.
+const MAX_TOTAL_BYTES: usize = 1024 * 1024;
+/// The content, stored or deflated, and its directory, as in `format.MAX_ZIP_BYTES`.
 pub const MAX_ZIP_BYTES: usize = MAX_TOTAL_BYTES + MAX_ENTRIES * 1024;
 
 const END: &[u8] = b"PK\x05\x06";

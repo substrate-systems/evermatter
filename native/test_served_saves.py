@@ -20,6 +20,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks"))
 
 from write_conformance import cli, served  # noqa: E402
+from write_conformance.cases import OF_A_FILE  # noqa: E402
 
 pytestmark = [
     pytest.mark.timeout(2700),  # `edit_note` has many cases, and CI runs three other tests beside them
@@ -28,12 +29,11 @@ pytestmark = [
 
 
 #: What Python also keeps in one layout. In a nested vault, a page outside the knowledge folder has the title that a link
-#: names. In a root vault, a page that comes back takes a number where another page has its name, and a new entity is
-#: Python's after a page that the index pages do not count.
+#: names. In a root vault, a page that comes back takes a number where another page has its name.
 ALSO = {("save_episode", "nested"): {"Python: add_observation page_unported"},
-        ("manage_memory_file", "root"): {"side_file", "Python: connect_memory vault_layout"}}
+        ("manage_memory_file/bin", "root"): {"side_file"}}
 #: A case of the command in which the engine makes each save. Another case has a reason that would hide one that goes back.
-CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
+CORE = {"manage_memory_file/append": "manage_memory_file/append_archived"}
 
 
 @pytest.mark.parametrize("layout", ["root", "nested"])
@@ -58,31 +58,40 @@ CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
     ("add_plan_item", {"args_unported", "registry_skew"}),
     ("edit_plan_item", set()),
     ("change_records", {"args_unported", "Python: add_record args_unported"}),
-    # A second append of as many bytes on one day, a page without a header, a source, the index, and an access policy. Of the
-    # bin: a delete that Python refuses, a link that came in between, an entity, and a compiled note that comes back. A page
-    # that moves onto another one, and one that a file beside the store links to. The page that another writer left in the
-    # middle of a save makes the next new note Python's. A classification that changes nothing is answered without a save. A
-    # new note that cites classed pages is Python's, and so is the registry of the classes.
-    pytest.param("manage_memory_file", {
-        "answered", "args_unported", "case_twin", "dependents", "governance", "name_unresolved", "not_owner", "page_unported",
-        "Python: create_note class_scope", "Python: create_note derivation_behind", "Python: create_note registry_skew",
-        "Python: create_note vault_layout", "Python: schema_memory args_unported",
-    }, marks=pytest.mark.timeout(6000)),  # an append, a delete, a recovery, a move and a classification each have their cases
+    # Each part of `OF_A_FILE` has a vault of its own. In all of them, an access policy goes to Python.
+    # A second append of as many bytes on one day, a page without a header, a source, and the index.
+    ("manage_memory_file/append", {"args_unported", "governance", "name_unresolved", "not_owner", "page_unported",
+                                   "Python: create_note vault_layout"}),
+    # A page that moves onto another one, and one that a file beside the store links to. The page that another writer left in
+    # the middle of a save makes the next new note Python's.
+    ("manage_memory_file/move", {"args_unported", "case_twin", "governance", "page_unported",
+                                 "Python: create_note derivation_behind", "Python: create_note registry_skew",
+                                 "Python: create_note vault_layout"}),
+    # A delete that Python refuses, a link that came in between, an entity, and a compiled note that comes back.
+    ("manage_memory_file/bin", {"args_unported", "dependents", "governance", "name_unresolved", "page_unported",
+                                "Python: create_note vault_layout"}),
+    # A classification that changes nothing is answered without a save. A new note that cites classed pages is Python's, and
+    # so is the registry of the classes.
+    ("manage_memory_file/classify", {"answered", "args_unported", "governance", "name_unresolved", "page_unported",
+                                     "Python: create_note class_scope", "Python: create_note vault_layout",
+                                     "Python: schema_memory args_unported"}),
 ])
 def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     command: str, python_keeps: set[str], layout: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A row, a file or a field of the answer that the engine gets wrong, and a call that it hands back for a new reason."""
-    assert cli.main(["--candidate", "served", "--command", command, "--layout", layout, "--out", str(tmp_path)]) == 0, \
+    chosen, (command, _, part) = command, command.partition("/")
+    cases = [word for case in OF_A_FILE[part] for word in ("--case", case.id)] if part else ["--command", command]
+    assert cli.main(["--candidate", "served", *cases, "--layout", layout, "--out", str(tmp_path)]) == 0, \
         "\n".join(capsys.readouterr())
     board = json.loads((tmp_path / "conformance.json").read_text(encoding="utf-8"))
     assert (board["different"], board["broken"]) == (0, [])
     made = board["layouts"][layout]["commits"]
     by_core = made.pop("core")
-    assert {name.removeprefix(f"Python: {command} ") for name in made} == python_keeps | ALSO.get((command, layout), set())
-    if command in CORE:
+    assert {name.removeprefix(f"Python: {command} ") for name in made} == python_keeps | ALSO.get((chosen, layout), set())
+    if chosen in CORE:
         steps = [step for file in tmp_path.rglob("candidate.pickle") for step in pickle.loads(file.read_bytes())["steps"]]
-        assert {step["python_made"] for step in steps if (step["at"][0], step["says"]) == (CORE[command], "saved")} == {None}
+        assert {step["python_made"] for step in steps if (step["at"][0], step["says"]) == (CORE[chosen], "saved")} == {None}
     # The daily audit judges the same saves from the store and the journal alone, and Python's own pages beside them.
     # A fixture in which the engine hands every save back has none to judge.
     audits = board["audits"].values()

@@ -888,6 +888,7 @@ from .cases_entity_links import CASES as _ENTITY_LINKS  # noqa: E402
 from .cases_fields import CASES as _FIELDS  # noqa: E402
 from .cases_fields import FIRST as _FIRST  # noqa: E402
 from .cases_lifecycle import CASES as _LIFECYCLE  # noqa: E402
+from .cases_lifecycle import LAST as _LAST_OF_THE_BIN  # noqa: E402
 from .cases_links import CASES as _LINKED  # noqa: E402
 from .cases_move import CASES as _MOVES  # noqa: E402
 from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
@@ -902,5 +903,11 @@ from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
 CASES = (_FIRST, _FIRST_APPENDED, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
          *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_MOVES, *_APPENDED, *_SCHEMA,
-         *_BINDING, *_ENTITIES, *_LIFECYCLE, *_CLASSIFIED, _LAST_CLASSIFIED)
+         *_BINDING, *_ENTITIES, *_LIFECYCLE, *_CLASSIFIED, _LAST_CLASSIFIED, _LAST_OF_THE_BIN)
 BY_ID = {case.id: case for case in CASES}
+#: The cases of `manage_memory_file` by what they do to a page. They are too many for one vault and its time limit, and some
+#: leave the vault in a state that the cases of another part cannot begin with.
+OF_A_FILE = {
+    "append": (_FIRST_APPENDED, *_APPENDED), "move": _MOVES, "bin": (*_LIFECYCLE, _LAST_OF_THE_BIN),
+    "classify": (*_CLASSIFIED, _LAST_CLASSIFIED),
+}

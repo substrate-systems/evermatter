@@ -11,8 +11,9 @@ use crate::derive::pyjson::{dumps, UNICODE_SORTED};
 use crate::json::J;
 use crate::protocol::Reason;
 
-/// `record.RECORD_VERSION`, under the name that the text gives it.
-const VERSION: (&str, J) = ("record_version", J::Int(1));
+/// `record.RECORD_VERSION`.
+const RECORD_VERSION: i64 = 1;
+const VERSION: (&str, J) = ("record_version", J::Int(RECORD_VERSION));
 const PACK: &str = "pack";
 const PARTS: &str = "parts";
 

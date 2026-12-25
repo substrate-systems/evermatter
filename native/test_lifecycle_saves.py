@@ -52,8 +52,8 @@ BACK = {
     ("delete_linked_meanwhile", 3): "dependents",
     # Python makes two commits of a compiled note that comes back. A page with a number for a key in its header goes at step 26 and comes back at step 28.
     **dict.fromkeys([("delete_note", 4), ("delete_headers", 26), ("delete_headers", 28), ("delete_entity", 2), ("delete_other_name", 8),
-                     *(("delete_refused", number) for number in (2, 4, 5, 7))], "page_unported"),
-    **dict.fromkeys([("recover_twice", 5), ("delete_refused", 3), ("delete_refused", 6),
+                     *(("delete_refused", number) for number in (2, 5))], "page_unported"),
+    **dict.fromkeys([("recover_twice", 5), ("delete_refused", 3), ("delete_refused", 4),
                      *(("delete_other_name", number) for number in (2, 3, 4))], "name_unresolved"),
     ("delete_governed", 1): "governance",
 }

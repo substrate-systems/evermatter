@@ -18,7 +18,7 @@ import pytest
 from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
 from write_conformance import cli, compare, report
 from write_conformance import score as scoring
-from write_conformance.cases import CASES, SAVED, Case, CaseError, Edit, saves
+from write_conformance.cases import CASES, OF_A_FILE, SAVED, Case, CaseError, Edit, saves
 from write_conformance.change_capture import (
     Captured,
     CopySpent,
@@ -146,6 +146,11 @@ def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: py
     run = score("open", *_twins({}, {}), "served")
     run.steps.append(replace(run.steps[-1], at=scoring.At("edit_note/one", 1), python_made="args_unported"))
     assert scoring.kept([run]) == []
+
+
+def test_each_case_of_a_file_belongs_to_one_part() -> None:
+    assert sorted(case.id for part in OF_A_FILE.values() for case in part) == sorted(
+        case.id for case in CASES if case.command == "manage_memory_file")
 
 
 def test_no_two_pages_of_another_writer_have_one_id() -> None:
