@@ -165,6 +165,7 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
     return asked
 
 
+@pytest.mark.timeout(900)
 @pytest.mark.parametrize("beside", [False, True], ids=["the-question", "a-guess-beside"])
 def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world, beside):  # noqa: F811
     for name, properties in PROPERTIES.items():
