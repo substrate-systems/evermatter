@@ -159,6 +159,8 @@ def _make(vault: Path, calls: Iterable[tuple[str, dict[str, Any]]]) -> None:
                     arguments["manifest_path"], arguments["manifest_text"], why=arguments["why"], scaffold=False)
             continue
         assert "__error__" not in (answer := _owner(vault, command, arguments)), (command, arguments, answer)
+        if not mode.store_mode_for_reads(vault):
+            graph_sync.await_active_rebuild(vault)  # Writes close together outrun the rebuild that each one starts.
 
 
 def _ask(vault: Path, principal: RequestPrincipal, command: str, arguments: dict[str, Any]) -> Any:
