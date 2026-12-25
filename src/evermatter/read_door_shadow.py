@@ -865,9 +865,12 @@ class Shadow:
 
     def _forget_old_requests(self) -> None:
         """Take the requests out of the rows of a release that kept them as they came, or cut less out of them."""
-        if "cut" not in {column[1] for column in self._connection.execute("PRAGMA table_info(reads)")}:
+        earlier = "cut" not in {column[1] for column in self._connection.execute("PRAGMA table_info(reads)")}
+        if earlier:
+            # Its deleted rows can stand in the file though no row is left.
             self._connection.execute("ALTER TABLE reads ADD COLUMN cut INTEGER")
-        if self._connection.execute("SELECT 1 FROM reads WHERE coalesce(cut, 0) < ? LIMIT 1", (_RULE,)).fetchone() is None:
+        older = self._connection.execute("SELECT 1 FROM reads WHERE coalesce(cut, 0) < ? LIMIT 1", (_RULE,)).fetchone()
+        if not earlier and older is None:
             return
         with self._connection:
             self._connection.execute("UPDATE reads SET request = NULL, input = NULL WHERE coalesce(cut, 0) < ?", (_RULE,))

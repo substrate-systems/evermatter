@@ -1095,6 +1095,24 @@ def test_a_store_of_an_earlier_release_forgets_its_requests(vault, monkeypatch):
         assert kept[0] == ("0.0.1", 0) and sum(count for _, count in kept) == 1 and gone not in held(store)
 
 
+def test_a_store_of_an_earlier_release_forgets_a_request_whose_row_is_gone(vault):
+    """Catches a store without a row that still holds the text of the rows that an earlier release deleted."""
+    gone = "The seal came back at dawn"
+    with closing(Shadow(vault)) as store:
+        store.keep([Read("read_memory", compared=Compared("differs", ("truth",)), request=gone)] * 200, [])
+        store._connection.executescript("PRAGMA secure_delete = OFF; DELETE FROM reads; ALTER TABLE reads DROP COLUMN cut;"
+                                        "PRAGMA wal_checkpoint(TRUNCATE)")
+        assert gone.encode() in store.path.read_bytes(), "control"
+    with closing(Shadow(vault)) as store:
+        assert not [file for file in store.path.parent.glob(f"{store.path.name}*") if gone.encode() in file.read_bytes()]
+
+
+def test_a_name_that_is_cut_belongs_to_a_numbered_rule():
+    """Catches a name that is added, here or in the call ledger, while the rows of the rule before keep what it cuts. Give
+    ``_RULE`` the next number with the new name."""
+    assert (read_door_shadow._RULE, read_door_shadow._ONLY_LENGTH) == (1, {"conversation", "people", "speakers", "turn"})
+
+
 @pytest.mark.parametrize(("setting", "digest"), [("EVERMATTER_DISABLE_QUERY_LOG", True), ("EVERMATTER_CLOUD_CELL", False)])
 def test_a_service_that_logs_no_queries_keeps_no_request(halves, monkeypatch, setting, digest):
     """Catches a second place that keeps what the owner's setting keeps out of the query log, and a digest of it on a
