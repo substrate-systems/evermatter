@@ -388,9 +388,9 @@ def settings_in(text: str, *also: str) -> dict[str, str | None]:
 
     from dotenv.main import DotEnv
 
-    ours = (*SETTING_PREFIXES, "FASTMCP_", "GITHUB_CLIENT_", *also)
+    ours = (*SETTING_PREFIXES, "FASTMCP_", "GITHUB_CLIENT_")
     bindings = DotEnv(None, stream=StringIO(text), interpolate=False).parse()
-    return {name.upper(): value for name, value in bindings if name.upper().startswith(ours)}
+    return {name.upper(): value for name, value in bindings if name.upper().startswith(ours) or name.upper() in also}
 
 
 def expanded_in(text: str) -> dict[str, str | None]:

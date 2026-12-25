@@ -523,6 +523,15 @@ def _resolve_vault(vault: str | None) -> tuple[Path | None, DoctorCheck]:
             "`uv run python -m evermatter init --vault <path>` if the vault is new.",
         )
 
+    if "\n" in raw or "\r" in raw:
+        # Broken quotes in a settings file take in the lines after the path, which can hold a secret.
+        return None, _check(
+            "vault.path",
+            "fail",
+            "The vault path holds a line break.",
+            "Check the quotes around EVERMATTER_VAULT_PATH where it is set.",
+        )
+
     path = Path(raw).expanduser()
     from .vault import shipped_schema_root
 

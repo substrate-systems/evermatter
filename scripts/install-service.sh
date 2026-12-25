@@ -773,11 +773,12 @@ values = {
     for key, value in dotenv_values(env_path).items()
     if value is not None
 }
+# The name is not printed: where quotes are broken or missing, it can be a line of a secret.
 for key, value in values.items():
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
-        raise SystemExit(f"invalid environment variable name in {env_path}: {key}")
+        raise SystemExit(f"invalid environment variable name in {env_path}: check the quotes, and that each line is one NAME=value")
     if "\n" in value or "\r" in value:
-        raise SystemExit(f"multiline service environment values are not supported: {key}")
+        raise SystemExit(f"multiline service environment values are not supported: {env_path} holds one; check the quotes")
 
 # A setting may carry any of its three names in the dotenv. The shell has already refused an
 # EVERMATTER_/EXOMEM_ vault, state-root or hosted-state-root conflict. The published files below

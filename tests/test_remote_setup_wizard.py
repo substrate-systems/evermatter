@@ -984,13 +984,43 @@ def test_a_refusal_never_prints_a_piece_of_a_value(tmp_path: Path, text, key, va
     assert key in said or f"line {line}" in said, said
 
 
+def test_a_setting_with_a_short_name_brings_no_other_name_into_a_refusal() -> None:
+    assert env_compat.settings_in("U=1\nUNRELATED=2\nEVERMATTER_PORT=3\n", "U") == {"U": "1", "EVERMATTER_PORT": "3"}
+
+
+def test_a_prompt_offers_no_answer_that_took_in_the_next_line() -> None:
+    asked: list[str] = []
+    text = 'EVERMATTER_GITHUB_USERNAME="octocat\nGITHUB_CLIENT_SECRET=synthetic\nOTHER=a"\n'
+    default = env_compat.settings_in(text)["EVERMATTER_GITHUB_USERNAME"]
+    assert "synthetic" in default
+    assert rsw._ask(lambda prompt: asked.append(prompt) or "", "GitHub username", default) == ""
+    assert asked == ["GitHub username: "]
+
+
+def test_doctor_does_not_show_a_vault_path_that_took_in_the_next_line(monkeypatch) -> None:
+    from evermatter import doctor
+
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", "/vault\nEVERMATTER_REST_API_KEY=synthetic")
+    path, check = doctor._resolve_vault(None)
+    assert path is None and "synthetic" not in repr(check) and "quotes" in repr(check)
+
+
+def test_a_file_that_appears_meanwhile_is_left_alone_with_a_way_out(tmp_path: Path, monkeypatch) -> None:
+    env_path = tmp_path / ".env"
+    env_path.write_text("OTHER=1\n", encoding="utf-8")
+    monkeypatch.setattr(os.path, "lexists", lambda _path: False)
+    with pytest.raises(rsw.NotWrittenError, match="Run it again"):
+        rsw.write_env(env_path, "A=1\n")
+    assert env_path.read_text(encoding="utf-8") == "OTHER=1\n"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file owners")
 def test_a_file_exchanged_after_the_look_is_judged_when_it_is_open(tmp_path: Path, monkeypatch) -> None:
     env_path = tmp_path / ".env"
     env_path.write_text("OTHER=1\n", encoding="utf-8")
     mine, asked = os.geteuid(), []
     monkeypatch.setattr(os, "geteuid", lambda: asked.append(1) or (mine if len(asked) == 1 else mine + 1))
-    with pytest.raises(rsw.ForeignFileError):
+    with pytest.raises(rsw.NotWrittenError):
         rsw.write_env(env_path, "A=1\n")
     assert len(asked) == 2 and env_path.read_text(encoding="utf-8") == "OTHER=1\n"
 

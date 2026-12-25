@@ -384,15 +384,37 @@ def test_a_command_started_after_a_forced_state_root_runs_despite_an_inherited_a
     assert CHILD_RAN in forced.stderr and "not run" not in forced.stderr
 
 
-@needs_bash
-def test_the_installers_process_file_loads_a_dotenv_alias_over_an_inherited_name(tmp_path) -> None:
-    """The failure: sourcing the dotenv's EXOMEM_VAULT_PATH beside an inherited EVERMATTER_VAULT_PATH refused after publishing."""
+def _installer_renderer() -> str:
     script = (ROOT / "scripts" / "install-service.sh").read_text(encoding="utf-8")
     # The regex only cuts the installer's fixed <<'PY' heredocs out of the script; it reads no shell syntax,
     # and the one-element unpacking fails if the renderer block is ever missing or duplicated.
     (renderer,) = [
         block for block in re.findall(r"<<'PY'\n(.*?)\nPY\n", script, re.S) if "dotenv_values(env_path)" in block
     ]
+    return renderer
+
+
+@pytest.mark.parametrize("text", [
+    "EVERMATTER_JWT_SIGNING_KEY=first\nc3ludGhldGlj+cGllY2U=\n",
+    'OTHER_NAME="first\nc3ludGhldGljcGllY2U=\nlast"\n',
+], ids=["a key without quotes", "a value of several lines"])
+def test_the_installer_refuses_a_broken_line_without_printing_it(tmp_path, text) -> None:
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(text, encoding="utf-8")
+    refused = subprocess.run(
+        [sys.executable, "-", dotenv, tmp_path / "service.env", tmp_path / "process.sh", tmp_path / "launchd.xml",
+         tmp_path / "logs"],
+        input=_installer_renderer(), capture_output=True, text=True, timeout=60, check=False,
+        env=_child_env(EXOMEM_MANAGED_STATE_ROOT_DEFAULT=str(tmp_path / "state"), PATH=os.environ["PATH"]),
+    )
+    assert refused.returncode != 0 and str(dotenv) in refused.stderr and "check the quotes" in refused.stderr
+    assert "c3ludGhldGlj" not in refused.stdout + refused.stderr
+
+
+@needs_bash
+def test_the_installers_process_file_loads_a_dotenv_alias_over_an_inherited_name(tmp_path) -> None:
+    """The failure: sourcing the dotenv's EXOMEM_VAULT_PATH beside an inherited EVERMATTER_VAULT_PATH refused after publishing."""
+    renderer = _installer_renderer()
     dotenv = tmp_path / ".env"
     dotenv.write_text(
         f"EXOMEM_VAULT_PATH={tmp_path / 'dotenv-vault'}\nEVERMATTER_PORT=1\nKB_MCP_PORT=2\nOTHER_NAME=kept\n",

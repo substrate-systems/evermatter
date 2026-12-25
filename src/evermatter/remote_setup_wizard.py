@@ -252,17 +252,17 @@ def merged_env(
     return patched, None
 
 
-class ForeignFileError(Exception):
-    """The file belongs to another user, so nothing was written; the message says what to do."""
+class NotWrittenError(Exception):
+    """Nothing was written; the message says why and what to do."""
 
 
 def write_env(env_path: Path, text: str) -> str | None:
     """Write `text`, which holds secrets, for its owner alone from the first byte; or say that others may read it.
 
-    A file of another user would give that user the secrets, so it raises `ForeignFileError` before it writes.
+    A file of another user would give that user the secrets, so it raises `NotWrittenError` before it writes.
     """
     text.encode("utf-8")  # a text that cannot be stored leaves the file as it was
-    foreign = ForeignFileError(f"{folder_settings.shown(env_path)} belongs to another user of this computer, who could "
+    foreign = NotWrittenError(f"{folder_settings.shown(env_path)} belongs to another user of this computer, who could "
                                "read the secrets. Run the command as that user, or make the file your own.")
     new = not os.path.lexists(env_path)
     if not new and os.name == "posix" and env_path.exists() and env_path.stat().st_uid != os.geteuid():
@@ -270,7 +270,11 @@ def write_env(env_path: Path, text: str) -> str | None:
     problem = None
     # A file that appears now is not taken for the new one, and the file that is open is the one that is judged.
     flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if new else 0)
-    with os.fdopen(os.open(env_path, flags, 0o600), "w", encoding="utf-8") as handle:
+    try:
+        opened = os.open(env_path, flags, 0o600)
+    except FileExistsError:
+        raise NotWrittenError(f"{folder_settings.shown(env_path)} appeared while this command ran. Run it again.") from None
+    with os.fdopen(opened, "w", encoding="utf-8") as handle:
         if not new and os.name == "posix" and os.fstat(handle.fileno()).st_uid != os.geteuid():
             raise foreign
         try:
@@ -294,7 +298,7 @@ def set_one(env_path: Path, key: str, value: str) -> None:
         raise SystemExit(f"refusing: {refused} No changes were written.")
     try:
         problem = write_env(env_path, patched)
-    except ForeignFileError as error:
+    except NotWrittenError as error:
         raise SystemExit(f"refusing: {error} No changes were written.") from None
     if problem is not None:
         print(f"warning: {problem}.", file=sys.stderr)
@@ -326,6 +330,8 @@ def _default_env_path() -> Path:
 
 
 def _ask(input_fn, prompt: str, default: str = "") -> str:
+    """The answer, else `default`. A default with a line break took in the lines after it, which can hold a secret."""
+    default = default if default.isprintable() else ""
     suffix = f" [{default}]" if default else ""
     answer = input_fn(f"{prompt}{suffix}: ").strip()
     return answer or default
@@ -716,7 +722,7 @@ def run_remote_setup(
         return 2
     try:
         problem = write_env(env_path, patched)
-    except ForeignFileError as error:
+    except NotWrittenError as error:
         print_fn(f"setup --remote: {error} No changes were written.")
         return 2
     report("env", f"[done] wrote {folder_settings.shown(env_path)}")
