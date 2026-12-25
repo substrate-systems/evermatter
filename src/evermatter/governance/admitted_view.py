@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import access, state_paths
-from . import egress, lifecycle, page_admission, scope_sets, trusted_views
+from . import egress, lifecycle, membership, page_admission, scope_sets, trusted_views
 from .principal import RequestPrincipal, effective_principal
 
 if TYPE_CHECKING:
@@ -112,7 +112,10 @@ class AdmittedView:
         self._over = "{}"
         self._basis: egress.ReleaseBasis | None = None
         self._header: tuple | None = None
+        self._assigner = None
         self._stale_levels: dict[frozenset[str], int] = {}
+        #: The level of each stale page that a statement asked for, by the three inputs it depends on (`stale_level`).
+        self._judged: dict[tuple[str, str, str | None], int] = {}
         self._indexable = None
         self._excluded: dict[str, bool] = {}
         self._lookups: dict = {}
@@ -222,10 +225,11 @@ class AdmittedView:
         with self._lock:
             self._built = False
             self._basis = None
-            self._header = None
+            self._header = self._assigner = None
             self._fill = None
             self._sets = self._over = "{}"
             self._stale_levels = {}
+            self._judged = {}
             self._classes_decide = True
             self._excluded = {}
             self._lookups = {}
@@ -275,6 +279,15 @@ class AdmittedView:
         membership is unresolved, gives level 0: the page stays absent until the pass reaches it.
         """
         self.require_built()
+        # A request's statements call this again for the same page, and the level depends on these three alone while
+        # the view stands: its policy, header and caller are fixed.
+        judged, page = self._judged, (path, subject, classes)  # held here: `close` gives a rebuilt view a map of its own
+        level = judged.get(page)
+        if level is None:
+            level = judged[page] = self._judge_stale(path, subject, classes)
+        return level
+
+    def _judge_stale(self, path: str, subject: str, classes: str | None) -> int:
         basis = self._basis
         if basis is None:
             raise AdmittedViewUnbuilt("the admitted view is not built for this request")
@@ -285,6 +298,8 @@ class AdmittedView:
         header = self._header
         if header is None:
             with state_paths.pinned_lookups(self._lookups):
+                # Read before the header is set, which tells another thread of the request that both are there.
+                self._assigner = membership.registry_assigner(self._root, basis.policy)
                 header = self._header = page_admission.scope_header(self._root, basis.policy)
         # Only a class policy reads the classes, so any other policy keys every page as unclassified. A caller from
         # whom nothing is withheld reads a page whose classes are unproven as unclassified (`_classes_decide`).
@@ -295,7 +310,9 @@ class AdmittedView:
         scopes = page_admission.kept_scopes(self._root, header, path, subject, classes=held)
         if scopes is page_admission.UNKNOWN:
             with state_paths.pinned_lookups(self._lookups):
-                scopes = page_admission.subject_scopes(self._root, basis.policy, header, path, subject, classes=held)
+                scopes = page_admission.subject_scopes(
+                    self._root, basis.policy, header, path, subject, classes=held, assigner=self._assigner,
+                )
         if scopes is None:
             return egress.DISCLOSURE_MIN
         level = self._stale_levels.get(scopes)

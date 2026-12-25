@@ -3447,10 +3447,26 @@ def page_classes(root: Path, path: str, content: str | None = None) -> tuple[str
             except Exception:  # noqa: BLE001 - a store that cannot be read proves nothing, so the page is withheld
                 log.debug("the lineage of %s could not be read", path, exc_info=True)
                 return None
+    return _proven(held, content)
+
+
+def _proven(held: _Held, content: str | None) -> tuple[str, ...] | None:
     proof = content if content is not None else held.page_sha256
     if held.classes is None or held.content is None or held.content != proof:
         return None
     return held.classes
+
+
+def classes_of_pages(root: Path, contents: Mapping[str, str]) -> dict[str, tuple[str, ...] | None]:
+    """`page_classes` of many pages, each with the hash of the bytes that the caller decides."""
+    from . import read
+
+    memo = read.request_memo(root)
+    if memo is None or _CONN.get() is not None:
+        return {path: page_classes(root, path, content) for path, content in contents.items()}
+    prefetch(root, contents)
+    held, serves = memo[_MEMO_KEY], request_gate(root).serves
+    return {path: _proven(held[path], content) if serves(path) else None for path, content in contents.items()}
 
 
 def pages_stamp(root: Path) -> str | None:

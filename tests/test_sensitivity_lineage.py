@@ -444,6 +444,30 @@ def test_an_unproven_page_is_withheld_and_never_read_as_unclassified(stored, wri
     assert withheld_from_external(stored, [unregistered, broken, SUMMARY, OPEN]) == {unregistered, broken, SUMMARY}
 
 
+def test_the_classes_of_many_pages_are_those_of_each_page(stored, writer):  # noqa: F811
+    """Defect: the batch reads a page as classified, or as unclassified, where the page's own lookup does not."""
+    restrict_external(stored, HEALTH)
+    unregistered = "Knowledge Base/Notes/Odd Label.md"
+    labelled = "Knowledge Base/Notes/Labelled.md"
+    commit(writer, {
+        unregistered: note("title: Odd Label\ntype: note\nsensitivity: [not-a-registered-class]\n"),
+        labelled: note("title: Labelled\ntype: note\nsensitivity: [health]\n"),
+        OPEN: note("title: Harbour Walk\ntype: note\n"),
+    })
+    absent = "Knowledge Base/Notes/Absent.md"
+    pages = "SELECT path, sha256 FROM store_pages WHERE path IN (?, ?, ?)"
+    current = dict(writer.connection.execute(pages, (unregistered, labelled, OPEN))) | {absent: "0" * 64}
+
+    for contents in (current, current | {labelled: "0" * 64}):  # the second decides other bytes than the stored ones
+        with request_scope(EXTERNAL), read.request_snapshot(stored):
+            many = sensitivity_lineage.classes_of_pages(stored, contents)
+        with request_scope(EXTERNAL), read.request_snapshot(stored):
+            each = {path: sensitivity_lineage.page_classes(stored, path, content) for path, content in contents.items()}
+        assert many == each == sensitivity_lineage.classes_of_pages(stored, contents)
+        assert many[OPEN] == () and many[absent] is None and many[unregistered] == (sensitivity_classes.UNKNOWN,)
+        assert many[labelled] == (("health",) if contents is current else None)
+
+
 def test_a_filtering_read_refuses_while_the_store_cannot_prove_lineage(stored, writer):  # noqa: F811
     """Defect: a filtering read answers from lineage that the store has not finished deriving."""
     restrict_external(stored, HEALTH)
