@@ -34,7 +34,18 @@ The sentence costs some 200 characters in each search reply, for good. So a prot
 
 `inspect_memory(operation="saves.on_day", arguments={"from": "2026-12-24", "to": "2026-12-25"})`. Both are dates in the owner's time zone. Without them it is today, and `to` defaults to `from`. A range holds at most 31 days. When no time zone is set, the reply says that the days are in UTC.
 
-The queued-write review already lists the failed and waiting saves of the calling app, under its own rules on what each login may read. So this reply only counts them, by the day on which the save was accepted, in three groups: failed, waiting and not confirmed. Left out are a save that landed while only its follow-up failed, and a failure whose own call landed later. When a later save changed the same target, nobody can say from the records whether it holds what the failed one carried: it can be a correction, a different fact or only a tag. So these stand in a group of their own, after the lead sentence: `1 more was refused, and a later save changed the same page. The review shows whether it still matters.` The records tell them apart: `later_save_at` for a queued save, and for a kept refusal `superseded_at` without the mark of its own call. The rule by which the intake closes a kept refusal stays as `busy-write-intake` has it. A refused save whose input is kept counts as failed. The reply says that saves of other apps are not counted, and names the review as the next call. It shows no title and no reason.
+The queued-write review already lists the failed and waiting saves of the calling app, under its own rules on what each login may read. So this reply only counts them, by the day on which the save was accepted, in three groups: failed, waiting and not confirmed. Left out are a save that landed while only its follow-up failed, and a failure whose own call landed later. When the intake marked a failure as followed by a later save to the same target, the records do not say whether that save holds what the failed one carried: it can be a correction, a different fact or only a tag. So these stand in a group of their own, after the lead sentence: `1 more was refused, and a later save changed the same place. The review shows whether it still matters.` A failure without such a mark counts as failed, whatever landed later. The marks:
+
+| Record | Group |
+|---|---|
+| queued save, `superseded_at` set (`kept_custody` 0) | left out, its own call landed |
+| queued save, `failed` with `later_save_at` | later save |
+| queued save, `failed` without a mark, such as a fact | failed |
+| kept refusal (`kept_custody` 1), `applied` or closed by its own call | left out |
+| kept refusal, `superseded_at` without the mark of its own call, also when an agent settled it so by hand | later save |
+| kept refusal, still open | failed |
+
+The rule by which the intake closes a kept refusal belongs to `busy-write-intake`; this list follows its marks, whatever that rule becomes. A refused save whose input is kept counts as failed. The reply says that saves of other apps are not counted, and names the review as the next call. It shows no title and no reason.
 
 The reply leads with one sentence that counts things, not calls: `On 25 December: 3 notes, 12 facts, 2 files and 6 rows kept, 4 pages changed. 1 save of this app failed.` A page that was changed five times counts once. Then come at most 50 items, newest first, each with its time (or "time not recorded"), its kind and a name. More than ten rows of one collection stand as one item with their count, and so do all entries of imports in the range, with their files summed. That item names no folder. Its number counts the files as they were filed in these days, also those closed or deleted since, because an entry of an import names no single page. The reply says so. The reply says how many items it left out.
 

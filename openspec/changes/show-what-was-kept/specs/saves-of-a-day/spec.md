@@ -18,8 +18,13 @@
 
 #### Scenario: A later save on the same page
 
-- **WHEN** a save failed or was refused, and a corrected one, a different fact or a tag change later landed on the same page
-- **THEN** the reply counts it apart from the failed ones, says that a later save changed the same page, and does not say whether its content was kept
+- **WHEN** the intake marked a failed or refused save as followed by a later save to the same target
+- **THEN** the reply counts it apart from the failed ones, says that a later save changed the same place, and does not say whether its content was kept
+
+#### Scenario: A failure without a mark
+
+- **WHEN** a queued fact failed and a different fact later landed on its page
+- **THEN** the reply counts it as failed
 
 #### Scenario: A page changed five times
 
