@@ -1199,6 +1199,7 @@ def paths_for_ids_read_only(
 def paths_for_optional_references_read_only(
     vault_root: Path, ids: Iterable[Any], *,
     admit_pending_paths: Callable[[Iterable[str]], Iterable[str]],
+    serve_stale: bool = False,
 ) -> dict[str, tuple[str, ...] | None]:
     """Return redaction evidence, never current identifier resolution.
 
@@ -1208,7 +1209,7 @@ def paths_for_optional_references_read_only(
     Unknown authoritative custody still raises from the maintained projection.
     """
     view = _reference_owner_view_read_only(
-        vault_root, ids, admit_pending_paths=admit_pending_paths,
+        vault_root, ids, admit_pending_paths=admit_pending_paths, serve_stale=serve_stale,
     )
     current = view.optional_current_paths(Path(vault_root))
     if current is None:
