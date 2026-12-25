@@ -413,8 +413,9 @@ def test_the_steps_of_one_read_share_a_reader_that_closes_with_the_read(ask, doo
     assert collection_runtime.reader_pool(vault, path) is None
 
 
-@pytest.mark.parametrize(("listing", "sees"), [("warmed", False), ("walks", True), (None, True)],
-                         ids=["control: kept", "walks", "unknown"])
+@pytest.mark.parametrize(("listing", "sees"), [
+    ("warmed", False), ("walks", True), ("unfinished", True), ("none", True), ("busy", True), (None, True)],
+    ids=["control: kept", "walks", "unfinished", "none", "busy", "unknown"])
 def test_a_door_trusts_the_times_of_folders_only_where_the_engine_does(door, vault, monkeypatch, listing, sees):
     """Catches a door that misses a new file on a file system that does not move the times of its folder."""
     monkeypatch.setattr(DOOR, "listing", listing)
@@ -489,6 +490,21 @@ def test_a_rehearsal_is_no_person_at_work(door, vault, monkeypatch):
     read_door_serve.rehearse_again()
     assert working == [True, False, False], "one rehearsal for each command"
     assert foreground_signal._path(vault, runtime, create=False).stat().st_mtime_ns == ended
+
+
+@pytest.mark.parametrize(("before", "says", "after"), [
+    ("unfinished", "kept", "warmed"), ("none", "unfinished", "unfinished"), (None, "kept", "warmed"),
+    ("warmed", "none", "warmed"), ("walks", "kept", "walks")])
+def test_a_rehearsal_goes_on_with_a_listing_that_was_not_finished_at_the_start(door, vault, monkeypatch, before, says, after):
+    """Catches a door that lists the whole vault for each read until it ends, because its engine was late at the start."""
+    assert door()[0] == "served"
+    monkeypatch.setattr(DOOR, "listing", before)
+    monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(
+        hard_bound_ms=100, listing=lambda: says,
+        request=lambda *_asked, **_frame: read_engine_client.EngineReply("not_served", "refused")))
+    read_door_serve.rehearse_again()
+    assert DOOR.listing == after
 
 
 def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):

@@ -11,6 +11,7 @@ refusal on both the warm and the rebuilt-after-mismatch path.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 import threading
@@ -23,6 +24,7 @@ from evermatter import (
     call_spans,
     commands,
     foreground_priority,
+    held_fs,
     readiness,
     request_budget,
     reserved_paths,
@@ -618,6 +620,56 @@ def test_a_private_name_that_changes_during_the_walk_is_read_again_without_anoth
     for name in (rewritten, new):
         assert catalogue.descriptor_for(reserved_paths._lstat_identity(vault_root / name)) == owner
     assert {name for entries in catalogue.published_paths.values() for _owner, name in entries} == {rewritten, new}
+
+
+@pytest.mark.parametrize("crosses", [True, False], ids=["during the walk", "after it"])
+def test_a_private_file_whose_install_fails_after_its_rename_is_in_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crosses: bool,
+) -> None:
+    """Catches a list that counts as proved and lacks a private file, because the owner failed before it registered it."""
+    vault_root = _vault(tmp_path)
+    manager = _manager(tmp_path, monkeypatch)
+    content = b"an original"
+    target = vault_root / "Knowledge Base" / reserved_paths.ORIGINAL_POOL_DIRNAME / "original.blob"
+    install = held_fs.install_temporary
+
+    def fails_after(*arguments, **named):
+        install(*arguments, **named).require()
+        raise OSError("the disk went away")
+
+    def save(failure: type[Exception], words: str) -> None:
+        with reserved_paths._subsystem_authority_scope("original_pool"), pytest.raises(failure, match=words):
+            with reserved_paths._stage_owner_chunks(
+                vault_root, target, "original-pool", held_fs.Chunks(lambda: [content]),
+                expected_sha256=hashlib.sha256(content).hexdigest(), expected_size=len(content),
+            ) as staged:
+                reserved_paths._install_staged_owner(staged)
+
+    walks = 0
+    original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
+
+    def crossed_from_vault(cls, root, **how):
+        nonlocal walks
+        walks += 1
+        found = original_from_vault(cls, root, **how)
+        if walks == 1 and crosses:
+            save(OSError, "went away")
+        return found
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(crossed_from_vault))
+    with monkeypatch.context() as failing:
+        failing.setattr(held_fs, "install_temporary", fails_after)
+        catalogue = reserved_paths._baseline_identity_catalogue(vault_root)
+        if not crosses:
+            save(OSError, "went away")
+            catalogue = reserved_paths._baseline_identity_catalogue(vault_root)
+
+    assert target.read_bytes() == content and walks == 2
+    assert catalogue.generation == _current_token(manager, vault_root)
+    assert catalogue.descriptor_for(reserved_paths._lstat_identity(target)) == "original-pool"
+
+    save(held_fs.HeldFsError, "destination already exists")
+    assert reserved_paths._baseline_identity_catalogue(vault_root) is not None and walks == 2, "a refusal changed no name"
 
 
 def test_c6_a_follower_that_outwaits_its_budget_gets_the_typed_unavailable_outcome(

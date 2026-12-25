@@ -617,10 +617,10 @@ def _forget(root: Path) -> None:
     membership.clear_memo()
     page_admission.forget_scopes(root)
     admission_memo.forget(root)
-    if DOOR.listing in (None, "walks"):  # no folder times to trust here, so the vault is listed for each read
-        egress.clear_decision_memo()
-    else:
+    if DOOR.listing == "warmed":
         egress.forget_decisions()
+    else:  # Nobody has proved that the times of every folder can be trusted here, so the vault is listed for each read.
+        egress.clear_decision_memo()
     connector_boundary.forget()
 
 
@@ -649,9 +649,15 @@ def prime() -> str | None:
 
 def rehearse_again() -> None:
     """Rehearse each command once more. A machine that is short of memory puts away what a door that nobody asks holds,
-    and the next read would then wait for it."""
-    for name in read_door.commands_in("on", "shadow"):
+    and the next read would then wait for it. An engine that had not listed every folder at the start goes on with that,
+    because until then the door lists the vault for each read."""
+    from .read_door_process import DOOR
+
+    warmed = read_door.commands_in("on", "shadow")
+    for name in warmed:
         _rehearse(name, _OPERATIONS[name][1])
+    if "read_memory" in warmed and DOOR.listing not in ("warmed", "walks"):
+        DOOR.listing = _list_folders(lambda: _rehearse("read_memory", _NO_PAGE)[1].reason)
 
 
 def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, Pass]:

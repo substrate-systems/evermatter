@@ -117,7 +117,8 @@ class Door:
         #: When the last read or rehearsal in this door ended.
         self._used = self._started = time.monotonic()
         self._ready_after: float | None = None
-        #: What became of the engine's listing of the vault's folders at the start (``read_door_serve.prime``).
+        #: What became of the engine's listing of the vault's folders at the start (``read_door_serve.prime``), or since
+        #: then (``rehearse_again``).
         self.listing: str | None = None
         self._lock = threading.Lock()
         self._windows: list[float] = []

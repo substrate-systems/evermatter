@@ -419,8 +419,10 @@ class _IdentityChanges:
     """The private names one advancing scope changed, which it logs under its token when it ends.
 
     The scope logs them however it ends, as this process keeps its own inventory after a scope that
-    raised. Only an owner that may have changed a name it could not register, which drops this
-    process's inventory too, leaves the advance unexplained.
+    raised. An owner whose scope can end between a new name and its registration may add that name
+    before the effect: a reader of the log rereads each name, so one that did not change does no harm.
+    Only an owner that may have changed a name it could not register, which drops this process's
+    inventory too, leaves the advance unexplained.
     """
 
     token: str
@@ -580,7 +582,8 @@ def _identity_coordination_scope(
 def _note_identity_changes(
     vault_root: Path, descriptor_id: str, names: Iterable[str], *, family: bool = False,
 ) -> None:
-    """Add published names to the advancing scope that holds their owner's domain."""
+    """Add names that are published, or may be new after the next effect, to the advancing scope that holds their
+    owner's domain."""
 
     key = _vault_identity_key(vault_root)
     for scope in reversed(_ACTIVE_IDENTITY_COORDINATION.get()):
@@ -641,6 +644,8 @@ def _owner_name_change(
     but did not register, unless ``unchanged`` shows under the held domain that every name the
     effect could change still holds what the owner registered. A refused effect thus keeps the
     inventory, and a lasting refusal does not send every retry through a whole-vault walk.
+    ``unchanged`` may be true only when no name was away meanwhile: a walk that this change crosses
+    does not see a name that is moved away and put back, and the change log then says nothing of it.
     """
     with _identity_coordination_scope(
         vault_root, descriptor_ids=(descriptor_id,), identity_may_change=identity_may_change,
@@ -6150,7 +6155,9 @@ def _install_staged_owner(
     root, route, descriptor_id = staged.root, staged.route, staged.descriptor_id
     _owner_relative_path(root, route.target, descriptor_id, operation="binary publication")
     filesystem, parent = staged.filesystem, staged.parent
-    with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)):
+    with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)), _effect_registered_or_dropped(
+        root, applies=not route.external,
+    ) as effect:
         _require_owner_parent(filesystem, route, parent)
         with filesystem.file(parent, staged.temporary).require() as current:
             if current.version() != staged.version:
@@ -6162,12 +6169,17 @@ def _install_staged_owner(
                     raise held_fs.HeldFsError("IDENTITY_CHANGED", "private original changed")
                 identity = current.identity
         else:
-            identity = held_fs.install_temporary(filesystem, parent, staged.temporary,
-                route.held_relative.name, expected_identity=staged.version.identity).require()
+            effect.done = True  # The install can also fail after its rename.
+            installed = held_fs.install_temporary(filesystem, parent, staged.temporary,
+                route.held_relative.name, expected_identity=staged.version.identity)
+            if installed.error is not None and installed.error.code == "DESTINATION_EXISTS":
+                effect.done = False  # Another upload of the same bytes came first, so no name changed.
+            identity = installed.require()
         # Publish identity before flushing: uncertain durability still owns the physical file.
         if not route.external:
             _publish_owner_identity_delta(root, descriptor_id,
                 put={route.logical_relative.as_posix(): identity}, remove={})
+        effect.done = False
         _flush_owner_chain(filesystem, route)
         _require_owner_parent(filesystem, route, parent)
         return identity
