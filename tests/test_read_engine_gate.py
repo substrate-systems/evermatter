@@ -130,6 +130,7 @@ def test_an_engine_that_comes_later_starts_without_a_restart_of_the_service(tmp_
             engine.parent.mkdir(parents=True)
             engine.write_text(f"#!/bin/sh\ntouch {tmp_path / 'started'}\nexit 99\n")
             engine.chmod(0o755)
+            Path(upgraded).parent.mkdir()
             door.rename(upgraded)
             serving[0] = upgraded
             while started() != [True, True]:
