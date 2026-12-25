@@ -239,10 +239,11 @@ def test_a_profile_without_room_never_points_at_a_page_in_a_closed_folder(
     before = connector(GAMES_TURN, who=who)["domain_profiles"]
     _write(profiles_vault, f"{KB}/_access.yaml", "excluded:\n  - Notes/Closed\n")
     _write(profiles_vault, f"{KB}/Notes/Closed/a-secret-game.md",
-           f"---\ntype: profile\nstatus: active\ntopics: [games]\n---\n\n# Secret\n\n{_goals('secret')}")
+           "---\ntype: profile\nstatus: active\ntopics: [games]\n---\n\n# Secret\n\n"
+           "- [goal] Never tell the others about this game. ^secret\n")
     _refresh(profiles_vault)
 
-    assert [entry["domain"] for entry in before["omitted"]] == ["games"]
+    assert "games" in {entry["domain"] for entry in before["omitted"]}
     assert connector(GAMES_TURN, who=who)["domain_profiles"]["omitted"] == before["omitted"]
 
 

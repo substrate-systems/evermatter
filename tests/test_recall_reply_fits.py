@@ -227,13 +227,14 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert "Quote builder" in _names(reply)
     assert next(item for item in skills["turn_items"] if item["name"] == "Quote builder")["ref"]
     assert skills["advice"] == packet["skills"]["advice"]
-    # From the default size up other skills are named, and the rest is a count with the calls that list or find it: 61
+    # From the default size up other skills are named, and the rest is a count with the call that finds it: 61
     # listed, 12 named and 5 only counted.
     named = skills.get("names", {}).get("skill", [])
     assert "items" not in skills and bool(named) is (size >= working_set.DEFAULT_BUDGET_CHARS)
     assert not {"Quote builder", "Ledger 00"} & {*named} and len(json.dumps(skills.get("names", {}))) <= 600
     assert str(61 + 12 + 5 - len({item["name"] for item in skills["turn_items"]}) - len(named)) in skills["note"]
-    assert "response_detail='full'" in skills["note"]
+    # Full detail keeps the ordinary budget of the profiles, so this reply names the search alone.
+    assert "search_memory(" in skills["note"] and "response_detail='full'" not in skills["note"]
     assert reply["next_action"]["state"] == "skill_check"
     assert read_next_action.SKILLS_LISTED in packet["next_action"]["say"]
     longest = read_next_action.templates("activate_context", "read_page", "search_memory")["skill_check"]
