@@ -21,7 +21,7 @@ The change ships in two releases, in this order.
 - **The hint goes only to a caller who may read the agenda.** Every other caller gets one fixed text, which does not tell whether a plan is withheld.
 - **The capture rule asks for `commitment: committed`** on what the person promised. The first list that the assistant starts declares that its items are the owner's (`follow_up.vault_owner_default`, an existing key).
 
-From the first such stored item, release A is the lowest release that a rollback may go to.
+From the first such stored item, release A is the lowest release that a rollback may go to. From the first completed item that is not committed, it is the release that holds `land-first-saves`.
 
 The agenda's rule and reply shape do not change: the item enters the existing part `agreed_undated`.
 

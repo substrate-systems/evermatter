@@ -45,6 +45,6 @@ Tests come before the code they cover. Fixtures use invented people and work. Re
 
 ## 4. Delivery of release B
 
-- [ ] 4.1 Check that release A has run live on every service that the project runs, Cloud cells included. Without that proof, release B waits.
+- [ ] 4.1 Check that release A and `land-first-saves` have run live on every service that the project runs, Cloud cells included. Without that proof, release B waits.
 - [ ] 4.2 Release B after 31 December, because served texts are frozen until then. Never put it in one release with release A.
 - [ ] 4.3 Archive this change after `capture-structured-work-automatically`, which adds the `delegation-envelope` requirement that this change modifies.

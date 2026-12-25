@@ -329,7 +329,7 @@ def test_the_refusal_of_a_status_word_names_the_statuses_and_what_the_live_ones_
     message = refused["message"]
     assert "status must be one of" in message.lower() and "completed, cancelled" in message
     assert "active and blocked need committed" in message and "completed need" not in message
-    assert "horizon week, month, quarter, year, multi-year" in message
+    assert "planned, active and blocked need horizon week, month, quarter, year, multi-year" in message
     assert "error" not in call("edit_plan_item", {**item, "status": "completed"})
 
 
@@ -395,7 +395,7 @@ def test_a_refusal_of_every_value_fits_the_message_and_ends_with_a_whole_rule(tm
     assert len(message.encode("utf-8")) <= collections.REFUSAL_MESSAGE_MAX_BYTES, message
     for name in ("status", "priority", "commitment", "horizon", "health"):
         assert f"{name} must be one of: " in message
-    assert message.endswith("each needs horizon outside inbox")
+    assert message.endswith("planned, active and blocked need horizon outside inbox")
 
 
 def test_a_refused_value_that_breaks_no_other_rule_is_named_alone(

@@ -2176,11 +2176,11 @@ def _status_needs(
     if "status" in refused:
         rules = [] if commitment in ("considering", "committed") else ["planned needs commitment considering or committed"]
         rules += [] if commitment == "committed" else ["active and blocked need committed"]
-        return rules + ([f"each needs {outside_inbox()}"] if horizon in (None, "inbox") else [])
+        return rules + ([f"planned, active and blocked need {outside_inbox()}"] if horizon in (None, "inbox") else [])
     needs: list[str] = []
     if status == "candidate":
         needs = ["lifecycle active"] if lifecycle != "active" else []
-        needs += [] if commitment in ("uncommitted", "committed") else ["commitment uncommitted"]
+        needs += [] if commitment in ("uncommitted", "committed") else ["commitment uncommitted or committed"]
         needs += ["horizon inbox"] if horizon != "inbox" else []
     elif status == "planned":
         needs = lacking("considering", "committed", live=True)

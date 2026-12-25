@@ -82,7 +82,10 @@ def test_a_vault_status_may_hold_a_promise_in_the_inbox(files) -> None:
 ], ids=["considering", "planned", "active", "blocked"])
 def test_the_other_inbox_rules_stay(files, values: dict) -> None:
     _, call = files
-    assert _add(call, "Call about the keys", **values)["error"]["code"] == "INVALID_PLAN"
+    refused = _add(call, "Call about the keys", **values)["error"]
+    assert refused["code"] == "INVALID_PLAN"
+    # A candidate names both commitments that it takes.
+    assert ("commitment uncommitted or committed" in refused["message"]) == (values["status"] == "candidate")
 
 
 def test_a_promise_that_leaves_the_inbox_takes_its_parent(files) -> None:

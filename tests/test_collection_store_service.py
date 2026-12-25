@@ -6180,7 +6180,7 @@ def test_a_refused_move_of_an_inbox_item_says_all_it_needs_while_the_store_is_bu
                 writer_lease.invoke_command(
                     command, root, implicit_idempotency_scope="principal:session-b", **move)
         assert (busy.value.code, busy.value.message) == (direct.value.code, direct.value.message)
-        assert "each needs horizon week" in busy.value.message
+        assert "planned, active and blocked need horizon week" in busy.value.message
         assert _queue_listing(root) == []
     finally:
         write_intake.stop(root)

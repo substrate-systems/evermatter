@@ -10,6 +10,8 @@ The cost is a wrong refusal: a column named `sensitivity` that is no privacy lab
 
 The earlier rule asked for a commitment and a horizon outside the inbox when an item was completed. Both describe intent before the work. The specification already exempts cancelled items for that reason, and a finished item has the same standing. An active or blocked item keeps the rule.
 
+An older release refuses such a row when it reads it, and then every query and write of that plan fails there. So the release that holds this change is the lowest one that a rollback may go to once a plan holds such a row. `docs/release.md` says so and names the remedy, which is to upgrade again; no stored row is rewritten.
+
 ## D3. An effective date is accepted only where nothing is lost
 
 A file collection keeps no past values. It accepts `effective_at` only when the row itself holds that value, so the date stays readable. An edit is refused as before, because the time of a change is not a value of the row.
