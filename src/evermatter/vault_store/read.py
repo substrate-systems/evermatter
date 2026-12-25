@@ -383,6 +383,13 @@ class StoreSnapshot:
         folder's vault-relative path, or "" for the vault root. Fetch bounded batches of keys and
         skip the rest of each child folder before issuing the next query.
         """
+        return self._children(self._trusted("store_pages"), dir_rel)
+
+    def binary_children(self, dir_rel: str) -> Iterator[Child]:
+        """``children`` for the recorded binaries: the binaries of a folder, and the folders that hold one."""
+        return self._children("store_binaries", dir_rel)
+
+    def _children(self, source: str, dir_rel: str) -> Iterator[Child]:
         from .. import request_budget
 
         prefix = f"{dir_rel}/" if dir_rel else ""
@@ -390,7 +397,7 @@ class StoreSnapshot:
         while True:
             request_budget.checkpoint()
             rows = self.connection.execute(
-                f"SELECT path FROM {self._trusted('store_pages')} WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
+                f"SELECT path FROM {source} WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
                 (lower, prefix + AFTER, KEYS_PER_QUERY),
             ).fetchall()
             for (path,) in rows:

@@ -820,6 +820,22 @@ The names function and folder steering SHALL read the keys of every spelling of 
 - **THEN** the first move is refused with `CASE_COLLISION` before any store write, telling the person to choose another name
 - **AND** the second move passes validation
 
+### Requirement: New paths and merges take the stored folder spelling
+A new page or binary path SHALL take the stored spelling of each folder on its way. A folder is stored when the store holds a page or a binary below it. A spelling that only the disk shows SHALL count only where the store holds none, for a file that exists as asked, and for a move that only respells its own folder. A merge SHALL choose its canonical spelling among the stored ones. The merge and the move SHALL refuse a binary whose stored folder a case twin on disk bars, and name that twin.
+
+#### Scenario: A picture sent to a folder that only the disk shows lands in the stored spelling
+- **WHEN** a governed create or move names `Notes/Garden/tulip.png`, the store holds a page or a binary only in `Notes/garden/`, and `Notes/Garden/` stands on disk with more files
+- **THEN** the picture lands at `Notes/garden/tulip.png`, on disk and in the store
+
+#### Scenario: A merge folds a folder that only the disk shows into the stored spelling
+- **WHEN** the store holds one page in `Notes/garden/`, and `Notes/Garden/` stands on disk with more files that are not pages
+- **THEN** the path-variants preview names `garden` as canonical, moves those files into it and blocks no stored page
+
+#### Scenario: A folder on disk that bars the stored folder is named
+- **WHEN** the store holds `Notes/garden/` with no folder on disk, and `Notes/Garden/` stands there with files that are not pages
+- **THEN** the preview lists each of those files as blocked with `PATH_VARIANT_EXISTS`, naming `Notes/Garden`
+- **AND** a move of a binary into the folder is refused with the same code before any commit
+
 ### Requirement: Case keys arrive without a schema revision
 The store SHALL keep the keys in a side table with one row for each stored page and binary path, and SHALL add no column to the page or binary tables. It SHALL create the table without a schema revision, so a build without it still serves the store. At start, before it serves a write, it SHALL add the keys that a path lacks and drop those of a path that is gone, and SHALL rebuild every key when the fold or its Unicode data changes. A backfill SHALL NOT fail on case twins.
 
