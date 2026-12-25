@@ -396,6 +396,37 @@ def test_a_cycle_with_no_label_left_releases_while_other_pages_keep_changing(sto
     reads_as_fresh(stored)
 
 
+@pytest.mark.parametrize("labelled", [False, True], ids=["nothing-holds-it", "one-label-holds-it"])
+def test_a_recheck_reads_the_citers_of_its_cone_and_not_every_holder_for_each(labelled):
+    """Defect: a recheck whose work grows with the square of the items that hold the class. One page that many cite
+    then keeps the store thread for as long as a save may wait, and longer."""
+    def recheck(size):
+        """`size` pages that cite each other in a ring, half of which cite item 1, and one holder that cites none of them."""
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            sensitivity_lineage.create_schema(conn, temp=True)
+            sensitivity_lineage.create_outside_tables(conn, temp=True)
+            ring, apart = range(2, size + 2), size + 2
+            edges = [(page, page + 1 if page <= size else 2, page, "ring") for page in ring]
+            edges += [(page, 1, page, "hub") for page in ring if page % 2]
+            conn.executemany("INSERT INTO sensitivity_edges VALUES (?, ?, ?, ?)", edges)
+            conn.executemany("INSERT INTO sensitivity_support VALUES (?, 'health', ?)", [
+                *((item, sensitivity_lineage.CITED) for item in (1, *ring)), (apart, sensitivity_lineage.OWN),
+                *([(2, sensitivity_lineage.OWN)] if labelled else [])])
+            steps = []
+            batch = SimpleNamespace(tx=conn, changed=set())
+            conn.set_progress_handler(lambda: steps.append(1), 100)
+            sensitivity_lineage._recheck_one(batch, 1, "health")
+            conn.set_progress_handler(None, 0)
+            holders = {item for (item,) in conn.execute("SELECT DISTINCT item_id FROM sensitivity_support")}
+            return len(steps), holders, set(ring), apart
+
+    small, *_ = recheck(200)
+    large, holders, ring, apart = recheck(800)
+
+    assert holders == ({apart} | ring if labelled else {apart})
+    assert large < 6 * small, f"four times the items took {large / small:.1f} times the work"
+
+
 def test_removing_an_own_label_keeps_the_class_while_a_cited_source_still_holds_it(stored, writer):  # noqa: F811
     """Removing the citer's own label can expose it if the stored proof conflates own and cited support."""
     restrict_external(stored, HEALTH)

@@ -2708,10 +2708,11 @@ def _recheck_one(batch: _Batch, item: int, cls: str) -> None:
     tx = batch.tx
     tx.execute("CREATE TEMP TABLE IF NOT EXISTS sensitivity_cone(id INTEGER PRIMARY KEY, kept INTEGER NOT NULL)")
     tx.execute("DELETE FROM temp.sensitivity_cone")
+    # CROSS JOIN reads the citers of each item of the cone. A plain join reads every holder of the class for each one.
     tx.execute(
         "INSERT INTO temp.sensitivity_cone(id, kept) "
-        "WITH RECURSIVE cone(id) AS (SELECT ?1 UNION SELECT e.citer FROM sensitivity_edges e JOIN cone "
-        "ON e.target = cone.id JOIN sensitivity_support s ON s.item_id = e.citer AND s.class = ?2) "
+        "WITH RECURSIVE cone(id) AS (SELECT ?1 UNION SELECT e.citer FROM cone CROSS JOIN sensitivity_edges e "
+        "ON e.target = cone.id CROSS JOIN sensitivity_support s ON s.item_id = e.citer AND s.class = ?2) "
         "SELECT id, 0 FROM cone",
         (item, cls),
     )
