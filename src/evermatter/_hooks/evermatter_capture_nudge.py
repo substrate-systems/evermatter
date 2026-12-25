@@ -668,8 +668,29 @@ def _nested(value: object) -> Iterator[object]:
 _OBJECT_START = re.compile(r'\{\s*"')
 
 
+class _Cut(dict):
+    """The fields that stand whole at the start of a JSON object whose end is missing."""
+
+
+#: What stands between the parts of a JSON object. The JSON decoder skips none of it by itself.
+_COLON, _COMMA = re.compile(r"\s*:\s*"), re.compile(r"\s*,\s*")
+
+
+def _cut_object(text: str, start: int) -> _Cut:
+    """Read an object that breaks off, such as an answer that a shell printed only in part."""
+    decoder, found, at = json.JSONDecoder(), _Cut(), re.compile(r"\{\s*").match(text, start)
+    with suppress(ValueError, RecursionError):
+        while at:
+            key, end = decoder.raw_decode(text, at.end())
+            if not isinstance(key, str) or not (at := _COLON.match(text, end)):
+                break
+            value, end = decoder.raw_decode(text, at.end())
+            found[key], at = value, _COMMA.match(text, end)
+    return found
+
+
 def _reply_objects(result: object) -> Iterator[dict]:
-    """Every JSON object in a tool result, also one that a shell printed between other text."""
+    """Every JSON object in a tool result, also one that a shell printed between other text or cut off."""
     for value in _nested(result):
         if isinstance(value, dict):
             yield value
@@ -680,6 +701,7 @@ def _reply_objects(result: object) -> Iterator[dict]:
                     found, end = decoder.raw_decode(value, start.start())
                     yield from _reply_objects(found)
                 except (ValueError, RecursionError):
+                    yield _cut_object(value, start.start())
                     end = start.start() + 1
                 start = _OBJECT_START.search(value, end)
 
@@ -695,6 +717,8 @@ def _proofs(result: object) -> Iterator[str]:
     for found in _reply_objects(result):
         if found.get("stored_path") and found.get("hash"):
             yield str(found["hash"])
+        elif isinstance(found, _Cut) and not (found.get("ref") or found.get("cite")):
+            continue  # the page of an upload ticket is where to send the file, and what tells so can be cut off
         elif str(found.get("status")).startswith("upload-") and "send" not in found and any(
             part.get("ref") or part.get("page") or part.get("cite") or part.get("state") == "already_stored"
             for part in (found, found.get("receipt")) if isinstance(part, dict)
