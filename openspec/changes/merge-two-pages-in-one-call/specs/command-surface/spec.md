@@ -21,7 +21,7 @@ The check that refuses a name or alias SHALL count only live pages inside the sc
 
 ### Requirement: An archived page can move back
 
-`files.move` SHALL accept a source in an excluded folder of the vault and judge it as a page that enters the corpus. When a live page claims that page in `merged_from`, the same commit SHALL remove the entry and the aliases it lists, and SHALL restore the fields and the first line of the returned page. The reply SHALL say that text copied by hand stays on the other page.
+`files.move` SHALL accept a source in an excluded folder of the vault and judge it as a page that enters the corpus. When a live page claims that page in `merged_from`, the same commit SHALL undo the merge by the undo rules of `page-merge`. The reply SHALL say that text copied by hand stays on the other page.
 
 #### Scenario: An archived page returns
 

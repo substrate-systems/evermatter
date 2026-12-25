@@ -26,7 +26,7 @@ When no live page holds a memory id and exactly one live page that the caller ma
 
 ### Requirement: A write with a merged id names the kept page
 
-A command that can write SHALL NOT follow a merge claim, in a preview as well. It SHALL refuse the merged page's memory id and its short id before any write and name the kept page to a caller who may see it.
+A command that can write SHALL NOT follow a merge claim, in a preview as well. It SHALL refuse the merged page's memory id and its short id before any write and name the kept page to a caller who may see it. The one exception SHALL be `curation.revert`, which answers such an id with the undo call and changes nothing.
 
 #### Scenario: An edit by the old id
 
@@ -38,9 +38,14 @@ A command that can write SHALL NOT follow a merge claim, in a preview as well. I
 - **WHEN** `edit_note` gets the short id of a merged page
 - **THEN** the answer equals the answer for its memory id
 
+#### Scenario: The undo is asked by the old id
+
+- **WHEN** `curation.revert` gets the memory id of a merged page
+- **THEN** it returns the ready undo call and writes nothing
+
 ### Requirement: Both read engines follow a merged id
 
-The Python reader and the native read engine SHALL give the same answer for a merged page's memory id, short id and name. A native lookup that cannot decide SHALL hand the request to Python and SHALL NOT answer that the id is unknown. A native lookup over a set of ids SHALL include the pages that claim them.
+The Python reader and the native read engine SHALL give the same answer for a merged page's memory id, short id and name, and for a reference to one of its facts. A native lookup that cannot decide SHALL hand the request to Python and SHALL NOT answer that the id is unknown. A native lookup over a set of ids SHALL include the pages that claim them.
 
 #### Scenario: The native engine reads an old id
 

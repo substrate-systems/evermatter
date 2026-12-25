@@ -8,13 +8,13 @@ A vault can get two pages for one person: "Bryony" from an early chat and "Bryon
 - The archived page's memory id answers "not found", so every reference to it breaks.
 - The archived page cannot move back, so the merge has no undo.
 
-An ordinary user never asks for a merge and knows none of these terms. The assistant has to see the two pages, ask one plain question, and do the rest.
+An ordinary user knows none of these terms. Some say that the two are the same person; most never notice. The assistant has to see the two pages, ask one plain question when the person has not said it, and do the rest.
 
 ## What Changes
 
-- **Part A, the hand merge works.** `files.move` takes `merged_into`. The old name, link, memory id and short id then lead to the kept page, and no link in another page is rewritten. The archived page can move back. A second person with the old name still gets a page.
-- **Part B, one call.** `curation.merge` adds what only the other page holds as one block and archives that page. `curation.revert` learns to undo it in one call.
-- **Part C, Evermatter notices.** A second page for a known name is questioned before it is made. Two pages that are probably one give one offer, in a sentence the assistant can repeat. A weaker sign goes to the assistant first, not to the person.
+- **Part A, the hand merge works.** `files.move` takes `merged_into`. Every old name, link, memory id and short id then leads to the kept page, and no link in another page is rewritten. Nobody sees a page through the merge that they could not see before. The archived page can move back. A second person with the old name still gets a page.
+- **Part B, one call.** `curation.merge` adds what only the other page holds as one block and archives that page. `curation.revert` learns to undo it in one call, and finds that call by the old name in a later chat.
+- **Part C, Evermatter notices.** A second page for a known name is questioned before it is made. Two pages that share a name and a contact value give one offer, in a sentence the assistant can repeat. A pair that only a name joins goes to the assistant first, not to the person.
 
 Nothing is deleted in any part.
 
@@ -34,11 +34,11 @@ The change extends these parts. It adds no table, no store and no second approva
 
 ### New Capabilities
 
-- `page-merge`: the merge, its record on the kept page, its undo, and when two pages are offered as one.
+- `page-merge`: the merge, who may see it, its record on the kept page, its undo, and when two pages are offered as one.
 
 ### Modified Capabilities
 
-- `stable-memory-references`: a merged page's memory id and short id lead to the kept page.
+- `stable-memory-references`: a merged page's memory id and short id lead to the kept page, and find the undo.
 - `command-surface`: an archived page claims no name and can move back.
 - `governed-curation-lane`: the merge step, which only the server derives.
 - `write-time-identity-candidates`: the question before a second page, and a page for a second person of one name.
@@ -46,7 +46,7 @@ The change extends these parts. It adds no table, no store and no second approva
 
 ## Impact
 
-- Code: `page_lineage.py`, `memory_refs.py`, `page_names.py`, `vault.py` (link order), `entity_candidates.py`, `kind_move.py`, `move_file.py`, `semantic_writes.py`, `curation.py`, `due_state.py`, `link.py`, the recall and write replies, and `native/read-engine`.
+- Code: `page_lineage.py`, `memory_refs.py`, `page_names.py`, `vault.py` (link order), `unit_fold.py`, `entity_candidates.py`, `kind_move.py`, `move_file.py`, `semantic_writes.py`, `curation.py`, `due_state.py`, `link.py`, the recall and write replies, and `native/read-engine`.
 - Stored data: one new frontmatter field, `merged_from`, on kept pages. `OWNER_SCHEMA_VERSION` does not rise.
 - Skill: step 6 of `evermatter-merge` becomes one call.
 
