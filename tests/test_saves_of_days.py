@@ -73,8 +73,13 @@ class Memory:
                  "before_item_hash": before, "after_item_hash": after}
         self.entry(date, "record_memory", "Records/Firings/_collection", f"Records {json.dumps(event)}", machine=True)
 
-    def serve(self) -> None:
-        (self.root / KB / "log.md").write_text(self.log, encoding="utf-8", newline="\n")
+    def serve(self, *, after_real_saves: bool = False) -> None:
+        """Write the log and the store's rows. After real saves the catalogue refuses a file that was written past it."""
+        path = self.root / KB / "log.md"
+        if after_real_saves:
+            vault_module.batch_atomic_write([vault_module.PlannedWrite(path, self.log)], vault_root=self.root)
+        else:
+            path.write_text(self.log, encoding="utf-8", newline="\n")
         prepare_vault(self.root)
 
     def ask(self, first: str | None = "2026-12-24", last: str | None = None, now: dt.datetime = NOW) -> dict:
@@ -175,7 +180,7 @@ def test_a_replaced_source_is_one_saved_thing_under_the_name_of_its_successor(me
     alone = save("A plain talk")
     for date, path in (("24", first), ("24", second), ("25", last), ("24", alone)):
         memory.entry(f"2026-12-{date}T08:00:00Z", "add", saves_of_days.key_of(path))
-    memory.serve()
+    memory.serve(after_real_saves=True)
 
     for days in (("2026-12-24", None), ("2026-12-24", "2026-12-25")):
         said = memory.ask(*days)
