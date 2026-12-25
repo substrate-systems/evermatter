@@ -61,7 +61,6 @@ from evermatter.collection_store import capability, connection  # noqa: E402
 from evermatter.governance import policy  # noqa: E402
 from evermatter.vault_store import read as store_read  # noqa: E402
 from evermatter.vault_store import rederive  # noqa: E402
-from evermatter.vault_store import read as store_read  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -445,7 +444,15 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
                     {"people": ["Ada"]}, {"widen_categories": True}, {"list_categories": True}, {"kinds": []},
                     {"scope": "yard"}, {"prefer_active": False}, {"file_types": ["image"]})),
                 *({"options": {"categories": categories}} for categories in (
-                    [], ["fact"] * 65, ["fact", 1], ["1 fact"], [""], ["x" * 65], "fact", ["yard rule"])),
+                    [], ["fact"] * 65, ["fact", 1], ["1 fact"], [""], ["x" * 65], "fact", ["yard rule"],
+                    # Python checks a label again after its NFKC form and case fold.
+                    ["\u0130x"], ["\u0140"], ["a\uff9e"], ["\u00df" * 33])),
+                # Python refuses a null under a name that it does not know.
+                {**facts, "nope": None}, {"options": {"categories": ["fact"], "nope": None}},
+                {"options": {"categories": ["fact"], "temporal": None}},
+                # A forged place past any list: Python counts on, the engine would leave an i64.
+                {**facts, "more": unit_listing.encode(dataclasses.replace(
+                    unit_listing.decode(more, request), position=2**63 - 5), request)},
             ):
                 await refused(service, args)
             await refused(service, facts, release_gate=1000)
@@ -454,6 +461,22 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
             # Python names the categories near a list this short.
             await refused(service, {"options": {"categories": ["harbour_rule"]}}, NEAR)
             assert "error" not in await python_search(client, {"options": {"categories": ["harbour_rule"]}})
+
+            # Python finds a unit again by its line counted by "\n" alone, so it drops each unit of a page that breaks a
+            # line otherwise; two copies of a page under one id give their units one reference, of which it keeps one.
+            odd = {f"{FOLDER}/Odd line {name}.md": f"---\nexomem_id: 00000000-0000-4000-8000-00000000009{number}\n---\n\n"
+                   f"# Odd line {name}\n\nText{mark}here.\n\n" + "".join(f"- [{name}] line {line}\n" for line in range(4))
+                   for number, (name, mark) in enumerate((("public0", "\u2028"), ("public1", " ")), start=3)}
+            odd |= {f"{FOLDER}/Twin day {name}.md": "---\nexomem_id: 00000000-0000-4000-8000-000000000095\n"
+                    f"updated: {updated}\n---\n\n# Twin day {name}\n\n- [twin day] same ^one\n- [twin day] other ^two\n"
+                    for name, updated in (("A", "2025-07-01"), ("B", "2025-06-01"))}
+            for path, text in odd.items():
+                await asyncio.to_thread(save, service.root, path, text)
+            await settled(service.root, list(odd))
+            for categories in (["public0"], ["twin day"]):
+                await refused(service, {"limit": 50, "options": {"categories": categories}}, "page_unported")
+                assert "error" not in await python_search(client, {"limit": 50, "options": {"categories": categories}})
+            await same_page(client, service, {"limit": 50, "options": {"categories": ["public1"]}})
 
             # A list goes on after a save, and says so to its end.
             first = await same_page(client, service, facts)

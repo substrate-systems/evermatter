@@ -25,6 +25,12 @@ const PREFIX: &str = "ul1.";
 /// category (`semantic_units.canonicalize_category`). Python words the refusal of more.
 const MOST_VALUES: usize = 64;
 const MOST_CHARS: usize = 64;
+/// The furthest place that a list's value may name. A list holds far fewer units, and the place, what follows it and
+/// the numbers of the first line then stay far inside an i64.
+const MOST_POSITION: i64 = 1 << 53;
+/// The names that a list reads, and so the only ones that may be sent as null: Python refuses a null under any other.
+const ARGUMENTS: [&str; 6] = ["query", "limit", "detail", "filters", "more", "options"];
+const OPTIONS: [&str; 4] = ["categories", "kinds", "rerank", "scope"];
 
 /// `read_engine_search_state._listing`: how a list is cut, and what its categories and kinds mean. A label that no map
 /// names stands for itself.
@@ -75,7 +81,8 @@ pub(super) struct Asked {
 }
 
 /// A label as `semantic_units.canonicalize_category` takes it. The class of a rare sign can differ in the worker, so only
-/// letters, decimal digits and spaces pass, and `units::label` refuses a character that folds otherwise there.
+/// letters, decimal digits and spaces pass, and `units::label` refuses a character that folds otherwise there. Only
+/// ASCII passes: Python checks a label again after its NFKC form and case fold, which can refuse it or make it longer.
 fn label(written: &str) -> Option<String> {
     let written = written.trim_matches(space);
     let letter = |c: char| c.general_category_group() == GeneralCategoryGroup::Letter;
@@ -85,7 +92,10 @@ fn label(written: &str) -> Option<String> {
             || c == '-'
             || matches!(c.general_category(), GeneralCategory::DecimalNumber | GeneralCategory::SpaceSeparator)
     };
-    let valid = written.starts_with(letter) && written.chars().all(plain) && written.chars().count() <= MOST_CHARS;
+    let valid = written.is_ascii()
+        && written.starts_with(letter)
+        && written.chars().all(plain)
+        && written.chars().count() <= MOST_CHARS;
     units::label(written).ok().filter(|label| valid && !label.is_empty())
 }
 
@@ -99,8 +109,9 @@ impl Vocabulary {
             return Ok(None);
         }
         let (mut query, mut limit, mut never_rerank, mut vault) = ("", default_limit, false, false);
-        for (key, value) in args.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null()) {
+        for (key, value) in args.as_object().into_iter().flatten() {
             match (key.as_str(), value) {
+                (key, Value::Null) if ARGUMENTS.contains(&key) => {}
                 ("query", Value::String(text)) if text.trim_matches(space).is_empty() => query = text,
                 ("limit", value) => limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
                 ("detail", Value::String(detail)) if detail == "compact" => {}
@@ -109,8 +120,9 @@ impl Vocabulary {
                 _ => return Err(Reason::ArgsUnported),
             }
         }
-        for (option, value) in options.into_iter().flatten().filter(|(_, value)| !value.is_null()) {
+        for (option, value) in options.into_iter().flatten() {
             match (option.as_str(), value) {
+                (option, Value::Null) if OPTIONS.contains(&option) => {}
                 ("categories" | "kinds", _) => {}
                 ("rerank", Value::Bool(false)) => never_rerank = true,
                 ("scope", Value::String(scope)) if scope == "vault" => vault = true,
@@ -145,6 +157,9 @@ impl Vocabulary {
         let request = request_digest(&fields.iter().map(|(name, value)| (name.as_str(), value.clone())).collect::<Vec<_>>());
         let more = args.get("more").and_then(Value::as_str);
         let cursor = more.map(|more| continued(more, &request)).transpose().map_err(|_| Reason::ArgsUnported)?;
+        if cursor.as_ref().is_some_and(|cursor| cursor.position > MOST_POSITION) {
+            return Err(Reason::ArgsUnported);
+        }
         let size = usize::try_from(limit.clamp(1, self.page_cap)).map_err(|_| Reason::BadFrame)?;
         let query = query.to_owned();
         Ok(Some(Asked { request, query, limit, never_rerank, vault, size, cursor, categories, kinds, labels }))
