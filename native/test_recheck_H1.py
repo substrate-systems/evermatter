@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import itertools
 import os
 import queue
 import socket
@@ -131,7 +132,8 @@ def test_two_pages_that_go_one_after_the_other_take_no_recall_from_a_right_engin
     """Catches a right engine that loses the command because the person tidies up. Each of its two replies was right when it
     read, and a page that it names went before the worker's answer, both times. The door had let both pages go."""
     gone, kept, last = judging.MOORINGS, judging.FOG, "evermatter://memory/00000000-0000-4000-8000-0000000000c3"
-    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, len(on.in_worker)),))
+    commits = itertools.count()  # Each look finds a newer store, whichever of the two processes reads first.
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits)),))
     recalls(judging.mapped(gone, kept, last), judging.mapped(kept, last), judging.mapped(last),
             later=judging.mapped(kept, last), lets_go=(gone, kept, last))
     assert judging.DOOR.status()["withdrawn"] == {}
