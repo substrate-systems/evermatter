@@ -14,7 +14,7 @@ import pytest
 from _vault_backend import backend_writer
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
-from test_derived_identifier_egress import KB, NOTES, _materialize, _page, _principal, _reset
+from test_derived_identifier_egress import KB, NOTES, _materialize, _page, _reset, _writer
 from test_derived_identifier_egress import granted_writer as granted_writer
 
 from evermatter import vault as vault_module
@@ -27,6 +27,8 @@ from evermatter.preserve import preserve
 CLOSED, ASKED = "garden_beds", "Garden-Beds"
 TEXT = "---\ntype: note\n---\n\nA page.\n"
 GUEST = "external"
+#: The guest is a client that may write the whole knowledge base but the hidden folders.
+pytestmark = pytest.mark.usefixtures("granted_writer")
 
 
 def _vault(root: Path, way: str, *, closed: str | None) -> Path:
@@ -54,23 +56,23 @@ def _answer(vault: Path, who: object, write: Callable[[Path], object]) -> str:
         try:
             return json.dumps(write(vault), default=str)
         except Exception as error:  # noqa: BLE001 - the refusal is part of the answer
-            return f"{type(error).__name__}: {error}"
+            return f"{type(error).__name__}: {getattr(error, 'code', '')} {getattr(error, 'reason', error)}"
 
 
 @pytest.mark.parametrize("write", list(WRITES))
 @pytest.mark.parametrize("way, who", [("rule", GUEST), ("excluded", GUEST), ("excluded", None)])
 def test_a_write_beside_a_hidden_folder_answers_as_if_the_folder_were_missing(way, who, write, tmp_path) -> None:
-    caller = owner_principal(surface="library") if who is None else _principal(who)
+    caller = owner_principal(surface="library") if who is None else _writer(who)
     with_it, without = (_vault(tmp_path / name, way, closed=closed) for name, closed in (("with", CLOSED), ("without", None)))
     before = sorted(path.name for path in (with_it / NOTES / CLOSED).iterdir())
     assert (told := _answer(with_it, caller, WRITES[write])) == _answer(without, caller, WRITES[write])
-    assert CLOSED not in told and ASKED in told
+    assert CLOSED not in told and ASKED in told and "WRITE_REFUSED" not in told
     assert sorted(path.name for path in (with_it / NOTES / CLOSED).iterdir()) == before
 
 
 @pytest.mark.parametrize("way, who", [("rule", GUEST), ("excluded", GUEST), ("excluded", None)])
 def test_a_hidden_folder_in_another_letter_case_is_neither_used_nor_named(way, who, tmp_path) -> None:
-    caller = owner_principal(surface="library") if who is None else _principal(who)
+    caller = owner_principal(surface="library") if who is None else _writer(who)
     vault = _vault(tmp_path, way, closed="Orchard")
     for write in (
         lambda root: create_file(root, path=f"{NOTES}/orchard/plan.md", content=TEXT).path,
@@ -85,5 +87,5 @@ def test_a_caller_who_sees_the_folder_still_lands_in_it(tmp_path) -> None:
     vault = _vault(tmp_path, "rule", closed=CLOSED)
     with request_scope(owner_principal(surface="library")):
         assert vault_module.respell_new_path(vault, f"{NOTES}/{ASKED}/new.md") == f"{NOTES}/{CLOSED}/new.md"
-    with request_scope(_principal(GUEST)):
+    with request_scope(_writer(GUEST)):
         assert vault_module.respell_new_path(vault, f"{NOTES}/shed/new.md") == f"{NOTES}/Shed/new.md"

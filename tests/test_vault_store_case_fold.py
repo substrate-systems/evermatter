@@ -686,9 +686,10 @@ def test_a_name_that_differs_by_case_from_a_closed_one_is_refused_without_that_n
         with pytest.raises((CreateFileError, move_file.MoveFileError, OpError)) as error:
             act()
         told.append(f"{error.value} {vars(error.value)}")
-    print(told)
 
-    assert "Foo" not in "".join(told) and "Garden" not in "".join(told)
+    # A closed page alone leaves its folder open, and an open folder gives a new path its spelling.
+    assert "Foo" not in "".join(told)
+    assert closed != "Notes/Garden" or "Garden" not in "".join(told)
     assert rows(served, "SELECT COUNT(*) FROM store_pages WHERE lower(path) = ?", path.lower()) == [(1,)]
 
 
