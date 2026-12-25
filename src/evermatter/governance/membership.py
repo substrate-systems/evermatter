@@ -18,7 +18,7 @@ import os
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -877,6 +877,18 @@ def parents_withheld_by(withheld: Callable[[str], bool]) -> Iterator[None]:
         yield
     finally:
         _PARENT_WITHHELD.reset(token)
+
+
+def excluded_parents_absent(root: Path) -> AbstractContextManager[None]:
+    """Read scopes for a decision that outlives the request or holds for another reader than the caller.
+
+    A parent that `_access.yaml` excludes counts as a missing one, whoever asks. A decision for the caller
+    alone asks `egress.excluded_parents`.
+    """
+    from .. import access
+
+    indexable = access.request_indexable_filter(root)[1]
+    return nullcontext() if indexable is None else parents_withheld_by(lambda parent: not indexable(parent))
 
 
 def _require_open_parent(parent: str) -> None:

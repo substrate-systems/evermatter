@@ -76,6 +76,7 @@ from .vault import (
     ContentHashMismatchError,
     PlannedWrite,
     batch_atomic_write,
+    excluded_path,
     is_import_id,
     kb_root,
     parse_frontmatter,
@@ -923,6 +924,16 @@ def build_inventory(
     return files[:max_candidates] + folders, max(len(files) - max_candidates, 0), hidden_files
 
 
+def _judged_where_it_lies(
+    root: Path, scan_root: Path, indexable: Callable[[str], bool] | None
+) -> Callable[[str], bool] | None:
+    """`indexable`, which also judges a path at the place where a linked start folder leads."""
+    place, lies = root.resolve(), scan_root.resolve()
+    if indexable is None or lies == place / _rel(root, scan_root) or not lies.is_relative_to(place):
+        return indexable
+    return lambda rel: indexable(rel) and indexable(_rel(place, lies / (root / rel).relative_to(scan_root)))
+
+
 def walk_inventory(
     root: Path,
     *,
@@ -951,7 +962,7 @@ def walk_inventory(
     rows: list[dict] = []
     folders: list[dict] = []
     hidden_files = 0
-    indexable = access.indexable_filter(root)[1]
+    indexable = _judged_where_it_lies(root, scan_root, access.indexable_filter(root)[1])
     if scan_root.is_dir():
         for dirpath, dirnames, filenames in os.walk(scan_root):
             dirnames.sort()
@@ -1062,7 +1073,7 @@ def probe_staleness(root: Path, run: dict) -> list[str]:
     for p in selected:
         fpath = root / p
         row = inv.get(p)
-        if not fpath.exists() or access.refuse_if_excluded(root, p):
+        if not fpath.exists() or access.refuse_if_excluded(root, p) or excluded_path(root, p):
             # Adoption removes a staged copy after it files it; that copy is not missing, it is consumed.
             # The flag settles it at once; the index is read only for a call that stopped before it saved.
             if not (outcomes.get(p) or {}).get("consumed") and (

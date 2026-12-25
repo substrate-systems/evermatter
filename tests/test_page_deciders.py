@@ -197,8 +197,8 @@ _SCOPES = {
     "evaluate_path_only", "evaluate_snapshot", "file_scopes", "held_scope_basis", "live_inherited_scopes", "page_scopes",
     "_markdown_scopes",
 }
-#: What reads them for one caller, from whom `_access.yaml` can withhold the parent: a function here is under one of these.
-_FOR_A_CALLER = {"deciding_scopes", "excluded_parents"}
+#: What reads them without a parent that `_access.yaml` withholds: from one caller, or from every later reader.
+_FOR_A_CALLER = {"deciding_scopes", "excluded_parents", "excluded_parents_absent"}
 #: Every other function that reads them. A new function that decides for one caller is not added here: it asks
 #: `egress.excluded_parents`, or a restricted caller could tell an excluded parent from a missing one.
 CALLER_INDEPENDENT = {
@@ -206,6 +206,7 @@ CALLER_INDEPENDENT = {
         f"{_EGRESS}:_markdown_scopes",
         f"{_EGRESS}:file_scopes",
         f"{_EGRESS}:page_scopes",
+        "governance/lifecycle.py:_scope_ids",
         "governance/membership.py:ParentSubjects.scopes",
         "governance/membership.py:_container_membership",
         "governance/membership.py:_path_only_outcome",
@@ -214,10 +215,7 @@ CALLER_INDEPENDENT = {
         "governance/membership.py:live_inherited_scopes",
     },
     "it keeps or records scopes that are the same for every caller, and a later read decides": {
-        "governance/bridges.py:_dependency_snapshot",
         "governance/catalog_publication.py:catalog_item",
-        "governance/lifecycle.py:_is_governed_for_restore",
-        "governance/lifecycle.py:_scope_ids",
         "governance/scope_sets.py:_inheriting_row",
         "reclassify_source.py:_record_held_row",
     },

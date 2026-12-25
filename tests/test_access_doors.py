@@ -52,6 +52,7 @@ from test_derived_identifier_egress import (
 from test_upload_endpoint import _client
 
 from evermatter import (
+    adoption_run,
     artifact_recovery,
     commands,
     deferred_index,
@@ -109,6 +110,8 @@ ALIAS = f"{NOTES}/Closed/alias.md"
 SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", LINKED)
 _RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\b\d{10}\.\d+|\badr-\d{8}-[0-9a-f]{8}\b"
                          r'|"freshness_key": "[^"]*"')
+#: How far the page file is behind the store. It tells the time since the save, and nothing of a page.
+_FILE_LAG = re.compile(r'"projection": \{"age_seconds": [^}]*\}, ')
 #: The short id of a page. Two vaults give a new page two ids, so an answer is searched for a closed page's own id first.
 _SHORT_ID = re.compile(r"\b[a-z2-7]{7}\.[a-z2-7]{4}\b")
 
@@ -549,7 +552,7 @@ def _twins(tmp_path: Path, rules: str, closed: dict[str, str], both: dict[str, s
 
 
 def _scrubbed(answer: str) -> str:
-    return _SHORT_ID.sub("#", _RUN_VALUES.sub("#", answer))
+    return _SHORT_ID.sub("#", _RUN_VALUES.sub("#", _FILE_LAG.sub("", answer)))
 
 
 def _from_the_difference(answer: str, other: str) -> str:
@@ -826,6 +829,23 @@ def test_an_import_scan_lists_no_closed_file(tmp_path: Path) -> None:
     vaults = _twins(tmp_path, LOOSE, closed, {"Loose/open.md": "# Open\n\nOpen words.\n"})
     assert not (faults := _told(vaults, [
         ("adoption_studio", {"action": "start", "path": path, "response_detail": "full"}) for path in ("", "Loose")])), faults
+
+
+def test_an_import_behind_a_link_counts_a_closed_file_as_gone(tmp_path: Path) -> None:
+    """The rule closes the file, however the run spells its path. An answer leaves such a path out, so the steps are asked."""
+    files = {"Loose/shut.md": f"# Draft\n\n{SECRET}\n", "Loose/open.md": "# Open\n\nOpen words.\n"}
+    vault = _twins(tmp_path, "readonly: []\n", files)[0]
+    (vault / "Way").symlink_to(vault / "Loose", target_is_directory=True)
+
+    def steps() -> tuple[list[str], list[str]]:
+        rows = adoption_run.walk_inventory(vault, path="Way")[0]
+        return [row["path"] for row in rows], adoption_run.probe_staleness(vault, run)
+
+    scanned = adoption_run.walk_inventory(vault, path="Way")[0]
+    run = {"inventory": scanned, "selection": {"paths": ["Way/open.md", "Way/shut.md"]}}
+    assert steps() == (["Way/open.md", "Way/shut.md"], [])
+    (vault / KB / "_access.yaml").write_text(LOOSE, encoding="utf-8")
+    assert steps() == (["Way/open.md"], ["Way/shut.md"])
 
 
 def test_an_import_run_answers_for_a_file_closed_after_the_scan_as_for_one_that_is_gone(tmp_path: Path) -> None:

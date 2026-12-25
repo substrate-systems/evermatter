@@ -118,6 +118,7 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** the exclusion and its removal count from the next request
 - **AND** the unrestricted owner still reads the scene
 - **AND** a restricted writer that edits, moves, deletes or files over the scene, or files a page that names the video as its parent, gets the refusal of a vault without the video
+- **AND** the scene stays withheld from a restricted caller after its deletion, in the trash too
 
 #### Scenario: The unrestricted owner and an excluded page
 
@@ -130,7 +131,7 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **THEN** the order of full-text results MAY differ, and so which of them a small `limit` returns
 - **AND** in a vault of files, the number of results under a small `limit` MAY differ
 - **AND** where rules use sensitivity classes, a page that cites a withheld page with a class MAY be withheld with it
-- **AND** a page that a bridge releases MAY be withheld when a source of the bridge is gone, and stay released when the source is withheld
+- **AND** a page that a bridge releases MAY be withheld when a source of the bridge is gone or excluded, and stay released when a rule withholds the source
 - **AND** under load, the names in `coverage_not_measured` MAY differ
 - **AND** a link to a visible page MAY be missing when its path also fits a withheld page outside the managed root or, in a context, a withheld page whose path differs only in upper and lower case
 - **AND** an entry MAY be missing when it repeats a writer's own row or mapping in a place that the gate does not know, and a field in it that has a name the product uses for paths holds the path of a withheld file; the answer without that file MAY print that path as written
