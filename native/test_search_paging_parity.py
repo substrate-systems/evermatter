@@ -9,8 +9,13 @@ Run it as ``test_search_parity.py``: ``PYTHONPATH=tests pytest -p conftest nativ
 from __future__ import annotations
 
 import asyncio
+import base64
+import dataclasses
 import json
+import sqlite3
 import sys
+from contextlib import closing
+from difflib import unified_diff
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -43,13 +48,20 @@ from test_search_parity import (  # noqa: E402
 
 from benchmarks.read_conformance import cases, fixtures  # noqa: E402
 from evermatter import (  # noqa: E402
+    access,
     find,
+    kbdir,
     ranked_paging,
     read_engine_client,
     read_engine_search_state,
     semantic_contract,
+    unit_listing,
 )
-from evermatter.collection_store import capability  # noqa: E402
+from evermatter.collection_store import capability, connection  # noqa: E402
+from evermatter.governance import policy  # noqa: E402
+from evermatter.vault_store import read as store_read  # noqa: E402
+from evermatter.vault_store import rederive  # noqa: E402
+from evermatter.vault_store import read as store_read  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -63,13 +75,11 @@ REFUSED = {
     "search-ranked-pool-end": UNITS,
     "search-ranked-first-page-at-pool-depth": UNITS,
     "search-ranked-continued-empty-pool-end": UNITS,
-    **dict.fromkeys((
-        "search-unit-list-first-page", "search-unit-list-continued-page", "search-unit-list-changed",
-        "search-unit-list-continuation-not-minted", "search-unit-list-whole", "search-unit-list-changed-last-page",
-        "search-unit-list-empty", "search-unit-list-whole-without-near", "search-unit-list-first-page-total-not-exact",
-        "search-unit-list-continued-empty"), UNITS),
+    "search-unit-list-continuation-not-minted": TOKEN,
+    "search-unit-list-empty": "a filter of the pages is not ported for a list of units",
     **dict.fromkeys((
         "search-near-categories", "search-near-categories-tie-first", "search-near-categories-not-counted",
+        "search-unit-list-whole",
         "search-list-categories", "search-list-categories-named", "search-list-categories-invalid-category",
         "search-list-categories-with-query", "search-list-categories-with-more", "search-list-categories-not-countable",
         "search-list-categories-none-in-use", "search-list-categories-no-category-name", "search-list-categories-too-many",
@@ -82,7 +92,58 @@ REFUSED = {
         "search-widened-no-complete-list"), "a search widened by category ties is not ported"),
 }
 
+#: Why the engine leaves a short list of categories to Python, which names the near ones beside it.
+NEAR = "not_ported"
+SHORT = {"search-near-categories", "search-unit-list-whole"}
+
 FOLDER = "Knowledge Base/Notes/Insights"
+SCHEMA = "Knowledge Base/_Schema"
+#: A vocabulary with a category and a kind of its own, and one of each that holds on the pages of one project only.
+OVERLAY = """schema_version: 1
+categories:
+  harbour_rule: {description: A rule of the harbour, aliases: [quay rule]}
+  yard_rule: {description: A rule of one project, scope: {projects: [yard]}}
+kinds:
+  mooring: {description: Where a boat lies, heading_aliases: [berths]}
+  slipway: {description: A kind of one project, scope: {projects: [yard]}}
+"""
+#: A rule that shows the owner less of one folder.
+GOVERNED = {
+    "scopes": 'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Insights\npaths: ["Notes/Insights/**"]\n',
+    "rules": 'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+             "audience: owner\nceiling: 1\n",
+}
+
+
+def unit_pages() -> dict[str, str]:
+    """Pages whose units differ in what a list reads: their labels, anchors, days, verdicts, links and lengths."""
+    def page(title: str, body: str, **front: str) -> str:
+        fields = {"type": "insight", "title": title, "updated": "2025-03-04", **front}
+        return "".join(["---\n", *(f"{key}: {value}\n" for key, value in fields.items()), "---\n\n", f"# {title}\n\n{body}\n"])
+
+    many = "\n".join(f"- [signal] Lamp {number} was lit" for number in range(23))
+    pages = {
+        "Tide log": page("Tide log", "\n".join((
+            "## Observations", "", "- [fact] The quay closes at six ^closes", "- [Decision] Same words", "- [decision] Same words",
+            "- [quay rule, fact] Two kinds, see [[Moon log]] and `[[Moon log]]` #tide (from the log) ^two kinds",
+            "- [facts]   Wide   and \u00e9t\u00e9 \u201cquay\u201d ^Stra\u00dfe", f"- [fact] {'A long line of the log. ' * 20}",
+            f"- [fact] {'x' * 319} y", f"- [fact] {'x' * 318} yz")), status="active"),
+        "Moon log": page("Moon log", "\n".join((
+            "## Decision", "", "- id: opens", "- verdict: Confirmed", "- category: fact, quay rule", "", "The north quay opens.",
+            "", "- [fact] Inside a block", "", "## Berths", "", "A mooring at the quay.", "", "## Claim", "",
+            "- verdict: maybe so", "", "A claim that is a category of its own.", "", "## Decision", "",
+            "- category: fact, fact", "", "A list with one category twice.")), status="draft"),
+        "Old log": page("Old log", "- [fact] An old rule\n- [fact] Another old rule", status="superseded",
+                        superseded_by='"[[Tide log]]"'),
+        "Undated log": "---\ntype: insight\n---\n\n# Undated log\n\n- [fact] No day at all\n",
+        "Signals": page("Signals", many, updated="2025-03-04T10:00:00Z", type="pattern"),
+        "index": page("index", "- [fact] A line of a list of pages"),
+    }
+    pages = {f"{FOLDER}/{name}.md": text for name, text in pages.items()} | {
+        "Loose/Outside.md": page("Outside", "- [fact] A fact outside the managed folder"),
+    }
+    return {path: text.replace("---\n", f"---\nexomem_id: 00000000-0000-4000-8000-{number:012d}\n", 1)
+            for number, (path, text) in enumerate(pages.items(), 1)}
 
 
 @pytest.fixture
@@ -109,14 +170,31 @@ async def same_page(client, service, args: dict, shape: str | None = None) -> di
     before = len(logged_searches(service.log))
     oracle = await python_search(client, args)
     [row] = logged_searches(service.log)[before:]
-    same_search(oracle, served, row, shape or json.dumps(args))
+    if any(args.get("options", {}).get(axis) for axis in ("categories", "kinds")):
+        same_list(oracle, served, row, service.root, shape or json.dumps(args))
+    else:
+        same_search(oracle, served, row, shape or json.dumps(args))
     assert json.dumps(served.reply) == json.dumps(oracle), shape or args
     return oracle
 
 
-async def refused(service, args: dict, **search) -> None:
+def same_list(oracle: dict, served: read_engine_client.EngineReply, logged: dict, root: Path, shape: str) -> None:
+    """`same_search` for a list of units, whose log row names no page: each unit leaves by a record of its own."""
+    assert (served.status, served.reason) == ("served", None), (shape, oracle)
+    ours, theirs = (json.dumps(reply, indent=1).splitlines() for reply in (served.reply, oracle))
+    difference = "\n".join(unified_diff(theirs, ours, "python", "engine", n=1, lineterm=""))
+    assert not difference, f"{shape}\n{difference}"
+    with store_read.snapshot(root) as view:
+        metas = view.page_metas([hit["parent_path"] for hit in oracle["hits"]])
+    assert [(record["path"], record["unit"], record["revision"], json.loads(record["fragment"]), bool(record.get("whole")))
+            for record in served.records] == [
+        (hit["parent_path"], hit["unit_ref"], metas[hit["parent_path"]].revision, hit, False) for hit in oracle["hits"]], shape
+    assert served.intents == [{"kind": "query_log", **logged}], shape
+
+
+async def refused(service, args: dict, reason: str = "args_unported", **search) -> None:
     served = await asyncio.to_thread(engine_search, service.engine, service.root, args, **search)
-    assert (served.status, served.reason, served.reply) == ("not_served", "args_unported", None), args
+    assert (served.status, served.reason, served.reply) == ("not_served", reason, None), args
 
 
 async def every_page(client, service, args: dict) -> list[dict]:
@@ -168,7 +246,7 @@ def test_the_paged_cases_have_pythons_bytes(service):
             for case in asked:
                 args = await continued(case.args)
                 if case.id in REFUSED:
-                    await refused(service, args)
+                    await refused(service, args, NEAR if case.id in SHORT else "args_unported")
                 else:
                     pages[case.id] = await same_page(client, service, args, case.id)
             shown = {name.removeprefix("search-ranked-"): page for name, page in pages.items()}
@@ -291,5 +369,132 @@ def test_the_deepest_page_is_a_hundred_hits(service):
             first, second = await every_page(client, service, {"query": "tern", "limit": 60})
             assert (len(first["hits"]), len(second["hits"])) == (60, 40), second["user_summary"]
             assert second["more_may_match"] and second["next_action"]["state"] == "narrow_search"
+
+    asyncio.run(scenario())
+
+
+def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
+    """Catches a unit that a list loses, repeats or shows with another page's facts, a total that counts another thing than
+    Python's, and a list that is served although Python says more of it, or keeps some of it back."""
+
+    async def scenario():
+        async with serving() as client:
+            await asyncio.to_thread(save, service.root, f"{SCHEMA}/semantic-language-registry.yaml", OVERLAY)
+            await call(client, "create_note", {  # the first write of the service, which also makes the index of waiting pages
+                "title": "Quay watch", "type": "insight", "unlinked_reason": "standalone",
+                "content": "Quay watch.\n\n## Observations\n- [fact] A watch was kept"})
+            pages = unit_pages()
+            for path, text in pages.items():
+                await asyncio.to_thread(save, service.root, path, text)
+            await settled(service.root, [path for path in pages if path.startswith("Knowledge Base/")])
+            await current(service.root)
+
+            walks = {}
+            for shape in (
+                {"options": {"categories": ["fact"]}}, {"limit": 1, "options": {"categories": ["fact"]}},
+                {"limit": 5, "options": {"categories": ["Signals", "decision"], "scope": "vault"}}, {"limit": 5, "options": {"categories": ["Facts", "fact"]}},
+                {"limit": 4, "query": "", "options": {"categories": ["fact", "decision"], "scope": "kb"}},
+                {"limit": 4, "query": " \n", "options": {"categories": ["quay rule", "fact"], "rerank": False}},
+                {"limit": 7, "options": {"kinds": ["observation"]}}, {"limit": 3, "options": {"kinds": ["Decisions", "claim"]}},
+                {"options": {"kinds": ["berths"]}}, {"options": {"kinds": ["gannet"]}}, {"options": {"kinds": ["slipway"]}},
+                {"limit": 2, "options": {"categories": ["fact", "decision", "claim"], "kinds": ["decision", "mooring", "claim"]}},
+                {"limit": 9, "options": {"categories": ["signal"]}}, {"limit": 22, "options": {"categories": ["signal"]}},
+                {"limit": 23, "detail": "compact", "filters": {}, "options": {"categories": ["signal"]}},
+                {"limit": 250, "options": {"categories": ["signal", "fact"], "kinds": None}},
+            ):
+                walks[json.dumps(shape)] = await every_page(client, service, shape)
+            everything = [hit for page in walks[json.dumps({"limit": 1, "options": {"categories": ["fact"]}})] for hit in page["hits"]]
+            assert len({hit["unit_ref"] for hit in everything}) == len(everything) > 9, everything
+            assert {hit["parent_title"] for hit in everything} >= {"Tide log", "Moon log", "Old log", "Undated log"}
+            assert any(hit.get("verdict") == "confirmed" for hit in everything), "control: a unit has a verdict"
+            assert any(hit.get("categories") for hit in everything), "control: a unit has two categories"
+            assert any("[[" in hit["excerpt"] for hit in everything), "control: a unit has a link"
+            assert any(len(hit["excerpt"]) == 320 for hit in everything), "control: a unit is cut"
+
+            facts = {"limit": 2, "options": {"categories": ["fact"]}}
+            more = (await python_search(client, facts))["continuation"]
+            ranked = (await python_search(client, {"query": "quay", "limit": 1})).get("continuation")
+            assert ranked and ranked.startswith("rp1."), ranked
+            # The tier of a widened list in the value of an exact one, which is spelled as such a list spells it.
+            text = more.removeprefix("ul1.").upper()
+            request = json.loads(base64.b32decode(text + "=" * (-len(text) % 8)))["r"]
+            tiered = unit_listing.encode(dataclasses.replace(unit_listing.decode(more, request), tier=0), request)
+            for args in (
+                {**facts, "more": more, "limit": 3}, {**facts, "more": more.upper()}, {**facts, "more": f"{more}="},
+                {**facts, "more": ""}, {**facts, "more": ranked}, {**facts, "more": tiered}, {**facts, "more": more, "query": ""},
+                {**facts, "more": more, "options": {"categories": ["facts"]}},
+            ):
+                assert "error" in await python_search(client, args) or "query" in args, args
+                if "query" not in args:
+                    await refused(service, args)
+            for args in (
+                {**facts, "query": "quay"}, {**facts, "detail": "full"}, {**facts, "types": ["insight"]}, {**facts, "tags": []},
+                {**facts, "projects": ["yard"]}, {**facts, "file_types": ["image"]}, {**facts, "deep": True},
+                {**facts, "filters": {"unit.kind": "decision"}}, {**facts, "limit": 0}, {**facts, "limit": 2.0},
+                *({"options": {"categories": ["fact"], **options}} for options in (
+                    {"mode": "keyword"}, {"mode": "hybrid"}, {"result_level": "unit"}, {"relations": ["supports"]},
+                    {"people": ["Ada"]}, {"widen_categories": True}, {"list_categories": True}, {"kinds": []},
+                    {"scope": "yard"}, {"prefer_active": False}, {"file_types": ["image"]})),
+                *({"options": {"categories": categories}} for categories in (
+                    [], ["fact"] * 65, ["fact", 1], ["1 fact"], [""], ["x" * 65], "fact", ["yard rule"])),
+            ):
+                await refused(service, args)
+            await refused(service, facts, release_gate=1000)
+            # The store keeps no bytes of a page outside the managed folder, so no record can name its revision.
+            await refused(service, {"options": {"categories": ["fact"], "scope": "vault"}}, "page_unported")
+            # Python names the categories near a list this short.
+            await refused(service, {"options": {"categories": ["harbour_rule"]}}, NEAR)
+            assert "error" not in await python_search(client, {"options": {"categories": ["harbour_rule"]}})
+
+            # A list goes on after a save, and says so to its end.
+            first = await same_page(client, service, facts)
+            late = f"{FOLDER}/Late log.md"
+            await asyncio.to_thread(save, service.root, late, "---\nexomem_id: 00000000-0000-4000-8000-000000000091\nupdated: 2026-01-01\n---\n\n# Late log\n\n- [fact] A late fact\n")
+            await settled(service.root, [late])
+            walk = [await same_page(client, service, {**facts, "more": first["continuation"]})]
+            while token := walk[-1].get("continuation"):
+                walk.append(await same_page(client, service, {**facts, "more": token}))
+            assert all(page["list_changed"] and not page["total_exact"] for page in walk) and len(walk) > 3
+            assert walk[-1]["next_action"]["state"] == "list_changed"
+
+            # A unit of a project's own category is read by the page's project, which the engine does not know.
+            yard = f"{FOLDER}/Yard log.md"
+            await asyncio.to_thread(save, service.root, yard, "---\nexomem_id: 00000000-0000-4000-8000-000000000092\nproject: yard\n---\n\n# Yard log\n\n- [fact, yard rule] A rule\n")
+            await settled(service.root, [yard])
+            await refused(service, {"options": {"categories": ["fact"]}}, "page_unported")
+            await same_page(client, service, {"options": {"categories": ["signal"]}})
+
+            # A page without an id of its own goes by its path, which the engine does not spell.
+            plain = f"{FOLDER}/Plain log.md"
+            await asyncio.to_thread(save, service.root, plain, "# Plain log\n\n- [claim] No id\n")
+            await settled(service.root, [plain])
+            await refused(service, {"limit": 250, "options": {"kinds": ["observation"]}}, "page_unported")
+
+            # A pass that reads pages again for categories beyond an earlier limit has not reached every page.
+            with closing(sqlite3.connect(connection.store_path(service.root), isolation_level=None)) as store:
+                store.execute("INSERT INTO store_meta(key, value) VALUES (?, ?)", (rederive.CATEGORY_LIMIT_PASS, "Knowledge Base"))
+                await refused(service, {"options": {"categories": ["signal"]}}, "rows_outdated")
+                store.execute("DELETE FROM store_meta WHERE key = ?", (rederive.CATEGORY_LIMIT_PASS,))
+            await same_page(client, service, {"options": {"categories": ["signal"]}})
+
+            # An access file that closes a folder keeps its units out of Python's list alone.
+            closed = kbdir.managed_root(service.root) / access.ACCESS_FILENAME
+            closed.write_text("excluded: [Notes/Insights]\n", encoding="utf-8")
+            await refused(service, {"options": {"categories": ["signal"]}}, "governance")
+            assert (await python_search(client, {"options": {"categories": ["signal"]}}))["hits"] == []
+            closed.unlink()
+            # No label of a registry with an error is sure.
+            await asyncio.to_thread(save, service.root, f"{SCHEMA}/semantic-language-registry.yaml",
+                                    OVERLAY.replace("{description: A rule of the harbour, aliases: [quay rule]}", "[a rule]"))
+            await settled(service.root, [])
+            assert read_engine_search_state.search_frame_state(service.root)["listing"]["invalid"]
+            await refused(service, {"options": {"categories": ["signal"]}})
+
+            # A rule may keep a folder's pages from their owner too, so the engine stays out of the whole vault.
+            for folder, text in GOVERNED.items():
+                file = policy.governance_root(service.root) / folder / "owner.yaml"
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(text, encoding="utf-8")
+            await refused(service, {"options": {"categories": ["signal"]}}, "governance")
 
     asyncio.run(scenario())

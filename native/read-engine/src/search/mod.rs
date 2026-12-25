@@ -128,8 +128,6 @@ pub struct State {
     /// Whether the vocabularies are bound to instances (`vocabulary.instances.configuration`).
     instances: bool,
     paging: Paging,
-    /// What a complete list of units reads. No search calls it yet.
-    #[allow(dead_code)]
     listing: listing::Vocabulary,
 }
 
@@ -147,12 +145,10 @@ struct Paging {
     more_changed: Option<Vec<String>>,
     /// The step when the ranking has no deeper pool.
     narrow: Option<String>,
-    /// The steps of a complete list, which the engine does not serve yet.
-    #[allow(dead_code)]
+    /// The steps of a complete list of units: to its next page, the same when the memory changed, and the last page of one
+    /// that changed.
     list_more: Option<String>,
-    #[allow(dead_code)]
     list_more_changed: Option<String>,
-    #[allow(dead_code)]
     list_changed: Option<String>,
 }
 
@@ -161,14 +157,7 @@ impl Paging {
     /// so an empty list and none are two requests. Python words every refusal of a `more` value, and it alone continues a
     /// page while the release gate acts (`gated`).
     fn page(&self, args: &Value, limit: i64, gated: bool) -> Result<paging::Page, Reason> {
-        let mut fields = self.defaults.clone();
-        let options = args.get("options").and_then(Value::as_object);
-        for (name, value) in args.as_object().into_iter().chain(options).flatten().filter(|(_, value)| !value.is_null()) {
-            if let Some(field) = fields.get_mut(name) {
-                *field = J::deserialize(value).map_err(|_| Reason::ArgsUnported)?;
-            }
-        }
-        fields.insert("limit".to_owned(), J::Int(limit));
+        let fields = self.fields(args, limit)?;
         let fields: Vec<(&str, J)> = fields.iter().map(|(name, value)| (name.as_str(), value.clone())).collect();
         let request = paging::ranked_request_digest(&fields, &[], false);
         let size = usize::try_from(limit.clamp(1, self.depth)).map_err(|_| Reason::BadFrame)?;
@@ -180,6 +169,19 @@ impl Paging {
         Ok(paging::Page { request, size, cursor })
     }
 
+    /// Each argument that a digest names, as `op_find` gets it.
+    fn fields(&self, args: &Value, limit: i64) -> Result<BTreeMap<String, J>, Reason> {
+        let mut fields = self.defaults.clone();
+        let options = args.get("options").and_then(Value::as_object);
+        for (name, value) in args.as_object().into_iter().chain(options).flatten().filter(|(_, value)| !value.is_null()) {
+            if let Some(field) = fields.get_mut(name) {
+                *field = J::deserialize(value).map_err(|_| Reason::ArgsUnported)?;
+            }
+        }
+        fields.insert("limit".to_owned(), J::Int(limit));
+        Ok(fields)
+    }
+
     /// The step that a page of `shown` hits asks for. None when the surface cannot search.
     fn step(&self, next: paging::Next, shown: usize) -> Result<Option<J>, Reason> {
         let count = shown.max(1).to_string();
@@ -189,6 +191,18 @@ impl Paging {
             paging::Next::More { changed: true } => self.more_changed.as_ref().map(|text| text.join(&count)),
         };
         text.map(|text| Moves::step(&text)).transpose()
+    }
+
+    /// The step that a page of a list of units asks for (`read_next_action.state`), beside the one of a search that finds
+    /// nothing.
+    fn list_step(&self, placed: &listing::Placed) -> Result<Option<J>, Reason> {
+        let text = match (&placed.next, placed.changed) {
+            (Some(_), false) => &self.list_more,
+            (Some(_), true) => &self.list_more_changed,
+            (None, true) => &self.list_changed,
+            (None, false) => &None,
+        };
+        text.as_deref().map(Moves::step).transpose()
     }
 }
 
@@ -284,7 +298,20 @@ impl Moves {
 }
 
 /// A search the engine may serve once its window opens.
-pub struct Admitted {
+pub enum Admitted {
+    Ranked(Box<Ranked>),
+    Listed(Box<Listed>),
+}
+
+/// A list of units.
+pub struct Listed {
+    read: read::State,
+    search: State,
+    asked: listing::Asked,
+}
+
+/// A search that ranks pages.
+pub struct Ranked {
     read: read::State,
     search: State,
     query: Query,
@@ -346,6 +373,13 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
         return Err(Reason::VectorLane);
     }
+    if let Some(asked) = search.listing.asked(&request.args, search.default_limit, &search.paging)? {
+        // Python words what a gate keeps back from a list.
+        if search.release_gate.is_some() {
+            return Err(Reason::ArgsUnported);
+        }
+        return Ok(Admitted::Listed(Box::new(Listed { read, search, asked })));
+    }
     let asked = arguments(&request.args, search.default_limit)?;
     let page = search.paging.page(&request.args, asked.limit, search.release_gate.is_some())?;
     // A continued page is cut from the deepest ranking, and the log still names the caller's own limit.
@@ -369,7 +403,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     let vector = encoded(search.vectors.as_ref().map(|vectors| &vectors.encoder), Reason::VectorLane)?;
     let pictures = search.images.as_ref().and_then(|images| images.encoder.as_ref());
     let pictured = encoded(pictures.filter(|_| resident.pictured()), Reason::ImageLane)?;
-    Ok(Admitted { read, search, query, page, cue, vector, pictured })
+    Ok(Admitted::Ranked(Box::new(Ranked { read, search, query, page, cue, vector, pictured })))
 }
 
 /// `search_memory`'s arguments (`public_tools.SearchMemory`) that the port applies.
@@ -478,7 +512,11 @@ pub fn serve(
     window: &mut Window,
     resident: &Arc<Resident>,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, query, page, cue, vector, pictured } = admitted;
+    let admitted = match admitted {
+        Admitted::Listed(listed) => return list(request, listed, window),
+        Admitted::Ranked(ranked) => &**ranked,
+    };
+    let Ranked { read: state, search, query, page, cue, vector, pictured } = admitted;
     let control = window.control();
     // Whatever is missing loads beside the rest, so that one refusal warms all of it.
     let mut cold = false;
@@ -624,6 +662,66 @@ pub fn serve(
         }
     }
     answer(meaning.lane(near, *most, near.len(), depth, &control)?)
+}
+
+/// One page of a complete list of units (`find._find_semantic_units` without a query).
+fn list(request: &Request, listed: &Listed, window: &mut Window) -> Result<Reply, Reason> {
+    let Listed { read: state, search, asked } = listed;
+    let control = window.control();
+    read::recall_settled(window, state, &control)?;
+    let revision = window.revision;
+    window.read(Path::new(STORE_FILE))?;
+    let conn = window.opened(Path::new(STORE_FILE))?;
+    let reader = Reader { conn, control: &control, state };
+    current(&reader, search)?;
+    search.listing.settled(&reader)?;
+    let pages = search.pages(&reader);
+    // A unit of such a page is missing from the list, and Python says so beside it.
+    if !pages.behind()?.is_empty() {
+        return Err(Reason::DerivationBehind);
+    }
+    let scope = if asked.vault { "in_vault" } else { "in_kb" };
+    let units = unit_hit::Units::new(&reader, &pages, &search.units, &search.listing, asked);
+    let memory = listing::memory(&reader, scope)?;
+    let after = asked.cursor.as_ref().map(|cursor| &cursor.after);
+    let (count, (found, exhausted)) = (units.count(scope)?, units.read(scope, after)?);
+    let keys: Vec<listing::Key> = found.iter().map(|unit| unit.key.clone()).collect();
+    let page = listing::Listing { size: asked.size, cursor: asked.cursor.as_ref(), revision: memory };
+    let placed = page.place(&keys, count, exhausted);
+    if search.listing.short(asked, placed.total) {
+        return Err(Reason::NotPorted);
+    }
+    let shown = found[placed.first..][..placed.shown].iter().map(|unit| units.hit(unit));
+    let (hits, records): (Vec<J>, Vec<Record>) = shown.collect::<Result<Vec<_>, _>>()?.into_iter().unzip();
+    let top = hits.iter().map(|_| J::obj([("path", J::Null), ("type", J::Null), ("signals", J::Obj(Vec::new()))])).collect();
+    let step = match search.paging.list_step(&placed)? {
+        None if placed.shown == 0 && placed.offset == 0 && !placed.changed => Some(Moves::step(&search.moves.miss)?),
+        step => step,
+    };
+    let mut reply = vec![("user_summary".to_owned(), J::Str(placed.summary())), ("hits".to_owned(), J::Arr(hits))];
+    reply.extend(placed.fields(&asked.request));
+    reply.extend(step.map(|step| ("next_action".to_owned(), step)));
+    let logged = logged_search(
+        Searched {
+            query: &asked.query,
+            vault: asked.vault,
+            filters: Filters::default().logged(),
+            limit: asked.limit,
+            never_rerank: asked.never_rerank,
+        },
+        placed.shown,
+        top,
+    );
+    Ok(Reply {
+        id: Some(request.id.clone()),
+        status: Status::Served,
+        reason: None,
+        reply: J::Obj(reply),
+        records,
+        intents: vec![logged],
+        revision,
+        timings: Timings::default(),
+    })
 }
 
 /// The pictures that the worker ranks by what they show, or none when it holds none (`_prepare_clip_query`).
@@ -1565,7 +1663,17 @@ impl Run<'_> {
             reason: None,
             reply: J::Obj(reply),
             records,
-            intents: vec![logged_search(query, count, logged)],
+            intents: vec![logged_search(
+                Searched {
+                    query: &query.text,
+                    vault: query.vault,
+                    filters: query.filters.logged(),
+                    limit: query.asked,
+                    never_rerank: query.never_rerank,
+                },
+                count,
+                logged,
+            )],
             revision,
             timings: Timings::default(),
         })
@@ -1760,16 +1868,25 @@ fn signals(path: &str, ranks: &Ranks, seen: Option<f64>) -> Vec<(String, J)> {
     signals
 }
 
+/// What the log keeps of a request.
+struct Searched<'a> {
+    query: &'a str,
+    vault: bool,
+    filters: J,
+    limit: i64,
+    never_rerank: bool,
+}
+
 /// The row that `query_log.log_find_call` appends. The writer stamps its time and request.
-fn logged_search(query: &Query, count: usize, top: Vec<J>) -> J {
+fn logged_search(asked: Searched, count: usize, top: Vec<J>) -> J {
     J::obj([
         ("kind", J::str("query_log")),
-        ("query", J::str(&query.text)),
+        ("query", J::str(asked.query)),
         ("mode", J::str("hybrid")),
-        ("scope", J::str(if query.vault { "vault" } else { "kb" })),
-        ("filters", query.filters.logged()),
-        ("limit", J::Int(query.asked)),
-        ("rerank", if query.never_rerank { J::Bool(false) } else { J::Null }),
+        ("scope", J::str(if asked.vault { "vault" } else { "kb" })),
+        ("filters", asked.filters),
+        ("limit", J::Int(asked.limit)),
+        ("rerank", if asked.never_rerank { J::Bool(false) } else { J::Null }),
         ("prefer_compiled", J::Bool(true)),
         ("prefer_used", J::Bool(false)),
         ("graph", J::Bool(true)),
