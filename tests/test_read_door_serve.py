@@ -87,7 +87,7 @@ def ask(vault, tmp_path, monkeypatch):
     emit = egress.emit_boundary_receipt
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, sampled=False, intents=()):
+              shadow=False, sampled=False, confirms=False, intents=()):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
@@ -104,7 +104,8 @@ def ask(vault, tmp_path, monkeypatch):
             monkeypatch.setattr(egress, "emit_boundary_receipt", emitted)
             monkeypatch.setattr(
                 read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=request))
-            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow, sampled=sampled)
+            attempt = read_door.Attempt(
+                started=time.monotonic() + spare, shadow=shadow, sampled=sampled, confirms=confirms)
             attempts.append(attempt)
             token = read_door.ATTEMPT.set(attempt)
             receipts.clear()
@@ -383,6 +384,27 @@ def test_copies_leave_a_slot_to_a_caller(door):
 
     assert door(shadow=True, meanwhile=meanwhile)[0] == "served"
     assert seen[1:] == ["slots", "served"]
+
+
+def test_the_second_look_at_a_wrong_reply_waits_for_a_place_that_no_copy_takes(door):
+    """Catches a busy door that gives the second look no place, so that a command that gave a wrong reply stays on."""
+    seen, ways = [], []
+    # The time that it waited is no time of its read.
+    looking = threading.Thread(target=lambda: ways.append(door(shadow=True, confirms=True, spare=-60)[0]))
+
+    def meanwhile():
+        if not seen:
+            seen.append(None)
+            looking.start()
+            until = time.monotonic() + 10
+            while not read_door_serve._places._waiting and time.monotonic() < until:
+                time.sleep(0.01)
+            seen.extend((door(shadow=True)[0], door()[0], list(ways)))
+
+    assert door(shadow=True, meanwhile=meanwhile)[0] == "served"
+    looking.join(30)
+    assert (seen[1:], ways) == (["slots", "served", []], ["served"])
+    assert door(shadow=True, meanwhile=lambda: seen.append(door()[0]))[0] == seen[-1] == "served", "both are free again"
 
 
 def test_the_steps_of_one_read_share_a_reader_that_closes_with_the_read(ask, door, vault, monkeypatch):
