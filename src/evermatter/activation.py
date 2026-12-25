@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any
 
 import yaml
@@ -301,9 +301,22 @@ def placed_tier(vault_root: Path, page: Any) -> str | None:
     """The access tier of a page that a graph may hold by its place, name and tags, or None for any other page."""
     if not is_managed_governed_path(vault_root, page.path):
         return None
-    if page.path.name.casefold() in {"index.md", "log.md"}:
+    return _tier_by_name_and_tags(vault_root, page, page.path)
+
+
+def placed_tier_at(vault_root: Path, page: Any) -> str | None:
+    """`placed_tier` for a page whose `rel_path` is its vault-relative path, which a stored page needs no file path for."""
+    from . import find_corpus
+
+    if not find_corpus.stores_page(vault_root, page.rel_path) and not is_managed_governed_path(vault_root, page.path):
         return None
-    stem = page.path.stem.lower()
+    return _tier_by_name_and_tags(vault_root, page, PurePosixPath(page.rel_path))
+
+
+def _tier_by_name_and_tags(vault_root: Path, page: Any, path: PurePath) -> str | None:
+    if path.name.casefold() in {"index.md", "log.md"}:
+        return None
+    stem = path.stem.lower()
     if any(stem.endswith(suffix) for suffix in BREADTH_SLUG_SUFFIXES):
         return None
     normalized_tags = {

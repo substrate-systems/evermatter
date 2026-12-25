@@ -247,6 +247,25 @@ def test_store_drain_derives_a_labelled_mention_from_canonical_entity_metadata(s
     assert [(row["path"], row["origin"]) for row in mentions["mentions"]] == [(note, "name_mention")]
 
 
+def test_a_corpus_build_asks_for_the_vaults_mode_as_often_for_many_pages_as_for_few(stored, writer, monkeypatch):
+    """Defect: the build looked at the mode's file on disk for each page, so a start grew with the vault."""
+    from evermatter.vault_store import mode
+
+    looks, real = [], mode._manifest_signature
+    monkeypatch.setattr(mode, "_manifest_signature", lambda manifest: looks.append(manifest) or real(manifest))
+    asked = []
+    for number in range(2):
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
+            write.PagePut(f"Knowledge Base/Notes/Tide {number}-{page}.md", b"---\ntype: insight\n---\n\n- [risk] A tide.\n")
+            for page in range(1 + 30 * number)
+        )))
+        semantic_contract.reset_corpus_context_cache()
+        looks.clear()
+        semantic_contract.warm_corpus_context(stored)
+        asked.append(len(looks))
+    assert asked[1] <= asked[0] + 5
+
+
 def test_store_drain_relinks_earlier_prose_as_entity_names_change(stored, writer, tmp_path: Path, monkeypatch):
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     original = "Knowledge Base/Entities/Libraries/Amber Registry.md"

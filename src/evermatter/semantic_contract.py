@@ -238,13 +238,12 @@ def _stable_value_key(value: Any) -> tuple[str, str, str]:
 
 
 def _freeze(value: Any) -> Any:
+    if type(value) is str:
+        return value
     if isinstance(value, Mapping):
-        return MappingProxyType(
-            {
-                key: _freeze(child)
-                for key, child in sorted(value.items(), key=lambda item: _stable_value_key(item[0]))
-            }
-        )
+        # `_stable_value_key` orders keys of one type by their `repr`.
+        order = repr if all(type(key) is str for key in value) else _stable_value_key
+        return MappingProxyType({key: _freeze(value[key]) for key in sorted(value, key=order)})
     if isinstance(value, (list, tuple)):
         return tuple(_freeze(child) for child in value)
     if isinstance(value, (set, frozenset)):
@@ -365,14 +364,26 @@ class SemanticPageState:
         }
 
 
+def _is_plain_page_path(path: object) -> bool:
+    """Whether `path` is a safe vault-relative Markdown path as text already, which the path checks give back as it is.
+
+    False only means that the caller's full check decides.
+    """
+    if type(path) is not str or not path.endswith(".md") or "\\" in path or ":" in path:
+        return False
+    parts = path.split("/")
+    return not (parts[-1].startswith(".") or "" in parts or "." in parts or ".." in parts)
+
+
 @dataclass(frozen=True, slots=True)
 class StableIdentityEntry:
     path: str
     page_identity: str | None
 
     def __post_init__(self) -> None:
-        path = PurePosixPath(str(self.path).replace("\\", "/")).as_posix()
-        if (
+        plain = _is_plain_page_path(self.path)
+        path = self.path if plain else PurePosixPath(str(self.path).replace("\\", "/")).as_posix()
+        if not plain and (
             not path
             or path.startswith("/")
             or any(part in {"", ".", ".."} for part in PurePosixPath(path).parts)
@@ -1536,6 +1547,8 @@ class SemanticCorpusContext:
 
 
 def _normalize_path(vault_root: Path, path: Path | str) -> str:
+    if _is_plain_page_path(path):
+        return path
     candidate = Path(path)
     if candidate.is_absolute():
         try:
@@ -2009,7 +2022,7 @@ def _parse_page_state(
         title=title,
         mtime=0.0,
     )
-    placed_tier = activation.placed_tier(root, parsed)
+    placed_tier = activation.placed_tier_at(root, parsed)
     connectable_placed = placed_tier in activation.CONNECTABLE_TIERS
     writable_placed = placed_tier == access.TIER_READ_WRITE
     if owner_type_basis is None:
@@ -6474,6 +6487,42 @@ def _build_corpus_context_uncached(
     relation_definitions: relation_registry.RelationRegistry,
     language: semantic_language_registry.SemanticLanguageRegistry,
 ) -> SemanticCorpusContext:
+    """The corpus context from every page. The build reads the vault's mode once, not once for each page."""
+    from .vault_store import mode
+
+    with mode.read_mode_scope(root):
+        return _corpus_context_of_every_page(
+            root, candidate=candidate, relation_definitions=relation_definitions, language=language,
+        )
+
+
+def _corpus_context_of_every_page(
+    root: Path,
+    *,
+    candidate: SemanticPageState | None,
+    relation_definitions: relation_registry.RelationRegistry,
+    language: semantic_language_registry.SemanticLanguageRegistry,
+) -> SemanticCorpusContext:
+    def read() -> SemanticCorpusContext:
+        return _read_every_page(
+            root, candidate=candidate, relation_definitions=relation_definitions, language=language,
+        )
+
+    with access.held_policy(root) as moved:
+        context = read()
+        if not moved():
+            return context
+    # The Access rules changed while the pages were read. This pass reads them for each page, as they are now.
+    return read()
+
+
+def _read_every_page(
+    root: Path,
+    *,
+    candidate: SemanticPageState | None,
+    relation_definitions: relation_registry.RelationRegistry,
+    language: semantic_language_registry.SemanticLanguageRegistry,
+) -> SemanticCorpusContext:
     request_budget.checkpoint()
     from . import capture_inventory
 
@@ -6536,14 +6585,11 @@ def _build_corpus_context_uncached(
         identity_census = identity_census.with_page(
             candidate, casefold_paths=vault.vault_casefolds(root)
         )
-    context = _context_from_state_map(
+    return _context_from_state_map(
         root,
         states,
         _copy_registry(relation_definitions),
         identity_census,
-    )
-    return replace(
-        context,
         capture_inventory=capture_inventory.collect(root, raw_inputs),
         unparsed_titles=(
             _unparsed_titles(
@@ -6681,7 +6727,7 @@ def _build_identity_census(
     entries: list[StableIdentityEntry] = []
     owned = _store_census_owns(root)
 
-    def admit(rel: str, source: str, path: Path) -> None:
+    def admit(rel: str, source: str) -> None:
         stable_id, header = _strict_page_header(rel, source)
         entries.append(StableIdentityEntry(rel, stable_id))
         if consume is not None:
@@ -6782,7 +6828,7 @@ def _build_identity_census(
                 continue
             except (OSError, UnicodeDecodeError) as error:
                 raise unreadable(rel, path) from error
-            admit(rel, source, path)
+            admit(rel, source)
 
     def stored_pages() -> None:
         # The walk's name rules, applied to each folder and file name of a stored page's path.
@@ -6798,8 +6844,7 @@ def _build_identity_census(
                 chunk = members[start : start + read.KEYS_PER_QUERY]
                 bodies = view.bodies(chunk)
                 for rel in chunk:
-                    path = root.joinpath(*rel.split("/"))
-                    admit(rel, _decode_stored_identity_source(root, rel, bodies[rel]), path)
+                    admit(rel, _decode_stored_identity_source(root, rel, bodies[rel]))
 
     if owned is not None:
         stored_pages()
@@ -6844,6 +6889,8 @@ def _context_from_state_map(
     *,
     writer_visibility: Any = _DECIDE,
     prior_claims: Any = None,
+    capture_inventory: Any = None,
+    unparsed_titles: Any = None,
 ) -> SemanticCorpusContext:
     request_budget.checkpoint()
     ordered_pages = {path: states[path] for path in sorted(states)}
@@ -6861,6 +6908,8 @@ def _context_from_state_map(
         facts=facts,
         writer_visibility=writer_visibility,
         prior_claims=prior_claims,
+        capture_inventory=capture_inventory,
+        unparsed_titles=unparsed_titles,
     )
 
 
@@ -7163,12 +7212,18 @@ def _context_from_resolved_state(
     writer_visibility: Any = _DECIDE,
     validated_census: activation_manifest.ActivationCensus | None = None,
     prior_claims: Any = None,
+    capture_inventory: Any = None,
+    unparsed_titles: Any = None,
 ) -> SemanticCorpusContext:
     inbound: dict[str, list[RelationFact]] = {}
     outbound: dict[str, list[RelationFact]] = {}
     dependencies: dict[str, list[str]] = {}
+    # A vault repeats few link targets over many facts, so the keys of each are read once.
+    keys_by_target: dict[str, tuple[str, ...]] = {}
     for fact in foreground_priority.yielding_in_bulk(facts):
-        for key in _dependency_keys(fact.raw_target):
+        if (keys := keys_by_target.get(fact.raw_target)) is None:
+            keys = keys_by_target[fact.raw_target] = _dependency_keys(fact.raw_target)
+        for key in keys:
             dependencies.setdefault(key, []).append(fact.identity)
         if fact.logical_source_path in ordered_pages:
             outbound.setdefault(fact.logical_source_path, []).append(fact)
@@ -7193,9 +7248,7 @@ def _context_from_resolved_state(
         resolver_titles=resolver.titles,
         resolver_candidates_by_key=resolver.candidates_by_key,
         resolver_link_index=resolver.link_index,
-        raw_target_dependencies=_mapping_of_tuples(
-            {key: tuple(sorted(values)) for key, values in dependencies.items()}
-        ),
+        raw_target_dependencies={key: sorted(values) for key, values in dependencies.items()},
         relation_facts=facts,
         eligible_governed_paths=frozenset(
             state.path for state in ordered_pages.values() if state.eligible_governed
@@ -7206,23 +7259,15 @@ def _context_from_resolved_state(
         connectable_target_paths=frozenset(
             state.path for state in ordered_pages.values() if state.connectable_target
         ),
-        inbound=_mapping_of_tuples(
-            {
-                key: tuple(sorted(values, key=lambda item: item.identity))
-                for key, values in inbound.items()
-            }
-        ),
-        outbound=_mapping_of_tuples(
-            {
-                key: tuple(sorted(values, key=lambda item: item.identity))
-                for key, values in outbound.items()
-            }
-        ),
+        inbound={key: sorted(values, key=lambda item: item.identity) for key, values in inbound.items()},
+        outbound={key: sorted(values, key=lambda item: item.identity) for key, values in outbound.items()},
         activation_census=census,
         identity_census=identity_census,
         registry=registry,
         writer_visibility=writer_visibility,
         prior_claims=prior_claims,
+        capture_inventory=capture_inventory,
+        unparsed_titles=unparsed_titles,
     )
 
 
@@ -7345,9 +7390,11 @@ def _registry_resolution(
     return selected
 
 
+_FACT_JSON = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
 def _fact_identity(payload: Mapping[str, Any]) -> str:
-    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_FACT_JSON.encode(payload).encode("utf-8")).hexdigest()
 
 
 def _authored_relations(
@@ -7397,6 +7444,7 @@ def _derive_relation_facts(
     """
     resolved_states = target_states if target_states is not None else states
     raw_facts: list[dict[str, Any]] = []
+    frontmatter_fields = registry.frontmatter_fields()
     for state in foreground_priority.yielding_in_bulk(states.values()):
         for relation in state.document.note_relations:
             raw_facts.append(
@@ -7427,7 +7475,7 @@ def _derive_relation_facts(
                         "reverse": False,
                     }
                 )
-        for field_name, binding in registry.frontmatter_fields().items():
+        for field_name, binding in frontmatter_fields.items():
             reverse = binding.direction == "reverse"
             for raw_target in _frontmatter_targets(state.frontmatter.get(field_name)):
                 raw_facts.append(
@@ -7508,6 +7556,10 @@ def _relation_facts_from_rows(
 
     occurrences: Counter[tuple[str, str, str, str, str, str]] = Counter()
     facts: list[RelationFact] = []
+    # A vault repeats few relations over many rows. The registry stands in the value, so its id names it alone.
+    resolutions: dict[tuple, tuple[relation_registry.RelationRegistry, relation_registry.RelationResolution]] = {}
+    # They repeat the target of a link too. Only a link that names no page (`#anchor`) depends on the page that holds it.
+    targets: dict[tuple[str, str | None, bool], tuple[str, str | None, str | None, str | None]] = {}
     retired = aliases.batch_link_targets(
         root, lambda: (raw["raw_target"] for raw in raw_facts if not raw.get("bound_target")),
     )
@@ -7519,16 +7571,19 @@ def _relation_facts_from_rows(
             target_status, target_alias = "resolved", None
         else:
             assert resolver is not None
-            target_status, resolved_target, target_anchor, target_alias = _resolve_target(
-                root,
-                raw["raw_target"],
-                resolver,
-                writer_view[1]
-                if writer_view is not None and state.path == writer_view[0]
-                else None,
-                source_path=state.path,
-                retired=retired,
-            )
+            raw_target = raw["raw_target"]
+            own_view = writer_view is not None and state.path == writer_view[0]
+            link = raw_target, None if _target_parts(raw_target)[0] else state.path, own_view
+            if link not in targets:
+                targets[link] = _resolve_target(
+                    root,
+                    raw_target,
+                    resolver,
+                    writer_view[1] if own_view else None,
+                    source_path=state.path,
+                    retired=retired,
+                )
+            target_status, resolved_target, target_anchor, target_alias = targets[link]
         resolved_base = resolved_target.split("#", 1)[0] if resolved_target else None
         target_state = resolved_states.get(resolved_base or "")
         target_kind = "file" if target_state is not None else "unresolved"
@@ -7553,15 +7608,19 @@ def _relation_facts_from_rows(
                 target_ref = target_unit.unit_ref
                 target_unit_fingerprint = target_unit.fingerprint
                 target_kind = target_unit.kind
-        resolution = _registry_resolution(
-            selected_registry,
-            raw["raw_relation"],
-            projects=state.projects,
-            page_type=state.page_type,
-            source_kind=raw["source_kind"],
-            target_kind=target_kind,
-            origin=raw["origin"],
-        )
+        scope = (id(selected_registry), raw["raw_relation"], state.projects, state.page_type, raw["source_kind"],
+                 target_kind, raw["origin"])
+        if scope not in resolutions:
+            resolutions[scope] = selected_registry, _registry_resolution(
+                selected_registry,
+                raw["raw_relation"],
+                projects=state.projects,
+                page_type=state.page_type,
+                source_kind=raw["source_kind"],
+                target_kind=target_kind,
+                origin=raw["origin"],
+            )
+        resolution = resolutions[scope][1]
         definition = resolution.definition
         if raw["reverse"]:
             logical_source = resolved_base or _target_parts(raw["raw_target"])[0]
@@ -7569,10 +7628,11 @@ def _relation_facts_from_rows(
         else:
             logical_source = state.path
             logical_target = resolved_base or _target_parts(raw["raw_target"])[0]
+        relation = relation_registry.normalize_relation(raw["raw_relation"])
         occurrence_key = (
             f"{state.identity_kind}:{state.identity}",
             raw["origin"],
-            relation_registry.normalize_relation(raw["raw_relation"]),
+            relation,
             str(raw["raw_target"]),
             str(raw["anchor"] or ""),
             str(raw["element_identity"] or ""),
@@ -7582,7 +7642,7 @@ def _relation_facts_from_rows(
             "authored_identity_kind": state.identity_kind,
             "authored_identity": state.identity,
             "origin": raw["origin"],
-            "relation": relation_registry.normalize_relation(raw["raw_relation"]),
+            "relation": relation,
             "raw_target": raw["raw_target"],
             "authored_anchor": raw["anchor"],
             "authored_element_identity": context_refs.stored(raw["element_identity"]),
