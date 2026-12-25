@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import face_groups, face_naming, face_scan, face_search, face_store
+from . import access, face_groups, face_naming, face_scan, face_search, face_store
 from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
@@ -214,10 +214,12 @@ def _status(vault_root: Path, *, page: str | None, limit: int | None, cursor: st
         return result
     size = GROUPS_PER_PAGE if limit is None else max(1, min(int(limit), MAX_GROUPS_PER_PAGE))
     groups = face_groups.groups_by_size(vault_root, limit=size, after=_after(cursor), per_group=SAMPLES_PER_GROUP)
+    closes = access.indexable_filter(vault_root)[1] is not None
     result["groups"] = [
         {"group": entry.group, "face_count": entry.face_count, "person": entry.person,
          "samples": [_sample(sample) for sample in entry.samples]}
         for entry in groups
+        if entry.samples or not closes  # A group with pictures only in `excluded` folders is not listed.
     ]
     result["next_cursor"] = f"{groups[-1].face_count}:{groups[-1].group}" if len(groups) == size else None
     return result

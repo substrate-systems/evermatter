@@ -52,6 +52,7 @@ COMMAND = "activate_context"
 SETTING = "EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT"
 SHADOW, ON = {SETTING: "shadow"}, {SETTING: "on"}
 PERSON = "Orrin Vale"
+SAID = "How often the invented ferry retries its mooring"
 #: How old the door's copy of what the worker counts can be (design D10), and a moment more.
 BEHIND_SECONDS = 4
 
@@ -66,12 +67,12 @@ def filled(service) -> None:
 
 
 def little_room(service) -> int:
-    """The least room, in steps of 500 characters, that the worker does not refuse for a recall that it cuts."""
+    """Room for a recall that the worker cuts and does not refuse, with some to spare: a later reply can be a little longer."""
     for room in range(1000, 6000, 500):
-        response = recall(service, f"What do I know about {PERSON}?", max_chars=room)()
-        if "RECALL_NEEDS_ROOM" not in response.text:
+        if "RECALL_NEEDS_ROOM" not in recall(service, f"What do I know about {PERSON}?", max_chars=room)().text:
+            response = recall(service, f"What do I know about {PERSON}?", max_chars=room + 250)()
             assert result_of(response)["structuredContent"].get("omitted"), response.text
-            return room
+            return room + 250
     raise AssertionError("no recall of this vault fits")
 
 
@@ -133,7 +134,7 @@ def recalls(service) -> dict:
         "every detail": ("served", recall(service, f"What do I know about {PERSON}?", response_detail="full")),
         "little room": ("served", recall(service, f"What do I know about {PERSON}?", max_chars=service.little)),
         "a conversation": ("served", recall(service, "And the backoff?", session="one", conversation={
-            "focus": "retries", "refs": [service.page["id"]]})),
+            "focus": SAID, "refs": [service.page["id"]]})),
         "a new subject": ("served", recall(service, "What is our retry policy?", trigger="task_refresh")),
         "an anchor": ("args_unported", recall(service, "And the wait?", anchor=service.page["id"])),
         "a stranger": ("not_owner", recall(service, "What is our retry policy?", stranger=True)),
@@ -186,6 +187,8 @@ def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(servic
     served(service, page)
     # The door leaves its row to the worker, which writes it after the reply.
     service.until(lambda: rows_left(service) == left + len(asked), 30)
+    held = [file for file in service.state().rglob("*") if file.is_file() and SAID.encode() in file.read_bytes()]
+    assert not held, "a conversation is in no file of the service"
 
 
 def saved(service, tool: str, arguments: dict) -> dict:

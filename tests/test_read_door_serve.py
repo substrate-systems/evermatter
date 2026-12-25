@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
 import time
 from contextlib import closing
@@ -26,6 +27,9 @@ from evermatter import (
     commands,
     connected_sources,
     foreground_priority,
+    foreground_signal,
+    listing_cache,
+    memory_refs,
     read_door,
     read_door_control,
     read_door_serve,
@@ -33,6 +37,7 @@ from evermatter import (
     read_gate,
     recall_canary,
     request_budget,
+    reserved_paths,
     runtime_state,
     server,
     source_corrections,
@@ -43,7 +48,8 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
-from evermatter.governance import egress, principal, raw_protection, receipts
+from evermatter.collection_store import runtime as collection_runtime
+from evermatter.governance import artifact_census, egress, principal, raw_protection, receipts
 from evermatter.governance import store as governance_store
 from evermatter.read_door_process import DOOR
 from evermatter.read_door_shadow import Read, Shadow
@@ -82,7 +88,7 @@ def ask(vault, tmp_path, monkeypatch):
     emit = egress.emit_boundary_receipt
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, sampled=False, intents=()):
+              shadow=False, sampled=False, confirms=False, intents=()):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
@@ -99,7 +105,8 @@ def ask(vault, tmp_path, monkeypatch):
             monkeypatch.setattr(egress, "emit_boundary_receipt", emitted)
             monkeypatch.setattr(
                 read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=request))
-            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow, sampled=sampled)
+            attempt = read_door.Attempt(
+                started=time.monotonic() + spare, shadow=shadow, sampled=sampled, confirms=confirms)
             attempts.append(attempt)
             token = read_door.ATTEMPT.set(attempt)
             receipts.clear()
@@ -133,8 +140,8 @@ def _workers_marks(vault, page, again=False, **options):
 @pytest.fixture
 def door(ask, vault):
     """Ask the door for a page, which the engine answers as the worker read it before."""
-    return lambda page=PAGE, **steps: ask(
-        "read_memory", {"path": page}, lambda command: command.leaf(vault, path=page), [{"path": page}], **steps)
+    return lambda page=PAGE, records=(), **steps: ask(
+        "read_memory", {"path": page}, lambda command: command.leaf(vault, path=page), records or [{"path": page}], **steps)
 
 
 def test_a_reply_of_the_engine_leaves_scrubbed_and_receipted(door):
@@ -367,6 +374,166 @@ def test_a_page_with_links_is_decided_over_one_opened_store(ask, vault, monkeypa
     assert way([PAGE], lambda: _deny_unrelated_folder_to_owner(vault))[0] == "withheld"
 
 
+def test_copies_leave_a_slot_to_a_caller(door):
+    """Catches two slow copies, for which nobody waits, that send a caller to the worker."""
+    seen = []
+
+    def meanwhile():
+        if not seen:
+            seen.append(None)
+            seen.extend((door(shadow=True)[0], door()[0]))
+
+    assert door(shadow=True, meanwhile=meanwhile)[0] == "served"
+    assert seen[1:] == ["slots", "served"]
+
+
+def test_the_second_look_at_a_wrong_reply_waits_for_a_place_that_no_copy_takes(door):
+    """Catches a busy door that gives the second look no place, so that a command that gave a wrong reply stays on."""
+    seen, ways = [], []
+    # The time that it waited is no time of its read.
+    looking = threading.Thread(target=lambda: ways.append(door(shadow=True, confirms=True, spare=-60)[0]))
+
+    def meanwhile():
+        if not seen:
+            seen.append(None)
+            looking.start()
+            until = time.monotonic() + 10
+            while not read_door_serve._places._waiting and time.monotonic() < until:
+                time.sleep(0.01)
+            seen.extend((door(shadow=True)[0], door()[0], list(ways)))
+
+    assert door(shadow=True, meanwhile=meanwhile)[0] == "served"
+    looking.join(30)
+    assert (seen[1:], ways) == (["slots", "served", []], ["served"])
+    assert door(shadow=True, meanwhile=lambda: seen.append(door()[0]))[0] == seen[-1] == "served", "both are free again"
+
+
+def test_the_steps_of_one_read_share_a_reader_that_closes_with_the_read(ask, door, vault, monkeypatch):
+    """Catches a door that opens the store again for each step of a read, which costs more than the read itself, and a
+    reader that outlives the read and keeps the store's writer from closing its log."""
+    for name in LEASE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    _enter_store_mode(vault)
+    path, lent = connection.store_path(vault), []
+
+    def step():
+        with connection.store_reader(path, collection_runtime.reader_pool(vault, path)) as reader:
+            lent.append(reader)
+            return reader.execute("SELECT count(*) FROM store_meta").fetchone()[0]
+
+    with connection.open_writer(path, lease_check=lambda: True) as handle:
+        def commit():
+            before = step()
+            with handle.transaction() as tx:
+                tx.execute("INSERT INTO store_meta(key, value) VALUES ('a_later_commit', '1')")
+            assert step() == before + 1, "a later step sees the store as an earlier one did"
+
+        assert door(OTHER, meanwhile=commit)[0] == "served"
+    assert len(lent) == 2 and lent[0] is lent[1]
+    with pytest.raises(sqlite3.ProgrammingError):
+        lent[0].execute("SELECT 1")
+    assert collection_runtime.reader_pool(vault, path) is None
+
+
+@pytest.mark.parametrize(("listing", "sees"), [
+    ("warmed", False), ("walks", True), ("unfinished", True), ("none", True), ("busy", True), (None, True)],
+    ids=["control: kept", "walks", "unfinished", "none", "busy", "unknown"])
+def test_a_door_trusts_the_times_of_folders_only_where_the_engine_does(door, vault, monkeypatch, listing, sees):
+    """Catches a door that misses a new file on a file system that does not move the times of its folder."""
+    monkeypatch.setattr(DOOR, "listing", listing)
+    monkeypatch.setattr(listing_cache, "_CENSUS_RACY_NS", -10**18)
+    monkeypatch.setattr(listing_cache, "_directory_stamp", lambda _folder: (1, 1, 1, 1))
+    known = []
+
+    def look():
+        known.append(bool(artifact_census.vault_listing(vault).files_named("late-arrival.md")))
+
+    assert door(meanwhile=look)[0] == "served"
+    (vault / PAGE).with_name("late-arrival.md").write_text(TEXT, encoding="utf-8")
+    assert door(meanwhile=look)[0] == "served"
+    assert known == [False, sees]
+
+
+@pytest.mark.parametrize("listing", ["warmed", "walks"])
+def test_a_door_keeps_no_decision_for_the_next_read(door, monkeypatch, listing):
+    """Catches a page that leaves by what the door decided for an earlier read. A save clears those in the worker alone."""
+    monkeypatch.setattr(DOOR, "listing", listing)
+    monkeypatch.setitem(egress._DECISION_MEMO, "of an earlier read", None)
+    kept = []
+    assert door(meanwhile=lambda: kept.append("of an earlier read" in egress._DECISION_MEMO))[0] == "served"
+    assert kept == [False]
+
+
+def test_a_file_that_comes_moves_or_goes_between_two_reads_is_known_to_the_later_one(door, vault, monkeypatch):
+    """Catches a door that decides a read by the vault's file names as an earlier read listed them."""
+    monkeypatch.setattr(DOOR, "listing", "warmed")
+    late, moved = ((vault / PAGE).with_name(name) for name in ("late-arrival.md", "moved-arrival.md"))
+    known = []
+
+    def look():
+        census = {path for paths in artifact_census.request_census(vault).base.by_name.values() for path in paths}
+        listing = artifact_census.vault_listing(vault)
+        known.append([(file.relative_to(vault).as_posix() in census, bool(listing.files_named(file.name)))
+                      for file in (late, moved)])
+
+    for change in (lambda: None, lambda: late.write_text(TEXT, encoding="utf-8"), lambda: late.rename(moved), moved.unlink):
+        change()
+        assert door(meanwhile=look)[0] == "served"
+    gone, there = (False, False), (True, True)
+    assert known == [[gone, gone], [there, gone], [gone, there], [gone, gone]]
+
+
+def test_a_door_that_warms_up_knows_the_private_files(ask, door, vault, monkeypatch):
+    """Catches a first read that walks the whole vault for them, which takes longer than its caller waits."""
+    assert door()[0] == "served"
+    reserved_paths.invalidate_identity_catalogue(vault)
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_RECORD_MEMORY", "off")
+    monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(
+        hard_bound_ms=100, listing=lambda: "kept",
+        request=lambda *_asked, **_frame: read_engine_client.EngineReply("not_served", "refused")))
+    read_door_serve.prime()
+    assert reserved_paths.identity_catalogue_ready(vault), "no rehearsal reaches the release, which would list them too"
+
+
+def test_a_rehearsal_is_no_person_at_work(door, vault, monkeypatch):
+    """Catches a door that nobody asks and that tells the service of a request each minute, so that the work that waits for
+    a quiet minute never starts."""
+    runtime, working = runtime_state.worker_directory(), []
+
+    def look(*_asked, **_frame):
+        working.append(foreground_signal.active(vault, runtime))
+        return read_engine_client.EngineReply("not_served", "refused")
+
+    assert door(meanwhile=look)[0] == "served" and working == [True]
+    ended = foreground_signal._path(vault, runtime, create=False).stat().st_mtime_ns
+    monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=look))
+    read_door_serve.rehearse_again()
+    assert working == [True, False, False], "one rehearsal for each command"
+    assert foreground_signal._path(vault, runtime, create=False).stat().st_mtime_ns == ended
+
+
+@pytest.mark.parametrize(("before", "says", "reads", "after"), [
+    ("unfinished", "kept", 1, "warmed"), ("none", "unfinished", 1, "unfinished"), (None, "kept", 1, "warmed"),
+    ("warmed", "none", 0, "warmed"), ("walks", "walks", 0, "walks"), ("walks", "none", 1, "none")])
+def test_a_rehearsal_goes_on_with_a_listing_that_was_not_finished_at_the_start(
+    door, vault, monkeypatch, before, says, reads, after,
+):
+    """Catches a door that lists the whole vault for each read until it ends, because its engine was late at the start or
+    the system refused it once. Also catches one that keeps callers waiting for read after read of its own."""
+    assert door()[0] == "served"
+    monkeypatch.setattr(DOOR, "listing", before)
+    monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(listing=lambda: says))
+    asked = []
+    monkeypatch.setattr(read_door_serve, "_rehearse", lambda _name, arguments: (
+        asked.append(arguments), read_door_serve.Pass("deadline")))
+    read_door_serve.rehearse_again()
+    assert DOOR.listing == after
+    assert sum(arguments is read_door_serve._NO_PAGE for arguments in asked) == reads
+
+
 def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
     """Catches a receipt, for a page that nobody asked for, at every start of the door."""
     way, _, receipts = door()
@@ -379,6 +546,8 @@ def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
     read_door_serve.prime()
     assert receipts == []
     assert [sorted(frame["state"]) for frame in ask.frames] == [["read"]]
+    read_door_serve.rehearse_again()
+    assert receipts == [] and len(ask.frames) == 2
 
 
 @pytest.mark.parametrize(("reasons", "engine_says", "told"), [
@@ -427,6 +596,20 @@ def test_an_owner_whose_session_ends_while_the_door_answers_gets_no_reply(door, 
     assert door(OTHER)[0] == "served"
     ends = lambda: monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *_who, **_how: False)  # noqa: E731
     assert door(OTHER, before_append=ends)[::2] == ("governance_moved", [])
+
+
+def test_a_receipt_of_the_door_says_what_the_workers_says(door, vault):
+    """Catches a receipt that says less of the page than the worker's. A comparison of the two reads then finds that they
+    differ, and the door gives the command back to the worker."""
+    _deny_unrelated_folder_to_owner(vault)  # A policy is what makes the released page's own receipt due.
+    source = "00000000-0000-4000-8000-0000000000f1"
+    (vault / OTHER).write_text(TEXT.replace("type: insight\n", f"type: insight\nexomem_id: {source}\n"), encoding="utf-8")
+    assert door(OTHER, records=[{"path": OTHER, "unit": memory_refs.memory_ref(source)}])[0] == "served"
+    _workers_marks(vault, OTHER)
+    logs = (vault / "Knowledge Base/_Governance").glob("events/*/*.jsonl")
+    events = [json.loads(line) for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
+    by_the_door, by_the_worker = (event["outcomes"] for event in events if event["event_type"] == "disclosure")
+    assert by_the_door == by_the_worker and by_the_worker[0]["ref"].endswith(source)
 
 
 def _exclude_unrelated_folder(vault):

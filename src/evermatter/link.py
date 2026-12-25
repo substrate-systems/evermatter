@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     capabilities,
     entity_candidates,
     indexes,
@@ -1058,6 +1059,8 @@ def link(
         """The destination's checked vault-relative path: the boundary admits it and it is in this registry."""
         prospective_path = path.relative_to(vault_root).as_posix()
         connector_boundary.require_create(vault_root, prospective_path)
+        if (protected := access.writable_reason(vault_root, prospective_path)) is not None:
+            raise LinkError("READONLY_PROTECTED", [], protected)
         placed = canonical_vault_rel(vault_root, prospective_path)
         if instances.page_scope(vault_root, placed, authored) != selected_scope:
             raise LinkError("REGISTRY_UNAVAILABLE", [], "destination uses a different registry instance")

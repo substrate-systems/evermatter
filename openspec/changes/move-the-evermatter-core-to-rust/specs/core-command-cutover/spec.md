@@ -263,7 +263,7 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 
 ### Requirement: Only clean comparisons of another release or the owner bring a withdrawn command back
 
-A command that went back to Python, for a confirmed difference or by the service's owner, SHALL stay there for the rest of the release, or until the owner clears it. In the next release Python SHALL still answer it, although its switch says `on`, and the core SHALL answer copies of its reads only to compare. The core SHALL serve it again once that release's own comparisons hold no reason that forbids a switch, or once the owner clears it. A restart of the core's door SHALL NOT bring it back.
+A command that went back to Python, for a confirmed difference or by the owner, SHALL stay there until the release ends or the owner clears it. In the next release Python SHALL still answer it, although its switch says `on`, and the core SHALL answer copies of its reads to compare. The core SHALL serve it again once that release's comparisons hold no reason that forbids a switch and no undecided `governance` difference, or once the owner clears it. A restart of the door SHALL NOT bring it back.
 
 #### Scenario: The door starts again
 
@@ -278,7 +278,7 @@ A command that went back to Python, for a confirmed difference or by the service
 
 #### Scenario: The next release proves itself
 
-- **WHEN** the comparisons of the next release hold no reason that forbids a switch any more
+- **WHEN** the comparisons of the next release hold no reason that forbids a switch any more, and no undecided `governance` difference
 - **THEN** the core serves the command again, also after the core's door starts again, and its replies are compared as before
 
 #### Scenario: The owner brings the command back
@@ -333,6 +333,24 @@ The shadow's status SHALL name every reason that forbids a command's switch, and
 - **WHEN** the core answered 100 reads, and 11 of them could not be compared because the store moved or what they leave to record is unknown
 - **THEN** the status names that as a reason that forbids the switch, with the count by reason
 - **AND** none of the 11 counts as equal
+
+### Requirement: The comparison keeps nothing that was said
+
+The store of the comparisons SHALL keep of a turn, of a conversation and of the people or speakers that a search names only the length, never the text or a digest. That SHALL hold for every argument with such a name, and for every filter and condition on a field with such a name. The words of a query, SQL among them, stay as the caller sent them. It SHALL NOT keep the key of an authorization session. What else it keeps of a request SHALL first pass the shared egress scrubber.
+
+#### Scenario: A recall with a conversation differs
+
+- **WHEN** the two replies of a recall differ, and the recall came with a conversation and the key of an authorization session
+- **THEN** no file under the vault's machine-local state root contains the turn, a text of the conversation, the key or a digest of any of them
+- **AND** the row of the read still names the places that differ
+
+#### Scenario: The store was written by an earlier release
+
+- **GIVEN** a store in which a release without this rule kept requests as they came, before an upgrade or after a rollback
+- **WHEN** a door opens it
+- **THEN** no request of that release and no digest of one stays in its files, also none of a row that is deleted already
+- **AND** a request that a release with this rule kept stays
+- **AND** every count stays, but that of the different requests leaves out the rows of that release
 
 ### Requirement: A commit between two reads is no difference
 
@@ -540,6 +558,7 @@ Each read command SHALL have its own bound on the wait for the core. The shadow'
 
 - **WHEN** the shadow has measured a command with the running release
 - **THEN** its bound fits only when the 95th percentile at that bound is under one second and not above Python's own
+- **AND** the median at that bound is not above Python's own
 - **AND** a command whose bound does not fit stays in shadow
 
 #### Scenario: A search that only Python can answer

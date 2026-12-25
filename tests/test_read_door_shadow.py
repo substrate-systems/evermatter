@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import itertools
 import json
 import logging
@@ -1047,9 +1048,9 @@ class Halves:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": body or b""})
 
-    async def read(self, reply=None, status=200, path="/mcp", tool="read_page", client="a-client"):
+    async def read(self, reply=None, status=200, path="/mcp", tool="read_page", client="a-client", arguments=None):
         """One request as the ingress handles it: why the door got no copy of it, or None."""
-        arguments = {"page": PAGE}
+        arguments = arguments or {"page": PAGE}
         body = json.dumps(arguments if path != "/mcp" else {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 "name": tool, "arguments": arguments,
@@ -1079,6 +1080,7 @@ class Halves:
 def halves(vault, shadow, monkeypatch):
     monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "shadow")
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
     monkeypatch.setattr(media_brakes, "short_of_memory", lambda: False)
     monkeypatch.setattr(DOOR, "shadow", shadow)
     monkeypatch.setattr(DOOR, "link", SimpleNamespace(marks=lambda copy: [], dropped=0))
@@ -1107,6 +1109,96 @@ def test_a_difference_is_kept_with_its_class_and_never_with_its_text(halves, vau
     rows = halves.shadow._connection.execute("SELECT * FROM reads WHERE verdict = 'differs'").fetchall()
     assert len(rows) == 1 and PAGE in str(rows), "the row holds the request, so that the read can be repeated"
     assert "Friday" not in str(rows) and "Monday" not in str(rows)
+
+
+def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
+    """Catches a private file from which somebody reads a conversation or a session's key, or confirms a guess at one."""
+    said = {"focus": "The heron left the harbour at dusk", "recent": ["Who fed the heron?"]}
+    turn, person, speaker = "Kus on hõbehaigur?", "Ada Invented", "Bo Invented"
+    key, token = "as1.invented-key-of-a-session", "gho_" + "4kT9" * 9
+    arguments = {"turn": turn, "conversation": said, "authorization_session_credential": key, "purpose": f"Bearer {token}",
+                 "options": {"people": [person], "speakers": [speaker]},
+                 "filters": {"$and": [{"page.speakers": {"$contains": speaker}}, {"page.frontmatter:/Speakers": speaker}]},
+                 "where": [{"column": "speakers", "op": "eq", "value": speaker}, {"field": "people", "op": "in", "values": [person]}],
+                 "sent_as_text": json.dumps({"page.speakers": {"$contains": speaker}}),
+                 "workspace": {"path": "/harbour"}}
+    halves.answer = lambda attempt: mcp({**REPLY, "status": "draft"})
+    asyncio.run(halves.read(arguments=arguments))
+    (kept,), = halves.shadow._connection.execute("SELECT request FROM reads WHERE verdict = 'differs'").fetchall()
+    assert "/harbour" in kept, "control: the row holds the request"
+    lengths = json.loads(kept)[1]
+    assert lengths["turn"] == {"bytes": len(turn.encode()) + 2} and lengths["conversation"] == {"bytes": len(json.dumps(said))}
+    texts = [turn, person, speaker, key, token, *said["recent"], said["focus"]]
+    whole = [json.dumps(one, sort_keys=True, ensure_ascii=False) for one in (said, turn, ["read_memory", arguments], [
+        "read_memory", {name: one for name, one in arguments.items() if name != "authorization_session_credential"}])]
+    digests = [hashlib.sha256(text.encode()).hexdigest()[:16] for text in (*texts, *whole)]
+    files = [file for file in state_paths.vault_state_dir(vault).rglob("*") if file.is_file()]
+    assert halves.shadow.path in files
+    found = {text for file in files for text in (*texts, *digests) if text.encode() in file.read_bytes()}
+    assert not found
+
+
+def test_a_store_of_an_earlier_release_forgets_its_requests(vault, monkeypatch):
+    """Catches a request that an earlier release kept as it came, and that stays in the file or in the log beside it, also
+    when that release ran again after a rollback; and an upgrade that loses the requests of a release with the rule."""
+    said, gone, digest = "The heron left the harbour at dusk", "The seal came back at dawn", "0123456789abcdef"
+    row, deleted = (Read("read_memory", compared=Compared("differs", ("truth",)), input=digest,
+                         request=f'["read_memory", {{"turn": "{text}"}}]') for text in (said, gone))
+
+    def held(store) -> set[str]:
+        files = [file.read_bytes() for file in store.path.parent.glob(f"{store.path.name}*")]
+        return {text for text in (said, gone, digest) for file in files if text.encode() in file}
+
+    with closing(Shadow(vault)) as store:
+        store.keep([deleted] * 200 + [row] * 200, [])
+        # The earlier release had no rule, and deleted rows without wiping them.
+        store._connection.executescript("PRAGMA secure_delete = OFF; DELETE FROM reads WHERE id <= 200;"
+                                        "ALTER TABLE reads DROP COLUMN cut; PRAGMA wal_checkpoint(TRUNCATE)")
+        assert held(store) == {said, gone, digest}, "control"
+    with closing(Shadow(vault)) as store:
+        rows = store._connection.execute("SELECT verdict, request, input FROM reads").fetchall()
+        assert rows == [("differs", None, None)] * 200, "the counts stay"
+        assert not held(store)
+        store.keep([row], [])
+    monkeypatch.setattr(read_door_shadow, "__version__", "9.9.9")
+    with closing(Shadow(vault)) as store:
+        assert store._connection.execute("SELECT count(request) FROM reads").fetchall() == [(1,)], "an upgrade keeps them"
+        with store._connection:
+            store._connection.execute("INSERT INTO reads (at, release, command, canary, moved, blocks, request, input)"
+                                      " VALUES (1, '0.0.1', 'read_memory', 0, 0, 1, ?, ?)", (gone, gone))
+        assert gone in held(store), "control: the earlier release ran again"
+    with closing(Shadow(vault)) as store:
+        kept = store._connection.execute("SELECT release, count(request) FROM reads GROUP BY release ORDER BY release").fetchall()
+        assert kept[0] == ("0.0.1", 0) and sum(count for _, count in kept) == 1 and gone not in held(store)
+
+
+def test_a_store_of_an_earlier_release_forgets_a_request_whose_row_is_gone(vault):
+    """Catches a store without a row that still holds the text of the rows that an earlier release deleted."""
+    gone = "The seal came back at dawn"
+    with closing(Shadow(vault)) as store:
+        store.keep([Read("read_memory", compared=Compared("differs", ("truth",)), request=gone)] * 200, [])
+        store._connection.executescript("PRAGMA secure_delete = OFF; DELETE FROM reads; ALTER TABLE reads DROP COLUMN cut;"
+                                        "PRAGMA wal_checkpoint(TRUNCATE)")
+        assert gone.encode() in store.path.read_bytes(), "control"
+    with closing(Shadow(vault)) as store:
+        assert not [file for file in store.path.parent.glob(f"{store.path.name}*") if gone.encode() in file.read_bytes()]
+
+
+def test_a_name_that_is_cut_belongs_to_a_numbered_rule():
+    """Catches a name that is added, here or in the call ledger, while the rows of the rule before keep what it cuts. Give
+    ``_RULE`` the next number with the new name."""
+    assert (read_door_shadow._RULE, read_door_shadow._ONLY_LENGTH) == (1, {"conversation", "people", "speakers", "turn"})
+
+
+@pytest.mark.parametrize(("setting", "digest"), [("EVERMATTER_DISABLE_QUERY_LOG", True), ("EVERMATTER_CLOUD_CELL", False)])
+def test_a_service_that_logs_no_queries_keeps_no_request(halves, monkeypatch, setting, digest):
+    """Catches a second place that keeps what the owner's setting keeps out of the query log, and a digest of it on a
+    service that logs no private content."""
+    monkeypatch.setenv(setting, "1")
+    halves.answer = lambda attempt: mcp({**REPLY, "status": "draft"})
+    asyncio.run(halves.read())
+    (request, counted), = halves.shadow._connection.execute("SELECT request, input FROM reads").fetchall()
+    assert request is None and (counted is not None) is digest
 
 
 def test_a_release_that_the_worker_refused_blocks_the_switch(halves):
@@ -1501,7 +1593,7 @@ def test_a_worker_keeps_the_marks_of_a_read_until_no_door_can_ask(monkeypatch):
 def test_a_door_that_is_late_three_times_in_a_row_rests_and_the_missed_reads_still_count(halves):
     """Catches a shadow that loads a machine it cannot keep up with, and one that hides the reads it skipped."""
     def late(attempt):
-        attempt.started -= 5
+        attempt.started -= 2 * read_door.COPY_MS / 1000
         return mcp(REPLY)
 
     def unasked(attempt):
