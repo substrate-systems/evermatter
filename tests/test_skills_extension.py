@@ -621,3 +621,11 @@ def test_the_composed_server_declares_the_extension(vault, monkeypatch):
             return client.server_capabilities.extensions
 
     assert skills_extension.IDENTIFIER in asyncio.run(declared())
+
+
+def test_a_served_skill_with_files_says_how_read_page_opens_them(trip_vault):
+    trip = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode().split(skills_extension.TRAILER_BEGIN)[1]
+    hotel = _bytes(trip_vault, "skill://book-a-hotel/SKILL.md").decode().split(skills_extension.TRAILER_BEGIN)[1]
+
+    assert "`read_page`" in trip and "`skill://plan-a-trip/<path>`" in trip
+    assert "skill://" not in hotel

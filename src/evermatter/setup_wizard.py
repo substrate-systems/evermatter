@@ -42,10 +42,12 @@ from .collection_store.connection import CollectionStoreError
 from .domain_packs import pack_list as pack_list_module
 from .env_compat import (
     canonical_settings,
+    dotenv_settings,
     emitted_name,
     inherited_environment,
     names_for,
     rename_settings,
+    settle_conflicts,
 )
 from .governance.principal import library_scope
 from .kbdir import Layout, managed_root_label
@@ -309,15 +311,15 @@ def _configured_mcp_url(
         return None
     configured = mcp_url
     if configured is None:
+        from . import folder_settings
         from .dotenv_guard import dotenv_load_guard
 
         env_path = dotenv_load_guard(cwd / ".env")
-        if env_path is not None and env_path.is_file():
-            from .remote_setup_wizard import parse_env
-
-            parsed = canonical_settings(
-                parse_env(env_path.read_text(encoding="utf-8")), source="the .env file"
-            )
+        if env_path is not None and env_path.is_file() and not folder_settings.is_used(cwd):
+            folder_settings.report(env_path, takes=("EVERMATTER_BASE_URL",))
+        elif env_path is not None and env_path.is_file():
+            parsed, conflicts = dotenv_settings(env_path)
+            settle_conflicts(conflicts, source="the .env file")
             if "EVERMATTER_BASE_URL" in parsed:
                 configured = parsed["EVERMATTER_BASE_URL"]
     if configured is None:

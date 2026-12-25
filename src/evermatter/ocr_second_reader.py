@@ -349,7 +349,7 @@ class ReaderStopped(Exception):
 
 
 def _reader_command() -> list[str]:
-    return [sys.executable, "-m", "evermatter.ocr_second_reader_process"]
+    return [sys.executable, "-P", "-m", "evermatter.ocr_second_reader_process"]
 
 
 class _Process:

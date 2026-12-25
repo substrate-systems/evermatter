@@ -815,6 +815,9 @@ class _CoreWithoutVolumes:
     def list_persistent_volume(self):
         return NS(items=[])
 
+    def list_pod_for_all_namespaces(self, **kwargs):
+        return NS(items=[], metadata=None)
+
 
 def test_node_memory_counts_only_live_pods_against_allocatable() -> None:
     """The image-view fit check reads free memory wrong if terminal pods count, and it must page."""
@@ -898,7 +901,7 @@ def test_capacity_inputs_read_a_csinode_whose_drivers_are_null() -> None:
     client._core = _CoreWithoutVolumes()
     client._core.list_node = lambda: NS(items=[
         NS(metadata=NS(name=name, labels={}), spec=NS(taints=[], unschedulable=False),
-           status=NS(conditions=[NS(type="Ready", status="True")]))
+           status=NS(allocatable=None, conditions=[NS(type="Ready", status="True")]))
         for name in ("k3s-node", "hetzner-node")
     ])
     client._storage = _StorageWithNullDrivers(
@@ -1156,7 +1159,7 @@ def test_capacity_reads_reservation_without_hiding_attached_volumes(labels, tain
     client = ClusterClient.__new__(ClusterClient)
     client._core = _CoreWithoutVolumes()
     client._core.list_node = lambda: NS(items=[NS(metadata=NS(name="reserved", labels=labels),
-                                                spec=NS(taints=taints))])
+                                                spec=NS(taints=taints, unschedulable=False), status=None)])
     client._storage = _StorageWithNullDrivers([
         {"metadata": {"name": "reserved"}, "spec": {"drivers": [
             {"name": "csi.hetzner.cloud", "allocatable": {"count": 16}}]}}])
@@ -1179,7 +1182,7 @@ def test_capacity_does_not_admit_a_node_missing_from_its_observation(appears) ->
 
     def observe_csi(**kwargs):
         if appears:
-            registered.append(NS(metadata=NS(name="joining", labels={"exomem.io/dedicated-cell": "aaaaaaaaaaaaaaaa"}), spec=NS(taints=[])))
+            registered.append(NS(metadata=NS(name="joining", labels={"exomem.io/dedicated-cell": "aaaaaaaaaaaaaaaa"}), spec=NS(taints=[], unschedulable=False), status=None))
         return NS(data=json.dumps({"items": [{"metadata": {"name": "joining"}, "spec": {"drivers": [{"name": "csi.hetzner.cloud", "allocatable": {"count": 16}}]}}]}).encode())
 
     client._storage.list_csi_node = observe_csi
@@ -1206,7 +1209,7 @@ def test_capacity_defers_new_cells_until_the_worker_is_available(unavailable: st
     node = NS(
         metadata=NS(name="worker", labels={}),
         spec=NS(unschedulable=False, taints=[]),
-        status=NS(conditions=[NS(type="Ready", status="True")]),
+        status=NS(allocatable=None, conditions=[NS(type="Ready", status="True")]),
     )
     if unavailable == "not-ready":
         node.status.conditions[0].status = "False"
@@ -1235,6 +1238,36 @@ def test_capacity_defers_new_cells_until_the_worker_is_available(unavailable: st
     assert client.capacity_inputs(csi_driver="csi.hetzner.cloud").reserved_nodes == set()
 
 
+def test_capacity_reads_what_every_pod_reserves_without_a_shared_worker() -> None:
+    from decimal import Decimal
+
+    from kubernetes import client as k8s
+
+    api = k8s.ApiClient()
+    node = api._ApiClient__deserialize({"metadata": {"name": "worker"}, "spec": {}, "status": {
+        "allocatable": {"cpu": "4", "memory": "8Gi"}, "conditions": [{"type": "Ready", "status": "True"}]}}, "V1Node")
+
+    def pod(namespace, memory, *, node_name=None, labels=None, selector=None):
+        return api._ApiClient__deserialize({"metadata": {"namespace": namespace, "labels": labels or {}},
+            "status": {"phase": "Running"}, "spec": {"nodeName": node_name, "nodeSelector": selector,
+            "containers": [{"name": "app", "resources": {"requests": {"cpu": "100m", "memory": memory}}}]}}, "V1Pod")
+
+    pages = {None: NS(items=[pod("platform", "1Gi", node_name="worker"), pod(NAMESPACE, "512Mi", node_name="worker")],
+                      metadata=NS(_continue="next")),
+             "next": NS(items=[pod(NAMESPACE, "256Mi", node_name="worker", labels={"exomem.io/cell-job": "backup"}),
+                               pod("platform", "2Gi", selector={"pool": "elsewhere"})], metadata=NS(_continue=None))}
+    client = ClusterClient.__new__(ClusterClient)
+    client._core = _CoreWithoutVolumes()
+    client._core.list_node = lambda: NS(items=[node])
+    client._core.list_pod_for_all_namespaces = lambda *, _continue, **kwargs: pages[_continue]
+    client._storage = _StorageWithNullDrivers([])
+    observation = client.capacity_inputs(csi_driver="csi.hetzner.cloud")
+    assert (observation.nodes["worker"].cpu, observation.nodes["worker"].memory) == (4, 8 * 1024**3)
+    # The pod that no general node may take is not charged.
+    assert [(item.cell_id, item.memory / 1024**2, item.job) for item in observation.pods] == [
+        (None, Decimal(1024), False), (CELL_ID, Decimal(512), False), (CELL_ID, Decimal(256), True)]
+
+
 @pytest.fixture
 def shared_capacity_client():
     from kubernetes import client as k8s
@@ -1255,7 +1288,7 @@ def shared_capacity_client():
     client = ClusterClient.__new__(ClusterClient)
     client._core = _CoreWithoutVolumes()
     client._core.list_node = lambda: NS(items=[node])
-    client._core.list_pod_for_all_namespaces = lambda: NS(items=[])
+    client._core.list_pod_for_all_namespaces = lambda **kwargs: NS(items=[], metadata=None)
     client._storage = _StorageWithNullDrivers([{"metadata": {"name": "worker"}, "spec": {"drivers": [
         {"name": "csi.hetzner.cloud", "topologyKeys": [policy.topology_key], "allocatable": {"count": 16}}]}}])
     return client, policy, node
@@ -1276,7 +1309,7 @@ def test_shared_capacity_observes_scheduler_requests_and_csi_topology(shared_cap
                                     {"name": "init", "resources": {"requests": {"cpu": "2", "memory": "512Mi"}}}],
                  "overhead": {"cpu": "100m", "memory": "64Mi"},
                  "tolerations": [{"key": "exomem.io/shared-profile", "operator": "Exists", "effect": "NoSchedule"}]}}, "V1Pod")
-    client._core.list_pod_for_all_namespaces = lambda: NS(items=[pod])
+    client._core.list_pod_for_all_namespaces = lambda **kwargs: NS(items=[pod], metadata=None)
     observation = client.capacity_inputs(csi_driver="csi.hetzner.cloud", shared_policy=policy)
     assert observation.nodes["worker"].cpu == 4
     assert observation.nodes["worker"].memory == 8 * 1024**3
@@ -1349,7 +1382,7 @@ def test_shared_capacity_charges_only_possible_pending_placements(shared_capacit
         "spec": {"containers": [{"name": "batch", "resources": {"requests": {"cpu": "4", "memory": "4Gi"}}}],
                  "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "data"}}],
                  "tolerations": [{"key": "exomem.io/shared-profile", "value": "test"}], **placement}}, "V1Pod")
-    client._core.list_pod_for_all_namespaces = lambda: NS(items=[pod])
+    client._core.list_pod_for_all_namespaces = lambda **kwargs: NS(items=[pod], metadata=None)
     observation = client.capacity_inputs(csi_driver="csi.hetzner.cloud", shared_policy=policy)
     assert bool(observation.pods) is eligible
     assert bool(observation.attachments) is eligible
@@ -1367,7 +1400,7 @@ def test_shared_pending_reservations_respect_noexecute_taints(shared_capacity_cl
         containers=[k8s.V1Container(name="batch")],
         volumes=[k8s.V1Volume(name="data", persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(claim_name="data"))],
         tolerations=[k8s.V1Toleration(operator="Exists", effect=None if tolerated else "NoSchedule")]))
-    client._core.list_pod_for_all_namespaces = lambda: NS(items=[pod])
+    client._core.list_pod_for_all_namespaces = lambda **kwargs: NS(items=[pod], metadata=None)
     observation = client.capacity_inputs(csi_driver="csi.hetzner.cloud", shared_policy=policy)
     assert bool(observation.pods) is tolerated
     assert bool(observation.attachments) is tolerated

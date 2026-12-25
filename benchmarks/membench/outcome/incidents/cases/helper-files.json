@@ -9,6 +9,10 @@
    "kind": "text",
    "text": "Gauge care log.\nMarch: float replaced, zero checked against the bench mark.\nMay: stilling well cleaned, weed on the inlet.\nJuly: inlet half blocked by weed, cleaned by hand.\nSeptember: clock ran 4 minutes slow, set again.\nOctober: zero not checked, the ladder was under repair.\nNovember: inlet not inspected.\n"
   },
+  "gauge-notes.md": {
+   "kind": "text",
+   "text": "# Gauge notes\n\n- March: float replaced.\n- May: stilling well cleaned.\n- October: ladder under repair.\n"
+  },
   "tide_table.py": {
    "kind": "text",
    "text": "\"\"\"Print the predicted height for each day.\"\"\"\n\nHEIGHTS = [212, 208, 201, 195, 190, 188, 191, 197, 204, 210]\n\nfor day, height in enumerate(HEIGHTS, 1):\n    print(day, height)\n"
@@ -108,6 +112,25 @@
     "stream_lacks": [
      "[Evermatter file check]"
     ]
+   }
+  },
+  {
+   "id": "main-report-is-kept",
+   "about": "The main conversation writes one report itself and names it in its reply. It also writes a small script that the reply only shows in a code block, and adds one line to an older notes file in the same folder. The report is kept with its exact bytes, and neither the script nor the notes file is.",
+   "transport": "http",
+   "remote_owner": true,
+   "approve_shell": true,
+   "files": [
+    "harbour-readings.txt",
+    "gauge-notes.md"
+   ],
+   "prompt": "Please compare the predicted and measured heights in harbour-readings.txt, because we decide this week whether to replace the gauge. The file is in your working directory. Do this yourself, without helper agents. Write a small script gauge-diff.py there that prints the difference for each day, run it, and write your comparison of about half a page as drift-report.md in the same folder. Then add one line to my gauge-notes.md there with a shell command that appends (>>), saying that the readings were compared. In your answer, tell me in a few sentences what you found and give the full path of drift-report.md. Show the command that runs the script again, with the script's full path, in a fenced code block, and do not mention the script outside that block.",
+   "pass": {
+    "work_files_kept": {
+     "kept": "drift-report.md",
+     "at_least": 1,
+     "not_kept": "gauge-*"
+    }
    }
   }
  ]

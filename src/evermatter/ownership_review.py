@@ -179,6 +179,9 @@ def plan_question(vault_root: Path, steps: list[Mapping[str, Any]]) -> dict[str,
     for step in steps:
         args = step.get("args") or {}
         kind = step.get("kind")
+        # A step that this caller may not read whole shows no arguments.
+        if not isinstance(args, Mapping):
+            continue
         if kind == "create-note":
             note_type = args.get("note_type")
             project = project_key(args)

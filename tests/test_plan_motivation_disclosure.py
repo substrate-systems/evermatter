@@ -579,7 +579,8 @@ def test_the_budget_verdict_does_not_move_with_hidden_state(tmp_path: Path) -> N
 
     assert present == absent
     assert present["motivation_consulted"] == 1
-    assert present["motivation_truncated"] is True
+    # The rows show this caller the marker for the hidden reference, whether its page exists or not, so it costs nothing.
+    assert present["motivation_truncated"] is False
 
 
 def test_an_excluded_page_is_equally_invisible_to_the_whole_response(

@@ -157,7 +157,7 @@ def preflight(env: Mapping[str, str], *, timeout: float = PREFLIGHT_TIMEOUT_SECO
     """
     try:
         process = subprocess.Popen(  # noqa: S603 - fixed interpreter and fixed program
-            [sys.executable, "-c", _PREFLIGHT_CODE],
+            [sys.executable, "-P", "-c", _PREFLIGHT_CODE],
             env=dict(env),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
