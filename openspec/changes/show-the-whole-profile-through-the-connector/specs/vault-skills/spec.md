@@ -37,3 +37,17 @@ Without room for the catalogue, a compact connector reply SHALL keep in `turn_it
 
 - **WHEN** a skill lies in a folder that the owner set to `excluded`, and any caller, the owner too, sends a default recall
 - **THEN** the reply neither names nor counts it
+
+## ADDED Requirements
+
+### Requirement: The note about a late skills list follows what the caller may see
+
+The note that the list of skills may be behind SHALL count only skill pages that the caller may see outside the `excluded` folders. When the release rules cannot decide a page for a restricted caller, a deleted page included, that page SHALL NOT count.
+
+#### Scenario: A withheld skill was just written
+- **WHEN** a skill page that a restricted caller may not see waits to enter the list
+- **THEN** the caller's reply equals the reply without that page, and the owner's reply has the note
+
+#### Scenario: A skill in a closed folder was just written
+- **WHEN** a skill page in an `excluded` folder waits to enter the list
+- **THEN** no reply has the note for it, the owner's included

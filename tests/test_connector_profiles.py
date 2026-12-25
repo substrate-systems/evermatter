@@ -36,6 +36,7 @@ from evermatter import (
     activation_conventions,
     command_surface,
     commands,
+    context_catalogue,
     disk_report,
     recall_fit,
     recall_summary,
@@ -45,6 +46,7 @@ from evermatter import (
     write_intake_notice,
 )
 from evermatter.governance import principal
+from evermatter.vault_store import read as vault_read
 from evermatter.writer_lease import invoke_command
 
 SETTING = "connector_profiles_max_chars"
@@ -271,6 +273,62 @@ def test_a_skill_in_a_closed_folder_is_neither_named_nor_counted(
 
     assert before["skills"]["names"] and "full" not in before["skills"]["note"]
     assert connector(GAMES_TURN, who=who)["skills"] == before["skills"]
+
+
+def _waits_on(monkeypatch: pytest.MonkeyPatch, source: str, path: str) -> None:
+    """The write of `path` waits: in the catalogue's own list, on a fold of this process, or in the store's queue."""
+    if source == "pending":
+        real = context_catalogue.ContextCatalogue.pending
+        monkeypatch.setattr(context_catalogue.ContextCatalogue, "pending",
+                            lambda self: real(self) | {path: context_catalogue.PENDING_DEFERRED})
+    elif source == "fold":
+        monkeypatch.setattr(context_catalogue, "skill_rows_unconfirmed", lambda root: frozenset({path}))
+    else:
+        monkeypatch.setattr(vault_read, "request_held_back_files", lambda root, name: frozenset({path}))
+
+
+@pytest.mark.parametrize("source", ("pending", "fold", "queue"))
+@pytest.mark.parametrize("gone", (False, True), ids=("written", "deleted"))
+def test_a_restricted_caller_never_learns_that_a_withheld_skill_was_just_written(
+    profiles_vault: Path, connector, monkeypatch: pytest.MonkeyPatch, source: str, gone: bool,
+) -> None:
+    for n in range(3):
+        _skill_page(profiles_vault, f"shelf-check-{n:02}")
+    hidden = f"{KB}/Notes/Skills/divorce-papers-review/SKILL.md"
+    _skill_page(profiles_vault, "divorce-papers-review")
+    _withhold(profiles_vault, hidden, ceiling=0)
+    if gone:
+        (profiles_vault / hidden).unlink()
+    _refresh(profiles_vault)
+    before = connector(GAMES_TURN, who=_external())
+
+    _waits_on(monkeypatch, source, hidden)
+
+    after = connector(GAMES_TURN, who=_external())
+    assert before["skills"] and _alike(after) == _alike(before)
+    assert "may be behind" not in json.dumps(after)
+    assert "may be behind" in connector(GAMES_TURN)["skills"]["note"]
+
+
+@pytest.mark.parametrize("source", ("pending", "fold", "queue"))
+@pytest.mark.parametrize("restricted", (False, True), ids=("owner", "restricted"))
+def test_a_skill_just_written_is_noted_unless_its_folder_is_closed(
+    profiles_vault: Path, connector, monkeypatch: pytest.MonkeyPatch, source: str, restricted: bool,
+) -> None:
+    who = _external() if restricted else None
+    _write(profiles_vault, f"{KB}/_access.yaml", "excluded:\n  - Notes/Closed\n")
+    _skill_page(profiles_vault, "shelf-check")
+    closed = f"{KB}/Notes/Closed/divorce-papers-review/SKILL.md"
+    _write(profiles_vault, closed, "---\nname: divorce-papers-review\ndescription: Reads the drafts.\n---\n\nThe steps.\n")
+    _refresh(profiles_vault)
+    before = connector(GAMES_TURN, who=who)["skills"]
+
+    with monkeypatch.context() as patch:
+        _waits_on(patch, source, closed)
+        assert connector(GAMES_TURN, who=who)["skills"] == before
+    _waits_on(monkeypatch, source, f"{KB}/Notes/Skills/shelf-check/SKILL.md")
+
+    assert "may be behind" in connector(GAMES_TURN, who=who)["skills"]["note"]
 
 
 @pytest.mark.parametrize("restricted", (False, True), ids=("owner", "restricted"))

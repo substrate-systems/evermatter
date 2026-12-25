@@ -154,8 +154,23 @@ def _records_manifest_paths(root: Path) -> list[str]:
 
 def _visible(root: Path, caller: Any, entries: Collection[Any], pending: Collection[str]) -> list[Any]:
     """The entries whose page is current in the catalogue, outside the `excluded` folders and visible to the caller."""
-    shown = access.outside_excluded(root, caller.sees) or caller.sees
+    shown = _shown(root, caller)
     return [entry for entry in entries if entry.path and entry.path not in pending and shown(entry.path)]
+
+
+def _shown(root: Path, caller: Any) -> Callable[[str], bool]:
+    """Whether a path is a page for this caller: what it may see, outside the `excluded` folders."""
+    return access.outside_excluded(root, caller.sees) or caller.sees
+
+
+def waits_on_skill(root: Path, caller: Any, waiting: Collection[str]) -> bool:
+    """Whether a skill page that this caller may see is among `waiting`, the pages whose rows may trail the vault.
+
+    A page that the caller may not see changes nothing, or the note would tell it that a hidden skill was just written.
+    The decision reads the page as it stands, so one that is gone or unreadable is no page for a restricted caller.
+    """
+    skills = [path for path in waiting if vault_skills.names_skill_file(path)]
+    return bool(skills) and any(map(_shown(root, caller), skills))
 
 
 def _standing(catalogue: Any, entries: Sequence[Any]) -> tuple[list[Any], int]:
@@ -306,7 +321,7 @@ def compile_listing(
         pending = set(catalogue.pending())
         # A skill page still owed to the catalogue (an upgrade's re-fold, a deferred or interrupted fold) is not in
         # the rows: listing the rest as `ready` would say that skill does not exist.
-        behind = behind or any(vault_skills.names_skill_file(path) for path in pending)
+        behind = behind or waits_on_skill(root, caller, pending)
         skills = live_skills(caller, catalogue, pending)
         collections, unread = _standing(
             catalogue, _visible(root, caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)

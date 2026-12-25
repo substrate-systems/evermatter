@@ -1934,18 +1934,20 @@ def activation_packet(
         )
 
 
-def _skill_rows_behind(root: Path) -> bool:
-    """Whether the catalogue's skill rows may not show a skill write that committed before this request.
+def _skill_rows_behind(root: Path, caller: CallerView) -> bool:
+    """Whether the catalogue's skill rows may not show a skill write that committed before this request and that the
+    caller may see.
 
     A skill page whose fold failed or waits marks the vault (`context_catalogue.skill_rows_unconfirmed`); in store mode,
-    the request may also have stopped waiting for the derivation of an earlier skill write (`read.request_held_back_file`).
+    the request may also have stopped waiting for the derivation of an earlier skill write (`read.request_held_back_files`).
     Lag on other pages does not count: a `behind` block is never `unchanged`, so it would resend the whole listing.
     """
     from .vault_store import read as store_read
 
-    return context_catalogue.skill_rows_unconfirmed(root) or store_read.request_held_back_file(
-        root, vault_skills.SKILL_FILE
-    )
+    return skills_context.waits_on_skill(root, caller, (
+        *context_catalogue.skill_rows_unconfirmed(root),
+        *store_read.request_held_back_files(root, vault_skills.SKILL_FILE),
+    ))
 
 
 def _activation_packet(
@@ -2074,7 +2076,7 @@ def _activation_packet(
                     try:
                         skills_listing = skills_context.compile_listing(
                             root, caller, native=native_skills, known_generation=known_skills, catalogue=catalogue,
-                            behind=_skill_rows_behind(root),
+                            behind=_skill_rows_behind(root, caller),
                         )
                     except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                         log.warning("skills unavailable", exc_info=True)

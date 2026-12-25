@@ -877,15 +877,15 @@ def rows_lag(vault_root: Path, paths: Collection[str]) -> bool:
         return bool(derivation.pending_paths(view.connection, list(paths)))
 
 
-def request_held_back_file(vault_root: Path, file_name: str) -> bool:
-    """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
-    left behind (``request_held_back``), so that page's rows may not show it yet."""
+def request_held_back_files(vault_root: Path, file_name: str) -> frozenset[str]:
+    """The pages named ``file_name`` among the writes that this request left behind when it stopped waiting for
+    derivation (``request_held_back``), so those pages' rows may not show them yet."""
     from . import derivation
 
     scope = _REQUEST.get()
     if scope is None or not scope.held_back or scope.root != _as_path(vault_root):
-        return False
-    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name)
+        return frozenset()
+    return derivation.held_back_files(scope.view.connection, scope.view.revision, file_name)
 
 
 def require_link_rows(conn: Connection) -> None:

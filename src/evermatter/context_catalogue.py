@@ -2541,14 +2541,14 @@ def _settle_behind(vault_root: Path, rels: Iterable[str] | None, started: int, p
             del _BEHIND[key]
 
 
-def skill_rows_unconfirmed(vault_root: Path) -> bool:
-    """Whether a skill page written in this process waits on a fold, so the stored rows may not show it yet.
+def skill_rows_unconfirmed(vault_root: Path) -> frozenset[str]:
+    """The skill pages written in this process that wait on a fold, so the stored rows may not show them yet.
 
     A marked vault also schedules the background whole fold in a managed runtime, which clears the mark: a recall
     that only serves stored rows would otherwise report the lag until the next write moved the vault.
     """
     with _BEHIND_LOCK:
-        marked = bool(_BEHIND.get(Path(vault_root).absolute()))
+        marked = frozenset(_BEHIND.get(Path(vault_root).absolute()) or ())
     if marked and _managed():
         _schedule(Path(vault_root), "", "skill_rows_behind")
     return marked
