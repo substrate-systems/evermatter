@@ -76,6 +76,7 @@ from .vault import (
     ContentHashMismatchError,
     PlannedWrite,
     batch_atomic_write,
+    excluded_path,
     is_import_id,
     kb_root,
     parse_frontmatter,

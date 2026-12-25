@@ -205,7 +205,7 @@ The gate needs the census of the vault's files for an answer that holds a refere
 - For a restricted caller the window budget counts only the unfiled files that they may see, so the figure can differ from the real room. The cell checks the free space again before it unpacks and before it files.
 - An import that a restricted caller finished keeps the counts that this caller could see. An owner who reads it later reads that it can leave files out; the listing of all imports counts every file.
 - An import run that another caller began shows a restricted caller the counts that it was scanned with, and no name, size or text.
-- A restricted caller does not see a kept revision from before a page moved, or of a folded recap, because the revision holds a path that no file has now.
+- A kept revision from before a page moved shows the path that the page had then, also when another page has that path now. It is left out when a rule or the access file hides that path from the caller.
 - A writer that files a page with the id of a withheld page is refused, because two pages with one id would break the links to both. The refusal gives no name or path, and it tells that a page with that id exists. This is older than this change, and the same for a rule and for `_access.yaml`.
 - An answer can repeat a writer's own row or mapping in a place that this change does not know, such as the row inside a curation plan that the caller proposes. A path there, under a field named `path` or another name that Evermatter uses for paths, is left out with the mapping that holds it when a withheld file has it, and printed or marked when none has.
 
