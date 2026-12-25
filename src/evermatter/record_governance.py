@@ -1555,10 +1555,16 @@ class _LinkProjector:
         return self.retired_links(target)
 
     def _memory_target(self, identity: str) -> str | None:
-        """The one page this reader may see holding `identity`, else None."""
+        """The one page this reader may see holding `identity`, or into which its page was merged, else None."""
+        found = self._memory_holders(identity)
+        if found is not None and not found:
+            found = tuple(filter(self._visible, memory_refs.merged_owners(self.root, [identity])[identity]))
+        return found[0] if found is not None and len(found) == 1 else None
+
+    def _memory_holders(self, identity: str) -> tuple[str, ...] | None:
+        """The pages this reader may see that hold `identity`, or None when a pending page may hold it."""
         if self.owners_of is None:
-            matches = self.memory_targets.get(identity, ())
-            return matches[0] if len(matches) == 1 else None
+            return tuple(self.memory_targets.get(identity, ()))
         owners = self.owners_of(identity)
         if owners is None:
             return None
@@ -1575,7 +1581,7 @@ class _LinkProjector:
                     path for path in visible
                     if memory_refs.read_reference_owner(self.root, self.root / path) == identity
                 )
-        return visible[0] if len(visible) == 1 else None
+        return visible
 
     def _walk_candidate_index(self) -> bool:
         # Lazy: `semantic_contract` imports a module that imports this one.

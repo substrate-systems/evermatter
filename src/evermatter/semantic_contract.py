@@ -1421,6 +1421,7 @@ class SemanticCorpusContext:
         only these attributes of a `vault.WikilinkResolver`.
         """
         return _WikilinkResolverView(
+            vault_root=self.vault_root,
             full_paths=self.resolver_full_paths,
             kb_stripped=self.resolver_kb_stripped,
             stems=self.resolver_stems,
@@ -2597,7 +2598,7 @@ def resolve_corpus_wikilinks(
         def claimants(key: str) -> Iterable[str]:
             return claims.get(key, ())
 
-    resolver = context.link_resolver() if slashed else None
+    resolver = context.link_resolver()
     for raw in slashed:
         prior = vault.prior_path_pages(
             context.vault_root, raw, resolver, visible=visible if bound_claims is not None else None, claimants=claimants,
@@ -2618,7 +2619,7 @@ def resolve_corpus_wikilinks(
                     resolved[raw] = ReferenceWikilinkResolution("unavailable")
     return {
         raw: resolved[raw] if raw in resolved else _resolve_reference_wikilink_from_context(
-            context, raw, visible, retired=retired,
+            context, raw, visible, retired=retired, resolver=resolver,
         )
         for raw in targets
     }
@@ -2630,6 +2631,7 @@ def _resolve_reference_wikilink_from_context(
     visible: Callable[[str], bool] | None = None,
     *,
     retired: Collection[str] | None = None,
+    resolver: _WikilinkResolverView | None = None,
 ) -> ReferenceWikilinkResolution:
     """Resolve against immutable context maps, preserving union ambiguity for bare names.
 
@@ -2638,7 +2640,7 @@ def _resolve_reference_wikilink_from_context(
     this copy's own rule: its stem and title matches are one set, so a page whose file name
     is the name and another whose title is the name make the link ambiguous. A relation's
     end must name one page, and `normalize_wikilink`'s stem-first answer could pick the
-    wrong one silently.
+    wrong one silently. A page that was merged counts in both, for the page it was merged into.
     A link that no stage resolves takes the writer's last step (`_obsidian_reference`).
 
     `visible` restricts every match to the pages it admits (a writer's own
@@ -2654,50 +2656,28 @@ def _resolve_reference_wikilink_from_context(
             return resolve_corpus_wikilinks(context, (raw_target,), visible)[raw_target]
         if cleaned in retired:
             return ReferenceWikilinkResolution("retired")
-        key = vault.title_key(cleaned)
-        matches = vault.wikilink_candidates(
-            context.resolver_candidates_by_key, context.resolver_titles.get(key, ()), title_key=key, visible=visible,
+        stages = [("title", vault.title_key(cleaned))]
+    resolver = resolver or context.link_resolver()
+    found = {
+        candidate.path
+        for axis, key in stages
+        if axis != "path"  # a bare name's path keys name the same files its stem does
+        for candidate in vault.stage_candidates(
+            resolver, context.vault_root, resolver.full_paths.__contains__, axis, key, visible=visible
         )
-        if len(matches) > 1:
-            return ReferenceWikilinkResolution("ambiguous")
-        if matches:
-            return ReferenceWikilinkResolution("resolved", matches[0].path)
-        return _obsidian_reference(context, cleaned, visible)
-
-    found: set[str] = set()
-    for axis, key in stages:
-        if axis == "path":
-            continue  # a bare name's path keys name the same files its stem does
-        keys = (
-            context.resolver_stems.get(key, ())
-            if axis == "stem"
-            else context.resolver_titles.get(key, ())
-        )
-        found.update(
-            candidate.path for candidate in vault.wikilink_candidates(
-                context.resolver_candidates_by_key, keys,
-                title_key=key if axis == "title" else None, visible=visible,
-            )
-        )
+    }
     if len(found) > 1:
         return ReferenceWikilinkResolution("ambiguous")
     if not found:
-        return _obsidian_reference(context, cleaned, visible)
+        return _obsidian_reference(resolver, cleaned, visible)
     return ReferenceWikilinkResolution("resolved", next(iter(found)))
 
 
 def _obsidian_reference(
-    context: SemanticCorpusContext, cleaned: str, visible: Callable[[str], bool] | None
+    resolver: _WikilinkResolverView, cleaned: str, visible: Callable[[str], bool] | None
 ) -> ReferenceWikilinkResolution:
     """Step 6 of the resolver's order for a link that no earlier step resolved: the writer's last step."""
-    found = vault.obsidian_candidate(
-        _obsidian_rule(
-            context.obsidian_rule, context.resolver_candidates_by_key, context.resolver_link_index
-        ),
-        context.resolver_candidates_by_key,
-        cleaned,
-        visible=visible,
-    )
+    found = resolver.obsidian_match(cleaned, visible=visible)
     if found is None:
         return ReferenceWikilinkResolution("unresolved")
     return ReferenceWikilinkResolution("resolved", found.path)
@@ -3180,6 +3160,7 @@ def _link_snapshot(
 ) -> LinkSnapshot:
     return LinkSnapshot(
         _WikilinkResolverView(
+            vault_root=context.vault_root,
             full_paths=context.resolver_full_paths,
             kb_stripped=context.resolver_kb_stripped,
             stems=context.resolver_stems,
@@ -5901,6 +5882,7 @@ def build_corpus_context_with_census(
             if patched is not None:
                 return patched
         resolver = _WikilinkResolverView(
+            vault_root=context.vault_root,
             full_paths=context.resolver_full_paths,
             kb_stripped=context.resolver_kb_stripped,
             stems=context.resolver_stems,
@@ -7001,6 +6983,7 @@ def _context_with_page_delta(
     if resolver_source is not None:
         entries = resolver_source.resolver_entries
         resolver: Any = _WikilinkResolverView(
+            vault_root=base.vault_root,
             full_paths=resolver_source.resolver_full_paths,
             kb_stripped=resolver_source.resolver_kb_stripped,
             stems=resolver_source.resolver_stems,
@@ -7032,6 +7015,7 @@ def _context_with_page_delta(
     else:
         entries = base.resolver_entries
         resolver = _WikilinkResolverView(
+            vault_root=base.vault_root,
             full_paths=base.resolver_full_paths,
             kb_stripped=base.resolver_kb_stripped,
             stems=base.resolver_stems,
@@ -7806,6 +7790,7 @@ def qualify_connectivity(
 class _WikilinkResolverView:
     """Read-only resolver attributes already snapshotted on the corpus."""
 
+    vault_root: Path
     full_paths: frozenset[str]
     kb_stripped: frozenset[str]
     stems: Mapping[str, tuple[str, ...]]
@@ -7819,6 +7804,18 @@ class _WikilinkResolverView:
     bound_claims: Any = None
     #: The folder check kept for these maps (`vault.resolver_path_check`); they never change.
     folder_memo: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    #: The claims `prior_claims` read for a corpus that binds none.
+    claims_cache: list = field(default_factory=list, repr=False, compare=False)
+
+    def prior_claims(self) -> Any:
+        """The claims to ask first about a name, as `vault.WikilinkResolver.prior_claims` keeps them beside its maps."""
+        from . import prior_claims
+
+        if self.bound_claims is not None:
+            return self.bound_claims
+        if not self.claims_cache:
+            self.claims_cache.append(prior_claims.current(self.vault_root))
+        return self.claims_cache[0]
 
     def obsidian_match(
         self, page: str, *, visible: Callable[[str], bool] | None = None
@@ -7829,6 +7826,7 @@ class _WikilinkResolverView:
             self.candidates_by_key,
             page,
             visible=visible,
+            claims=self.prior_claims(),
         )
 
 

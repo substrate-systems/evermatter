@@ -523,16 +523,18 @@ class _Derivation:
     def _replace_priors(self, rel: str, raw: bytes | None) -> None:
         if self.priors:
             before = {
-                row[0]
+                (row[0], row[1])
                 for row in self.tx.execute(
-                    "SELECT prior_path FROM prior_paths WHERE path = ?", (rel,)
+                    "SELECT prior_path, prior_stem FROM prior_paths WHERE path = ?", (rel,)
                 ).fetchall()
             }
             rows = () if raw is None else memory_refs.prior_path_rows(rel, raw, self.relayout())
             memory_refs.replace_prior_rows(self.tx, rel, rows)
-            after = {row[0] for row in rows}
+            after = {(row[0], row[2]) for row in rows}
             if before or after:
-                self.prior_names[rel] = before | after
+                self.prior_names[rel] = {
+                    name for prior, stem in before | after for name in memory_refs.claimed_names(prior, stem)
+                }
             if before != after:
                 self.prior_changed.add(rel)
 

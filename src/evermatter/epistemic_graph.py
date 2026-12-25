@@ -52,6 +52,7 @@ from . import (
     mutation_lock,
     name_mentions,
     note_types,
+    prior_claims,
     project_membership,
     recall_policy,
     relation_registry,
@@ -2813,6 +2814,12 @@ def _dependency_changed_keys(
             if title:
                 keys.update((title, title.casefold()))
     return keys
+
+
+def _with_claimed_names(rels: set[str], resolver: vault_module.WikilinkResolver) -> set[str]:
+    """`rels` with the paths that those pages left and the names of the pages merged into them: links by those
+    lead to `rels` too."""
+    return rels | prior_claims.current(resolver.vault_root).names_of(rels)
 
 
 def dependency_keys_for_page(path: str, title: str | None) -> set[str]:
@@ -8948,7 +8955,8 @@ class EpistemicGraphIndex:
         pages re-derive whenever `rels` changed, even when no title or existence
         moved.
         """
-        sources = cls._dependency_sources_for_keys(conn, _dependency_changed_keys(rels, resolver))
+        names = _with_claimed_names(rels, resolver)
+        sources = cls._dependency_sources_for_keys(conn, _dependency_changed_keys(names, resolver))
         return _fragment_link_sources(sources) - rels
 
     def _queue_graph_repair(
@@ -10279,7 +10287,7 @@ class EpistemicGraphIndex:
                     (_file_key(rel), relation_registry.NAME_MENTION_ORIGIN),
                 )
             )
-        keys = _dependency_changed_keys(moved, resolver) | {
+        keys = _dependency_changed_keys(_with_claimed_names(moved, resolver), resolver) | {
             title for rel, title in old_titles.items() if rel in moved
         }
         affected.update(
@@ -17978,9 +17986,10 @@ def _homonym_paths(
     ) == (publication, prefix):
         return cached.paths
     groups: dict[str, frozenset[str]] = {}
-    for name in resolver.full_paths | resolver.stems.keys() | resolver.titles.keys():
+    claims = prior_claims.current(vault_root)
+    for name in resolver.full_paths | resolver.stems.keys() | resolver.titles.keys() | claims.merged_names():
         check()
-        candidates = _link_candidates_for_key(resolver, name)
+        candidates = _link_candidates_for_key(resolver, name, claims)
         if len(candidates) > 1:
             groups[name] = frozenset(candidates)
     homonyms = frozenset().union(*groups.values())
@@ -18021,6 +18030,7 @@ def homonyms_across_patch(
         yield
         return
     rels = list(rels)
+    touched = set(rels)
     # A body that fails leaves no entry, so no reader keeps groups of half-patched maps.
     _HOMONYM_PATHS.pop(key, None)
     if memo.names_by_title is None:
@@ -18031,12 +18041,15 @@ def homonyms_across_patch(
     after_names, after_titles = _names_a_patch_reaches(resolver, rels)
     titles |= after_titles
     names |= after_names | titles
+    # A page that a merge or its undo changed gains or loses the merged page's names, which no map holds.
+    claims = prior_claims.current(vault_root)
+    names |= claims.merged_names() | {name for name, group in memo.groups.items() if not touched.isdisjoint(group)}
     for title in titles:
         filed = by_title.get(title, ())
         names.update((filed,) if isinstance(filed, str) else filed)
     for name in names:
         held = name in resolver.full_paths or name in resolver.stems or name in resolver.titles
-        candidates = _link_candidates_for_key(resolver, name) if held else set()
+        candidates = _link_candidates_for_key(resolver, name, claims)
         if len(candidates) > 1:
             memo.groups[name] = frozenset(candidates)
         else:
@@ -18096,11 +18109,17 @@ def _names_a_patch_reaches(
     return names, titles
 
 
-def _link_candidates_for_key(resolver: vault_module.WikilinkResolver, cleaned: str) -> set[str]:
-    """Read a normalized resolver key without consuming its extension or link syntax again."""
+def _link_candidates_for_key(
+    resolver: vault_module.WikilinkResolver, cleaned: str, claims: prior_claims.PriorClaims,
+) -> set[str]:
+    """Read a normalized resolver key without consuming its extension or link syntax again.
+
+    A page that was merged counts for the page that it was merged into, as `normalize_wikilink` counts it.
+    """
     if not cleaned:
         return set()
     found: set[str] = set()
+    merged: set[str] = set()
     # The resolver's own lookup stages, so a name reads the maps that `normalize_wikilink` reads.
     for axis, key in vault_module.wikilink_key_stages(cleaned):
         if axis == "path":
@@ -18108,7 +18127,8 @@ def _link_candidates_for_key(resolver: vault_module.WikilinkResolver, cleaned: s
                 found.add(key)
         else:
             found.update((resolver.stems if axis == "stem" else resolver.titles).get(key, ()))
-    return {f"{candidate}.md" for candidate in found}
+            merged.update(claims.merged_named(axis, key))
+    return {f"{candidate}.md" for candidate in found} | merged
 
 
 class GraphView:
@@ -18959,9 +18979,9 @@ class GraphView:
             from .governance import trusted_views
 
             prior_paths = trusted_views.source(self.conn, "prior_paths")
-            names = {path, *(prior for (prior,) in self.conn.execute(
-                f"SELECT prior_path FROM {prior_paths} WHERE path = ?", (path,),  # noqa: S608
-            ))}
+            names = {path, *(name for prior, stem in self.conn.execute(
+                f"SELECT prior_path, prior_stem FROM {prior_paths} WHERE path = ?", (path,),  # noqa: S608
+            ) for name in memory_refs.claimed_names(prior, stem))}
             keys = sorted(_dependency_changed_keys(names, shared))
             # An existence proof can stop in either indexed branch. A page needs both in order.
             combine = " UNION " if ordered else " UNION ALL "
@@ -19395,7 +19415,7 @@ class GraphView:
             self._check()
             if not allowed:
                 withheld.add(path)
-        return _dependency_changed_keys(withheld, resolver)
+        return _dependency_changed_keys(_with_claimed_names(withheld, resolver), resolver)
 
     def changed_sources(self) -> set[str]:
         """Every visible page whose links can resolve differently because of a withheld name."""
@@ -19414,7 +19434,8 @@ class GraphView:
         """Visible pages whose links to `rel_path`'s names resolve differently here."""
         if self.keep is None:
             return set()
-        keys = _dependency_changed_keys({rel_path}, self._shared_resolver())
+        resolver = self._shared_resolver()
+        keys = _dependency_changed_keys(_with_claimed_names({rel_path}, resolver), resolver)
         found = set()
         for source, raw_target in EpistemicGraphIndex._dependency_sources_for_keys(self.conn, keys):
             self._check()

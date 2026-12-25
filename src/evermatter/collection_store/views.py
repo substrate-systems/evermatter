@@ -1219,7 +1219,7 @@ def presentation_identity(operation, raw):
     """
     known = operation._presentation_identities
     if raw not in known:
-        known[raw] = memory_refs.resolve_identifier_read_only(operation.root, raw)
+        known[raw] = memory_refs.resolve_identifier_read_only(operation.root, raw, stored=True)
     return known[raw]
 
 

@@ -3418,9 +3418,10 @@ def resolve_visible_identifier(
             f"memory id {memory_id} appears in {len(visible)} pages",
         )
     if not visible:
-        raise memory_refs.ReferenceError(
-            "REFERENCE_NOT_FOUND", f"memory id not found: {memory_id}"
-        )
+        return memory_refs.merged_owner(vault_root, memory_id, _visible_candidates(
+            vault_root, memory_refs.merged_owners(vault_root, (memory_id,))[memory_id],
+            principal=principal, purpose=purpose,
+        ))
     return visible[0]
 
 
@@ -3676,7 +3677,7 @@ def visible_memory_ref_paths(
     vault_root: Path, values: Iterable[str], *,
     principal: RequestPrincipal | None = None, purpose: str | None = None,
     _optional: Literal[False] = False,
-    _prepared_owners: memory_refs._ReferenceOwners | None = None,
+    _prepared_owners: memory_refs._ReferenceOwners | None = None, stored: bool = False,
 ) -> dict[str, str]: ...
 
 
@@ -3685,7 +3686,7 @@ def visible_memory_ref_paths(
     vault_root: Path, values: Iterable[str], *,
     principal: RequestPrincipal | None = None, purpose: str | None = None,
     _optional: bool,
-    _prepared_owners: memory_refs._ReferenceOwners | None = None,
+    _prepared_owners: memory_refs._ReferenceOwners | None = None, stored: bool = False,
 ) -> dict[str, str] | None: ...
 
 
@@ -3697,6 +3698,7 @@ def visible_memory_ref_paths(
     purpose: str | None = None,
     _optional: bool = False,
     _prepared_owners: memory_refs._ReferenceOwners | None = None,
+    stored: bool = False,
 ) -> dict[str, str] | None:
     """`visible_memory_refs` with the one visible page each ref names, from the
     same single scan: `{ref: vault-relative path}`.
@@ -3707,6 +3709,9 @@ def visible_memory_ref_paths(
     A caller supplying private prepared owners must hold its commit guard and
     validate its preparation seal before and after this fresh admission.
     This helper checks root and identifier coverage, not preparation freshness.
+
+    The id of a page that was merged names the page it was merged into, in a read
+    and for refs that a `stored` text holds; a write drops it (`memory_refs.merged_owner`).
     """
     wanted = {
         value: memory_id
@@ -3736,10 +3741,17 @@ def visible_memory_ref_paths(
         )
     if found is None:
         return None
+    from .. import writer_lease
     from ..vault_store import mode as store_mode
     from ..vault_store import read as store_read
 
-    paths = tuple(dict.fromkeys(path for memory_id in wanted.values() for path in found.get(memory_id, ())))
+    # Read for every ref, so the work does not show which of them a page holds or claims.
+    merged = memory_refs.merged_owners(
+        vault_root, wanted.values() if stored or writer_lease.invocation_reads() else (),
+    )
+    paths = tuple(dict.fromkeys(
+        path for memory_id in wanted.values() for path in (*found.get(memory_id, ()), *merged.get(memory_id, ()))
+    ))
     with store_read.request_snapshot(vault_root), ExitStack() as reads, deciding(paths):
         if store_mode.store_mode_for_reads(vault_root):
             snapshot = reads.enter_context(store_read.snapshot(vault_root))
@@ -3747,12 +3759,15 @@ def visible_memory_ref_paths(
             reads.enter_context(snapshot.prefetch(paths))
         out: dict[str, str] = {}
         for value, memory_id in wanted.items():
-            visible = _visible_candidates(
-                Path(vault_root),
-                found.get(memory_id, ()),
-                principal=principal,
-                purpose=purpose,
-            )
+            for candidates in (found, merged):
+                visible = _visible_candidates(
+                    Path(vault_root),
+                    candidates.get(memory_id, ()),
+                    principal=principal,
+                    purpose=purpose,
+                )
+                if visible:
+                    break
             if len(visible) == 1:
                 out[value] = visible[0]
         return out
@@ -3860,8 +3875,9 @@ def release_display_metadata(
     with store_read.request_snapshot(root), ExitStack() as reads:
         parents = {value: value.split("#", 1)[0] for value in references
                    if memory_refs.parse_memory_ref(value.split("#", 1)[0]) is not None}
-        visible = (visible_memory_ref_paths(root, parents.values(), principal=who, purpose=purpose, _optional=True) or {}
-                   if parents else {})
+        visible = (visible_memory_ref_paths(
+            root, parents.values(), principal=who, purpose=purpose, _optional=True, stored=True,
+        ) or {} if parents else {})
         readings = {value: _interpretations_for(value) for value in references if value not in parents}
         paths = {path for values in readings.values() for path in values} | set(visible.values())
         if store_mode.store_mode_for_reads(root):
@@ -5888,7 +5904,7 @@ def guard_working_set(
     }
     origin_paths = visible_memory_ref_paths(
         vault_root, pointer_origins, principal=who, purpose=purpose,
-        _optional=not bool(guarded.get("abstained")),
+        _optional=not bool(guarded.get("abstained")), stored=True,
     )
     hidden_pointer_origins = pointer_origins - (origin_paths or {}).keys()
     for section in ("pointers", "ambiguity", "current_state", "missing"):
@@ -11116,6 +11132,9 @@ class _ArtifactReferenceGate:
         for memory_id, path in self._stored_collections(memory_ids):
             if (paths := owners.get(memory_id, ())) is not None and path not in paths:
                 owners[memory_id] = tuple(sorted((*paths, path)))
+        for memory_id, kept in memory_refs.merged_owners(self.vault_root, memory_ids).items():
+            if owners.get(memory_id) == ():
+                owners[memory_id] = kept
         return owners
 
     def _stored_collections(self, memory_ids: tuple[str, ...]) -> list[tuple[str, str]]:

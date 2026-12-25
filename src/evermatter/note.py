@@ -1786,9 +1786,10 @@ def _normalize_sources(
                     cleaned,
                 ).removesuffix(".md")
                 warning = None
-            except memory_refs.ReferenceError:
+            except memory_refs.ReferenceError as error:
                 canonical = cleaned
-                warning = "stable source reference is unavailable"
+                merged = error.code == memory_refs.MERGED_CODE
+                warning = error.reason if merged else "stable source reference is unavailable"
         else:
             canonical, warning = normalize_wikilink(
                 cleaned, vault_root, resolver=resolver, strict=False, visible=visible
@@ -1827,7 +1828,8 @@ def _normalize_bridge_sources(
                 raise NoteError(
                     error.code,
                     ["bridge_of"],
-                    "bridge source identity is unavailable or ambiguous",
+                    error.reason if error.code == memory_refs.MERGED_CODE
+                    else "bridge source identity is unavailable or ambiguous",
                 ) from error
         else:
             canonical, warning = normalize_wikilink(

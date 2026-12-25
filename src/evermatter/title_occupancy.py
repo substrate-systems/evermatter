@@ -14,12 +14,13 @@ from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Protocol
 
-from . import access, find, kbdir, layout, obsidian_links, readiness
+from . import access, find, kbdir, layout, obsidian_links, prior_claims, readiness
 from .held_fs import vault_name_key
 from .vault import (
     WikilinkResolver,
     derives_title_name,
     in_excluded_scan_dir,
+    merged_name_candidates,
     prior_stem_pages,
     title_filename,
     title_key,
@@ -64,6 +65,12 @@ def owned_pages(vault_root: Path) -> Callable[[str], bool]:
     return owned
 
 
+def _merged_into(vault_root: Path, file_name: str) -> frozenset[str]:
+    """The pages into which a page was merged that had `file_name`, under Obsidian's file-name key."""
+    held = prior_claims.current(vault_root).merged_in_group(obsidian_links.basename_key(file_name))
+    return frozenset(page for pages in held.values() for page in pages)
+
+
 class NameHolder(Protocol):
     def __call__(self, file_name: str, *, excluding: str | None = None) -> bool: ...
 
@@ -106,6 +113,9 @@ def name_holder(
 
     def held(file_name: str, *, excluding: str | None = None) -> bool:
         key = obsidian_links.basename_key(file_name)
+        # A merged page's file name still leads links to the page it was merged into, so it stays taken.
+        if any(owned(path) and path != excluding for path in _merged_into(vault_root, file_name)):
+            return True
         if store_mode_for_reads(vault_root):
             return any(owned(path) and path != excluding for path in stored(key))
         answerer = resolver()
@@ -224,8 +234,12 @@ class TitleCheck:
         key = title_key(stem)
         return any(
             candidate.path != excluding
-            for candidate in wikilink_candidates(
-                resolver.candidates_by_key, resolver.titles.get(key, ()), title_key=key, visible=self._counted()
+            for candidate in (
+                *wikilink_candidates(
+                    resolver.candidates_by_key, resolver.titles.get(key, ()), title_key=key, visible=self._counted()
+                ),
+                # A title that a merged page had still leads links to the page it was merged into.
+                *merged_name_candidates(resolver, self._root, "title", key, visible=self._counted()),
             )
         )
 
@@ -265,6 +279,7 @@ class TitleCheck:
             stem = file_name.removesuffix(".md")
             pages = {f"{path}.md" for path in resolver.stems.get(stem, ())}
             pages.update(resolver.link_index.get(vault_name_key(stem), ()))
+            pages.update(_merged_into(self._root, stem))
             pages.discard(excluding)
             shown = access.outside_excluded(self._root, None)
             # A prior stem answers a bare link only when no live stem or title does, so it is asked last.

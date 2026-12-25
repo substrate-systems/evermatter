@@ -1883,7 +1883,7 @@ class _Stored(NamedTuple):
 def _stored_names(conn: sqlite3.Connection, root: Path, paths: Iterable[str]) -> dict[str, _Stored]:
     """What the store tells of each page at `paths` besides its text. For a page that the reference scan does not read,
     such as one in the trash, only its placement tells the path that it was deleted from."""
-    from .. import trash_metadata
+    from .. import memory_refs, trash_metadata
     from ..governance import trusted_views
 
     census = trash_metadata.PlacementCensus(root)
@@ -1901,7 +1901,7 @@ def _stored_names(conn: sqlite3.Connection, root: Path, paths: Iterable[str]) ->
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prior_paths'").fetchone():
         for path, prior in conn.execute(
             f"SELECT path, prior_path FROM {trusted_views.source(conn, 'prior_paths')} "
-            "WHERE path IN (SELECT value FROM json_each(?))", (wanted,),
+            f"WHERE path IN (SELECT value FROM json_each(?)) AND {memory_refs.PATH_ROWS}", (wanted,),
         ):
             found[path].priors.add(prior)
     return found
@@ -1943,6 +1943,8 @@ def _stated(
         names = {PATH_KEY + path} | page_names(path, page.title, None, priors)
         for identity in identities:
             names |= page_names(path, None, identity, ())
+        for merged in page_lineage.merged_pages(front or {}):
+            names |= page_names(path, merged.title, merged.id, ())  # a page that names the merged page cites this one
         copied = path in copies
         found[path] = _Stated(names, {*page.own(held), *((sensitivity_classes.UNKNOWN,) if copied else ())}, copied)
     return found
@@ -1983,6 +1985,8 @@ def _told_names(batch: _Batch, root: Path, path: str, body: bytes | None) -> set
         names.update(*told(page_names, path, title, None, ()))
     for identity in identities:
         names.update(*told(page_names, path, None, identity, ()))
+    for merged in (page for front in fronts for pages in told(page_lineage.merged_pages, front) for page in pages):
+        names.update(*told(page_names, path, merged.title, merged.id, ()))
     return names
 
 

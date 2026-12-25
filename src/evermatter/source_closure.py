@@ -163,7 +163,7 @@ def locate(
         return None
     try:
         if memory_refs.has_ref_prefix(target):
-            relative = memory_refs.resolve_identifier_read_only(root, target)
+            relative = memory_refs.resolve_identifier_read_only(root, target, stored=True)
             if visible is not None and not visible(relative):
                 return None
         else:

@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, overload
@@ -1605,25 +1605,29 @@ def resolve_identifier(vault_root: Path, value: str) -> str:
     return _path_of_reference(raw)
 
 
-def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
-    """Resolve a path/reference without creating or refreshing the ref sidecar."""
+def resolve_identifier_read_only(vault_root: Path, value: str, *, stored: bool = False) -> str:
+    """Resolve a path/reference without creating or refreshing the ref sidecar.
+
+    `stored` says that a stored text holds the reference, so a merged page's id leads to the kept page in a
+    write too (`merged_owner`).
+    """
     raw = str(value or "").strip()
     memory_id = parse_memory_ref(raw)
     if has_ref_prefix(raw):
         if memory_id is None:
             raise ReferenceError("INVALID_REFERENCE", f"invalid memory reference: {raw!r}")
-        stored = _store_identity_owners(Path(vault_root), [memory_id])
-        if stored is not None:
-            return _one_owner(Path(vault_root), memory_id, list(stored[memory_id]))
+        held = _store_identity_owners(Path(vault_root), [memory_id])
+        if held is not None:
+            return _one_owner(Path(vault_root), memory_id, list(held[memory_id]), stored=stored)
         # The identity projection answers when it is current, and the scan only when it is not. Both
         # apply one membership rule, and pending custody applies to either answer.
         rows = paths_for_ids_read_only(Path(vault_root), [memory_id]).get(memory_id, ())
-        return _one_owner(Path(vault_root), memory_id, list(rows))
+        return _one_owner(Path(vault_root), memory_id, list(rows), stored=stored)
     return _path_of_reference(raw)
 
 
 def identifier_resolver_read_only(
-    vault_root: Path, values: Iterable[Any]
+    vault_root: Path, values: Iterable[Any], *, stored: bool = False
 ) -> Callable[[str], str]:
     """`resolve_identifier_read_only` for each of `values`, over one identity census.
 
@@ -1641,8 +1645,8 @@ def identifier_resolver_read_only(
     def resolve(value: str) -> str:
         memory_id = parse_memory_ref(str(value or "").strip())
         if memory_id is not None and memory_id in owners:
-            return _one_owner(root, memory_id, list(owners[memory_id]))
-        return resolve_identifier_read_only(root, value)
+            return _one_owner(root, memory_id, list(owners[memory_id]), stored=stored)
+        return resolve_identifier_read_only(root, value, stored=stored)
 
     return resolve
 
@@ -1664,7 +1668,7 @@ def current_pages_read_only(
         if reference
     }
     try:
-        resolve = identifier_resolver_read_only(root, wanted.values())
+        resolve = identifier_resolver_read_only(root, wanted.values(), stored=True)
     except Exception:  # noqa: BLE001 - where a ref points now is advisory; a failed census is unknown
         log.warning("current pages unresolved", exc_info=True)
         return dict.fromkeys(wanted, ("unavailable", None))
@@ -2075,10 +2079,45 @@ def drift(vault_root: Path) -> list[dict[str, str]]:
 _T = TypeVar("_T")
 
 
-def _one_owner(vault_root: Path, exomem_id: str, rows: list[str]) -> str:
+#: The refusal of a write that names a page by the id it had before it was merged into another one.
+MERGED_CODE = "MERGED_PAGE"
+
+
+def merged_owners(vault_root: Path, ids: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """For each id, the pages into which the page that held it was merged (`merge_claim_rows`).
+
+    Ask it for every id that no page holds, whatever else is known of that id: then the work does not show
+    whether a claim exists. The answer is not filtered by what the caller may see.
+    """
+    from . import prior_claims
+
+    claims = prior_claims.current(Path(vault_root))
+    return {exomem_id: claims.merged_named("memory", exomem_id) for exomem_id in ids}
+
+
+def merged_owner(vault_root: Path, exomem_id: str, kept: Sequence[str], *, stored: bool = False) -> str:
+    """The page that answers for an id that no page holds, or the error that says why there is none.
+
+    ``kept`` is the `merged_owners` that the caller may see. A read follows the claim, and so does a reference in
+    a ``stored`` text, which stays as it was written. A command that can write refuses the id that it was given
+    and names the kept page: an undo must not find edits there that somebody meant for the merged page.
+    """
+    from . import page_names, writer_lease
+
+    if not kept:
+        raise ReferenceError("REFERENCE_NOT_FOUND", f"memory id not found: {exomem_id}")
+    if len(kept) > 1:
+        raise ReferenceError("AMBIGUOUS_REFERENCE", f"memory id {exomem_id} appears in {len(kept)} pages")
+    if stored or writer_lease.invocation_reads():
+        return kept[0]
+    raise ReferenceError(MERGED_CODE, page_names.merged_refusal(Path(vault_root), exomem_id, kept[0]))
+
+
+def _one_owner(vault_root: Path, exomem_id: str, rows: list[str], *, stored: bool = False) -> str:
     """The one page that holds ``exomem_id``, or the error that says why there is not one.
 
-    A page in an `excluded` folder of `_access.yaml` is absent, so it neither answers nor counts.
+    A page in an `excluded` folder of `_access.yaml` is absent, so it neither answers nor counts. When no page
+    holds the id, the page into which its page was merged answers (`merged_owner`).
     """
     rows = [rel for rel in rows if not access.refuse_if_excluded(vault_root, rel)]
     if len(rows) > 1:
@@ -2094,7 +2133,10 @@ def _one_owner(vault_root: Path, exomem_id: str, rows: list[str]) -> str:
             f"memory id {exomem_id} appears in {len(rows)} pages",
         )
     if not rows:
-        raise ReferenceError("REFERENCE_NOT_FOUND", f"memory id not found: {exomem_id}")
+        from . import page_names
+
+        kept = page_names.nameable_among(vault_root, merged_owners(vault_root, [exomem_id])[exomem_id])
+        return merged_owner(vault_root, exomem_id, kept, stored=stored)
     return rows[0]
 
 
@@ -2400,7 +2442,17 @@ def create_identity_schema(conn: sqlite3.Connection) -> None:
 
 
 #: A derived prior-path row: the prior path, the page that claims it, and the prior path's stem.
+#:
+#: A page that another was merged into also claims that page's file name, title, base name and id
+#: (`merge_claim_rows`). Each such claim is a row under a key with one of the prefixes below. No portable
+#: path holds a colon, so no key is a path. A link text may hold one, so a reader tells the rows apart by
+#: `prior_stem`: a claim's starts with `CLAIM_MARK`, which no file stem holds, and lists the paths that
+#: gave the claim, one on each line behind its own mark.
 PriorRow = tuple[str, str, str]
+STEM_CLAIM, TITLE_CLAIM, BASE_CLAIM, MEMORY_CLAIM = "stem:", "title:", "base:", "memory:"
+CLAIM_MARK = "/"
+#: The SQL condition that keeps path rows and leaves out claim rows, for a table with these columns.
+PATH_ROWS = f"substr(prior_stem, 1, 1) <> '{CLAIM_MARK}'"
 ReferenceRows = tuple[list[tuple[str, str | None, str, str, str]], list[PriorRow]]
 
 
@@ -2438,7 +2490,42 @@ def prior_path_rows(rel: str, raw: bytes, relayout: Any | None) -> list[PriorRow
     if not has_block and not relayout:
         return []
     claimed = page_lineage.iter_claims(rel, fm, read_identity(fm).id, relayout)
-    return [(prior, rel, prior_stem(prior)) for prior in claimed]
+    return [*((prior, rel, prior_stem(prior)) for prior in claimed), *merge_claim_rows(rel, fm)]
+
+
+def merge_claim_rows(rel: str, front: Mapping[str, Any]) -> list[PriorRow]:
+    """The rows by which the page at `rel` claims the name and the id of each page merged into it.
+
+    A page claims a key once, so the row of a key that two merged pages gave lists both their paths.
+    """
+    from . import obsidian_links, page_lineage
+
+    given: dict[str, dict[str, None]] = {}
+    for merged in page_lineage.merged_pages(front):
+        keys = [
+            STEM_CLAIM + prior_stem(merged.path), TITLE_CLAIM + vault_module.title_key(merged.title),
+            MEMORY_CLAIM + merged.id,
+        ]
+        if obsidian_links.visible(merged.path):
+            keys.append(BASE_CLAIM + obsidian_links.basename_key(merged.path))
+        for key in keys:
+            given.setdefault(key, {})[merged.path] = None
+    return [(key, rel, "\n".join(CLAIM_MARK + path for path in paths)) for key, paths in given.items()]
+
+
+def claimed_names(prior: str, mark: str) -> tuple[str, ...]:
+    """What a link can name a row's page by: the path of a path's row, or the name, paths or reference of a claim."""
+    if not mark.startswith(CLAIM_MARK):
+        return (prior,)
+    if prior.startswith(BASE_CLAIM):
+        return claim_paths(mark)
+    value = prior.partition(":")[2]
+    return (memory_ref(value) if prior.startswith(MEMORY_CLAIM) else value,)
+
+
+def claim_paths(mark: str) -> tuple[str, ...]:
+    """The merged pages' paths that a claim row lists in its `prior_stem`; none for a path's row."""
+    return tuple(line.removeprefix(CLAIM_MARK) for line in mark.split("\n")) if mark.startswith(CLAIM_MARK) else ()
 
 
 def replace_prior_rows(conn: sqlite3.Connection, rel: str, rows: Iterable[PriorRow]) -> None:

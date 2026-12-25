@@ -9964,7 +9964,7 @@ def read_memory_stored(
         if unit.status == "missing" and store_read.PARSER_PASS_LANE in out.get("degraded", ()):
             out["status"] = "unavailable"
         return out
-    path = _resolve_read_page(vault_root, path)
+    named, path = path, _resolve_read_page(vault_root, path)
 
     result = op_get(
         vault_root,
@@ -9994,6 +9994,8 @@ def read_memory_stored(
         result["id"] = named_id
     if units:
         result["units"] = observe_memory_module.page_units(vault_root, result)
+    if (answer := page_names_module.merged_answer(result, named)) is not None:
+        result = {"merged_page": answer, **result}
     return _read_with_parser_notice(vault_root, result)
 
 

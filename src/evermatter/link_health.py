@@ -34,7 +34,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import epistemic_graph, relation_registry, request_budget, vault
+from . import epistemic_graph, prior_claims, relation_registry, request_budget, vault
 from .governance import trusted_views
 from .graph_released import Released
 from .kbdir import managed_join, managed_splitter
@@ -78,11 +78,18 @@ class _Matches(NamedTuple):
     by_path: dict[str, list[vault.WikilinkCandidate]]
     stems: dict[str, list[vault.WikilinkCandidate]]
     titles: dict[str, list[vault.WikilinkCandidate]]
+    claims: prior_claims.PriorClaims
 
     def lookup(self, axis: str, key: str) -> vault.WikilinkMatches:
         # The axes are `wikilink_lookup_stages`' closed protocol: path, stem and title.
         table = {"path": self.by_path, "stem": self.stems, "title": self.titles}[axis]
-        return vault.WikilinkMatches(tuple(table.get(key, ())), True)
+        found = {candidate.path: candidate for candidate in table.get(key, ())}
+        if not (found and axis == "path"):
+            # A page that was merged counts for the page that it was merged into (`vault.stage_candidates`).
+            for page in self.claims.merged_named(axis, key):
+                for candidate in self.by_path.get(vault.wikilink_keys(page, None)[0], ()):
+                    found.setdefault(candidate.path, candidate)
+        return vault.WikilinkMatches(tuple(found.values()), True)
 
 
 class _Tally:
@@ -174,7 +181,7 @@ def measure(
     population = sorted(
         path for path, page in pages.items() if page.admitted and under(path) is not None
     )
-    matches = _name_maps(connection, pages, released)
+    matches = _name_maps(vault_root, connection, pages, released)
     roles = _role_labels(vault_root, pages, population)
     anchors = _anchor_labels(vault_root, pages, population)
 
@@ -218,7 +225,7 @@ def measure(
 
 
 def _name_maps(
-    connection: sqlite3.Connection, pages: Mapping[str, Any], released: Released | None,
+    vault_root: Path, connection: sqlite3.Connection, pages: Mapping[str, Any], released: Released | None,
 ) -> _Matches:
     """The selector's tables over the pages the view admits, so a withheld page never explains a link."""
     by_path: dict[str, list[vault.WikilinkCandidate]] = {}
@@ -237,7 +244,7 @@ def _name_maps(
         stems.setdefault(stem, []).append(candidate)
         if title_key is not None:
             titles.setdefault(title_key, []).append(candidate)
-    return _Matches(by_path, stems, titles)
+    return _Matches(by_path, stems, titles, prior_claims.current(vault_root))
 
 
 def _by_source(

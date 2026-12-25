@@ -3501,7 +3501,7 @@ def _check_wikilinks(
     kb_stripped_paths: set[str] = set()   # KB-relative, no .md
     names_to_paths: dict[str, list[str]] = {}  # bare filename (no ext) → vault-rel paths
     titles_to_paths: dict[str, list[str]] = {}  # title_key(frontmatter title) → paths
-    from . import find_corpus
+    from . import find_corpus, prior_claims
 
     for source in find_corpus.corpus_sources(
         vault_root, "vault", lambda **walk: vault_module.walk_vault_md(vault_root, **walk)
@@ -3544,6 +3544,18 @@ def _check_wikilinks(
             resolver = find_module.shared_resolver(vault_root)
         return vault_module.prior_path_pages(vault_root, target, resolver, visible=visible)
 
+    merged_names = prior_claims.current(vault_root).merged_names()
+
+    def merged_into(axis: str, key: str) -> list[str]:
+        """The pages, without `.md`, into which a page was merged that this step matched."""
+        nonlocal resolver
+        if key not in merged_names:
+            return []
+        if resolver is None:
+            resolver = find_module.shared_resolver(vault_root)
+        found = vault_module.merged_name_candidates(resolver, vault_root, axis, key, visible=visible)
+        return [candidate.path.removesuffix(".md") for candidate in found]
+
     for page in pages:
         # Skip wikilinks inside fenced code blocks and inline code spans —
         # `[[:space:]]` and similar regex/bash snippets aren't real links.
@@ -3580,9 +3592,9 @@ def _check_wikilinks(
             title_matches: list[str] | None = None
             for axis, key in vault_module.wikilink_lookup_stages(target_for_resolve):
                 if axis == "stem":
-                    stem_matches = names_to_paths.get(key)
+                    stem_matches = sorted({*names_to_paths.get(key, ()), *merged_into(axis, key)})
                 elif axis == "title" and not moved_claimants:
-                    title_matches = titles_to_paths.get(key)
+                    title_matches = sorted({*titles_to_paths.get(key, ()), *merged_into(axis, key)})
             if stem_matches and len(stem_matches) == 1:
                 continue
             ambiguous_stem = bool(stem_matches)
@@ -6222,7 +6234,7 @@ def _resolve_planning_target(
     if memory_id and memory_id in planning_by_id:
         return planning_by_id[memory_id]
     try:
-        resolved = memory_refs.resolve_identifier_read_only(vault_root, str(reference))
+        resolved = memory_refs.resolve_identifier_read_only(vault_root, str(reference), stored=True)
     except Exception:  # noqa: BLE001 -- an unresolvable reference is reported, not raised
         return None
     return planning_by_path.get(str(resolved).replace("\\", "/").lstrip("/"))

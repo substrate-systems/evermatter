@@ -35,6 +35,8 @@ from . import (
     lifecycle_statuses,
     memory_refs,
     page_ids,
+    page_lineage,
+    prior_claims,
     request_budget,
     reserved_paths,
     semantic_contract,
@@ -250,6 +252,54 @@ def _nameable(root: Path) -> Callable[[str], bool] | None:
     return access.outside_excluded(root, egress.visible_page_filter(root))
 
 
+def nameable_among(root: Path, paths: Iterable[str]) -> list[str]:
+    """The `paths` that a name may mean for this caller (`_nameable`). It records no receipt."""
+    root = Path(root)
+    if not (paths := [path for path in paths if not reserved_paths.classify_logical(path).blocked]):
+        return []
+    with egress.decide_without_receipt(root):
+        visible = _nameable(root)
+        return paths if visible is None else [path for path in paths if visible(path)]
+
+
+def merged_refusal(root: Path, exomem_id: str, kept: str) -> str:
+    """Why a write refuses the id of a page that was merged into the page at `kept`, and what to name instead."""
+    page = read_identity(root, kept)
+    try:
+        front = vault.parse_frontmatter((root / kept).read_text(encoding="utf-8"))[0]
+    except (OSError, UnicodeDecodeError):
+        front = {}
+    owner = memory_refs.read_identity(front).id
+    title = next((merged.title for merged in page_lineage.merged_pages(front) if merged.id == exomem_id), exomem_id)
+    return (
+        f"\u201c{title}\u201d is now part of \u201c{kept if page is None else page.title}\u201d. "
+        f"To change that page, read it and name it by its reference {kept if owner is None else memory_refs.memory_ref(owner)}."
+    )
+
+
+def merged_answer(page: Mapping[str, Any], value: str) -> str | None:
+    """What a read says when the released `page` answered for the name or the id `value` of a page that was
+    merged into it; None when `value` is the page's own."""
+    front, path = page.get("frontmatter"), page.get("path")
+    if not isinstance(front, Mapping) or not isinstance(path, str) or not (merged_in := page_lineage.merged_pages(front)):
+        return None
+    title = vault.resolve_display_title(front, str(page.get("body") or ""), path)
+    raw = str(value or "").strip()
+    owner = memory_refs.parse_memory_ref(raw) or memory_refs.normalize_id(raw)
+    head = raw.split(".", 1)[0] if page_ids.is_page_id(raw) or page_ids.is_part_head(raw) else None
+    key, stem = vault.title_key(raw), raw.removesuffix(".md")
+    own = {vault.title_key(title), vault.title_key(memory_refs.prior_stem(path))}
+    for merged in merged_in:
+        if (
+            owner == merged.id
+            or head is not None and head in (page_ids.id_head(merged.id, ""), page_ids.id_head(None, merged.path))
+            or not {merged.path, *merged.paths}.isdisjoint(path_spellings(raw))
+            or key not in own and (key == vault.title_key(merged.title) or stem == memory_refs.prior_stem(merged.path))
+        ):
+            return f"\u201c{merged.title}\u201d is now part of \u201c{title}\u201d."
+    return None
+
+
 def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> str | None:
     """The vault-relative path of the file the caller may see that `raw` names as a vault- or KB-relative
     path, else None.
@@ -358,8 +408,10 @@ def _default_resolver(root: Path, *, wait_for_build: bool = True):
 def _owners_for_head(root: Path, head: str, *, serve_stale: bool) -> dict[str, str]:
     """The stored ids whose head is `head`, each with the path of the page this caller may see.
 
-    The ids come from the store or the identity projection, never from a page's file, so a page the
-    store holds before its file is written still answers.
+    When there is none, the ids of merged pages whose head it was, each with the page they were merged into. A
+    page that had no id until its merge showed the hash of its path. The ids come from the store or the
+    identity projection, never from a page's file, so a page the store holds before its file is written still
+    answers.
     """
     # The head holds the first 35 bits of an id, and its first 8 hex digits are all inside them, so
     # they narrow the owners before each survivor is checked in full.
@@ -379,6 +431,15 @@ def _owners_for_head(root: Path, head: str, *, serve_stale: bool) -> dict[str, s
                     raise ValueError(f"{exc.code}: {exc.reason}") from exc
                 # Held only by pages this caller may not see, or by none that exists now.
                 continue
+        for merged_id, merged_paths in () if found else prior_claims.current(root).merged_ids():
+            if head not in (page_ids.id_head(merged_id, ""), *(page_ids.id_head(None, path) for path in merged_paths)):
+                continue
+            ref = memory_refs.memory_ref(merged_id)
+            try:
+                found[merged_id] = egress.resolve_visible_identifier(root, ref, serve_stale=serve_stale)
+            except memory_refs.ReferenceError as exc:
+                if exc.code != "REFERENCE_NOT_FOUND":
+                    raise ValueError(f"{exc.code}: {exc.reason}") from exc
     return found
 
 
@@ -532,8 +593,8 @@ def resolve_page(
 
     Order: a memory ref; an existing file path, answered as the caller's path under the root where it matched,
     never as the `.md` companion that matched; a short id; in a read, a path or a bare stem that a moved page left,
-    as a link to it resolves; a title; a page's stored id without its scheme, or the head of a short id without its
-    version. A write keeps its value literal, so it never lands on the page that left it. A value that names nothing
+    as a link to it resolves; a title, which a page that was merged still counts for (`_with_merged`); a page's
+    stored id without its scheme, or the head of a short id without its version. A write keeps its value literal, so it never lands on the page that left it. A value that names nothing
     is returned as the path it always was, so today's NOT_FOUND and create-missing paths still apply.
     `prefer` narrows several title matches to the pages it accepts (an edit prefers a page it can
     edit) before the call refuses. `field` is the command argument that held `value`, which the
@@ -597,6 +658,7 @@ def resolve_page(
             title_key=key,
             visible=visible,
         )
+        matches = _with_merged(root, resolver, "title", key, matches, visible=visible)
     # A page the vault never serves is no page: it counts for nothing, as an unknown title does.
     paths = [
         match.path for match in matches if not reserved_paths.classify_logical(match.path).blocked
@@ -606,6 +668,7 @@ def resolve_page(
     if not paths and by_stem and stem and "/" not in stem:
         with egress.decide_without_receipt(root):
             matches = vault.wikilink_candidates(resolver.candidates_by_key, resolver.stems.get(stem, ()), visible=visible)
+            matches = _with_merged(root, resolver, "stem", stem, matches, visible=visible)
         paths = [match.path for match in matches if not reserved_paths.classify_logical(match.path).blocked]
         named = f"have the file name \u201c{raw}\u201d"
     if len(paths) > 1 and prefer is not None:
@@ -621,6 +684,20 @@ def resolve_page(
     if not paths and (held := _page_of_stored_id(root, raw, field, serve_stale=serve_stale)) is not None:
         return held
     return resolve_reference(root, paths[0] if paths else raw)
+
+
+def _with_merged(
+    root: Path, resolver: Any, axis: str, key: str, live: list[Any], *, visible: Callable[[str], bool] | None,
+) -> list[Any]:
+    """The `live` pages that a name names, and those into which a page with that name was merged.
+
+    A page that was merged counts as if it still stood. In a write a name that only merged pages had stays
+    literal, as a path that a page left does; a name that a live page has too names both, so the write refuses.
+    """
+    merged = vault.merged_name_candidates(resolver, root, axis, key, visible=visible)
+    if not merged or not (live or writer_lease.invocation_reads()):
+        return live
+    return list({candidate.path: candidate for candidate in (*live, *merged)}.values())
 
 
 def _page_of_stored_id(root: Path, raw: str, field: str, *, serve_stale: bool) -> str | None:

@@ -3905,12 +3905,15 @@ def test_a_restricted_revert_leaves_a_withheld_repointed_page_resolving_and_answ
 
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize(("field", "names"), [
+    ("moved_from", {}), ("merged_from", {"id": "4c1f0f9a-6d53-4e0b-9d55-1f6a7f0f2b10", "title": "Hidden Plan"}),
+])
 def test_a_restricted_writer_cannot_forge_a_lineage_that_takes_a_withheld_pages_links(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, field: str, names: dict[str, str]
 ) -> None:
-    """A writer that names the owner's withheld page in its own note's `moved_from`, by a create
-    or a frontmatter patch, so the owner's links to that page resolve to the writer's note."""
-    from evermatter.vault import normalize_wikilink
+    """A writer that names the owner's withheld page in its own note's lineage, by a create, a frontmatter
+    patch or a full rewrite, so the owner's links to that page resolve to the writer's note."""
+    from evermatter.vault import content_hash, normalize_wikilink
 
     withheld = f"{WITHHELD_DIR}/harbour-plan.md"
     own = f"{INSIGHTS}/claim.md"
@@ -3923,11 +3926,11 @@ def test_a_restricted_writer_cannot_forge_a_lineage_that_takes_a_withheld_pages_
         },
         audience,
     )
-    forged = [{"path": withheld}]
+    forged = [{**names, "path": withheld}]
     reviewed = {"relation_disposition": "reviewed_none", "relation_review_reason": "a stub note"}
     created = _call(
         vault, _writer(audience), "manage_memory_file", operation="create", path=own,
-        content=_page("Claim", f"A note.{_UNIT}", type="insight", status="active", moved_from=forged),
+        content=_page("Claim", f"A note.{_UNIT}", type="insight", status="active", **{field: forged}),
         **reviewed,
     )
     plain = _call(
@@ -3936,13 +3939,20 @@ def test_a_restricted_writer_cannot_forge_a_lineage_that_takes_a_withheld_pages_
     )
     patched = _call(
         vault, _writer(audience), "edit_memory", path=own, why="record where it came from",
-        operation={"kind": "patch_frontmatter", "field": "moved_from", "value": forged},
+        operation={"kind": "patch_frontmatter", "field": field, "value": forged},
+    )
+    held = page_bytes(vault, own).decode()
+    rewritten = _call(
+        vault, _writer(audience), "manage_memory_file", operation="create", path=own, overwrite=True,
+        expected_hash=content_hash(held),
+        content=held.replace("---\n", f"---\n{field}: {json.dumps(forged)}\n", 1), **reviewed,
     )
 
     assert "LINEAGE_PROTECTED" in _text(created), created
     assert "__error__" not in plain, plain
-    assert "INVALID_SET: cannot set `moved_from:`" in _text(patched), patched
-    assert "moved_from" not in page_bytes(vault, own).decode()
+    assert f"INVALID_SET: cannot set `{field}:`" in _text(patched), patched
+    assert "LINEAGE_PROTECTED" in _text(rewritten), rewritten
+    assert page_bytes(vault, own).decode() == held
     with library_scope():
         assert normalize_wikilink(withheld[:-3], vault) == (withheld[:-3], None)
 

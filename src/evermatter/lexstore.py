@@ -8129,9 +8129,11 @@ class LexicalStore:
         `released` is a restricted store caller's graph cut (`graph_released.Released`): each key's
         candidates are then the pages that caller is released, or no store page's, before a batch
         counts them. A withheld page then neither spends a witness batch nor ends a key's search.
+        A page that was merged counts for the page that it was merged into (`vault.stage_candidates`).
         """
-        from . import access, vault
+        from . import access, prior_claims, vault
 
+        claims = prior_claims.current(self.vault_root)
         _fingerprint, indexable = access.indexable_filter(self.vault_root)
         key_rows, pages = lexical_source(conn, "wikilink_keys"), lexical_source(conn, "pages")
         cut = "" if released is None else f" AND {released.page('w.path')}"
@@ -8187,17 +8189,42 @@ class LexicalStore:
                         for key, paths in grouped.items():
                             found = tuple(witnesses[key].values())
                             exhausted = len(paths) < _OCCURRENCE_TRANSPORT_BATCH
+                            if len(found) < 2 and exhausted and not (found and axis == "path"):
+                                merged = set(claims.merged_named(axis, key)) - set(witnesses[key])
+                                if merged:
+                                    found = (*found, *self._family_pages(
+                                        conn, merged, admit=admit, allowed=allowed, released=released,
+                                    ).values())
                             if len(found) >= 2 or exhausted:
                                 proofs[axis, key] = vault.WikilinkMatches(found, exhausted and len(found) < 2)
                                 del active[key]
                             else:
                                 active[key] = paths[-1]
 
+    def _family_pages(
+        self, conn: sqlite3.Connection, paths: Collection[str], *, admit: Callable[[Iterable[str]], None],
+        allowed: Callable[[str], bool], released: Released | None,
+    ) -> dict:
+        """The live pages among `paths` that a family's reader is shown, each as a link candidate."""
+        from . import access, vault
+
+        cut = "" if released is None else f" AND {released.page('p.path')}"
+        _, indexable = access.indexable_filter(self.vault_root)
+        rows = conn.execute(
+            f"SELECT p.path, p.title FROM json_each(?) r CROSS JOIN {lexical_source(conn, 'pages')} p "
+            f"ON p.path = r.value WHERE p.in_vault = 1{cut}",
+            (json.dumps(sorted(paths)),),
+        ).fetchall()
+        rows = [(path, title) for path, title in rows if indexable is None or indexable(path)]
+        admit(path for path, _ in rows)
+        return {path: vault.WikilinkCandidate(path, vault.title_key(title) if title else None, title)
+                for path, title in rows if allowed(path)}
+
     def _resolve_family_path_history(
         self, conn: sqlite3.Connection, selected: dict, *, admit: Callable[[Iterable[str]], None],
         allowed: Callable[[str], bool], checkpoint: Callable[[], None], released: Released | None,
     ) -> None:
-        from . import access, prior_claims, vault
+        from . import prior_claims, vault
         from .collection_store import aliases
 
         path_keys = {
@@ -8208,21 +8235,10 @@ class LexicalStore:
         }
         if not path_keys:
             return
-        pages = lexical_source(conn, "pages")
-        cut = "" if released is None else f" AND {released.page('p.path')}"
-        _, indexable = access.indexable_filter(self.vault_root)
         visible: dict[str, vault.WikilinkCandidate] = {}
         def admitted_paths(paths: set[str]) -> set[str]:
             checkpoint()
-            rows = conn.execute(
-                f"SELECT p.path, p.title FROM json_each(?) r CROSS JOIN {pages} p ON p.path = r.value "
-                f"WHERE p.in_vault = 1{cut}",
-                (json.dumps(sorted(paths)),),
-            ).fetchall()
-            rows = [(path, title) for path, title in rows if indexable is None or indexable(path)]
-            admit(path for path, _ in rows)
-            found = {path: vault.WikilinkCandidate(path, vault.title_key(title) if title else None, title)
-                     for path, title in rows if allowed(path)}
+            found = self._family_pages(conn, paths, admit=admit, allowed=allowed, released=released)
             visible.update(found)
             return set(found)
 

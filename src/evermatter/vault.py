@@ -11626,20 +11626,30 @@ def obsidian_candidate(
     page: str,
     *,
     visible: Callable[[str], bool] | None = None,
+    claims: Any = None,
 ) -> WikilinkCandidate | None:
     """The single page that Obsidian's rule over `rule`'s index names for the page part of a link, or None.
 
     The rule is closed, because Obsidian's behaviour fixes it (`obsidian_links`). A text that two files satisfy
     names none. `visible` limits the files to those a writer may see, as the earlier steps of the resolver do.
+    A page that was merged counts as if it still stood at its path, and names the page that `claims`
+    (`prior_claims.PriorClaims`) says it was merged into.
     The resolver and the semantic contract's snapshot call this, so a writer and a guard agree on what resolves.
     """
-    paths = [path for path in rule.resolve(page).paths if visible is None or visible(path)]
-    if len(paths) != 1:
-        return None
-    for candidate in candidates_by_key.get(_wikilink_path_key(paths[0]), ()):
-        if candidate.path == paths[0]:
-            return candidate
-    return None
+    merged = {} if claims is None else claims.merged_in_group(obsidian_links.basename_key(page.strip()))
+    named = {
+        owner
+        for path in rule.resolve(page, also=merged).paths
+        for owner in (path, *merged.get(path, ()))
+    }
+    found = [
+        candidate
+        for owner in named
+        if visible is None or visible(owner)
+        for candidate in candidates_by_key.get(_wikilink_path_key(owner), ())
+        if candidate.path == owner
+    ]
+    return found[0] if len(found) == 1 else None
 
 
 class WikilinkResolver:
@@ -11877,8 +11887,15 @@ class WikilinkResolver:
         Step 6 of the resolver's order, which only a link that no earlier step resolved reaches.
         """
         return obsidian_candidate(
-            self.link_names().rule, self.candidates_by_key, page, visible=visible
+            self.link_names().rule, self.candidates_by_key, page, visible=visible, claims=self._settled_claims(page),
         )
+
+    def _settled_claims(self, page: str) -> Any:
+        """The claims to read for the base name of `page`: the current ones when the kept ones hold it, else the kept."""
+        kept = self.prior_claims()
+        if not kept.merged_in_group(obsidian_links.basename_key(page.strip())):
+            return kept
+        return _current_claims(self, self.vault_root)
 
     def short_link(self, page: str) -> str | None:
         """The shortest link text that names the page at `page` (no `.md`) alone, for a writer in a `root` vault.
@@ -11886,6 +11903,7 @@ class WikilinkResolver:
         `Name` when no other file Obsidian shows has that basename, else the shortest trailing path that no
         other file ends with, else the full vault path (`obsidian_links.link_form`). The files counted are every
         Markdown file Obsidian shows: the indexed pages and the machinery folders, which the index leaves out.
+        A page that was merged into another one counts too, because its name still leads there.
         None for a text that names no page this resolver holds: a stale link, a link that is short already, or
         a page that the writer has not registered with `add_pending`. The writer keeps the text it has.
         """
@@ -11895,7 +11913,10 @@ class WikilinkResolver:
         names = self.link_names()
         target = held[0].path
         key = obsidian_links.basename_key(target)
-        group = list(dict.fromkeys([*names.index.get(key, ()), *names.machinery.get(key, ())]))
+        merged = [
+            path for path, owners in self._settled_claims(page).merged_in_group(key).items() if set(owners) != {target}
+        ]
+        group = list(dict.fromkeys([*names.index.get(key, ()), *names.machinery.get(key, ()), *merged]))
         return obsidian_links.link_form(target, {key: group}).text
 
     # ---- shared add/remove primitives -------------------------------------
@@ -12412,13 +12433,20 @@ def prior_stem_pages(
 ) -> list[str]:
     """The live pages whose lineage names the bare stem `value`, as a link to that stem resolves it.
 
-    A live page under that stem or title wins, so the answer is then empty. A page that `visible`
-    hides counts for nothing.
+    A page that has that stem or title wins, also one that was merged, so the answer is then empty
+    unless only merged pages had the stem and nothing has the title. A page that `visible` hides
+    counts for nothing.
     """
     cleaned = wikilink_page_key(split_wikilink_target(value)[0])
     if not cleaned or "/" in cleaned:
         return []
     matches, kind = _bare_name_matches(cleaned, vault_root, resolver, visible=visible)
+    if kind == "stem":
+        live = {_wikilink_path_key(candidate.path) for candidate in matches} & set(resolver.stems.get(cleaned, ()))
+        contains = resolver.full_paths.__contains__
+        if live or stage_candidates(resolver, vault_root, contains, "title", title_key(cleaned), visible=visible):
+            return []
+        return [candidate.path for candidate in matches]
     return [candidate.path for candidate in matches] if kind == "prior stem" else []
 
 
@@ -12434,40 +12462,59 @@ def _bare_name_matches(
     The steps run in order: the stem, the title, then a prior stem, so a prior stem never wins
     over a live name. A page that `visible` hides counts for nothing.
     """
-    stem_matches = wikilink_candidates(
-        resolver.candidates_by_key, resolver.stems.get(cleaned, ()), visible=visible
-    )
-    if stem_matches:
-        return stem_matches, "stem"
-    key = title_key(cleaned)
-    title_matches = wikilink_candidates(
-        resolver.candidates_by_key, resolver.titles.get(key, ()), title_key=key, visible=visible
-    )
-    if title_matches:
-        return title_matches, "title"
+    contains = resolver.full_paths.__contains__
+    for axis, key in (("stem", cleaned), ("title", title_key(cleaned))):
+        matches = stage_candidates(resolver, vault_root, contains, axis, key, visible=visible)
+        if matches:
+            return matches, axis
     return _live_claimants(
         _current_claims(resolver, vault_root).stem_claimants(cleaned),
         resolver, resolver.full_paths.__contains__, targeted=False, visible=visible,
     ), "prior stem"
 
 
-def _stage_candidates(
+def stage_candidates(
     resolver: WikilinkResolver,
+    vault_root: Path,
     contains: Callable[[str], bool],
     axis: str,
     key: str,
     *,
     visible: Callable[[str], bool] | None,
 ) -> list[WikilinkCandidate]:
-    """The pages that one resolution step (`wikilink_lookup_stages`) matches."""
+    """The pages that one resolution step (`wikilink_lookup_stages`) matches.
+
+    A page that was merged counts as if it still stood, and stands for the page that it was merged into
+    (`prior_claims.PriorClaims.merged_named`). A live page at a path wins over a merged one there.
+    """
     if axis == "path":
         keys: Iterable[str] = (key,) if contains(key) else ()
     elif axis == "stem":
         keys = resolver.stems.get(key, ())
     else:
         keys = resolver.titles.get(key, ())
-    return wikilink_candidates(
+    live = wikilink_candidates(
         resolver.candidates_by_key, keys, title_key=key if axis == "title" else None, visible=visible,
+    )
+    if live and axis == "path":
+        return live
+    found = {candidate.path: candidate for candidate in live} | {
+        candidate.path: candidate
+        for candidate in merged_name_candidates(resolver, vault_root, axis, key, visible=visible)
+    }
+    return [found[path] for path in sorted(found)]
+
+
+def merged_name_candidates(
+    resolver: Any, vault_root: Path, axis: str, key: str, *, visible: Callable[[str], bool] | None,
+) -> list[WikilinkCandidate]:
+    """The live pages that a page was merged into which one resolution step matched while it stood."""
+    # The kept claims answer the common case, a name that no merged page had, with no read.
+    if not _kept_claims(resolver, vault_root).merged_named(axis, key):
+        return []
+    return _live_claimants(
+        _current_claims(resolver, vault_root).merged_named(axis, key),
+        resolver, resolver.full_paths.__contains__, targeted=False, visible=visible,
     )
 
 
@@ -12484,7 +12531,7 @@ def wikilink_candidate_paths(target: str, vault_root: Path, resolver: WikilinkRe
     contains = resolver.full_paths.__contains__
     found = {
         candidate.path for axis, key in wikilink_lookup_stages(target)
-        for candidate in _stage_candidates(resolver, contains, axis, key, visible=None)
+        for candidate in stage_candidates(resolver, vault_root, contains, axis, key, visible=None)
     }
 
     def claimed(claims: Any) -> list[str]:
@@ -12584,7 +12631,7 @@ def _normalize_wikilink(
             if axis == "title" and "/" in cleaned:
                 # The spec tries a slashed name's title after its prior and retired paths (below).
                 return WikilinkMatches((), True)
-            return WikilinkMatches(tuple(_stage_candidates(resolver, contains, axis, key, visible=visible)), True)
+            return WikilinkMatches(tuple(stage_candidates(resolver, vault_root, contains, axis, key, visible=visible)), True)
 
         selected = select_wikilink(target, prepared)
         if selected.status == "resolved":
@@ -12617,7 +12664,7 @@ def _normalize_wikilink(
     if not targeted and "/" in cleaned:
         for axis, key in wikilink_lookup_stages(target):
             if axis == "title":
-                titled = _stage_candidates(resolver, contains, axis, key, visible=visible)
+                titled = stage_candidates(resolver, vault_root, contains, axis, key, visible=visible)
                 if titled:
                     return _selected(titled, axis)
 

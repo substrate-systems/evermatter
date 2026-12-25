@@ -1526,7 +1526,7 @@ def presentation_relationship_resolver(
         return None
     root = Path(vault_root)
     if resolve_identifier is None:
-        resolve_identifier = partial(memory_refs.resolve_identifier_read_only, root)
+        resolve_identifier = partial(memory_refs.resolve_identifier_read_only, root, stored=True)
     if lookup_path is None or wikilink_resolver is None:
         from .collection_store import preview
 

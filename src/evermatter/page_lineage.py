@@ -20,6 +20,7 @@ index (`memory_refs`) is refilled from these entries and the relayout record.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import vault
@@ -28,9 +29,12 @@ from . import vault
 #: relocation specification fixes, not vocabulary, so code holds them.
 LINEAGE_FIELD = "moved_from"
 LEGACY_FIELD = "reclassified_from"
-#: Both lineage keys. Only a move, its undo and a reclassification write them; every other
-#: writer refuses a caller-supplied change to either, as it refuses one to `updated`.
-FIELDS = frozenset({LINEAGE_FIELD, LEGACY_FIELD})
+#: The key that records each page that was merged into this one (`MergedPage`); the page-merge
+#: specification fixes it.
+MERGED_FIELD = "merged_from"
+#: Every lineage key. Only a move, a merge, their undo and a reclassification write them; every other
+#: writer refuses a caller-supplied change to one, as it refuses one to `updated`.
+FIELDS = frozenset({LINEAGE_FIELD, LEGACY_FIELD, MERGED_FIELD})
 #: The entry key that names a path the page left; also fixed by the specification.
 PATH_KEY = "path"
 #: The entry key that names the path a captured Markdown original left when its note's move
@@ -92,6 +96,7 @@ def prior_paths(front: Mapping[str, Any], current: str) -> tuple[str, ...]:
     original left in the same move (`original_paths`); a page that binds no original claims no
     original's path. An entry equal to the page's current path
     claims nothing: an in-place correction records one, and a page that moved back stands at it again.
+    The paths of each page that was merged into this one follow (`merged_pages`).
     """
     current = _clean(current) or ""
     held = bound_original(front)
@@ -101,7 +106,78 @@ def prior_paths(front: Mapping[str, Any], current: str) -> tuple[str, ...]:
         for path in (entry_path(entry), None if held is None or original == held else original):
             if path is not None and path != current:
                 seen.setdefault(path, None)
+    for merged in merged_pages(front):
+        seen.update(dict.fromkeys(path for path in (*merged.paths, merged.path) if path != current))
     return tuple(seen)
+
+
+@dataclass(frozen=True, slots=True)
+class MergedPage:
+    """One `merged_from` entry: a page that was merged into the page that holds the entry.
+
+    The page-merge specification fixes the keys. `path` is where the page stood, `paths` its earlier paths,
+    and `archived` where the merge put it. `prior` holds the fields that the merge changed on it, `added` what
+    the merge put on the kept page, and `anchors` each fact reference that differs on the kept page: the old
+    anchor or derived reference, mapped to the kept page's own, or to None when that page does not hold the fact.
+    """
+
+    id: str
+    title: str
+    path: str
+    paths: tuple[str, ...] = ()
+    operation: str | None = None
+    by: str | None = None
+    at: str | None = None
+    archived: str | None = None
+    hash: str | None = None
+    prior: Mapping[str, Any] = field(default_factory=dict)
+    added: Mapping[str, Any] = field(default_factory=dict)
+    anchors: Mapping[str, str | None] = field(default_factory=dict)
+
+    def as_entry(self) -> dict[str, Any]:
+        """The entry as the page's frontmatter holds it."""
+        entry: dict[str, Any] = {"id": self.id, "title": self.title, PATH_KEY: self.path}
+        if self.paths:
+            entry["paths"] = list(self.paths)
+        for key in (OPERATION_KEY, "by", "at", "archived", "hash"):
+            if getattr(self, key) is not None:
+                entry[key] = getattr(self, key)
+        return entry | {key: dict(value) for key in ("prior", "added", "anchors") if (value := getattr(self, key))}
+
+
+def merged_pages(front: Mapping[str, Any]) -> tuple[MergedPage, ...]:
+    """The pages that were merged into the page with this frontmatter, oldest merge first.
+
+    An entry without a well-formed id, a title and a path claims nothing, as a malformed `moved_from` entry does.
+    """
+    from . import memory_refs
+
+    held = front.get(MERGED_FIELD)
+    found = []
+    for entry in held if isinstance(held, (list, tuple)) else ():
+        if not isinstance(entry, Mapping):
+            continue
+        identity, path = memory_refs.normalize_id(entry.get("id")), _clean(entry.get(PATH_KEY))
+        title = entry.get("title")
+        if identity is None or path is None or not isinstance(title, str) or not title.strip():
+            continue
+        paths, anchors = entry.get("paths"), _mapping(entry.get("anchors"))
+        texts = {
+            key: value for key in (OPERATION_KEY, "by", "at", "archived", "hash")
+            if isinstance(value := entry.get(key), str)
+        }
+        found.append(MergedPage(
+            identity, title.strip(), path,
+            tuple(clean for item in paths if (clean := _clean(item)) not in (None, path))
+            if isinstance(paths, (list, tuple)) else (),
+            prior=_mapping(entry.get("prior")), added=_mapping(entry.get("added")),
+            anchors={str(old): new if isinstance(new, str) else None for old, new in anchors.items()}, **texts,
+        ))
+    return tuple(found)
+
+
+def _mapping(value: object) -> dict[str, Any]:
+    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def original_paths(front: Mapping[str, Any]) -> tuple[str, ...]:
@@ -162,10 +238,10 @@ def may_hold_lineage(raw: bytes) -> bool:
     The YAML reader yields a key equal to a lineage key only when the key's characters stand in
     the bytes as they are or a double-quoted escape produces them. Line folding joins lines with a
     space or a line break, a single-quoted scalar escapes only a quote, and an alias or a merge
-    key repeats a node that is spelled elsewhere in the same bytes. So bytes that hold neither
-    lineage key nor a backslash hold no lineage.
+    key repeats a node that is spelled elsewhere in the same bytes. So bytes that hold no
+    lineage key and no backslash hold no lineage.
     """
-    return LINEAGE_FIELD.encode() in raw or LEGACY_FIELD.encode() in raw or b"\\" in raw
+    return any(key.encode() in raw for key in FIELDS) or b"\\" in raw
 
 
 #: The refusal of a write whose caller supplied a change to a page's lineage.
@@ -187,6 +263,12 @@ def changed_field(before: str | None, after: str) -> str | None:
 
 def protected_reason(key: str) -> str:
     """The refusal text for a caller-supplied change to `key`."""
+    if key == MERGED_FIELD:
+        return (
+            f"`{key}` records the pages that were merged into this one, and only a merge or its undo writes "
+            "that record. Keep the field exactly as the page holds it, or omit it on a new page. To merge a page, "
+            "move it to `_archive` with `files.move` and name the kept page in `merged_into`."
+        )
     return (
         f"`{key}` records the paths the page has left, and only the move, undo or "
         "reclassification that relocates it writes that record. Keep the field exactly as the "
@@ -324,8 +406,9 @@ def iter_claims(
 ) -> Iterator[str]:
     """Every prior path one page claims: its own lineage, then relayout rows that claim for it.
 
-    A relayout row with an `exomem_id` claims its old path for the page holding that id. A
-    row without one claims for the page whose current path or lineage holds its new path.
+    A relayout row with an `exomem_id` claims its old path for the page holding that id, or for the
+    page that the holder was merged into. A row without one claims for the page whose current path or
+    lineage holds its new path.
     """
     own = prior_paths(front, rel)
     seen: dict[str, None] = dict.fromkeys(own)
@@ -333,7 +416,8 @@ def iter_claims(
     if relayout is None:
         return
     current = _clean(rel) or ""
-    for old in relayout.claims(exomem_id, (current, *own)):
-        if old != current and old not in seen:
-            seen[old] = None
-            yield old
+    for identity in (exomem_id, *(merged.id for merged in merged_pages(front))):
+        for old in relayout.claims(identity, (current, *own)):
+            if old != current and old not in seen:
+                seen[old] = None
+                yield old

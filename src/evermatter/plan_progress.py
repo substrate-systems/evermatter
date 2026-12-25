@@ -494,7 +494,10 @@ def _supersession(root: Path, identifiers: Sequence[str]) -> dict[str, bool]:
         # a page they may not read also carries it. Filtering first answers
         # about the pages this reader may actually see, which is both the
         # honest answer and the one that discloses nothing.
-        visible = [relative for relative in paths if authorized(relative)]
+        visible = [relative for relative in paths if authorized(relative)] or [
+            # The page that an evidence reference names may be part of another page now.
+            relative for relative in memory_refs.merged_owners(root, [identifier])[identifier] if authorized(relative)
+        ]
         if len(visible) != 1:
             continue
         relative = visible[0]

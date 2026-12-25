@@ -29,7 +29,7 @@ use `/`.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -168,20 +168,23 @@ class IndexResolver:
         """The group's files by full path key, and by every shorter trailing path key at a folder boundary."""
         found = self._keyed.get(key)
         if found is None:
-            exact: dict[str, set[str]] = {}
-            tails: dict[str, set[str]] = {}
-            for path in self._lookup(key) or ():
-                parts = vault_name_key(without_suffix(path.removeprefix(self._root_prefix))).split("/")
-                exact.setdefault("/".join(parts), set()).add(path)
-                for depth in range(1, len(parts)):
-                    tails.setdefault("/".join(parts[-depth:]), set()).add(path)
-            found = self._keyed[key] = (
-                {name: tuple(sorted(paths)) for name, paths in exact.items()},
-                {name: tuple(sorted(paths)) for name, paths in tails.items()},
-            )
+            found = self._keyed[key] = self._keys(self._lookup(key) or ())
         return found
 
-    def resolve(self, page: str) -> LinkMatch:
+    def _keys(self, group: Iterable[str]) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+        exact: dict[str, set[str]] = {}
+        tails: dict[str, set[str]] = {}
+        for path in group:
+            parts = vault_name_key(without_suffix(path.removeprefix(self._root_prefix))).split("/")
+            exact.setdefault("/".join(parts), set()).add(path)
+            for depth in range(1, len(parts)):
+                tails.setdefault("/".join(parts[-depth:]), set()).add(path)
+        return (
+            {name: tuple(sorted(paths)) for name, paths in exact.items()},
+            {name: tuple(sorted(paths)) for name, paths in tails.items()},
+        )
+
+    def resolve(self, page: str, *, also: Collection[str] = ()) -> LinkMatch:
         """Apply Obsidian's rule to the page part of a link text (no `#anchor`, no `|alias`).
 
         The exact vault path comes first: a text that, with `.md` implied, names a file's full
@@ -189,13 +192,15 @@ class IndexResolver:
         path ends with it at a folder boundary; a bare name names every file with that
         basename. Both compare under `vault_name_key`. A single file resolves; none is
         unresolved; several are ambiguous, whichever file Obsidian itself would prefer, so a
-        writer never relies on that.
+        writer never relies on that. `also` holds more paths with the text's basename, which count
+        beside those of the index.
         """
         text = without_suffix(page.strip())
         if not text:
             return LinkMatch(Resolution.UNRESOLVED)
         # `text` has already lost its single `.md`; a stem that still ends in `.md` is part of the file name.
-        exact, tails = self._group(vault_name_key(text.rsplit("/", 1)[-1]))
+        group = vault_name_key(text.rsplit("/", 1)[-1])
+        exact, tails = self._keys([*(self._lookup(group) or ()), *also]) if also else self._group(group)
         key = vault_name_key(text)
         found = exact.get(key) or tails.get(key) or ()
         if not found:

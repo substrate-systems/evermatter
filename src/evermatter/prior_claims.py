@@ -3,7 +3,8 @@
 The resolver's prior-path and prior-stem steps, and its guard against a file that sits at
 a reserved path, read the derived `prior_paths` table (`memory_refs`). The table holds
 only the paths that pages left, so it is small, and a vault without moves pays one empty
-read. `current(vault_root)` reads it once and keeps the answer until the index file
+read. A page that another was merged into also claims that page's names there
+(`memory_refs.merge_claim_rows`). `current(vault_root)` reads the table once and keeps the answer until the index file
 changes, as `collection_store.aliases.LinkTargets` keeps a collection's rows for a query:
 every link after the first is answered from memory.
 
@@ -16,7 +17,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from itertools import islice
 from pathlib import Path
 from typing import TypeVar
@@ -111,7 +112,7 @@ def reservation_key(rel: str) -> str:
 
 
 class PriorClaims:
-    """Which pages claim each prior path and prior stem, at one state of the index."""
+    """Which pages claim each prior path and prior stem, and each name of a merged page, at one state of the index."""
 
     def __init__(
         self,
@@ -120,17 +121,26 @@ class PriorClaims:
         rows: list[tuple[str, str, str]],
         connection: sqlite3.Connection | None = None,
     ) -> None:
+        from . import memory_refs
+
         self.root = Path(vault_root)
         self._stored = stored
         self._connection = connection
+        #: Every row, and the rows of paths alone; the others claim a merged page's name (`memory_refs.PriorRow`).
         self._rows = rows
+        self._path_rows = [row for row in rows if not row[2].startswith(memory_refs.CLAIM_MARK)]
         by_key: dict[str, list[str]] = {}
         by_stem: dict[str, list[str]] = {}
-        for prior, path, stem in rows:
+        for prior, path, stem in self._path_rows:
             by_key.setdefault(prior.removesuffix(".md"), []).append(path)
             by_stem.setdefault(stem, []).append(path)
         self._by_key = {key: tuple(dict.fromkeys(value)) for key, value in by_key.items()}
         self._by_stem = {key: tuple(dict.fromkeys(value)) for key, value in by_stem.items()}
+        self._merged: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+        if len(self._path_rows) != len(rows):
+            for key, path, mark in rows:
+                if merged := memory_refs.claim_paths(mark):
+                    self._merged.setdefault(key, []).append((path, merged))
         self._identified: dict[str, bool] = {}
         self._reserved: dict[str, tuple[str, ...]] | None = None
         self._names: dict[str, frozenset[str]] | None = None
@@ -192,7 +202,7 @@ class PriorClaims:
             reserved: dict[str, list[str]] = {}
             # From the raw prior paths, through the one function that `reserving` looks up with: the `_by_key`
             # keys have lost one case-sensitive `.md` already, so a second strip made `X.md.md` reserve `X.md`.
-            for prior, path, _stem in self._rows:
+            for prior, path, _stem in self._path_rows:
                 reserved.setdefault(reservation_key(prior), []).append(path)
             self._reserved = {key: tuple(dict.fromkeys(value)) for key, value in reserved.items()}
         return self._reserved
@@ -200,6 +210,57 @@ class PriorClaims:
     def stem_claimants(self, stem: str) -> tuple[str, ...]:
         """The pages that claim a prior path whose file name is `stem`."""
         return self._by_stem.get(stem, ())
+
+    def merged_named(self, axis: str, key: str) -> tuple[str, ...]:
+        """The pages that a page was merged into which a link's file name (`stem`) or title key (`title`) named,
+        or which held the id `key` (`memory`).
+
+        By `path` it answers for a page that stood at that link key: its file name's claim lists the path.
+        """
+        from . import memory_refs
+
+        if axis == "memory":
+            claims = self._merged.get(memory_refs.MEMORY_CLAIM + key, ())
+        elif axis == "title":
+            claims = self._merged.get(memory_refs.TITLE_CLAIM + key, ())
+        else:
+            claims = self._merged.get(memory_refs.STEM_CLAIM + memory_refs.prior_stem(key), ())
+        return tuple(dict.fromkeys(
+            page for page, paths in claims if axis != "path" or any(path.removesuffix(".md") == key for path in paths)
+        ))
+
+    def merged_in_group(self, key: str) -> dict[str, tuple[str, ...]]:
+        """The paths that merged pages with the base name `key` (`obsidian_links.basename_key`) stood at, each
+        with the pages that they were merged into."""
+        from . import memory_refs
+
+        found: dict[str, dict[str, None]] = {}
+        for page, paths in self._merged.get(memory_refs.BASE_CLAIM + key, ()):
+            for path in paths:
+                found.setdefault(path, {})[page] = None
+        return {path: tuple(pages) for path, pages in found.items()}
+
+    def names_of(self, paths: Collection[str]) -> set[str]:
+        """Each name by which a link reaches a page at one of `paths` through a claim (`memory_refs.claimed_names`)."""
+        from . import memory_refs
+
+        return {name for prior, path, stem in self._rows if path in paths for name in memory_refs.claimed_names(prior, stem)}
+
+    def merged_ids(self) -> list[tuple[str, tuple[str, ...]]]:
+        """The id of each page that was merged, with the paths at which it stood when it was."""
+        from . import memory_refs
+
+        return [
+            (key.removeprefix(memory_refs.MEMORY_CLAIM), tuple(path for _page, paths in claims for path in paths))
+            for key, claims in self._merged.items() if key.startswith(memory_refs.MEMORY_CLAIM)
+        ]
+
+    def merged_names(self) -> frozenset[str]:
+        """Each file name and title key by which a link named a page that was merged."""
+        from . import memory_refs
+
+        prefixes = (memory_refs.STEM_CLAIM, memory_refs.TITLE_CLAIM)
+        return frozenset(key.partition(":")[2] for key in self._merged if key.startswith(prefixes))
 
     def has_identity(self, path: str) -> bool:
         """Whether the page at `path` holds a well-formed `exomem_id`, from the identity index."""
@@ -230,13 +291,14 @@ def _rows(conn: sqlite3.Connection) -> list[tuple[object, object, object]]:
 
 
 def changed_priors(before: PriorClaims, after: PriorClaims, paths: Iterable[str]) -> set[str]:
-    """The prior paths claimed differently in `after` than in `before`, with each prior path a
-    page at one of `paths` claims in either: a link that names one of them may resolve anew."""
+    """The names claimed differently in `after` than in `before`, with each name a page at one of
+    `paths` claims in either (`memory_refs.claimed_names`): a link by one of them may resolve anew."""
+    from . import memory_refs
+
     pages = set(paths)
     before_rows, after_rows = set(before._rows), set(after._rows)
-    return {prior for prior, _path, _stem in before_rows ^ after_rows} | {
-        prior for prior, path, _stem in before_rows | after_rows if path in pages
-    }
+    moved = (before_rows ^ after_rows) | {row for row in before_rows | after_rows if row[1] in pages}
+    return {name for prior, _path, stem in moved for name in memory_refs.claimed_names(prior, stem)}
 
 
 def from_connection(vault_root: Path, conn: sqlite3.Connection) -> PriorClaims:
@@ -254,6 +316,7 @@ def claimants_for_keys(
     visible: Callable[[set[str]], set[str]],
 ) -> dict[str, set[str]]:
     """Read two live, visible claimants per key at most, in bounded batches."""
+    from . import memory_refs
     from .collection_store.connection import CollectionStoreError
 
     spellings = {key + ".md": key for key in keys}
@@ -273,7 +336,7 @@ def claimants_for_keys(
             window = dict(islice(active.items(), _CLAIMANT_BATCH))
             rows = conn.execute(  # noqa: S608 - the table is a trusted schema source.
                 f"SELECT p.prior_path,p.path FROM json_each(?) r CROSS JOIN {paths} p "
-                "WHERE p.prior_path = json_extract(r.value, '$[0]') "
+                f"WHERE p.prior_path = json_extract(r.value, '$[0]') AND {memory_refs.PATH_ROWS} "
                 f"AND p.path IN (SELECT w.path FROM {paths} w "
                 "WHERE w.prior_path = json_extract(r.value, '$[0]') "
                 "AND w.path > json_extract(r.value, '$[1]') ORDER BY w.path LIMIT ?) "
@@ -430,6 +493,8 @@ def issues(vault_root: Path) -> list[dict[str, object]]:
     for example after a create raced the move or a sync brought the page in. Exact-path
     resolution sends the old links to that page, not to the claimant, so nothing else shows it.
     """
+    from . import memory_refs
+
     root = Path(vault_root)
     stored, _database = _index_files(root)
     rows = _read(
@@ -438,7 +503,7 @@ def issues(vault_root: Path) -> list[dict[str, object]]:
         lambda conn: conn.execute(
             f"SELECT p.prior_path, p.path, i.status FROM {trusted_views.source(conn, 'prior_paths')} p "  # noqa: S608
             f"LEFT JOIN {trusted_views.source(conn, 'identities')} i ON i.path = p.prior_path "
-            "ORDER BY p.prior_path, p.path"
+            f"WHERE {memory_refs.PATH_ROWS} ORDER BY p.prior_path, p.path"
         ).fetchall(),
     ) or []
     claimants: dict[str, list[str]] = {}
