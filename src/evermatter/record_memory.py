@@ -397,6 +397,8 @@ def record_memory(
             return _append_creating(vault_root, values, new_collection, *unfinished)
         values, conversions = _as_row_call(
             vault_root, action, values, lambda: _current_manifest(vault_root, collection, action)[0])
+        # A file collection's row is written from these names below, a store's from `values`.
+        item, changes = values["item"], values["changes"]
         with (
             record_inputs.guards_rebound() if item_id is not None else nullcontext(),
             named_row,
@@ -405,9 +407,7 @@ def record_memory(
             selected, result = preview.dispatch(vault_root, "records", action, values)
         if isinstance(result, dict) and result.get("named_item_hash") is not None:
             result = {**result, "applied_to_current": _applied_to_current(result)}
-        if conversions and isinstance(result, dict):
-            # Each line names the value as the writer gave it, so the stored number traces to its source.
-            result = {**result, "conversions": list(conversions)}
+        result = _naming_conversions(result, conversions)
         if selected:
             return _name_unapplied_rows(structured_collections.note_assigned_id(result, action, assigned_id))
         if action == "query" and view is not None and limit is not None:
@@ -576,7 +576,7 @@ def record_memory(
                 append_kwargs["body"] = body
             if delivery is not None:
                 append_kwargs["delivery"] = delivery
-            return records.append_record(vault_root, manifest, **append_kwargs)
+            return _naming_conversions(records.append_record(vault_root, manifest, **append_kwargs), conversions)
         if action == "bulk_upsert":
             assert collection is not None
             assert why is not None
@@ -642,7 +642,7 @@ def record_memory(
         )
         deleted = () if delete_fields is None else tuple(delete_fields)
         records.require_declared_deletions(manifest, deleted)
-        return records.update_record(
+        return _naming_conversions(records.update_record(
             vault_root,
             manifest,
             item_key=item_key,
@@ -654,7 +654,7 @@ def record_memory(
             refresh_presentation=refresh_presentation is True,
             held=held,
             hold=True if hold is None else hold,
-        )
+        ), conversions)
     except (CollectionError, query_data.QueryDataError) as error:
         details = _json_safe_details(getattr(error, "details", None))
         remediation = collection_remediation(error) if isinstance(error, CollectionError) else None
@@ -872,6 +872,12 @@ def _converted(
     except measurement_units.UnitError as error:
         raise CollectionError(error.code, error.reason,
                               {"candidates": list(error.candidates)} if error.candidates else {}) from None
+
+
+def _naming_conversions(result: Any, conversions: tuple[str, ...]) -> Any:
+    """`result` with a line for each converted value, which names it as the writer gave it, so the stored number
+    traces to its source."""
+    return {**result, "conversions": list(conversions)} if conversions and isinstance(result, dict) else result
 
 
 def _as_row_call(

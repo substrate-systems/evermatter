@@ -1182,3 +1182,30 @@ def test_a_repeated_call_adds_no_second_collection_on_a_served_store_vault(servi
     assert same_key["replayed"] is True and same_key["item_key"] == first["item_key"]
     assert new_key["outcome"] == "replayed" and new_key["item_key"] == first["item_key"]
     assert [title for title in served_inventory(service) if title == "Ledger"] == ["Ledger"]
+
+
+def test_a_later_price_lands_in_a_file_list_in_a_known_field_in_a_new_one_and_in_an_edit(file_vault):
+    """Defect: a file collection wrote the row as it was sent, so only the first price of a list was accepted."""
+    def price(value, unit="EUR"):
+        return {"value": value, "unit": unit}
+
+    first = {"day": "2026-03-01", "work": "Valve", "cost": price(80), "weight": price(2, "kg")}
+    commands.op_record_memory(
+        file_vault, "append", collection="Repairs", item=first, why=WHY, new_collection={"natural_key": ["day"]})
+    known = commands.op_record_memory(
+        file_vault, "append", collection="Repairs", why=WHY,
+        item={"day": "2026-03-02", "work": "Pump", "cost": price(95), "weight": price(500, "g")})
+    commands.op_record_memory(
+        file_vault, "append", collection="Repairs", why=WHY, new_fields=["quote"],
+        item={"day": "2026-03-03", "work": "Boiler", "quote": price(2400)})
+
+    rows = {row["day"]: row for row in commands.op_record_memory(file_vault, "query", collection="Repairs")["rows"]}
+    assert (rows["2026-03-02"]["cost"], rows["2026-03-02"]["weight"]) == (95, 0.5)
+    assert rows["2026-03-03"]["quote"] == 2400
+    assert any("500" in line and "0.5" in line for line in known["conversions"])
+
+    commands.op_record_memory(
+        file_vault, "update", collection="Repairs", item_id=rows["2026-03-03"]["id"], changes={"quote": price(2500)},
+        why=WHY)
+    changed = commands.op_record_memory(file_vault, "query", collection="Repairs")["rows"]
+    assert [row["quote"] for row in changed if row.get("quote")] == [2500]
