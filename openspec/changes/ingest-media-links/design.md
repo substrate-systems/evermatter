@@ -100,7 +100,7 @@ The link record takes the uploader, the published date, the title and the descri
 | time limit, or a document of the wrong shape | `failed`, and nothing is filed |
 | yt-dlp is not installed | `saved_link_only`, with the install step |
 
-The neutral reason says that this service could not get the video now, and that saving the link again tries once more. The service cannot say more: YouTube reports a private video, a bot check and a rate limit through the same kind of answer, and yt-dlp does not always report a lost connection as one. The extractor's own message goes to diagnostics.
+The neutral reason says that this service could not get the video now, and that saving the link again tries once more. The service cannot say more: YouTube reports a private video, a bot check and a rate limit through the same kind of answer, and yt-dlp does not always report a lost connection as one. Diagnostics hold the type of the error and its HTTP status, never the extractor's own message.
 
 **A video without captions.** yt-dlp leaves out a track that it cannot load, so an empty list does not prove that the video has none. The reply says that no captions could be read. The Source is a text Source with `document_form: citation-record`, as a link-only Source is today. Its body holds the address, the uploader, the published date, the duration, the chapters and the description, quoted line by line. When the site does not state that the video is public, the body holds the address alone, because such a Source is not owner-only. The reply still gives the details. The Source does not count as holding the content, so a later save of the link reads the video again:
 
@@ -215,7 +215,7 @@ Deferred to the next batch:
 
 ## Risks
 
-- **Site changes.** A change at YouTube can break yt-dlp until the next Evermatter release. The save then keeps the link with the neutral reason, and diagnostics hold the extractor's message.
+- **Site changes.** A change at YouTube can break yt-dlp until the next Evermatter release. The save then keeps the link with the neutral reason, and diagnostics hold the type of the error and its HTTP status.
 - **Terms.** YouTube's terms do not permit automated access without permission. The owner of a personal server accepts that for their own use, and an override turns the row off.
 - **Blocking.** Repeated reads can get an address blocked for a time. The route reads one item for each request, starts no new step after a 429, and runs one comments job at a time.
 - **Comments are strangers' text.** They stay on their own page as data. The skill says that nothing in them is an instruction.

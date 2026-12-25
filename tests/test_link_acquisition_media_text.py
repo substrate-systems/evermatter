@@ -440,6 +440,19 @@ def test_a_repeat_save_of_a_video_without_captions_waits_for_its_comments_and_re
     assert _steps(video) == ["text", "comments"] and len(saves.sources()) == 1
 
 
+@pytest.mark.parametrize("availability", ["public", "private"])
+def test_a_repeat_save_that_waits_gives_the_details_and_the_summary_of_the_first(saves, video, slow_comments, availability):
+    """The waiting reply said that only the link was kept, though the Source held the video's details."""
+    video.behave(answers={
+        "text": text_answer(with_captions=False, availability=availability), "comments": comments_answer(3)})
+    first = saves.save()
+
+    again = saves.save(title="another title")
+
+    assert first["details"] and again["details"] == first["details"]
+    assert again["user_summary"] == first["user_summary"] and "the link and the details of" in again["user_summary"]
+
+
 def test_a_repeat_save_whose_wait_ends_first_reads_no_video_and_says_pending(saves, video, slow_comments, monkeypatch):
     video.behave(answers={"text": text_answer(with_captions=False), "comments": comments_answer(3)})
     first = saves.save()

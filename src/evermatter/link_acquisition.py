@@ -741,7 +741,9 @@ def acquire(
     with _beside_the_filing("the wait for the comments of a saved video failed"):
         found = _after_open_comments(vault_root, address, principal, link_only, deadline=comments_deadline)
     if found is not None:
-        return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
+        # The summary names the video as the first save did, not by the title that this call sent.
+        return _with_parts(
+            vault_root, address.canonical, _reply_for(None, found, title=found.get("title") or title))
     job_id = uuid.uuid4().hex
     record: dict[str, Any] = {
         "version": RECORD_VERSION, "id": job_id, "state": _OPEN, "phase": "queued", "created_at": _now(),
@@ -808,11 +810,13 @@ def _after_open_comments(
     if holding is not None:
         return {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
     source = later or link_only
-    noted = (_read(vault_root, job_id) or {}).get("captions") or {}
+    record = _read(vault_root, job_id) or {}
+    noted = record.get("captions") or {}
     if source is None or not noted.get("reason"):
         return None
     return {"outcome": SAVED_LINK_ONLY, "reason": noted["reason"], "fix": noted.get("next_step") or _LINK_ONLY_FIX,
-            "source": {"ref": source["ref"], "path": source["path"]}}
+            "source": {"ref": source["ref"], "path": source["path"]}, "details": record.get("details"),
+            "title": (record.get("request") or {}).get("title")}
 
 
 def _ask_again(
@@ -1566,7 +1570,8 @@ class _Job:
             # The job asks for the comments from here on: the read gave the video's details, whatever the filing says.
             self.comments_facts = {
                 "stated": read.details.comment_count, "protected": not read.details.public,
-                "captions": None if read.captions else link_comments.NO_CAPTIONS}
+                "captions": None if read.captions else link_comments.NO_CAPTIONS,
+                "details": None if read.captions else media_text.reply_details(read.details)}
             if read.details.public and read.details.title:
                 # An agent that was given only a link has no title to send, so it invents one. The video's own name is
                 # what the person searches for. A video that is not public keeps the caller's, as its record may be shared.
@@ -1680,7 +1685,8 @@ class _Job:
             self.record["principal"], self.record["scopes"], self.record.get("surface"),
             title=self.request["title"], canonical=self.address.canonical, row=row, item_id=item.item_id,
             source=result.get("source"), queued_write=result.get("queued_write"), stated=(facts or {}).get("stated"),
-            captions=(facts or {}).get("captions"), protected=(facts or {}).get("protected")))
+            captions=(facts or {}).get("captions"), protected=(facts or {}).get("protected"),
+            details=(facts or {}).get("details")))
 
     # ----- filing
 

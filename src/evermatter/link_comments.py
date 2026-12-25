@@ -82,7 +82,7 @@ def fresh(
     principal_record: Mapping[str, Any], scopes: list[str], surface: Any, *, title: str, canonical: str,
     row: link_providers.ProviderRow, item_id: str, source: Mapping[str, Any] | None,
     queued_write: Mapping[str, Any] | None, stated: int | None, captions: Mapping[str, Any] | None,
-    protected: bool | None = None,
+    protected: bool | None = None, details: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A new open record for the address, as the save that asks for the job knows it."""
     now = base._now()
@@ -97,6 +97,8 @@ def fresh(
         "captions": dict(captions) if captions else None,
         # Whether the read found a video that is not public. A Source without captions is never owner-only itself, so it cannot say.
         "protected": protected,
+        # What the site gave of a video without captions: a repeat save that waits for this job gives it in its reply too.
+        "details": dict(details) if details else None,
     }
 
 
@@ -106,7 +108,7 @@ def facts(record: Mapping[str, Any], existing: Mapping[str, Any]) -> dict[str, A
     The job reads a queued write as the sign-in that opened it, so it keeps its own and never follows another app's.
     A video once found not public stays owner-only for this job.
     """
-    wanted = {"source", "queued_write", "stated", "captions", "protected"}
+    wanted = {"source", "queued_write", "stated", "captions", "protected", "details"}
     if existing.get("source") or existing.get("queued_write"):
         wanted.remove("queued_write")
     if existing.get("protected"):
@@ -804,8 +806,8 @@ def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[st
     elif not owner:
         captions = dict(_UNSEEN)
     else:
-        captions = {"state": NOT_FETCHED, "reason": "the saved record of this video holds no captions",
-                    "next_step": "save the link again to read them"}
+        captions = {"state": NOT_FETCHED, "reason": "no captions of this video are saved here",
+                    "next_step": "save the link to read them"}
     return {"captions": captions, "comments": _comments_part(
         vault_root, record, (frontmatter for frontmatter, _ in pages), owner=owner)}
 
