@@ -86,7 +86,7 @@ Before a launcher refresh stops the unit, the script SHALL prove the opt-in, eac
 
 ### Requirement: Managed upgrades reserve the serving worker before a stop
 
-The managed operator SHALL verify support before a protected stop. A handoff or launcher refresh SHALL reserve the stop before writing its transition receipt or detaching streams. While a stop waits, a load that only fills memory SHALL give up unless a search waits for it, and a terms backfill or a lexical repair SHALL end at its next commit. Work that outlasts the bounded wait SHALL prevent the reservation. A worker SHALL defer such work while the stop is reserved and preserve pending repair work.
+The managed operator SHALL verify support before a protected stop. A handoff or launcher refresh SHALL reserve the stop before writing its transition receipt or detaching streams. While a stop waits, a load that only fills memory SHALL give up unless a search waits for it, and a terms backfill or a lexical repair SHALL end at its next commit. Work that outlasts the bounded wait SHALL prevent the reservation. While the stop is reserved, a worker SHALL defer such work and keep pending repairs.
 
 #### Scenario: Background work ends for the stop
 
