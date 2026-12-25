@@ -593,6 +593,11 @@ When a kept write misses its bound, the service SHALL hold the arguments in the 
 - **THEN** the sweep drops the held input
 - **AND** no failed save is listed
 
+#### Scenario: A late refusal is held once
+
+- **WHEN** a caller left, the save is then refused, and both places that keep a late refusal run while the intake is stuck for the first
+- **THEN** the intake ends with one row for that attempt
+
 #### Scenario: An unknown outcome stays unknown
 
 - **WHEN** a save whose outcome is unknown misses its row and is held
@@ -1472,7 +1477,7 @@ While a caller's scope or its cell is at a kept cap, the caller's `save_notice` 
 
 ### Requirement: Keeping an input fails open within a bound
 
-The kept write SHALL have its own bound within the write budget; a refusal other than busy that a caller awaits SHALL have 5 s instead. A miss SHALL try to hold the input. When that fails too, the reply SHALL say `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count it and alert. Under load, such misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL first create its intake store.
+The kept write SHALL have its own bound within the write budget; a refusal other than busy that a caller awaits SHALL have 5 s instead. A miss SHALL try to hold the input, except a partly saved capture's. When that fails too, the reply SHALL say `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count it and alert. Under load, such misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL first create its intake store.
 
 #### Scenario: A kept write that misses its bound says so
 
