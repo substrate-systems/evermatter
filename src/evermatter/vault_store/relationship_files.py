@@ -268,6 +268,35 @@ def lines(
         })
 
 
+def rendered_revision(tx: Connection, page: str, source: bytes) -> int | None:
+    """The revision ``source`` names, if it is the page's relations file as the store renders it now.
+
+    The header's revision and page hash say when Evermatter wrote the file, so they may be older. Every other
+    byte must match, so such a file carries nothing of a person's, and a newer rendering may replace it.
+    """
+    known = tx.execute(
+        "SELECT m.revision FROM store_mode m JOIN store_pages p ON p.path=? WHERE m.id=1", (page,),
+    ).fetchone()
+    if known is None:
+        return None
+    try:
+        header = json.loads(source.partition(b"\n")[0])
+        revision, canonical_sha256 = header["revision"], header.get("canonical_sha256")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if type(revision) is not int or not 0 <= revision <= known[0]:
+        return None
+    at = 0
+    rendered = lines(
+        page, revision, store.units_on(tx, page), store.outgoing_on(tx, page), canonical_sha256=canonical_sha256,
+    )
+    for line in rendered:
+        if not source.startswith(line, at):
+            return None
+        at += len(line)
+    return revision if at == len(source) else None
+
+
 def export_pages(tx: Connection) -> Iterator[tuple[str, str | None]]:
     """Witness exact exported page bytes at each recovery path, including replacements."""
     yield from tx.execute(
