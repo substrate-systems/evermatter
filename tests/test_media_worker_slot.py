@@ -250,4 +250,6 @@ def test_the_child_is_started_with_the_bytes_its_slot_reserves(vault, monkeypatc
 
     worker._launch_child()
 
-    assert media_worker_child.arguments(started[0][3:]).leased_anon_bytes == BIG << 20
+    [argv] = started
+    own = argv[argv.index("evermatter.media_worker_child") + 1:]
+    assert media_worker_child.arguments(own).leased_anon_bytes == BIG << 20

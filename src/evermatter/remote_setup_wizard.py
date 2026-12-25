@@ -25,13 +25,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import secrets
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from . import doctor as doctor_module
-from . import env_compat
+from . import env_compat, folder_settings
 
 _TUNNELS = ("ngrok", "cloudflare")
 
@@ -130,6 +131,12 @@ def callback_url(base_url: str) -> str:
     return f"{base_url}/auth/callback"
 
 
+def _lines(text: str) -> list[str]:
+    """The lines of `.env` text as python-dotenv ends them; `str.splitlines` ends one at other characters too."""
+    lines = re.split(r"\r\n|\r|\n", text)
+    return lines if lines[-1] else lines[:-1]
+
+
 def _env_line_key(line: str) -> tuple[str | None, str]:
     """`(KEY, prefix)` for an assignment line, else `(None, "")`.
 
@@ -156,7 +163,7 @@ def parse_env(text: str) -> dict[str, str]:
     the first `=` (no quote stripping — the wizard never quotes).
     """
     out: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in _lines(text):
         key, _prefix = _env_line_key(line)
         if key is None:
             continue
@@ -180,7 +187,7 @@ def patch_env(existing: str, updates: dict[str, str | None]) -> str:
     owner = {name: key for key in updates for name in env_compat.names_for(key)}
     pending = {key: value for key, value in updates.items() if value is not None}
     out: list[str] = []
-    for line in existing.splitlines():
+    for line in _lines(existing):
         name, prefix = _env_line_key(line)
         key = owner.get(name) if name is not None else None
         if key is None:
@@ -252,7 +259,33 @@ def _prompt_base_url(input_fn, print_fn, default: str) -> str:
 
 def _load_env(env_path: Path) -> None:
     """Reload `.env` into os.environ so doctor's remote checks see fresh values."""
-    env_compat.load_dotenv(env_path, override=True)
+    env_compat.load_dotenv(env_path, override=True, use_fastmcp=False)
+
+
+def _oauth_app_notice(path: Path, text: str) -> str | None:
+    """What to say when a file that is not used here holds another GitHub OAuth App, which this setup would replace."""
+    held = [name for name in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET") if parse_env(text).get(name)]
+    if not held:
+        return None
+    return (
+        f"{folder_settings.shown(path)} already sets {' and '.join(held)}. Run the command from another folder. "
+        f"{folder_settings.OWN_FOLDER}: set {folder_settings.SETTING} to {folder_settings.shown(path.parent)} "
+        "to continue with that file"
+    )
+
+
+def _print_asking_line(print_fn: Callable[[str], None], before: str, env_path: Path, command: str = "") -> None:
+    """Print `before` and the line that makes the file at `env_path` count, with `command` below it when given."""
+    line = folder_settings.asking_line(env_path.parent)
+    every = f"{folder_settings.OWN_FOLDER}, because every line of {folder_settings.shown(env_path)} then counts"
+    if line is None:
+        print_fn(f"{before} {every}: set {folder_settings.SETTING} to that folder in the environment first.")
+        return
+    shell = "PowerShell, in " if os.name == "nt" else ""
+    print_fn(f"{before} {every}: run {'these two lines' if command else 'this line'} in {shell}that folder:")
+    print_fn(f"  {line}")
+    if command:
+        print_fn(f"  {command}")
 
 
 def run_remote_setup(
@@ -277,6 +310,8 @@ def run_remote_setup(
     doctor_fn = doctor_fn or doctor_module.doctor
     load_env_fn = load_env_fn or _load_env
     github_user_resolver = github_user_resolver or resolve_github_user
+    # Another project's file in this folder: the wizard adds its lines there, and takes none that it did not write.
+    foreign = folder_settings.unused_file() if env_path is None else None
     env_path = env_path or _default_env_path()
 
     steps: list[tuple[str, str]] = []
@@ -303,7 +338,7 @@ def run_remote_setup(
         ) is not None:
             return False
         print_fn(
-            f"setup --remote: refusing to write secrets to {env_path} -- it is "
+            f"setup --remote: refusing to write secrets to {folder_settings.shown(env_path)} -- it is "
             "inside a vault, whose files remote principals can write through sync. "
             "Re-run this command from a working directory outside the vault. "
             "No changes were written."
@@ -314,9 +349,17 @@ def run_remote_setup(
         return 2
 
     existing_text = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+    if foreign is not None and (
+        said := folder_settings.notice(foreign, without="Run the command from another folder.")
+        or _oauth_app_notice(foreign, existing_text)
+    ) is not None:
+        print_fn(f"setup --remote: {said}. No changes were written.")
+        return 2
     # This command writes credentials, so a conflict between names refuses it rather than pick.
     env_compat.refuse_process_conflicts(every_setting=True)
-    existing = env_compat.canonical_settings(
+    # The stop above reads the other project's file as the server does, so what the wizard's own reader finds there
+    # beyond that is no setting: no answer may start from it.
+    existing = {} if foreign is not None else env_compat.canonical_settings(
         parse_env(existing_text), source="the .env file", refuse_all=True
     )
 
@@ -569,12 +612,19 @@ def run_remote_setup(
         )
     if refuse_vault_env(vault_path):
         return 2
-    env_path.write_text(patch_env(existing_text, updates), encoding="utf-8")
+    patched = patch_env(existing_text, updates)
+    if foreign is not None and env_compat.settings_in(patched) != env_compat.settings_in(patch_env("", updates)):
+        print_fn(
+            f"setup --remote: with this setup's lines added, {folder_settings.shown(env_path)} would set something else "
+            "than this setup writes. Run the command from another folder. No changes were written."
+        )
+        return 2
+    env_path.write_text(patched, encoding="utf-8")
     try:
         env_path.chmod(0o600)  # secrets — owner-only on POSIX; near-no-op on Windows
     except OSError:
         pass
-    report("env", f"[done] wrote {env_path}")
+    report("env", f"[done] wrote {folder_settings.shown(env_path)}")
 
     # 7. Reload the freshly-written .env, then run doctor as a HARD gate. A key
     # this run removed must not survive in the process environment (inherited
@@ -582,7 +632,14 @@ def run_remote_setup(
     for removed_key in [key for key, value in updates.items() if value is None]:
         for name in env_compat.names_for(removed_key):
             os.environ.pop(name, None)
-    load_env_fn(env_path)
+    if foreign is None:
+        load_env_fn(env_path)
+    else:
+        written = {env_compat.emitted_name(key): value for key, value in updates.items() if value is not None}
+        env_compat.apply_settings(written, override=True)
+    folder_settings.wrote(env_path)
+    # The file just written may lie in a folder that does not count, and then the next run would stop at it.
+    asks_first = env_path == _default_env_path() and not folder_settings.is_used(env_path.parent)
     dr = doctor_fn(vault=vault_path, profile="remote", probe=probe)
     if dr.success:
         report("doctor", f"[done] remote preflight passed{'' if probe else ' (offline — no --probe)'}")
@@ -592,10 +649,13 @@ def run_remote_setup(
         report("doctor", "[failed: remote preflight reported failures]")
         print_fn("")
         print_fn(
-            "Fix the FAIL rows above and re-run `evermatter setup --remote`. The most "
-            "common causes: the server isn't running (`evermatter --transport http`), or "
+            f"Fix the FAIL rows above and re-run {'setup as below' if asks_first else '`evermatter setup --remote`'}. "
+            "The most common causes: the server isn't running (`evermatter --transport http`), or "
             "the tunnel isn't up / forwarding to 127.0.0.1:8765 yet."
         )
+        if asks_first:
+            _print_asking_line(print_fn, "The next run does not read this file by itself.", env_path,
+                               "evermatter setup --remote")
         return finish()
 
     # 8. Success — print the connector URL and tunnel-specific next steps.
@@ -632,6 +692,10 @@ def run_remote_setup(
             "`docker compose --profile cloudflared up -d`) and confirm it forwards "
             "to 127.0.0.1:8765."
         )
+    if asks_first:
+        print_fn("")
+        _print_asking_line(print_fn, "A later `evermatter setup --remote` or `evermatter doctor` in this folder needs "
+                           "one setting first.", env_path)
     return finish()
 
 
