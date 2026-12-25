@@ -1603,7 +1603,14 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     let sources = |count: usize| -> Vec<J> {
         match collection.kept {
             Kept::Summary => Vec::new(),
-            Kept::Files => parts[..count].iter().map(|part| source(&part.source.0, &part.source.1)).collect(),
+            Kept::Files => {
+                let mut files: Vec<_> = parts[..count].iter().map(|part| &part.source).collect();
+                // Where Python reads the whole collection, it names the files in the order of that read.
+                if by_key {
+                    files.sort_unstable();
+                }
+                files.into_iter().map(|(path, version)| source(path, version)).collect()
+            }
             Kept::Log { .. } => {
                 (count > 0).then(|| source(&collection.source, &collection.snapshot)).into_iter().collect()
             }

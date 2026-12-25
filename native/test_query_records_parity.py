@@ -455,6 +455,9 @@ def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_b
         every = {"column": "record_id", "op": "exists"}
         await walk(asker, {"collection": LOGGED, "filters": [every], "limit": 4}, 6)
         await walk(asker, {"collection": CID, "filters": [every], "columns": ["record_id", "note"]}, len(rows))
+        # To compare a key, Python reads every row, and it names the files in that order, however the rows are sorted.
+        for args in ({"sort_by": "tons", "descending": True}, {"sort_by": "vessel", "limit": 3, "columns": ["vessel"]}):
+            await walk(asker, {"collection": CID, "filters": [every], **args}, len(rows))
         for args in ({"limit": 4}, {"sort_by": "berth"}, {"filters": [{"column": "day", "op": "gte", "value": "2026-01-05"}]}):
             await walk(asker, {"collection": LOGGED, **args}, 4 if "filters" in args else 6)
         await asker.compare({"collection": LOGGED, "filters": [{"column": "berth", "value": "west"}]}, "no entry")
