@@ -249,8 +249,11 @@ def file_path(root: Path, address: str) -> str:
             if path == vault_skills.SKILL_FILE:
                 return skill.path
             # Only a listed file of this folder that the caller may read matches, so no `path` leads out of it.
-            listed = skill_files.list_files(root, skill.path, limit=skill_files.SCAN_MAX)
-            file = next((file for file in listed.files if file.path == path), None)
+            try:
+                files = skill_files.list_files(root, skill.path, limit=skill_files.SCAN_MAX).files
+            except skill_files.FolderUnread:
+                files = ()  # such as a folder that changed during its walk: the refusal below says to retry
+            file = next((file for file in files if file.path == path), None)
             if file is not None:
                 if not skill_files.is_text(root, file):
                     raise ValueError(

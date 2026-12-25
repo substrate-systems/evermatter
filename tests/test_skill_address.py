@@ -15,7 +15,15 @@ from fastmcp import Client
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import cli_ops, commands, context_catalogue, page_names, server, skills_extension
+from evermatter import (
+    cli_ops,
+    commands,
+    context_catalogue,
+    page_names,
+    server,
+    skill_files,
+    skills_extension,
+)
 from evermatter.governance import principal
 from evermatter.working_set_runtime import DISABLED, UNAVAILABLE, WARMING
 from evermatter.writer_lease import invoke_command
@@ -185,6 +193,17 @@ def test_a_skill_list_that_cannot_be_read_is_not_promised_to_a_retry(
     assert answer["code"] == "SKILL_LIST_UNAVAILABLE"
     assert "Search for the skill's name" in answer["message"] and "retry" not in answer["message"].casefold()
     assert answer == _answer(trip, UNKNOWN[1])
+
+
+def test_a_folder_that_could_not_be_listed_reads_like_an_unknown_file(
+    trip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unknown = _refusal(trip, UNKNOWN[0])
+    walk = skill_files._walk
+    monkeypatch.setattr(skill_files, "_walk", lambda *args, **options: walk(*args, **options)._replace(files=(), listed=False))
+
+    assert _refusal(trip, REFERENCE) == unknown
+    assert "retry shortly" in unknown
 
 
 def test_a_switched_off_skill_list_reads_like_an_unknown_file(trip: Path, monkeypatch: pytest.MonkeyPatch) -> None:
