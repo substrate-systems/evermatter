@@ -108,8 +108,7 @@ nothing.
 3. After the owner confirms, send the same call with `review` set to the preview's review token. A
    different change than the previewed one is refused.
 
-- To remove a line, preview an `edit_note` change that deletes it. `remove_observation` has no preview, so
-  a profile page refuses it.
+- To remove a line, preview `edit_note(action="remove_observation", observation=<unit id>, preview=true)`.
 - To replace a line the owner changed their mind about, use same-page unit supersession: preview
   `edit_note(action="edit_observation", observation=<unit id>, preview=true)`. Read the unit id with
   `read_page(page=..., part="units")`.

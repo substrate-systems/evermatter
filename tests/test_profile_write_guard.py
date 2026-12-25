@@ -8,11 +8,12 @@ The files edited directly in the vault are not governed writes and are not cover
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from evermatter import commands, semantic_writes, server
+from evermatter import commands, profile_lines, semantic_contract, semantic_writes, server
 from evermatter import vault as vault_module
 
 KB = "Knowledge Base"
@@ -188,7 +189,7 @@ def test_a_connected_agent_corrects_a_profile_claim_with_the_review_its_preview_
     assert _public(mcp, "edit_note", **edit)["error"]["code"] == "PROFILE_PREVIEW_REQUIRED"
     before = _bytes(pages, PROFILE)
     preview = _public(mcp, "edit_note", **edit, preview=True)["semantic"]
-    assert preview["next_action"] == semantic_writes.PROFILE_PREVIEW_NEXT_ACTION
+    assert preview["next_action"].endswith(semantic_writes.PROFILE_PREVIEW_NEXT_ACTION)
     assert _bytes(pages, PROFILE) == before
 
     _public(mcp, "edit_note", **edit, review=preview["review_token"])
@@ -278,3 +279,367 @@ def test_an_edit_spelled_back_for_the_agent_keeps_the_review_it_carried() -> Non
     })
 
     assert spelled is not None and spelled["review"] == "token-from-the-preview"
+
+
+# The page an agent adds to may already hold the line in other words. Before the preview named the lines that stand
+# there, the agent could not know, and the person got the same goal twice.
+
+LINES = (
+    "- [comfort] Subtitles are always on.\n"
+    "- [rule] Tactical cooperative play only. ^coop\n"
+    "- [rule] Finish one game before starting the next.\n"
+)
+SUBTITLES = "Subtitles are always on."
+COOP = "Tactical cooperative play only."
+FINISH = "Finish one game before starting the next."
+TRAVEL = f"{KB}/Notes/Profiles/travel.md"
+SAME_CATEGORY = (
+    "This page already has lines of the same category, in `existing_lines`. If one of them already says this, change "
+    "that line instead of adding another."
+)
+
+
+def _live(vault: Path, path: str, lines: str, kind: str = "profile", status: str = "active", topic: str = "games") -> None:
+    """A page that recall serves, unless `status` is another one: a draft page has no live line."""
+    text = _page(kind, Path(path).stem, lines).replace("status: draft", f"status: {status}")
+    text = text.replace("[games]", f"[{topic}]")
+    (vault / path).parent.mkdir(parents=True, exist_ok=True)
+    (vault / path).write_text(text, encoding="utf-8")
+
+
+def _add(vault: Path, text: str) -> dict:
+    """The preview of one added line, as the grouped tool returns it."""
+    return commands.op_observe_memory(vault, PROFILE, operation="validate", category="rule", content=text)["semantic"]
+
+
+def _listed(preview: dict) -> list[str]:
+    return [line["text"] for line in preview.get("existing_lines", ())]
+
+
+def test_a_new_profile_line_is_previewed_beside_the_lines_of_its_category(pages: Path, mcp, monkeypatch) -> None:
+    from test_context_catalogue import _built
+
+    _live(pages, PROFILE, LINES)
+    _built(pages).close()
+    monkeypatch.setattr(profile_lines, "REPLACEMENT_SECONDS", 30.0)
+
+    preview = _public(
+        mcp, "add_observation", note=PROFILE, category="rule", text="One game at a time, to its end.", preview=True,
+    )["semantic"]
+
+    # Each further sentence makes an agent less likely to act on this one, so an ordinary page adds nothing to it but
+    # what an agent must do before it commits.
+    assert _listed(preview) == [COOP, FINISH]
+    assert preview["next_action"] == f"{SAME_CATEGORY} {semantic_writes.PROFILE_PREVIEW_NEXT_ACTION}"
+    # The id that names a listed line is the one that edit_note takes.
+    changed = _public(
+        mcp, "edit_note", note=PROFILE, why="say it better", action="edit_observation",
+        observation=preview["existing_lines"][1]["id"], text="Finish each game before the next.", preview=True,
+    )["semantic"]
+    assert changed["review_token"] and _listed(changed) == [COOP]
+
+
+@pytest.mark.parametrize("status", ["active", "draft"])
+def test_a_preview_says_nothing_of_the_lines_of_other_categories(pages: Path, status: str) -> None:
+    other = "".join(f"- [comfort] Comfort number {number}.\n" for number in range(23))
+    _live(pages, PROFILE, other, status=status)
+
+    preview = _add(pages, "One game at a time.")
+
+    assert "existing_lines" not in preview
+    assert preview["next_action"] == semantic_writes.PROFILE_PREVIEW_NEXT_ACTION
+    # Beside a line of the category, the other ones are not counted as left out either.
+    _live(pages, PROFILE, f"{other}- [rule] {FINISH}\n")
+    beside = _add(pages, "One game at a time.")
+    assert _listed(beside) == [FINISH] and "Left out" not in beside["next_action"]
+
+
+def test_the_line_an_edit_rewords_is_not_listed_as_an_existing_one(pages: Path) -> None:
+    _live(pages, PROFILE, LINES)
+
+    preview = _edit(pages, PROFILE, validate_only=True, old_string="Finish one game", new_string="End each game")
+
+    assert _listed(preview["semantic"]) == [COOP]
+
+
+def test_a_replaced_body_lists_the_lines_it_keeps_beside_the_ones_that_are_new_in_it(pages: Path) -> None:
+    _live(pages, PROFILE, LINES)
+
+    def replaced(body: str) -> dict:
+        return commands.op_edit_memory(pages, path=PROFILE, why="rewrite the page", operation={
+            "kind": "replace_body", "new_body": f"# games\n\n{body}{RELATIONS}", "validate_only": True,
+            "expected_hash": vault_module.content_hash(_bytes(pages, PROFILE).decode()),
+        })["semantic"]
+
+    assert _listed(replaced(f"{LINES}- [comfort] Large text.\n")) == [SUBTITLES]
+    # The same lines in another order add none, so the preview has nothing to compare.
+    assert "existing_lines" not in replaced("".join(reversed(LINES.splitlines(keepends=True))))
+
+
+def test_a_superseded_profile_line_is_not_listed(pages: Path) -> None:
+    _live(pages, PROFILE, LINES)
+    claim = {"operation": "supersede", "unit": "coop", "content": "Any genre, together.", "reason": "the group changed"}
+    corrected = commands.op_observe_memory(pages, PROFILE, validate_only=True, **claim)["semantic"]
+    # New words can repeat another line of the page, and the line that they replace is no such line.
+    assert _listed(corrected) == [FINISH]
+    commands.op_observe_memory(pages, PROFILE, transition_token=corrected["transition_token"], **claim)
+    assert COOP.encode() in _bytes(pages, PROFILE)
+
+    assert _listed(_add(pages, "One game at a time.")) == [FINISH, "Any genre, together."]
+
+
+@pytest.mark.parametrize(
+    ("lines", "shown", "left_out"),
+    [([f"Rule number {number}." for number in range(23)], 20, 3), ([f"{number} " + "word " * 200 for number in range(3)], 2, 1)],
+    ids=["by lines", "by characters"],
+)
+def test_a_preview_says_how_many_existing_lines_it_leaves_out(pages: Path, lines: list[str], shown: int, left_out: int) -> None:
+    _live(pages, PROFILE, "".join(f"- [rule] {line.strip()}\n" for line in lines) + f"- [comfort] {SUBTITLES}\n")
+
+    preview = _add(pages, "One game at a time.")
+
+    assert _listed(preview) == [line.strip() for line in lines[:shown]]
+    assert f"Left out of this list: {left_out}." in preview["next_action"]
+
+
+def test_a_line_the_caller_may_not_read_is_neither_listed_nor_counted(pages: Path) -> None:
+    from test_context_catalogue import _built
+    from test_governance_egress import _external, _reset_caches
+    from test_working_set_withheld_twins import _withhold
+
+    from evermatter.governance.principal import request_scope
+
+    secret = f"{KB}/Notes/Insights/withheld.md"
+    _live(pages, secret, "- [rule] Hidden.\n", "insight")
+    _live(pages, PROFILE, f"{LINES}- [rule] Follow [[{secret.removesuffix('.md')}]] first.\n")
+    assert len(_listed(_add(pages, "One game at a time."))) == 3
+    _withhold(pages, secret, ceiling=0)
+    # A link in a line is judged by the page that the link index names for it.
+    _built(pages).close()
+    _reset_caches()
+
+    source = _bytes(pages, PROFILE).decode()
+    with request_scope(_external()):
+        preview = semantic_writes.preflight_existing(
+            pages, path=PROFILE, after_source=source.replace("\n\n## Relations", "\n- [rule] One game.\n\n## Relations"),
+            operation="edit", validate_only=True,
+        ).as_dict()
+
+    assert _listed(preview) == [COOP, FINISH]
+    # This caller's access does not allow the check for replacements, and the count names only the lines it was given.
+    assert "Left out" not in preview["next_action"] and "Lines not checked: 2 (" in preview["next_action"]
+    assert not any("id" in line for line in preview["existing_lines"])
+
+
+def test_a_line_that_could_not_be_checked_is_not_shown_as_a_checked_one(pages: Path) -> None:
+    from test_context_catalogue import _built
+
+    # The last line has no readable category, so recall never serves it and no list can show it.
+    _live(pages, PROFILE, f"{LINES}- [no/category] Local play first.\n")
+
+    # No link index exists yet, so nothing can say whether another page replaced one of the two listed lines.
+    assert "Lines not checked: 3 (" in _add(pages, "One game at a time.")["next_action"]
+    _built(pages).close()
+    preview = _add(pages, "One game at a time.")
+
+    assert _listed(preview) == [COOP, FINISH]
+    assert "Lines not checked: 1 (" in preview["next_action"]
+    # Such a line may have the category of the new line, so it is said also when no other line has that category.
+    _live(pages, PROFILE, f"- [comfort] {SUBTITLES}\n- [no/category] Local play first.\n")
+    assert _add(pages, "One game at a time.")["next_action"].startswith("Lines not checked: 1 (")
+
+
+@pytest.mark.parametrize("recall", ["has no time left", "does not ask a bound store"])
+def test_the_preview_right_after_a_save_looks_replaced_lines_up_itself(pages: Path, monkeypatch, recall: str) -> None:
+    from test_context_catalogue import _built
+
+    from evermatter import unit_corrections
+    from evermatter.governance import egress
+
+    _live(pages, PROFILE, LINES)
+    replaces = "## Claim\n- relations: supersedes: [[games#coop]]\n\nAny genre, together.\n"
+    _live(pages, f"{KB}/Notes/Insights/newer-rule.md", replaces, "insight")
+    _built(pages).close()
+    first = {"category": "rule", "content": "Play together at the weekend."}
+    previewed = commands.op_observe_memory(pages, PROFILE, operation="validate", **first)["semantic"]
+    commands.op_observe_memory(pages, PROFILE, operation="add", transition_token=previewed["transition_token"], **first)
+    # A loaded machine may take longer than a preview waits, which is not under test.
+    monkeypatch.setattr(profile_lines, "REPLACEMENT_SECONDS", 30.0, raising=False)
+    if recall == "has no time left":
+        monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 0.0)
+    else:
+        monkeypatch.setattr(egress, "unrestricted_source_access", lambda *_args, **_kwargs: False)
+
+    preview = _add(pages, "One game at a time.")
+
+    # A line that another page replaced is left out, and the lines that were checked are not called unchecked.
+    assert _listed(preview) == [FINISH, "Play together at the weekend."]
+    assert "not checked" not in preview["next_action"]
+
+
+def test_a_line_without_an_anchor_that_another_page_replaced_is_left_out_or_counted(pages: Path, monkeypatch) -> None:
+    from test_context_catalogue import _built
+
+    from evermatter import unit_corrections
+
+    newer = f"{KB}/Notes/Insights/newer-rule.md"
+    _live(pages, PROFILE, LINES)
+    _live(pages, newer, "- [rule] The group met today.\n", "insight")
+    _built(pages).close()
+    page = semantic_contract.build_page_state(pages, PROFILE, _bytes(pages, PROFILE).decode())
+    name = next(unit.unit_ref for unit in page.document.units if unit.content == FINISH).rpartition("#")[2]
+    assert name.startswith("unit-")
+    commands.op_observe_memory(
+        pages, newer, kind="claim", category="rule", content="Several games at once are fine.",
+        relations=[{"kind": "supersedes", "target": f"[[games#{name}]]"}],
+    )
+    # The governed save names the line as it is, and gives it no anchor.
+    assert f"{FINISH}\n" in _bytes(pages, PROFILE).decode()
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 0.0)
+    monkeypatch.setattr(profile_lines, "REPLACEMENT_SECONDS", 30.0)
+
+    preview = _add(pages, "One game at a time.")
+
+    assert _listed(preview) == [COOP] and "not checked" not in preview["next_action"]
+    # When the preview's own lookup has no time either, it says so of every line that it lists.
+    monkeypatch.setattr(profile_lines, "REPLACEMENT_SECONDS", 0.0)
+    unproven = _add(pages, "One game at a time.")
+    assert _listed(unproven) == [COOP, FINISH] and "Lines not checked: 2 (" in unproven["next_action"]
+
+
+def test_a_preview_of_a_draft_profile_says_that_its_lines_are_not_listed(pages: Path) -> None:
+    preview = _add(pages, "One game at a time.")
+
+    assert "existing_lines" not in preview
+    assert "This page is not active, so its lines are not listed." in preview["next_action"]
+
+
+def test_the_owner_gets_line_ids_when_a_bound_store_filters_every_caller(pages: Path, monkeypatch) -> None:
+    from evermatter import context_views
+
+    _live(pages, PROFILE, LINES)
+    own = context_views.CallerView.current(pages)
+    monkeypatch.setattr(
+        context_views.CallerView, "current", lambda *_a, **_k: replace(own, visible=lambda _path: True),
+    )
+
+    assert all("id" in line for line in _add(pages, "One game at a time.")["existing_lines"])
+
+
+def test_a_preview_says_so_when_it_could_not_read_the_existing_lines(pages: Path, monkeypatch) -> None:
+    from evermatter import session_units
+
+    def unreadable(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk")
+
+    _live(pages, PROFILE, LINES)
+    monkeypatch.setattr(session_units, "admit", unreadable)
+
+    preview = _add(pages, "One game at a time.")
+
+    assert "could not list the lines" in preview["next_action"] and preview["review_token"]
+
+
+def test_a_second_profile_for_a_domain_names_the_one_it_has(vault: Path, owner_scope: None, monkeypatch) -> None:
+    from test_context_catalogue import _built
+
+    _live(vault, TRAVEL, "- [comfort] Window seat.\n- [preference] Trains over planes.\n", topic="travel")
+    _built(vault).close()
+    monkeypatch.setattr(server, "load_dotenv", lambda *_a, **_k: None)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    page = {
+        "title": "Travel goals", "content": "- [preference] Rail whenever it is possible.\n", "type": "profile",
+        "fields": {"topics": ["travel"]}, "unlinked_reason": "a new profile has nothing to link yet",
+    }
+
+    preview = _public(server.build_server(require_auth=False), "create_note", **page, preview=True)
+
+    assert '"travel"' in preview["next_action"] and "instead of saving a second page" in preview["next_action"]
+    assert [(line["page"], line["text"]) for line in preview["existing_lines"]] == [(TRAVEL, "Trains over planes.")]
+
+
+def _second_profile(vault: Path) -> profile_lines.Existing | None:
+    """What the preview of another travel profile says about the one that the domain has."""
+    text = _page("profile", "trips", "- [preference] Rail whenever it is possible.\n").replace("[games]", "[travel]")
+    return profile_lines.of_domain(vault, semantic_contract.build_page_state(vault, f"{KB}/Notes/Profiles/trips.md", text))
+
+
+@pytest.mark.parametrize("status", ["archived", "draft"])
+def test_a_profile_that_recall_does_not_serve_is_not_named_as_the_domains_page(
+    vault: Path, owner_scope: None, status: str,
+) -> None:
+    from test_context_catalogue import _built
+
+    _live(vault, TRAVEL, "- [preference] Trains over planes.\n", status=status, topic="travel")
+    _built(vault).close()
+
+    assert _second_profile(vault) is None
+
+
+def test_a_second_profile_says_so_when_no_catalogue_can_name_the_first(vault: Path, owner_scope: None) -> None:
+    _live(vault, TRAVEL, "- [preference] Trains over planes.\n", topic="travel")
+
+    found = _second_profile(vault)
+
+    assert found is not None and "could not check whether this domain already has a profile page" in found.say
+
+
+def test_a_second_profile_says_so_when_a_page_is_still_pending(vault: Path, owner_scope: None, monkeypatch) -> None:
+    from test_context_catalogue import _built
+
+    from evermatter import context_catalogue
+
+    _live(vault, TRAVEL, "- [preference] Trains over planes.\n", topic="travel")
+    _built(vault).close()
+    pending = {TRAVEL: context_catalogue.PENDING_CHANGED}
+    monkeypatch.setattr(context_catalogue.ContextCatalogue, "pending", lambda _self: pending)
+
+    found = _second_profile(vault)
+
+    assert found is not None and "could not check whether this domain already has a profile page" in found.say
+    # A page that the domain has and that is not pending is still named.
+    first = f"{KB}/Notes/Profiles/journeys.md"
+    _live(vault, first, "- [preference] Trains over planes.\n", topic="travel")
+    _built(vault).close()
+    named = _second_profile(vault)
+    assert named is not None and '"journeys"' in named.say and "could not check whether" not in named.say
+
+
+def test_a_restricted_caller_is_told_only_of_the_domain_profile_it_may_read(vault: Path, owner_scope: None) -> None:
+    from test_context_catalogue import _built
+    from test_governance_egress import _external, _reset_caches
+    from test_working_set_withheld_twins import _withhold
+
+    from evermatter.governance.principal import request_scope
+
+    secret = f"{KB}/Notes/Profiles/surprise.md"
+    _live(vault, secret, "- [preference] A hidden trip.\n", topic="travel")
+    _live(vault, TRAVEL, "- [preference] Trains over planes.\n", topic="travel")
+    _built(vault).close()
+    owned = _second_profile(vault)
+    assert owned is not None and '"surprise", "travel"' in owned.say
+    _withhold(vault, secret, ceiling=0)
+    _reset_caches()
+
+    with request_scope(_external()):
+        found = _second_profile(vault)
+
+    assert found is not None and '"travel"' in found.say and "surprise" not in found.say
+    assert [line["text"] for line in found.lines] == ["Trains over planes."] and "id" not in found.lines[0]
+    assert "Lines not checked: 1 (" in found.say
+
+
+def test_a_connected_agent_removes_a_profile_line_with_the_review_its_preview_returned(pages: Path, mcp) -> None:
+    """Defect: a removal was refused for want of a preview, and its preview was refused as one that does not exist."""
+    (line,) = _public(mcp, "read_page", page=PROFILE, part="units")["units"]
+    removal = {"note": PROFILE, "why": "the owner dropped it", "action": "remove_observation", "observation": line["id"]}
+    before = _bytes(pages, PROFILE)
+    assert _public(mcp, "edit_note", **removal)["error"]["code"] == "PROFILE_PREVIEW_REQUIRED"
+    preview = _public(mcp, "edit_note", **removal, preview=True)["semantic"]
+    assert preview["next_action"] == semantic_writes.PROFILE_PREVIEW_NEXT_ACTION
+    assert _bytes(pages, PROFILE) == before
+
+    _public(mcp, "edit_note", **removal, review=preview["review_token"])
+
+    assert COOP.encode() not in _bytes(pages, PROFILE)
