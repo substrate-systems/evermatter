@@ -3520,23 +3520,39 @@ def _shown_steps(
     and that still hold the text it was sealed on. Of any other step, only the id and the kind show, alike for a page
     that is withheld and one that is gone. A row's fields and classes have rules of their own, and a step that has run
     keeps text that its page may have lost on purpose, so neither shows.
+
+    An unrestricted caller gets every step whole but one that binds a page in a folder that `_access.yaml` closes.
     """
     from .governance import egress
 
     steps, bindings = list(plan["steps"]), list(plan["binding_manifest"])
     readable = egress.whole_page_test(root)
-    if readable is None:
+    opened = access.outside_excluded(root, None)
+    if readable is None and opened is None:
         return steps, bindings
-    marker, committed = egress.UNAVAILABLE_REFERENCE, ran()
+    marker, committed = egress.UNAVAILABLE_REFERENCE, ran() if readable is not None else set()
     kinds = {step["step_id"]: index for index, step in enumerate(steps)}
     for index, item in enumerate(bindings):
-        if item["step_id"] not in committed and _reads_binding(root, item, readable):
+        if readable is None:
+            if all(map(opened, _bound_pages(item))):
+                continue
+        elif item["step_id"] not in committed and _reads_binding(root, item, readable):
             bindings[index] = _without_neighbours(item)
             continue
         named = {"step_id": item["step_id"], "kind": item["kind"]}
         steps[kinds[item["step_id"]]] = {**named, "args": marker}
         bindings[index] = {**named, "ordinal": item["ordinal"], "path": marker}
     return steps, bindings
+
+
+def _bound_pages(item: Mapping[str, Any]) -> Iterator[str]:
+    """The path of a step and of each page that it changes, before and after."""
+    after = item.get("postcondition")
+    yield str(item["path"])
+    if isinstance(after, Mapping) and after.get("path"):
+        yield str(after["path"])
+    for row in (*(item.get("effect_before") or ()), *(item.get("effect_after") or ())):
+        yield str(row["path"])
 
 
 def _reads_binding(root: Path, item: Mapping[str, Any], readable: Callable[[str], bool]) -> bool:
@@ -3571,19 +3587,22 @@ def preview(
         except CurationError as error:
             blockers.insert(0, {"code": error.code, "reason": error.reason})
     if plan.get("derived_by") is not None:
-        # A derived plan may hold hundreds of steps: its preview is the summary it was approved by.
+        # A derived plan may hold hundreds of steps: its preview is the summary it was approved by. Its title can name a
+        # page, so it goes with a page of a folder that closed after the approval.
+        opened = access.outside_excluded(root, None)
+        shut = opened is not None and not all(map(opened, (p for item in plan["binding_manifest"] for p in _bound_pages(item))))
         return {
             "action": "preview",
             "mutated": False,
             "run_id": run_id,
             "plan_id": identity,
             "plan_fingerprint": fingerprint,
-            "title": plan["title"],
+            "title": egress.UNAVAILABLE_REFERENCE if shut else plan["title"],
             # The groups the person approved, with the step counts the plan itself gives.
-            "summary": {**derived_summary(plan), **(plan.get("approval_summary") or {})},
+            "summary": access.without_excluded(root, {**derived_summary(plan), **(plan.get("approval_summary") or {})}),
             "binding_health": "stale" if blockers else "current",
             # The same list shape as any preview, bounded; the count covers every blocker.
-            "blockers": blockers[:SUMMARY_SAMPLE],
+            "blockers": access.without_excluded(root, blockers[:SUMMARY_SAMPLE]),
             "blocker_count": len(blockers),
         }
     title, candidate = plan["title"], plan.get("entity_candidate")
