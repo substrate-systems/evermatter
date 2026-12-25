@@ -895,9 +895,12 @@ def _compact_row(run: dict) -> dict:
 # inventory
 # --------------------------------------------------------------------------- #
 def _count_files(root: Path, folder: Path, indexable: Callable[[str], bool] | None) -> int:
+    """The files below a folder; for a caller with a view (`indexable`) without each link, whose place can be hidden."""
+    if indexable is None:
+        return sum(len(files) for _dirpath, _dirs, files in os.walk(folder))
     return sum(
-        len(files) if indexable is None else sum(indexable(_rel(root, Path(dirpath) / name)) for name in files)
-        for dirpath, _dirs, files in os.walk(folder)
+        indexable(_rel(root, path)) and not path.is_symlink()
+        for dirpath, _dirs, files in os.walk(folder) for path in (Path(dirpath) / name for name in files)
     )
 
 
@@ -1009,7 +1012,10 @@ def walk_inventory(
                 if is_in_managed_root(rel_dir) or (indexable is not None and not indexable(rel_dir)):
                     continue
                 if dpath.is_symlink():
-                    rows.append(_row(rel_dir, 0, 0.0, eligible=False, reason="NOT_REGULAR_FILE"))
+                    if indexable is None:
+                        rows.append(_row(rel_dir, 0, 0.0, eligible=False, reason="NOT_REGULAR_FILE"))
+                    else:
+                        filenames.append(d)  # as a link to nothing, so the row does not tell that the folder is there
                     continue
                 if not include_hidden and _hidden(d):
                     try:
@@ -1457,6 +1463,15 @@ def _visible(root: Path, run: dict) -> dict:
     if hidden is None:
         return run
     gone = {path for path in adoption_view.paths_of(run) if hidden(path)}
+    if not (run.get("paging") or {}).get("include_hidden"):
+        # A scan by a caller without a view counts a dot-named link as a hidden file, but gives it a row when it leads to a folder.
+        links = {
+            row["path"] for row in run.get("inventory") or ()
+            if row.get("reason") == "NOT_REGULAR_FILE" and _hidden(PurePosixPath(row["path"]).name)
+        } - gone
+        if links:
+            gone |= links
+            run = {**run, "hidden_files_skipped": (run.get("hidden_files_skipped") or 0) + len(links)}
     return adoption_view.without(root, run, gone, _uncaptioned(root, run, hidden))
 
 
@@ -1533,7 +1548,8 @@ def _recounted_scan(root: Path, run: dict) -> dict:
     source_root = run.get("source_root") or ""
     importable = _importable(root, root / source_root)
     counted: dict = {"inventory": [
-        {**row, "files": _count_files(root, root / row["path"], importable)} if row.get("kind") == "folder" else row
+        {**row, "files": _count_files(root, root / row["path"], importable)} if row.get("kind") == "folder"
+        else {**row, "bytes": 0, "mtime": 0.0} if row.get("reason") == "NOT_REGULAR_FILE" else row  # a link: 0 when it leads to a folder
         for row in run.get("inventory") or []
     ]}
     truncated, skipped = run.get("inventory_truncated") or 0, run.get("hidden_files_skipped") or 0

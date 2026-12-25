@@ -487,6 +487,7 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 - **AND** an import that this caller began ends as the import of a folder without that file does, after as many calls and with the same counts
 - **AND** the import of the other files goes on, except that a run whose planned file is no longer there asks for a new scan
 - **AND** a file that is absent, and not hidden, is reported to this caller as to every other caller
+- **AND** a link in the folder that leads to a hidden place reads as a link that leads nowhere
 
 #### Scenario: An import that several callers move on
 

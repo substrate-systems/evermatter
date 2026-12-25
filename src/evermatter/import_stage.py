@@ -498,25 +498,34 @@ def staged_files(vault_root: Path, import_id: str) -> list[tuple[str, int]]:
 
 
 def _released(vault_root: Path) -> Callable[[str], bool] | None:
+    """The files that this caller may see, or None for all.
+
+    A link is judged where it is and by the rules alone. An import takes no link, and a judgement of the place that it
+    leads to would tell whether a hidden place is there.
+    """
     from .governance import egress
 
     keep = egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
-    return access.outside_excluded(vault_root, keep)
+    sees = access.outside_excluded(vault_root, keep)
+    if sees is None:
+        return None
+    ruled_out = _ruled_out(vault_root)
+    return lambda path: not ruled_out(path) if os.path.islink(vault_root / path) else sees(path)
 
 
-def _hides(vault_root: Path, sees: Callable[[str], bool]) -> Callable[[str], bool]:
-    """Whether a path is hidden rather than gone: `sees` judges a file that exists, and the rules alone a path that names none."""
+def _ruled_out(vault_root: Path) -> Callable[[str], bool]:
+    """Whether the rules hide a path from this caller, by its text alone."""
     from .governance import egress
 
     indexable = access.outside_excluded(vault_root, None)
     conceals = egress.browse_path_concealment(vault_root) if egress.caller_restricted(vault_root) else None
+    return lambda path: (indexable is not None and not indexable(path)) or (conceals is not None and conceals(path, False))
 
-    def hides(path: str) -> bool:
-        if os.path.lexists(vault_root / path):
-            return not sees(path)
-        return (indexable is not None and not indexable(path)) or (conceals is not None and conceals(path, False))
 
-    return hides
+def _hides(vault_root: Path, sees: Callable[[str], bool]) -> Callable[[str], bool]:
+    """Whether a path is hidden rather than gone: `sees` judges a file that exists, and the rules alone a path that names none."""
+    ruled_out = _ruled_out(vault_root)
+    return lambda path: not sees(path) if os.path.lexists(vault_root / path) else ruled_out(path)
 
 
 def _from_hidden_exports(vault_root: Path, hides: Callable[[str], bool]) -> Callable[[str], bool]:
@@ -587,12 +596,14 @@ def hidden_members(vault_root: Path, import_id: str) -> Callable[[str], bool] | 
 def seen_files(vault_root: Path, import_id: str) -> list[tuple[str, int]]:
     """`staged_files` without the files that are hidden from this caller, for what an import lists and counts for them.
 
-    What a stage records for every caller (its expansion) is built from `staged_files`, never from this list.
+    What a stage records for every caller (its expansion) is built from `staged_files`, never from this list. A link is
+    left out, because `staged_files` holds a link only while no folder is where it leads.
     """
     found, sees = staged_files(vault_root, import_id), caller_view(vault_root)
     if sees is None:
         return found
-    return [(path, size) for path, size in found if sees(f"{STAGE_DIR}/{import_id}/{path}")]
+    base = f"{STAGE_DIR}/{import_id}"
+    return [(path, size) for path, size in found if sees(f"{base}/{path}") and not os.path.islink(vault_root / base / path)]
 
 
 def residual_member(path: str, size: int, code: str) -> dict:

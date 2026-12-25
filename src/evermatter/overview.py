@@ -271,6 +271,8 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
     # A folder of withheld files only is not counted for a restricted caller, whichever way they are withheld. For the
     # owner, a folder whose files are excluded reads as an empty one.
     hides_folders = release_keep is not None and egress.caller_restricted(root)
+    # Only a link to a folder that is there comes among the folders, so its name would tell of a place that is hidden.
+    hides_links = release_keep is not None or access.indexable_filter(root)[1] is not None
     for dirpath, dirnames, filenames, stored_entries, source in _walk(root, scan):
         dirnames.sort()
         filenames.sort()
@@ -288,7 +290,7 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         for d in dirnames:
             if _skips_directory(d, include_hidden) and d != GOVERNANCE_DIRNAME:
                 # The contents of a skipped folder do not establish that the caller may see it.
-                if skipped_dirs is not None:
+                if skipped_dirs is not None and not (hides_links and (Path(dirpath) / d).is_symlink()):
                     skipped_dirs.add(d)
                 continue
             child_rel = f"{root_rp}/{d}" if root_rp else d

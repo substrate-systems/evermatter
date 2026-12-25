@@ -74,6 +74,39 @@ def test_a_stage_lists_no_hidden_member_to_a_restricted_caller(way: str, vault: 
     assert (listed, scanned) == ([opened], [f"{stage}/{opened}"])
 
 
+@pytest.mark.parametrize("include_hidden", (True, False))
+@WAYS
+def test_a_link_to_a_hidden_place_reads_like_a_link_to_nothing(way: str, include_hidden: bool, granted_writer: None, tmp_path: Path) -> None:  # noqa: F811
+    """Neither the row of the link, nor its size, nor the skipped folders of the scan summary tell the two apart."""
+    guest = _writer("external")
+    vault = _materialize(tmp_path / "vault", {}, "external", "Closed,Closed/**" if way == "rule" else "Notes/Nowhere/**")  # noqa: F811
+    (vault / "Closed" / "deep").mkdir(parents=True)
+    (vault / "Closed" / "shut.md").write_text("# Shut\n\nMarmalade.\n", encoding="utf-8")
+    (vault / "Old").mkdir()
+    (vault / "Old" / "open.md").write_text("# Open\n\nPlain words.\n", encoding="utf-8")
+    for name, place in {"folder": "Closed", "below": "Closed/deep", "file.md": "Closed/shut.md", ".dot": "Closed"}.items():
+        (vault / "Old" / name).symlink_to(f"../{place}")
+    if way == "excluded":
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Closed\n", encoding="utf-8")
+    _reset()
+
+    def told() -> list[object]:
+        parts, answers = ("inventory", "hidden_files_skipped", "scan_summary"), []
+        for scans, reads in ((guest, guest), (None, guest), (None, None)):
+            with library_scope() if scans is None else request_scope(scans):
+                run_id = adoption_run.start(vault, path="Old", include_hidden=include_hidden)["run_id"]
+            with library_scope() if reads is None else request_scope(reads):
+                run = adoption_run.status(vault, run_id=run_id)
+            answers.append({part: run.get(part) for part in parts})
+        # A rule hides nothing from the owner, who is told what is there.
+        return answers if way == "excluded" else answers[:2]
+
+    there = told()
+    shutil.rmtree(vault / "Closed")
+    assert there == told()
+    assert {Path(row["path"]).name for row in there[0]["inventory"]} >= {"open.md", "folder", "below", "file.md"}
+
+
 @pytest.mark.parametrize(("way", "hidden"), (("rule", "page"), ("excluded", "page"), ("excluded", "parts")))
 def test_a_recording_brings_no_transcript_that_its_caller_may_not_see(
     way: str, hidden: str, owner: Path, long_transcripts: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
