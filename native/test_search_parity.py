@@ -893,11 +893,12 @@ def test_a_null_that_python_refuses_is_not_answered_by_the_engine(vault_root, en
             await settled(vault_root, [(await call(client, *PAGES[0]))["path"]])
             args = {"query": "breakwater"}
             known = {**args, "types": None, "detail": None, "options": {"rerank": None}}
-            assert not (await client.call_tool("search_memory", known, raise_on_error=False)).is_error
+            shown = (await client.call_tool("search_memory", known, raise_on_error=False)).structured_content
+            assert [hit["title"] for hit in shown["result"]["hits"]] == ["Breakwater survey"], shown
             control = await asyncio.to_thread(engine_search, engine_client, vault_root, known)
             assert (control.status, control.reason) == ("served", None)
             oracle = await client.call_tool("search_memory", args | given, raise_on_error=False)
-            assert oracle.is_error or "error" in oracle.structured_content, oracle
+            assert oracle.structured_content["result"]["error"]["code"] == "INVALID_ARGUMENT", oracle
             ours = await asyncio.to_thread(engine_search, engine_client, vault_root, args | given)
             assert (ours.status, ours.reason, ours.reply) == ("not_served", "args_unported", None)
 

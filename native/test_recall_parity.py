@@ -628,7 +628,9 @@ def test_a_null_that_python_refuses_is_not_answered_by_the_engine(vault_root, en
             episode_nudge.reset_state()
             oracle = await client.call_tool("recall_context", {**ask, name: None}, raise_on_error=False)
             ours = await asyncio.to_thread(engine_recall, engine_client, vault_root, {**ask, name: None})
-            decided[name] = (oracle.is_error, ours.status, ours.reason)
+            told = oracle.structured_content or {}
+            refuses = oracle.is_error or "error" in told.get("result", told)
+            decided[name] = (refuses, ours.status, ours.reason)
 
     same_parts(vault_root, engine, tmp_path, packets, LOOSE, [ask["turn"]], then=nulls)
     refused = {name for name, (error, *_) in decided.items() if error}
