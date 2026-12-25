@@ -5771,8 +5771,10 @@ def guard_working_set(
             record="withheld",
         )
         _paths, _names, interpretations, invalid = _working_set_paths(witness)
+        from ..vault_store import read as store_read
+
         if invalid or any(
-            not any((vault_root / reading).is_file() for reading in readings)
+            not any(store_read.holds_file(vault_root, reading) for reading in readings)
             for readings in interpretations.values()
         ) or (intent_ctx is not None and any(
             _guarded_anchor(item, intent_ctx.frozen, intent_ctx.decisions,
@@ -7682,21 +7684,26 @@ def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[
     """Map directory-carrying references onto the vault paths they name.
 
     A wikilink is written either vault-relative or Knowledge-Base-relative, so
-    both are tried against the filesystem — two `is_file()` calls per
-    reference, versus the whole-vault walk a stem lookup would cost on every
-    page carrying provenance. An unresolvable reference is kept verbatim so
+    both are tried — two lookups per reference, versus the whole-vault walk a
+    stem lookup would cost on every page carrying provenance. The store answers
+    for a page that it holds, whether or not its file is written yet. An unresolvable reference is kept verbatim so
     `_decide_path` fails it closed rather than silently dropping it from the
     set of things that must be decided.
     """
-    out: set[str] = set()
-    for token in targets:
-        candidate = token if token.lower().endswith(".md") else f"{token}.md"
-        if (vault_root / candidate).is_file():
-            out.add(candidate)
-            continue
-        prefixed = managed_form(candidate)
-        out.add(prefixed if (vault_root / prefixed).is_file() else candidate)
-    return out
+    from ..vault_store import read as store_read
+
+    candidates = {token if token.lower().endswith(".md") else f"{token}.md" for token in targets}
+    prefixed = {candidate: managed_form(candidate) for candidate in candidates}
+    stored = store_read.held_lookup(vault_root, (*candidates, *prefixed.values()))
+
+    def exists(rel: str) -> bool:
+        held = stored(rel)
+        return store_read.holds_file(vault_root, rel) if held is None else held
+
+    return {
+        prefixed[candidate] if not exists(candidate) and exists(prefixed[candidate]) else candidate
+        for candidate in candidates
+    }
 
 
 def _strip_page_provenance(

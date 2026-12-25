@@ -6431,14 +6431,17 @@ def sibling_name_variants(parent: Path, name: str) -> list[str]:
     The key is NFKC: a derived name is NFKC, and a path opens only one name with that spelling, so a
     sibling that NFKC folds onto `name` is its twin. Sorted, empty when `parent` is unreadable or absent.
     """
-    key = free_name_key(name)
     try:
         with os.scandir(parent) as entries:
-            return sorted(
-                entry.name for entry in entries if entry.name != name and free_name_key(entry.name) == key
-            )
+            return name_twins((entry.name for entry in entries), name)
     except OSError:
         return []
+
+
+def name_twins(names: Iterable[str], name: str) -> list[str]:
+    """The `names` that share `name`'s `free_name_key` but not its spelling, sorted."""
+    key = free_name_key(name)
+    return sorted(other for other in names if other != name and free_name_key(other) == key)
 
 
 def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
@@ -6446,29 +6449,46 @@ def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
 
     A variant shares the folder's `vault_name_key`, or is a folder that shares its `folder_lookalike_key`.
 
-    An old split never blocks a write; it is named so the owner can merge it.
+    An old split never blocks a write; it is named so the owner can merge it. In store mode a split is
+    two folders that both hold stored pages; an empty folder that a merge left on disk is none.
+    The advice is the owner's: a restricted caller could learn from it of a folder that is withheld from it.
     """
     try:
         relative = Path(os.path.abspath(directory)).relative_to(os.path.abspath(vault_root))
     except ValueError:
         return []
     from .capabilities import active_call_text
+    from .governance import egress
+    from .vault_store import mode, read
 
+    if egress.caller_restricted(vault_root):
+        return []
+    stored = mode.store_mode_for_reads(vault_root)
+    levels: list[dict[str, bool]] = []
+    if stored:
+        with read.snapshot(vault_root) as view:
+            levels = [
+                {child.name: child.is_dir for child in view.children("/".join(relative.parts[:index]))}
+                for index in range(len(relative.parts))
+            ]
     warnings: list[str] = []
     current = Path(vault_root)
     for index, part in enumerate(relative.parts):
-        try:
-            with os.scandir(current) as entries:
-                listed = {entry.name: entry.is_dir() for entry in entries}
-        except OSError:
-            listed = {}
+        if stored:
+            listed = levels[index]
+        else:
+            try:
+                with os.scandir(current) as entries:
+                    listed = {entry.name: entry.is_dir() for entry in entries}
+            except OSError:
+                listed = {}
         separated = separator_rule_applies("/".join(relative.parts[:index]))
         variants = sorted(
             set(held_fs.name_variants(listed, part))
             | {name for name in folder_variants(listed, part) if separated and listed[name]}
         )
         # A folding volume may answer for a spelling it does not list.
-        if variants and (listed[part] if part in listed else (current / part).is_dir()):
+        if variants and (listed[part] if part in listed else not stored and (current / part).is_dir()):
             preview_call = active_call_text("maintain_memory", {"mode": "path-variants"})
             warnings.append(
                 f"folder '{part}' also exists as {', '.join(repr(v) for v in variants)}; "
