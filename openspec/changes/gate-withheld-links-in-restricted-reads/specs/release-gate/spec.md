@@ -124,7 +124,9 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 
 - **WHEN** a restricted caller lists the trash, after the deletion of a page or a folder that it may not see
 - **THEN** no listing names the copy or its deletion record, whose name holds the old path
-- **AND** the record of a page that the caller may see still shows, and so does the record of a folder with such a page
+- **AND** the record of a page that the caller may see still shows, and so does the record of a folder that held only such pages
+- **AND** the list of the trash gives the caller no number of links that led to the page
+- **AND** no list names an empty folder when a rule withholds all that lies in it
 - **AND** the unrestricted owner's listing is unchanged
 
 #### Scenario: The unrestricted owner and an excluded page
@@ -139,6 +141,8 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** in a vault of files, the number of results under a small `limit` MAY differ
 - **AND** where rules use sensitivity classes, a page that cites a withheld page with a class MAY be withheld with it
 - **AND** a page that a bridge releases MAY be withheld when a source of the bridge is gone or excluded, and stay released when a rule withholds the source
+- **AND** after the deletion of a folder that held a withheld page, its other pages MAY be withheld in the trash with it
+- **AND** the presence of the trash folder and the number of folders MAY differ after a deletion
 - **AND** under load, the names in `coverage_not_measured` MAY differ
 - **AND** a link to a visible page MAY be missing when its path also fits a withheld page outside the managed root or, in a context, a withheld page whose path differs only in upper and lower case
 - **AND** an entry MAY be missing when it repeats a writer's own row or mapping in a place that the gate does not know, and a field in it that has a name the product uses for paths holds the path of a withheld file; the answer without that file MAY print that path as written

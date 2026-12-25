@@ -29,7 +29,7 @@ class TrashEntry:
     trashed_at: str       # ISO datetime
     kind: str             # "file" | "directory"
     file_count: int | None
-    inbound_link_count_at_trash: int
+    inbound_link_count_at_trash: int | None
     force_orphan_used: bool
     force_superseded_used: bool
     allow_curated_used: bool
@@ -198,7 +198,8 @@ def list_trash(
                 trashed_at=str(meta.get("trashed_at", "")),
                 kind=target_kind,
                 file_count=meta.get("file_count_at_trash"),
-                inbound_link_count_at_trash=int(
+                # The number counts links from every page, so it goes to a caller that may see every page.
+                inbound_link_count_at_trash=None if keep is not None else int(
                     meta.get("inbound_link_count_at_trash", 0) or 0
                 ),
                 force_orphan_used=bool(meta.get("force_orphan_used", False)),
